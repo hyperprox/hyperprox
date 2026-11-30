@@ -15,12 +15,10 @@ import { LocalModelControl } from '@/components/ai/operator/LocalModel'
 import { AssistantChat } from '@/components/ai/AssistantChat'
 import { apiJson } from '@/lib/api'
 import { FixCards } from './FixCards'
-import { useAiPanel, type Msg, type PanelTab } from './PanelProvider'
+import { useAiPanel, DEMO, type Msg, type PanelTab } from './PanelProvider'
 import { TIERS, spendPercent, spendTone, tierWord, usd, type Tier, type TierStatus } from '@/lib/operator-view'
 import { ITEM_CHIPS, PANEL_MIN, RAIL_WIDTH, maxWidthFor, workingWords } from '@/lib/ai-panel'
 import s from './panel.module.css'
-
-const DEMO = process.env.NEXT_PUBLIC_HYPERPROX_DEMO === '1'
 
 const Sparkle = ({ size = 18 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -81,6 +79,19 @@ function Message({ m }: { m: Msg }) {
 /** The local model's one line and its buttons (components/ai/operator/LocalModel.tsx): Start, loading with progress, Unload, or the plug-in link. */
 function LocalChip() { return <LocalModelControl /> }
 
+/** The demo's suggested questions and its note, from the demo API. */
+function DemoPrompts({ onPick, disabled }: { onPick: (t: string) => void; disabled: boolean }) {
+  const [info, setInfo] = useState<{ note: string; prompts: Array<{ id: string; text: string }> } | null>(null)
+  useEffect(() => { void apiJson<{ note: string; prompts: Array<{ id: string; text: string }> }>('/api/ai/operator/demo').then(r => { if (r.ok && r.body) setInfo(r.body) }) }, [])
+  if (!info) return null
+  return (
+    <>
+      <p className={s.notice} role="note">{info.note}</p>
+      <div className={s.chips}>{info.prompts.map(x => <button key={x.id} type="button" disabled={disabled} onClick={() => onPick(x.text)}>{x.text}</button>)}</div>
+    </>
+  )
+}
+
 function AskTab() {
   const p = useAiPanel()
   const [text, setText] = useState('')
@@ -102,26 +113,27 @@ function AskTab() {
         {p.messages.map(m => <Message key={m.id} m={m} />)}
         <Working />
       </div>
+      {DEMO && <DemoPrompts onPick={t => void p.send(t)} disabled={!!p.pending} />}
       {!p.canAsk && <p className={s.notice} role="status">Asking the AI needs the admin role.</p>}
       {p.canAsk && <LocalChip />}
       <div className={s.context} aria-label="What the question is about">
         <span className={s.ctxChip}>On: {p.page}</span>
         {p.item && <span className={`${s.ctxChip} ${s.ctxItem}`}>{p.item.title}<button type="button" onClick={p.clearItem} aria-label="Stop asking about this item">×</button></span>}
       </div>
-      {p.item && p.canAsk && !p.pending && (
+      {!DEMO && p.item && p.canAsk && !p.pending && (
         <div className={s.chips}>{ITEM_CHIPS.map(c => <button key={c} type="button" onClick={() => void p.send(c)}>{c}</button>)}</div>
       )}
       <div className={s.composer}>
         <textarea ref={box} rows={2} maxLength={7000} value={text} onChange={e => setText(e.target.value)} onKeyDown={onKey} disabled={!p.canAsk}
-          placeholder={p.item ? `Ask about ${p.item.title}...` : 'Ask the AI...'} aria-label="Your question" />
+          placeholder={DEMO ? 'Pick a suggested question, or type your own...' : p.item ? `Ask about ${p.item.title}...` : 'Ask the AI...'} aria-label="Your question" />
         <div className={s.composerRow}>
-          <label className={s.force}>
+          {!DEMO && <label className={s.force}>
             <span>Tier</span>
             <select value={p.force} onChange={e => p.setForce(e.target.value as 'auto' | Tier)} aria-label="Force a tier">
               <option value="auto">Automatic</option>
               {TIERS.map(t => <option key={t} value={t}>Always {tierWord(t)}</option>)}
             </select>
-          </label>
+          </label>}
           <button type="button" className={s.send} onClick={submit} disabled={!text.trim() || !!p.pending || !p.canAsk}>{p.pending ? 'Working...' : 'Ask'}</button>
         </div>
       </div>
@@ -131,7 +143,8 @@ function AskTab() {
 
 function Body({ onClose, onCollapse }: { onClose?: () => void; onCollapse?: () => void }) {
   const p = useAiPanel()
-  const tabs: Array<[PanelTab, string]> = [['ask', 'Ask'], ['assistant', 'Assistant']]
+  // The demo has only the Ask tab: the Assistant plans and deploys, which the demo cannot do.
+  const tabs: Array<[PanelTab, string]> = DEMO ? [['ask', 'Ask']] : [['ask', 'Ask'], ['assistant', 'Assistant']]
   return (
     <>
       <header className={s.head}>
@@ -143,8 +156,8 @@ function Body({ onClose, onCollapse }: { onClose?: () => void; onCollapse?: () =
         {onCollapse && <button type="button" className={s.iconBtn} onClick={onCollapse} aria-label="Fold the AI panel to the side"><Chevron dir="right" /></button>}
         {onClose && <button type="button" className={s.iconBtn} onClick={onClose} aria-label="Close the AI panel"><Chevron dir="down" /></button>}
       </header>
-      <SpendLine />
-      <div className={s.body}>{p.tab === 'ask' ? <AskTab /> : <AssistantChat />}</div>
+      {!DEMO && <SpendLine />}
+      <div className={s.body}>{p.tab === 'ask' || DEMO ? <AskTab /> : <AssistantChat />}</div>
     </>
   )
 }
@@ -169,8 +182,6 @@ function Grip({ width, onLive, onCommit }: { width: number; onLive: (w: number) 
 export function AiPanel() {
   const p = useAiPanel()
   const [live, setLive] = useState<number | null>(null)
-  if (DEMO) return null
-
   if (p.isPhone) {
     return (
       <>
