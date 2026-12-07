@@ -93,6 +93,8 @@ const HOST_RULES: Rule[] = [
   { re: /^(hue|philips-?hue)/i, kind: 'light', make: 'Philips Hue', label: 'Philips Hue bridge', strong: true },
   { re: /^(roomba|irobot|roborock|ecovacs)/i, kind: 'appliance', label: 'Robot vacuum', strong: true },
   { re: /^(ring|doorbell)[-_ ]/i, kind: 'camera', make: 'Ring', label: 'Ring doorbell or camera', strong: false },
+  { re: /camera|webcam|\bcam\b|doorbell/i, kind: 'camera', label: 'Camera', strong: false },
+  { re: /^watch$|[-_ ]watch\b|^watch[-_ ]/i, kind: 'watch', label: 'Watch', strong: false },
   { re: /^(cam|ipcam|camera|reolink|wyze|arlo|eufy|hikvision|dahua|amcrest|tapo[-_ ]?c)/i, kind: 'camera', label: 'Camera', strong: false },
   { re: /(^|[-_ ])(printer|laserjet|officejet|deskjet|pixma|envy|npi[0-9a-f]{6}|brn[0-9a-f]{6,}|epson[-_ ]?[a-z]{1,2}\d)/i, kind: 'printer', label: 'Printer', strong: true },
   { re: /(bravia|^lg-?(web)?os|webos|lgwebostv|^\[?tv\]?[-_ ]|^samsung[-_ ]?(tv|qled)|tizen|^[a-z]*tv-[0-9a-f]{4,}|androidtv|smarttv|vizio|hisense|tcl)/i, kind: 'tv', label: 'Smart TV', strong: false },
