@@ -174,7 +174,7 @@ export function identify(i: IdentifyInput): Identity {
 
   const suggest = !i.user?.name && needsName && nameFrom !== 'private' && nameFrom !== 'none' && !privateLast && name !== fallback
   return {
-    name, nameFrom, how, kind, kindGuess: kind ? kindGuess : false, os: os ?? null, make,
+    name, nameFrom, kind, kindGuess: kind ? kindGuess : false, os: os ?? null, make,
     privateMac, needsName, owner: i.user?.owner ?? null, room: i.user?.room ?? null,
     suggestion: suggest ? { name, kind } : null,
     how: noAddr(how),
