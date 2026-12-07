@@ -21,6 +21,12 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-07 — Guests: container memory now includes shared memory
+### Fixed
+- A container's RAM in the Guests list was too low whenever an app kept data in shared memory (a model loaded into shared memory is the usual case), because Proxmox leaves it out. The list now shows apps plus shared memory, and hovering the figure shows "apps, shared, cache".
+- Each node tile now shows the node's used RAM beside what its running guests hold, so the two can be compared.
+    - Technical: the figure is read from each running container's cgroup `memory.stat` over the node login, one read-only command per node, cached 15 s; without a node login the list keeps Proxmox's number. `memParts` on the guest list rows.
+
 ## 2026-12-07 — ASUS: every device on your Wi-Fi gets a real name
 ### New
 - The ASUS page no longer says "Unknown device". Each device shows the best name HyperProx can find, an icon for what it is, and one line saying how it knows. A guess is marked as a guess.

@@ -10,7 +10,7 @@ export interface VpnStatus {
 export interface GuestRow {
   vmid: number; type: GuestType; node: string; name: string; status: string
   template: boolean; lock: string | null
-  cpu: number; maxcpu: number; mem: number; maxmem: number; disk: number; maxdisk: number; uptime: number
+  cpu: number; maxcpu: number; mem: number; memParts?: { apps: number; shared: number; cache: number } | null; maxmem: number; disk: number; maxdisk: number; uptime: number
   tags: string[]; ip: string | null
   ha: { managed: boolean; state?: string; status?: string | null }
   gpu: { vendors: string[]; via: string[]; toggle: 'on' | 'off' | 'raw-only' | 'none' }

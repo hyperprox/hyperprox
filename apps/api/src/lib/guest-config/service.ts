@@ -33,6 +33,7 @@ import { maskConfig, isSecretKey, redactConfFile, redactText, redactValue, REDAC
 import { splitConf, rewriteRawLines, readScript, writeScript, parseRead, cleanupScript, rawLineAllowed, rawLineForm, addedSources, verifyScript, parseVerify, DEVICE_DIRS, sha256, type RawAllow, type SourceCheck } from './rawfile'
 import { gpuMajors } from './devices'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, guestLeftAloneReason } from '../guest-guard'
+import { MEM_SCRIPT, parseMemory, usedOf, type MemParts } from './memory'
 import { vpnStatuses, vpnStatusSource, type VpnStatusSource } from './vpn'
 import { auditBy } from '../http/request-actor'
 
@@ -76,6 +77,8 @@ export class GuestConfigRefusal extends Error {
 export const PREVIEW_TTL_MS = 10 * 60_000
 export const PREVIEW_CAP = 200
 export const INVENTORY_TTL_MS = 60_000
+/** How long a node's container memory read is reused. */
+export const MEM_TTL_MS = 15_000
 /** How often Portable GPU re-reads every node's devices for HA's note (a node login each); cache in between. */
 export const PORTABLE_REFRESH_MS = 15 * 60_000
 
@@ -163,6 +166,7 @@ export class GuestConfigService {
   private previews = new Map<string, Preview>()
   private applying = new Set<string>()
   private inv = new Map<string, { at: number; inv: NodeInventory }>()
+  private memCache = new Map<string, { at: number; parts: Map<number, MemParts> }>()
   private d: Required<Omit<GuestConfigDeps, 'vpn' | 'timeouts'>> & { vpn?: VpnStatusSource; timeouts: Required<NonNullable<GuestConfigDeps['timeouts']>> }
 
   constructor(deps: GuestConfigDeps) {
@@ -937,6 +941,25 @@ export class GuestConfigService {
 
   // ── the Infrastructure list ────────────────────────────────────────────────
 
+  /**
+   * Each running container's memory parts, read from its cgroup on the node (Proxmox's `mem` leaves shared memory
+   * out). One read-only command per node, cached for MEM_TTL_MS; a node with no login or a failed read is just
+   * absent, and the list keeps Proxmox's own figure for its containers.
+   */
+  async containerMemory(nodes: string[]): Promise<Map<string, Map<number, MemParts>>> {
+    const out = new Map<string, Map<number, MemParts>>()
+    await Promise.all(nodes.map(async node => {
+      const hit = this.memCache.get(node)
+      if (hit && this.d.now() - hit.at < MEM_TTL_MS) { out.set(node, hit.parts); return }
+      const r = await this.d.shell.run(node, MEM_SCRIPT, 10_000).catch(() => null)
+      if (!r || r.code !== 0 || !r.output) return
+      const parts = parseMemory(r.output)
+      this.memCache.set(node, { at: this.d.now(), parts })
+      out.set(node, parts)
+    }))
+    return out
+  }
+
   async overview() {
     const [res, haRes, haStatus] = await Promise.all([
       this.d.pve.get<any[]>('/cluster/resources?type=vm'),
@@ -950,6 +973,7 @@ export class GuestConfigService {
     // The GPU toggle state needs the guest's history: an "off" with nothing turned back on since.
     const states = new Map((await this.d.history.listGpu().catch(() => [] as GpuState[])).map(st => [st.guest, st]))
     const offs = guests.map((x, i) => { const k = gpuKey({ type: x.type, vmid: Number(x.vmid) }, configs[i] ?? {}); return !!(k && states.get(k)?.off) })
+    const memParts = await this.containerMemory([...new Set(guests.filter(x => x.type === 'lxc' && x.status === 'running').map(x => x.node as string))])
     const vpn = await vpnStatuses(guests.map(x => ({ node: x.node, type: x.type, vmid: Number(x.vmid), name: x.name })), this.d.vpn ?? vpnStatusSource())
     return guests.map((x, i) => {
       const cfg = configs[i] ?? {}
@@ -957,10 +981,11 @@ export class GuestConfigService {
       const ha = (haRes ?? []).find(r => r.sid === sid)
       const hs = (haStatus ?? []).find(r => r.sid === sid || r.id === `service:${sid}`)
       const gpu = configs[i] ? detectGpu(x.type, cfg, invs.get(x.node)) : { vendors: [], entries: [], rawCount: 0 }
+      const parts = x.type === 'lxc' && x.status === 'running' ? memParts.get(x.node)?.get(Number(x.vmid)) ?? null : null
       return {
         vmid: Number(x.vmid), type: x.type, node: x.node, name: x.name ?? str(cfg.hostname ?? cfg.name), status: x.status,
         template: Number(x.template ?? 0) === 1, lock: x.lock ?? null,
-        cpu: x.cpu ?? 0, maxcpu: x.maxcpu ?? 0, mem: x.mem ?? 0, maxmem: x.maxmem ?? 0, disk: x.disk ?? 0, maxdisk: x.maxdisk ?? 0, uptime: x.uptime ?? 0,
+        cpu: x.cpu ?? 0, maxcpu: x.maxcpu ?? 0, mem: parts ? usedOf(parts) : x.mem ?? 0, memParts: parts, maxmem: x.maxmem ?? 0, disk: x.disk ?? 0, maxdisk: x.maxdisk ?? 0, uptime: x.uptime ?? 0,
         tags: str(x.tags ?? cfg.tags).split(/[;, ]+/).filter(Boolean),
         ip: ipOf(x.type, cfg),
         ha: ha ? { managed: true, state: ha.state ?? 'started', status: hs?.status ?? hs?.state ?? null } : { managed: false },

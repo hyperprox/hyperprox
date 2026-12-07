@@ -16,7 +16,8 @@ import { API, type GuestRow } from '@/components/guest-config/types'
 import { useHaBadges } from '@/components/ha'
 import { ActionDialog } from '@/components/clusters/GuestActions'
 import { useClusters } from '@/lib/clusters'
-import { formatUptime } from '@/lib/utils'
+import { formatUptime, formatBytes } from '@/lib/utils'
+import { guestMemoryOn } from '@/components/guest-config/memory'
 import { Page, Panel, HudHeader, NodeTile, NodeTiles, Pill, styles, type StatChip } from '@/components/visual/kit'
 
 interface PVENode { node: string; status: string; maxcpu: number; maxmem: number; cpu?: number; mem?: number; disk?: number; maxdisk?: number; uptime?: number }
@@ -166,7 +167,7 @@ export default function InfrastructurePage() {
             const off = n.status !== 'online'
             return (
               <NodeTile key={n.node} name={n.node} state={off ? 'off' : 'ok'} cpu={Math.round((n.cpu ?? 0) * 100)} mem={n.maxmem && n.mem ? Math.round(n.mem / n.maxmem * 100) : 0}
-                sub={off ? 'offline' : `${n.maxcpu} threads · disk ${n.maxdisk ? Math.round((n.disk ?? 0) / n.maxdisk * 100) : 0}% · up ${formatUptime(n.uptime ?? 0)} · ${on} on · ${nr.length - on} off`}>
+                sub={off ? 'offline' : `${n.maxcpu} threads · disk ${n.maxdisk ? Math.round((n.disk ?? 0) / n.maxdisk * 100) : 0}% · RAM ${formatBytes(n.mem ?? 0, 0)} used, guests ${formatBytes(guestMemoryOn(nr, n.node), 0)} · up ${formatUptime(n.uptime ?? 0)} · ${on} on · ${nr.length - on} off`}>
                 <div className="flex flex-wrap justify-center gap-1.5">
                   {gpu && <Pill tone="violet">GPU</Pill>}
                   {n.node in nodePower && <Pill tone={nodePower[n.node] === null ? undefined : 'warn'} title="CPU package plus any discrete GPU. Drives, fans and PSU losses are not measured.">{nodePower[n.node] === null ? '— W' : `${Math.round(nodePower[n.node]!)} W`}</Pill>}

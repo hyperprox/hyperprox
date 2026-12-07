@@ -6,6 +6,7 @@
 import { useRef, useState } from 'react'
 import { PopPanel } from '@/components/Popover'
 import { formatBytes, formatUptime } from '@/lib/utils'
+import { memoryTitle } from './memory'
 import { PreviewDialog } from './PreviewDialog'
 import { VENDOR_LABEL, type GuestRow, type VpnStatus } from './types'
 import { styles } from '@/components/visual/kit'
@@ -133,7 +134,7 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
                   </td>
                   <td className="font-mono text-xs" style={{ color: 'var(--text-dim)' }}>{r.node}</td>
                   <td><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{running ? `${Math.round(r.cpu * 100)}%` : '—'} <span style={{ color: 'var(--text-faint)' }}>/{r.maxcpu}c</span></div>{running && <MiniBar pct={r.cpu * 100} />}</td>
-                  <td><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{running ? formatBytes(r.mem, 0) : '—'} <span style={{ color: 'var(--text-faint)' }}>/{formatBytes(r.maxmem, 0)}</span></div>{running && <MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} />}</td>
+                  <td title={memoryTitle(r)}><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{running ? formatBytes(r.mem, 0) : '—'} <span style={{ color: 'var(--text-faint)' }}>/{formatBytes(r.maxmem, 0)}</span></div>{running && <MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} />}</td>
                   <td><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{formatBytes(r.maxdisk, 0)}</div>{r.disk > 0 && <MiniBar pct={pct(r.disk, r.maxdisk)} />}</td>
                   <td className="font-mono text-[11px]" style={{ color: 'var(--text-dimmer)' }}>{r.uptime ? formatUptime(r.uptime) : '—'}</td>
                   <td className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{r.ip ?? '—'}</td>
@@ -165,7 +166,7 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
               {running && (
                 <div className="grid grid-cols-3 gap-2 font-mono text-[10px]" style={{ color: 'var(--text-dimmer)' }}>
                   <div>CPU {Math.round(r.cpu * 100)}%<MiniBar pct={r.cpu * 100} /></div>
-                  <div>RAM {pct(r.mem, r.maxmem)}%<MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} /></div>
+                  <div title={memoryTitle(r)}>RAM {pct(r.mem, r.maxmem)}%<MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} /></div>
                   <div>Disk {r.disk ? `${pct(r.disk, r.maxdisk)}%` : formatBytes(r.maxdisk, 0)}{r.disk > 0 && <MiniBar pct={pct(r.disk, r.maxdisk)} />}</div>
                 </div>
               )}

@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation'
 import { apiJson } from '@/lib/api'
 import { isUpid, taskWords, upidNode, waitForTask, type TaskStatus } from '@/lib/pve-task'
 import { formatBytes, formatUptime } from '@/lib/utils'
+import { memoryTitle } from './memory'
 import { ReconfirmModal } from '@/components/vault/ReconfirmModal'
 import { GhostButton, Modal, Notice, PrimaryButton, BusyNote, INPUT, LABEL } from '@/components/vault/ui'
 import { hasBindMount } from '@/lib/guest-mounts'
@@ -146,7 +147,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
         ].map(([l, v, p]) => (
           <div key={l as string} className="rounded-md border p-3" style={{ borderColor: 'var(--border-dim)', background: 'var(--ground-deep)' }}>
             <div className="font-mono uppercase" style={{ fontSize: 10, letterSpacing: '0.14em', color: 'var(--text-dimmer)' }}>{l}</div>
-            <div className="text-sm mt-1" style={{ color: 'var(--text-bright)' }}>{v}</div>
+            <div className="text-sm mt-1" style={{ color: 'var(--text-bright)' }} title={l === 'Memory' ? memoryTitle(row) : undefined}>{v}</div>
             {p !== null && <div className="mt-2"><MiniBar pct={p as number} muted={l === 'Memory' && row.type === 'qemu'} /></div>}
           </div>
         ))}
