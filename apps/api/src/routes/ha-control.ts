@@ -49,6 +49,8 @@ export function productionHAControl(): HAControlService {
 /** For tests: the service the routes use. */
 export function setHAControlService(s: HAControlService | null): void { service = s }
 function svc(): HAControlService { return service ?? (service = productionHAControl()) }
+/** The same service, for the read-only lookups other plug-ins make (ASUS device names). */
+export const haControlService = svc
 function store(): InstanceStore { return svc().instances }
 
 /** On a remote cluster's page, the cluster whose houses this request may reach. */

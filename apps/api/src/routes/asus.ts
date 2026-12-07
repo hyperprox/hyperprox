@@ -29,6 +29,9 @@ import { findAsusRouters } from '../lib/asus/detect'
 import { addressLike } from '../lib/asus/parse'
 import { actorOf, auditBy } from '../lib/http/request-actor'
 import { sendRefusal } from '../lib/failure'
+import { identityKit } from './asus-identity'
+import { cleanNaming, InputError } from '../lib/asus/identify/store'
+import { pendingSuggestions, withoutRaw } from '../lib/asus/identify/enrich'
 
 declare module 'fastify' {
   interface FastifyRequest { asusHandled?: boolean }
@@ -128,7 +131,9 @@ export const asusRoutes: FastifyPluginAsync = async (fastify) => {
       const m = await svc().instances.get(req.params.iid)
       const named = m ? { name: view(m, isViewer(req)).name, phrase: view(m, isViewer(req)).phrase } : {}
       const managed = await svc().meshManaged(r).catch(() => ({}))
-      return { success: true, data: { ok: true, ...named, managed, reading: isViewer(req) ? viewerReading(r) : r, lastAction: actionFor(req.params.iid, isViewer(req)) } }
+      // The best identity for every device (never fails the reading), then what the role may see.
+      const full = await identityKit().enrich(r, req.params.iid).catch(() => withoutRaw(r))
+      return { success: true, data: { ok: true, ...named, managed, reading: isViewer(req) ? viewerReading(full) : full, lastAction: actionFor(req.params.iid, isViewer(req)) } }
     } catch (e: any) {
       if (e instanceof AsusRefusal && (e.status === 404 || e.status === 429)) return fail(reply, e)
       const known = e instanceof AsusRefusal || e instanceof AsusUnreachableError || e instanceof AsusLoginError
@@ -143,6 +148,55 @@ export const asusRoutes: FastifyPluginAsync = async (fastify) => {
       const { meta, pinnedNow } = await svc().adoptMeshNode(req.params.iid, req.params.key, actorOf(req))
       await auditCredentialUse('asus.instance.adopt', `asus:${meta.id}`, { ...auditBy(actorOf(req)), name: meta.name, model: meta.model, from: req.params.iid, pinned: pinnedNow })
       return reply.status(201).send({ success: true, data: { ...view(meta, false), pinnedNow } })
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // Name a device (operator, confirmed in the page). The page names it by the opaque `key` its reading carries; the MAC
+  // is found here, so it never has to leave the server. Saved in HyperProx's own store, never on the router.
+  fastify.post<P & { Body: { key?: unknown; name?: unknown; kind?: unknown; owner?: unknown; room?: unknown } }>('/instances/:iid/devices/name', async (req, reply) => {
+    try {
+      const b = req.body ?? {}
+      const dev = (await svc().reading(req.params.iid, { actor: actorOf(req) })).devices.find(d => d.key === b.key)
+      if (!dev?.mac) return sendRefusal(reply, 404, 'no_device', 'That device is not on this router now.')
+      const v = cleanNaming(b)
+      const rec = identityKit().store.set(dev.mac, v, actorOf(req).email || 'someone')
+      await auditCredentialUse('asus.device.name', `asus:${req.params.iid}`, { ...auditBy(actorOf(req)), name: rec.name, kind: rec.kind, room: rec.room, owner: rec.owner })
+      return { success: true, data: { name: rec.name } }
+    } catch (e) { if (e instanceof InputError) return sendRefusal(reply, 400, e.code, e.message); return fail(reply, e) }
+  })
+
+  // Go back to the best automatic name for a device.
+  fastify.post<P & { Body: { key?: unknown } }>('/instances/:iid/devices/forget', async (req, reply) => {
+    try {
+      const dev = (await svc().reading(req.params.iid, { actor: actorOf(req) })).devices.find(d => d.key === (req.body ?? {}).key)
+      if (!dev?.mac) return sendRefusal(reply, 404, 'no_device', 'That device is not on this router now.')
+      identityKit().store.forget(dev.mac)
+      await auditCredentialUse('asus.device.forget', `asus:${req.params.iid}`, { ...auditBy(actorOf(req)) })
+      return { success: true }
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // Save every suggested name at once (or just the devices whose keys are given). Only devices nobody has named.
+  fastify.post<P & { Body: { keys?: unknown } }>('/instances/:iid/devices/accept', async (req, reply) => {
+    try {
+      const keys = Array.isArray(req.body?.keys) ? new Set((req.body!.keys as unknown[]).filter((k): k is string => typeof k === 'string').slice(0, 500)) : undefined
+      const r = await svc().reading(req.params.iid, { actor: actorOf(req) })
+      const kit = identityKit()
+      const list = pendingSuggestions(r, await kit.sources.read().catch(() => null), kit.store, keys)
+      const n = kit.store.setMany(list, actorOf(req).email || 'someone')
+      await auditCredentialUse('asus.device.accept', `asus:${req.params.iid}`, { ...auditBy(actorOf(req)), saved: n })
+      return { success: true, data: { saved: n } }
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // Probing is a per-network switch, off until an admin turns it on (admin, confirmed).
+  fastify.post<P & { Body: { probing?: unknown } }>('/instances/:iid/identify-settings', async (req, reply) => {
+    try {
+      if (typeof req.body?.probing !== 'boolean') return sendRefusal(reply, 400, 'bad_input', 'Say whether probing is on or off.')
+      if (!(await svc().instances.get(req.params.iid))) return sendRefusal(reply, 404, 'no_instance', 'No such router.')
+      identityKit().store.setProbing(req.params.iid, req.body.probing, actorOf(req).email || 'someone')
+      await auditCredentialUse('asus.identify.probing', `asus:${req.params.iid}`, { ...auditBy(actorOf(req)), probing: req.body.probing })
+      return { success: true, data: { probing: req.body.probing } }
     } catch (e) { return fail(reply, e) }
   })
 

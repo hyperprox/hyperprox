@@ -195,7 +195,7 @@ test('client list: wired and per-band Wi-Fi, signal bars, online time, names fal
   assert.equal(offline, 1)
   assert.equal(online.length, 3)
   const by = Object.fromEntries(online.map(d => [d.mac, d]))
-  assert.deepEqual({ ...by['00:00:5E:00:53:01'], key: '' }, { key: '', name: 'Desk PC', ip: '10.9.8.20', mac: '00:00:5E:00:53:01', vendor: 'Example Corp', connection: 'wired', band: null, rssi: null, bars: null, onlineSec: null })
+  assert.deepEqual({ ...by['00:00:5E:00:53:01'], key: '', raw: undefined }, { key: '', raw: undefined, name: 'Desk PC', ip: '10.9.8.20', mac: '00:00:5E:00:53:01', vendor: 'Example Corp', connection: 'wired', band: null, rssi: null, bars: null, onlineSec: null })
   assert.equal(by['00:00:5E:00:53:02'].name, 'tablet', 'no nickname: the router\'s name')
   assert.equal(by['00:00:5E:00:53:02'].band, '2.4 GHz')
   assert.equal(by['00:00:5E:00:53:02'].bars, 4)
@@ -204,6 +204,7 @@ test('client list: wired and per-band Wi-Fi, signal bars, online time, names fal
   assert.equal(by['00:00:5E:00:53:03'].band, '5 GHz')
   assert.equal(by['00:00:5E:00:53:03'].bars, 2)
   assert.equal(by['00:00:5E:00:53:03'].onlineSec, 2 * 86400 + 3 * 3600 + 4 * 60 + 5)
+  assert.equal(by['00:00:5E:00:53:01'].raw?.nick, 'Desk PC', 'the router\'s own fields are kept for the identity step')
   for (const d of online) {
     assert.match(d.key, /^d[0-9a-f]{16}$/)
     assert.ok(!d.key.toLowerCase().includes('5e0053'), 'the key says nothing about the MAC')

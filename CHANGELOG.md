@@ -21,6 +21,15 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-07 — ASUS: every device on your Wi-Fi gets a real name
+### New
+- The ASUS page no longer says "Unknown device". Each device shows the best name HyperProx can find, an icon for what it is, and one line saying how it knows. A guess is marked as a guess.
+- Names come from, best first: a name you gave it, the name the router's DHCP lease holds, the ASUS router's own client list, Home Assistant, Plex and Tautulli, and what the device's software and maker say it is. The maker comes from a complete built-in copy of the IEEE registry, so nothing is looked up online.
+- A phone or laptop with a private Wi-Fi address now says so, is matched on its software and host name where it gives them, and is offered for naming instead of being left blank.
+- Every card has **Name this device**: a name, what it is, whose it is and which room. It is kept in HyperProx only and recorded in the audit log. A new **Unnamed devices** filter lists what still needs a name, and **Accept suggested names** saves the guesses in one go.
+- Probing is off by default, and an admin can turn it on per network. About once a day and one device at a time, it asks each new device for its name. It never logs in or changes anything. When it is off, the page says what it would add.
+    - Technical: `lib/asus/identify`, `routes/asus-identity.ts`; names in `data/asus-device-names.json`; `POST /api/plugins/asus/instances/:iid/devices/{name,accept,forget}` (operator, confirmed) and `.../identify-settings` (admin, confirmed). The registry is `scripts/build-oui.mjs`.
+
 ## 2026-12-03 — Plex: HyperProx notices when plex.tv loses your server
 ### New
 - The Plex page now checks that plex.tv still lists your server as a server. If another app overwrote its record (Home Assistant's Plex integration once did, which hid the server from the Plex website while apps that remembered its address kept working), the page says so in plain words, and you get a warning in your notification channels within minutes instead of days.

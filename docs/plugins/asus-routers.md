@@ -37,10 +37,11 @@ firmware (stock or Merlin), uptime, CPU and RAM. Under it:
   the router says a firmware update is available. On a unit that leads an AiMesh network it also names
   any node that is offline, any node whose wireless link to the mesh is at -75 dBm or weaker, and any
   node with a firmware update waiting. HyperProx does not install firmware; do that on the router.
-- **Connected devices**: every device online now with its name, how it connects (wired or the Wi-Fi
-  band), its signal as bars and dBm, and how long it has been on Wi-Fi. You can filter by wired or by
-  band. Operators and admins also see each device's address and MAC; viewers never see MACs or
-  addresses.
+- **Connected devices**: every device online now with its best name, an icon for what it is, one line
+  saying how HyperProx knows (and **guess** when it is one), how it connects (wired or the Wi-Fi band),
+  its signal as bars and dBm, and how long it has been on Wi-Fi. You can filter by wired, by band, or
+  by **Unnamed devices**. Operators and admins also see each device's address and MAC; viewers never see
+  MACs or addresses. See **Who is each device** below.
 - **Reboot** (admins): needs a confirmation and the router's name typed. API tokens can
   never use it, and each router (and each person) gets at most three reboots an hour. Every attempt is in the audit log, and a
   notification goes to your channels. Afterwards HyperProx reads the router again and records whether it
@@ -48,6 +49,40 @@ firmware (stock or Merlin), uptime, CPU and RAM. Under it:
 - **Details**: the same readings as plain tables.
 
 The page reads the router every 10 seconds while you have it open.
+
+**Who is each device.** Phones, tablets and laptops use a made-up "private Wi-Fi address" on each
+network, so the router often knows them only by a MAC address with no maker. HyperProx puts every clue
+together, best first, and shows the best name it can with a plain "how we know" line (press **How we
+know** on a card for what each source said):
+
+1. a name you gave it (saved in HyperProx only, by the device's address);
+2. a real host name: the DHCP lease on a connected MikroTik router (host name, client id, and the
+   vendor class the device's software sends), then the ASUS client list's nickname and name;
+3. what other connections call it: a Home Assistant device tracker, or a Plex or Tautulli player;
+4. what its software and maker say it is, marked **guess** unless the evidence is solid: the DHCP vendor
+   class (for example Android or Windows), the ASUS router's own device labels, host-name patterns
+   (Galaxy, iPhone, DESKTOP, ESP, Chromecast...), and the maker from a bundled copy of the whole IEEE
+   registry (MA-L, MA-M and MA-S, about 54,000 blocks; nothing is downloaded);
+5. only then a plain label: the maker alone, or "Private Wi-Fi address (phone, tablet or laptop)" for a
+   made-up address.
+
+Every card has **Name this device** (operators and admins): a name, a type, and optionally whose it is
+and which room. It is confirmed in the page, recorded in the audit log, kept in HyperProx's own store
+(`data/asus-device-names.json`) and never written to the router or the device. A name you give always wins, and
+**Use the automatic name** goes back. The **Unnamed devices** filter lists what still needs a name, and
+**Accept suggested names** saves the guesses for the ones that have one (it never overwrites a name you
+gave). A private address can change per network, so tie the name to the device's host name when it has one.
+
+HyperProx only reads for this: the router's lease list, the ASUS client list, Home Assistant's device
+trackers and Plex's players. Each is optional; the panel under the list says which answered.
+
+**Probing** (off by default, per network, admins): when switched on for a network, about once a day and
+one device at a time HyperProx asks each new device for its name: one mDNS query, one SSDP search and
+its description file, one NetBIOS name query, and the title and server banner of the web page on ports
+80, 8080, 443 and 8443 (and the certificate's name). It never logs in, scans ports or changes anything,
+never probes a Home Assistant host, and caches answers by MAC. When it is off, the panel says what it
+would add. See [asus-device-identity.md](../asus-device-identity.md) for the DHCP option-55 fingerprint, which
+needs one line on the router and is not done by HyperProx.
 
 **Access points and AiMesh.** HyperProx reads how each unit is used (router, access point, repeater,
 media bridge, AiMesh node, and whether it leads an AiMesh network) and shows it in the header. Only a

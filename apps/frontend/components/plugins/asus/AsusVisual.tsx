@@ -14,12 +14,17 @@ import { useState } from 'react'
 import { Icon, duration, niceMax, type StatChip } from '@/components/visual/kit'
 import a from './asus.module.css'
 import { reasonAdvice } from './logic'
+import { KindIcon, NameForm, SourcesPanel, type Identity, type IdentifyInfo } from './DeviceNaming'
+import { IN_PAGE } from '@/lib/confirm-bus'
+import { apiJson } from '@/lib/api'
+import { GhostButton, Notice } from '@/components/vault/ui'
 
 export interface Band { unit: number; label: string; ssid: string | null; channel: string | null; widthMhz: number | null; enabled: boolean; clients: number }
 export interface Device {
   key: string; name: string; ip: string | null; mac: string | null; vendor: string | null
   connection: 'wired' | 'wifi'; band: string | null; rssi: number | null; bars: number | null; onlineSec: number | null
   node?: string | null
+  identity?: Identity
 }
 export interface MeshNode {
   key: string; name: string; model: string | null; firmware: string | null; update: string | null; main: boolean; online: boolean
@@ -42,6 +47,7 @@ export interface Reading {
   /** Absent from an API older than the mesh view. */
   mesh?: MeshNode[]
   devices: Device[]
+  identify?: IdentifyInfo
   offlineKnown: number
   health: { level: 'good' | 'attention'; reasons: string[] }
   missing: string[]
@@ -177,37 +183,81 @@ function Signal({ d }: { d: { bars: number | null; rssi: number | null } }) {
   )
 }
 
-export function DeviceList({ devices, bands, offline }: { devices: Device[]; bands: Band[]; offline: number }) {
+export function DeviceList({ devices, bands, offline, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
   const [filter, setFilter] = useState<string>('all')
-  const kinds = ['all', 'wired', ...bands.map(b => b.label)]
-  const count = (k: string) => (k === 'all' ? devices.length : k === 'wired' ? devices.filter(d => d.connection === 'wired').length : devices.filter(d => d.band === k).length)
-  const shown = devices.filter(d => filter === 'all' || (filter === 'wired' ? d.connection === 'wired' : d.band === filter))
+  const [naming, setNaming] = useState<Device | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
+  const unnamed = devices.filter(d => d.identity?.needsName)
+  const kinds = ['all', ...(info ? ['unnamed'] : []), 'wired', ...bands.map(b => b.label)]
+  const count = (k: string) => (k === 'all' ? devices.length : k === 'unnamed' ? unnamed.length : k === 'wired' ? devices.filter(d => d.connection === 'wired').length : devices.filter(d => d.band === k).length)
+  const shown = devices.filter(d => filter === 'all' || (filter === 'unnamed' ? d.identity?.needsName : filter === 'wired' ? d.connection === 'wired' : d.band === filter))
+  const canName = !!operator && !!routerId
+  const acceptAll = async () => {
+    const r = await apiJson<{ data: { saved: number } }>(`/api/plugins/asus/instances/${routerId}/devices/accept`, 'POST', { keys: shown.filter(d => d.identity?.needsName && d.identity.suggestion).map(d => d.key) }, IN_PAGE)
+    setNote(r.ok ? { text: `Saved ${r.body!.data.saved} suggested name${r.body!.data.saved === 1 ? '' : 's'}. Rename any of them from its card.`, ok: true } : { text: r.error ?? 'That did not work.', ok: false })
+    if (r.ok) onChanged?.()
+  }
+  const suggestible = shown.filter(d => d.identity?.needsName && d.identity.suggestion).length
   return (
     <>
       <div className={a.filters} role="group" aria-label="Show devices">
-        {kinds.filter(k => k === 'all' || count(k) > 0).map(k => (
-          <button key={k} type="button" aria-pressed={filter === k} onClick={() => setFilter(k)}>{k === 'all' ? 'All' : k === 'wired' ? 'Wired' : k} {count(k)}</button>
+        {kinds.filter(k => k === 'all' || k === 'unnamed' || count(k) > 0).map(k => (
+          <button key={k} type="button" aria-pressed={filter === k} onClick={() => setFilter(k)}>{k === 'all' ? 'All' : k === 'unnamed' ? 'Unnamed devices' : k === 'wired' ? 'Wired' : k} {k === 'unnamed' ? `(${count(k)})` : count(k)}</button>
         ))}
       </div>
-      {shown.length === 0 ? <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No devices here right now.</p> : (
+      {note && <Notice kind={note.ok ? 'info' : 'error'}>{note.text}</Notice>}
+      {canName && filter === 'unnamed' && suggestible > 0 && (
+        <p className="mb-3 text-sm" style={{ color: 'var(--text-soft)' }}>
+          {suggestible} of these {suggestible === 1 ? 'has' : 'have'} a suggested name (a guess from what the device and its maker say). <GhostButton type="button" onClick={() => void acceptAll()}>Accept suggested names ({suggestible})</GhostButton>
+        </p>
+      )}
+      {shown.length === 0 ? <p className="text-sm" style={{ color: 'var(--text-muted)' }}>{filter === 'unnamed' ? 'Every device has a name. Nothing to do here.' : 'No devices here right now.'}</p> : (
         <ul className={a.devices} aria-label="Connected devices">
-          {shown.map(d => (
-            <li key={d.key} className={a.device}>
-              <span className={a.devName}>{d.name}</span>
-              <span className={a.via} data-wired={String(d.connection === 'wired')}>{d.connection === 'wired' ? 'wired' : d.band ?? 'Wi-Fi'}</span>
-              <span className={a.devMeta}>
-                <Signal d={d} />
-                {d.node && <span>on {d.node}</span>}
-                {d.onlineSec !== null && <span>online {duration(d.onlineSec)}</span>}
-                {d.ip && <span>{d.ip}</span>}
-                {d.mac && <span>{d.mac}</span>}
-                {d.vendor && d.vendor !== d.name && <span>{d.vendor}</span>}
-              </span>
-            </li>
-          ))}
+          {shown.map(d => {
+            const id = d.identity
+            const guessed = !!id && (id.nameFrom === 'fingerprint' || id.nameFrom === 'maker' || id.nameFrom === 'private')
+            return (
+              <li key={d.key} className={a.device} data-unnamed={String(!!id?.needsName)}>
+                <span className={a.devHead}>
+                  <KindIcon kind={id?.kind ?? null} guess={id ? id.kindGuess : true} />
+                  <span className={a.devTitle}>
+                    <span className={a.devName}>{d.name}{guessed && <small className={a.guess}> guess</small>}</span>
+                    {id && <span className={a.how}>{id.how}</span>}
+                  </span>
+                </span>
+                <span className={a.via} data-wired={String(d.connection === 'wired')}>{d.connection === 'wired' ? 'wired' : d.band ?? 'Wi-Fi'}</span>
+                <span className={a.devMeta}>
+                  <Signal d={d} />
+                  {d.node && <span>on {d.node}</span>}
+                  {d.onlineSec !== null && <span>online {duration(d.onlineSec)}</span>}
+                  {id?.room && <span>{id.room}</span>}
+                  {id?.owner && <span>{id.owner}</span>}
+                  {id?.os && <span>{id.os}</span>}
+                  {d.ip && <span>{d.ip}</span>}
+                  {d.mac && <span>{d.mac}</span>}
+                  {d.vendor && d.vendor !== d.name && <span>{d.vendor}</span>}
+                </span>
+                {id && (
+                  <span className={a.devActions}>
+                    {canName && <button type="button" className={a.nameBtn} onClick={() => setNaming(d)}>{id.nameFrom === 'you' ? 'Rename' : id.needsName ? 'Name this device' : 'Rename'}</button>}
+                    <button type="button" className={a.moreBtn} aria-expanded={open === d.key} onClick={() => setOpen(open === d.key ? null : d.key)}>How we know</button>
+                  </span>
+                )}
+                {id && open === d.key && (
+                  <ul className={a.evidence} aria-label={`What each source said about ${d.name}`}>
+                    {id.sources.length === 0 ? <li>Nothing the router or HyperProx can see identifies it.</li> : id.sources.map((s, i) => <li key={i}><b>{s.source}</b> {s.said}</li>)}
+                    {id.needsName && !canName && <li>An operator can name it.</li>}
+                  </ul>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
       {offline > 0 && <p className="mt-3 text-sm" style={{ color: 'var(--text-dimmer)' }}>The router also remembers {offline} device{offline === 1 ? '' : 's'} that {offline === 1 ? 'is' : 'are'} not online now.</p>}
+      {info && routerId && <SourcesPanel info={info} routerId={routerId} admin={!!admin} onChanged={() => onChanged?.()} />}
+      {naming && routerId && <NameForm routerId={routerId} deviceKey={naming.key} current={{ name: naming.name, identity: naming.identity }} onClose={() => setNaming(null)} onSaved={() => onChanged?.()} />}
     </>
   )
 }

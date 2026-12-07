@@ -31,6 +31,12 @@ export interface AsusBand {
   clients:  number
 }
 
+/** The ASUS client list's own words about one device, kept for the identity step (never sent to a page). */
+export interface AsusRaw {
+  name: string | null; nick: string | null; vendor: string | null
+  type: string | null; dpiType: string | null; dpiDevice: string | null; isPrinter: boolean
+}
+
 export interface AsusDevice {
   /** Stable for this process, opaque: never derived reversibly from the MAC. */
   key:        string
@@ -47,6 +53,10 @@ export interface AsusDevice {
   onlineSec:  number | null
   /** The AiMesh unit it is connected to, when the router leads a mesh. */
   node?:      string | null
+  /** The router's own fields for it; read by lib/asus/identify and removed before the reading is sent. */
+  raw?:       AsusRaw
+  /** The best identity known (lib/asus/identify/enrich.ts): where the name came from, what it is, whether it is a guess. */
+  identity?:  import('./identify/enrich').DeviceIdentity
 }
 
 /** One unit of an AiMesh network, as the main unit reports it (get_cfg_clientlist). */
@@ -106,6 +116,8 @@ export interface AsusReading {
   /** The AiMesh network when this unit leads one (main first), otherwise empty. */
   mesh:         MeshNode[]
   devices:      AsusDevice[]
+  /** What the identity step learned across the devices (lib/asus/identify/enrich.ts); absent until it has run. */
+  identify?:    import('./identify/enrich').IdentifyInfo
   /** Devices the router remembers that are not online now. */
   offlineKnown: number
   health:       { level: HealthLevel; reasons: string[] }
@@ -362,6 +374,7 @@ export function parseClients(v: unknown, instanceId: string, bands: Array<Pick<A
       band, rssi: rssi !== null && rssi < 0 ? rssi : null,
       bars: barsOf(rssi),
       onlineSec: wl > 0 ? connectSeconds(c.wlConnectTime) : null,
+      raw: { name: str(c.name, 60), nick: str(c.nickName, 60), vendor: str(c.vendor, 60), type: str(c.type, 4), dpiType: str(c.dpiType, 60), dpiDevice: str(c.dpiDevice, 60), isPrinter: str(c.isPrinter, 2) === '1' },
       ...(nodeByMac.size ? { node: nodeByMac.get(String(c.amesh_papMac ?? '').toUpperCase()) ?? mainNode } : {}),
     })
   }
@@ -623,7 +636,7 @@ export function viewerReading(r: AsusReading): AsusReading {
     wan: { ...r.wan, ip: null, gateway: null },
     uplink: r.uplink ? { gateway: null } : null,
     mesh: r.mesh.map(m => ({ ...m, ip: null, name: addressLike(m.name) ? 'AiMesh node' : m.name })),
-    devices: r.devices.map(d => ({ ...d, name: addressLike(d.name) ? 'Unnamed device' : d.name, ...(d.node !== undefined ? { node: d.node && addressLike(d.node) ? 'AiMesh node' : d.node } : {}), vendor: d.vendor && addressLike(d.vendor) ? null : d.vendor, ip: null, mac: null })),
+    devices: r.devices.map(({ raw: _raw, ...d }) => ({ ...d, name: addressLike(d.name) ? 'Unnamed device' : d.name, ...(d.node !== undefined ? { node: d.node && addressLike(d.node) ? 'AiMesh node' : d.node } : {}), vendor: d.vendor && addressLike(d.vendor) ? null : d.vendor, ip: null, mac: null })),
   }
 }
 

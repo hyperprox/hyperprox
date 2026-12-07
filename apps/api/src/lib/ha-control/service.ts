@@ -184,6 +184,35 @@ export class HAControlService {
     return out
   }
 
+  /**
+   * Read-only: every house's device-tracker states (what the router integrations and the phone apps report: a name, and
+   * often a MAC and an address), for naming the devices a router lists. Null when no house is set up; a house that cannot be
+   * asked adds nothing.
+   */
+  async deviceTrackers(): Promise<HAState[] | null> {
+    const list = await this.d.store.list().catch(() => [] as InstanceMeta[])
+    let any = false
+    const out: HAState[] = []
+    for (const m of list) {
+      try {
+        const c = await this.d.store.connection(m.id)
+        if (!c) continue
+        any = true
+        for (const st of await this.d.clientFor(c).states()) if (typeof st?.entity_id === 'string' && st.entity_id.startsWith('device_tracker.')) out.push(st)
+      } catch { /* this house cannot be asked: it adds nothing */ }
+    }
+    return any ? out : null
+  }
+
+  /** The host names of every house, so a probe can never be pointed at one. */
+  async houseHosts(): Promise<string[]> {
+    const out: string[] = []
+    for (const m of await this.d.store.list().catch(() => [] as InstanceMeta[])) {
+      try { const c = await this.d.store.connection(m.id); if (c) out.push(new URL(c.url).hostname) } catch { /* skip */ }
+    }
+    return out
+  }
+
   clusterOf(m: InstanceMeta): ClusterRef | null {
     return m.clusterId && this.d.cluster ? this.d.cluster(m.clusterId) : null
   }

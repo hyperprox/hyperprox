@@ -188,7 +188,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
           )}
 
           <Panel title="Connected devices" sub={`${r.devices.length} online${operator ? '' : ' · MACs and addresses for operators'}`}>
-            <DeviceList devices={r.devices} bands={r.bands} offline={r.offlineKnown} />
+            <DeviceList devices={r.devices} bands={r.bands} offline={r.offlineKnown} info={r.identify} routerId={n.id} operator={operator} admin={admin} onChanged={() => void load(true)} />
           </Panel>
 
           {admin && (

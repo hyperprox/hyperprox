@@ -231,6 +231,10 @@ const DNS_RECONFIRM = /^\/api\/plugins\/(pihole|adguard)\/instances(\/[^/]+(\/se
 // The diagnostics read (raw, redacted router answers): admin even though it is a GET, not re-confirmed, so an admin's
 // API token may call it. It only reads.
 const ASUS_DIAGNOSTICS = /^\/api\/plugins\/asus\/instances\/[^/]+\/diagnostics$/
+// Naming a device a router lists (routes/asus.ts): operator, confirmed in the page (so an API token cannot). Turning
+// probing on for a network is admin and confirmed too: it sends gentle identification packets to the devices on it.
+const ASUS_DEVICE_NAME = /^\/api\/plugins\/asus\/instances\/[^/]+\/devices\/(name|accept|forget)$/
+const ASUS_IDENTIFY_SETTINGS = /^\/api\/plugins\/asus\/instances\/[^/]+\/identify-settings$/
 const ASUS_RECONFIRM = /^\/api\/plugins\/asus\/instances(\/(?!probe-certificate$)[^/]+(\/actions|\/mesh\/[^/]+\/adopt)?)?$/
 // Plex clear-out and Library (routes/plex-clearout.ts). The lists are a read (viewer). Previewing a removal is
 // operator; removing (through Sonarr, Radarr or Plex itself) deletes files, so it is operator with an in-page confirmation, which keeps API
@@ -570,6 +574,7 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'POST' && POWER.test(p)) return 'operator'
   if (m === 'POST' && HA_CONTROL_ACT.test(p)) return 'operator'
   if (m === 'POST' && QNAP_ACT.test(p)) return 'operator'
+  if (m === 'POST' && ASUS_DEVICE_NAME.test(p)) return 'operator'
   if (m === 'POST' && DNS_ACT.test(p)) return 'operator'
   if (m === 'POST' && PLEX_CLEAROUT_ACT.test(p)) return 'operator'
   if (m === 'POST' && PLEX_IDENTITY_ACT.test(p)) return 'operator'
@@ -655,6 +660,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (QNAP_RECONFIRM.test(p)) return true
   if (DNS_RECONFIRM.test(p)) return true
   if (ASUS_RECONFIRM.test(p)) return true
+  if (m === 'POST' && (ASUS_DEVICE_NAME.test(p) || ASUS_IDENTIFY_SETTINGS.test(p))) return true
   if (PBS_RECONFIRM.test(p)) return true
   if (PBS_MANAGE_RECONFIRM.test(p)) return true
   if ((m === 'POST' || m === 'PUT') && PBS_BACKUPS_RECONFIRM.test(p)) return true
