@@ -68,11 +68,43 @@ export const PLEX_NOTE = 'Removed from disk by Plex. If something else downloads
 export const PLEX_DELETION_OFF = 'Plex is not allowing deletions. Turn it on in Plex: Settings → Server → Library → Allow media deletion.'
 export const STREAMING = 'Someone is watching this right now, so it is left alone.'
 
+/** An error whose message is already plain words and is shown as it is. */
+export class PlainFailure extends Error { constructor(m: string) { super(m); this.name = 'PlainFailure' } }
+
 export class RemoveRefusal extends Error {
   constructor(message: string, readonly status = 400, readonly code = 'refused') { super(message); this.name = 'RemoveRefusal' }
 }
 
 const SLOW = 60_000
+
+/** The folder or file Plex holds for an item, for the words below (never required). */
+function plexPathOf(m: any): string | null {
+  const loc = m?.Location?.[0]?.path
+  if (typeof loc === 'string' && loc) return loc
+  const f = m?.Media?.[0]?.Part?.[0]?.file
+  return typeof f === 'string' && f ? f : null
+}
+
+/**
+ * What a failed Plex, Sonarr or Radarr call means, in plain words: never "HTTP 400". Plex answers 400 to a delete
+ * when it cannot remove the files itself (its own user has no write access to the folder).
+ */
+export function plainFailure(who: string, e: unknown, o: { path?: string | null; plexDeletes?: boolean | null } = {}): string {
+  const raw = String((e as any)?.message ?? e ?? '')
+  const code = /HTTP (\d{3})/.exec(raw)?.[1]
+  const n = code ? Number(code) : 0
+  if (who === 'Plex' && o.plexDeletes === false && (n === 400 || n === 401 || n === 403)) return PLEX_DELETION_OFF
+  if (who === 'Plex' && n === 400) {
+    return `Plex could not delete the files. Plex runs as its own user on its server, and that user is not allowed to delete in${o.path ? ` ${o.path}` : ' this folder'}. Nothing was removed. Give Plex's user write access to that folder, then try again.`
+  }
+  if (n === 401 || n === 403) return `${who} did not accept HyperProx's sign-in, or the account is not allowed to delete. Nothing was removed. Check the ${who} connection in its plug-in settings.`
+  if (n === 404) return `${who} no longer has it, so there was nothing to remove.`
+  if (n >= 500) return `${who} had an error of its own (it answered ${n}) and did not remove it. Nothing was removed. Check that ${who} is running, then try again.`
+  if (n >= 400) return `${who} did not accept the request (it answered ${n}) and did not remove it. Nothing was removed.`
+  if (/abort|timed? ?out|ETIMEDOUT/i.test(raw)) return `${who} did not answer in time. Nothing was removed. Try again in a minute.`
+  if (/ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|fetch failed|ECONNRESET/i.test(raw)) return `HyperProx could not reach ${who}. Nothing was removed. Check that ${who} is running.`
+  return `${who} could not remove it (${raw.replace(/https?:\/\/\S+/g, '').slice(0, 120) || 'no reason given'}). Nothing was removed.`
+}
 const PREVIEW_TTL = 10 * 60_000
 
 /** Single-use plans, bound to whoever made them, for ten minutes. */
@@ -202,12 +234,16 @@ async function runStep(it: PlanItem, d: EngineDeps): Promise<{ removed: boolean;
       return { removed: false, message: 'New episodes appeared in this season since the preview, so it was left alone. Preview it again.' }
     }
   }
+  const pth = plexPathOf(now)
+  const del = async (url: string) => {
+    try { await c.delete(url, SLOW) } catch (e) { throw new PlainFailure(plainFailure('Plex', e, { path: pth, plexDeletes: await plexAllowsDeletion(c) })) }
+  }
   if (s.kind === 'plex-item') {
-    await c.delete(base, SLOW)
+    await del(base)
     const ok = await gone(() => c.get(base, SLOW), x => (x?.MediaContainer?.Metadata ?? []).some((m: any) => String(m?.ratingKey) === s.ratingKey))
     return { removed: ok, message: ok ? PLEX_NOTE : 'Plex said yes but still lists it. Check Plex.' }
   }
-  await c.delete(`${base}/media/${s.mediaId}`, SLOW)
+  await del(`${base}/media/${s.mediaId}`)
   const ok = await gone(() => c.get(base, SLOW), x => (x?.MediaContainer?.Metadata?.[0]?.Media ?? []).some((m: any) => String(m?.id) === s.mediaId))
   return { removed: ok, message: ok ? `That version was ${PLEX_NOTE.charAt(0).toLowerCase()}${PLEX_NOTE.slice(1)}` : 'Plex said yes but still lists that version. Check Plex.' }
 }
@@ -234,7 +270,10 @@ export async function executePlan(plan: Plan, d: EngineDeps, by: string): Promis
       continue
     }
     let r: { removed: boolean; message: string }
-    try { r = await runStep(it, d) } catch (e: any) { r = { removed: false, message: `${it.via === 'plex' ? 'Plex' : it.via === 'sonarr' ? 'Sonarr' : it.via === 'host' ? 'The server' : 'Radarr'} refused: ${String(e?.message ?? e).slice(0, 200)}` } }
+    try { r = await runStep(it, d) } catch (e: any) {
+      const who = it.via === 'plex' ? 'Plex' : it.via === 'sonarr' ? 'Sonarr' : it.via === 'host' ? 'The server' : 'Radarr'
+      r = { removed: false, message: e instanceof PlainFailure ? e.message : plainFailure(who, e) }
+    }
     try { await d.audit?.('plex.media.remove.result', { ...what, removed: r.removed, message: r.message }) } catch {
       stopped = 'Stopped: the audit log could not be written, so nothing more was removed.'
     }
