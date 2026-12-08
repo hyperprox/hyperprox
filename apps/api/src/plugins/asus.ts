@@ -103,7 +103,7 @@ export const asusPlugin: Plugin = {
       for (const m of r.mesh) lines.push(`${x.name} AiMesh ${m.main ? 'main unit' : 'node'} ${quoted(m.name)}: ${m.online ? 'online' : 'offline'}${m.main ? '' : `, ${m.backhaul === 'wired' ? 'wired backhaul' : m.backhaul ? `${m.backhaul} backhaul${m.rssi !== null ? ` at ${m.rssi} dBm` : ''}` : 'backhaul not reported'}`}, ${m.clients} client${m.clients === 1 ? '' : 's'}${m.update ? ', firmware update available' : ''}.`)
       const wired = r.devices.filter(d => d.connection === 'wired').length
       lines.push(`${x.name} devices online: ${r.devices.length} (${wired} wired, ${r.devices.length - wired} on Wi-Fi).`)
-      const named = r.devices.slice(0, 25).map(d => `${quoted(d.name)} (${d.connection === 'wired' ? 'wired' : d.band ?? 'Wi-Fi'})`)
+      const named = r.devices.slice(0, 25).map(d => `${quoted(d.name)} (${d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'connection not known' : d.band ?? 'Wi-Fi'})`)
       if (named.length) lines.push(`${x.name} online: ${named.join(', ')}${r.devices.length > 25 ? ', …' : ''}.`)
     }
     // Last, so the first line stays the headline the AI page shows.

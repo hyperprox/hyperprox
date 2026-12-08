@@ -22,7 +22,7 @@ import { GhostButton, Notice } from '@/components/vault/ui'
 export interface Band { unit: number; label: string; ssid: string | null; channel: string | null; widthMhz: number | null; enabled: boolean; clients: number }
 export interface Device {
   key: string; name: string; ip: string | null; mac: string | null; vendor: string | null
-  connection: 'wired' | 'wifi'; band: string | null; rssi: number | null; bars: number | null; onlineSec: number | null
+  connection: 'wired' | 'wifi' | 'unknown'; band: string | null; rssi: number | null; bars: number | null; onlineSec: number | null
   node?: string | null
   identity?: Identity
 }
@@ -227,7 +227,7 @@ export function DeviceList({ devices, bands, offline, info, routerId, operator, 
                     {id && <span className={a.how}>{id.how}</span>}
                   </span>
                 </span>
-                <span className={a.via} data-wired={String(d.connection === 'wired')}>{d.connection === 'wired' ? 'wired' : d.band ?? 'Wi-Fi'}</span>
+                <span className={a.via} data-wired={String(d.connection === 'wired')}>{d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'unknown' : d.band ?? 'Wi-Fi'}</span>
                 <span className={a.devMeta}>
                   <Signal d={d} />
                   {d.node && <span>on {d.node}</span>}

@@ -830,7 +830,7 @@ test('real firmware, access point mode: no WAN, no alarm, radios and clients rea
 })
 
 test('mesh parsing: backhaul from re_path bits, wired, offline, and nothing for an empty list', () => {
-  assert.deepEqual(parseMesh([], {}, 'a'), { nodes: [], byMac: new Map(), main: null, mainAlias: null, mainModels: [], aliasByMac: new Map() })
+  assert.deepEqual(parseMesh([], {}, 'a'), { nodes: [], byMac: new Map(), main: null, mainAlias: null, mainModels: [], aliasByMac: new Map(), paths: new Map() })
   assert.deepEqual(parseMesh(undefined, undefined, 'a').nodes, [])
   const nodes = parseMesh([
     { alias: 'Hub', mac: '00:00:5E:00:53:01', level: '0', re_path: '0', online: '1', ui_model_name: 'XX-MESH9', fwver: '3.0.0.4.388_1-gabc', newfwver: '' },

@@ -31,7 +31,7 @@ export interface AsusFields {
 
 export interface IdentifyInput {
   mac: string | null
-  connection: 'wired' | 'wifi'
+  connection: 'wired' | 'wifi' | 'unknown'
   band: string | null
   asus: AsusFields | null
   lease?: Lease | null
@@ -179,6 +179,7 @@ export function identify(i: IdentifyInput): Identity {
   } else if (guessLabel) {
     name = guessLabel; nameFrom = 'fingerprint'
     how = `${labelFrom?.strong ? 'identified from' : 'guess from'} ${labelFrom?.via}${placeholderHost ? ` (“${placeholderHost}”)` : ''}`
+    if (!labelFrom?.strong && /tuya|espressif|smart ?life|beken/i.test(vendorLong ?? '')) how = `from its maker; ${/espressif/i.test(vendorLong ?? '') ? 'Espressif' : /beken/i.test(vendorLong ?? '') ? 'Beken' : 'Tuya'} makes the Wi-Fi chip in many smart plugs, lights and fans — rename it to say which`
   } else if (maker && !privateMac) {
     const w = kind ? KIND_WORD[kind] : null
     name = w ? `${maker} ${w}` : `${maker} device`; nameFrom = 'maker'; how = kind ? 'guess from the maker' : 'only the maker is known'

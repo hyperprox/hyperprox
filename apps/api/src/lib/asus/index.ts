@@ -84,7 +84,7 @@ export function detailOf(name: string, r: AsusReading): PluginDetail {
       { title: 'Connected devices', empty: 'No devices are online.', total: r.devices.length, columns: [
         { key: 'name', label: 'Name' }, { key: 'via', label: 'Connection' }, { key: 'ip', label: 'Address' }, { key: 'mac', label: 'MAC' },
         { key: 'signal', label: 'Signal', align: 'right' }, { key: 'online', label: 'Online', align: 'right' }],
-        rows: r.devices.map(d => ({ name: d.name, via: d.connection === 'wired' ? 'wired' : d.band ?? 'Wi-Fi', ip: d.ip ?? '—', mac: d.mac ?? '—',
+        rows: r.devices.map(d => ({ name: d.name, via: d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'not known' : d.band ?? 'Wi-Fi', ip: d.ip ?? '—', mac: d.mac ?? '—',
           signal: d.rssi === null ? '—' : `${d.rssi} dBm`, online: duration(d.onlineSec) })) },
       ...(r.mesh.length ? [{ title: 'AiMesh', columns: [
         { key: 'name', label: 'Unit' }, { key: 'model', label: 'Model' }, { key: 'role', label: 'Role' }, { key: 'link', label: 'Backhaul' },

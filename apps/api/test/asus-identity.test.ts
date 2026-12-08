@@ -9,6 +9,8 @@ import path from 'node:path'
 import { isPrivateMac, lookupVendor, macDigits, shortVendor, ouiInfo } from '../src/lib/asus/identify/oui'
 import { fromClassId, fromHostname, fromDpi, fromVendor, isPlaceholderName } from '../src/lib/asus/identify/fingerprint'
 import { identify, type AsusFields } from '../src/lib/asus/identify/resolve'
+import { meshPaths, parseClients } from '../src/lib/asus/parse'
+import { settleConnection } from '../src/lib/asus/identify/enrich'
 import { indexLeases, indexHa, indexPlex, indexInventory, SourceReader } from '../src/lib/asus/identify/sources'
 import { IdentityStore, cleanNaming, InputError } from '../src/lib/asus/identify/store'
 import { enrichReading, pendingSuggestions } from '../src/lib/asus/identify/enrich'
@@ -269,4 +271,35 @@ test('a machine in the cluster inventory is named from it, as a server, and neve
   // a real Plex player name still says where it came from
   const pl = identify({ mac: 'AA:BB:CC:00:00:03', connection: 'wifi', band: '5 GHz', asus: null, plex: { name: 'Den Tablet', kind: 'tablet', os: 'Android' } })
   assert.equal(pl.nameFrom, 'plex'); assert.equal(pl.how, 'player name reported by Plex')
+})
+
+test('a generic DHCP host name is no name: a Tuya device called wlan0 is a smart device, from its maker', () => {
+  for (const n of ['wlan0', 'eth0', 'ESP-3A91C2', 'esp_3a91c2', 'espressif', 'android-0123456789abcdef', 'localhost', 'unknown', '(none)', '*']) assert.ok(isPlaceholderName(n), n)
+  const i = identify({ mac: 'AA:BB:CC:00:00:09', connection: 'unknown', band: null, asus: { name: null, nick: null, vendor: 'Tuya Smart Inc.', type: null, dpiType: null, dpiDevice: null, isPrinter: false }, lease: { hostName: 'wlan0' } })
+  assert.notEqual(i.name, 'wlan0'); assert.equal(i.name, 'Tuya smart device'); assert.equal(i.kind, 'iot'); assert.equal(i.nameFrom, 'fingerprint')
+  assert.match(i.how, /from its maker; Tuya makes the Wi-Fi chip in many smart plugs, lights and fans — rename it to say which/)
+  assert.equal(i.needsName, true)
+  // a person's chosen type wins, so the icon follows the rename
+  const u = identify({ mac: 'AA:BB:CC:00:00:09', connection: 'unknown', band: null, asus: null, lease: { hostName: 'wlan0' }, user: { name: 'Bedroom fan', kind: 'appliance' } })
+  assert.equal(u.name, 'Bedroom fan'); assert.equal(u.kind, 'appliance')
+})
+
+test('wired only when the router positively says so: an IoT client behind a mesh node is not wired', () => {
+  const mesh = { 'AA:00:00:00:00:01': { '2G': ['AA:BB:CC:00:00:0A'], '5G': [], wired_mac: ['AA:BB:CC:00:00:0B'] }, 'AA:00:00:00:00:02': { '2G': [{ mac: 'AA:BB:CC:00:00:0C' }], wired_mac: [] } }
+  const paths = meshPaths(mesh)
+  const row = (mac: string, extra: Record<string, string> = {}) => ({ mac, ip: '192.0.2.77', name: 'x', isOnline: '1', isWL: '0', vendor: 'Example', ...extra })
+  const list = { 'AA:BB:CC:00:00:0A': row('AA:BB:CC:00:00:0A'), 'AA:BB:CC:00:00:0B': row('AA:BB:CC:00:00:0B'), 'AA:BB:CC:00:00:0C': row('AA:BB:CC:00:00:0C'), 'AA:BB:CC:00:00:0D': row('AA:BB:CC:00:00:0D', { vendor: 'Tuya Smart Inc.', name: 'wlan0' }) }
+  const bands = [{ unit: 0, label: '2.4 GHz' }, { unit: 1, label: '5 GHz' }]
+  const meshLed = parseClients(list, 'r1', bands, new Map(), null, paths, true).online
+  const by = (m: string) => meshLed.find(d => d.mac === m)!
+  assert.equal(by('AA:BB:CC:00:00:0A').connection, 'wifi'); assert.equal(by('AA:BB:CC:00:00:0A').band, '2.4 GHz')
+  assert.equal(by('AA:BB:CC:00:00:0B').connection, 'wired')
+  assert.equal(by('AA:BB:CC:00:00:0C').connection, 'wifi')
+  assert.equal(by('AA:BB:CC:00:00:0D').connection, 'unknown')   // isWL 0 on the main unit proves nothing in a mesh
+  const fan = by('AA:BB:CC:00:00:0D')
+  assert.equal(settleConnection(fan, { make: 'Tuya', kind: 'iot' }), 'wifi')
+  assert.equal(settleConnection({ ...fan, vendor: 'Example' }, { make: null, kind: null }), 'unknown')
+  // no mesh: the router's own explicit 0 is wired, a missing isWL is not
+  const alone = parseClients({ 'AA:BB:CC:00:00:0E': row('AA:BB:CC:00:00:0E'), 'AA:BB:CC:00:00:0F': { mac: 'AA:BB:CC:00:00:0F', isOnline: '1' } }, 'r1', bands).online
+  assert.deepEqual(alone.map(d => d.connection).sort(), ['unknown', 'wired'])
 })

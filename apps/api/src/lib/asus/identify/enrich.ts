@@ -43,6 +43,15 @@ export function identifyDevice(d: AsusDevice, src: Sources | null, store: Pick<I
   return identify(input)
 }
 
+const SMART_MAKER = /tuya|espressif|smart ?life|beken|tp-?link|kasa|tapo|shelly|allterco|sonoff|itead|wiz|yeelight|xiaomi|govee|meross|lifx|ikea|philips lighting|signify/i
+const SMART_KINDS = new Set(['plug', 'light', 'switch', 'iot', 'sensor', 'appliance', 'camera', 'speaker'])
+
+/** A smart-home device the router did not positively place on a wired port is on Wi-Fi: these makers ship Wi-Fi gear. */
+export function settleConnection(d: AsusDevice, id: Pick<Identity, 'make' | 'kind'>): AsusDevice['connection'] {
+  if (d.connection !== 'unknown') return d.connection
+  return SMART_MAKER.test(`${id.make ?? ''} ${d.vendor ?? ''}`) || (id.kind && SMART_KINDS.has(id.kind)) ? 'wifi' : 'unknown'
+}
+
 export function enrichReading(r: AsusReading, src: Sources | null, store: Pick<IdentityStore, 'named' | 'probes' | 'probing'>, routerId = ''): AsusReading {
   const named = store.named(), probes = store.probes()
   let unnamed = 0, suggestions = 0
@@ -51,7 +60,7 @@ export function enrichReading(r: AsusReading, src: Sources | null, store: Pick<I
     if (id.needsName) { unnamed++; if (id.suggestion) suggestions++ }
     const { raw: _raw, ...rest } = d
     const { name, ...identity } = id
-    return { ...rest, name, identity }
+    return { ...rest, connection: settleConnection(d, id), name, identity }
   })
   devices.sort((a, b) => a.name.localeCompare(b.name))
   return {

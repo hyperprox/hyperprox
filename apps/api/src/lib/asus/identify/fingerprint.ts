@@ -87,7 +87,7 @@ const HOST_RULES: Rule[] = [
   { re: /^amazon-[0-9a-f]{6,}/i, kind: 'speaker', make: 'Amazon', label: 'Amazon device (Echo, Fire TV or Kindle)', strong: false },
   { re: /^sonos|^sonos/i, kind: 'speaker', make: 'Sonos', label: 'Sonos speaker', strong: true },
   { re: /^(esp[-_]?[0-9a-f]{6}|esp32|esp8266|espressif)/i, kind: 'iot', make: 'Espressif', label: 'ESP smart device', strong: false },
-  { re: /^(tuya|smartlife|smart[-_]?life)/i, kind: 'plug', make: 'Tuya', label: 'Tuya smart device', strong: false },
+  { re: /^(tuya|smartlife|smart[-_]?life)/i, kind: 'iot', make: 'Tuya', label: 'Tuya smart device', strong: false },
   { re: /^wiz[-_ ]?[0-9a-f]{4,}|^wiz_/i, kind: 'light', make: 'WiZ', label: 'WiZ smart light', strong: true },
   { re: /^shelly/i, kind: 'plug', make: 'Shelly', label: 'Shelly relay', strong: true },
   { re: /^(tasmota|sonoff)/i, kind: 'plug', label: 'Tasmota or Sonoff plug', strong: false },
@@ -133,7 +133,8 @@ const DPI_RULES: Rule[] = [
 /** The maker, from the MAC address block. Weakest: a maker sells many kinds of device. */
 const VENDOR_RULES: Rule[] = [
   { re: /espressif/i, kind: 'iot', label: 'Espressif smart device', strong: false },
-  { re: /tuya/i, kind: 'plug', label: 'Tuya smart device', strong: false },
+  { re: /tuya|smart ?life/i, kind: 'iot', label: 'Tuya smart device', strong: false },
+  { re: /beken/i, kind: 'iot', label: 'Beken smart device', strong: false },
   { re: /^shelly|allterco/i, kind: 'plug', label: 'Shelly smart device', strong: false },
   { re: /roku/i, kind: 'streamer', label: 'Roku', strong: true },
   { re: /sonos/i, kind: 'speaker', label: 'Sonos speaker', strong: true },
@@ -193,5 +194,5 @@ export function fromAsusType(code: string | null | undefined): Guess | null {
  */
 export function isPlaceholderName(n: string): boolean {
   const s = n.trim()
-  return /^(android-[0-9a-f]{8,16}|(desktop|laptop|win|pc)-[a-z0-9]{5,9}|esp[-_]?[0-9a-f]{6}|wiz[-_][0-9a-f]{4,8}|[0-9a-f]{12}|unknown|localhost|\*|null|none|amazon-[0-9a-f]{6,}|(tuya|smartlife)[-_]?[0-9a-z]*|(lwip|netgear|tplink)\d*|espressif|ubuntu|debian|raspberrypi|reolink|ipcam|cam)$/i.test(s) || s.length < 2
+  return /^(android-[0-9a-f]{8,16}|(desktop|laptop|win|pc)-[a-z0-9]{5,9}|esp[-_]?[0-9a-f]{4,}|wlan\d*|eth\d*|br\d+|\(none\)|\(null\)|-|wiz[-_][0-9a-f]{4,8}|[0-9a-f]{12}|unknown|localhost|\*|null|none|amazon-[0-9a-f]{6,}|(tuya|smartlife)[-_]?[0-9a-z]*|(lwip|netgear|tplink)\d*|espressif|ubuntu|debian|raspberrypi|reolink|ipcam|cam)$/i.test(s) || s.length < 2
 }
