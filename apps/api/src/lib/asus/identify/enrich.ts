@@ -36,6 +36,7 @@ export function identifyDevice(d: AsusDevice, src: Sources | null, store: Pick<I
     lease: (k && src?.leaseByMac.get(k)) || (d.ip && src?.leaseByIp.get(d.ip)) || null,
     ha: (k && src?.haByMac.get(k)) || (d.ip && src?.haByIp.get(d.ip)) || null,
     plex: (d.ip && src?.plexByIp.get(d.ip)) || null,
+    host: (k && src?.hostByMac.get(k)) || (d.ip && src?.hostByIp.get(d.ip)) || null,
     probe: k ? probeHit(probes.get(k)) : null,
     user: k ? named.get(k) ?? null : null,
   }

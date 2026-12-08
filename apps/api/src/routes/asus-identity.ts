@@ -17,6 +17,9 @@ import { enrichReading } from '../lib/asus/identify/enrich'
 import { SourceReader, type SourceDeps } from '../lib/asus/identify/sources'
 import { IdentityStore } from '../lib/asus/identify/store'
 import { macDigits } from '../lib/asus/identify/oui'
+import { homePve } from '../lib/pve-env'
+import { listGuests } from '../lib/pve/guests'
+import { configAddresses } from '../lib/wizard-placement'
 import { probeHost, probeTargets, runProbes } from '../lib/asus/identify/probe'
 
 const isPrivateV4 = (ip: string) => net.isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)
@@ -26,8 +29,36 @@ async function client(id: string, key = 'default') {
   return p ? pluginEndpointClient(p, key) : null
 }
 
+/** The MACs in a guest config's netN lines (`hwaddr=` for a container, `virtio=` / `e1000=` ... for a VM). */
+export function configMacs(config: Record<string, unknown> | null | undefined): string[] {
+  const out: string[] = []
+  for (const [k, v] of Object.entries(config ?? {})) {
+    if (!/^net\d+$/.test(k) || typeof v !== 'string') continue
+    const m = /(?:^|,)(?:hwaddr|macaddr|[a-z0-9]+)=((?:[0-9a-f]{2}:){5}[0-9a-f]{2})(?:,|$)/i.exec(v)
+    if (m) out.push(m[1])
+  }
+  return out
+}
+
+/** The home cluster's nodes (address from cluster status) and guests (address and MAC from their saved config). */
+async function clusterInventory() {
+  const pve = homePve()
+  const out: Array<{ name: string; role: 'node' | 'guest'; ips: string[]; macs: string[] }> = []
+  const status = await pve.fetchStrict<any[]>('/cluster/status', 'GET', undefined, 8000)
+  for (const r of Array.isArray(status) ? status : []) if (r?.type === 'node' && r.ip) out.push({ name: String(r.name), role: 'node', ips: [String(r.ip)], macs: [] })
+  const guests = (await listGuests(pve).catch(() => [])).filter(g => !g.template)
+  for (let i = 0; i < guests.length; i += 6) {
+    await Promise.all(guests.slice(i, i + 6).map(async g => {
+      const cfg = await pve.fetchStrict<Record<string, unknown>>(`/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/config`, 'GET', undefined, 5000).catch(() => null)
+      if (cfg) out.push({ name: g.name, role: 'guest', ips: configAddresses(cfg), macs: configMacs(cfg) })
+    }))
+  }
+  return out
+}
+
 export function productionSourceDeps(): SourceDeps {
   return {
+    inventory: async () => { try { return await clusterInventory() } catch { return null } },
     leases: async () => {
       const c = await client('mikrotik')
       if (!c) return null

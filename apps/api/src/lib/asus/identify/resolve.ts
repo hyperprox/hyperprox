@@ -4,6 +4,7 @@
 //  One function, pure: everything known about one device in, the best name and a plain "how we know" out. The order
 //  of names is the order of trust:
 //    1. a name a person gave it in HyperProx;
+//    1b. a machine of the cluster HyperProx manages (a Proxmox node or guest), by address, named from the inventory;
 //    2. a real host name: the router's DHCP lease, the ASUS client list's nickname or name;
 //    3. what another HyperProx connection calls it (Home Assistant, Plex or Tautulli);
 //    4. a probe's answer (only when probing is on for the network);
@@ -20,6 +21,8 @@ import { isPrivateMac, lookupVendor, shortVendor } from './oui'
 
 export interface Lease { hostName?: string | null; clientId?: string | null; classId?: string | null; comment?: string | null }
 export interface OtherHit { name?: string | null; kind?: Kind | null; make?: string | null; model?: string | null; os?: string | null; text?: string | null }
+/** A machine HyperProx already knows from its cluster inventory: a Proxmox node or a guest. */
+export interface HostHit { name: string; role: 'node' | 'guest' }
 export interface UserNamed { name: string; kind?: Kind | null; owner?: string | null; room?: string | null }
 export interface AsusFields {
   name: string | null; nick: string | null; vendor: string | null
@@ -34,11 +37,13 @@ export interface IdentifyInput {
   lease?: Lease | null
   ha?: OtherHit | null
   plex?: OtherHit | null
+  /** The cluster inventory's answer for this address: a node or guest HyperProx runs or manages. */
+  host?: HostHit | null
   probe?: OtherHit | null
   user?: UserNamed | null
 }
 
-export type NameFrom = 'you' | 'lease' | 'asus' | 'home-assistant' | 'plex' | 'probe' | 'fingerprint' | 'maker' | 'private' | 'none'
+export type NameFrom = 'you' | 'lease' | 'asus' | 'home-assistant' | 'plex' | 'cluster' | 'probe' | 'fingerprint' | 'maker' | 'private' | 'none'
 
 export interface Identity {
   name: string
@@ -93,7 +98,10 @@ export function identify(i: IdentifyInput): Identity {
   // No line of evidence may carry an address (a certificate name or page title can be one): they are shown to every role.
   const noAddr = (t: string) => t.replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, '(address)').replace(/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/gi, '(address)')
   const say = (source: string, said: string | null | undefined) => { if (said) sources.push({ source, said: noAddr(said) }) }
-  const haName = realName(clean(i.ha?.name), [ouiVendor, asusVendor]), plexName = realName(clean(i.plex?.name), [ouiVendor, asusVendor]), probeName = realName(clean(i.probe?.name), [ouiVendor, asusVendor])
+  const hostName = realName(clean(i.host?.name, 80), [])
+  // A machine the cluster inventory knows is not a Plex player: a transcoder or tuner on a server shows its address in sessions.
+  const plexHit = hostName ? null : i.plex
+  const haName = realName(clean(i.ha?.name), [ouiVendor, asusVendor]), plexName = realName(clean(plexHit?.name), [ouiVendor, asusVendor]), probeName = realName(clean(i.probe?.name), [ouiVendor, asusVendor])
 
   const leaseHost = realName(clean(i.lease?.hostName), [ouiVendor, asusVendor])
   const asusNick = realName(clean(i.asus?.nick), [ouiVendor, asusVendor])
@@ -101,8 +109,9 @@ export function identify(i: IdentifyInput): Identity {
   say('Router (DHCP lease)', leaseHost ? `host name “${leaseHost}”` : i.lease ? 'a lease, but no host name' : null)
   say('Router (DHCP vendor class)', clean(i.lease?.classId, 40) ? `“${clean(i.lease?.classId, 40)}”` : null)
   say('ASUS client list', [asusNick && `nickname “${asusNick}”`, asusName && `name “${asusName}”`, clean(i.asus?.dpiType, 40) && `identifies it as “${clean(i.asus?.dpiType, 40)}”`, clean(i.asus?.dpiDevice, 40) && `device “${clean(i.asus?.dpiDevice, 40)}”`].filter(Boolean).join(', ') || null)
+  say('Cluster inventory', hostName ? `${i.host?.role === 'node' ? 'Proxmox node' : 'guest'} “${hostName}”` : null)
   say('Home Assistant', haName ? `calls it “${haName}”${i.ha?.model ? ` (${clean(i.ha.model)})` : ''}` : null)
-  say('Plex', plexName ? `“${plexName}”${i.plex?.os ? ` on ${clean(i.plex.os)}` : ''}` : null)
+  say('Plex', plexName ? `player named “${plexName}”${plexHit?.os ? ` on ${clean(plexHit.os)}` : ''}` : null)
   say('Probe', clean(i.probe?.text, 80) ?? clean(i.probe?.name))
   say('Maker (address block)', maker ? `registered to ${maker}` : privateMac ? 'a private (made-up) Wi-Fi address has no maker' : null)
 
@@ -112,16 +121,17 @@ export function identify(i: IdentifyInput): Identity {
   push(fromClassId(i.lease?.classId))
   push(fromAsusType(i.asus?.type))
   push(i.asus?.isPrinter ? { kind: 'printer', label: 'Printer', via: 'the ASUS router lists it as a printer', strong: true } : null)
-  const hostNames = [leaseHost, asusNick, asusName, clean(i.lease?.hostName), clean(i.asus?.name), clean(i.ha?.name), clean(i.plex?.name)]
+  const hostNames = [leaseHost, asusNick, asusName, clean(i.lease?.hostName), clean(i.asus?.name), clean(i.ha?.name), clean(plexHit?.name)]
   const models = hostNames.map(h => fromModel(h, vendorLong)).filter((g): g is NonNullable<typeof g> => !!g)
   const modelGuess = models.find(g => g.strong) ?? models[0] ?? null
   push(modelGuess)
   push(fromDpi([i.asus?.dpiDevice, i.asus?.dpiType].filter(Boolean).join(' ')))
   for (const h of hostNames) push(fromHostname(h))
   push(fromVendor(vendorLong))
-  const other = i.ha ?? i.plex ?? i.probe
-  const otherKind = i.probe?.kind ?? i.ha?.kind ?? i.plex?.kind ?? null
-  if (otherKind) guesses.unshift({ kind: otherKind, os: other?.os ?? undefined, make: other?.make ?? undefined, via: i.ha?.kind ? 'Home Assistant' : i.plex?.kind ? 'Plex' : 'a probe', strong: true })
+  const other = i.ha ?? plexHit ?? i.probe
+  const otherKind = i.probe?.kind ?? i.ha?.kind ?? plexHit?.kind ?? null
+  if (otherKind) guesses.unshift({ kind: otherKind, os: other?.os ?? undefined, make: other?.make ?? undefined, via: i.ha?.kind ? 'Home Assistant' : plexHit?.kind ? 'Plex' : 'a probe', strong: true })
+  if (hostName) guesses.unshift({ kind: 'server', via: 'the cluster inventory', strong: true })
 
   const best = guesses.find(g => g.strong) ?? guesses[0] ?? null
   const withKind = guesses.find(g => g.kind && g.strong) ?? guesses.find(g => g.kind) ?? null
@@ -153,6 +163,9 @@ export function identify(i: IdentifyInput): Identity {
 
   if (i.user?.name) {
     name = i.user.name; nameFrom = 'you'; how = 'you named it'; needsName = false
+  } else if (hostName) {
+    name = i.host?.role === 'node' ? `Proxmox node ${hostName}` : hostName; nameFrom = 'cluster'
+    how = i.host?.role === 'node' ? 'a Proxmox node of your cluster' : 'a guest in your cluster'; needsName = false
   } else if (leaseHost && !isPlaceholderName(leaseHost)) {
     name = leaseHost; nameFrom = 'lease'; how = 'name from the router’s DHCP lease'; needsName = false
   } else if (realHost) {
@@ -160,7 +173,7 @@ export function identify(i: IdentifyInput): Identity {
   } else if (haName) {
     name = haName; nameFrom = 'home-assistant'; how = 'name in Home Assistant'; needsName = false
   } else if (plexName && !isPlaceholderName(plexName)) {
-    name = plexName; nameFrom = 'plex'; how = 'name from Plex'; needsName = false
+    name = plexName; nameFrom = 'plex'; how = 'player name reported by Plex'; needsName = false
   } else if (probeName) {
     name = probeName; nameFrom = 'probe'; how = 'asked the device itself (probe)'
   } else if (guessLabel) {

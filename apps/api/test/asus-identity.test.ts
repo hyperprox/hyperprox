@@ -9,7 +9,7 @@ import path from 'node:path'
 import { isPrivateMac, lookupVendor, macDigits, shortVendor, ouiInfo } from '../src/lib/asus/identify/oui'
 import { fromClassId, fromHostname, fromDpi, fromVendor, isPlaceholderName } from '../src/lib/asus/identify/fingerprint'
 import { identify, type AsusFields } from '../src/lib/asus/identify/resolve'
-import { indexLeases, indexHa, indexPlex, SourceReader } from '../src/lib/asus/identify/sources'
+import { indexLeases, indexHa, indexPlex, indexInventory, SourceReader } from '../src/lib/asus/identify/sources'
 import { IdentityStore, cleanNaming, InputError } from '../src/lib/asus/identify/store'
 import { enrichReading, pendingSuggestions } from '../src/lib/asus/identify/enrich'
 import { dnsQuery, mdnsResult, ssdpLocation, upnpResult, nbstatName, pageResult, probeTargets, runProbes } from '../src/lib/asus/identify/probe'
@@ -238,4 +238,35 @@ test('roles: naming is operator and confirmed in the page; probing is admin and 
   assert.equal(needsReconfirm('POST', name), true)
   assert.equal(requiredRole('POST', '/api/plugins/asus/instances/a00000001/identify-settings'), 'admin')
   assert.equal(needsReconfirm('POST', '/api/plugins/asus/instances/a00000001/identify-settings'), true)
+})
+
+test('a Plex player is named by its player, never by the media being played', () => {
+  const p = indexPlex([
+    { title: 'Example Film', grandparentTitle: 'Example Show', Player: { address: '192.0.2.40', title: 'Example Film', platform: 'Android', product: 'Plex for Android' } },
+    { title: 'Example Film', Player: { address: '192.0.2.41', title: 'Den Tablet', device: 'Tab', platform: 'Android' } },
+    { title: 'Example Film', ip_address: '192.0.2.42', player: 'Example Film', platform: 'Android' },
+    { title: 'Example Film', ip_address: '192.0.2.43', player: 'Kitchen TV', platform: 'webOS' },
+    { title: 'Example Film', ip_address: '192.0.2.44', platform: 'Android' },
+  ])
+  assert.equal(p.get('192.0.2.40')?.name, null)
+  assert.equal(p.get('192.0.2.41')?.name, 'Den Tablet')
+  assert.equal(p.get('192.0.2.42')?.name, null)
+  assert.equal(p.get('192.0.2.43')?.name, 'Kitchen TV')
+  assert.equal(p.get('192.0.2.44')?.name, null)
+})
+
+test('a machine in the cluster inventory is named from it, as a server, and never as a Plex player', () => {
+  const inv = indexInventory([{ name: 'node-a', role: 'node', ips: ['192.0.2.50'], macs: ['AA:BB:CC:00:00:01'] }, { name: 'ct-media', role: 'guest', ips: ['192.0.2.51'], macs: [] }, { name: '', role: 'guest', ips: ['192.0.2.52'], macs: [] }])
+  assert.equal(inv.byIp.get('192.0.2.50')?.role, 'node'); assert.equal(inv.byIp.has('192.0.2.52'), false)
+  const plex = { name: 'Example Film', kind: 'phone' as const, os: 'Android', text: 'Android' }
+  const n = identify({ mac: 'AA:BB:CC:00:00:01', connection: 'wired', band: null, asus: null, plex, host: inv.byMac.get('AABBCC000001') })
+  assert.equal(n.name, 'Proxmox node node-a'); assert.equal(n.nameFrom, 'cluster'); assert.equal(n.kind, 'server'); assert.equal(n.os, null)
+  assert.match(n.how, /Proxmox node/); assert.ok(!n.sources.some(x => x.source === 'Plex'))
+  const g = identify({ mac: 'AA:BB:CC:00:00:02', connection: 'wired', band: null, asus: null, plex, host: inv.byIp.get('192.0.2.51') })
+  assert.equal(g.name, 'ct-media'); assert.equal(g.kind, 'server')
+  // a user's own name still wins
+  assert.equal(identify({ mac: 'AA:BB:CC:00:00:01', connection: 'wired', band: null, asus: null, host: { name: 'node-a', role: 'node' }, user: { name: 'Rack box' } }).name, 'Rack box')
+  // a real Plex player name still says where it came from
+  const pl = identify({ mac: 'AA:BB:CC:00:00:03', connection: 'wifi', band: '5 GHz', asus: null, plex: { name: 'Den Tablet', kind: 'tablet', os: 'Android' } })
+  assert.equal(pl.nameFrom, 'plex'); assert.equal(pl.how, 'player name reported by Plex')
 })

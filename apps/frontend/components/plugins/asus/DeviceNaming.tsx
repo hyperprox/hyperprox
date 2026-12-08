@@ -24,7 +24,7 @@ export const KIND_WORD: Record<Kind, string> = {
 }
 
 export interface Identity {
-  nameFrom: 'you' | 'lease' | 'asus' | 'home-assistant' | 'plex' | 'probe' | 'fingerprint' | 'maker' | 'private' | 'none'
+  nameFrom: 'you' | 'lease' | 'asus' | 'home-assistant' | 'plex' | 'cluster' | 'probe' | 'fingerprint' | 'maker' | 'private' | 'none'
   how: string; kind: Kind | null; kindGuess: boolean; os: string | null; make: string | null; privateMac: boolean; needsName: boolean
   suggestion: { name: string; kind: Kind | null } | null; owner: string | null; room: string | null
   sources: Array<{ source: string; said: string }>
@@ -77,7 +77,7 @@ export function KindIcon({ kind, guess, size = 28 }: { kind: Kind | null; guess?
 }
 
 const FROM_WORD: Record<Identity['nameFrom'], string> = {
-  you: 'named by you', lease: 'from the router', asus: 'from the ASUS router', 'home-assistant': 'from Home Assistant', plex: 'from Plex', probe: 'from a probe',
+  you: 'named by you', lease: 'from the router', asus: 'from the ASUS router', 'home-assistant': 'from Home Assistant', plex: 'from Plex player name', cluster: 'from the cluster', probe: 'from a probe',
   fingerprint: 'guess', maker: 'guess', private: 'private address', none: 'unknown',
 }
 export const fromWord = (i: Identity) => FROM_WORD[i.nameFrom]
