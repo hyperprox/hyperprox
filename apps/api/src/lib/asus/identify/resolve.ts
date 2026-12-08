@@ -14,6 +14,7 @@
 // =============================================================================
 
 import { KIND_WORD, isKind, type Kind } from './kinds'
+import { fromModel } from './models'
 import { fromAsusType, fromClassId, fromDpi, fromHostname, fromVendor, isPlaceholderName, type Guess } from './fingerprint'
 import { isPrivateMac, lookupVendor, shortVendor } from './oui'
 
@@ -58,6 +59,8 @@ export interface Identity {
   room: string | null
   /** Each source's answer, in order, for the "how we know" detail. */
   sources: Array<{ source: string; said: string }>
+  /** What the model name says it is, when one was recognised: "TP-Link Kasa smart plug (HS105)". Null otherwise. */
+  line: string | null
 }
 
 const clean = (v: unknown, max = 60): string | null => {
@@ -109,8 +112,12 @@ export function identify(i: IdentifyInput): Identity {
   push(fromClassId(i.lease?.classId))
   push(fromAsusType(i.asus?.type))
   push(i.asus?.isPrinter ? { kind: 'printer', label: 'Printer', via: 'the ASUS router lists it as a printer', strong: true } : null)
+  const hostNames = [leaseHost, asusNick, asusName, clean(i.lease?.hostName), clean(i.asus?.name), clean(i.ha?.name), clean(i.plex?.name)]
+  const models = hostNames.map(h => fromModel(h, vendorLong)).filter((g): g is NonNullable<typeof g> => !!g)
+  const modelGuess = models.find(g => g.strong) ?? models[0] ?? null
+  push(modelGuess)
   push(fromDpi([i.asus?.dpiDevice, i.asus?.dpiType].filter(Boolean).join(' ')))
-  for (const h of [leaseHost, asusNick, asusName, clean(i.lease?.hostName), clean(i.asus?.name), clean(i.ha?.name), clean(i.plex?.name)]) push(fromHostname(h))
+  for (const h of hostNames) push(fromHostname(h))
   push(fromVendor(vendorLong))
   const other = i.ha ?? i.plex ?? i.probe
   const otherKind = i.probe?.kind ?? i.ha?.kind ?? i.plex?.kind ?? null
@@ -169,6 +176,8 @@ export function identify(i: IdentifyInput): Identity {
     how = privateMac ? 'private Wi-Fi address: the phone made it up for this network, so it can change; name it to keep track' : 'nothing it tells the router identifies it'
   }
 
+  if (modelGuess && nameFrom !== 'fingerprint') how += `; type ${modelGuess.strong ? 'identified' : 'a guess'} from ${modelGuess.via}`
+
   // A made-up address plus a host name: tie them, since the host name is what stays the same.
   if (privateMac && nameFrom !== 'you' && (leaseHost || asusNick || asusName)) how += '; the address is private and can change, the name is what to trust'
 
@@ -176,7 +185,7 @@ export function identify(i: IdentifyInput): Identity {
   return {
     name, nameFrom, kind, kindGuess: kind ? kindGuess : false, os: os ?? null, make,
     privateMac, needsName, owner: i.user?.owner ?? null, room: i.user?.room ?? null,
-    suggestion: suggest ? { name, kind } : null,
+    suggestion: suggest ? { name, kind } : null, line: modelGuess?.line ?? null,
     how: noAddr(how),
     sources: [...(kindHow ? [{ source: 'Type', said: `${kind ? KIND_WORD[kind] : ''}${kindGuess ? ' (guess)' : ''}: ${kindHow}` }] : []), ...sources],
   }

@@ -23,7 +23,7 @@ export interface IdentifyInfo {
   ouiEntries: number
 }
 
-export type DeviceIdentity = Pick<Identity, 'nameFrom' | 'how' | 'kind' | 'kindGuess' | 'os' | 'make' | 'privateMac' | 'needsName' | 'suggestion' | 'owner' | 'room' | 'sources'>
+export type DeviceIdentity = Pick<Identity, 'nameFrom' | 'how' | 'kind' | 'kindGuess' | 'os' | 'make' | 'privateMac' | 'needsName' | 'suggestion' | 'owner' | 'room' | 'sources' | 'line'>
 
 const probeHit = (p: ProbeRecord | undefined): OtherHit | null => p ? { name: p.name ?? null, kind: p.kind ?? null, make: p.make ?? null, model: p.model ?? null, os: p.os ?? null, text: p.text ?? null } : null
 

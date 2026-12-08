@@ -15,11 +15,11 @@ import { apiJson } from '@/lib/api'
 import { GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import a from './asus.module.css'
 
-export const KINDS = ['phone', 'tablet', 'laptop', 'computer', 'tv', 'streamer', 'speaker', 'console', 'camera', 'plug', 'light', 'printer', 'ap', 'router', 'nas', 'watch', 'sensor', 'appliance', 'iot'] as const
+export const KINDS = ['phone', 'tablet', 'laptop', 'computer', 'tv', 'streamer', 'speaker', 'console', 'camera', 'plug', 'light', 'switch', 'printer', 'ap', 'router', 'netswitch', 'server', 'nas', 'watch', 'sensor', 'appliance', 'iot'] as const
 export type Kind = typeof KINDS[number]
 export const KIND_WORD: Record<Kind, string> = {
   phone: 'Phone', tablet: 'Tablet', laptop: 'Laptop', computer: 'Computer', tv: 'TV', streamer: 'Streaming box', speaker: 'Speaker', console: 'Game console',
-  camera: 'Camera', plug: 'Smart plug', light: 'Smart light', printer: 'Printer', ap: 'Access point', router: 'Router', nas: 'Storage box', watch: 'Watch',
+  camera: 'Camera', plug: 'Smart plug', light: 'Smart light', switch: 'Smart switch', netswitch: 'Network switch', server: 'Server', printer: 'Printer', ap: 'Access point', router: 'Router', nas: 'Storage box', watch: 'Watch',
   sensor: 'Sensor', appliance: 'Appliance', iot: 'Smart device',
 }
 
@@ -28,6 +28,8 @@ export interface Identity {
   how: string; kind: Kind | null; kindGuess: boolean; os: string | null; make: string | null; privateMac: boolean; needsName: boolean
   suggestion: { name: string; kind: Kind | null } | null; owner: string | null; room: string | null
   sources: Array<{ source: string; said: string }>
+  /** "TP-Link Kasa smart plug (HS105)", when the model name was recognised. */
+  line?: string | null
 }
 export interface IdentifyInfo {
   total: number; unnamed: number; suggestions: number; ouiEntries: number
@@ -48,6 +50,9 @@ const PATHS: Record<Kind | 'unknown', string> = {
   camera: 'M4 8h10v8H4zM14 11l6-3v8l-6-3',
   plug: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
   light: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z',
+  switch: 'M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM10 7h4v5h-4zM12 15.5h.01',
+  netswitch: 'M3 8h18v8H3zM6.5 12h.01M10 12h.01M13.5 12h.01M17 12h.01M6 8V6M18 8V6',
+  server: 'M5 3h14v7H5zM5 14h14v7H5zM8 6.5h.01M8 17.5h.01M12 6.5h4M12 17.5h4',
   printer: 'M7 9V4h10v5M7 17H4v-7h16v7h-3M7 14h10v6H7z',
   ap: 'M12 15h.01M8.5 11.5a5 5 0 0 1 7 0M5.5 8.5a9 9 0 0 1 13 0M10 19h4',
   router: 'M4 14h16v5H4zM8 16.5h.01M12 16.5h.01M8 14V8M16 14V8',

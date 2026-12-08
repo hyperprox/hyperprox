@@ -27,6 +27,8 @@ export interface Guess {
   via: string
   /** False when the guess is a likelihood, not a fact. */
   strong: boolean
+  /** The product line a model rule found: "TP-Link Kasa smart plug (HS105)". */
+  line?: string
 }
 
 type Rule = { re: RegExp; kind?: Kind; os?: string; make?: string; label: string; strong?: boolean }
@@ -99,6 +101,7 @@ const HOST_RULES: Rule[] = [
   { re: /(^|[-_ ])(printer|laserjet|officejet|deskjet|pixma|envy|npi[0-9a-f]{6}|brn[0-9a-f]{6,}|epson[-_ ]?[a-z]{1,2}\d)/i, kind: 'printer', label: 'Printer', strong: true },
   { re: /(bravia|^lg-?(web)?os|webos|lgwebostv|^\[?tv\]?[-_ ]|^samsung[-_ ]?(tv|qled)|tizen|^[a-z]*tv-[0-9a-f]{4,}|androidtv|smarttv|vizio|hisense|tcl)/i, kind: 'tv', label: 'Smart TV', strong: false },
   { re: /^(raspberrypi|raspberry-?pi|pi-?(hole|zero)|orangepi|odroid)/i, kind: 'computer', os: 'Linux', make: 'Raspberry Pi', label: 'Raspberry Pi', strong: false },
+  { re: /(^|[-_ ])linux($|[-_ ])/i, kind: 'computer', os: 'Linux', label: 'Linux computer', strong: false },
   { re: /^(ubuntu|debian|fedora|arch|nixos|proxmox|pve|truenas|synology|diskstation|qnap|nas[-_]?\d)/i, kind: 'computer', os: 'Linux', label: 'Linux computer', strong: false },
   { re: /(diskstation|^qnap|^synology|truenas|^nas\b)/i, kind: 'nas', label: 'Storage box', strong: false },
   { re: /^(cc[-_]?)?(mikrotik|routerboard|zenwifi|rt-|rp-ax|ax\d{4}|ap-|unifi|u6|uap)/i, kind: 'ap', label: 'Network equipment', strong: false },
@@ -152,7 +155,9 @@ const VENDOR_RULES: Rule[] = [
   { re: /xiaomi|huawei|oneplus|oppo|vivo|realme|motorola|zte|nothing tech|fairphone|honor|tecno|infinix|transsion/i, kind: 'phone', label: 'Phone', strong: false },
   { re: /yamaha|denon|marantz|bose|harman|marshall|onkyo|pioneer|jbl|bang|teufel|klipsch/i, kind: 'speaker', label: 'Audio device', strong: false },
   { re: /synology|qnap|western digital|asustor|terramaster/i, kind: 'nas', label: 'Storage box', strong: false },
-  { re: /ubiquiti|routerboard|mikrotik|netgear|tp-link|d-link|asus|linksys|cisco|aruba|ruckus|zyxel|eero|tenda|mercusys/i, kind: 'ap', label: 'Network equipment', strong: false },
+  { re: /routerboard|mikrotik/i, kind: 'router', make: 'MikroTik', label: 'MikroTik network device', strong: false },
+  { re: /giga-?byte|asrock|micro-star|msi\b|biostar|asustek/i, kind: 'computer', label: 'PC', strong: false },
+  { re: /ubiquiti|netgear|tp-link|d-link|asus|linksys|cisco|aruba|ruckus|zyxel|eero|tenda|mercusys/i, kind: 'ap', label: 'Network equipment', strong: false },
 ]
 
 function run(rules: Rule[], text: string | null | undefined, via: string): Guess | null {

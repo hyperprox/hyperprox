@@ -223,6 +223,7 @@ export function DeviceList({ devices, bands, offline, info, routerId, operator, 
                   <KindIcon kind={id?.kind ?? null} guess={id ? id.kindGuess : true} />
                   <span className={a.devTitle}>
                     <span className={a.devName}>{d.name}{guessed && <small className={a.guess}> guess</small>}</span>
+                    {id?.line && id.line !== d.name && <span className={a.how}>{id.line}{id.kindGuess ? ' (guess)' : ''}</span>}
                     {id && <span className={a.how}>{id.how}</span>}
                   </span>
                 </span>
