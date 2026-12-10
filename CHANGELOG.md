@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-08 — Plex says why it could not delete, and ASUS names get smarter
+### Improved
+- When Plex cannot delete something, HyperProx now says why in plain words: which folder Plex cannot write to and how to fix it, or that the Allow media deletion setting is off. Plex, Sonarr and Radarr failures no longer show bare status codes.
+- The ASUS page names more devices correctly: smart plugs, switches, bulbs, cameras, speakers and network gear are recognised from their model, generic host names are no longer taken as names, machines HyperProx already knows from your cluster are named from it, and a device is only called wired when the router says so.
+
 ## 2026-12-07 — Guests: container memory now includes shared memory
 ### Fixed
 - A container's RAM in the Guests list was too low whenever an app kept data in shared memory (a model loaded into shared memory is the usual case), because Proxmox leaves it out. The list now shows apps plus shared memory, and hovering the figure shows "apps, shared, cache".
