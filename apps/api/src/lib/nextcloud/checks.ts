@@ -150,7 +150,7 @@ export function remedyFor(c: SetupCheck, ctx: RemedyContext): Remedy {
   }
 }
 
-/** The address Nextcloud says it saw the request come from ("Your remote address was identified as \"192.168.2.230\""), as a suggestion. */
+/** The address Nextcloud says it saw the request come from ("Your remote address was identified as \"10.0.0.230\""), as a suggestion. */
 export function proxyFromDescription(text: string): string | null {
   const m = /"((?:\d{1,3}\.){3}\d{1,3})"/.exec(text)
   return m && m[1] !== '127.0.0.1' ? m[1] : null

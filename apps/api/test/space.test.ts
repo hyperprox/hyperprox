@@ -130,7 +130,7 @@ test('nothing to release, a small gap, and a stalled queue', () => {
 
 // ── fullness and projection ────────────────────────────────────────────────────────────────────────────────────────
 const DF = { pools: [
-  { name: 'titan-nvme-storage', id: 3, stats: { stored: 1e12, bytes_used: 2e12, percent_used: 0.56, max_avail: 8.7e11 } },
+  { name: 'local-storage', id: 3, stats: { stored: 1e12, bytes_used: 2e12, percent_used: 0.56, max_avail: 8.7e11 } },
   { name: '.mgr', id: 4, stats: { stored: 9e7, bytes_used: 2.8e8, percent_used: 0, max_avail: 2e12 } },
   { name: 'media-hdd', id: 13, stats: { stored: 35e12, bytes_used: 35e12, percent_used: 0.858, max_avail: 5.8e12 } },
 ] }
@@ -146,7 +146,7 @@ const OSDDF = { nodes: [
 test('pools: the class each rule places them on, the fullest disk of that class, and the intentional single copy', () => {
   assert.equal(ruleClass(RULES[1]), 'hdd')
   const pools = buildPools({ df: DF, dump: DUMP, rules: RULES, osdDf: OSDDF })
-  assert.deepEqual(pools.map(p => p.name), ['titan-nvme-storage', 'media-hdd'])
+  assert.deepEqual(pools.map(p => p.name), ['local-storage', 'media-hdd'])
   const m = pools[1]
   assert.equal(m.kind, 'cephfs'); assert.equal(m.noReplicas, true)
   assert.deepEqual(m.fullest, { name: 'osd.12', percent: 82.9 })
@@ -216,7 +216,7 @@ function deps(over: Partial<SpaceDeps> = {}, log: Array<{ script: string; purpos
   const arr = (app: string) => ({ get: async (p: string) => p.endsWith('/config/mediamanagement') ? { recycleBin: app === 'lidarr' ? '' : '/media/.recyclebin', recycleBinCleanupDays: 7 } : [{ path: '/media/TV Shows' }] })
   return {
     now: () => NOW,
-    async run(script, _t, purpose) { log.push({ script, purpose }); return { code: 0, node: 'titan1', output: script.includes('BIN=') ? (script.includes('HPX_BIN_LIST_END') ? 'STATUS ok\nDELETED 2' : BIN_OUT(binNames())) : cannedCeph() } },
+    async run(script, _t, purpose) { log.push({ script, purpose }); return { code: 0, node: 'node1', output: script.includes('BIN=') ? (script.includes('HPX_BIN_LIST_END') ? 'STATUS ok\nDELETED 2' : BIN_OUT(binNames())) : cannedCeph() } },
     async prom(q) { return q.includes('guest_info') ? [{ metric: { id: 'lxc/751', name: 'hyperprox', type: 'lxc' } }] : [{ metric: { id: 'lxc/751' }, value: [0, '5000000'] }] },
     async promRange(_q, from, to) {
       const n = 120; return [{ metric: { pool_id: '13' }, values: Array.from({ length: n }, (_, k) => [(from + ((to - from) * k) / (n - 1)) / 1000, String(30 * TIB + (k / n) * 14 * 0.2 * TIB)] as [number, string]) }]
@@ -242,7 +242,7 @@ test('one reading: pools, purge, bins grouped by path with each app\'s clean-up 
 test('a source that fails says so and the rest still shows', async () => {
   const noMetrics = await new SpaceService(deps({ promRange: async () => { throw new Error('Prometheus answered 502.') } })).read()
   assert.equal(noMetrics.sources.metrics.ok, false); assert.equal(noMetrics.pools.length, 2)
-  const noNode = await new SpaceService(deps({ run: async () => { throw new Error('No saved login for node titan1.') } })).read()
+  const noNode = await new SpaceService(deps({ run: async () => { throw new Error('No saved login for node node1.') } })).read()
   assert.equal(noNode.sources.ceph.ok, false); assert.match(noNode.sources.ceph.error!, /No saved login/); assert.equal(noNode.pools.length, 0)
   assert.equal(noNode.bins[0].canEmpty, false)
   const noArr = await new SpaceService(deps({ arr: async () => null })).read()

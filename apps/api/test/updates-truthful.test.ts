@@ -1,4 +1,4 @@
-// Truthful updates: kept-back packages, held-by-policy packages, a titan7-style policy, and the report/Discord lines.
+// Truthful updates: kept-back packages, held-by-policy packages, a node7-style policy, and the report/Discord lines.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { UpdatesInventory, UpdatesNode } from '../src/lib/updates/types'
@@ -59,7 +59,7 @@ test('left-behind marker round-trips and says behind vs held', () => {
   assert.equal(parseLeft('x', 'left behind: nothing'), null)
 })
 
-test('titan7-style node with only held packages is named in the plan, not dropped', () => {
+test('node7-style node with only held packages is named in the plan, not dropped', () => {
   const p = buildPlan(inv([
     node('gpu-node', { pending: [{ name: 'proxmox-kernel-7.0', from: '1', to: '2' }], heldPending: ['proxmox-kernel-7.0'], held: ['proxmox-kernel-7.0'], pinned: '7.0.14-14-pve' }),
     node('node-b', { pending: [{ name: 'curl', from: '1', to: '2' }] }),
@@ -69,7 +69,7 @@ test('titan7-style node with only held packages is named in the plan, not droppe
   assert.ok(p.warnings.some(w => /^gpu-node: not in this plan/.test(w) && /held by policy, not behind: proxmox-kernel-7.0/.test(w)), p.warnings.join('|'))
 })
 
-test('titan7-style node with a real pending package is planned with upgrade and the held one is not counted', () => {
+test('node7-style node with a real pending package is planned with upgrade and the held one is not counted', () => {
   const p = buildPlan(inv([
     node('gpu-node', { pending: [{ name: 'curl', from: '1', to: '2' }, { name: 'proxmox-kernel-7.0', from: '1', to: '2' }], heldPending: ['proxmox-kernel-7.0'], held: ['proxmox-kernel-7.0'] }),
   ]), POLICY)

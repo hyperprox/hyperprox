@@ -46,7 +46,7 @@ export function shapeAudit(r: AuditRowIn): AuditEntry {
   return { id: r.id, at: r.createdAt.toISOString(), by, tokenName, action: r.action, resource: r.resource, result: resultOf(r.action, details), details }
 }
 
-/** Newest first, the signed-in person (or API token name) matching root     sshd         Nov 30 03:58 (192.168.2.212) when given, at most  rows. */
+/** Newest first, the signed-in person (or API token name) matching `who` when given, at most `limit` rows. */
 export function shapeAuditPage(rows: AuditRowIn[], opts: { who?: string; limit?: number }): { entries: AuditEntry[]; people: string[] } {
   const limit = Math.max(1, Math.min(AUDIT_PAGE_MAX, Math.floor(opts.limit ?? AUDIT_PAGE_MAX)))
   const all = rows.map(shapeAudit)

@@ -44,7 +44,7 @@ function fakePve(cfg: Record<string, any>, jobs: any[] = []) {
   return { pve, state }
 }
 
-const lxcCfg = { net0: 'name=eth0,bridge=vmbr0,ip=192.168.2.150/24,gw=192.168.2.1', rootfs: 'titan-nvme:vm-150-disk-0,size=8G' }
+const lxcCfg = { net0: 'name=eth0,bridge=vmbr0,ip=10.0.0.150/24,gw=10.0.0.1', rootfs: 'local-storage:vm-150-disk-0,size=8G' }
 
 test('applicability: a point that does not apply always says why, and only the rules the table names are skipped', () => {
   for (const r of CATALOGUE) {
@@ -62,7 +62,7 @@ test('applicability: a point that does not apply always says why, and only the r
 test('backup mode: a container with a bind mount is paused, a machine with a device is stopped, the rest are snapshots', () => {
   assert.equal(modeFor('lxc', lxcCfg).mode, 'snapshot')
   assert.equal(modeFor('lxc', { ...lxcCfg, mp0: '/mnt/media,mp=/media' }).mode, 'suspend')
-  assert.equal(modeFor('lxc', { ...lxcCfg, mp0: 'titan-nvme:vm-150-disk-1,mp=/data,size=4G' }).mode, 'snapshot', 'a storage volume is not a bind mount')
+  assert.equal(modeFor('lxc', { ...lxcCfg, mp0: 'local-storage:vm-150-disk-1,mp=/data,size=4G' }).mode, 'snapshot', 'a storage volume is not a bind mount')
   assert.equal(modeFor('qemu', { scsi0: 'x' }).mode, 'snapshot')
   assert.equal(modeFor('qemu', { hostpci0: '0000:01:00' }).mode, 'stop')
   assert.equal(modeFor('qemu', { usb0: 'host=1' }).mode, 'stop')
@@ -111,7 +111,7 @@ test('backup: an "all guests" job is never edited, and a guest leaves only the j
 
 // ── Checks ──────────────────────────────────────────────────────────────────
 
-const g: GuestRef = { vmid: 150, node: 'n1', type: 'lxc', ip: '192.168.2.150', hostname: 'app' }
+const g: GuestRef = { vmid: 150, node: 'n1', type: 'lxc', ip: '10.0.0.150', hostname: 'app' }
 function deps(over: Partial<StandardDeps> = {}, cfg: Record<string, any> = lxcCfg, jobs: any[] = []): StandardDeps & { state: ReturnType<typeof fakePve>['state'] } {
   const f = fakePve(cfg, jobs)
   return {
@@ -206,7 +206,7 @@ test('fix: audited before it writes, applied, then read back with the same check
   assert.equal(d.state.jobs.length, 1)
   const m = await fixPoint('monitoring', g, findRecipe('grafana')!, d)
   assert.match(m, /checked every minute/)
-  assert.deepEqual((await readChecks()).map(c => c.url), ['http://192.168.2.150:3000/api/health'])
+  assert.deepEqual((await readChecks()).map(c => c.url), ['http://10.0.0.150:3000/api/health'])
   await fixPoint('updates', g, findRecipe('grafana')!, d)
   assert.ok(d.log.includes('policy'))
 })
@@ -326,7 +326,7 @@ test('monitoring: the rule file is written only when missing, and Prometheus is 
 })
 
 test('guest address: a fixed address is read from the config, DHCP is not', () => {
-  assert.equal(ipFromConfig('lxc', lxcCfg), '192.168.2.150')
+  assert.equal(ipFromConfig('lxc', lxcCfg), '10.0.0.150')
   assert.equal(ipFromConfig('lxc', { net0: 'name=eth0,bridge=vmbr0,ip=dhcp' }), null)
   assert.equal(ipFromConfig('qemu', { ipconfig0: 'ip=10.0.0.5/24,gw=10.0.0.1' }), '10.0.0.5')
   assert.equal(ipFromConfig('qemu', {}), null)

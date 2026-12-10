@@ -9,7 +9,7 @@ export interface GuestView { found: FoundGuest | null; why: string | null; choic
 export const PICK_PLUGINS = ['ollama', 'authelia', 'arrstack'] as const
 export type PickPlugin = typeof PICK_PLUGINS[number]
 
-/** One option's text: "700 arrstack (container, titan7)". Another cluster's guests say so. */
+/** One option's text: "700 arrstack (container, node7)". Another cluster's guests say so. */
 export function choiceLabel(c: GuestChoice, clusterName?: (id: string) => string): string {
   const kind = c.type === 'lxc' ? 'container' : 'VM'
   const where = c.cluster ? `${clusterName ? clusterName(c.cluster) : c.cluster}, ${c.node}` : c.node

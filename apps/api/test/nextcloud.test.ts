@@ -1005,21 +1005,21 @@ test('removed guest: forgetting an instance drops it and its saved logins, runs 
 })
 
 test('trusted proxies: only a real address or a narrow network, added after what is already listed', () => {
-  assert.equal(proxyAddr(' 192.168.2.230 '), '192.168.2.230')
+  assert.equal(proxyAddr(' 10.0.0.230 '), '10.0.0.230')
   assert.equal(proxyAddr('10.0.0.0/24'), '10.0.0.0/24')
   assert.equal(proxyAddr('fd00::1'), 'fd00::1')
   for (const bad of ['', '*', 'proxy.example.com', '999.1.1.1', '0.0.0.0', '10.0.0.0/4', '1.2.3.4; rm -rf /', '-1.2.3.4', '10.0.0.1/33'])
     assert.throws(() => proxyAddr(bad), OccRefusal, bad)
-  assert.deepEqual(occArgs('add-trusted-proxy', { index: 2, address: '192.168.2.230' }), ['config:system:set', '--value=192.168.2.230', '--', 'trusted_proxies', '2'])
+  assert.deepEqual(occArgs('add-trusted-proxy', { index: 2, address: '10.0.0.230' }), ['config:system:set', '--value=10.0.0.230', '--', 'trusted_proxies', '2'])
   assert.throws(() => occArgs('add-trusted-proxy', { index: -1, address: '1.2.3.4' }), OccRefusal)
   assert.deepEqual(occArgs('get-trusted-proxies'), ['config:system:get', '--', 'trusted_proxies'])
   assert.equal(OCC['add-trusted-proxy'].writes, true)
-  assert.equal(proxyFromDescription('Your remote address was identified as "192.168.2.230" and is throttled'), '192.168.2.230')
+  assert.equal(proxyFromDescription('Your remote address was identified as "10.0.0.230" and is throttled'), '10.0.0.230')
   assert.equal(proxyFromDescription('identified as "127.0.0.1"'), null)
   assert.equal(proxyFromDescription('The remote address could not be determined'), null)
   const c = parseSetupChecks(CHECKS).find(x => x.id.endsWith('ForwardedForHeaders'))!
-  const web = remedyFor({ ...c, description: 'The reverse proxy header configuration is incorrect. Your remote address was identified as "192.168.2.230".' }, ctx({ fromCli: false })) as any
-  assert.equal(web.kind, 'fix'); assert.equal(web.action, 'trusted-proxies'); assert.equal(web.params.address, '192.168.2.230'); assert.equal(web.secure, false)
+  const web = remedyFor({ ...c, description: 'The reverse proxy header configuration is incorrect. Your remote address was identified as "10.0.0.230".' }, ctx({ fromCli: false })) as any
+  assert.equal(web.kind, 'fix'); assert.equal(web.action, 'trusted-proxies'); assert.equal(web.params.address, '10.0.0.230'); assert.equal(web.secure, false)
   assert.equal(ACTIONS['background-cron'].secure, false)
   assert.deepEqual(occArgs('set-cron-mode'), ['background:cron'])
 })

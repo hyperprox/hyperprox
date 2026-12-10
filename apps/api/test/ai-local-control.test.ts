@@ -51,7 +51,7 @@ test('a stopped service reads as not running with a Start; no address reads as n
 
 test('Plex and Tunarr on the GPU: auto refuses with the numbers and offers CPU or anyway; nothing was started', async () => {
   const r = rig()
-  await assert.rejects(r.ctl.start('auto', 'geoff'), (e: any) => {
+  await assert.rejects(r.ctl.start('auto', 'admin'), (e: any) => {
     assert.ok(e instanceof LocalRefusal); assert.equal(e.code, 'gpu_tight')
     assert.match(e.message, /Plex and Tunarr are using the GPU/); assert.match(e.message, /needs 6\.6 GB, 1\.9 GB free/)
     assert.deepEqual(e.extra.options, ['cpu', 'anyway']); return true
@@ -61,7 +61,7 @@ test('Plex and Tunarr on the GPU: auto refuses with the numbers and offers CPU o
 
 test('plenty of free video memory loads on the GPU, audited first, and the chip says loading until the server answers', async () => {
   const r = rig({ gpu: { usedBytes: 0, users: [] } })
-  const out = await r.ctl.start('auto', 'geoff')
+  const out = await r.ctl.start('auto', 'admin')
   assert.equal(out.mode, 'gpu'); assert.equal(r.audits[0][0], 'ai.operator.local.start'); assert.equal(r.audits[0][1].mode, 'gpu')
   assert.match(r.calls[0], /systemctl start/); assert.doesNotMatch(r.calls[0], /CUDA_VISIBLE/)
   r.st.health = 'offline'; r.t.now += 20_000
@@ -74,27 +74,27 @@ test('plenty of free video memory loads on the GPU, audited first, and the chip 
 
 test('on the CPU the drop-in hides the GPU and drops the GPU layers; nothing else is touched', async () => {
   const r = rig()
-  const out = await r.ctl.start('cpu', 'geoff')
+  const out = await r.ctl.start('cpu', 'admin')
   assert.equal(out.mode, 'cpu'); assert.match(r.calls[0], /CUDA_VISIBLE_DEVICES=-1/); assert.match(r.calls[0], /-ngl 0/); assert.match(r.calls[0], /n-cpu-moe/)
   assert.match(r.calls[0], /\/run\/systemd\/system/); assert.doesNotMatch(r.calls[0], />>/)
 })
 
 test('anyway loads on the GPU even when it is tight; too little RAM refuses both ways', async () => {
   const r = rig()
-  assert.equal((await r.ctl.start('anyway', 'geoff')).mode, 'gpu')
+  assert.equal((await r.ctl.start('anyway', 'admin')).mode, 'gpu')
   const small = rig({ ram: 4 * GB })
-  await assert.rejects(small.ctl.start('cpu', 'geoff'), (e: any) => e.code === 'no_memory' && /on the CPU/.test(e.message))
-  await assert.rejects(rig({ ram: 4 * GB, gpu: { usedBytes: 0 } }).ctl.start('auto', 'geoff'), (e: any) => e.code === 'no_memory')
+  await assert.rejects(small.ctl.start('cpu', 'admin'), (e: any) => e.code === 'no_memory' && /on the CPU/.test(e.message))
+  await assert.rejects(rig({ ram: 4 * GB, gpu: { usedBytes: 0 } }).ctl.start('auto', 'admin'), (e: any) => e.code === 'no_memory')
 })
 
 test('an unreadable GPU asks first rather than guessing', async () => {
   const r = rig({ gpu: { totalBytes: null, usedBytes: null, users: [] } })
-  await assert.rejects(r.ctl.start('auto', 'geoff'), (e: any) => e.code === 'gpu_tight' && /cannot read/.test(e.message))
+  await assert.rejects(r.ctl.start('auto', 'admin'), (e: any) => e.code === 'gpu_tight' && /cannot read/.test(e.message))
 })
 
 test('idle unload: a model we started is stopped after the idle time, not before, not while busy; use restarts the clock', async () => {
   const r = rig({ gpu: { usedBytes: 0, users: [] } })
-  await r.ctl.start('auto', 'geoff'); r.st.health = 'ready'
+  await r.ctl.start('auto', 'admin'); r.st.health = 'ready'
   r.t.now += 14 * 60_000
   assert.equal(await r.ctl.tick(), 'kept')
   await r.ctl.touch()                                  // a question came in at 14 minutes
@@ -121,7 +121,7 @@ test('a server somebody else started is never stopped automatically; 0 minutes t
 
 test('a manual stop is audited and runs only the fixed stop script', async () => {
   const r = rig({ health: 'ready', active: true })
-  await r.ctl.stop('geoff')
+  await r.ctl.stop('admin')
   assert.equal(r.audits[0][0], 'ai.operator.local.stop'); assert.match(r.calls[0], /systemctl stop "\$U"/)
 })
 
