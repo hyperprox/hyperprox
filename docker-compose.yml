@@ -47,11 +47,11 @@ services:
   # The vault gate. Stock, unmodified Vaultwarden, pinned by digest (never :latest). HyperProx refuses to
   # run without it: sign-in to HyperProx IS a sign-in to this vault. Bound to loopback only; HyperProx's
   # API is the only thing that talks to it. Signups are off - accounts exist only by invitation.
-  # Version: Vaultwarden 1.37.4 (multi-arch index digest). To update, change the tag AND the digest together.
+  # Version: Vaultwarden 1.37.5 (multi-arch index digest). To update, change the tag AND the digest together.
   vault:
 # 1.37.x reports a Manager as type 4 (Custom); HyperProx's roles rely on that (apps/api/src/lib/users/roles.ts
 # VAULT_REPORTS_MANAGER_AS_CUSTOM; test/vault-members.test.ts fails when this tag leaves 1.37).
-    image: vaultwarden/server:1.37.4@sha256:efb3cde962015fcc036b2ea625242248611943b27212ebf4392841fb30fad055
+    image: vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f
     container_name: hyperprox-vault
     restart: unless-stopped
     environment:

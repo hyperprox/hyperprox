@@ -22,7 +22,7 @@ import path from 'node:path'
 import {
   COLLECTION_NAME, MEMBER_TYPE, ORG_NAME,
   VaultHttpError, VaultwardenAdmin, VaultwardenApi,
-  createOrganization, enableAuthenticator, ensureAccessGroups, makeMasterKey, masterPasswordHash,
+  beginAuthenticator, createOrganization, enableAuthenticator, ensureAccessGroups, makeMasterKey, masterPasswordHash,
   newTotpSecret, normalizeEmail, otpauthUri, registerAccount, totpCode, totpMatches, totpStep,
 } from './bw-crypto'
 import { bwErrorMessage, encodeJson, runBw } from './bw-cli'
@@ -272,7 +272,7 @@ function itemToSecret(it: any | DecryptedItem): SecretItem {
 
 export class CliVaultBroker implements VaultBroker {
   private sessions = new Map<string, Session>()
-  private pendingTotp = new Map<string, string>() // email -> secret, between bootstrap and confirm
+  private pendingTotp = new Map<string, { secret: string; vt: string }>() // email -> secret + verification token, between bootstrap and confirm
   /** Emails whose fast sign-in failed after the vault accepted them: the CLI for the rest of this process. */
   private cliOnly = new Set<string>()
   private bootstrappedKnown = false
@@ -356,15 +356,16 @@ export class CliVaultBroker implements VaultBroker {
     if (!orgId) throw new Error('could not determine the HyperProx organization id')
     await ensureAccessGroups(api, token.accessToken, orgId)
 
-    const secret = newTotpSecret()
-    this.pendingTotp.set(e, secret)
-    return { totpSecret: secret, otpauthUri: otpauthUri(secret, e) }
+    const begun = await beginAuthenticator(api, token.accessToken, hash)
+    this.pendingTotp.set(e, { secret: begun.secret, vt: begun.verificationToken })
+    return { totpSecret: begun.secret, otpauthUri: otpauthUri(begun.secret, e) }
   }
 
   async confirmOwnerTotp(email: string, masterPassword: string, code: string): Promise<VaultSession> {
     const e = normalizeEmail(email)
-    const secret = this.pendingTotp.get(e)
-    if (!secret) throw new BootstrapNotPendingError()
+    const pending = this.pendingTotp.get(e)
+    if (!pending) throw new BootstrapNotPendingError()
+    const secret = pending.secret
     if (!/^\d{6}$/.test(code.trim()) || !totpMatches(secret, code)) throw new VaultAuthError('totp_invalid')
 
     const api = this.api()
@@ -375,7 +376,7 @@ export class CliVaultBroker implements VaultBroker {
     try { token = await api.passwordLogin(e, hash) } catch (err) { throw this.httpAuthError(err) }
 
     try {
-      await enableAuthenticator(api, token.accessToken, hash, secret, code.trim())
+      await enableAuthenticator(api, token.accessToken, hash, secret, code.trim(), pending.vt)
     } catch (err) {
       const a = this.httpAuthError(err)
       throw a instanceof VaultAuthError ? a : new VaultAuthError('totp_invalid', (err as Error).message)
@@ -688,12 +689,12 @@ export class CliVaultBroker implements VaultBroker {
   }
 
   // email -> TOTP secret, between join steps 1 and 2. An entry lives no longer than the invitation it came from.
-  private pendingInvitee = new Map<string, { secret: string; at: number }>()
+  private pendingInvitee = new Map<string, { secret: string; vt: string; at: number }>()
 
-  private pendingInviteeSecret(e: string): string | undefined {
+  private pendingInviteeSecret(e: string): { secret: string; vt: string; at: number } | undefined {
     const now = Date.now()
     for (const [k, v] of this.pendingInvitee) if (now - v.at > INVITE_TTL_MS) this.pendingInvitee.delete(k)
-    return this.pendingInvitee.get(e)?.secret
+    return this.pendingInvitee.get(e)
   }
 
   async registerInvitee(email: string, masterPassword: string, opts: { alreadyRegistered?: boolean; onRegistered?: () => void } = {}) {
@@ -718,16 +719,18 @@ export class CliVaultBroker implements VaultBroker {
     const keys = await api.api('GET', '/api/accounts/keys', token.accessToken)
     const pub = keys?.publicKey ?? keys?.PublicKey
     if (!pub) throw new Error('the new account has no public key')
-    const secret = newTotpSecret()
+    const begun = await beginAuthenticator(api, token.accessToken, hash)
+    const secret = begun.secret
     this.pendingInviteeSecret(e) // prunes stale entries
-    this.pendingInvitee.set(e, { secret, at: Date.now() })
+    this.pendingInvitee.set(e, { secret, vt: begun.verificationToken, at: Date.now() })
     return { totpSecret: secret, otpauthUri: otpauthUri(secret, e), fingerprint: keyFingerprint(Buffer.from(String(pub), 'base64')) }
   }
 
   async confirmInviteeTotp(email: string, masterPassword: string, code: string): Promise<void> {
     const e = normalizeEmail(email)
-    const secret = this.pendingInviteeSecret(e)
-    if (!secret) throw new BootstrapNotPendingError()
+    const pending = this.pendingInviteeSecret(e)
+    if (!pending) throw new BootstrapNotPendingError()
+    const secret = pending.secret
     if (!/^\d{6}$/.test(code.trim()) || !totpMatches(secret, code)) throw new VaultAuthError('totp_invalid')
     const api = this.api()
     const mk = await makeMasterKey(masterPassword, e)
@@ -735,7 +738,7 @@ export class CliVaultBroker implements VaultBroker {
     mk.fill(0)
     let token
     try { token = await api.passwordLogin(e, hash) } catch (err) { throw this.httpAuthError(err) }
-    await enableAuthenticator(api, token.accessToken, hash, secret, code.trim())
+    await enableAuthenticator(api, token.accessToken, hash, secret, code.trim(), pending.vt)
     this.pendingInvitee.delete(e)
   }
 
