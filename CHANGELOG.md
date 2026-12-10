@@ -1,7 +1,7 @@
 # Changelog
 
-What's new in HyperProx, newest first. Each entry is dated; HyperProx is in alpha, and the alpha channel
-follows `main`, so most entries cover a few days of work rather than a numbered release.
+What's new in HyperProx, newest first. Each entry is dated; HyperProx is in beta. Releases are numbered from
+0.9.0-beta on, and an entry can land on `main` (the "Developer: track main" channel) before the next release.
 
 The same entries are on [hyperprox.dev/changelog.html](https://hyperprox.dev/changelog.html), with an RSS feed at
 [hyperprox.dev/feed.xml](https://hyperprox.dev/feed.xml), and HyperProx shows the ones that are new to you on
