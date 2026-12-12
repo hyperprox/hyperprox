@@ -39,6 +39,43 @@ export interface NPMCertificateUser {
   certificate_id?: number | 'new' | false | null
 }
 
+/**
+ * A redirection host. NPM has no separate path field: `forward_domain_name` is "host[:port]" followed by any path
+ * and query, and its template writes `return <code> <scheme>://<forward_domain_name>[$request_uri];`.
+ */
+export interface NPMRedirectionHost extends NPMCertificateUser {
+  domain_names:        string[]
+  forward_scheme:      'auto' | 'http' | 'https'
+  forward_domain_name: string
+  forward_http_code:   number
+  preserve_path:       boolean
+  ssl_forced:          boolean
+  hsts_enabled:        boolean
+  hsts_subdomains:     boolean
+  http2_support:       boolean
+  block_exploits:      boolean
+  advanced_config:     string
+  enabled:             boolean
+  meta?:               { nginx_online?: boolean; nginx_err?: string | null } & Record<string, unknown>
+}
+
+/** What NPM's POST /nginx/redirection-hosts takes (it refuses any other field, `enabled` included). */
+export interface NPMRedirectionHostInput {
+  domain_names:        string[]
+  forward_scheme:      'auto' | 'http' | 'https'
+  forward_domain_name: string
+  forward_http_code:   number
+  preserve_path?:      boolean
+  certificate_id?:     number | false
+  ssl_forced?:         boolean
+  hsts_enabled?:       boolean
+  hsts_subdomains?:    boolean
+  http2_support?:      boolean
+  block_exploits?:     boolean
+  advanced_config?:    string
+  meta?:               Record<string, unknown>
+}
+
 export interface NPMCertificate {
   id:           number
   nice_name:    string
@@ -173,7 +210,10 @@ export class NPMClient {
   async deleteCertificate(id: number): Promise<void>           { return this.req('DELETE', `/nginx/certificates/${id}`) }
   // The other host kinds that can carry a certificate. Read-only, and only the fields certificate
   // housekeeping needs: a certificate any of them uses is not "unused".
-  async getRedirectionHosts(): Promise<NPMCertificateUser[]> { return this.get('/nginx/redirection-hosts') }
+  async getRedirectionHosts(): Promise<NPMRedirectionHost[]> { return this.get('/nginx/redirection-hosts') }
+  async createRedirectionHost(data: NPMRedirectionHostInput): Promise<NPMRedirectionHost> { return this.req('POST', '/nginx/redirection-hosts', data) }
+  async updateRedirectionHost(id: number, data: Partial<NPMRedirectionHostInput>): Promise<NPMRedirectionHost> { return this.req('PUT', `/nginx/redirection-hosts/${id}`, data) }
+  async deleteRedirectionHost(id: number): Promise<void> { return this.req('DELETE', `/nginx/redirection-hosts/${id}`) }
   async getDeadHosts():        Promise<NPMCertificateUser[]> { return this.get('/nginx/dead-hosts') }
   async getStreams():          Promise<NPMCertificateUser[]> { return this.get('/nginx/streams') }
   async getProxyHost(id: number):   Promise<NPMProxyHost>      { return this.get(`/nginx/proxy-hosts/${id}`) }

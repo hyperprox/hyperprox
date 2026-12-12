@@ -11,6 +11,7 @@ import { proxmoxRoutes }        from './routes/proxmox'
 import { proxyService } from './lib/proxy'
 import { proxyRoutes }          from './routes/proxy'
 import { dnsRoutes }            from './routes/dns'
+import { redirectRoutes }       from './routes/redirects'
 import { wsRoutes }             from './routes/ws'
 import { settingsRoutes }       from './routes/settings'
 import { infrastructureRoutes } from './routes/infrastructure'
@@ -224,6 +225,7 @@ async function main() {
   await server.register(publicHealthRoute,    { prefix: '/api/health' })
   await server.register(proxmoxRoutes,        { prefix: '/api/proxmox' })
   await server.register(proxyRoutes,          { prefix: '/api/proxy' })
+  await server.register(redirectRoutes,       { prefix: '/api/proxy/redirects' })
   await server.register(dnsRoutes,            { prefix: '/api/dns' })
   await server.register(settingsRoutes,       { prefix: '/api/settings' })
   await server.register(infrastructureRoutes, { prefix: '/api/infra' })

@@ -57,6 +57,27 @@ curl -s -H "$H" -H 'Content-Type: application/json' https://hyperprox.example.co
 - Check `data.ok` on the apply, not only `success`: `success:true, ok:false` means the write was sent and the read-back did not match (`mismatch` says how), or a create failed part-way (`cleanup` holds a plan to remove what was made).
 - A refusal is a 4xx with `error` in words: 400 bad input or nothing to change, 404 unknown instance or host, 409 read-only host, name clash or a host changed since the preview, 410 an expired or used plan, 422 a configuration the proxy rejected (HAProxy).
 
+## Redirects
+
+Nginx Proxy Manager can send a name to another address with a redirection host. HyperProx makes one the way it publishes a site: DNS record, redirect, Let's Encrypt certificate, then forced HTTPS and HSTS. Like every write it is a preview and then an apply of that preview; the apply starts a job that the page polls, because DNS can take minutes to spread.
+
+NPM has no separate path field for a redirect. The path and query are stored inside `forward_domain_name` (`host[:port]/path?query`), and NPM writes that text into its nginx configuration unquoted. HyperProx therefore keeps every character of the address you give except the ones nginx would read as syntax (spaces, quotes, `$`, braces, backslashes, non-ASCII characters), which it writes as percent codes and says so in the preview; a `;` is refused. The address can be up to 3500 characters. "Keep the visitor's path" adds the path they asked for after the target, so it needs a target with no path of its own.
+
+```bash
+# Preview a create (nothing is made yet)
+curl -s -X POST "$HPX/api/proxy/redirects/preview" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action":"create","redirect":{"domain":"go.example.com","targetUrl":"https://other.example.net/some/path?x=1","httpCode":302,"preservePath":false}}'
+# Apply the plan: answers with {"job":{"id":"…","steps":[…]}}
+curl -s -X POST "$HPX/api/proxy/redirects/plans/<planId>/apply" -H "Authorization: Bearer $TOKEN"
+# Poll the job until state is done or failed
+curl -s "$HPX/api/proxy/redirects/jobs/<jobId>" -H "Authorization: Bearer $TOKEN"
+# List, and delete (preview, then apply; the DNS record and certificate stay)
+curl -s "$HPX/api/proxy/redirects" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST "$HPX/api/proxy/redirects/preview" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"action":"delete","hostId":"3"}'
+```
+
+`httpCode` is 302 unless given (301, 307 and 308 are the others); `preservePath` is false unless given; `instanceId` defaults to the Settings NPM. If a step fails, the job says which and what already exists; creating the same redirect again finishes it without making a second host, record or certificate. NPM sometimes answers an error after making the host or certificate; HyperProx looks before it retries and uses what was made. Every route is admin-only and every write leaves a `proxy.redirect.*` audit row that names the redirect and its target host, not the path or query.
+
 ## Per kind
 
 **Traefik.** Give HyperProx a file of its own inside the directory Traefik's file provider watches, for example `/etc/traefik/dynamic/hyperprox.yml`. HyperProx writes it whole, beside the target and then renamed over it, so Traefik never reads half a file. A file at that path that HyperProx did not write (it starts with a `# Managed by HyperProx` line) is never overwritten. Bring Your Own instances write it over SFTP: the SSH host key is learned and pinned when the instance is added, and a server that later offers another key is refused. A login that can write only that directory is enough (a sticky directory keeps other files safe). Managed instances write it through the container (`pct exec` on the node, with the node's vault-held login). The API can sit behind basic auth. Writes to one Traefik instance are serialised (one read-modify-write of the file at a time), and every key in HyperProx's file that it does not edit (other middlewares, `tls`, `tcp`, …) is kept. The SSH connection is pooled per instance and closed after a minute idle. If the SSH host or port changes, the key the new server offers is shown and nothing is saved until it is sent back as `ssh_host_key`.
@@ -91,6 +112,7 @@ Any other path under `/api/proxy` is admin until it is listed in `roles.ts`.
 - `test/proxy-contract.test.ts` runs one contract (`test/proxy-contract.ts`) against every provider on fixtures recorded from real servers (`test/fixtures/proxy`, addresses rewritten to 192.0.2.x): health, a hand-made host listed read-only, writes to it refused, create/update/disable/enable/delete previewed, applied and read back, a change made after the preview failing the apply, the hand-made host untouched at the end. Two NPM instances run it side by side.
 - `test/proxy-providers.test.ts` covers each kind's own rules (HAProxy's validation order and its refusal path, Traefik's foreign file, Caddy's placement and persistence, Pangolin's one-name rule), instance validation, plan expiry and ownership, the Managed file transport in a real shell, and the certificate-inventory hook.
 - `test/proxy-nginx.test.ts` runs the contract against the NGINX provider with its scripts running in a real shell and a stand-in `nginx` that accepts or refuses the configuration, plus the put-back on a refusal and the foreign-file refusal.
+- `test/redirects.test.ts` covers the target split (long path and query intact, characters nginx would misread, refusals), the NPM client's redirect calls, the create job on fake NPM and DNS (including NPM's error-after-creating and a DNS that never spreads), delete, and the routes behind the gate.
 - `test/proxy-live.test.ts` runs the same contract against live servers, with traffic checked through each proxy. Opt-in: `HP_PROXY_LIVE=1 HP_PROXY_LIVE_CONFIG=/path/to/config.json`. The config (addresses and test credentials of throwaway servers) lives outside the repository. A second phase, `HP_PROXY_LIVE_PHASE=after-caddy-restart`, run after restarting the Caddy container, checks that a host HyperProx added survived the restart.
 
 ## Hooks for the integrator

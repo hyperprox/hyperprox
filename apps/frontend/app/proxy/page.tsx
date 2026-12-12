@@ -3,7 +3,7 @@
 // =============================================================================
 //  HyperProx — Proxy page
 //  Every proxy instance (Nginx Proxy Manager, Traefik, Caddy, HAProxy,
-//  Pangolin; several of each) as host cards. Every card names the instance
+//  Pangolin; several of each) as host cards, and the Redirects panel (NPM redirection hosts). Every card names the instance
 //  that owns it; hosts made outside HyperProx are read-only. Every write is
 //  previewed first, then applied, then read back from the proxy.
 // =============================================================================
@@ -16,6 +16,7 @@ import { useSession } from '@/lib/session'
 import { HudHeader, Page, Panel, styles, type StatChip } from '@/components/visual/kit'
 import { detectedGuests, type DetectedGuest } from '@/lib/proxy-detected'
 import { rememberAcmeEmail, savedAcmeEmail } from '@/lib/acme-email'
+import { RedirectsPanel } from '@/components/proxy/RedirectsPanel'
 import { Badge, HostCard, KIND_COLOR, KIND_SHORT, daysLeft, hostActionRequest, type HostAction, type HostView, type Kind } from '@/components/proxy/HostCard'
 
 // ---------------------------------------------------------------------------
@@ -634,6 +635,8 @@ export default function ProxyPage() {
           </ul>
         )}
       </Panel>
+
+      <RedirectsPanel admin={admin} instances={instances.filter(i => i.kind === 'npm' && i.status !== 'locked' && i.status !== 'unavailable').map(i => ({ id: i.id, name: i.name, kind: i.kind }))} />
 
       {editing !== undefined && <HostForm host={editing} instances={writable} renew={renewing} onClose={() => setEditing(undefined)} onPlan={p => { setEditing(undefined); setPlan(p) }} />}
       {plan && <PlanDialog plan={plan} onClose={() => setPlan(null)} onDone={load} />}

@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-12 — Redirects
+### New
+- The Proxy page can now make redirects on Nginx Proxy Manager: give a name and the address it should send visitors to, and HyperProx makes the DNS record, the redirect and its HTTPS certificate, showing each step while DNS spreads. Long addresses with a path and query are kept as written.
+    - Technical: `/api/proxy/redirects` (preview, apply, job, list); NPM stores the path inside `forward_domain_name`, so characters nginx would misread are percent-encoded and `;` is refused.
+
 ## 2026-12-08 — Plex says why it could not delete, and ASUS names get smarter
 ### Improved
 - When Plex cannot delete something, HyperProx now says why in plain words: which folder Plex cannot write to and how to fix it, or that the Allow media deletion setting is off. Plex, Sonarr and Radarr failures no longer show bare status codes.
