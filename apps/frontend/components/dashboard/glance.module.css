@@ -1,0 +1,83 @@
+/* The dashboard at a glance. Colours come from the theme variables, so light and dark both work; the thresholds
+   are teal, amber from 80% and red from 90% everywhere. */
+.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.sub { font: 500 .66rem var(--font-mono); color: var(--text-muted); letter-spacing: .06em; text-transform: none; }
+.subOld { color: var(--warn-2); }
+
+/* ── the verdict and the three dials ── */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 22px; align-items: center; }
+.verdict { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.verdictText { min-width: 0; }
+.verdictText h1 { margin: 0; font: 700 1.6rem/1.05 var(--font-display); letter-spacing: .03em; text-transform: uppercase; color: var(--text-bright); overflow-wrap: anywhere; }
+.verdictText p { margin: 6px 0 0; font: 500 .8rem var(--font-body); color: var(--text-soft); overflow-wrap: anywhere; }
+.verdictText small { display: block; margin-top: 4px; font: 500 .68rem var(--font-mono); color: var(--text-muted); }
+.glyph { width: 46%; height: 46%; }
+.dials { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; justify-items: center; }
+.dial { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; text-align: center; }
+.dial strong { font: 600 .66rem var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--text-muted); }
+.dial span { font: 500 .72rem var(--font-mono); color: var(--text-soft); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ── node tiles ── */
+.nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.node { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--ground-deep);
+  color: inherit; text-decoration: none; min-width: 0; }
+a.node:hover { border-color: var(--border-strong); }
+a.node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.node[data-state="off"] { border-style: dashed; border-color: color-mix(in srgb, var(--crit) 55%, transparent); }
+.nodeHead { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.nodeHead h3 { margin: 0; flex: 1; min-width: 0; font: 700 1rem var(--font-display); letter-spacing: .1em; text-transform: uppercase; color: var(--text-bright); overflow-wrap: anywhere; }
+.nodeHead small { font: 500 .62rem var(--font-mono); color: var(--text-muted); white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--good); box-shadow: 0 0 6px color-mix(in srgb, var(--good) var(--glow), transparent); }
+.dot[data-state="off"] { background: var(--crit); box-shadow: none; }
+.metric { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) 2.6rem; align-items: center; gap: 6px; font: 500 .66rem var(--font-mono); color: var(--text-muted); }
+.metric b { text-align: right; font-weight: 600; color: var(--text-bright); font-variant-numeric: tabular-nums; }
+.spark { min-width: 0; height: 22px; display: block; }
+.spark svg { width: 100%; height: 22px; display: block; }
+.nodeFoot { font: 500 .66rem var(--font-mono); color: var(--text-muted); }
+.nodeOff { font: 500 .8rem var(--font-body); color: var(--crit-soft, var(--crit)); }
+
+/* ── storage rings ── */
+.rings { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.6rem, 1fr)); gap: 12px 8px; margin: 0; padding: 0; list-style: none; }
+.ringItem { display: flex; flex-direction: column; align-items: center; gap: 5px; text-align: center; min-width: 0; }
+.ringItem b { font: 600 .74rem var(--font-body); color: var(--text-bright); max-width: 100%; overflow-wrap: anywhere; }
+.ringItem small { font: 500 .62rem var(--font-mono); color: var(--text-muted); overflow-wrap: anywhere; }
+
+/* ── what is happening ── */
+.events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.event { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 8px; border-radius: 9px; color: var(--text-soft); text-decoration: none; font-size: .88rem; }
+a.event:hover { background: var(--hover); }
+.event svg { width: 18px; height: 18px; }
+.event[data-tone="warn"] svg { color: var(--warn-2); }
+.event[data-tone="bad"] svg { color: var(--crit-2); }
+.event span { min-width: 0; overflow-wrap: anywhere; color: var(--text-bright); }
+.event time { font: 500 .66rem var(--font-mono); color: var(--text-muted); white-space: nowrap; }
+.quiet { display: flex; align-items: center; gap: 10px; padding: 10px 6px; color: var(--text-soft); font-size: .92rem; }
+.quiet svg { width: 22px; height: 22px; color: var(--good); flex: 0 0 auto; }
+.quiet b { color: var(--text-bright); font-weight: 600; }
+.more { margin: 6px 8px 0; font: 500 .72rem var(--font-mono); color: var(--text-muted); }
+
+/* ── plug-in tiles ── */
+.plugs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.6rem), 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.plug { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-height: 76px; padding: 12px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--ground-deep); color: var(--text-bright); text-decoration: none; min-width: 0; }
+.plug:hover { border-color: var(--border-strong); }
+.plug:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.plug svg { color: var(--accent); }
+.plugName { display: flex; align-items: center; gap: 7px; max-width: 100%; font: 600 .86rem var(--font-body); min-width: 0; }
+.plugName span { overflow-wrap: anywhere; min-width: 0; }
+.plugBadge { position: absolute; top: 8px; right: 8px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center;
+  font: 700 .66rem var(--font-mono); background: var(--warn); color: #1b1304; }
+.plugBadge[data-tone="bad"] { background: var(--crit); color: #fff; }
+.add { border-style: dashed; color: var(--text-soft); justify-content: center; }
+.add svg { color: var(--text-muted); }
+.add:hover { color: var(--accent); }
+
+@media (max-width: 760px) {
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .verdictText h1 { font-size: 1.55rem; }
+}
+@media (max-width: 420px) {
+  .dials { gap: 4px; }
+  .dial span { font-size: .64rem; }
+}
+@media (prefers-reduced-motion: reduce) { .dot, .spark * { transition: none !important; animation: none !important; } }

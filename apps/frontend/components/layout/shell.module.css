@@ -60,6 +60,10 @@
 .alertList li[data-tone="crit"] i { background: var(--crit); }
 .alertList li[data-tone="warn"] i { background: var(--warn); }
 .alertList b { display: block; font: 600 .86rem var(--font-body); color: var(--text-bright); overflow-wrap: anywhere; }
+.alertGo { display: inline-block; margin-top: 3px; font: 600 .76rem var(--font-body); color: var(--accent); text-decoration: none; }
+.alertList .alertGo span { display: inline; }
+.alertGo:hover { text-decoration: underline; text-underline-offset: 3px; }
+.alertList li[data-tone="info"] i { background: var(--accent); }
 .alertList span { display: block; font-size: .8rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .acctWho { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px; min-width: 0; }
 .acctEmail { font: 500 .8rem var(--font-mono); color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

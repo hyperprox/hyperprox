@@ -5,13 +5,14 @@
 import { RemovedGuestsNotice } from '@/components/removed-guests/RemovedGuestsNotice'
 import { CertificateCard } from '@/components/dashboard/CertificateCard'
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { CommandCenterIfRemotes } from '@/components/clusters/CommandCenter'
 import Link from 'next/link'
 import { pct } from '@/lib/utils'
 import { wsBase } from '@/lib/ws'
 import { summaryProblem, feedProblem, SERVER_DOWN_TEXT, type DashboardProblem } from '@/lib/dashboard-problem'
 import { ErrorNotice } from '@/components/layout/ErrorNotice'
-import { PluginCards } from '@/components/plugins/PluginCards'
+import { usePluginReadings } from '@/lib/plugin-readings'
+import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, PluginGrid, useNodeHistory, useNow, glance as gl } from '@/components/dashboard/Glance'
+import { clusterHealth, liveEvents, pluginTiles, storageRows } from '@/lib/dashboard-glance'
 import { DashboardSitesCard } from '@/components/sites/metrics/DashboardSitesCard'
 import { Speedometer, Sparkline, StreamChart, Meter, useHistory, zoneColor, ACCENT, GOOD, WARN, CRIT } from '@/components/dashboard/Viz'
 import { alpha } from '@/lib/theme'
@@ -27,7 +28,7 @@ import { CardTitle } from '@/components/dashboard/CardTitle'
 import { GPUPanel, type GPUInfoFull } from '@/components/dashboard/GpuCard'
 import type { NodeGPUStatus } from '@/lib/gpu-card'
 import { useAcceptedWarnings, type Accepted } from '@/lib/accepted-warnings'
-import { buildAttention, attentionTitle, attentionItems, type AttnItem } from '@/components/dashboard/attention'
+import { buildAttention } from '@/components/dashboard/attention'
 
 // Types
 interface PVENode { node: string; status: string; cpu: number; maxcpu: number; mem: number; maxmem: number; disk: number; maxdisk: number; uptime: number }
@@ -426,16 +427,14 @@ function CephPanel({ ceph, osds, readAt, acceptedWarnings }: { ceph:CephStatus|n
           </div>
         </div>
       )}
-      {checks.map(([key, c]: [string, any])=>(
+      {checks.filter(([key])=>!acceptedWarnings?.accepted?.[key]).map(([key, c]: [string, any])=>(
         <div key={key} className="text-xs p-2 rounded mb-1" style={{background:'color-mix(in srgb, var(--warn-2) 6%, transparent)',border:'1px solid color-mix(in srgb, var(--warn-2) 15%, transparent)'}}>
           <div className="flex items-center gap-2">
             <span style={{color:'var(--warn-2)'}}><WarnIcon size={12}/></span>
             <span style={{color:'var(--warn-2)'}}>{c?.summary?.message || key}</span>
-            {acceptedWarnings?.accepted?.[key]&&<span className="text-gray-600">(accepted by {acceptedWarnings.accepted[key].by})</span>}
           </div>
           {c?.summary?.message && <div className="font-mono" style={{color:'var(--text-muted)',fontSize:11,marginTop:2}}>{key}{Array.isArray(c?.detail) && c.detail[0]?.message ? ` · ${c.detail[0].message}` : ''}</div>}
           <a href="/storage" style={{color:'var(--accent)',fontSize:11}}>Open Storage</a>
-          {acceptedWarnings?.accepted&&<AcceptButton code={key} w={acceptedWarnings}/>}
         </div>
       ))}
       <div className="space-y-2 mt-2">
@@ -741,21 +740,13 @@ export default function DashboardView() {
             : <>Live numbers paused. HyperProx can&apos;t reach Proxmox right now. Retrying.</>}
         </div>
       )}
-      <ClusterHud fast={fast} slow={slow} clusterLabel={clusterLabel} lastSync={lastSync} power={clusterPower} alerts={alerts} accepted={accepted.accepted}/>
-
-      {/* Every cluster side by side, once a remote server has been added (nothing shows with none). */}
-      <CommandCenterIfRemotes/>
+      <Glance fast={fast} slow={slow} clusterLabel={clusterLabel} lastSync={lastSync} alerts={alerts} alertsDown={alertsDown} accepted={accepted.accepted}/>
 
       {/* Guests removed from Proxmox that HyperProx still holds records for (admins; nothing shows with none). */}
       <RemovedGuestsNotice/>
       <CertificateCard/>
 
-      <Cols>
-        <StoragePanel storage={fast.storage}/>
-        <HappeningPanel fast={fast} slow={slow} alerts={alerts} alertsDown={alertsDown} acceptedWarnings={accepted}/>
-      </Cols>
-
-      <PluginCards variant="chips"/>
+      <PluginsGlance/>
 
       <DashboardSitesCard/>
 
@@ -787,71 +778,55 @@ export default function DashboardView() {
 }
 
 // ---------------------------------------------------------------------------
-//  The HUD: guests running on the outer ring, memory on the inner, the verdict
-//  in words, and the five numbers people look for first.
+//  The top of the page: the cluster's verdict, its three dials, its nodes, its storage and what is going on. All of
+//  it is read from the feed this page already has, for the cluster this page is for.
 // ---------------------------------------------------------------------------
 
-function ClusterHud({ fast, slow, clusterLabel, lastSync, power, alerts, accepted }: { accepted?: Accepted | null; fast: FastData; slow: SlowData | null; clusterLabel: string; lastSync: Date | null; power: ClusterPower | null; alerts: FiringAlert[] | null }) {
+function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown, accepted }: { fast: FastData; slow: SlowData | null; clusterLabel: string; lastSync: Date | null; alerts: FiringAlert[] | null; alertsDown?: boolean; accepted?: Accepted | null }) {
+  const now = useNow()
+  const history = useNodeHistory()
+  const online = fast.nodes.filter(n => n.status === 'online').length
+  const stor = summarizeStorage(fast.storage)
+  const storagePct = stor.total > 0 ? stor.pct : fast.cluster.disk_pct
+  const quorum = (Array.isArray(slow?.ha) ? slow!.ha : []).find(h => h.type === 'quorum')
+  // The accepted warnings are left out here (tone "off"), the same as in the bell.
+  const events = liveEvents(buildAttention(attentionInputOf(fast, slow, alerts, accepted)))
+  const health = clusterHealth({ nodesOnline: online, nodesTotal: fast.nodes.length, quorate: quorum ? !!quorum.quorate : null,
+    cpuPct: fast.cluster.cpu_pct, memPct: fast.cluster.mem_pct, storagePct: stor.total > 0 ? stor.fullest?.pct ?? stor.pct : null, events })
   const running = fast.vms.filter(v => v.status === 'running').length
-  const online  = fast.nodes.filter(n => n.status === 'online').length
-  const stor    = summarizeStorage(fast.storage)
-  const ha      = Array.isArray(slow?.ha) ? slow!.ha : []
-  const quorum  = ha.find(h => h.type === 'quorum')
-  const haSum   = summarizeHA(slow?.ha ?? null)
-  const cephSt  = slow?.ceph?.health.status
-  const powerUi = powerStatus(power)
-
-  // The same list the "What's happening" panel shows, so the headline counts exactly what is listed there.
-  const attn = buildAttention(attentionInputOf(fast, slow, alerts, accepted))
-  const problems = attentionItems(attn).map(a => a.title)
-  const title = attentionTitle(attn, cephSt)
-
-  const verdict = quorum
-    ? { text: quorum.quorate ? 'Quorum OK' : 'No quorum', tone: quorum.quorate ? 'good' as const : 'bad' as const }
-    : { text: `${online}/${fast.nodes.length} online`, tone: online === fast.nodes.length ? 'good' as const : 'warn' as const }
-
-  const chips: StatChip[] = [
-    { label: 'nodes online', value: `${online}/${fast.nodes.length}`, tone: online === fast.nodes.length ? 'good' : 'crit' },
-    { label: 'cluster CPU', value: `${Math.round(fast.cluster.cpu_pct)}%`, tone: 'accent' },
-    { label: 'memory', value: `${Math.round(fast.cluster.mem_pct)}%`, tone: 'violet' },
-    { label: stor.total > 0 ? 'storage used' : 'disk used', value: `${stor.total > 0 ? stor.pct : Math.round(fast.cluster.disk_pct)}%`, tone: (stor.total > 0 ? stor.pct : fast.cluster.disk_pct) >= 85 ? 'warn' : undefined },
-    powerUi.show && power
-      ? { label: power.silent.length ? `power ${power.reporting}/${power.of}` : 'power draw', value: `${power.total}W`, tone: power.silent.length ? 'warn' : undefined }
-      : { label: 'HA guests', value: haSum.state === 'ok' ? `${haSum.started}/${haSum.wanted}` : 'n/a', tone: haSum.state === 'ok' && haSum.started === haSum.wanted ? 'good' : undefined },
-  ]
-
-  const eyebrow = [clusterLabel, cephSt && `Ceph ${cephHealthWord(cephSt)}`, lastSync && `synced ${lastSync.toLocaleTimeString()}`].filter(Boolean).join(' · ')
-
+  const perNode = [...fast.nodes].sort((a, b) => a.node.localeCompare(b.node)).map(n => {
+    const mine = fast.vms.filter(v => v.node === n.node)
+    return { node: n.node, online: n.status === 'online', cpuPct: n.cpu * 100, memPct: n.maxmem ? (n.mem / n.maxmem) * 100 : 0,
+      running: mine.filter(v => v.status === 'running').length, total: mine.length }
+  })
   return (
-    <HudHeader level={2} label="Cluster status" eyebrow={eyebrow || 'Your cluster'} title={title} chips={chips}
-      core={{
-        outer: { value: fast.vms.length ? running / fast.vms.length : 0, label: 'guests running' },
-        inner: { value: (fast.cluster.mem_pct || 0) / 100, label: 'memory' },
-        text: `${running}/${fast.vms.length}`, caption: 'guests running', verdict,
-      }}>
-      {problems.length > 0 && <p className="font-mono" style={{ margin: 0, fontSize: 12, color: 'var(--crit)' }}>{problems.join(' · ')}</p>}
-    </HudHeader>
+    <div className={gl.stack}>
+      <KitPanel title={clusterLabel || 'Your cluster'} sub={lastSync ? `read ${lastSync.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : undefined}>
+        <div className={gl.hero}>
+          <Verdict name={clusterLabel || 'Cluster'} level={health.level} word={health.word} reasons={health.reasons}
+            nodes={{ online, total: fast.nodes.length }} guests={{ running, total: fast.vms.length }} />
+          <div className={gl.dials}>
+            <Dial label="CPU" pct={fast.cluster.cpu_pct} caption={`${(fast.cluster.cpu_used ?? 0).toFixed(1)} of ${fast.cluster.cpu_total} cores`} />
+            <Dial label="Memory" pct={fast.cluster.mem_pct} caption={formatBinaryPair(fast.cluster.mem_used, fast.cluster.mem_total)} />
+            <Dial label="Storage" pct={storagePct} caption={stor.total > 0 ? formatBinaryPair(stor.used, stor.total) : formatBinaryPair(fast.cluster.disk_used, fast.cluster.disk_total)} />
+          </div>
+        </div>
+      </KitPanel>
+      <NodesPanel nodes={perNode} history={history} now={now} />
+      <Cols>
+        <StorageRings rows={storageRows(fast.storage)} at={lastSync?.getTime() ?? null} now={now} />
+        <HappeningPanel events={events} now={now} loading={alerts === null && !alertsDown}
+          note={alertsDown ? 'Alerts could not be read: Prometheus is not answering.' : null} />
+      </Cols>
+    </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-//  Storage as glow bars: each storage Proxmox lists, a shared one once and a
-//  node-local one per node, with its percentage in text.
-// ---------------------------------------------------------------------------
-
-function StoragePanel({ storage }: { storage?: any[] }) {
-  const rows: Array<{ key: string; label: string; value: number; text: string; title: string }> = []
-  for (const { s: st, key, alsoAs } of countedStorages(storage)) {
-    const p = pct(Number(st.used) || 0, Number(st.total))
-    rows.push({ key, label: st.shared ? st.storage : `${st.storage} (${st.node})`, value: p, text: `${p}%`,
-      title: `${st.storage}${st.shared ? '' : ` on ${st.node}`}: ${formatBinaryPair(Number(st.used) || 0, Number(st.total))}${alsoAs.length ? `. ${alsoAs.join(', ')} show the same disk and are counted once.` : ''}` })
-  }
-  rows.sort((a, b) => b.value - a.value)
-  return (
-    <KitPanel title="Storage" sub="used" href="/storage" linkLabel="Storage">
-      {rows.length ? <GlowBars label="Storage used" items={rows} max={100} hiAt={70}/> : <p className={vs.empty}>No storage reported yet.</p>}
-    </KitPanel>
-  )
+function PluginsGlance() {
+  const { cards, stale } = usePluginReadings()
+  if (!cards) return null
+  const { tiles, notSetUp } = pluginTiles(cards as any)
+  return <PluginGrid tiles={tiles} notSetUp={notSetUp} stale={stale} />
 }
 
 // ---------------------------------------------------------------------------
@@ -893,33 +868,6 @@ function useFiringAlerts(): { alerts: FiringAlert[] | null; down: boolean } {
     return () => { alive = false; clearInterval(id) }
   }, [])
   return { alerts, down }
-}
-
-/** "Accept this warning" (or take it back), beside a Ceph warning. The shared confirm dialog asks first. */
-function AcceptButton({ code, w }: { code: string; w: ReturnType<typeof useAcceptedWarnings> }) {
-  const on = !!w.accepted?.[code]
-  return (
-    <button type="button" className={vs.feedBtn} disabled={w.busy === code} onClick={() => (on ? w.unaccept(code) : w.accept(code))}
-      title={on ? 'Count this warning again' : 'Keep showing it, but do not count it as needing attention'}>
-      {w.busy === code ? 'Saving…' : on ? 'Stop accepting' : 'Accept this warning'}
-    </button>
-  )
-}
-
-function HappeningPanel({ fast, slow, alerts, alertsDown, acceptedWarnings }: { fast: FastData; slow: SlowData | null; alerts: FiringAlert[] | null; alertsDown?: boolean; acceptedWarnings?: ReturnType<typeof useAcceptedWarnings> }) {
-  const items: FeedItem[] = buildAttention(attentionInputOf(fast, slow, alerts, acceptedWarnings?.accepted)).map(a => ({
-    key: a.key, title: a.title, detail: a.detail, meta: a.meta, tone: a.tone, href: a.href, hrefLabel: a.hrefLabel,
-    action: a.warningCode && acceptedWarnings?.accepted ? <AcceptButton code={a.warningCode} w={acceptedWarnings} /> : undefined,
-  }))
-  if (alertsDown) items.push({ key: 'alerts-down', title: 'Alerts could not be read', detail: 'Prometheus is not answering, so firing alerts cannot be shown.', tone: 'off', href: '/monitoring', hrefLabel: 'Open Monitoring to check it' })
-  else if (!items.length) items.push({ key: 'calm', title: alerts === null ? 'Checking…' : 'Nothing needs attention', detail: alerts === null ? undefined : 'No alert is firing and every node is online.', tone: alerts === null ? 'off' : 'ok' })
-
-  return (
-    <KitPanel title="What's happening" sub="now" href="/monitoring" linkLabel="Monitoring">
-      <Feed label="What is happening now" items={items.slice(0, 8)}/>
-      {items.length > 8 && <p className={vs.empty} style={{ marginTop: 10, fontSize: 13 }}>and {items.length - 8} more on the Monitoring page.</p>}
-    </KitPanel>
-  )
 }
 
 // Every service ends in a visible state. "checking" exists only for the moment before the first answer.
