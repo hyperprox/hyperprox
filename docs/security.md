@@ -206,7 +206,9 @@ refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 - Entering HA node maintenance only for the node the gate runs on.
 - `systemctl reboot` only if this node's file says `reboot: auto`, something asks for it (`/var/run/reboot-required`, or the
   running kernel is not the newest installed), this node was not rebooted by the gate in the last 6 hours (a state file the
-  gate writes), the cluster is quorate and no other node is in HA maintenance.
+  gate writes on the node itself, never in the cluster filesystem), the cluster is quorate, every node is online (total votes
+  equal expected votes), no node has been up for less than 30 minutes (so two nodes are never rebooted in a row), and no other
+  node is in HA maintenance.
 - `ha-manager set <guest> --state started`, `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash` and `pct reboot <id>` /
   `qm reboot <id>`: the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
   carries `hyperprox-ignore` or a static address on an excluded subnet, and a guest whose config it cannot read. Scripts must be
@@ -218,8 +220,16 @@ settings; its allow-list (`maint-gate.json`) is built from the same code the upd
 
 **What it cannot do.** Open a shell, run any other command, `full-upgrade`, install or remove packages, change holds or the
 kernel pin, run any other script in a guest or enter an excluded one, forward ports, or connect from any other address. Docker
-and compose image updates in guests are not covered while locked. A guest on DHCP in an excluded subnet is only caught by the
-exclusion lists and tag, not by address.
+and compose image updates in guests are not covered while locked. At unlock HyperProx also puts every running guest whose address is on an excluded subnet (read from the guest agent or the
+container's interfaces, static or DHCP) into the policy's guest list; the gate's own static-address check is a second layer. A
+stopped guest, or one with no guest agent, is only caught by the lists, the tag and a static address.
+
+**Editing `authorized_keys`.** On Proxmox that file is a link into the cluster filesystem, so HyperProx changes it with a script
+that copies it aside first (`/var/lib/hyperprox-gate-backups`), refuses an unreadable file or a failed grep, and writes only after
+proving the new content has exactly the right line count (old minus the matching lines, plus the one line being ensured); it never
+leaves a non-empty file empty. Installing appends a missing key as one line and never rewrites the other lines; an existing key
+line with older options is replaced in place by the same rule, at an unlock. Every `noout` and HA-maintenance change the gate
+runs is logged to syslog as `hyperprox-maint-gate`.
 
 **Turning it off revokes it.** Switching off "Scheduled maintenance runs while HyperProx is locked" (admin, confirmed, audited)
 removes the key line, the gate, its allow-list, policy file and state from every node, deletes the Proxmox token, user and role,

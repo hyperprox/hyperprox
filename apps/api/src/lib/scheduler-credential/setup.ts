@@ -10,12 +10,14 @@
 import { homePve } from '../pve-env'
 import { productionExecutor } from '../updates/executor'
 import { getSettings } from '../plugin-host'
+import { inCidrs } from '../net/ip'
 import { IGNORE_TAG } from '../guest-guard'
 import { envExcludedSubnets } from '../auto-connect/core'
 import { loadPolicy } from '../updates/policy'
 import { guestPolicy, nodePolicy } from '../updates/policy'
 import type { NodeMaintPolicy } from './gate'
 import { NODE_SERVICES_COMMAND } from '../updates/commands'
+import { keyFileScript } from './keyfile'
 import { GATE_PATH, GATE_PATTERNS_PATH, GATE_POLICY_PATH, GATE_STATE_DIR, authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
 import {
@@ -39,6 +41,21 @@ export async function nodeMaintPolicies(exec: ReturnType<typeof productionExecut
   const ids = new Set<number>(p ? p.exclude : [])
   for (const m of await (exec.lookInsideExclusions?.() ?? Promise.resolve([] as string[]))) { const n = /(\d+)$/.exec(String(m)); if (n) ids.add(Number(n[1])) }
   for (const g of await exec.listGuests()) if ((g.tags ?? []).includes(IGNORE_TAG)) ids.add(g.vmid)
+  // Guests whose known address is on an excluded subnet (VMs by the guest agent, containers by their interfaces, static or DHCP).
+  const subnetsEx = envExcludedSubnets()
+  if (subnetsEx.length) {
+    const pve = homePve()
+    for (const g of await exec.listGuests()) {
+      if (!g.running) continue
+      try {
+        const base = `/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}`
+        const ips: string[] = []
+        if (g.type === 'lxc') for (const i of await pve.fetchStrict<any[]>(`${base}/interfaces`)) { for (const k of ['inet', 'inet6']) { const a = String(i?.[k] ?? '').split('/')[0]; if (a) ips.push(a) } }
+        else { const r: any = await pve.fetchStrict<any>(`${base}/agent/network-get-interfaces`); for (const i of r?.result ?? r ?? []) for (const a of i?.['ip-addresses'] ?? []) ips.push(String(a['ip-address'] ?? '')) }
+        if (ips.some(a => a && inCidrs(a, subnetsEx))) ids.add(g.vmid)
+      } catch { /* a stopped or agent-less guest: the gate's own config check is the second layer */ }
+    }
+  }
   const noReboot = p ? Object.keys(p.guests).filter(k => /^\d+$/.test(k) && guestPolicy(p, Number(k)).reboot === 'never').map(Number) : []
   const subnets = envExcludedSubnets()
   return Object.fromEntries(nodes.map(n => {
@@ -56,6 +73,16 @@ export async function refreshNodePolicies(log: (m: string) => void = () => undef
     const r = await exec.nodeExec(n.name, installGateCommand(pols[n.name]), undefined, 60_000)
     if (r.code !== 0) log(`[scheduler] could not refresh the maintenance policy on ${n.name}: ${r.output.slice(0, 120)}`)
   }
+  // An existing key line with an older option string is replaced in place (the same safe rewrite as everywhere else).
+  const b = openBundle()
+  if (b && online.length) {
+    const seen = await exec.nodeExec(online[0].name, 'echo "${SSH_CONNECTION%% *}"', undefined, 30_000)
+    const line = authorizedKeyLine(b.ssh.publicKey, seen.output.trim().split(/\s+/).pop() ?? '')
+    for (const n of online) {
+      const r = await exec.nodeExec(n.name, keyFileScript({ body: b.ssh.publicKey.split(' ')[1], line }), undefined, 60_000)
+      if (r.code !== 0) log(`[scheduler] could not refresh the scheduler key line on ${n.name}: ${r.output.slice(0, 120)}`)
+    }
+  }
 }
 
 export async function authorizeOnNodes(exec: ReturnType<typeof productionExecutor>, pub: string): Promise<void> {
@@ -72,8 +99,8 @@ export async function authorizeOnNodes(exec: ReturnType<typeof productionExecuto
   const from = seen.output.trim().split(/\s+/).pop() ?? ''
   const line = authorizedKeyLine(pub, from)   // throws unless it is an address
   for (const n of online) {
-    const r = await exec.nodeExec(n.name, `mkdir -p /root/.ssh && touch /root/.ssh/authorized_keys && { grep -qF '${pub.split(' ')[1]}' /root/.ssh/authorized_keys || printf '%s\\n' '${line}' >> /root/.ssh/authorized_keys; }`, undefined, 60_000)
-    if (r.code !== 0) throw new Error(`could not authorise the scheduler key on ${n.name}: ${r.output.slice(0, 200)}`)
+    const r = await exec.nodeExec(n.name, keyFileScript({ body: pub.split(' ')[1], line }), undefined, 60_000)
+    if (r.code !== 0 || !/hp-(appended|rewritten|nothing-to-do)/.test(r.output)) throw new Error(`could not authorise the scheduler key on ${n.name}: ${r.output.slice(0, 200)}`)
   }
 }
 
@@ -120,9 +147,12 @@ export async function revokeSchedulerCredential(log: (m: string) => void = () =>
   const body = b?.ssh.publicKey.split(' ')[1]
   const online = (await exec.clusterStatus()).nodes.filter(x => x.online)
   for (const n of online) {
-    // authorized_keys is a link into the cluster filesystem on Proxmox: rewrite it in place, never replace it.
-    const strip = body ? `t=$(mktemp) && { grep -vF '${body}' /root/.ssh/authorized_keys > "$t" || true; } && cat "$t" > /root/.ssh/authorized_keys; rm -f "$t"; ` : ''
-    const r = await exec.nodeExec(n.name, `${strip}rm -rf ${GATE_PATH} ${GATE_PATTERNS_PATH} ${GATE_POLICY_PATH} ${GATE_STATE_DIR}; echo hp-revoked`, undefined, 60_000)
+    // authorized_keys is a link into the cluster filesystem: the safe rewrite (lib/scheduler-credential/keyfile.ts) or nothing.
+    if (body) {
+      const k = await exec.nodeExec(n.name, keyFileScript({ body, line: null }), undefined, 60_000)
+      if (k.code !== 0 || !/hp-(rewritten|nothing-to-do)/.test(k.output)) throw new Error(`could not remove the scheduler key from ${n.name}: ${k.output.slice(0, 160)}`)
+    }
+    const r = await exec.nodeExec(n.name, `rm -rf ${GATE_PATH} ${GATE_PATTERNS_PATH} ${GATE_POLICY_PATH} ${GATE_STATE_DIR}; echo hp-revoked`, undefined, 60_000)
     if (r.code !== 0 || !/hp-revoked/.test(r.output)) throw new Error(`could not remove the scheduler key from ${n.name}: ${r.output.slice(0, 160)}`)
   }
   for (const [path, method] of [[`/access/users/${encodeURIComponent(SCHEDULER_USER)}/token/${SCHEDULER_TOKEN}`, 'DELETE'], [`/access/users/${encodeURIComponent(SCHEDULER_USER)}`, 'DELETE'], [`/access/roles/${SCHEDULER_ROLE}`, 'DELETE']] as const) {

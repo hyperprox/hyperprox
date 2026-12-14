@@ -138,6 +138,8 @@ def guest_ok(kind, gid):
 
 def go(argv=None):
     log_ok()
+    if 'noout' in cmd or 'node-maintenance' in cmd:
+        syslog.syslog(syslog.LOG_NOTICE, 'state change: %s' % cmd[:120])
     if argv is None:
         os.execv('/bin/bash', ['bash', '-c', cmd])
     sys.stdout.flush()
@@ -149,6 +151,20 @@ def cluster_safe():
     rc, out = sh(['pvecm', 'status'])
     if rc != 0 or not re.search(r'Quorate:\s+Yes', out):
         refuse('cluster is not quorate', cmd)
+    ev = re.search(r'Expected votes:\s+(\d+)', out); tv = re.search(r'Total votes:\s+(\d+)', out)
+    if not ev or not tv or ev.group(1) != tv.group(1):
+        refuse('not every node is online (total votes differ from expected votes)', cmd)
+    rc, out = sh(['pvesh', 'get', '/nodes', '--output-format', 'json'])
+    try:
+        nodes = json.loads(out)
+        assert rc == 0 and nodes
+        for n in nodes:
+            if n.get('status') != 'online' or float(n.get('uptime', 0)) < 1800:
+                refuse('node %s is offline or booted less than 30 minutes ago' % n.get('node'), cmd)
+    except SystemExit:
+        raise
+    except Exception:
+        refuse('node uptimes unreadable', cmd)
     rc, out = sh(['ha-manager', 'status'])
     if rc != 0:
         refuse('HA status unreadable', cmd)

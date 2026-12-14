@@ -67,9 +67,15 @@ test('reboot: only when needed, only when the node policy says auto, not twice i
   setPolicy(null); assert.equal(refused(NODE_REBOOT_COMMAND), true)
   setPolicy({})
   fs.writeFileSync(P.corosync, '')                                        // clustered: quorum and maintenance are checked
-  stub('pvecm', 'echo "Quorate:         No"'); stub('ha-manager', 'echo "lrm node-a (idle)"')
-  assert.equal(refused(NODE_REBOOT_COMMAND), true)
-  stub('pvecm', 'echo "Quorate:         Yes"'); stub('ha-manager', 'echo "lrm node-b (maintenance mode, ts)"')
+  const pv = (q: string, ev = 3, tv = 3) => stub('pvecm', `printf 'Expected votes:   ${ev}\\nTotal votes:      ${tv}\\nQuorate:         ${q}\\n'`)
+  const nodes = (up: number, st = 'online') => stub('pvesh', `echo '[{"node":"node-a","status":"online","uptime":9999},{"node":"node-b","status":"${st}","uptime":${up}}]'`)
+  nodes(9999); stub('ha-manager', 'echo "lrm node-a (idle)"')
+  pv('No'); assert.equal(refused(NODE_REBOOT_COMMAND), true)                      // not quorate
+  pv('Yes', 3, 2); assert.equal(refused(NODE_REBOOT_COMMAND), true)               // a node is offline: votes differ
+  pv('Yes'); nodes(600); assert.equal(refused(NODE_REBOOT_COMMAND), true)         // another node booted 10 minutes ago
+  nodes(9999, 'offline'); assert.equal(refused(NODE_REBOOT_COMMAND), true)
+  nodes(9999); stub('pvesh', 'exit 1'); assert.equal(refused(NODE_REBOOT_COMMAND), true)   // uptimes unreadable: refuse
+  nodes(9999); stub('ha-manager', 'echo "lrm node-b (maintenance mode, ts)"')
   assert.equal(refused(NODE_REBOOT_COMMAND), true)                        // another node is in maintenance
   stub('ha-manager', 'echo "lrm node-a (maintenance mode, ts)"; echo "lrm node-b (idle)"')
   assert.equal(run(NODE_REBOOT_COMMAND).status, 0)                        // this node in maintenance is the normal sequence
@@ -101,4 +107,8 @@ test('authorized key line: restrict, forced command, source address, no user rc;
   assert.match(l, /^restrict,command="\/usr\/local\/lib\/hyperprox\/maint-gate",from="192\.0\.2\.7",no-user-rc ssh-ed25519 /)
   assert.throws(() => authorizedKeyLine('ssh-ed25519 AAAA k', '1.2.3.4" ; id'))
   assert.ok(installGateCommand({ ...base }).length < 100_000)
+})
+
+test('noout and maintenance changes are logged to syslog (the gate source carries the state-change line)', () => {
+  assert.match(GATE_SOURCE, /state change/)
 })
