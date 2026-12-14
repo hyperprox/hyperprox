@@ -28,6 +28,8 @@ export interface OperatorSettings {
    * unloads models, starts or stops services, or looks for the guest that serves it, and it keeps prompts small.
    */
   localManagedElsewhere: boolean
+  /** When the local tier has no key of its own, use the key stored for the OpenAI-compatible provider (read in the vault, never shown). */
+  localUseOpenaiKey: boolean
   /** Never use a cloud tier, not even on Automatic. The tier picker offers only the local model. */
   localOnly: boolean
   opusNeedsApproval: boolean
@@ -67,6 +69,7 @@ export function defaultSettings(): OperatorSettings {
     },
     localBaseUrl: '',
     localManagedElsewhere: false,
+    localUseOpenaiKey: false,
     localOnly: false,
     opusNeedsApproval: true,
     monthlyCapUsd: 0,
@@ -108,6 +111,7 @@ export function normalizeSettings(input: unknown): OperatorSettings {
     tiers,
     localBaseUrl: str(i.localBaseUrl, 300),
     localManagedElsewhere: bool(i.localManagedElsewhere, d.localManagedElsewhere),
+    localUseOpenaiKey: bool(i.localUseOpenaiKey, d.localUseOpenaiKey),
     localOnly: bool(i.localOnly, d.localOnly),
     opusNeedsApproval: bool(i.opusNeedsApproval, d.opusNeedsApproval),
     monthlyCapUsd: num(i.monthlyCapUsd, d.monthlyCapUsd, 0, 1_000_000),

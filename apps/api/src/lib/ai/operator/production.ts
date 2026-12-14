@@ -14,16 +14,17 @@ import { readLive, type LiveReading } from './live'
 import type { AskSource } from '../ask'
 
 const LOCAL_KEY = ['ai', 'operator-local', 'api_key'] as const
+const OPENAI_KEY = ['ai', 'openai', 'api_key'] as const
 
 /** Sends one structured request to a tier. Local: the stored address and key, nothing global. Cloud: the Anthropic key. */
-export function makeCall(baseUrl: () => Promise<string>): TierCall {
+export function makeCall(baseUrl: () => Promise<string>, localKey: () => Promise<string> = async () => (await getCredential(...LOCAL_KEY)) ?? ''): TierCall {
   return async a => {
     let usage: CallUsage | null = null
     const onUsage = (u: CallUsage) => { usage = { inputTokens: (usage?.inputTokens ?? 0) + u.inputTokens, outputTokens: (usage?.outputTokens ?? 0) + u.outputTokens } }
     const req = { name: a.name, system: a.system, user: a.user, schema: a.schema, parse: (x: unknown) => x }
     if (a.tier === 'local') {
       void shared?.localControl()?.touch()
-      const apiKey = (await getCredential(...LOCAL_KEY)) ?? ''
+      const apiKey = await localKey()
       const value = await callStructured(req, undefined, undefined, {
         model: a.model, timeoutMs: a.timeoutMs ?? 330_000, onUsage, maxTokens: a.maxTokens,
         endpoint: { baseUrl: await baseUrl(), apiKey: apiKey || undefined, model: a.model },
@@ -53,13 +54,21 @@ export function operatorService(prisma?: unknown, wiring: OperatorWiring = {}): 
   const live = wiring.sources
     ? async (q: string, role?: string): Promise<LiveReading[]> => readLive(q, wiring.sources!(), { cacheKey: `operator:${role ?? ''}` })
     : undefined
+  // The local tier's own key; failing that, when the setting says so, the key stored for the OpenAI-compatible provider.
+  const localKeyValue = async (): Promise<string> => {
+    const own = (await getCredential(...LOCAL_KEY)) ?? ''
+    if (own || !(await store.getSettings()).localUseOpenaiKey) return own
+    return (await getCredential(...OPENAI_KEY)) ?? ''
+  }
   shared = new OperatorService({
     store,
-    call: makeCall(async () => (await store.getSettings()).localBaseUrl),
+    call: makeCall(async () => (await store.getSettings()).localBaseUrl, localKeyValue),
     vaultUnlocked: () => isUnlocked(),
-    localKey: async () => (await getCredential(...LOCAL_KEY)) ?? '',
+    localKey: localKeyValue,
     localKeyStored: async () => !!(await getCredential(...LOCAL_KEY)),
-    local: liveLocalDeps(async () => (await getCredential(...LOCAL_KEY)) ?? ''),
+    openaiKeyStored: async () => !!(await getCredential(...OPENAI_KEY)),
+    openaiHint: async () => ({ baseUrl: (await getCredential('ai', 'openai', 'base_url')) ?? '', model: (await getCredential('ai', 'openai', 'model')) ?? '' }),
+    local: liveLocalDeps(localKeyValue),
     anthropicKeyStored: async () => !!(await getCredential('ai', 'anthropic', 'api_key')),
     saveLocalKey: v => setCredential(...LOCAL_KEY, v, true),
     clearLocalKey: () => deleteCredential(...LOCAL_KEY),
@@ -70,7 +79,7 @@ export function operatorService(prisma?: unknown, wiring: OperatorWiring = {}): 
     // Log-probability tier scoring on the local model. Offline or unsure: null, and the router's own rules decide.
     scoreTier: withCooldown(async q => {
       const baseUrl = (await store.getSettings()).localBaseUrl
-      return scoreTierOptions(q, { baseUrl, apiKey: (await getCredential(...LOCAL_KEY)) || undefined })
+      return scoreTierOptions(q, { baseUrl, apiKey: (await localKeyValue()) || undefined })
     }),
     context: (q, who) => buildContext(q, { store: book, live: live ? x => live(x, who.role) : undefined }),
   })

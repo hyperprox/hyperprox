@@ -161,3 +161,30 @@ test('Local only with the local model down says so and sends nothing to the clou
   if (out.status === 'refused') assert.match(out.message, /Local only is on and the local model is not ready/)
   assert.deepEqual(r.calls, [])
 })
+
+test('the stored-key option is a setting, off by default, and the service reports the provider key and hint without the key', async () => {
+  assert.equal(normalizeSettings({}).localUseOpenaiKey, false)
+  assert.equal(normalizeSettings({ localUseOpenaiKey: true }).localUseOpenaiKey, true)
+  const { OperatorService } = await import('../src/lib/ai/operator')
+  const mk = (unlocked: boolean) => new OperatorService({
+    store: new MemoryOperatorStore(), call: async () => ({ value: {}, usage: null }), vaultUnlocked: () => unlocked,
+    localKeyStored: async () => false, anthropicKeyStored: async () => false, saveLocalKey: async () => undefined, clearLocalKey: async () => undefined,
+    openaiKeyStored: async () => true, openaiHint: async () => ({ baseUrl: 'http://gw.example/v1', model: 'shared-model' }),
+  })
+  const ks = await mk(true).keyStatus()
+  assert.equal(ks.openaiKeyStored, true); assert.ok(!JSON.stringify(ks).includes('sk-'))
+  assert.deepEqual(await mk(true).openaiHint(), { baseUrl: 'http://gw.example/v1', model: 'shared-model' })
+  assert.deepEqual(await mk(false).openaiHint(), { baseUrl: '', model: '' })
+  assert.equal((await mk(false).keyStatus()).openaiKeyStored, false)
+})
+
+test('the local call sends whichever key the resolver gives (the stored provider key stands in for an empty own key)', async () => {
+  const { makeCall } = await import('../src/lib/ai/operator/production')
+  const seen: string[] = []
+  const real = globalThis.fetch
+  globalThis.fetch = (async (_u: any, init: any) => { seen.push(init.headers.Authorization); return new Response(JSON.stringify({ choices: [{ message: { content: '{"a":1}' } }] }), { status: 200 }) }) as any
+  try {
+    await makeCall(async () => 'http://gw.example/v1', async () => 'stored-key')({ tier: 'local', model: 'm', system: 's', user: 'u', schema: {}, name: 'n' })
+  } finally { globalThis.fetch = real }
+  assert.deepEqual(seen, ['Bearer stored-key'])
+})

@@ -92,7 +92,7 @@ export function makeOperatorRoutes(deps: { service?: () => OperatorService | nul
         const settings = await s.settings()
         // A viewer sees the switches and limits, not the local server's address or the keep-it-local words.
         const admin = hasRole((req.session?.role ?? 'viewer') as Role, 'admin')
-        return reply.send({ ok: true, settings: admin ? settings : { ...settings, localBaseUrl: settings.localBaseUrl ? 'set' : '', localOnlyTopics: settings.localOnlyTopics.map(() => '') }, keys: await s.keyStatus() })
+        return reply.send({ ok: true, settings: admin ? settings : { ...settings, localBaseUrl: settings.localBaseUrl ? 'set' : '', localOnlyTopics: settings.localOnlyTopics.map(() => '') }, keys: await s.keyStatus(), ...(admin ? { openaiHint: await s.openaiHint() } : {}) })
       } catch (e) { return fail(req, reply, e) }
     })
 

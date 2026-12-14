@@ -17,6 +17,9 @@ export interface ServiceDeps {
   /** Tests swap the probe; production uses the real, cached one. */
   probe?: (baseUrl: string, model: string, apiKey: string | undefined, fresh: boolean, managed?: boolean) => Promise<LocalHealth>
   anthropicKeyStored: () => Promise<boolean>
+  /** Whether a key is stored for the OpenAI-compatible provider, and its address and model (not secrets). Never the key. */
+  openaiKeyStored?: () => Promise<boolean>
+  openaiHint?: () => Promise<{ baseUrl: string; model: string }>
   /** What starting, stopping and watching the local model needs from the cluster. Absent: the controls are off (tests, a build with no cluster). */
   local?: Omit<LocalDeps, 'settings' | 'health'>
   /** Vault writes, for a signed-in session only (lib/credentials.ts refuses an API token). */
@@ -122,9 +125,18 @@ export class OperatorService {
     }
   }
 
-  async keyStatus(): Promise<{ localKeyStored: boolean; anthropicKeyStored: boolean; locked: boolean }> {
-    if (!this.d.vaultUnlocked()) return { localKeyStored: false, anthropicKeyStored: false, locked: true }
-    return { localKeyStored: await this.d.localKeyStored().catch(() => false), anthropicKeyStored: await this.d.anthropicKeyStored().catch(() => false), locked: false }
+  async keyStatus(): Promise<{ localKeyStored: boolean; anthropicKeyStored: boolean; openaiKeyStored: boolean; locked: boolean }> {
+    if (!this.d.vaultUnlocked()) return { localKeyStored: false, anthropicKeyStored: false, openaiKeyStored: false, locked: true }
+    return {
+      localKeyStored: await this.d.localKeyStored().catch(() => false), anthropicKeyStored: await this.d.anthropicKeyStored().catch(() => false),
+      openaiKeyStored: await (this.d.openaiKeyStored?.() ?? Promise.resolve(false)).catch(() => false), locked: false,
+    }
+  }
+
+  /** The OpenAI-compatible provider's address and model, to fill in empty local fields. Empty when locked or unset. */
+  async openaiHint(): Promise<{ baseUrl: string; model: string }> {
+    if (!this.d.vaultUnlocked() || !this.d.openaiHint) return { baseUrl: '', model: '' }
+    return this.d.openaiHint().catch(() => ({ baseUrl: '', model: '' }))
   }
 
   async setLocalKey(value: string): Promise<void> {

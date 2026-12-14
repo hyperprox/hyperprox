@@ -22,6 +22,7 @@ interface Settings {
   tiers: Record<Tier, { enabled: boolean; model: string }>
   localBaseUrl: string
   localManagedElsewhere: boolean
+  localUseOpenaiKey: boolean
   localOnly: boolean
   opusNeedsApproval: boolean
   monthlyCapUsd: number
@@ -29,11 +30,13 @@ interface Settings {
   localOnlyTopics: string[]
   localAutoUnloadMin: number
 }
-interface Keys { localKeyStored: boolean; anthropicKeyStored: boolean; locked: boolean }
+interface Keys { localKeyStored: boolean; anthropicKeyStored: boolean; openaiKeyStored?: boolean; locked: boolean }
+interface Hint { baseUrl: string; model: string }
 
 export default function OperatorPage() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [keys, setKeys] = useState<Keys | null>(null)
+  const [hint, setHint] = useState<Hint>({ baseUrl: '', model: '' })
   const [tiers, setTiers] = useState<TierStatus[]>([])
   const [spend, setSpend] = useState<Spend | null>(null)
   const [error, setError] = useState('')
@@ -45,13 +48,13 @@ export default function OperatorPage() {
 
   const load = useCallback(async () => {
     const [a, b, c] = await Promise.all([
-      apiJson<{ settings: Settings; keys: Keys }>('/api/ai/operator/settings'),
+      apiJson<{ settings: Settings; keys: Keys; openaiHint?: Hint }>('/api/ai/operator/settings'),
       apiJson<{ tiers: TierStatus[] }>('/api/ai/operator/tiers'),
       apiJson<Spend>('/api/ai/operator/spend'),
     ])
     if (!a.ok) { setError(a.error ?? 'The operator settings could not be read.'); return }
     setError('')
-    setSettings(a.body!.settings); setKeys(a.body!.keys); setTopics(a.body!.settings.localOnlyTopics.join('\n'))
+    setSettings(a.body!.settings); setKeys(a.body!.keys); setHint(a.body!.openaiHint ?? { baseUrl: '', model: '' }); setTopics(a.body!.settings.localOnlyTopics.join('\n'))
     if (b.ok) setTiers(b.body!.tiers)
     if (c.ok) setSpend(c.body!)
   }, [])
@@ -151,7 +154,20 @@ export default function OperatorPage() {
           <input className={f.input} type="password" autoComplete="off" value={keyText} onChange={e => setKeyText(e.target.value)}
             placeholder={keys?.localKeyStored ? 'A key is stored. Paste a new one to replace it.' : 'Paste the key if the server needs one'} />
         </label>
-        <p className={f.hint}>Status: <b>{keys?.localKeyStored ? 'a key is stored in the vault' : 'no key stored'}</b>. HyperProx never shows a stored key again.</p>
+        <label className={f.check}>
+          <input type="checkbox" checked={settings.localUseOpenaiKey} disabled={locked || !keys?.openaiKeyStored}
+            onChange={e => {
+              // Choosing it also fills an empty address and model from that provider, so nothing has to be typed or pasted.
+              const patch: Record<string, unknown> = { localUseOpenaiKey: e.target.checked }
+              if (e.target.checked && !settings.localBaseUrl && hint.baseUrl) patch.localBaseUrl = hint.baseUrl
+              if (e.target.checked && (!settings.tiers.local.model || settings.tiers.local.model === 'local-model') && hint.model) patch.tiers = { local: { model: hint.model } }
+              void save(patch, 'The stored-key setting')
+            }} />
+          <span>Use the key stored for the OpenAI-compatible provider</span>
+        </label>
+        <Near k="The stored-key setting" />
+        <p className={f.hint}>{keys?.openaiKeyStored ? 'Used only when no key of its own is stored above. HyperProx reads it from the vault and never shows it. Choosing it also fills an empty address and model from that provider.' : 'No key is stored for the OpenAI-compatible provider, so this cannot be chosen yet.'}</p>
+        <p className={f.hint}>Status: <b>{keys?.localKeyStored ? 'a key is stored in the vault' : settings.localUseOpenaiKey && keys?.openaiKeyStored ? 'the OpenAI-compatible provider key is used' : 'no key stored'}</b>. HyperProx never shows a stored key again.</p>
         <div className={f.row}>
           <button type="button" className={s.primary} disabled={!keyText.trim() || locked} onClick={() => void saveKey()}>Store key</button>
           {keys?.localKeyStored && <button type="button" className={f.secondary} disabled={locked} onClick={() => void saveKey(true)}>Remove key</button>}
