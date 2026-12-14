@@ -257,6 +257,13 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/infra\/vms\/([^/]+)\/(\d+)\/(lxc|qemu)\/snapshots\/([^/]+)\/rollback$/, m =>
     `Roll ${guest(m[3], m[2])} on ${m[1]} back to "${str(decodeURIComponent(m[4]), 40)}"? Everything since that snapshot is lost, and a running guest is stopped.`],
   ['POST', /^\/api\/infra\/guest-config\/apply$/, () => 'Apply these changes to the guest\'s configuration? Some take effect only after it restarts.'],
+  ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/(lxc|qemu)\/(\d+)\/resize$/, (m, _p, b) =>
+    `Grow ${str(b?.disk, 12) || 'the disk'} of ${guest(m[2], m[3])} on ${m[1]}${str(b?.size, 12) ? ` (${str(b.size, 12)})` : ''}? A disk can only be made bigger, never smaller again.`],
+  ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/lxc\/(\d+)\/shrink$/, (m, _p, b) =>
+    `Shrink ${str(b?.disk, 12) || 'the disk'} of container ${m[2]} on ${m[1]}${str(b?.size, 12) ? ` to ${str(b.size, 12)}` : ''}? It is backed up, stopped, restored smaller and started again: a few minutes of downtime.`],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/undo$/, () => 'Undo the shrink? The container is stopped and restored from the backup, so anything written since is lost.'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/keep$/, () => 'Keep the backup 7 more days?'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/accept$/, () => 'Keep the smaller disk and remove the backup? Undo is no longer possible.'],
   ['POST', /^\/api\/placement\/guests\/(lxc|qemu)\/(\d+)\/move$/, (m, _p, b) =>
     `Move ${guest(m[1], m[2])}${str(b?.target) ? ` to ${str(b.target)}` : ''}${b?.when === 'next-quiet' ? ' in the next quiet hours' : ' now'}? It may be briefly unreachable.`],
   ['POST', /^\/api\/placement\/plans$/, () => 'Run this balancing plan? Each guest in it moves in turn and may be briefly unreachable.'],

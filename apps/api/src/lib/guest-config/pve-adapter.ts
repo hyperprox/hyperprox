@@ -17,6 +17,7 @@ export function livePveAdapter(): GuestPve {
   return {
     get: (path) => pveFromEnv().fetchStrict(path),
     put: (path, params) => pveFromEnv().fetchStrict(path, 'PUT', form(params)),
+    del: (path) => pveFromEnv().fetchStrict(path, 'DELETE'),
     post: (path, params = {}) => pveFromEnv().fetchStrict(path, 'POST', Object.keys(params).length ? form(params) : undefined),
   }
 }
