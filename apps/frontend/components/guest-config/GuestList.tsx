@@ -7,6 +7,7 @@ import { useRef, useState } from 'react'
 import { PopPanel } from '@/components/Popover'
 import { formatBytes, formatUptime } from '@/lib/utils'
 import { memoryTitle } from './memory'
+import { formatRate } from './net'
 import { PreviewDialog } from './PreviewDialog'
 import { VENDOR_LABEL, type GuestRow, type VpnStatus } from './types'
 import { styles } from '@/components/visual/kit'
@@ -16,10 +17,10 @@ import { BackupChip, type BackupMap } from '@/components/plugins/pbs/BackupChip'
 /** Backups on the list: each guest's status chip, a selection for a bulk add, and the add / remove entry (admin, when a backup server is connected). */
 export interface BackupColumn { map: BackupMap | null; clusterId: string; selected: Set<number>; toggle: (r: GuestRow) => void; onJobs: (r: GuestRow, mode: 'add' | 'remove') => void }
 
-export const STATUS_COLOR: Record<string, string> = { running: 'var(--good)', stopped: 'var(--text-dimmer)', paused: 'var(--warn-2)', suspended: 'var(--violet-2)' }
+export const STATUS_COLOR: Record<string, string> = { running: 'var(--good)', stopped: 'var(--text-dim)', paused: 'var(--warn-2)', suspended: 'var(--violet-2)' }
 
 export function StatusDot({ status }: { status: string }) {
-  const c = STATUS_COLOR[status] ?? 'var(--text-dimmer)'
+  const c = STATUS_COLOR[status] ?? 'var(--text-dim)'
   return <span title={status} aria-label={status} className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: c, boxShadow: status === 'running' ? `0 0 6px ${c}` : 'none' }} />
 }
 
@@ -32,6 +33,30 @@ export function MiniBar({ pct, muted }: { pct: number; muted?: boolean }) {
   const p = Math.max(0, Math.min(100, pct || 0))
   const c = muted ? 'var(--text-muted)' : p > 90 ? 'var(--crit-2)' : p > 75 ? 'var(--warn-2)' : 'var(--accent)'
   return <div className="h-1 rounded-full overflow-hidden w-full" style={{ background: 'var(--track)' }}><div className="h-full rounded-full" style={{ width: `${p}%`, background: c, transition: 'width .4s' }} /></div>
+}
+
+/** Thirty one-minute bars (in plus out) in the CPU and RAM bars' accent; the row's text says the numbers. */
+export function NetSpark({ net }: { net: NonNullable<GuestRow['net']> }) {
+  const tot = net.histIn.map((v, i) => v + (net.histOut[i] ?? 0))
+  const top = Math.max(...tot, 1)
+  return (
+    <span data-testid="net-spark" className="flex items-end gap-px w-full" style={{ height: 14 }} aria-hidden>
+      {tot.map((v, i) => <i key={i} className="flex-1 rounded-sm" style={{ height: `${v > 0 ? Math.max(2, Math.round(v / top * 14)) : 1}px`, background: v > 0 ? 'var(--accent)' : 'var(--track)', opacity: v > 0 ? 0.55 + 0.45 * (v / top) : 1 }} />)}
+    </span>
+  )
+}
+
+/** Current rate in and out, with its 30 minute sparkline. A stopped guest (or one not measured yet) shows a dash. */
+export function NetCell({ row }: { row: GuestRow }) {
+  const n = row.net
+  if (row.status !== 'running' || !n || n.in === null || n.out === null) return <span className="text-xs" style={{ color: 'var(--text-dim)' }} data-testid="net-none">—</span>
+  const label = `Network: ${formatRate(n.in)} in, ${formatRate(n.out)} out`
+  return (
+    <div title={label} aria-label={label} style={{ minWidth: 112 }}>
+      <div className="font-mono text-[11px] whitespace-nowrap" style={{ color: 'var(--text-soft)' }}><span style={{ color: 'var(--accent)' }}>↓</span> {formatRate(n.in)} <span style={{ color: 'var(--violet)' }}>↑</span> {formatRate(n.out)}</div>
+      <NetSpark net={n} />
+    </div>
+  )
 }
 
 export function GpuBadge({ row }: { row: GuestRow }) {
@@ -49,7 +74,7 @@ export function GpuBadge({ row }: { row: GuestRow }) {
 /** The VPN slot. Hidden in the list while no VPN service exists; the drill-down's VPN tab always shows it. */
 export function VpnBadge({ vpn, always }: { vpn: VpnStatus; always?: boolean }) {
   if (vpn.state === 'not-available' && !always) return null
-  const c = vpn.state === 'connected' ? 'var(--good)' : vpn.state === 'disconnected' ? 'var(--warn-2)' : 'var(--text-dimmer)'
+  const c = vpn.state === 'connected' ? 'var(--good)' : vpn.state === 'disconnected' ? 'var(--warn-2)' : 'var(--text-muted)'
   const text = vpn.state === 'not-available' ? 'VPN not set up' : vpn.state === 'none' ? 'no VPN' : `${vpn.provider ?? 'VPN'} ${vpn.state}`
   return <span className="font-mono rounded px-1.5" title={vpn.detail} style={{ fontSize: 10, color: c, border: `1px solid color-mix(in srgb, ${c} 35%, transparent)` }}>{text}</span>
 }
@@ -68,8 +93,8 @@ function Tags({ row }: { row: GuestRow }) {
 function HaCell({ row, ha }: { row: GuestRow; ha?: (sid: string) => HaBadgeInfo | undefined }) {
   const info = ha?.(sidOf(row.type, row.vmid))
   if (info) return <HaBadge info={info} />
-  if (!row.ha.managed) return <span className="text-xs" style={{ color: 'var(--text-faint)' }}>—</span>
-  const c = row.ha.state === 'started' ? 'var(--violet)' : 'var(--text-dimmer)'
+  if (!row.ha.managed) return <span className="text-xs" style={{ color: 'var(--text-dim)' }}>—</span>
+  const c = row.ha.state === 'started' ? 'var(--violet)' : 'var(--text-muted)'
   return <span className="font-mono text-[11px]" style={{ color: c }} title={row.ha.status ?? undefined}>HA {row.ha.state}</span>
 }
 
@@ -101,7 +126,9 @@ function RowMenu({ row, canOperate, canAdmin, onPower, onOpen, onRefresh, onBack
   )
 }
 
-export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefresh, onBackup, ha, backups }: {
+export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefresh, onBackup, ha, backups, netSort, onNetSort }: {
+  /** Whether the list is ordered busiest first, and the header's way to turn that on and off. */
+  netSort?: boolean; onNetSort?: () => void
   backups?: BackupColumn
   rows: GuestRow[]; canOperate: boolean; canAdmin: boolean
   /** HA badges, read once per list (useHaBadges). */
@@ -118,6 +145,7 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
           <thead>
             <tr>
               {backups?.map && canAdmin && <th><span className="sr-only">Select</span></th>}<th>Guest</th><th>Node</th><th>CPU</th><th>RAM</th><th>Disk</th>
+              <th aria-sort={netSort ? 'descending' : 'none'}>{onNetSort ? <button type="button" onClick={onNetSort} title="Busiest first" className="uppercase" style={{ font: 'inherit', letterSpacing: 'inherit', color: netSort ? 'var(--accent)' : 'inherit' }}>Net{netSort ? ' ↓' : ''}</button> : 'Net'}</th>
               <th>Uptime</th><th>IP</th><th>Tags</th><th>HA</th>{backups?.map && <th>Backup</th>}<th><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
@@ -130,14 +158,15 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
                   <td>
                     <div className="flex items-center gap-2 min-w-0"><StatusDot status={r.status} /><span className="font-mono text-[10px] uppercase" style={{ color: STATUS_COLOR[r.status] ?? 'var(--text-muted)' }}>{r.status}</span><TypeBadge type={r.type} />
                       <span className="font-medium truncate" style={{ color: 'var(--text-bright)', maxWidth: 220 }}>{r.name}</span>
-                      <span className="font-mono text-xs" style={{ color: 'var(--text-dimmer)' }}>#{r.vmid}</span></div>
+                      <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>#{r.vmid}</span></div>
                   </td>
-                  <td className="font-mono text-xs" style={{ color: 'var(--text-dim)' }}>{r.node}</td>
-                  <td><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{running ? `${Math.round(r.cpu * 100)}%` : '—'} <span style={{ color: 'var(--text-faint)' }}>/{r.maxcpu}c</span></div>{running && <MiniBar pct={r.cpu * 100} />}</td>
-                  <td title={memoryTitle(r)}><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{running ? formatBytes(r.mem, 0) : '—'} <span style={{ color: 'var(--text-faint)' }}>/{formatBytes(r.maxmem, 0)}</span></div>{running && <MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} />}</td>
-                  <td><div className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{formatBytes(r.maxdisk, 0)}</div>{r.disk > 0 && <MiniBar pct={pct(r.disk, r.maxdisk)} />}</td>
-                  <td className="font-mono text-[11px]" style={{ color: 'var(--text-dimmer)' }}>{r.uptime ? formatUptime(r.uptime) : '—'}</td>
-                  <td className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{r.ip ?? '—'}</td>
+                  <td className="font-mono text-xs whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>{r.node}</td>
+                  <td className="whitespace-nowrap"><div className="font-mono text-[11px]" style={{ color: 'var(--text-soft)' }}>{running ? `${Math.round(r.cpu * 100)}%` : '—'} <span style={{ color: 'var(--text-dim)' }}>/{r.maxcpu}c</span></div>{running && <MiniBar pct={r.cpu * 100} />}</td>
+                  <td title={memoryTitle(r)} className="whitespace-nowrap"><div className="font-mono text-[11px]" style={{ color: 'var(--text-soft)' }}>{running ? formatBytes(r.mem, 0) : '—'} <span style={{ color: 'var(--text-dim)' }}>/{formatBytes(r.maxmem, 0)}</span></div>{running && <MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} />}</td>
+                  <td className="whitespace-nowrap"><div className="font-mono text-[11px]" style={{ color: 'var(--text-soft)' }}>{formatBytes(r.maxdisk, 0)}</div>{r.disk > 0 && <MiniBar pct={pct(r.disk, r.maxdisk)} />}</td>
+                  <td data-testid="net-cell"><NetCell row={r} /></td>
+                  <td className="font-mono text-[11px] whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>{r.uptime ? formatUptime(r.uptime) : '—'}</td>
+                  <td className="font-mono text-[11px]" style={{ color: 'var(--text-soft)' }}>{r.ip ?? '—'}</td>
                   <td><Tags row={r} /></td>
                   <td><HaCell row={r} ha={ha} /></td>
                   {backups?.map && <td><BackupChip info={backups.map[`${backups.clusterId}:${r.vmid}`]} /></td>}
@@ -160,16 +189,17 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
                 <span className="font-medium truncate flex-1" style={{ color: 'var(--text-bright)' }}>{r.name}</span>
                 <RowMenu row={r} canOperate={canOperate} canAdmin={canAdmin} onPower={onPower} onOpen={() => onOpen(r)} onRefresh={onRefresh} onBackup={onBackup} backups={backups} />
               </div>
-              <div className="font-mono text-[11px] flex flex-wrap gap-x-3" style={{ color: 'var(--text-dimmer)' }}>
+              <div className="font-mono text-[11px] flex flex-wrap gap-x-3" style={{ color: 'var(--text-muted)' }}>
                 <span>#{r.vmid}</span><span>{r.node}</span>{r.ip && <span>{r.ip}</span>}{r.uptime > 0 && <span>{formatUptime(r.uptime)}</span>}<HaCell row={r} ha={ha} />{backups?.map && <BackupChip info={backups.map[`${backups.clusterId}:${r.vmid}`]} />}
               </div>
               {running && (
-                <div className="grid grid-cols-3 gap-2 font-mono text-[10px]" style={{ color: 'var(--text-dimmer)' }}>
+                <div className="grid grid-cols-3 gap-2 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                   <div>CPU {Math.round(r.cpu * 100)}%<MiniBar pct={r.cpu * 100} /></div>
                   <div title={memoryTitle(r)}>RAM {pct(r.mem, r.maxmem)}%<MiniBar pct={pct(r.mem, r.maxmem)} muted={r.type === 'qemu'} /></div>
                   <div>Disk {r.disk ? `${pct(r.disk, r.maxdisk)}%` : formatBytes(r.maxdisk, 0)}{r.disk > 0 && <MiniBar pct={pct(r.disk, r.maxdisk)} />}</div>
                 </div>
               )}
+              {running && r.net && r.net.in !== null && <div className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}><NetCell row={r} /></div>}
               <Tags row={r} />
             </div>
           )

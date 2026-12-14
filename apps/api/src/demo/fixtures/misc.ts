@@ -123,6 +123,7 @@ export const MISC_ROUTES: FixtureRoute[] = [
   { path: '/api/ha/guests/:type/:vmid', get: p => ok(haGuest(p.type, p.vmid)) },
   { path: '/api/ha/guests/:type/:vmid/preflight', get: p => ok(preflight(p.type, p.vmid)) },
   { path: '/api/infra/guest-config/guests/:node/:type/:vmid', get: p => ok(guestConfig(p.node, p.type, p.vmid)) },
+  { path: '/api/infra/guest-config/guests/:node/:type/:vmid/net', get: p => ok(Array.from({ length: 48 }, (_, i) => ({ t: Date.now() - (47 - i) * 30 * 60_000, in: Math.round(4e5 * (1 + Math.sin(i / 4 + Number(p.vmid)) * 0.8 + (i > 30 && i < 36 ? 6 : 0))), out: Math.round(6e4 * (1 + Math.cos(i / 3 + Number(p.vmid)) * 0.7)) }))) },
   { path: '/api/infra/guest-config/guests/:node/:type/:vmid/history', get: () => ok([]) },
   { path: '/api/infra/guest-config/nodes/:node/devices', get: p => NODES.some(n => n.node === p.node) ? { success: true, data: nodeDevices(p.node), redacted: false } : NOT_FOUND },
   { path: '/api/infra/vms/:node/:vmid/:type/snapshots', get: p => ok(snapshots(p.vmid)) },

@@ -34,6 +34,7 @@ import { splitConf, rewriteRawLines, readScript, writeScript, parseRead, cleanup
 import { gpuMajors } from './devices'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, guestLeftAloneReason } from '../guest-guard'
 import { MEM_SCRIPT, parseMemory, usedOf, type MemParts } from './memory'
+import { NetSampler, rrdPoints } from './net-rate'
 import { vpnStatuses, vpnStatusSource, type VpnStatusSource } from './vpn'
 import { auditBy } from '../http/request-actor'
 
@@ -166,6 +167,7 @@ export class GuestConfigService {
   private previews = new Map<string, Preview>()
   private applying = new Set<string>()
   private inv = new Map<string, { at: number; inv: NodeInventory }>()
+  private net = new NetSampler()
   private memCache = new Map<string, { at: number; parts: Map<number, MemParts> }>()
   private d: Required<Omit<GuestConfigDeps, 'vpn' | 'timeouts'>> & { vpn?: VpnStatusSource; timeouts: Required<NonNullable<GuestConfigDeps['timeouts']>> }
 
@@ -960,6 +962,23 @@ export class GuestConfigService {
     return out
   }
 
+  /** One guest's last day of network traffic from Proxmox's rrd data: bytes per second, one point every ~30 minutes. Read when its drill-down is opened, never per list refresh. */
+  async netHistory(g: GuestId): Promise<Array<{ t: number; in: number; out: number }>> {
+    const rows = await this.d.pve.get<any[]>(`/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/rrddata?timeframe=day&cf=AVERAGE`).catch(() => [] as any[])
+    return rrdPoints(rows)
+  }
+
+  /** Fill a new guest's sparkline from its last hour of rrd data, once, in the background (a few at a time). */
+  private seedNet(guests: Array<{ node: string; type: string; vmid: number }>) {
+    const todo = guests.filter(g => this.net.needsSeed(`${g.node}/${g.type}/${g.vmid}`)).slice(0, 4)
+    for (const g of todo) {
+      const key = `${g.node}/${g.type}/${g.vmid}`
+      this.net.markSeeded(key)
+      void this.d.pve.get<any[]>(`/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/rrddata?timeframe=hour&cf=AVERAGE`)
+        .then(rows => this.net.seed(key, rrdPoints(rows))).catch(() => { /* the sparkline just fills as the list is watched */ })
+    }
+  }
+
   async overview() {
     const [res, haRes, haStatus] = await Promise.all([
       this.d.pve.get<any[]>('/cluster/resources?type=vm'),
@@ -975,8 +994,12 @@ export class GuestConfigService {
     const offs = guests.map((x, i) => { const k = gpuKey({ type: x.type, vmid: Number(x.vmid) }, configs[i] ?? {}); return !!(k && states.get(k)?.off) })
     const memParts = await this.containerMemory([...new Set(guests.filter(x => x.type === 'lxc' && x.status === 'running').map(x => x.node as string))])
     const vpn = await vpnStatuses(guests.map(x => ({ node: x.node, type: x.type, vmid: Number(x.vmid), name: x.name })), this.d.vpn ?? vpnStatusSource())
+    const at = this.d.now()
+    this.net.keep(new Set(guests.map(x => `${x.node}/${x.type}/${x.vmid}`)))
+    this.seedNet(guests.filter(x => x.status === 'running').map(x => ({ node: x.node, type: x.type, vmid: Number(x.vmid) })))
     return guests.map((x, i) => {
       const cfg = configs[i] ?? {}
+      const net = Number(x.template ?? 0) === 1 ? null : this.net.observe(`${x.node}/${x.type}/${x.vmid}`, x.status === 'running', { t: at, netin: Number(x.netin) || 0, netout: Number(x.netout) || 0, uptime: Number(x.uptime) || 0 })
       const sid = `${x.type === 'qemu' ? 'vm' : 'ct'}:${x.vmid}`
       const ha = (haRes ?? []).find(r => r.sid === sid)
       const hs = (haStatus ?? []).find(r => r.sid === sid || r.id === `service:${sid}`)
@@ -993,6 +1016,7 @@ export class GuestConfigService {
           vendors: gpu.vendors, via: [...new Set(gpu.entries.map(e => e.via))],
           toggle: gpu.entries.some(e => e.via === 'devN') ? 'on' : offs[i] ? 'off' : gpu.entries.length ? 'raw-only' : 'none',
         },
+        net,
         pending: false,
         vpn: vpn.get(`${x.type}/${x.vmid}` as any) ?? { state: 'not-available' },
       }

@@ -329,7 +329,7 @@ a.ptile:hover { border-color: color-mix(in srgb, var(--hx-accent) 45%, transpare
 .scrollHint { display: none; margin: 0 0 6px; font: 500 .66rem var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-dim); }
 @media (max-width: 720px) { .scrollHint { display: block; } }
 .table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-.table th { text-align: left; font: 500 .62rem var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted);
+.table th { text-align: left; font: 500 .62rem var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-soft);
   padding: 9px 12px; background: var(--hx-deep); border-bottom: 1px solid var(--hx-line); white-space: nowrap; }
 .table td { padding: 9px 12px; border-bottom: 1px solid var(--border-dim); color: var(--text); vertical-align: middle; }
 .table tr:last-child td { border-bottom: 0; }

@@ -17,6 +17,7 @@ import { ConfigEditor, NetworkEditor, Section } from './ConfigEditor'
 import { GpuPanel } from './GpuPanel'
 import { PreviewDialog } from './PreviewDialog'
 import { GUEST_TABS } from './tabs'
+import { NetChart } from './NetChart'
 import { MiniBar, StatusDot, TypeBadge, VpnBadge, GpuBadge } from './GuestList'
 import { gpath, type GuestRow, type GuestView, type HistoryItem } from './types'
 import { HaPanel } from '@/components/ha'
@@ -152,6 +153,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
           </div>
         ))}
       </div>
+      {running && !row.template && <NetChart row={row} />}
       {row.type === 'qemu' && <p className="text-[11px]" style={{ color: 'var(--text-dimmer)' }}>A VM’s memory figure counts the guest’s page cache, so it sits near the ceiling on a healthy machine.</p>}
 
       {view && view.pending.keys.length > 0 && (

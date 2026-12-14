@@ -20,6 +20,7 @@ import { useHaBadges } from '@/components/ha'
 import { ActionDialog } from '@/components/clusters/GuestActions'
 import { useClusters } from '@/lib/clusters'
 import { formatUptime, formatBytes } from '@/lib/utils'
+import { byBusiest } from '@/components/guest-config/net'
 import { guestMemoryOn } from '@/components/guest-config/memory'
 import { Page, Panel, HudHeader, NodeTile, NodeTiles, Pill, styles, type StatChip } from '@/components/visual/kit'
 
@@ -55,6 +56,7 @@ export default function InfrastructurePage() {
   const [onlyTpl, setOnlyTpl] = useState(false)
   const [search, setSearch] = useState('')
   const [group, setGroup] = useState(false)
+  const [busiest, setBusiest] = useState(false)
   const [selected, setSelected] = useState<{ type: string; vmid: number } | null>(null)
   const [create, setCreate] = useState<null | 'lxc' | 'qemu'>(null)
   // The command palette links here with ?q=<guest number>, ?node=<name> or ?new=lxc|qemu (the create dialog, for an
@@ -146,13 +148,14 @@ export default function InfrastructurePage() {
     .filter(r => !onlyHa || r.ha.managed)
     .filter(r => !q || r.name.toLowerCase().includes(q) || String(r.vmid).includes(q) || (r.ip ?? '').includes(q) || r.tags.some(t => t.includes(q)))
     .sort((a, b) => a.vmid - b.vmid), [rows, status, type, node, onlyGpu, onlyHa, onlyTpl, q])
+  const ordered = useMemo(() => busiest ? byBusiest(filtered) : filtered, [filtered, busiest])
 
   const groups = useMemo(() => {
-    if (!group) return [{ node: null as string | null, rows: filtered }]
+    if (!group) return [{ node: null as string | null, rows: ordered }]
     const by = new Map<string, GuestRow[]>()
-    for (const r of filtered) by.set(r.node, [...(by.get(r.node) ?? []), r])
+    for (const r of ordered) by.set(r.node, [...(by.get(r.node) ?? []), r])
     return [...by.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([n, rs]) => ({ node: n, rows: rs }))
-  }, [filtered, group])
+  }, [ordered, group])
 
   const sel = selected ? rows.find(r => r.type === selected.type && r.vmid === selected.vmid) ?? null : null
   const running = rows.filter(r => r.status === 'running').length
@@ -230,6 +233,7 @@ export default function InfrastructurePage() {
               <Chip active={onlyGpu} onClick={() => setOnlyGpu(x => !x)}>GPU</Chip>
               <Chip active={onlyHa} onClick={() => setOnlyHa(x => !x)}>HA</Chip>
               <Chip active={onlyTpl} onClick={() => setOnlyTpl(x => !x)} title="VM templates: open one to clone it">Templates</Chip>
+              <Chip active={busiest} onClick={() => setBusiest(x => !x)} title="Order by network traffic, busiest first">Busiest</Chip>
               <Chip active={group} onClick={toggleGroup} title="Group the list by node">By node</Chip>
             </div>
           </div>
@@ -241,7 +245,7 @@ export default function InfrastructurePage() {
               {groups.map(gr => (
                 <section key={gr.node ?? 'all'} className="space-y-2">
                   {gr.node && <h3 className="font-display font-semibold" style={{ fontSize: 16, color: 'var(--text-bright)' }}>{gr.node} <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{gr.rows.length}</span></h3>}
-                  <GuestTable rows={gr.rows} canOperate={canOperate} canAdmin={canAdmin} onOpen={r => setSelected({ type: r.type, vmid: r.vmid })} onPower={power} onRefresh={() => { void fetchData(); void haBadges.reload() }} onBackup={home ? setBackup : undefined} ha={haBadges.get} backups={backups} />
+                  <GuestTable rows={gr.rows} canOperate={canOperate} canAdmin={canAdmin} onOpen={r => setSelected({ type: r.type, vmid: r.vmid })} onPower={power} onRefresh={() => { void fetchData(); void haBadges.reload() }} onBackup={home ? setBackup : undefined} ha={haBadges.get} backups={backups} netSort={busiest} onNetSort={() => setBusiest(x => !x)} />
                 </section>
               ))}
               {filtered.length === 0 && <p className={styles.empty}>No guests match.</p>}
