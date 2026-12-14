@@ -31,7 +31,7 @@ const failures = []
 for (const [width, height] of WIDTHS) {
   for (const panel of ['open', 'closed']) {
     const ctx = await browser.newContext({ viewport: { width, height }, isMobile: width < 768, hasTouch: width < 768, reducedMotion: 'reduce' })
-    await ctx.addInitScript(([k, open]) => { try { localStorage.setItem(k, JSON.stringify({ open, width: 380 })) } catch {} },
+    await ctx.addInitScript(([k, open]) => { try { localStorage.setItem(k, JSON.stringify({ open, width: 380 })); localStorage.setItem('hyperprox-demo-tour', 'done') } catch {} },
       [`hyperprox-ai-panel:${(email || 'anon').toLowerCase()}`, panel === 'open'])
     const login = await ctx.newPage()
     await login.goto(`${BASE}/login`, { waitUntil: 'networkidle' })
@@ -51,13 +51,14 @@ for (const [width, height] of WIDTHS) {
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
       }))
+      const askBox = await page.locator('[aria-label="Your question"]').first().isVisible().catch(() => false)
       const file = `${name}-${width}-${panel}.png`
       await page.screenshot({ path: path.join(OUT, file), animations: 'disabled' })
       const problems = []
       if (m.sheets < 10) problems.push(`CSS not loaded (${m.sheets} rules)`)
       if (m.bg === 'rgba(0, 0, 0, 0)' || m.bg === 'rgb(255, 255, 255)') problems.push(`body background is the browser default (${m.bg})`)
       if (m.scrollWidth > m.innerWidth) problems.push(`scrollWidth ${m.scrollWidth} > innerWidth ${m.innerWidth}`)
-      console.log(file, problems.length ? `FAIL ${problems.join('; ')}` : 'ok')
+      console.log(file, `ai-panel-visible=${askBox}`, problems.length ? `FAIL ${problems.join('; ')}` : 'ok')
       if (problems.length) failures.push(`${file}: ${problems.join('; ')}`)
       await page.close()
     }
