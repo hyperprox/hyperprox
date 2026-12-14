@@ -211,8 +211,30 @@ const asusDetail = () => {
   ] }
 }
 
+// The router manager (fixed addresses, port forwards, blocks, history) under the Router plug-in. Invented devices only.
+const MIKROTIK_CONTROL = () => {
+  const dev = (n: number, name: string | null, fixed: boolean) => ({ mac: `02:00:5E:10:00:${n.toString(16).padStart(2, '0').toUpperCase()}`, address: `10.0.10.${10 + n}`, name, fixed })
+  const devices = [dev(1, 'media-server', true), dev(2, 'living-room-tv', true), dev(3, 'office-printer', true), dev(4, 'alex-laptop', false), dev(5, 'sam-phone', false), dev(6, 'kitchen-speaker', false), dev(7, null, false), dev(8, 'garage-camera', true)]
+  return {
+    canWrite: true, wans: ['WAN1-Primary', 'WAN2-Home'], devices,
+    leases: devices.filter(d => d.fixed).map((d, i) => ({ id: `*${i + 1}`, address: d.address, mac: d.mac, name: d.name ?? d.address, comment: '', words: `${d.name} always gets ${d.address}` })),
+    forwards: [
+      { id: '*A', name: 'Plex', words: 'Plex: outside port 32400 (TCP) goes to media-server:32400', disabled: false, mine: true, risky: null, proto: 'tcp', port: '32400', toAddress: '10.0.10.11', toPort: '32400' },
+      { id: '*B', name: 'Web', words: 'Web: outside port 443 (TCP) goes to proxy:443', disabled: false, mine: true, risky: null, proto: 'tcp', port: '443', toAddress: '10.0.10.20', toPort: '443' },
+    ],
+    blocks: [{ id: '*C', name: 'Kids tablet at night', target: '10.0.10.15', schedule: '22:00-07:00', disabled: false, words: 'Kids tablet at night: no internet from 22:00 to 07:00' }],
+    hairpin: { present: true, note: null }, risky: [],
+    history: [
+      { id: 'ch1', at: iso(2 * DAY), by: 'alex@example.com', title: 'Fixed address for media-server', steps: ['Give 10.0.10.11 to media-server'], status: 'applied' as const, canUndo: true },
+      { id: 'ch2', at: iso(9 * DAY), by: 'alex@example.com', title: 'Open port 32400 for Plex', steps: ['Forward TCP 32400 to 10.0.10.11'], status: 'applied' as const, canUndo: true },
+      { id: 'ch3', at: iso(21 * DAY), by: 'sam@example.com', title: 'Block kids tablet at night', steps: ['Block 10.0.10.15 from 22:00 to 07:00'], status: 'applied' as const, canUndo: true },
+    ],
+  }
+}
+
 // =============================================================================== routes
 export const PLUGIN_EXTRA_ROUTES: FixtureRoute[] = [
+  { path: '/api/plugins/mikrotik/control', get: () => ok(MIKROTIK_CONTROL()) },
   { path: '/api/plugins/homepage/installs', get: () => ok({ detected: [{ machineId: `lxc-${HP_GUEST.vmid}`, kind: 'lxc', vmid: HP_GUEST.vmid, node: HP_GUEST.node, name: HP_GUEST.name, url: `https://home.${DOMAIN}`, via: ['catalogue', 'proxy'], running: true, connected: 'hp-1' }], instances: [HP_INSTANCE()] }) },
   { path: '/api/plugins/homepage/instances/:id/problems', get: () => ok(hpProblems()) },
   { path: '/api/plugins/homepage/instances/:id/preview', get: () => ok(hpPreview()) },
