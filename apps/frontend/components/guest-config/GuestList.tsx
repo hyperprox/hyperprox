@@ -79,9 +79,9 @@ export function VpnBadge({ vpn, always }: { vpn: VpnStatus; always?: boolean }) 
   return <span className="font-mono rounded px-1.5" title={vpn.detail} style={{ fontSize: 10, color: c, border: `1px solid color-mix(in srgb, ${c} 35%, transparent)` }}>{text}</span>
 }
 
-function Tags({ row }: { row: GuestRow }) {
+function Tags({ row, nowrap }: { row: GuestRow; nowrap?: boolean }) {
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className={`flex gap-1 ${nowrap ? 'flex-nowrap whitespace-nowrap' : 'flex-wrap'}`}>
       <GpuBadge row={row} />
       <VpnBadge vpn={row.vpn} />
       {row.tags.map(t => <span key={t} className="font-mono rounded px-1.5" style={{ fontSize: 10, color: 'var(--text-muted)', background: 'var(--ground-deep)', border: '1px solid var(--border-dim)' }}>{t}</span>)}
@@ -167,8 +167,8 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
                   <td data-testid="net-cell"><NetCell row={r} /></td>
                   <td className="font-mono text-[11px] whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>{r.uptime ? formatUptime(r.uptime) : '—'}</td>
                   <td className="font-mono text-[11px]" style={{ color: 'var(--text-soft)' }}>{r.ip ?? '—'}</td>
-                  <td><Tags row={r} /></td>
-                  <td><HaCell row={r} ha={ha} /></td>
+                  <td><Tags row={r} nowrap /></td>
+                  <td className="whitespace-nowrap [&_*]:!whitespace-nowrap"><HaCell row={r} ha={ha} /></td>
                   {backups?.map && <td><BackupChip info={backups.map[`${backups.clusterId}:${r.vmid}`]} /></td>}
                   <td><RowMenu row={r} canOperate={canOperate} canAdmin={canAdmin} onPower={onPower} onOpen={() => onOpen(r)} onRefresh={onRefresh} onBackup={onBackup} backups={backups} /></td>
                 </tr>
