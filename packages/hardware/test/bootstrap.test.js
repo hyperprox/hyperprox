@@ -53,6 +53,10 @@ function cluster(nodes, opts = {}) {
   w('hostname', 'case "$1" in -I) echo 10.9.9.9;; *) echo installer;; esac')
   w('dpkg', '[ "$1" = --print-architecture ] && [ -n "${FAKE_ARCH-amd64}" ] && echo "${FAKE_ARCH-amd64}" && exit 0; exit 1')
   w('uname', 'case "$1" in -m) echo "${FAKE_UNAME_M:-x86_64}";; *) /bin/uname "$@";; esac')
+  // bootstrap.sh insists on root; CI runs as an ordinary user, so the stand-in answers for uid 0 (the same on a real node).
+  w('id', 'case "$1" in -u) echo 0;; *) /usr/bin/id "$@";; esac')
+  // install -o root -g root would fail for the unprivileged CI user, so the stand-in drops the owner and group.
+  w('install', 'a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done; /usr/bin/install "${a[@]}"')
   w('ping', `for a in "$@"; do t="$a"; done; grep -qxF "$t" \${FAKE_PINGABLE:-${root}/pingable}`)
   // iputils arping -D: exits non-zero when something replies. Some hosts drop pings but answer ARP.
   w('arping', `[ "$1" = -V ] && { echo "arping from iputils 20240905"; exit 0; }
@@ -155,7 +159,8 @@ printf 'HPX-RESULT\\tdone\\tset up (%s)\\n' "$step"`)
   w('perl', `grep -q lock_config <<< "$*" || exit 2
 id="\${@: -1}"; c="$HPX_PVE_ETC/lxc/$id.conf"
 awk 'BEGIN { l = "lxc.cgroup2.devices.allow: c 10:200 rwm\\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" } /^\\[/ && !d { print l; d = 1 } { print } END { if (!d) print l }' "$c" > "$c.new" && mv "$c.new" "$c"`)
-  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', ...extra })
+  fs.mkdirSync(path.join(root, '.ssh'), { recursive: true })
+  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HPX_SSH_DIR: path.join(root, '.ssh'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', ...extra })
   // A file of answers standing in for the keyboard (HPX_TTY).
   const tty = answers => { const f = path.join(root, `tty-${Math.random().toString(36).slice(2)}`); fs.writeFileSync(f, answers); return f }
   const run = (args, input, extra = {}) => spawnSync('/bin/bash', [BOOTSTRAP, ...args], {

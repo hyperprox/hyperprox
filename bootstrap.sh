@@ -1094,9 +1094,9 @@ rollback() {
     if remove_token "$TOKEN_NAME"; then ok "Removed token root@pam!$TOKEN_NAME"; else warn "Could not remove token root@pam!$TOKEN_NAME"; fi
   fi
   if [ "$NL_TRY" -eq 1 ] && [ -n "$NL_LINE" ]; then
-    _ak=/root/.ssh/authorized_keys
+    _ak=${HPX_SSH_DIR:-/root/.ssh}/authorized_keys
     if _akn="$(grep -vxF -- "$NL_LINE" "$_ak" 2>/dev/null)" && printf '%s\n' "$_akn" > "$_ak"; then ok "Removed the node-login key (hyperprox-ct${CTID}) from authorized_keys"
-    else warn "Could not remove the node-login key; delete the line ending hyperprox-ct${CTID} from /root/.ssh/authorized_keys"; fi
+    else warn "Could not remove the node-login key; delete the line ending hyperprox-ct${CTID} from ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys"; fi
   fi
   tp=""; [ "$TPL_TRY" -eq 1 ] && tp="$(template_path)"
   if [ -n "$tp" ] && [ -e "$tp" ]; then
@@ -2164,7 +2164,7 @@ PVEYML
     if ssh-keygen -q -t ed25519 -N '' -C "hyperprox-ct${CTID}" -f "$NL_DIR/k" >/dev/null 2>&1 && [ -s "$NL_DIR/k.pub" ]; then
       NL_LINE="$(cat "$NL_DIR/k.pub")"
       NL_TRY=1
-      grep -qxF -- "$NL_LINE" /root/.ssh/authorized_keys 2>/dev/null || printf '%s\n' "$NL_LINE" >> /root/.ssh/authorized_keys
+      grep -qxF -- "$NL_LINE" ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys 2>/dev/null || printf '%s\n' "$NL_LINE" >> ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys
       for _d in /etc/pve/nodes/*/; do [ -d "$_d" ] && NL_NODES+=("$(basename "$_d")"); done
       _nl_ok=0; _nl_bad=()
       for _n in "${NL_NODES[@]}"; do
@@ -2274,7 +2274,7 @@ PVEYML
   [ -z "$WG_LINE" ] || echo "    VPN        WireGuard: ${WG_LINE}"
   [ "$VPN" != none ] || echo "    VPN        add remote access later on the VPN page"
   echo "    Container  $CTID  (pct enter $CTID)"
-  if [ "$NL_TRY" -eq 1 ]; then echo "    Node login HyperProx logs in to your nodes with key hyperprox-ct${CTID}; to revoke it, delete that line from /root/.ssh/authorized_keys"; fi
+  if [ "$NL_TRY" -eq 1 ]; then echo "    Node login HyperProx logs in to your nodes with key hyperprox-ct${CTID}; to revoke it, delete that line from ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys"; fi
   if [ -n "$PW_FILE" ]; then echo "    Root pw    saved in $PW_FILE (root only)"
   else echo "    Root pw    $PASSWORD"; fi
   if [ "${#CHECKLIST[@]}" -gt 0 ]; then
