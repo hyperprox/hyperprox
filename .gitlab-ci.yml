@@ -178,11 +178,13 @@ screens:
     - node scripts/ci-screens.mjs http://127.0.0.1:3100 screens
     # The real build over a stub API: the demo never draws the AI side panel, this does.
     - node scripts/ci-stub-api.mjs > stub.log 2>&1 & echo $! > stub.pid
-    - ( cd apps/frontend && exec ./node_modules/.bin/next start -p 3131 -H 127.0.0.1 ) > app.log 2>&1 & echo $! > app.pid
-    - for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:3131/login && break; sleep 2; done
-    - APP_MODE=1 node scripts/ci-screens.mjs http://127.0.0.1:3131 screens
+    - export APP_PORT=$((21000 + CI_JOB_ID % 9000))   # its own port, so a stray server from another job cannot be photographed instead
+    - ( cd apps/frontend && exec ./node_modules/.bin/next start -p $APP_PORT -H 127.0.0.1 ) > app.log 2>&1 & echo $! > app.pid
+    - for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:$APP_PORT/login && break; sleep 2; done
+    - APP_MODE=1 node scripts/ci-screens.mjs http://127.0.0.1:$APP_PORT screens
   after_script:
-    - for f in demo.pid stub.pid app.pid; do kill "$(cat $f)" 2>/dev/null || true; done
+    # next start leaves a server child behind: stop the children first, then the process itself
+    - for f in demo.pid stub.pid app.pid; do pkill -P "$(cat $f)" 2>/dev/null || true; kill "$(cat $f)" 2>/dev/null || true; done
   artifacts:
     when: always
     expire_in: 14 days
