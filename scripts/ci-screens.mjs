@@ -35,8 +35,11 @@ for (const [width, height] of WIDTHS) {
       [`hyperprox-ai-panel:${(email || 'anon').toLowerCase()}`, panel === 'open'])
     const login = await ctx.newPage()
     await login.goto(`${BASE}/login`, { waitUntil: 'networkidle' })
-    await login.click('button[type=submit]')
-    await login.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 30_000 })
+    // The demo accepts anything; if it opened without asking, there is nothing to sign in to.
+    if (await login.locator('button[type=submit]').first().waitFor({ timeout: 8000 }).then(() => true, () => false)) {
+      await login.click('button[type=submit]')
+      await login.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 30_000 })
+    } else await login.screenshot({ path: path.join(OUT, 'login-state-' + width + '-' + panel + '.png') })
     await login.close()
     for (const [name, url] of PAGES) {
       const page = await ctx.newPage()
