@@ -52,3 +52,8 @@ test('home opens its dashboard, a remote opens its own; home is drawn first', ()
   assert.equal(cardHref({ id: 'c0123456789', kind: 'remote' }), '/clusters/c0123456789')
   assert.deepEqual(orderedPanels([{ kind: 'remote', n: 1 }, { kind: 'home', n: 2 }, { kind: 'remote', n: 3 }]).map(p => p.n), [2, 1, 3])
 })
+
+test('an unreachable cluster does not say "Not answering" twice', () => {
+  assert.equal(cardSummary(panel({ reachable: false, error: 'Not answering right now.' })).needsYou, 'Not answering right now.')
+  assert.equal(cardSummary(panel({ reachable: false, error: 'Its certificate changed.' })).needsYou, 'Not answering: Its certificate changed.')
+})

@@ -57,6 +57,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const wasDown = useRef(false)
   const pathname = usePathname()
 
+  // Installed while rendering, not only after: a page's own first reads run in effects that fire before this component's, and on a
+  // remote cluster's page they must already carry the cluster (otherwise the first screenful is the home cluster's numbers).
+  installAuthInterceptor()
   useEffect(() => { installAuthInterceptor() }, [])
 
   const refresh = useCallback(async () => {

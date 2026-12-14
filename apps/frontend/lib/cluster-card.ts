@@ -31,7 +31,7 @@ export function cardSummary(p: ClusterPanel): CardSummary {
   const gauges = [gauge('CPU', p.cpuPct), gauge('Memory', p.memPct), gauge('Storage', p.storagePct)]
   const base = { gauges, nodesLine: `${p.nodes.online} of ${p.nodes.total} ${p.nodes.total === 1 ? 'node' : 'nodes'} online`, guestsLine: `${p.guests.running} ${p.guests.running === 1 ? 'guest' : 'guests'} running`, reachable: p.reachable, href: cardHref(p) }
   if (!p.reachable) {
-    return { ...base, level: 'bad', word: 'Not answering', reasons: ['not answering'], needsYou: p.error ? `Not answering: ${p.error}` : 'Not answering right now.', needsAction: true, nodesLine: 'nodes unknown', guestsLine: 'guests unknown' }
+    return { ...base, level: 'bad', word: 'Not answering', reasons: ['not answering'], needsYou: p.error ? (/^not answering/i.test(p.error) ? p.error : `Not answering: ${p.error}`) : 'Not answering right now.', needsAction: true, nodesLine: 'nodes unknown', guestsLine: 'guests unknown' }
   }
   const events = p.attention.filter(a => a.severity !== 'info').map(a => ({ tone: a.severity === 'crit' ? 'bad' as const : 'warn' as const }))
   const h = clusterHealth({ nodesOnline: p.nodes.online, nodesTotal: p.nodes.total, quorate: p.quorum === 'lost' ? false : p.quorum === 'ok' ? true : null,
