@@ -44,6 +44,8 @@ import { updateCluster as updateClusterRow, looksLikeHome, homeAddresses, HOME_D
 import { scanMonitoring, previewMonitoring, applyMonitoring, planSteps, MonitoringRefusal } from '../lib/clusters/monitoring'
 import { afterCopyScan } from '../lib/clusters/send-simple'
 import { sendRoutes } from './send'
+import { CreateRefusal } from '../lib/clusters/create-container'
+import { createContainerOnCluster, containerOptionsForCluster } from '../lib/clusters/create-container-cluster'
 import { setupDeckAccess, removeDeckAccess, forgetDeckAccess, forgetDeckList } from '../lib/clusters/deck'
 
 /** At most `max` calls a minute per signed-in session for the routes that open connections on request. */
@@ -70,6 +72,7 @@ function clusterRefusal(e: any): { status: number; code?: string; error: string;
   if (e?.name === 'VaultLockedError' || /HyperProx is locked/i.test(msg)) return { status: 423, error: 'HyperProx is locked. Sign in to unlock it, then try again. Nothing was done.', extra: { locked: true } }
   if (e instanceof ClusterRefusal) return { status: e.code === 'not-found' ? 404 : e.code === 'conflict' ? 409 : 422, code: e.code, error: msg }
   if (e instanceof GuestActionRefusal) return { status: e.code === 'not-found' ? 404 : e.code === 'confirm' ? 428 : 422, code: e.code, error: msg }
+  if (e instanceof CreateRefusal) return { status: ({ role: 403, permission: 403, headroom: 409, busy: 429, limit: 429, 'not-found': 404, invalid: 422 } as const)[e.code], code: e.code === 'permission' ? 'watch_only' : e.code, error: msg, extra: e.extra }
   if (e instanceof CertificateChangedError) return { status: 409, code: 'cert_changed', error: msg, extra: { presented: e.presented } }
   if (e instanceof CertificateNotConfirmedError) return { status: 409, code: 'cert_unconfirmed', error: msg }
   if (e instanceof MonitoringRefusal) return { status: 409, code: 'monitoring', error: msg }
@@ -665,6 +668,28 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
   // After the delete, what HyperProx held for the guest is cleaned up too (home cluster only); what its install published
   // (proxy host, DNS name) only when the person ticked removePublished.
   fastify.post<G & { Body: { confirmName?: string; removePublished?: boolean } }>('/:id/guests/:node/:type/:vmid/delete', guestRoute((g, b) => destroy({ pve: pveFromEnv(), afterDestroy: pbsMountCleanup, forget: forgetAfterDelete({ published: b.removePublished === true }) }, g, String(b.confirmName ?? '')), 'delete'))
+
+  // ── Create a container on a remote (admin, in-page confirmation, one at a time; lib/clusters/create-container.ts) ──
+
+  // What the form offers, read from the remote. A watch-only token is answered 200 with how to allow creating, never an error.
+  fastify.get<{ Params: { id: string } }>('/:id/container-options', async (req, reply) => {
+    const row = clusterOr404(req.params.id, reply); if (!row) return
+    if (limited('cc-options', reply)) return
+    try { return { success: true, data: await containerOptionsForCluster(row.id, contextActor()) } } catch (e) { return fail(reply, e) }
+  })
+
+  fastify.post<{ Params: { id: string }; Body: Record<string, any> }>('/:id/containers', async (req, reply) => {
+    // Refusals that never reach the create are on record too (who asked, for which cluster, why it was turned away).
+    const refused = (why: string) => auditCredentialUse('cluster.container.create', `cluster:${String(req.params.id).slice(0, 40)}`, { ...auditBy(contextActor()), refused: why, ok: false })
+    if (!validClusterId(req.params.id) || !clusterRow(req.params.id)) { await refused('not-found'); clusterOr404(req.params.id, reply); return reply }
+    const row = clusterRow(req.params.id)!
+    if ((req as any).apiToken) { await refused('token_forbidden'); return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'Creating a container needs a signed-in person who confirms it, not an API token.' }) }
+    if (limited('cc-create', reply)) { await refused('rate-limited'); return }
+    try {
+      const out = await createContainerOnCluster(row.id, (req.body ?? {}) as any, contextActor())
+      return reply.status(out.ok ? 200 : 502).send({ success: out.ok, data: { ...out, cluster: row.name }, ...(out.ok ? {} : { error: out.words }) })
+    } catch (e) { return fail(reply, e) }
+  })
 
   // Put one guest into a backup job that lists guests by number (admin; the page confirms and names the job).
   fastify.post<{ Params: { id: string; job: string }; Body: { vmid?: unknown } }>('/:id/backup-jobs/:job/add', async (req, reply) => {

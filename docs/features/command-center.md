@@ -165,3 +165,16 @@ never its addresses.
   cluster, a speed limit, the allowed folders and keys set by hand, and a scan of every Plex library
   through a Plex address and token you save under Edit server (the token goes into the vault). Sync and Move are not built
   yet. Copying has not yet been tried against real servers: try a small folder first.
+
+## Create a container on a remote server
+
+On the Command center, under **Across clusters**, each remote server has a **Create container on** followed by the server's name button (admins and owners only).
+HyperProx asks that server what it has: its nodes and how much memory each can still give, its container templates, its storage for container
+disks and its network bridges. Nothing is a fixed list. You pick a name, a node, a template, storage and size, **Review** it, then **Create container**.
+
+- **Memory headroom.** A node must keep 25% of its memory free after the new container, counting the larger of what is in use and what is promised to running guests. A node that cannot take it is refused with the numbers and the nodes that can.
+- **If the server's token can only watch**, the page says so and shows three commands to run on that server (they give the token the built-in `PVEVMAdmin`, `PVEDatastoreUser` and `PVESDNUser` roles), then **Check again**. Everything else about that server keeps working.
+- **No password is set.** You can add an SSH public key. The server's own token stays in the vault; it is never shown, logged or sent to the page.
+- **Read back.** HyperProx reads the new container back from Proxmox (and its running state, if you asked for it to start).
+- **If a step fails**, HyperProx removes the container this request made, by its ID, and only that. A container it did not make is never touched.
+- **Limits.** One create at a time per server, at most five an hour per server. Every attempt is written to the audit log.
