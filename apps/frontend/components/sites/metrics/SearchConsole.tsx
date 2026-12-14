@@ -34,7 +34,7 @@ const RANGES: Array<[Range, string]> = [['28d', '28 days'], ['3m', '3 months'], 
 export const GUIDE_LINKS = {
   project: 'https://console.cloud.google.com/projectcreate',
   api: 'https://console.cloud.google.com/apis/library/searchconsole.googleapis.com',
-  account: 'https://console.cloud.google.com/iam-admin/serviceaccounts/create',
+  account: 'https://console.cloud.google.com/apis/credentials',
   users: 'https://search.google.com/search-console/users',
 }
 
@@ -191,7 +191,7 @@ function Guide({ email, open }: { email: string | null; open: boolean }) {
       <ol className={s.steps}>
         <li><div><a href={GUIDE_LINKS.project} target="_blank" rel="noopener noreferrer">Create a Google Cloud project</a> (or use one you already have).<small>Free. It only holds the service account.</small></div></li>
         <li><div><a href={GUIDE_LINKS.api} target="_blank" rel="noopener noreferrer">Enable the Google Search Console API</a> in that project: press Enable.</div></li>
-        <li><div><a href={GUIDE_LINKS.account} target="_blank" rel="noopener noreferrer">Create a service account</a> (no roles needed), open it, then Keys, Add key, Create new key, JSON. Google downloads the key file.</div></li>
+        <li><div>In Google Cloud, open <a href={GUIDE_LINKS.account} target="_blank" rel="noopener noreferrer">Credentials</a> and press Create credentials. When it asks &quot;What data will you be accessing?&quot;, choose <b>Application data</b> (not User data), then Next. Name the service account and skip the optional role and access screens. Open the service account, go to Keys, then Add key, then Create new key, JSON. Google downloads the key file.</div></li>
         <li>
           <div>
             In <a href={GUIDE_LINKS.users} target="_blank" rel="noopener noreferrer">Search Console</a>, pick your property, then Settings, Users and permissions, Add user. Add this email as <b>Restricted</b>:
