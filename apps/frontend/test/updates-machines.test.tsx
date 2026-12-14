@@ -163,3 +163,10 @@ test('restarts plus updates are both counted in the top line', () => {
   const ms = machinesOf(inv({ guests: [guest(1, { rebootRequired: true })] }), null)
   assert.match(countsLine(summarize(ms)), /1 of 3 machines needs updates · 1 has security fixes · 1 needs a restart/)
 })
+
+test('a restart still queued behind other work shows Waiting, never "restarting"', () => {
+  const job: any = { status: 'running', steps: [step(1, '301', 'apt', 'ok', '2 packages'), step(2, '301', 'guest-reboot', 'pending'), step(3, '302', 'guest-reboot', 'running')] }
+  const rows = runRows(job)
+  assert.equal(rows.get('guest:301')?.state, 'waiting')
+  assert.equal((rows.get('guest:302') as any)?.step, 'restarting')
+})

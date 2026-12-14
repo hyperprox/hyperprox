@@ -18,7 +18,7 @@ test('maintenance this run set clears within ten minutes: no pause, and it says 
 test('maintenance that stays fails after ten minutes', async () => {
   const r = rig([{ maintenanceNodes: ['node-b'] }])
   const g = await haGateRetrying(r.exec, () => ['node-b'], r.retry)
-  assert.equal(g.ok, false); assert.match(g.reason, /HA maintenance is on for node-b/); assert.equal(r.reads(), 21)
+  assert.equal(g.ok, false); assert.match(g.reason, /node-b is back but still in HA maintenance after 10 min/); assert.equal(r.reads(), 21)
 })
 test('maintenance the run did not set fails at once', async () => {
   const r = rig([{ maintenanceNodes: ['node-c'] }])
@@ -29,4 +29,11 @@ test('services still moving fail at once even with our own maintenance', async (
   const r = rig([{ maintenanceNodes: ['node-b'], services: [{ sid: 'ct:101', state: 'migrate' }] }])
   const g = await haGateRetrying(r.exec, () => ['node-b'], r.retry)
   assert.equal(g.ok, false); assert.equal(r.reads(), 1); assert.match(g.reason, /HA not settled/)
+})
+
+test('an HA status read that never answers fails the gate instead of hanging the run', async () => {
+  const r = rig([{ maintenanceNodes: [] }])
+  r.exec.haStatus = () => new Promise(() => {})
+  const g = await haGateRetrying(r.exec, () => ['node-b'], { ...r.retry, readMs: 20 })
+  assert.equal(g.ok, false); assert.match(g.reason, /could not read HA status: no answer/)
 })

@@ -227,7 +227,12 @@ export function runRows(job: Pick<UpdatesJob, 'steps' | 'report'> | null): Map<s
     const running = steps.find(s => s.status === 'running')
     if (running) { out.set(key, { state: 'running', step: stepWords(running) }); continue }
     if (steps.every(s => s.status === 'pending')) { out.set(key, { state: 'waiting' }); continue }
-    if (steps.some(s => s.status === 'pending')) { out.set(key, { state: 'running', step: stepWords(steps.find(s => s.status === 'pending')!) }); continue }
+    if (steps.some(s => s.status === 'pending')) {
+      const next = steps.find(s => s.status === 'pending')!
+      // A restart still queued behind other work has not begun: it is waiting, not "restarting".
+      if (next.action === 'node-reboot' || next.action === 'guest-reboot') { out.set(key, { state: 'waiting' }); continue }
+      out.set(key, { state: 'running', step: stepWords(next) }); continue
+    }
     const main = steps.find(s => ['apt', 'node-upgrade', 'apt-packages', 'node-packages'].includes(s.action))
     const n = /(\d+)\s+package/.exec(main?.detail ?? '')?.[1]
     out.set(key, { state: 'done', applied: n ? Number(n) : changed.has(key) ? null : null })
