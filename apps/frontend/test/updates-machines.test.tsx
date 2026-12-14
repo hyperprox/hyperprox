@@ -172,3 +172,16 @@ test('a restart still queued behind other work shows Waiting, never "restarting"
   assert.equal(rows.get('guest:301')?.state, 'waiting')
   assert.equal((rows.get('guest:302') as any)?.step, 'restarting')
 })
+
+test('a running step that is waiting for viewers shows that, not "restarting", in the row and the bar', () => {
+  const step = (over: object) => ({ id: 's', seq: 1, target: '1', action: 'guest-reboot', status: 'running', reason: null, output: null, startedAt: T0, endedAt: null, ...over })
+  const job = (output: string | null) => ({ status: 'running', pauseReason: null, report: null, steps: [step({ output })] }) as any
+  assert.deepEqual(runRows(job(null)).get('guest:1'), { state: 'running', step: 'restarting' })
+  const w = 'Waiting: 1 Plex stream active, next check 01:00'
+  assert.deepEqual(runRows(job(w)).get('guest:1'), { state: 'running', step: w })
+  assert.match(runBar(job(w), k => `CT ${k.split(':')[1]}`)!.text, /CT 1: Waiting: 1 Plex stream active, next check 01:00$/)
+  // Only the waiting line replaces the words; other output (apt logs) never does.
+  assert.deepEqual(runRows(job('Reading package lists...')).get('guest:1'), { state: 'running', step: 'restarting' })
+  // A finished step keeps its words even if its output once said waiting.
+  assert.notEqual((runRows({ ...job(w), steps: [step({ output: w, status: 'ok' })] } as any).get('guest:1') as any).step, w)
+})

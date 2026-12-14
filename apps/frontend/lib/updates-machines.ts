@@ -196,8 +196,9 @@ export type RowRun =
 
 const keyOfTarget = (t: string) => (/^\d+$/.test(t) ? `guest:${t}` : `node:${t}`)
 
-/** What a step is doing, in a few plain words. */
-export function stepWords(s: Pick<UpdatesStep, 'action' | 'detail'>): string {
+/** What a step is doing, in a few plain words. A running step that is waiting for viewers says so, with the next check time. */
+export function stepWords(s: Pick<UpdatesStep, 'action' | 'detail'> & { status?: string; output?: string | null }): string {
+  if (s.status === 'running' && s.output && /^Waiting: [^\n]{1,200}$/.test(s.output.trim())) return s.output.trim()
   const n = /(\d+)\s+package/.exec(s.detail ?? '')?.[1]
   switch (s.action) {
     case 'snapshot': return 'taking a snapshot'
