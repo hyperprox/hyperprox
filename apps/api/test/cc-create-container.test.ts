@@ -260,3 +260,31 @@ test('the function plug-ins call: role gate, remote only, one at a time, with a 
   await assert.rejects(containerOptionsForCluster('c0123456789', actor('operator')), (e: any) => e.code === 'role')
   setClusterStore(new MemoryClusterStore()); await loadClusters()
 })
+
+test('the attempt is on record before anything is sent, and the closing row follows', async () => {
+  const rows: string[] = []
+  setAuditSink({ write: async r => { rows.push(r.action) } })
+  const store = new MemoryClusterStore()
+  await store.upsert({ id: 'c0123456789', name: 'Site B', kind: 'remote', address: 'pve1.example', port: 8006, note: '', certFingerprint: 'AA', certConfirmedAt: null, certConfirmedBy: null, nodeAddresses: {}, allowedRoots: [], monitoring: {}, plexUrl: null, createdBy: 'x' })
+  setClusterStore(store); await loadClusters()
+  const pve = fakeRemote()
+  const orig = pve.fetchStrict.bind(pve)
+  pve.fetchStrict = async (p: string, m?: string, b?: string) => { if (m === 'POST' && p.endsWith('/lxc')) rows.push('POST-create'); return orig(p, m, b) }
+  await createContainerOnCluster('c0123456789', spec(), actor('admin'), { pve, sleep: async () => {} })
+  assert.deepEqual(rows, ['cluster.container.create.attempt', 'POST-create', 'cluster.container.create'])
+  setAuditSink({ write: async () => {} })
+  setClusterStore(new MemoryClusterStore()); await loadClusters()
+})
+
+test('the rate slot is taken only after validation and the permission check pass', async () => {
+  resetCreateLimits()
+  const store = new MemoryClusterStore()
+  await store.upsert({ id: 'c0123456789', name: 'Site B', kind: 'remote', address: 'pve1.example', port: 8006, note: '', certFingerprint: 'AA', certConfirmedAt: null, certConfirmedBy: null, nodeAddresses: {}, allowedRoots: [], monitoring: {}, plexUrl: null, createdBy: 'x' })
+  setClusterStore(store); await loadClusters()
+  for (let i = 0; i < 8; i++) await assert.rejects(createContainerOnCluster('c0123456789', spec({ hostname: 'BAD' }), actor('admin'), { pve: fakeRemote() }), (e: any) => e.code === 'invalid')
+  for (let i = 0; i < 8; i++) await assert.rejects(createContainerOnCluster('c0123456789', spec(), actor('admin'), { pve: fakeRemote({ privs: ['VM.Audit'] }) }), (e: any) => e.code === 'permission')
+  // Eight invalid and eight watch-only tries used none of the five an hour: five real creates still go through.
+  for (let i = 0; i < 5; i++) assert.equal((await createContainerOnCluster('c0123456789', spec(), actor('admin'), { pve: fakeRemote(), sleep: async () => {} })).ok, true)
+  await assert.rejects(createContainerOnCluster('c0123456789', spec(), actor('admin'), { pve: fakeRemote() }), (e: any) => e.code === 'limit')
+  setClusterStore(new MemoryClusterStore()); await loadClusters()
+})

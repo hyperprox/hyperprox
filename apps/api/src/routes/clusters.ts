@@ -679,9 +679,12 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
   })
 
   fastify.post<{ Params: { id: string }; Body: Record<string, any> }>('/:id/containers', async (req, reply) => {
-    const row = clusterOr404(req.params.id, reply); if (!row) return
-    if ((req as any).apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'Creating a container needs a signed-in person who confirms it, not an API token.' })
-    if (limited('cc-create', reply)) return
+    // Refusals that never reach the create are on record too (who asked, for which cluster, why it was turned away).
+    const refused = (why: string) => auditCredentialUse('cluster.container.create', `cluster:${String(req.params.id).slice(0, 40)}`, { ...auditBy(contextActor()), refused: why, ok: false })
+    if (!validClusterId(req.params.id) || !clusterRow(req.params.id)) { await refused('not-found'); clusterOr404(req.params.id, reply); return reply }
+    const row = clusterRow(req.params.id)!
+    if ((req as any).apiToken) { await refused('token_forbidden'); return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'Creating a container needs a signed-in person who confirms it, not an API token.' }) }
+    if (limited('cc-create', reply)) { await refused('rate-limited'); return }
     try {
       const out = await createContainerOnCluster(row.id, (req.body ?? {}) as any, contextActor())
       return reply.status(out.ok ? 200 : 502).send({ success: out.ok, data: { ...out, cluster: row.name }, ...(out.ok ? {} : { error: out.words }) })

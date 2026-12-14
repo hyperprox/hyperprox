@@ -40,23 +40,22 @@ function withHelp(e: unknown, clusterId: string): unknown {
  * been sent it returns { ok:false, rolledBack, words } instead. The caller owns the in-page confirmation.
  */
 export async function createContainerOnCluster(clusterId: string, spec: CreateContainerSpec, actor: RequestActor, deps: { pve?: CreateDeps['pve']; sleep?: CreateDeps['sleep']; pollMs?: number } = {}): Promise<CreateContainerResult> {
-  let release: (() => void) | null = null
   let out: CreateContainerResult | null = null
   let refusal: CreateRefusal | null = null
+  const what = { ...auditBy(actor), node: spec?.node ?? null, hostname: String(spec?.hostname ?? '') }
+  // The attempt is on record before anything is sent; the closing row says how it ended.
+  await auditCredentialUse('cluster.container.create.attempt', `cluster:${clusterId}`, what)
   try {
     const row = target(clusterId, actor)
-    release = takeCreateSlot(row.id)
-    out = await runInCluster(row.id, () => createContainer({ pve: deps.pve ?? pveFromEnv(), sleep: deps.sleep, pollMs: deps.pollMs }, spec, row.name))
+    out = await runInCluster(row.id, () => createContainer({ pve: deps.pve ?? pveFromEnv(), sleep: deps.sleep, pollMs: deps.pollMs, slot: () => takeCreateSlot(row.id) }, spec, row.name))
     return out
   } catch (e) {
     const w = withHelp(e, clusterId)
     if (w instanceof CreateRefusal) refusal = w
     throw w
   } finally {
-    release?.()
     await auditCredentialUse('cluster.container.create', `cluster:${clusterId}`, {
-      ...auditBy(actor), node: out?.node ?? spec?.node ?? null, vmid: out?.vmid ?? null, hostname: String(spec?.hostname ?? ''),
-      ok: out?.ok ?? false, rolledBack: out?.rolledBack ?? false, refused: refusal?.code ?? null,
+      ...what, node: out?.node ?? what.node, vmid: out?.vmid ?? null, ok: out?.ok ?? false, rolledBack: out?.rolledBack ?? false, refused: refusal?.code ?? null,
     })
   }
 }

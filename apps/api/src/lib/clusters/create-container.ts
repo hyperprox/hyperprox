@@ -62,6 +62,8 @@ export interface CreateDeps {
   sleep?: (ms: number) => Promise<void>
   waitMs?: number
   pollMs?: number
+  /** Taken once the input and the token's permission have passed, before anything else is read or sent; returns its release. */
+  slot?: () => () => void
   /** The marker's random part; tests fix it. */
   nonce?: () => string
 }
@@ -301,6 +303,11 @@ export async function createContainer(d: CreateDeps, input: unknown, clusterName
   const perm = await checkCreatePermission(d.pve, { storage: spec.storage, templateStorage: spec.template.split(':')[0], bridge: spec.bridge })
   if (!perm.canCreate) throw new CreateRefusal(noPermissionWords(clusterName, perm.missing, perm.unreadable), 'permission', { missing: perm.missing })
 
+  const release = d.slot?.()
+  try { return await createChecked(d, spec, steps, sleep, clusterName) } finally { release?.() }
+}
+
+async function createChecked(d: CreateDeps, spec: CleanSpec, steps: string[], sleep: (ms: number) => Promise<void>, clusterName: string): Promise<CreateContainerResult> {
   const room = await readRoom(d.pve)
   let node: NodeRoom | undefined
   if (spec.node) {
