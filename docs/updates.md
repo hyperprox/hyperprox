@@ -398,10 +398,10 @@ the vault design forbids. So scheduled jobs get a credential of their own instea
   an update, and its deletion) and `Datastore.Audit` (`GET /storage`). Everything else a scheduled run does (apt, guest
   restarts, HA maintenance, `ceph` flags, reboots) goes over SSH, so there is no `VM.PowerMgmt` or `Sys.PowerMgmt`.
   Rollback (`VM.Snapshot.Rollback`), guest creation, users, permissions and the vault are not in the role.
-- An SSH key made for it (ed25519, `no-agent-forwarding,no-port-forwarding,no-X11-forwarding`), authorised on the nodes
-  during setup, used instead of the node logins in the vault. Be clear about its limit: on the node it is an ordinary root
-  login (a per-command allowlist on the nodes is not built); what bounds it is that it exists only inside the scheduler
-  context in HyperProx and cannot be used by any request, page or plug-in.
+- An SSH key made for it, authorised on the nodes through a gate script that runs only the scheduled node-maintenance
+  commands and only from HyperProx's address (details in [security.md](security.md)). Because it cannot enter guests or
+  `dist-upgrade`, a locked run updates nodes whose policy is `upgrade`, reboots them and restarts HA as usual, and leaves
+  guests (and `dist-upgrade` nodes) for a run you start while signed in.
 - Optionally a copy of the Plex address and token, so the "no viewers" check can still run (refreshed on each unlock).
 
 **How it is sealed.** AES-256-GCM, in `data/scheduler-credential.sealed` (mode 0600), with a random key in

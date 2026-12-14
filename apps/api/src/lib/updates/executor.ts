@@ -12,7 +12,7 @@ import type { UpdatesPkgChange } from './types'
 import { livePve } from '../pve-env'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'
-import { schedulerPlexStreams } from '../scheduler-credential'
+import { currentScheduler, schedulerPlexStreams } from '../scheduler-credential'
 import { runInCluster } from '../clusters/context'
 import { remoteNodeAddress } from '../clusters/nodes'
 import { runPluginMetrics } from '../plugin-host'
@@ -321,6 +321,8 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     },
 
     async guestExec(g, script, onLine, timeoutMs) {
+      // The scheduler key is gated to node maintenance (lib/scheduler-credential/gate.ts): nothing runs inside a guest with it.
+      if (currentScheduler()) throw new Error('Guests are not updated while HyperProx is locked: the scheduler key only does node maintenance. Sign in and update them from the Updates page.')
       // Home: a guest tagged hyperprox-ignore (read live from Proxmox) or on Remote access's "never look inside"
       // list is never entered, whichever feature asked (certificate deploy and plug-in app steps come only here).
       // Either unreadable: none is entered.

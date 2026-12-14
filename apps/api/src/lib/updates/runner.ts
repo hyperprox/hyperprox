@@ -195,7 +195,7 @@ export const PLAN_EXPIRY_MS = 24 * 60 * 60_000
 export const PLAN_EXPIRED_REASON = 'Not confirmed within a day; nothing was changed'
 const NOT_FINISHED: UpdatesJobStatus[] = ['planned', 'awaiting-confirm', 'running', 'paused']
 const SNAPSHOT_PREFIX = 'hp-upd-'
-const BOOT_ID = 'cat /proc/sys/kernel/random/boot_id'
+export const BOOT_ID = 'cat /proc/sys/kernel/random/boot_id'
 export { SAFETY_SKIP }
 
 // Reasons a step is skipped in an ordinary, healthy run: not worth more than an "info" message.

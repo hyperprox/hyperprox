@@ -10,6 +10,8 @@
 import { homePve } from '../pve-env'
 import { productionExecutor } from '../updates/executor'
 import { getSettings } from '../plugin-host'
+import { NODE_SERVICES_COMMAND } from '../updates/commands'
+import { authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
 import {
   openBundle, provisionSchedulerCredential, refreshSealedPlex, runAsScheduler, runsWhileLockedSetting, type SchedulerBundle,
@@ -20,9 +22,22 @@ const plexCopy = async () => {
   return s.plex_url && s.plex_token ? { url: s.plex_url, token: s.plex_token } : undefined
 }
 
-/** The line authorised on each node: forwarding off, nothing else granted. */
-export function authorizedKeyLine(publicKey: string): string {
-  return `no-agent-forwarding,no-port-forwarding,no-X11-forwarding ${publicKey}`
+export async function authorizeOnNodes(exec: ReturnType<typeof productionExecutor>, pub: string): Promise<void> {
+  const st = await exec.clusterStatus()
+  const online = st.nodes.filter(x => x.online)
+  // Phase 1: the gate and its allow-list on every node, before any key can reach them.
+  for (const n of online) {
+    const r = await exec.nodeExec(n.name, installGateCommand(), undefined, 60_000)
+    if (r.code !== 0 || !/hp-gate-installed/.test(r.output)) throw new Error(`could not install the maintenance gate on ${n.name}: ${r.output.slice(0, 200)}`)
+  }
+  // Phase 2: the key, from the address the node sees HyperProx at (detected now, never configured or hard-coded).
+  const seen = await exec.nodeExec(online[0].name, 'echo "${SSH_CONNECTION%% *}"', undefined, 30_000)
+  const from = seen.output.trim().split(/\s+/).pop() ?? ''
+  const line = authorizedKeyLine(pub, from)   // throws unless it is an address
+  for (const n of online) {
+    const r = await exec.nodeExec(n.name, `mkdir -p /root/.ssh && touch /root/.ssh/authorized_keys && { grep -qF '${pub.split(' ')[1]}' /root/.ssh/authorized_keys || printf '%s\\n' '${line}' >> /root/.ssh/authorized_keys; }`, undefined, 60_000)
+    if (r.code !== 0) throw new Error(`could not authorise the scheduler key on ${n.name}: ${r.output.slice(0, 200)}`)
+  }
 }
 
 export async function setUpSchedulerCredential(log: (m: string) => void = () => undefined): Promise<SchedulerBundle> {
@@ -30,21 +45,14 @@ export async function setUpSchedulerCredential(log: (m: string) => void = () => 
   const pve = homePve()
   const b = await provisionSchedulerCredential({
     admin: pve, host: process.env.PROXMOX_HOST ?? '', port: Number(process.env.PROXMOX_PORT ?? 8006), log, plex: plexCopy,
-    async authorizeKey(pub) {
-      const line = authorizedKeyLine(pub).replace(/'/g, '')
-      const st = await exec.clusterStatus()
-      for (const n of st.nodes.filter(x => x.online)) {
-        const r = await exec.nodeExec(n.name, `mkdir -p /root/.ssh && touch /root/.ssh/authorized_keys && { grep -qF '${pub.split(' ')[1]}' /root/.ssh/authorized_keys || printf '%s\\n' '${line}' >> /root/.ssh/authorized_keys; }`, undefined, 60_000)
-        if (r.code !== 0) throw new Error(`could not authorise the scheduler key on ${n.name}: ${r.output.slice(0, 200)}`)
-      }
-    },
+    authorizeKey: pub => authorizeOnNodes(exec, pub),
   })
   // Prove the key works, from the scheduler context, before anyone relies on it.
   const st = await exec.clusterStatus()
   await runAsScheduler(b, async () => {
     for (const n of st.nodes.filter(x => x.online)) {
-      const r = await exec.nodeExec(n.name, 'echo hp-scheduler-ok', undefined, 30_000)
-      if (!/hp-scheduler-ok/.test(r.output)) throw new Error(`the scheduler key does not work on ${n.name}`)
+      const r = await exec.nodeExec(n.name, NODE_SERVICES_COMMAND, undefined, 30_000)   // an allowed, read-only command
+      if (r.code === 126 || !/active|inactive|failed/.test(r.output)) throw new Error(`the scheduler key does not work on ${n.name}`)
     }
   })
   return b

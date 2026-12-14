@@ -180,8 +180,22 @@ the Plex address and token. It is sealed with AES-256-GCM in `data/scheduler-cre
 `/var/lib/hyperprox-scheduler/` (root only, outside the data folder and its backups) and the file is bound to this machine's
 id. It is not stored with or derived from the vault's master key, reads no vault item, and is used only by the scheduler's own
 jobs (a signed-in request, page or plug-in never gets it). Anyone who is root on the HyperProx host can open it, as they can
-the keyholder's memory. The SSH key is an ordinary root login on the nodes (there is no per-command allowlist on the nodes);
-the Proxmox token cannot create guests, change users or permissions, roll back, or power anything. Setting: "Scheduled
+the keyholder's memory, so what the key can do on the nodes is limited on the nodes themselves:
+
+**What the SSH key can do.** It is authorised on each node as `command="/usr/local/lib/hyperprox/maint-gate",from="<HyperProx's
+address>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. The address is the one the node sees HyperProx
+at, detected when the key is installed. Whatever is asked, the node runs only the gate, which runs a command only if it is,
+character for character, one of those scheduled node maintenance sends: the read-only facts, simulate, service, quorum,
+boot-id and Ceph state reads; `apt-get upgrade` with the held-package and Ceph start guards (never `dist-upgrade` or
+`full-upgrade`); the installed-versions check; the Ceph `noout` flag and OK-to-stop checks; HA node maintenance on or off for
+a node; `ha-manager set <guest> --state started`; and `systemctl reboot`. Anything else is refused (exit 126) and logged to
+the node's syslog as `hyperprox-maint-gate`. The allow-list (`maint-gate.json`) is built from the same code the update
+runner uses and must be root-owned and not writable by others.
+
+**What it cannot do.** Open a shell, run any other command, `dist-upgrade`, install or remove packages, change holds or the
+kernel pin, enter a guest (so guests are not updated while locked), forward ports, or connect from any other address. The
+Proxmox token cannot create guests, change users or permissions, roll back, or power anything. A node whose policy says
+`dist-upgrade` therefore is not upgraded by a locked run; sign in and run it from the Updates page. Setting: "Scheduled
 maintenance runs while HyperProx is locked" (on by default; admin, confirmed, audited). Details in [updates.md](updates.md).
 
 ## The home Proxmox API's certificate
