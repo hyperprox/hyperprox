@@ -17,6 +17,8 @@ import { pveNodes, pveStorage } from './data'
 
 import { PREVIEW_ROUTES } from './previews'
 import { ASSISTANT_ROUTES } from './assistant'
+import { BACKUP_ROUTES } from './backups'
+import { REDIRECT_ROUTES } from './redirects'
 
 export type { FixtureRoute, FixtureContext }
 
@@ -30,4 +32,4 @@ const PER_CLUSTER: FixtureRoute[] = [
   { path: '/api/ha/badges', get: (_p, _q, ctx) => ok(isRemote(ctx) ? {} : haBadges()) },
 ]
 
-export const FIXTURES: FixtureRoute[] = [...PREVIEW_ROUTES, ...ASSISTANT_ROUTES, ...PER_CLUSTER, ...CORE, ...CLUSTERS, ...QNAP_ROUTES, ...MEDIA_ROUTES, ...PLUGIN_EXTRA_ROUTES, ...PLUGIN_ROUTES, ...PLACEMENT_ROUTES, ...UPDATE_ROUTES, ...MISC_ROUTES, ...TEMPLATE_ROUTES, ...NETWORK, ...APPS, ...SITE_ROUTES]
+export const FIXTURES: FixtureRoute[] = [...PREVIEW_ROUTES, ...ASSISTANT_ROUTES, ...PER_CLUSTER, ...CORE, ...CLUSTERS, ...QNAP_ROUTES, ...MEDIA_ROUTES, ...PLUGIN_EXTRA_ROUTES, ...PLUGIN_ROUTES, ...PLACEMENT_ROUTES, ...UPDATE_ROUTES, ...MISC_ROUTES, ...TEMPLATE_ROUTES, ...NETWORK, ...APPS, ...SITE_ROUTES, ...BACKUP_ROUTES, ...REDIRECT_ROUTES]
