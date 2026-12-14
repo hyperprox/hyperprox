@@ -37,6 +37,7 @@ import { MEM_SCRIPT, parseMemory, usedOf, type MemParts } from './memory'
 import { NetSampler, rrdPoints } from './net-rate'
 import { vpnStatuses, vpnStatusSource, type VpnStatusSource } from './vpn'
 import { auditBy } from '../http/request-actor'
+import { backupSizeOf, type PveTask } from './timeline'
 
 // ── what the service reaches ──────────────────────────────────────────────────
 
@@ -562,6 +563,36 @@ export class GuestConfigService {
   }
 
   async historyOf(g: GuestId, limit = 100): Promise<HistoryRow[]> { return this.d.history.list(`${g.type}/${g.vmid}`, limit) }
+
+  /**
+   * What the timeline is built from: this guest's Proxmox tasks on every node plus the cluster list, whether HA manages
+   * it, and the sizes of its few most recent backups (read from their logs). A node that cannot be read is skipped.
+   */
+  async timelineSources(g: GuestId): Promise<{ tasks: PveTask[]; haManaged: boolean; sizes: Record<string, string> }> {
+    const enc = encodeURIComponent
+    const nodes: string[] = ((await this.d.pve.get<any[]>('/nodes').catch(() => [])) ?? []).map((n: any) => String(n.node)).filter(Boolean)
+    const perNode = await Promise.all(nodes.map(n => this.d.pve.get<any[]>(`/nodes/${enc(n)}/tasks?vmid=${g.vmid}&limit=200&source=all`)
+      .then(r => (r ?? []).map(t => ({ ...t, node: t.node ?? n }))).catch(() => [] as any[])))
+    const cluster = ((await this.d.pve.get<any[]>('/cluster/tasks').catch(() => [])) ?? []).filter((t: any) => String(t?.id) === String(g.vmid))
+    const tasks = [...perNode.flat(), ...cluster] as PveTask[]
+    const sid = `${g.type === 'lxc' ? 'ct' : 'vm'}:${g.vmid}`
+    const ha = await this.d.pve.get<any[]>('/cluster/ha/resources').catch(() => [])
+    const sizes: Record<string, string> = {}
+    const dumps = tasks.filter(t => t.type === 'vzdump' && t.endtime && (t.status ?? '') === 'OK').sort((a, b) => b.starttime - a.starttime).slice(0, 6)
+    await Promise.all(dumps.map(async t => {
+      const log = await this.d.pve.get<any[]>(`/nodes/${enc(t.node)}/tasks/${enc(t.upid)}/log?start=0&limit=0`).catch(() => null)
+      const size = backupSizeOf((log ?? []).map(l => String(l?.t ?? '')))
+      if (size) sizes[t.upid] = size
+    }))
+    return { tasks, haManaged: (ha ?? []).some((r: any) => r?.sid === sid), sizes }
+  }
+
+  /** One task's log, as lines (the first 400). */
+  async taskLog(node: string, upid: string): Promise<string[]> {
+    const enc = encodeURIComponent
+    const log = await this.d.pve.get<any[]>(`/nodes/${enc(node)}/tasks/${enc(upid)}/log?start=0&limit=400`)
+    return (log ?? []).map(l => redactText(String(l?.t ?? '')))
+  }
 
   /** One secret value of a guest config (the route needs the master password re-entered). Audited, never the value. */
   async reveal(actor: string, g: GuestId, key: string): Promise<string | null> {
