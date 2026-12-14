@@ -21,6 +21,18 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — Install a template or a TurnKey app from start to finish
+### New
+- **Install** on a template card now walks you through the whole job: where it goes, the container itself, live progress, and a finished app you can open. No more download box that leaves you stranded.
+- **Where**: you pick the node and the storage the template is downloaded to. Only storages set up for container templates are offered, shared ones first, and the one that already holds your other templates is chosen for you. Storage that looks like media or backups is never offered, and Ceph data is marked as a poor home. Your last choice is remembered.
+- A template that is already downloaded says where and when, and the install skips the download. **Download only** is still there if you just want the file.
+- **Guest**: the next free ID and address from your naming rule, a name, cores, memory and disk (with the default shown beside each), the disk storage, network, unprivileged and start at boot, all editable.
+- **TurnKey apps set themselves up**: HyperProx answers the first-boot questions in advance (root and admin passwords, admin email, domain, security updates, no TKLBAM sign-up), so nothing waits on a console. The passwords are made for you and kept in the vault.
+- Each step shows its progress: download, create, first-boot answers, start, wait for first boot, then a check that the app answers and the root login is the new one.
+- **The end screen**: an Open button for the app, the login shown from the vault on request, and optionally a public address (proxy host, DNS and certificate, undone again if any step fails).
+- If an install stops part-way, one button removes exactly what it made (the container only while it still carries that install's mark, its vault login, any public name) and nothing else.
+  - Technical: `lib/templates/wizard.ts` (download, inithooks, firstboot and health steps, `cleanup`, `loginOf`, `startPublish`), `storage-pick.ts`, `turnkey-install.ts`; `POST /api/templates/jobs/:id/(cleanup|login|publish)`; `GET /api/templates/create/options` now returns `templateStores`, `size` and `turnkey`.
+
 ## 2026-12-14 — Backups and restores, in one page
 ### New
 - A **Backups** page for the whole cluster. It shows every backup job (what it backs up, when, where to, and what it keeps), every backup on every storage, and what needs attention, all readable on a phone.

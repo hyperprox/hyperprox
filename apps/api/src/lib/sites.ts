@@ -262,7 +262,7 @@ export async function runPublish(
   // 1. Proxy host, plain HTTP first: the certificate is attached once it exists.
   let s = hooks.step('proxy')
   const host = await d.proxy.createHost(plan.instanceId, {
-    domains: [plan.domain], forwardScheme: 'http', forwardHost: ip, forwardPort: recipe.port, enabled: true, websockets: true,
+    domains: [plan.domain], forwardScheme: (recipe as { forwardScheme?: 'http' | 'https' }).forwardScheme ?? 'http', forwardHost: ip, forwardPort: recipe.port, enabled: true, websockets: true,
     npm: { certificate_id: false, ssl_forced: false, block_exploits: true, http2_support: false, hsts_enabled: false,
       hsts_subdomains: false, caching_enabled: false, advanced_config: recipe.proxyAdvanced ?? '' },
   } as HostSpec, actor)

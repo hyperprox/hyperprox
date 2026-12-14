@@ -42,7 +42,7 @@ export function TemplateSections() {
   const admin = atLeast(role, 'admin')
   const [sources, setSources] = useState<Sources | null>(null)
   const [msg, setMsg] = useState('')
-  const [wiz, setWiz] = useState<{ kind: 'ct' | 'vm'; source: string; name: string; fit?: Fit } | null>(null)
+  const [wiz, setWiz] = useState<{ kind: 'ct' | 'vm'; source: string; name: string; fit?: Fit; mode?: 'install' | 'download' } | null>(null)
   const [stamp, setStamp] = useState(0)
   const requests = usePluginRequests()
   const [checking, setChecking] = useState(false)
@@ -129,8 +129,8 @@ export function TemplateSections() {
         {sources.proxmox && (
           <section id="base-systems" aria-label="Base systems" style={{ display: 'grid', gap: 14, scrollMarginTop: 80 }}>
             <h2 className="font-display" style={H2}>Base systems</h2>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>Official Proxmox container templates, and cloud images for VMs with cloud-init. Installing one opens the same form as an app: node, ID and address from your naming rule, size, and the login kept in the vault.</p>
-            <ContainerTab canWrite only={['system', 'mail']} onCreate={(volid, t) => setWiz({ kind: 'ct', source: volid, name: t.name })} />
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>Official Proxmox container templates, and cloud images for VMs with cloud-init. Install walks you through it: where (node and template storage), the guest (ID and address from your naming rule, size, login kept in the vault), then progress and the finished app. Download only just fetches the template.</p>
+            <ContainerTab canWrite only={['system', 'mail']} onCreate={(t, mode) => setWiz({ kind: 'ct', source: t.template, name: t.name, mode })} />
             <h3 className="font-display" style={{ ...H2, fontSize: 13 }}>Cloud images (for VMs)</h3>
             <CloudTab canWrite onDeploy={() => scrollTo('your-templates')} />
           </section>
@@ -138,8 +138,8 @@ export function TemplateSections() {
         {sources.turnkey && (
           <section id="turnkey" aria-label="TurnKey" style={{ display: 'grid', gap: 14, scrollMarginTop: 80 }}>
             <h2 className="font-display" style={H2}>TurnKey</h2>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>Ready-made appliances (WordPress, Nextcloud, GitLab and more). The ones HyperProx has a plug-in for are connected after the install; every other appliance gets the <a href="/plugins/turnkey" style={{ color: 'var(--accent)' }}>TurnKey appliance panel</a>.</p>
-            <ContainerTab canWrite requests={requests} only={['turnkey']} onCreate={(volid, t) => setWiz({ kind: 'ct', source: volid, name: t.name, fit: t.fit })} />
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>Ready-made appliances (WordPress, Nextcloud, GitLab and more). Install downloads the appliance if needed, answers its first-boot questions for you (passwords go to the vault), checks the app answers, and offers to open it or give it an address. The ones HyperProx has a plug-in for are connected after the install; every other appliance gets the <a href="/plugins/turnkey" style={{ color: 'var(--accent)' }}>TurnKey appliance panel</a>.</p>
+            <ContainerTab canWrite requests={requests} only={['turnkey']} onCreate={(t, mode) => setWiz({ kind: 'ct', source: t.template, name: t.name, fit: t.fit, mode })} />
           </section>
         )}
         {sources.own && (
@@ -150,7 +150,7 @@ export function TemplateSections() {
           </section>
         )}
       </div>
-      {wiz && <CreateWizard kind={wiz.kind} source={wiz.source} sourceName={wiz.name} fit={wiz.fit} onClose={() => { setWiz(null); setStamp(x => x + 1) }} />}
+      {wiz && <CreateWizard kind={wiz.kind} source={wiz.source} sourceName={wiz.name} fit={wiz.fit} mode={wiz.mode} onClose={() => { setWiz(null); setStamp(x => x + 1) }} />}
     </div>
   )
 }
