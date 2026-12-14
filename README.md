@@ -55,7 +55,7 @@ A site's page can show its Google search numbers: clicks, impressions, click-thr
 2. [Enable the Google Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) in that project: press Enable.
 3. In Google Cloud, open [Credentials](https://console.cloud.google.com/apis/credentials) and press Create credentials. When it asks "What data will you be accessing?", choose **Application data** (not User data), then Next. Give the service account a name and skip the optional role and access screens. Open the service account, go to Keys, then Add key, then Create new key, JSON. Google downloads the key file.
 4. In [Search Console](https://search.google.com/search-console/users), pick your property, then Settings, Users and permissions, Add user. Add the service account's email (it ends in `.iam.gserviceaccount.com`; HyperProx shows it with a copy button once the key is pasted, and it is the `client_email` in the key file) as **Restricted**.
-5. Open the site in HyperProx, scroll to **Search**, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
+5. Open the site in HyperProx, press **Google Search** at the top of its page, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
 
 Search Console runs two to three days behind and a new property starts with little data, so the first numbers can take several days; every figure shows the date the data runs to. More in [docs/features/websites.md](docs/features/websites.md).
 

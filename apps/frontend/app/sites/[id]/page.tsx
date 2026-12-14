@@ -15,7 +15,7 @@ import { apiJson } from '@/lib/api'
 import { Page, styles } from '@/components/visual/kit'
 import { SiteCards } from '@/components/sites/metrics/SiteCards'
 import { SiteMetrics } from '@/components/sites/metrics/SiteMetrics'
-import { SearchConsole } from '@/components/sites/metrics/SearchConsole'
+import { GoogleSettings, useSearch } from '@/components/sites/metrics/SearchConsole'
 import { AlertSettingsPanel, LogFormatDialog } from '@/components/sites/metrics/AdminTools'
 import { DeleteSiteDialog } from '@/components/sites/DeleteSiteDialog'
 import type { Range, SiteDetail, SiteSummary } from '@/components/sites/metrics/types'
@@ -33,6 +33,7 @@ export default function SitePage() {
   const [err, setErr] = useState('')
   const [logFormat, setLogFormat] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [gOpen, setGOpen] = useState(false)
 
   const load = useCallback(async () => {
     const [a, b] = await Promise.all([
@@ -44,6 +45,7 @@ export default function SitePage() {
   }, [id, range])
   useEffect(() => { void load(); const t = setInterval(() => void load(), 60_000); return () => clearInterval(t) }, [load])
 
+  const g = useSearch(d?.summary.id ?? null, Boolean(d?.summary.domain), range)
   const title = d ? (d.summary.domain ?? d.summary.name) : 'Site'
   return (
     <Page>
@@ -59,6 +61,9 @@ export default function SitePage() {
           {d?.canAdmin && (
             <button type="button" className={styles.btn} style={{ color: 'var(--crit)' }} onClick={() => setDeleting(true)}>{d.summary.adopted ? 'Stop tracking' : 'Delete'}</button>
           )}
+          {tab === 'metrics' && g.enabled && (g.v?.canAdmin ?? d?.canAdmin) && (
+            <button type="button" className={styles.btn} aria-expanded={gOpen} onClick={() => setGOpen(o => !o)}>Google Search{g.v && !g.v.connected ? ' · set up' : ''}</button>
+          )}
           {tab === 'metrics' && (
             <div className={s.seg} role="group" aria-label="Time range">
               {RANGES.map(([r, label]) => <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}>{label}</button>)}
@@ -72,8 +77,8 @@ export default function SitePage() {
       {err && <p className={styles.empty}>{err}</p>}
       {!d && !err && <p className={styles.empty}>loading metrics…</p>}
 
-      {d && tab === 'metrics' && <SiteMetrics d={d} range={range} />}
-      {d && tab === 'metrics' && <SearchConsole siteId={d.summary.id} hasDomain={Boolean(d.summary.domain)} />}
+      {d && tab === 'metrics' && gOpen && <GoogleSettings g={g} />}
+      {d && tab === 'metrics' && <SiteMetrics d={d} range={range} g={g} />}
 
       {d && tab === 'alerts' && d.canAdmin && (
         <>

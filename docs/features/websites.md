@@ -182,7 +182,7 @@ page views, requests by class, bot requests, scanner probes and probes answered,
 
 ## Search: Google Search Console numbers
 
-Under a site's visitor numbers, the **Search** section shows what Google says about the site: clicks, impressions, click-through rate and average position over time (28 days, 3 months or 16 months), the top queries (the ones containing "proxmox" are marked), the top pages, countries and devices. It is read-only and needs a site with a public address.
+Google's numbers sit with the site's other metrics, not in a section of their own. Four tiles under the visitor tiles (marked **Google**) show clicks, impressions, click-through rate and average position for the last 28 days. A Google chart sits in the Traffic card, right under the visitor chart, with a range of 28 days, 3 months or 16 months that the tiles follow. Google's top pages and top queries (the ones containing "proxmox" are marked) and countries are tabs on the Top pages and "Where visitors came from" cards. Until Google has numbers, or when it is not connected, the tiles show a dash and say why on hover. Connecting, refreshing, the property and disconnecting live behind the **Google Search** button at the top of the page (admins). It is read-only and needs a site with a public address.
 
 **Connect it (admins, about five minutes, once for all your sites):**
 
@@ -190,11 +190,11 @@ Under a site's visitor numbers, the **Search** section shows what Google says ab
 2. [Enable the Google Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) in that project: press Enable.
 3. In Google Cloud, open [Credentials](https://console.cloud.google.com/apis/credentials) and press Create credentials. When it asks "What data will you be accessing?", choose **Application data** (not User data), then Next. Give the service account a name and skip the optional role and access screens. Open the service account, go to Keys, then Add key, then Create new key, JSON. Google downloads the key file.
 4. In [Search Console](https://search.google.com/search-console/users), pick your property, then Settings, Users and permissions, Add user. Add the service account's email (it ends in `.iam.gserviceaccount.com`; HyperProx shows it with a copy button once the key is pasted, and it is the `client_email` in the key file) as **Restricted**.
-5. Open the site in HyperProx, scroll to **Search**, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
+5. Open the site in HyperProx, press **Google Search** at the top of its page, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
 
 How it works. HyperProx signs in as the service account with the one read-only scope, `https://www.googleapis.com/auth/webmasters.readonly`, so it cannot change anything in Search Console. The key file is kept in the vault and is never shown again or written to disk, a log or an answer. A Google service account was chosen over a Google sign-in because it needs no redirect address and no consent screen, and works the same on a server that is not reachable from the internet; the single sign-on setting is for signing in to HyperProx and cannot read Search Console.
 
-The property is matched to the site by its address. A **Domain property** (`sc-domain:example.com`) covers every address on the domain and wins when both kinds exist; a **URL-prefix property** only counts when it names the whole site, such as `https://www.example.com/`. You can pick another one Google lists for the account under Settings in the section. The first read takes the last 16 months and shows its progress; after that HyperProx reads the latest days once a day, and **Refresh now** reads again at once.
+The property is matched to the site by its address. A **Domain property** (`sc-domain:example.com`) covers every address on the domain and wins when both kinds exist; a **URL-prefix property** only counts when it names the whole site, such as `https://www.example.com/`. You can see which property is used, and the service account to add, under the **Google Search** button at the top of the page. The first read takes the last 16 months and shows its progress; after that HyperProx reads the latest days once a day, and **Refresh now** reads again at once.
 
 What the page tells you when it is not working yet:
 

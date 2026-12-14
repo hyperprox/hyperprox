@@ -21,6 +21,12 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — Google numbers sit with the other metrics
+### Changed
+- A website's Google search numbers are no longer a separate block at the bottom of its page. Clicks, impressions, click-through rate and average position are four tiles right under the visitor tiles, marked Google, and the Google chart sits in the Traffic card under the visitor chart. Google's top pages, queries and countries are tabs on the Top pages and "Where visitors came from" cards.
+- Connecting, refreshing and disconnecting Google moved behind a small Google Search button at the top of the page. Until Google has numbers, or when it is not connected, the tiles show a dash and say why instead of showing zeros.
+    - Technical: `useSearch` reads `/api/site-metrics/sites/:id/search` once for the page; `GoogleTiles`, `GoogleChart`, `GoogleList` and `GoogleSettings` replace the old `SearchConsole` section. No API change.
+
 ## 2026-12-14 — Google search numbers on each website
 ### New
 - A website's page can now show how it does in Google search: clicks, impressions, click-through rate and average position over time, plus the top queries (ones containing "proxmox" are marked), top pages, countries and devices. Connect it once with a read-only Google service account; the page lists the five steps with links, shows the email to add in Search Console with a copy button, and says in plain words what is missing if something is not set up yet. The key is kept in the vault.

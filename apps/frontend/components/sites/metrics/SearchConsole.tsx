@@ -1,7 +1,11 @@
 'use client'
 
 // =============================================================================
-//  HyperProx — a site's Search Console numbers (Metrics tab, under the visitor numbers)
+//  HyperProx — a site's Search Console numbers, merged into the Metrics page
+//
+//  useSearch() reads them once for the page. GoogleTiles sit under the visitor numbers, GoogleChart inside the
+//  Traffic card, GoogleList as tabs on the page and referrer lists, and GoogleSettings (the "Google Search"
+//  button in the page header) holds connect, refresh, property and disconnect. Nothing is a section of its own.
 //
 //  Connect (admin): the five steps are right here, each linked to the Google page it needs; the key is pasted or
 //  uploaded and goes to the vault, never back to this page. Then: clicks, impressions, CTR and position over time,
@@ -10,18 +14,19 @@
 //  A viewer sees totals and the chart; the lists need operator, like referrers.
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { apiJson } from '@/lib/api'
 import { styles } from '@/components/visual/kit'
-import { StackBar } from './charts'
 import { fmtCount } from './types'
 import s from './search.module.css'
+import m from './metrics.module.css'
 
-type Range = '28d' | '3m' | '16m'
+export type SearchRange = '28d' | '3m' | '16m'
+type Range = SearchRange
 interface Totals { clicks: number; impressions: number; ctr: number; position: number | null }
 interface Item extends Totals { key: string }
 interface Point extends Totals { day: string }
-interface View {
+export interface SearchView {
   connected: boolean; account: { email: string } | null; site: { domain: string | null }; property: string | null
   state: { status: 'idle' | 'syncing'; progress: { done: number; total: number; what: string } | null; lastTryAt: number | null; lastOkAt: number | null; dataThrough: string | null; backfilled: boolean; problem: { code: string; message: string } | null }
   range: Range; from: string | null; to: string | null; empty: string | null
@@ -30,7 +35,7 @@ interface View {
   canSeeLists: boolean; canAdmin: boolean
 }
 
-const RANGES: Array<[Range, string]> = [['28d', '28 days'], ['3m', '3 months'], ['16m', '16 months']]
+export const RANGES: Array<[Range, string]> = [['28d', '28 days'], ['3m', '3 months'], ['16m', '16 months']]
 export const GUIDE_LINKS = {
   project: 'https://console.cloud.google.com/projectcreate',
   api: 'https://console.cloud.google.com/apis/library/searchconsole.googleapis.com',
@@ -47,8 +52,8 @@ function countryName(code: string): string {
   try { return a2 ? new Intl.DisplayNames(['en'], { type: 'region' }).of(a2) ?? code.toUpperCase() : code.toUpperCase() } catch { return code.toUpperCase() }
 }
 
-const pct = (n: number) => `${(n * 100).toFixed(n < 0.1 ? 1 : 0)}%`
-const pos = (n: number | null) => (n === null ? '—' : n.toFixed(1))
+export const pct = (n: number) => `${(n * 100).toFixed(n < 0.1 ? 1 : 0)}%`
+export const pos = (n: number | null) => (n === null ? '—' : n.toFixed(1))
 const dayLabel = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const longDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
 function ago(ms: number | null): string {
@@ -58,7 +63,7 @@ function ago(ms: number | null): string {
 }
 const isProxmox = (q: string) => /proxmox/i.test(q)
 
-function Delta({ cur, prev, better = 'up' }: { cur: number | null; prev: number | null; better?: 'up' | 'down' }) {
+export function Delta({ cur, prev, better = 'up' }: { cur: number | null; prev: number | null; better?: 'up' | 'down' }) {
   if (cur === null || prev === null || prev === 0) return null
   const d = ((cur - prev) / prev) * 100
   if (Math.abs(d) < 0.5) return null
@@ -69,7 +74,7 @@ function Delta({ cur, prev, better = 'up' }: { cur: number | null; prev: number 
 type Metric = 'clicks' | 'impressions' | 'ctr' | 'position'
 const METRICS: Array<[Metric, string]> = [['clicks', 'Clicks'], ['impressions', 'Impressions'], ['ctr', 'CTR'], ['position', 'Position']]
 
-function SearchChart({ points, step }: { points: Point[]; step: 'day' | 'week' }) {
+export function SearchChart({ points, step }: { points: Point[]; step: 'day' | 'week' }) {
   const wrap = useRef<HTMLDivElement>(null)
   const [W, setW] = useState(800)
   const [metric, setMetric] = useState<Metric>('clicks')
@@ -154,7 +159,7 @@ function SearchChart({ points, step }: { points: Point[]; step: 'day' | 'week' }
   )
 }
 
-function Rows({ items, label, empty, mark, name }: { items: Item[]; label: string; empty: string; mark?: boolean; name?: (k: string) => string }) {
+export function Rows({ items, label, empty, mark, name }: { items: Item[]; label: string; empty: string; mark?: boolean; name?: (k: string) => string }) {
   if (!items.length) return <p className={s.note}>{empty}</p>
   const m = Math.max(1, ...items.map(i => i.clicks || i.impressions / 100))
   return (
@@ -240,22 +245,38 @@ function ConnectForm({ onDone, email }: { onDone: () => void; email: string | nu
   )
 }
 
-export function SearchConsole({ siteId, hasDomain }: { siteId: string; hasDomain: boolean }) {
+export interface SearchApi {
+  v: SearchView | null; err: string; busy: string; range: Range; setRange: (r: Range) => void
+  /** False for a site without a public address: Google has nothing to say about it, so nothing is shown. */
+  enabled: boolean
+  reload: () => Promise<void>
+  act: (what: string, path: string, method?: string, body?: unknown) => Promise<void>
+  disconnect: () => Promise<void>
+}
+
+/** Reads the search numbers once for the whole page. The page range maps to the nearest Google range: 28 days. */
+export function useSearch(siteId: string | null, hasDomain: boolean, pageRange: string): SearchApi {
   const [range, setRange] = useState<Range>('28d')
-  const [v, setV] = useState<View | null>(null)
+  const [v, setV] = useState<SearchView | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState('')
+  const enabled = Boolean(siteId) && hasDomain
+  useEffect(() => { setRange('28d') }, [pageRange])
   const load = useCallback(async () => {
-    const r = await apiJson<{ data: View }>(`/api/site-metrics/sites/${encodeURIComponent(siteId)}/search?range=${range}`)
+    if (!siteId) return
+    const r = await apiJson<{ data: SearchView }>(`/api/site-metrics/sites/${encodeURIComponent(siteId)}/search?range=${range}`)
     if (r.ok && r.body) { setV(r.body.data); setErr('') } else setErr(r.error ?? 'Could not load the search numbers.')
   }, [siteId, range])
   const syncing = v?.state.status === 'syncing'
-  useEffect(() => { void load(); const t = setInterval(() => void load(), syncing ? 3000 : 60_000); return () => clearInterval(t) }, [load, syncing])
-
-  if (!hasDomain) return null
+  useEffect(() => {
+    if (!enabled) return
+    void load()
+    const t = setInterval(() => void load(), syncing ? 3000 : 60_000)
+    return () => clearInterval(t)
+  }, [enabled, load, syncing])
   const act = async (what: string, path: string, method = 'POST', body?: unknown) => {
     setBusy(what)
-    const r = await apiJson(`/api/site-metrics/sites/${encodeURIComponent(siteId)}/search${path}`, method, body)
+    const r = await apiJson(`/api/site-metrics/sites/${encodeURIComponent(siteId ?? '')}/search${path}`, method, body)
     setBusy('')
     if (!r.ok) setErr(r.error ?? 'That did not work.'); else setErr('')
     await load()
@@ -268,121 +289,138 @@ export function SearchConsole({ siteId, hasDomain }: { siteId: string; hasDomain
     if (!r.ok) setErr(r.error ?? 'Could not disconnect.')
     await load()
   }
+  return { v, err, busy, range, setRange, enabled, reload: load, act, disconnect }
+}
 
-  const head = (
-    <div className={s.head}>
-      <h2><small>GOOGLE SEARCH CONSOLE{v?.property ? ` · ${v.property}` : ''}</small>Search</h2>
+const RANGE_SHORT: Record<Range, string> = { '28d': '28 d', '3m': '3 mo', '16m': '16 mo' }
+
+/** Why a Google number is empty, in one short sentence. */
+export function whyEmpty(g: SearchApi): string {
+  const v = g.v
+  if (!v) return g.err || 'Loading the Google numbers…'
+  if (!v.connected) return v.canAdmin ? 'Google Search is not connected. Use the Google Search button above to connect it.' : 'Google Search is not connected. An admin can connect it.'
+  if (v.state.status === 'syncing') return 'Reading from Google…'
+  if (v.state.problem) return v.state.problem.message
+  return v.empty ?? 'Google has no search data for this site yet.'
+}
+
+/** Four Google tiles, in the same style as the visitor tiles, each marked as Google's. "—" with a reason when there is nothing. */
+export function GoogleTiles({ g }: { g: SearchApi }) {
+  if (!g.enabled) return null
+  const t = g.v?.totals ?? null
+  const prev = g.v?.previous ?? null
+  const why = t ? undefined : whyEmpty(g)
+  const rng = RANGE_SHORT[g.range]
+  const tile = (name: string, value: string, delta: ReactNode) => (
+    <div className={m.chip} title={why ?? `From Google Search Console, ${rng}. Google runs two to three days behind.`} data-empty={t ? undefined : 'true'}>
+      <dt><b className={m.gtag}>Google</b> {name} · {rng}</dt>
+      <dd>{t ? value : '—'}{t && delta}{!t && <span className="sr-only"> {why}</span>}</dd>
     </div>
   )
-  if (err && !v) return <div className={s.wrap}>{head}<p className={s.note}>{err}</p></div>
-  if (!v) return <div className={s.wrap}>{head}<p className={s.note}>loading search numbers…</p></div>
+  return (
+    <dl className={`${m.chips} ${m.g4}`} aria-label="Google search summary">
+      {tile('clicks', t ? fmtCount(t.clicks) : '', t && <Delta cur={t.clicks} prev={prev?.clicks ?? null} />)}
+      {tile('impressions', t ? fmtCount(t.impressions) : '', t && <Delta cur={t.impressions} prev={prev?.impressions ?? null} />)}
+      {tile('CTR', t ? pct(t.ctr) : '', t && <Delta cur={t.ctr} prev={prev?.ctr ?? null} />)}
+      {tile('avg position', t ? pos(t.position) : '', t && <Delta cur={t.position} prev={prev?.position ?? null} better="down" />)}
+    </dl>
+  )
+}
 
-  // Not connected.
-  if (!v.connected) {
-    return (
-      <div className={s.wrap}>
-        {head}
-        {v.canAdmin ? (
-          <>
-            <p className={s.note}>See what people search for before they find this site: queries, clicks, impressions and where you rank. Read-only, from Google Search Console.</p>
-            <Guide email={null} open />
-            <ConnectForm email={null} onDone={() => void load()} />
-          </>
-        ) : <p className={s.note}>Search numbers are not connected. An admin can connect Google Search Console here.</p>}
+/** Google clicks and impressions over time, in the Traffic card right under the visitor chart. */
+export function GoogleChart({ g }: { g: SearchApi }) {
+  if (!g.enabled) return null
+  const v = g.v
+  const have = Boolean(v?.totals) && (v?.series.length ?? 0) > 0
+  return (
+    <div className={m.gblock} aria-label="Google search over time">
+      <div className={m.ghead}>
+        <b className={m.gtag}>Google</b> <span>CLICKS AND IMPRESSIONS · {v?.step === 'week' ? 'PER WEEK' : 'PER DAY'}</span>
+        {have && (
+          <div className={m.seg} role="group" aria-label="Google range" style={{ marginLeft: 'auto' }}>
+            {RANGES.map(([r]) => <button key={r} type="button" aria-pressed={g.range === r} onClick={() => g.setRange(r)}>{RANGE_SHORT[r]}</button>)}
+          </div>
+        )}
       </div>
-    )
-  }
+      {have && v ? (
+        <>
+          <SearchChart points={v.series} step={v.step} />
+          <p className={s.stamp} style={{ marginTop: 6 }}>Data from {v.from ? longDay(v.from) : ''} to {v.to ? longDay(v.to) : ''}. Google runs two to three days behind. Checked {ago(v.state.lastOkAt)}.</p>
+        </>
+      ) : <p className={m.note}>— {whyEmpty(g)}</p>}
+    </div>
+  )
+}
 
+/** One Google list (queries, pages or countries) for a tab beside the page's own lists. */
+export function GoogleList({ g, kind }: { g: SearchApi; kind: 'queries' | 'pages' | 'countries' }) {
+  const v = g.v
+  if (!v?.totals) return <p className={m.note}>— {whyEmpty(g)}</p>
+  if (!v.canSeeLists) return <p className={m.note}>— Google&apos;s lists are shown to operators and admins.</p>
+  if (kind === 'queries') return <Rows items={v.queries ?? []} label="Top Google queries" empty="Google has not shared any queries for this range (it hides rare ones)." mark />
+  if (kind === 'countries') return <Rows items={v.countries ?? []} label="Google countries" empty="No countries in this range." name={countryName} />
+  return <Rows items={v.pages ?? []} label="Top pages in Google" empty="No pages in this range." name={k => k.replace(/^https?:\/\/[^/]+/, '') || '/'} />
+}
+
+/** A small tab strip. */
+export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: Array<[T, string]>; value: T; onChange: (t: T) => void; label: string }) {
+  if (tabs.length < 2) return null
+  return (
+    <div className={m.seg} role="group" aria-label={label} style={{ marginBottom: 10, alignSelf: 'flex-start', width: 'fit-content', maxWidth: '100%', overflowX: 'auto' }}>
+      {tabs.map(([k, t]) => <button key={k} type="button" aria-pressed={value === k} onClick={() => onChange(k)}>{t}</button>)}
+    </div>
+  )
+}
+
+/** The "Google Search" control in the page header: status, progress, problems and, for admins, connect, refresh, property and disconnect. */
+export function GoogleSettings({ g }: { g: SearchApi }) {
+  const { v, busy } = g
+  if (!g.enabled) return null
+  if (g.err && !v) return <section className={m.panel} aria-label="Google Search"><p className={m.note}>{g.err}</p></section>
+  if (!v) return <section className={m.panel} aria-label="Google Search"><p className={m.note}>loading Google Search…</p></section>
   const st = v.state, problem = st.problem
+  const syncing = st.status === 'syncing'
   const haveData = Boolean(v.totals)
   const pct0 = st.progress && st.progress.total ? Math.round((st.progress.done / st.progress.total) * 100) : 0
   const needsAttention = Boolean(problem) && !haveData
   return (
-    <div className={s.wrap}>
-      <div className={s.head}>
-        <h2><small>GOOGLE SEARCH CONSOLE{v.property ? ` · ${v.property}` : ''}</small>Search</h2>
-        <div className={s.tools}>
-          {haveData && (
-            <div className={s.seg} role="group" aria-label="Search range" style={{ marginLeft: 0 }}>
-              {RANGES.map(([r, t]) => <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}>{t}</button>)}
-            </div>
-          )}
-          {v.canAdmin && <button type="button" className={styles.btn} disabled={busy !== '' || syncing} onClick={() => void act('refresh', '/refresh')}>{syncing ? 'Reading…' : busy === 'refresh' ? 'Starting…' : 'Refresh now'}</button>}
-        </div>
+    <section className={m.panel} aria-label="Google Search">
+      <h3>Google Search <small>{v.connected ? `SEARCH CONSOLE${v.property ? ` · ${v.property}` : ''}` : 'NOT CONNECTED'}</small></h3>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {!v.connected && (v.canAdmin
+          ? <p className={m.note}>See what people search for before they find this site: queries, clicks, impressions and where you rank, shown beside the visitor numbers. Read-only, from Google Search Console.</p>
+          : <p className={m.note}>Google Search is not connected. An admin can connect it here.</p>)}
+        {g.err && <p className={s.problem} role="alert">{g.err}</p>}
+        {syncing && (
+          <div role="status">
+            <p className={m.note}>{st.progress?.what ?? 'Reading from Google'}… {pct0}%{!st.backfilled ? ' The first read takes the last 16 months, so it can take a few minutes.' : ''}</p>
+            <div className={s.prog} aria-hidden><u style={{ width: `${pct0}%` }} /></div>
+          </div>
+        )}
+        {problem && !syncing && (
+          <div className={s.problem} role="alert"><b>{problem.code === 'locked' ? 'Waiting for sign-in. ' : 'Not working yet. '}</b>{problem.message}
+            {v.canAdmin && v.account && problem.code !== 'locked' && (
+              <div className={s.mail}><code>{v.account.email}</code><CopyButton text={v.account.email} label="Copy the service account email" />
+                <button type="button" className={styles.btn} disabled={busy !== ''} onClick={() => void g.act('test', '/test')}>{busy === 'test' ? 'Checking…' : 'Check again'}</button></div>
+            )}
+          </div>
+        )}
+        {v.connected && !problem && !syncing && <p className={m.note}>{haveData ? `Data runs to ${st.dataThrough ? longDay(st.dataThrough) : 'the latest day Google has'}. Checked ${ago(st.lastOkAt)}.` : (v.empty ?? 'Google has no search data for this site yet.')}</p>}
+        {v.connected && v.canAdmin && (
+          <div className={styles.row} style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className={styles.btn} disabled={busy !== '' || syncing} onClick={() => void g.act('refresh', '/refresh')}>{syncing ? 'Reading…' : busy === 'refresh' ? 'Starting…' : 'Refresh now'}</button>
+            <button type="button" className={styles.btn} style={{ color: 'var(--crit)' }} disabled={busy !== ''} onClick={() => void g.disconnect()}>Disconnect</button>
+          </div>
+        )}
+        {v.canAdmin && (
+          <>
+            {v.account && <p className={m.note}>Service account: <code>{v.account.email}</code></p>}
+            {v.property && <p className={m.note}>Property in use: <code>{v.property}</code>. HyperProx picks the Domain property when you have both. To use another, add its service account email there and press Check again.</p>}
+            <Guide email={v.account?.email ?? null} open={!v.connected || needsAttention} />
+            <ConnectForm email={v.account?.email ?? null} onDone={() => void g.reload()} />
+          </>
+        )}
       </div>
-
-      {err && <p className={s.problem} role="alert">{err}</p>}
-      {syncing && (
-        <div className={s.panel} role="status">
-          <p className={s.note}>{st.progress?.what ?? 'Reading from Google'}… {pct0}%{!st.backfilled ? ' The first read takes the last 16 months, so it can take a few minutes.' : ''}</p>
-          <div className={s.prog} aria-hidden><u style={{ width: `${pct0}%` }} /></div>
-        </div>
-      )}
-      {problem && !syncing && (
-        <div className={s.problem} role="alert"><b>{problem.code === 'locked' ? 'Waiting for sign-in. ' : 'Not working yet. '}</b>{problem.message}
-          {v.canAdmin && v.account && !['locked'].includes(problem.code) && (
-            <div className={s.mail}><code>{v.account.email}</code><CopyButton text={v.account.email} label="Copy the service account email" />
-              <button type="button" className={styles.btn} disabled={busy !== ''} onClick={() => void act('test', '/test')}>{busy === 'test' ? 'Checking…' : 'Check again'}</button></div>
-          )}
-        </div>
-      )}
-
-      {haveData && v.totals && (
-        <>
-          <dl className={s.chips} aria-label="Search summary">
-            <div className={s.chip}><dt>clicks</dt><dd>{fmtCount(v.totals.clicks)}<Delta cur={v.totals.clicks} prev={v.previous?.clicks ?? null} /></dd></div>
-            <div className={s.chip}><dt>impressions</dt><dd>{fmtCount(v.totals.impressions)}<Delta cur={v.totals.impressions} prev={v.previous?.impressions ?? null} /></dd></div>
-            <div className={s.chip}><dt>click-through rate</dt><dd>{pct(v.totals.ctr)}<Delta cur={v.totals.ctr} prev={v.previous?.ctr ?? null} /></dd></div>
-            <div className={s.chip}><dt>average position</dt><dd>{pos(v.totals.position)}<Delta cur={v.totals.position} prev={v.previous?.position ?? null} better="down" /></dd></div>
-          </dl>
-          <p className={s.stamp}>Data from {v.from ? longDay(v.from) : ''} to {v.to ? longDay(v.to) : ''}. Google runs two to three days behind. Checked {ago(st.lastOkAt)}.</p>
-          <section className={s.panel} aria-label="Search over time">
-            <h3>Over time <small>{v.step === 'week' ? 'PER WEEK' : 'PER DAY'} · GOOGLE SEARCH</small></h3>
-            <SearchChart points={v.series} step={v.step} />
-          </section>
-          {v.canSeeLists && (
-            <>
-              <div className={s.cols}>
-                <section className={s.panel}><h3>Top queries <small>WHAT PEOPLE SEARCHED</small></h3>
-                  <Rows items={v.queries ?? []} label="Top queries" empty="Google has not shared any queries for this range (it hides rare ones)." mark /></section>
-                <section className={s.panel}><h3>Top pages <small>FROM SEARCH</small></h3>
-                  <Rows items={(v.pages ?? []).map(p => ({ ...p, key: p.key }))} label="Top pages" empty="No pages in this range." name={k => k.replace(/^https?:\/\/[^/]+/, '') || '/'} /></section>
-              </div>
-              <div className={s.cols}>
-                <section className={s.panel}><h3>Countries</h3><Rows items={v.countries ?? []} label="Countries" empty="No countries in this range." name={countryName} /></section>
-                <section className={s.panel}><h3>Devices <small>SHARE OF IMPRESSIONS</small></h3>
-                  {(() => {
-                    const tot = (v.devices ?? []).reduce((a, d) => a + d.impressions, 0)
-                    return <StackBar label="Device share" items={(v.devices ?? []).map(d => ({ key: d.key[0] + d.key.slice(1).toLowerCase(), pct: tot ? Math.round((d.impressions / tot) * 1000) / 10 : 0 }))} />
-                  })()}
-                </section>
-              </div>
-            </>
-          )}
-        </>
-      )}
-
-      {!haveData && !syncing && !needsAttention && v.empty && (
-        <section className={s.panel}>
-          <p className={s.note}>{v.empty}</p>
-          {st.dataThrough === null && <p className={s.stamp} style={{ marginTop: 6 }}>Last checked {ago(st.lastOkAt)}.</p>}
-        </section>
-      )}
-
-      {v.canAdmin && (
-        <>
-          <Guide email={v.account?.email ?? null} open={needsAttention || (!haveData && !syncing)} />
-          <details className={s.panel}>
-            <summary className={s.stamp}>Settings: key, property and disconnect</summary>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 10 }}>
-              {v.account && <p className={s.note}>Service account: <code>{v.account.email}</code></p>}
-              {v.property && <p className={s.note}>Property in use: <code>{v.property}</code>. HyperProx picks the Domain property when you have both. To use another, add its service account email there and press Check again.</p>}
-              <ConnectForm email={v.account?.email ?? null} onDone={() => void load()} />
-              <div><button type="button" className={styles.btn} style={{ color: 'var(--crit)' }} disabled={busy !== ''} onClick={() => void disconnect()}>Disconnect</button></div>
-            </div>
-          </details>
-        </>
-      )}
-    </div>
+    </section>
   )
 }
