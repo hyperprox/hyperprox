@@ -124,6 +124,10 @@ export function buildGuestConfigRoutes(deps: () => GuestConfigRouteDeps): Fastif
       try { return { success: true, data: await deps().service.overview() } } catch (e) { return fail(reply, e) }
     })
 
+    fastify.get<G>('/guests/:node/:type/:vmid/net', async (req, reply) => {
+      try { return { success: true, data: await deps().service.netHistory(guestOf(req.params)) } } catch (e) { return fail(reply, e) }
+    })
+
     fastify.get<{ Params: { node: string }; Querystring: { refresh?: string } }>('/nodes/:node/devices', async (req, reply) => {
       try {
         const d = deps()

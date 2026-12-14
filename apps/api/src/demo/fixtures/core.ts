@@ -88,6 +88,15 @@ function power() {
 
 const backupAt = () => Date.now() - 5 * HOUR - 12 * MIN
 
+/** Invented network traffic: a few busy guests, most quiet, a stopped guest has none. Bytes per second. */
+export function demoNet(vmid: number, running: boolean) {
+  if (!running) return { in: null, out: null, histIn: [] as number[], histOut: [] as number[] }
+  const base = [9e6, 2.4e6, 6.5e5, 8e4, 1.5e4][vmid % 5]
+  const hist = (k: string, scale: number) => Array.from({ length: 30 }, (_, i) => Math.max(0, Math.round(base * scale * (1 + 0.6 * Math.sin(i / 3 + vmid) + 0.3 * Math.sin(i * 1.7 + vmid * 2)))))
+  const hi = hist('in', 1), ho = hist('out', 0.12)
+  return { in: hi[29], out: ho[29], histIn: hi, histOut: ho }
+}
+
 export function guestOverview() {
   return pveGuests().map(v => {
     const x = GUESTS.find(y => y.vmid === v.vmid)!
@@ -98,6 +107,7 @@ export function guestOverview() {
       tags: x.tags ?? [], ip: x.ip,
       ha: x.ha ? { managed: true, state: v.status === 'running' ? 'started' : 'stopped', status: `${sid} (${x.node}, ${v.status === 'running' ? 'started' : 'stopped'})` } : { managed: false },
       gpu: x.gpu ? { vendors: [x.node === 'pve-c' ? 'nvidia' : 'intel'], via: ['lxc cgroup', 'lxc mount'], toggle: 'on' } : { vendors: [], via: [], toggle: 'none' },
+      net: demoNet(v.vmid, v.status === 'running'),
       pending: false,
       vpn: x.name === 'hyperprox' ? { state: 'connected', provider: 'tailscale', address: '10.64.0.4', hostname: 'hyperprox.tail0demo.ts.net', lastSeen: iso(2 * MIN), detail: 'Tailscale connected' }
         : x.name === 'wireguard' ? { state: 'connected', provider: 'wireguard', address: '10.8.0.1', detail: 'WireGuard server, 4 peers' } : { state: 'none' },
