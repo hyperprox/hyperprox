@@ -22,7 +22,7 @@ The number in the last column of the table is that order.
 
 | Level | Proxmox VE area | HyperProx today | Status | Order |
 |---|---|---|---|---|
-| Datacenter | Summary, health, resource tree, search, tags | Dashboard, Infrastructure list with filters, Find anything | covered |  |
+| Datacenter | Summary, health, resource tree, search, tags | Dashboard, Infrastructure list with filters, Ctrl+K search | covered |  |
 | Datacenter | Task log | Tasks on Infrastructure and each cluster; a tracked run for every long job HyperProx starts | covered |  |
 | Datacenter | Backup jobs | Backups: list, make, change, turn on or off, run now, delete; stale numbers and the guests no job covers, each with a fix | covered | 1 (done) |
 | Datacenter | High availability (resources, rules, status, maintenance) | High availability page with previews and plain-words consequences | covered |  |

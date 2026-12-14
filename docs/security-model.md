@@ -8,7 +8,7 @@ not protected, are in [docs/security.md](security.md).
 - **One login.** You sign in with your vault account: email, master password and two-factor code.
 - **Locked by default.** After a reboot nothing is decrypted and every route except health and sign-in
   answers `423`. Signing in unlocks it. It locks again after 30 minutes with no activity (the owner changes this in Settings, About; an install can also set
-  `VAULT_IDLE_LOCK_MINUTES`), or at once with **Lock now** or `hyperprox lock`.
+  `VAULT_IDLE_LOCK_MINUTES`), or at once with the lock button in the top bar (or **Lock the vault now** in the Ctrl+K palette) or `hyperprox lock`.
 - **Secrets in memory only.** Credentials are read from the vault into memory on unlock and never
   written to disk. A small `hyperprox-keyholder` service holds the unlocked state so `deploy.sh` does
   not lock you out; restarting the keyholder, or rebooting, locks.

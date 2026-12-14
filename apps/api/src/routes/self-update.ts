@@ -33,6 +33,8 @@ export interface SelfUpdateRouteDeps {
   service?: SelfUpdateService
   /** Start the check timer (default on). */
   timer?:   boolean
+  /** The running-jobs list (tests pass their own). */
+  runningJobs?: () => Promise<string[]>
 }
 
 /** The install's root: four directories up from src/routes and dist/routes alike. */
@@ -75,6 +77,18 @@ export function upstreamsFor(cfg: SelfUpdateConfig, dir: string, sh: Shell, cach
 
 let jobsDb: PrismaClient | null = null
 
+/** The jobs that are still going (an update, a plug-in job, a file copy): the same rows deploy.sh reads before it restarts anything. */
+export async function listRunningJobs(): Promise<string[]> {
+  const db = jobsDb ??= new PrismaClient()
+  const [u, p, c] = await Promise.all([
+    db.updateJob.findMany({ where: { status: { notIn: ['done', 'failed', 'cancelled'] } }, select: { status: true } }),
+    db.pluginJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
+    db.fileCopyJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
+  ])
+  return [...u.map(x => `update job ${x.status}`), ...p.map(x => `plug-in job ${x.state}`), ...c.map(x => `file copy ${x.state}`)]
+}
+
+
 export function productionService(log?: (m: string) => void): SelfUpdateService {
   const sh = new RealShell()
   const dir = INSTALL_DIR
@@ -90,16 +104,7 @@ export function productionService(log?: (m: string) => void): SelfUpdateService 
     launch: launchUpdater(sh, { distDir: path.join(__dirname, '..', 'lib', 'self-update'), dataDir, lockFile, nodeBin: process.execPath, allowInsecure: cfg.allowInsecure }),
     // A directory of its own (0700), so pruning old backups never looks anywhere else.
     lockFile, backupDir: process.env.HYPERPROX_UPDATE_BACKUP_DIR || '/root/hyperprox-backups',
-    runningJobs: async () => {
-      // The same rows deploy.sh reads before it restarts anything (the in-app updater skips that check, so it is made here).
-      const db = jobsDb ??= new PrismaClient()
-      const [u, p, c] = await Promise.all([
-        db.updateJob.findMany({ where: { status: { notIn: ['done', 'failed', 'cancelled'] } }, select: { status: true } }),
-        db.pluginJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
-        db.fileCopyJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
-      ])
-      return [...u.map(x => `update job ${x.status}`), ...p.map(x => `plug-in job ${x.state}`), ...c.map(x => `file copy ${x.state}`)]
-    },
+    runningJobs: listRunningJobs,
     runningSha: APP_VERSION.sha, log,
   })
 }
@@ -141,6 +146,12 @@ export function buildSelfUpdateRoutes(deps: SelfUpdateRouteDeps = {}): FastifyPl
         available: c?.available ? { label: c.available.label, version: c.available.version, channel: c.available.channel, notes: notesSummary(c.available.changelog) } : null,
         updating: job?.status === 'running',
       }
+    })
+
+    // For the top bar's lock button: anything still running that locking would cut off. Admin, like the rest of
+    // /api/self-update (lib/roles.ts), which is also who can lock.
+    fastify.get('/running-jobs', { preHandler: admin }, async () => {
+      return { jobs: await (deps.runningJobs ?? listRunningJobs)().catch(() => [] as string[]) }
     })
 
     fastify.get('/status', { preHandler: admin }, async () => {

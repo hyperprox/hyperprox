@@ -1,7 +1,9 @@
 'use client'
 
+import { useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Sidebar } from './Sidebar'
+import { AppBar } from './AppBar'
 import { TopBar } from './TopBar'
 import { SessionProvider } from '@/lib/session'
 import { DemoBanner, DemoLayer } from '@/components/demo/DemoLayer'
@@ -16,6 +18,8 @@ const FULL = ['/terminal']
 /** The sign-in page stands alone: no navigation to a vault that is locked. */
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
+  const [drawer, setDrawer] = useState(false)
+  const menuBtn = useRef<HTMLButtonElement>(null)
   const bare = pathname === '/login' || pathname === '/join'
   const full = FULL.some(p => pathname === p || pathname.startsWith(p + '/'))
   if (bare) {
@@ -29,13 +33,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <SessionProvider>
       <AiPanelProvider>
       <div className={s.app}>
-        <Sidebar />
-        <div className={s.col}>
-          <main id="main" className={`${s.main} ${full ? s.mainFull : ''}`}>
-            <DemoBanner />
-            <TopBar full={full} />
-            <div className={`${s.content} ${full ? s.contentFull : ''}`}>{children}</div>
-          </main>
+        <AppBar drawerOpen={drawer} onMenu={() => setDrawer(true)} menuBtn={menuBtn} />
+        <div className={s.body}>
+          <Sidebar open={drawer} onClose={() => setDrawer(false)} menuBtn={menuBtn} />
+          <div className={s.col}>
+            <main id="main" className={`${s.main} ${full ? s.mainFull : ''}`}>
+              <DemoBanner />
+              <TopBar full={full} />
+              <div className={`${s.content} ${full ? s.contentFull : ''}`}>{children}</div>
+            </main>
+          </div>
         </div>
         {/* The AI panel, on every page: it keeps its conversation while the page changes (components/ai/panel). */}
         <AiPanel />

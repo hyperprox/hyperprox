@@ -21,6 +21,18 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — A top bar, and a menu that only navigates
+### New
+- **A top bar on every page.** It holds search (**Ctrl+K**, or **/**), an alerts bell, the vault lock and your account menu, so none of them is at the bottom of a long menu any more.
+- **Ctrl+K finds and does things.** Type to jump to any page, setting, plug-in, node or guest, or to run an action: lock the vault, sign out, a new container or VM, open the AI panel, or see the current alerts.
+- **The alerts bell** shows how many alerts are firing now, coloured by the worst one, and opens a list of the newest with a link to Monitoring.
+- **The lock button** shows whether the vault is locked. An admin locks it with one click, and is asked first if an update, plug-in job or file copy is still running.
+- **The account menu** shows who you are signed in as, your role, Settings, the theme, Sign out and the HyperProx version.
+### Improved
+- **The side menu is navigation only.** Its sections fold, the one you are in opens by itself, and HyperProx remembers which you folded, separately for each person on a shared browser. The old account card at its foot, which forced scrolling and could show the wrong version, is gone.
+- **On a phone** the menu is a drawer opened from the top bar. Focus stays inside it while it is open, and Escape closes it.
+    - Technical: `components/layout/AppBar.tsx`, `Palette.tsx`, `AlertsBell.tsx`, `VaultLock.tsx`, `AccountMenu.tsx`; rules in `lib/shell-nav.ts`; `GET /api/self-update/running-jobs` (admin) for the lock warning; Infrastructure reads `?q=`, `?node=` and `?new=lxc|qemu`.
+
 ## 2026-12-14 — Cancel an install, or roll it back
 ### New
 - **Catalogue**: a running install has a **Cancel install** button. It finishes the step it is on, then removes only what that install made: its container, public name, proxy host, certificate (unless another host uses it) and generated login. Anything it reused is left alone.

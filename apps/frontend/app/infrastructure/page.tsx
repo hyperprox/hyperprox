@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
+import { infraParams, PALETTE_GO_EVENT } from '@/lib/shell-nav'
 import { Notice } from '@/components/vault/ui'
 import { GuestTable, type BackupColumn } from '@/components/guest-config/GuestList'
 import { BackupJobDialog, useBackupStatus } from '@/components/plugins/pbs/BackupChip'
@@ -53,6 +54,23 @@ export default function InfrastructurePage() {
   const [group, setGroup] = useState(false)
   const [selected, setSelected] = useState<{ type: string; vmid: number } | null>(null)
   const [create, setCreate] = useState<null | 'lxc' | 'qemu'>(null)
+  // The command palette links here with ?q=<guest number>, ?node=<name> or ?new=lxc|qemu (the create dialog, for an
+  // admin). Read on arrival, and again when the palette goes here while the page is already open.
+  useEffect(() => {
+    const apply = (search: string) => {
+      const p = infraParams(search)
+      if (p.q) setSearch(p.q)
+      if (p.node) setNode(p.node)
+      if (p.create && canAdmin) setCreate(p.create)
+    }
+    apply(window.location.search)
+    const onGo = (e: Event) => {
+      const href = String((e as CustomEvent<string>).detail ?? '')
+      if (href.startsWith('/infrastructure?')) apply(href.slice(href.indexOf('?')))
+    }
+    window.addEventListener(PALETTE_GO_EVENT, onGo)
+    return () => window.removeEventListener(PALETTE_GO_EVENT, onGo)
+  }, [canAdmin])
   const [msg, setMsg] = useState<string | null>(null)
   const haBadges = useHaBadges()
   // The home cluster's id, for the same backup dialog every cluster uses (read back from Proxmox when it ends).

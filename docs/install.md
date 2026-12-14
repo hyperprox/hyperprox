@@ -317,7 +317,7 @@ and its `-exporter`. `pveum user token list root@pam` lists them.
 ## Updating HyperProx
 
 **From the app.** The **HyperProx** card at the top of Updates is about the HyperProx application itself: the
-version you run (also in Settings and at the foot of the sidebar), the newest version on your channel, and what
+version you run (also in Settings and in the account menu at the top right), the newest version on your channel, and what
 changed between the two. It is separate from the container HyperProx runs in: that container's operating-system
 packages are updated with the other guests further down the page. A small **Update available** chip appears in the
 top bar when there is a newer version. HyperProx checks every 6 hours, and when you press **Check now**.
