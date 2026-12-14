@@ -486,6 +486,8 @@ const CLUSTERS_RECONFIRM: Array<[string, RegExp]> = [
   ['DELETE', /^\/api\/clusters\/[^/]+\/deck\/[^/]+$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/guests\/[^/]+\/(lxc|qemu)\/\d+\/delete$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/monitoring\/apply$/],
+  // A container created on a remote server: admin, confirmed in the page (lib/clusters/create-container.ts).
+  ['POST',   /^\/api\/clusters\/[^/]+\/containers$/],
   ['POST',   /^\/api\/clusters\/files\/keys$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/plex$/],
   // Send files, simple flow: first-time setup sets allowed folders and makes sending keys in one step.

@@ -6,6 +6,7 @@ import { useSession } from '@/lib/session'
 import { CommandCenter, useCommandCenter } from '@/components/clusters/CommandCenter'
 import { HudHeader, Page, Panel, styles as vs, type StatChip } from '@/components/visual/kit'
 import { SendFilesButton } from '@/components/clusters/SendFiles'
+import { CreateContainerButton } from '@/components/clusters/CreateContainer'
 import { toolsHref } from '@/lib/cluster-scope'
 import cc from '@/components/clusters/cards.module.css'
 
@@ -31,8 +32,9 @@ export default function CommandCenterPage() {
           <div className={cc.tools}>
             {data.panels.filter(p => p.kind === 'remote').map(p => (
               <div key={p.id} className={cc.tool}>
-                <span className={cc.toolWhat}><b>{p.name}</b>Copy folders to it, install monitoring on it, or change how HyperProx reaches it.</span>
+                <span className={cc.toolWhat}><b>{p.name}</b>Copy folders to it, create a container on it, install monitoring on it, or change how HyperProx reaches it.</span>
                 <SendFilesButton clusterId={p.id} clusterName={p.name} compact />
+                <CreateContainerButton clusterId={p.id} clusterName={p.name} compact />
                 <Link href={toolsHref(p.id, 'settings')} className={`${vs.btn} ${vs.btnGhost}`} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>Set up and edit</Link>
               </div>
             ))}
