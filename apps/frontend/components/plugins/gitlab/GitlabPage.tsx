@@ -1,0 +1,389 @@
+'use client'
+
+// =============================================================================
+//  HyperProx — the GitLab & Runners plug-in page
+//
+//  What GitLab CI is doing across the cluster, drawn as it happens: headline numbers, a runner map (each runner on the
+//  node it runs on, with that node's live load), and each project's pipelines as stage strips. A chip opens the job
+//  (log tail, screenshots); every problem carries its fix. The fixes work only when "Allow actions" is on, and each is
+//  confirmed first (the server asks and says in words what it will do) and audited. Operator and above.
+//  Polled every few seconds while the page is open and visible.
+// =============================================================================
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { apiJson, atLeast } from '@/lib/api'
+import { useSession } from '@/lib/session'
+import { BusyNote, Notice } from '@/components/vault/ui'
+import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
+import s from './gitlab.module.css'
+import {
+  chipClass, duration, fixState, hot, pct, pipelineFix, runnerWord, slotsArray,
+  type Group, type Job, type NodeTile, type Overview, type Pipeline, type Project, type Runner,
+} from './logic'
+
+const API = '/api/plugins/gitlab'
+const POLL_MS = 5_000
+
+interface JobDetail {
+  id: number; project: number; name: string; stage: string; state: Job['state']; ref: string; pipeline: number | null
+  durationSec: number | null; runner: string | null; tags: string[]; log: string; artifacts: Array<{ name: string; image: boolean }>; artifactsExpired: boolean
+}
+type Doer = (body: Record<string, unknown>) => Promise<void>
+
+function Stat({ label, tone, children, note }: { label: string; tone?: 'a' | 'w' | 'c'; children: React.ReactNode; note: string }) {
+  return <div className={`${s.panel} ${s.stat} ${tone ? s[tone] : ''}`}><span className={s.lbl}>{label}</span><b>{children}</b><i>{note}</i></div>
+}
+
+function Hero({ o }: { o: Overview }) {
+  const h = o.hero
+  return (
+    <div className={s.stats} aria-label="Headline numbers">
+      <Stat label="Jobs running" tone="a" note={`across ${h.runners} runner${h.runners === 1 ? '' : 's'}`}>{h.running}<small>/ {h.slots} slots</small></Stat>
+      <Stat label="Queue depth" note={h.waitingForTag ? `${h.waitingForTag} waiting for a tag` : 'nothing waiting for a tag'}>{h.queue}</Stat>
+      <Stat label="Median wait" tone={h.medianWaitSec !== null && h.medianWaitSec >= 30 ? 'w' : undefined} note="from GitLab's own timestamps">{h.medianWaitSec === null ? '--' : <>{h.medianWaitSec}<small>s</small></>}</Stat>
+      <Stat label="Failures 24 h" tone={h.failures24h ? 'c' : undefined} note={h.stuck ? `${h.stuck} stuck` : 'none stuck'}>{h.failures24h}<small>/ {h.jobs24h}</small></Stat>
+      <Stat label="Busiest node" note={h.busiest ? `${pct(h.busiest.cpu)} CPU · ${h.busiest.running}/${h.busiest.slots} jobs` : 'no runner placed on a node yet'}>{h.busiest?.node ?? '--'}</Stat>
+    </div>
+  )
+}
+
+function Bar({ label, v }: { label: string; v: number | null }) {
+  return <div className={`${s.bar} ${hot(v) ? s.hot : ''}`}><b>{label}</b><span role="img" aria-label={`${label} ${pct(v)}`}><i style={{ width: `${Math.round((v ?? 0) * 100)}%` }} /></span>{pct(v)}</div>
+}
+
+function RunnerRow({ r, canFix, actionsAllowed, act }: { r: Runner; canFix: boolean; actionsAllowed: boolean; act: Doer }) {
+  const f = fixState(actionsAllowed, canFix)
+  return (
+    <>
+      <div className={s.runner}>
+        <span>{r.name}</span>
+        <span className={s.slots} role="img" aria-label={`${r.running} of ${r.slots} slots in use`}>{slotsArray(r).map((u, i) => <s key={i} className={u ? s.u : ''} />)}</span>
+        <span>{r.running}/{r.slots}</span>
+      </div>
+      {r.state === 'paused' && <div className={s.fx}><span>{runnerWord(r)}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'resume-runner', runner: r.id })}>Resume</button></div>}
+      {r.state === 'offline' && <div className={`${s.fx} ${s.r}`}><span>{runnerWord(r)}</span><span>Restart the runner service on its host</span></div>}
+      {r.state === 'online' && <div className={s.fx} style={{ color: 'var(--text-dimmer)' }}><span>{[r.machines > 1 ? `${r.machines} machines` : '', ...r.tags.slice(0, 3)].filter(Boolean).join(' · ') || 'no tags'}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'pause-runner', runner: r.id })}>Pause</button></div>}
+    </>
+  )
+}
+
+function NodeCard({ n, canFix, actionsAllowed, act }: { n: NodeTile; canFix: boolean; actionsAllowed: boolean; act: Doer }) {
+  const states = n.runners.map(r => r.state)
+  const state = !n.online || states.every(x => x === 'offline') ? 'offline' : states.every(x => x === 'paused') ? 'paused' : 'online'
+  return (
+    <div className={`${s.tile} ${state === 'offline' ? s.off : ''}`} data-node={n.node} data-busy={n.runners.some(r => r.running > 0 && r.state === 'online') ? '1' : '0'}>
+      <div className={s.th2}><span className={s.nname}>{n.node}</span><span className={`${s.badge} ${state === 'online' ? s.on : state === 'paused' ? s.pa : s.offc}`}>{state}</span></div>
+      <div className={s.bars}><Bar label="CPU" v={n.online ? n.cpu : null} /><Bar label="RAM" v={n.online ? n.ram : null} /></div>
+      {n.runners.map(r => <RunnerRow key={r.id} r={r} canFix={canFix} actionsAllowed={actionsAllowed} act={act} />)}
+    </div>
+  )
+}
+
+/** Dots that flow from the queue to each node taking jobs. Decorative: aria-hidden, and still under reduced motion. */
+function Flow({ wrap, deps }: { wrap: React.RefObject<HTMLDivElement | null>; deps: unknown }) {
+  const [dots, setDots] = useState<Array<{ top: number; dx: number; dy: number; delay: number }>>([])
+  useEffect(() => {
+    const el = wrap.current
+    if (!el || typeof window === 'undefined' || window.innerWidth <= 760) { setDots([]); return }
+    const fr = el.getBoundingClientRect()
+    const mid = fr.height / 2
+    const out: typeof dots = []
+    el.querySelectorAll<HTMLElement>('[data-node][data-busy="1"]').forEach((t, i) => {
+      const r = t.getBoundingClientRect()
+      for (let k = 0; k < 2; k++) out.push({ top: mid, dx: r.left - fr.left + 8, dy: r.top - fr.top + 30 - mid, delay: (i * 0.5 + k * 1.4) % 3.2 })
+    })
+    setDots(out)
+  }, [wrap, deps])
+  return <div className={s.flow} aria-hidden="true">{dots.map((d, i) => <i key={i} className={s.dot} style={{ top: d.top, ['--dx' as any]: `${d.dx}px`, ['--dy' as any]: `${d.dy}px`, animationDelay: `-${d.delay}s` }} />)}</div>
+}
+
+function RunnerMap({ o, canFix, act, onDeploy }: { o: Overview; canFix: boolean; act: Doer; onDeploy: () => void }) {
+  const wrap = useRef<HTMLDivElement>(null)
+  const home = o.clusters.filter(c => !c.remote)
+  const remote = o.clusters.filter(c => c.remote)
+  const projectsInQueue = o.projects.filter(p => p.pipelines.some(x => x.state === 'pending' || x.state === 'running')).map(p => p.name).slice(0, 3).join(' · ')
+  return (
+    <div className={s.sec}>
+      <div className={s.hd}><h2 className={s.h2}>Runner map</h2><span className={s.lbl}>live · refreshed every {POLL_MS / 1000} s</span></div>
+      <div className={s.panel}>
+        <div className={s.map}>
+          <div className={s.queue}>
+            <div className={s.qring} role="img" aria-label={`${o.hero.queue} jobs in the central queue`}><b>{o.hero.queue}</b></div>
+            <div><div className={s.lbl}>Central queue</div><div className={s.mono} style={{ fontSize: 11, color: 'var(--text-dimmer)', marginTop: 4 }}>{projectsInQueue || 'nothing queued'}</div></div>
+          </div>
+          <div className={s.nodesWrap} ref={wrap}>
+            <Flow wrap={wrap} deps={o.readAt} />
+            <div className={s.nodes}>
+              {home.flatMap(g => g.nodes).map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} />)}
+              {o.unplaced.length > 0 && (
+                <div className={s.tile} data-node="unplaced">
+                  <div className={s.th2}><span className={s.nname}>Not matched</span><span className={s.lbl}>no node</span></div>
+                  <p className={s.sub} style={{ fontSize: 12 }}>These runners are not on any guest HyperProx can see, so they have no node load.</p>
+                  {o.unplaced.map(r => <RunnerRow key={r.id} r={r} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} />)}
+                </div>
+              )}
+              {home.every(g => g.nodes.length === 0) && o.unplaced.length === 0 && <p className={s.sub}>No runners are registered in GitLab yet. Deploy one to get started.</p>}
+            </div>
+          </div>
+        </div>
+        {remote.map((g: Group) => (
+          <div className={s.remote} key={g.id}>
+            <div className={s.rhead}><h2 className={s.h2} style={{ fontSize: 18 }}>Remote · {g.name}</h2><span className={s.lbl}>outbound only · only jobs marked safe</span>{!g.readable && <span className={`${s.tag} ${s.rm}`}>cluster not readable now</span>}</div>
+            <div className={s.nodes} style={{ paddingLeft: 0 }}>
+              {g.nodes.map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} />)}
+              <button type="button" className={s.tile} style={{ borderStyle: 'dashed', color: 'var(--text-dim)', minHeight: 110, cursor: 'pointer' }} onClick={onDeploy}>+ Add runner at {g.name}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function Chip({ j, onOpen }: { j: Job; onOpen: (j: Job) => void }) {
+  return <button type="button" className={`${s.chip} ${s[chipClass(j.state, j.stuck)]}`} onClick={() => onOpen(j)} aria-label={`${j.name}, ${j.stuck ? 'stuck' : j.state}`}>{j.name}{j.stuck ? ' stuck' : ''}</button>
+}
+
+function PipelineRow({ p, project, canFix, actionsAllowed, act, onOpen, onRun }: { p: Pipeline; project: Project; canFix: boolean; actionsAllowed: boolean; act: Doer; onOpen: (j: Job) => void; onRun: (p: Project) => void }) {
+  const fx = pipelineFix(p)
+  const f = fixState(actionsAllowed, canFix)
+  const btn = (cls: string, label: string, on: () => void) => <button type="button" className={`${s.btn} ${s.sm} ${cls}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={on}>{label}</button>
+  return (
+    <div className={s.pl}>
+      <div className={s.meta}><b>#{p.id}</b> {p.ref}<br />{p.stuck ? 'stuck' : p.state} · {duration(p.durationSec ?? p.ageSec)}</div>
+      <div className={s.strip}>{p.stages.map(st => <div className={s.stage} key={st.name}><em>{st.name}</em>{st.jobs.map(j => <Chip key={j.id} j={j} onOpen={onOpen} />)}</div>)}</div>
+      <div className={s.acts}>
+        {fx.kind === 'clear-stuck' && btn(s.warn, 'Clear stuck', () => void act({ action: 'clear-stuck', project: project.id, job: fx.job!.id }))}
+        {fx.kind === 'cancel-pipeline' && btn(s.warn, 'Cancel', () => void act({ action: 'cancel-pipeline', project: project.id, pipeline: p.id }))}
+        {fx.kind === 'retry-job' && btn(s.crit, 'Retry job', () => void act({ action: 'retry-job', project: project.id, job: fx.job!.id }))}
+        {fx.kind === 'run' && btn('', 'Run on branch', () => onRun(project))}
+      </div>
+    </div>
+  )
+}
+
+function Pipelines({ o, canFix, act, onOpen, onRun }: { o: Overview; canFix: boolean; act: Doer; onOpen: (p: Project, j: Job) => void; onRun: (p: Project) => void }) {
+  return (
+    <div className={s.sec}>
+      <div className={s.hd}><h2 className={s.h2}>Pipelines</h2><span className={s.lbl}>click a job for logs</span></div>
+      {o.projects.length === 0 && <p className={s.sub}>No projects with pipelines were found for this token.</p>}
+      {o.projects.map(p => (
+        <div className={`${s.panel} ${s.proj}`} key={p.id}>
+          <div className={s.ph}><h2 className={s.h2} style={{ fontSize: 19 }}>{p.name}</h2><span className={s.tag}>{p.priv ? 'private' : 'public'}</span></div>
+          {p.pipelines.length === 0 && <p className={s.sub} style={{ fontSize: 13 }}>No pipelines yet.</p>}
+          {p.pipelines.map(pl => <PipelineRow key={pl.id} p={pl} project={p} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={j => onOpen(p, j)} onRun={onRun} />)}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function JobDrawer({ project, job, onClose, canFix, actionsAllowed, act }: { project: Project; job: Job; onClose: () => void; canFix: boolean; actionsAllowed: boolean; act: Doer }) {
+  const [d, setD] = useState<JobDetail | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    let off = false
+    void apiJson<{ data: JobDetail }>(`${API}/jobs/${project.id}/${job.id}`).then(r => { if (off) return; if (r.ok) setD(r.body!.data); else setErr(r.error ?? 'Could not read the job.') })
+    return () => { off = true }
+  }, [project.id, job.id])
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k) }, [onClose])
+  const f = fixState(actionsAllowed, canFix)
+  const state = d?.state ?? job.state
+  return (
+    <>
+      <div className={s.scrim} onClick={onClose} />
+      <aside className={s.drawer} role="dialog" aria-label="Job details">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}><h2 className={s.h2}>{job.name}</h2><button type="button" className={`${s.btn} ${s.sm}`} onClick={onClose}>Close</button></div>
+        <span className={`${s.badge} ${state === 'passed' || state === 'running' ? s.on : state === 'failed' ? s.offc : s.pa}`} style={{ marginTop: 8 }}>{job.stuck ? 'stuck' : state}</span>
+        <dl><dt>Project</dt><dd>{project.name}</dd><dt>Duration</dt><dd>{duration(d?.durationSec ?? job.durationSec)}</dd><dt>Runner</dt><dd>{d?.runner ?? job.runner ?? 'not yet'}</dd><dt>Tags</dt><dd>{(d?.tags ?? job.tags).join(', ') || 'none'}</dd></dl>
+        {err && <Notice kind="error">{err}</Notice>}
+        {!d && !err && <BusyNote>Reading the job…</BusyNote>}
+        {d && <>
+          <div className={s.lbl} style={{ marginBottom: 6 }}>Log tail</div>
+          <pre className={s.log}>{d.log.trim() || 'No output yet.'}</pre>
+          <div className={s.lbl} style={{ margin: '14px 0 4px' }}>Artifacts</div>
+          {d.artifacts.length ? <div className={s.thumbs}>{d.artifacts.map(a => (
+            <a key={a.name} className={s.thumb} href={`${API}/artifact?project=${project.id}&job=${job.id}&path=${encodeURIComponent(a.name)}`} target="_blank" rel="noreferrer">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img alt={a.name} loading="lazy" src={`${API}/artifact?project=${project.id}&job=${job.id}&path=${encodeURIComponent(a.name)}`} /><span>{a.name.split('/').pop()}</span>
+            </a>))}</div>
+            : <p className={s.sub} style={{ fontSize: 13 }}>{d.artifactsExpired ? 'The artifacts have expired.' : 'No screenshots on this job.'}</p>}
+        </>}
+        <div className={s.row} style={{ justifyContent: 'flex-start' }}>
+          {state === 'failed' && <button type="button" className={`${s.btn} ${s.crit}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => { void act({ action: 'retry-job', project: project.id, job: job.id }); onClose() }}>Retry job</button>}
+          {(state === 'running' || state === 'pending') && <button type="button" className={`${s.btn} ${s.warn}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => { void act({ action: job.stuck ? 'clear-stuck' : 'cancel-job', project: project.id, job: job.id }); onClose() }}>{job.stuck ? 'Clear stuck' : 'Cancel job'}</button>}
+        </div>
+        {!f.enabled && <p className={s.sub} style={{ fontSize: 12 }}>{f.why}</p>}
+      </aside>
+    </>
+  )
+}
+
+function RunDialog({ project, onClose, act }: { project: Project; onClose: () => void; act: Doer }) {
+  const [branches, setBranches] = useState<string[] | null>(null)
+  const [pick, setPick] = useState('')
+  useEffect(() => {
+    let off = false
+    void apiJson<{ data: { branches: string[]; default: string | null } }>(`${API}/branches/${project.id}`).then(r => { if (off) return; const b = r.ok ? r.body!.data : { branches: [], default: null }; setBranches(b.branches); setPick(b.default ?? b.branches[0] ?? '') })
+    return () => { off = true }
+  }, [project.id])
+  return (
+    <div className={s.modal} role="dialog" aria-label="Run pipeline"><div className={s.panel}>
+      <div className={s.lbl}>Run pipeline · {project.name}</div><h2 className={s.h2} style={{ marginTop: 6 }}>Pick a branch</h2>
+      {!branches && <BusyNote>Reading branches…</BusyNote>}
+      {branches && !branches.length && <p className={s.sub}>No branches could be read for this project.</p>}
+      {branches && <div className={s.opt}>{branches.map(b => <button type="button" key={b} className={`${s.o} ${pick === b ? s.sel : ''}`} onClick={() => setPick(b)}><b>{b}</b></button>)}</div>}
+      <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>Cancel</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!pick} onClick={() => { void act({ action: 'run-pipeline', project: project.id, ref: pick }); onClose() }}>Run it</button></div>
+    </div></div>
+  )
+}
+
+interface Suggest { fits: boolean; reason: string | null; cores: number; memoryMb: number; diskGb: number; concurrency: number; freeCores: number; freeMemMb: number; usableMemMb: number }
+interface DeployOptions { actionsAllowed: boolean; home: Array<{ node: string; online: boolean; suggestion: Suggest; deployable: boolean; reason: string | null }>; remote: Array<{ id: string; name: string; deployable: boolean; reason: string }> }
+interface DeployJob { id: string; status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; note?: string }>; error?: string; rolledBack?: boolean }
+
+export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [opts, setOpts] = useState<DeployOptions | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [step, setStep] = useState(1)
+  const [cluster, setCluster] = useState('home')
+  const [node, setNode] = useState('')
+  const [name, setName] = useState('')
+  const [job, setJob] = useState<DeployJob | null>(null)
+  useEffect(() => {
+    let off = false
+    void apiJson<{ data: DeployOptions }>(`${API}/deploy/options`).then(r => { if (off) return; if (r.ok) { setOpts(r.body!.data); const first = r.body!.data.home.find(h => h.deployable); if (first) { setNode(first.node); setName(`runner-${first.node.toLowerCase().replace(/[^a-z0-9-]/g, '')}`.slice(0, 40)) } } else setErr(r.error ?? 'Could not read the nodes.') })
+    return () => { off = true }
+  }, [])
+  const jobId = useRef<string | null>(null)
+  useEffect(() => {
+    if (!job || job.status !== 'running') return
+    const t = setInterval(async () => {
+      const r = await apiJson<{ data: DeployJob }>(`${API}/deploy/jobs/${jobId.current}`)
+      if (r.ok) { setJob(r.body!.data); if (r.body!.data.status === 'done') onDone() }
+    }, 3000)
+    return () => clearInterval(t)
+  }, [job, onDone])
+  const chosen = opts?.home.find(h => h.node === node)
+  const start = async () => {
+    setErr(null)
+    const r = await apiJson<{ data: { jobId: string; steps: DeployJob['steps'] } }>(`${API}/deploy`, 'POST', { node, name })
+    if (!r.ok) { setErr(r.error ?? 'Nothing was started.'); return }
+    jobId.current = r.body!.data.jobId
+    setJob({ id: r.body!.data.jobId, status: 'running', steps: r.body!.data.steps })
+    setStep(4)
+  }
+  const titles = ['', '1. Pick a cluster', '2. Pick a node', '3. Review and confirm', '4. Deploying']
+  return (
+    <div className={s.modal} role="dialog" aria-label="Deploy a new runner"><div className={s.panel}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><div><div className={s.lbl}>Deploy a new runner</div><h2 className={s.h2} style={{ marginTop: 6 }}>{titles[step]}</h2></div><button type="button" className={`${s.btn} ${s.sm}`} onClick={onClose}>Close</button></div>
+      <div className={s.steps} aria-hidden="true">{[1, 2, 3, 4].map(i => <span key={i} className={i <= step ? s.d : ''} />)}</div>
+      {err && <Notice kind="error">{err}</Notice>}
+      {!opts && !err && <BusyNote>Reading the nodes…</BusyNote>}
+      {opts && step === 1 && <>
+        <div className={s.opt}>
+          <button type="button" className={`${s.o} ${cluster === 'home' ? s.sel : ''}`} onClick={() => setCluster('home')}><b>Home</b>{opts.home.length} nodes · local</button>
+          {opts.remote.map(r => <button type="button" key={r.id} className={s.o} disabled title={r.reason}><b>{r.name}</b>remote · not available</button>)}
+        </div>
+        {opts.remote.length > 0 && <div className={s.note}>{opts.remote[0].reason}</div>}
+        <div className={s.row}><button type="button" className={`${s.btn} ${s.fill}`} onClick={() => setStep(2)}>Next</button></div>
+      </>}
+      {opts && step === 2 && <>
+        <div className={s.opt}>{opts.home.map(h => (
+          <button type="button" key={h.node} disabled={!h.deployable} className={`${s.o} ${node === h.node ? s.sel : ''}`} onClick={() => { setNode(h.node); setName(`runner-${h.node.toLowerCase().replace(/[^a-z0-9-]/g, '')}`.slice(0, 40)) }}>
+            <b>{h.node}</b>{h.deployable ? `${h.suggestion.freeCores} cores · ${(h.suggestion.freeMemMb / 1024).toFixed(1)} GB free` : h.reason}
+          </button>))}</div>
+        <div className={s.row}><button type="button" className={s.btn} onClick={() => setStep(1)}>Back</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!chosen?.deployable} onClick={() => setStep(3)}>Next</button></div>
+      </>}
+      {opts && step === 3 && chosen && <>
+        <div className={`${s.note} ${s.t}`}><b>Suggested size:</b> <span className={s.mono}>{chosen.suggestion.cores} cores · {Math.round(chosen.suggestion.memoryMb / 1024 * 10) / 10} GB RAM · {chosen.suggestion.diskGb} GB disk</span><br />
+          <span className={s.mono} style={{ fontSize: 11, color: 'var(--text-dim)' }}>Free on {chosen.node}: {chosen.suggestion.freeCores} cores, {(chosen.suggestion.freeMemMb / 1024).toFixed(1)} GB. 25% of its RAM stays free for HA failover.</span></div>
+        <label className={s.lbl} htmlFor="gl-runner-name">Runner name</label>
+        <input id="gl-runner-name" className={s.input} value={name} maxLength={41} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} />
+        <ol className={s.pv}>
+          <li data-n="1">Create a container on <b>{chosen.node}</b></li>
+          <li data-n="2">Install the toolchain (Docker and the GitLab runner)</li>
+          <li data-n="3">Register it with GitLab using a one-time token made just now. The token is never shown or saved.</li>
+        </ol>
+        <div className={s.note}>If any step fails, the new container and the new runner are removed.</div>
+        {!opts.actionsAllowed && <Notice kind="info">Actions are off. Turn on &quot;Allow actions&quot; in the plug-in settings to deploy.</Notice>}
+        <div className={s.row}><button type="button" className={s.btn} onClick={() => setStep(2)}>Back</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!name || !opts.actionsAllowed} onClick={() => void start()}>Confirm</button></div>
+      </>}
+      {step === 4 && job && <>
+        <ol className={s.pv}>{job.steps.map((st, i) => <li key={st.id} data-n={i + 1}><span>{st.label}{' '}<span className={s.lbl}>{st.status}</span>{st.note && <span className={s.sub} style={{ display: 'block', fontSize: 12 }}>{st.note}</span>}</span></li>)}</ol>
+        {job.status === 'done' && <Notice kind="info">The runner is online. It appears on the map within a few seconds.</Notice>}
+        {job.status === 'failed' && <Notice kind="error">{job.error ?? 'The deploy failed.'} {job.rolledBack ? 'What it made was removed.' : ''}</Notice>}
+        {job.status === 'running' && <BusyNote>Deploying… this takes a few minutes.</BusyNote>}
+        <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>{job.status === 'running' ? 'Hide' : 'Close'}</button></div>
+      </>}
+    </div></div>
+  )
+}
+
+export function GitlabPage() {
+  const { role } = useSession()
+  const operator = atLeast(role, 'operator')
+  const admin = atLeast(role, 'admin')
+  const [o, setO] = useState<Overview | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [readAt, setReadAt] = useState<number | null>(null)
+  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
+  const [open, setOpen] = useState<{ project: Project; job: Job } | null>(null)
+  const [runFor, setRunFor] = useState<Project | null>(null)
+  const [wizard, setWizard] = useState(false)
+  const setup = useSetupState('gitlab')
+  const load = useCallback(async () => {
+    setLoading(true)
+    const r = await apiJson<{ data: Overview }>(`${API}/overview`)
+    setLoading(false)
+    if (r.ok) { setO(r.body!.data); setError(null); setReadAt(Date.now()) } else setError(r.error ?? 'Could not read GitLab.')
+  }, [])
+  useEffect(() => {
+    if (!operator) return
+    void load()
+    const t = setInterval(() => { if (document.visibilityState === 'visible') void load() }, POLL_MS)
+    return () => clearInterval(t)
+  }, [operator, load])
+
+  const act: Doer = async body => {
+    setNote(null)
+    const r = await apiJson<{ data: { message: string } }>(`${API}/actions`, 'POST', body)
+    setNote(r.ok ? { text: r.body!.data.message, ok: true } : { text: r.error ?? 'Nothing was changed.', ok: false })
+    await load()
+  }
+
+  if (!operator) return (
+    <div className={s.page}><PluginSwitcher current="gitlab" />
+      <Notice kind="info">The GitLab &amp; Runners page needs the operator role: it shows job logs and branch names. The card on the Plug-ins page shows the runner counts.</Notice></div>
+  )
+  const actionsOn = !!o?.actionsAllowed
+  return (
+    <div className={s.page}>
+      <PluginSwitcher current="gitlab" />
+      <div className={s.top}>
+        <p className={s.sub} style={{ margin: 0 }}>Live view of CI work across the cluster. Installed from the <Link href="/catalogue">Catalogue → GitLab</Link></p>
+        <div className={s.actions}>
+          {o && <span className={`${s.badge} ${actionsOn ? s.on : s.pa}`}>{actionsOn ? 'Read-only: actions on' : 'Read-only: actions off'}</span>}
+          <ReadBar readAt={readAt} loading={loading} onRefresh={() => void load()} />
+          {o && o.projects.length > 0 && <button type="button" className={s.btn} disabled={!actionsOn} title={actionsOn ? undefined : 'Actions are off. Turn on "Allow actions" in the plug-in settings.'} onClick={() => setRunFor(o.projects[0])}>Run pipeline</button>}
+          {admin && <button type="button" className={`${s.btn} ${s.fill}`} disabled={!actionsOn} title={actionsOn ? undefined : 'Actions are off. Turn on "Allow actions" in the plug-in settings.'} onClick={() => setWizard(true)}>+ Deploy runner</button>}
+        </div>
+      </div>
+      {setup.configured === false && !o
+        ? <NotSetUp id="gitlab" name="GitLab" needs={setup.needs} hasSettings={setup.hasSettings} installHref="/catalogue" installLabel="Open the Catalogue" />
+        : error && <Notice kind="error">{error}{' '}<button type="button" onClick={() => void load()} disabled={loading} style={{ color: 'var(--accent)', textDecoration: 'underline' }}>Check again</button></Notice>}
+      {!o && !error && setup.configured !== false && <BusyNote>Reading GitLab…</BusyNote>}
+      {note && <p role="status" style={{ margin: 0, fontSize: 14, color: note.ok ? 'var(--good)' : 'var(--warn-2)' }}>{note.text}</p>}
+      {o && <>
+        <Hero o={o} />
+        <RunnerMap o={o} canFix={operator} act={act} onDeploy={() => setWizard(true)} />
+        <Pipelines o={o} canFix={operator} act={act} onOpen={(project, job) => setOpen({ project, job })} onRun={setRunFor} />
+      </>}
+      {open && o && <JobDrawer project={open.project} job={open.job} onClose={() => setOpen(null)} canFix={operator} actionsAllowed={o.actionsAllowed} act={act} />}
+      {runFor && <RunDialog project={runFor} onClose={() => setRunFor(null)} act={act} />}
+      {wizard && <DeployWizard onClose={() => setWizard(false)} onDone={() => void load()} />}
+    </div>
+  )
+}

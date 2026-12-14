@@ -13,7 +13,7 @@ import { isNotConfigured } from '@/lib/plugin-status'
 /** Which icon a plug-in id gets in the switcher and the HUD. */
 export const PLUGIN_ICON: Record<string, string> = {
   'home-assistant': 'home', plex: 'play', arrstack: 'arr', unmanic: 'encode', mikrotik: 'router', meshcentral: 'mesh',
-  qnap: 'storage', pbs: 'lock', asus: 'router', nextcloud: 'cloud', homepage: 'home', haproxy: 'proxy', nginx: 'proxy', caddy: 'lock', envoy: 'mesh', pihole: 'lock', adguard: 'lock', '3proxy': 'proxy', k3s: 'mesh', 'apt-cacher-ng': 'arr', immich: 'cloud', openwebui: 'cloud',  ollama: "cloud", lldap: 'lock', authelia: 'lock', authentik: 'lock',
+  qnap: 'storage', pbs: 'lock', asus: 'router', nextcloud: 'cloud', homepage: 'home', haproxy: 'proxy', nginx: 'proxy', caddy: 'lock', envoy: 'mesh', pihole: 'lock', adguard: 'lock', '3proxy': 'proxy', k3s: 'mesh', 'apt-cacher-ng': 'arr', immich: 'cloud', gitlab: 'mesh', openwebui: 'cloud',  ollama: "cloud", lldap: 'lock', authelia: 'lock', authentik: 'lock',
 }
 
 // ── plug-in switcher ─────────────────────────────────────────────────────────

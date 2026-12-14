@@ -33,6 +33,7 @@ import { ollamaPlugin }   from './ollama'
 import { lldapPlugin }    from './lldap'
 import { autheliaPlugin } from './authelia'
 import { authentikPlugin } from './authentik'
+import { gitlabPlugin }   from './gitlab'
 
 export const PLUGINS: Plugin[] = [
   arrstackPlugin,
@@ -57,6 +58,7 @@ export const PLUGINS: Plugin[] = [
   k3sPlugin,
   aptCachePlugin,
   immichPlugin,
+  gitlabPlugin,
   openWebuiPlugin,
   ollamaPlugin,
   lldapPlugin,
