@@ -43,6 +43,9 @@ config/prometheus/targets/*.json
 
 # Local DB/config dumps — sits next to the encrypted credential store
 backups/
+!apps/api/src/lib/backups/
+!apps/frontend/app/backups/
+!apps/frontend/components/backups/
 
 # Bearer token for the plug-in metrics scrape — generated per install
 config/prometheus/secrets/*
