@@ -402,7 +402,7 @@ export const plexPlugin: Plugin = {
   manifest: {
     id:   'plex',
     name: 'Plex',
-    about: 'Shows who is watching right now, what is transcoding and what nobody watches,, with a tool to clear out what is never played.',
+    about: 'Shows who is watching right now, what is transcoding and what nobody watches, with a tool to clear out what is never played.',
     description: 'Who is watching right now, what they are watching, what is transcoding, and what nobody watches.',
     kind: 'tile',
     icon: '🎬',

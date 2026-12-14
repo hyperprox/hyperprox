@@ -6,7 +6,7 @@
 // While a run is live the rows themselves show waiting, running with the live step, done or failed with Retry.
 
 import type { ReactNode } from 'react'
-import { groupMachines, type Machine, type RowRun } from '@/lib/updates-machines'
+import { groupMachines, restartBadge, type Machine, type RowRun } from '@/lib/updates-machines'
 import { Btn, Chevron, StepIcon } from './ui'
 
 const KIND: Record<Machine['kind'], string> = { node: 'node', ct: 'CT', vm: 'VM' }
@@ -14,6 +14,8 @@ const KIND: Record<Machine['kind'], string> = { node: 'node', ct: 'CT', vm: 'VM'
 function Status({ m, run, onRetry }: { m: Machine; run?: RowRun; onRetry?: (m: Machine) => void }) {
   if (run?.state === 'waiting') return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}><StepIcon status="pending" />Waiting</span>
   if (run?.state === 'running') return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--accent)' }}><StepIcon status="running" />{run.step}</span>
+  const rb = restartBadge(m)
+  if (run?.state === 'done' && rb) return <span className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--warn-2)' }}><StepIcon status="ok" />{rb}{run.applied ? ` · ${run.applied} applied` : ''}</span>
   if (run?.state === 'done') return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--good)' }}><StepIcon status="ok" />Up to date{run.applied ? ` · ${run.applied} applied` : ''}</span>
   if (run?.state === 'failed') {
     return (
@@ -24,7 +26,7 @@ function Status({ m, run, onRetry }: { m: Machine; run?: RowRun; onRetry?: (m: M
     )
   }
   const color = m.group === 'current' ? 'var(--good)' : m.group === 'skipped' ? 'var(--text-muted)' : m.security > 0 ? 'var(--crit-soft)' : 'var(--warn-2)'
-  return <span className="text-xs font-semibold" style={{ color }}>{m.status}</span>
+  return <span className="text-xs font-semibold" style={{ color }}>{m.restartOnly ? rb : m.status}</span>
 }
 
 function Row({ m, run, choose, checked, onToggle, onRetry, details }: {

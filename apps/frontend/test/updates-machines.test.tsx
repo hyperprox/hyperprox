@@ -7,7 +7,7 @@ import "./css-stub"
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MachineList } from '../components/updates/MachineList'
 import { StatusTop } from '../components/updates/UpdatesTop'
-import { afterRun, applyMachine, autoNextText, checkedText, countsLine, lastAutoText, machinesOf, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
+import { afterRun, applyMachine, autoNextText, checkedText, countsLine, lastAutoText, machinesOf, restartBadge, restartLine, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
 
 const pkg = (name: string, security = false): any => ({ name, from: '1', to: '2', security })
 const node = (name: string, over: object = {}): any => ({ node: name, online: true, pending: [], cephPending: false, kernelPending: false, rebootRequired: false, rebootPending: false, policy: { upgrade: 'upgrade', reboot: 'manual' }, holdsOk: null, pinOk: null, isSelf: false, ...over })
@@ -126,4 +126,40 @@ test('the restart card has one large button, and the plan lists nodes in order w
   assert.match(html, /g5 on node-b \(through HA\)/)
   assert.match(html, /HyperProx runs on the last node/)
   assert.match(html, /about 21 minutes/)
+})
+
+// --- A machine that needs a restart is never "Up to date" ---------------------------------------------
+
+const reb = (over: object = {}): any => ({ available: true, settings: { timezone: 'UTC', window: { start: '09:00', hours: 3, days: [1] } }, waiting: { nodes: [{ node: 'node-b', why: 'kernel' }], guests: [], at: '2026-12-14T09:00:00Z', guestsAt: null }, ...over })
+const restartInv = (): any => inv({ nodes: [node('node-a'), node('node-b', { rebootRequired: true, checkedAt: T0 })], guests: [guest(1, { rebootRequired: true })] })
+
+test('a node that waits for its restart says so in the badge, and is not counted up to date', () => {
+  const ms = machinesOf(restartInv(), reb())
+  const b = ms.find(m => m.name === 'node-b')!
+  assert.equal(b.group, 'needs')
+  assert.equal(restartBadge(b), 'Restart waiting · Mon 09:00')
+  assert.equal(restartLine(b), 'Restart needed, scheduled Mon 09:00')
+  assert.equal(restartBadge(ms.find(m => m.name === 'g1')!), 'Restart needed')
+  const s = summarize(ms)
+  assert.equal(countsLine(s), '2 of 3 machines need a restart')
+})
+
+test('with no restart scheduled the badge and the line read "Restart needed"', () => {
+  const b = machinesOf(restartInv(), reb({ waiting: { nodes: [], guests: [], at: null, guestsAt: null } })).find(m => m.name === 'node-b')!
+  assert.equal(restartBadge(b), 'Restart needed')
+  assert.equal(restartLine(b), 'Restart needed')
+})
+
+test('a row that finished its run but still needs a restart is amber, never a green "Up to date"', () => {
+  const ms = machinesOf(restartInv(), reb())
+  const job: any = { status: 'done', steps: [step(1, 'node-b', 'node-upgrade', 'ok', '4 packages'), step(2, '1', 'apt', 'ok', '3 packages')] }
+  const html = renderToStaticMarkup(<MachineList machines={ms} run={runRows(job)} choose={false} chosen={new Set()} onToggle={() => {}} detailsFor={() => null} />)
+  assert.match(html, /Restart waiting · Mon 09:00/)
+  assert.match(html, /Restart needed/)
+  for (const key of ['node:node-b', 'guest:1']) { const row = html.split('data-machine="').find(x => x.startsWith(key))!.split('</details>')[0]; assert.ok(row && !/Up to date/.test(row), key + ' is not up to date') }
+})
+
+test('restarts plus updates are both counted in the top line', () => {
+  const ms = machinesOf(inv({ guests: [guest(1, { rebootRequired: true })] }), null)
+  assert.match(countsLine(summarize(ms)), /1 of 3 machines needs updates · 1 has security fixes · 1 needs a restart/)
 })

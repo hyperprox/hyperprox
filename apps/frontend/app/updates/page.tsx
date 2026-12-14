@@ -34,7 +34,7 @@ import { RebootsCard } from '@/components/updates/RebootsCard'
 import { nodeWaitText, rebootLikely } from '@/lib/auto-reboots'
 import { scheduleLines } from '@/lib/updates-overview'
 import { planFacts, EMPTY_SELECTION_TEXT, UP_TO_DATE_TEXT, autoInstallLine, confirmSentence, plainRefusal } from '@/lib/updates-simple'
-import { afterRun, applyMachine, autoNextText, checkedText, countsLine, heldShort, idsForMachines, lastAutoText, machinesOf, restartList, runBar, runRows, summarize as summarizeMachines, type AutoState, type Machine } from '@/lib/updates-machines'
+import { afterRun, applyMachine, autoNextText, checkedText, countsLine, heldShort, idsForMachines, lastAutoText, machinesOf, restartLine, restartList, runBar, runRows, summarize as summarizeMachines, type AutoState, type Machine } from '@/lib/updates-machines'
 import { skipReason } from '@/lib/skip-reasons'
 import { windowText } from '@/lib/auto-reboots'
 
@@ -140,7 +140,7 @@ export default function UpdatesPage() {
   const setErr = (k: keyof typeof errs, v: string | undefined) => setErrs(e => ({ ...e, [k]: v }))
 
   // The list of machines, and what the run (live, or the last one's failures) is doing to each row.
-  const machines = useMemo(() => machinesOf(inv), [inv])
+  const machines = useMemo(() => machinesOf(inv, reboots), [inv, reboots])
   const finishedJob = useMemo(() => jobs.find(j => j.trigger !== 'dry-run' && !ACTIVE.includes(j.status)) ?? null, [jobs])
   const finishedFull = finishedJob ? (detail[finishedJob.id] ?? null) : null
   const runMap = useMemo(() => {
@@ -654,13 +654,21 @@ export default function UpdatesPage() {
       m.guest_?.haManaged ? 'Managed by HA' : null,
       m.apps ? `${m.apps} app or image update${m.apps === 1 ? '' : 's'}` : null,
       m.node_?.isSelf ? 'HyperProx runs on this node' : null,
-      m.restart ? 'Needs a restart' : null,
+      restartLine(m),
       m.checkedAt ? `Read ${fmtTime(m.checkedAt)}` : null,
     ].filter(Boolean)
     return (
       <div>
         {facts.length > 0 && <p className="pb-1 text-xs" style={{ color: 'var(--text-muted)' }}>{facts.join(' · ')}</p>}
         {m.held && <p className="pb-1 text-xs" style={{ color: 'var(--text-muted)' }}>{m.held}</p>}
+        {m.restart && (
+          <p className="pb-1">
+            <Btn small disabled={!canReboot || busy || jobActive} aria-label={`Restart ${m.name} now`} onClick={() => {
+              if (m.node_) { void openReboot(m.node_); return }
+              if (m.vmid !== undefined && window.confirm(`Restart ${m.name} (${m.vmid}) now? It is down for a minute or so.`)) void rebootGuest(m.vmid)
+            }}>Restart now</Btn>
+          </p>
+        )}
         {m.node_ && <NodeDetails n={m.node_} canReboot={canReboot} rebootWhy={rebootWhy} onReboot={n => void openReboot(n)} wait={nodeWaitText(reboots, m.node_.node)} className="space-y-2 pb-2 text-sm" />}
         {m.guest_ && <GuestDetails g={m.guest_} targets={tree?.targets ?? null} disabled={jobActive || busy || !policy?.loaded} onUpdate={ids => void confirmAndStart(ids)} onAppUpdated={() => { void loadInventory(false); void loadJobs() }} className="space-y-2 pb-2 text-sm" />}
       </div>
