@@ -444,7 +444,7 @@ export class UpdatesChecker {
       try {
         if (!this.deps.isUnlocked()) r = skip(LOCKED_SKIP)
         else if (await this.busyJob()) r = skip(JOB_SKIP)
-        else r = await this.checkCluster(h, at, gap, skip, state, fileMissing)
+        else r = await this.checkCluster(h, at, gap, skip, state, fileMissing, trigger === 'manual')
       } catch (e: any) { r = skip(`not reachable: ${shortReason(e?.message ?? String(e))}`) }
       state.clusters[h.ref.id] = r
       fresh.push(r)
@@ -468,7 +468,7 @@ export class UpdatesChecker {
   }
 
   private async checkCluster(h: CheckClusterHandle, at: string, gap: () => Promise<void>,
-                             skip: (reason: string) => UpdatesCheckCluster, state: CheckState, fileMissing: boolean): Promise<UpdatesCheckCluster> {
+                             skip: (reason: string) => UpdatesCheckCluster, state: CheckState, fileMissing: boolean, forceFresh = false): Promise<UpdatesCheckCluster> {
     const exec = h.exec
     const load = h.loadPolicy()
     // A file that exists but was rejected: its exclusions and settings are unknown, so nothing is read.
@@ -511,7 +511,8 @@ export class UpdatesChecker {
     }
     // Lists are refreshed on every node at once and on guests through the bounded pool (four at a time on one node), each
     // machine passed over when refreshed in the last 15 minutes. Nothing is installed.
-    const cachedInv = h.cached?.() ?? null
+    // Check now reads everything again; the scheduled check may reuse what the page already read in the last 15 minutes.
+    const cachedInv = forceFresh ? null : (h.cached?.() ?? null)
     const eligible = fileMissing ? [] : await refreshableGuests(exec, policy, { guest: (vmid) => this.setItem(`guest:${vmid}`, { lists: 'na' }) })
     await refreshLists(exec, {
       nodes: reach.s.nodes.filter(x => x.online).map(x => x.name), guests: eligible, inv: cachedInv,
