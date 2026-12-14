@@ -53,7 +53,7 @@ const replacements = () => ok({ replacements: [
 
 export const RECENT_ROUTES: FixtureRoute[] = [
   { path: '/api/audit', get: () => audit() },
-  { path: '/api/accepted-warnings', get: () => ok({ 'ceph.pool-no-redundancy': { by: DEMO_OWNER.email, at: iso(30 * DAY) } }) },
+  { path: '/api/accepted-warnings', get: () => ok({ 'ceph.pool-no-redundancy': { by: DEMO_OWNER.email, at: iso(30 * DAY) }, STORAGE_FULL_NAS_ISO: { by: DEMO_OWNER.email, at: iso(9 * DAY) }, ALERT_DISK_FILLING_UP: { by: DEMO_OWNER.email, at: iso(2 * HOUR) } }) },
   { path: '/api/settings/vault/idle-lock', get: () => ok({ minutes: 30, source: 'default', min: 5, max: 1440 }) },
   { path: '/api/sso/settings', get: () => ({ ok: true, settings: { publicUrl: '', oidc: { enabled: false, issuer: '', clientId: '', label: 'Single sign-on', scopes: 'openid profile email', groupsClaim: 'groups', authMethod: 'basic', insecureHttp: false, requireVerifiedEmail: true }, ldap: { enabled: false, url: '', startTls: true, insecure: false, verifyCert: true, caCert: '', label: 'Directory', bindDn: '', userBase: '', userFilter: '(uid={username})', emailAttr: 'mail', nameAttr: 'cn', groupAttr: 'memberOf', groupBase: '', groupFilter: '' }, mapping: { viewer: [], operator: [], admin: [] }, defaultRole: null, oidcClientSecretSet: false, ldapBindPasswordSet: false }, redirectUri: 'https://hyperprox.example.com/api/auth/sso/oidc/callback', guessedAddress: 'https://hyperprox.example.com', signedIn: PEOPLE.slice(0, 2).map((n, i) => ({ email: `${n}@example.com`, role: i ? 'operator' : 'admin', since: Date.now() - (i + 1) * 20 * MIN })) }) },
   { path: '/api/plugins/plex/identity', get: () => plexIdentity() },

@@ -123,7 +123,7 @@ export const STORAGES: DemoStorage[] = [
   { storage: 'vm-pool',     type: 'rbd',    content: 'images,rootdir',          shared: 1, total: 3.4 * TiB, used: 1.43 * TiB },
   { storage: 'media',       type: 'cephfs', content: 'backup,iso,vztmpl',       shared: 1, total: 21.8 * TiB, used: 12.9 * TiB },
   { storage: 'nas-media',   type: 'nfs',    content: 'images,backup',           shared: 1, total: 16 * TiB, used: 7.2 * TiB, server: '10.0.0.5', export: '/volume1/media' },
-  { storage: 'nas-iso',     type: 'cifs',   content: 'iso,vztmpl',              shared: 1, total: 16 * TiB, used: 7.2 * TiB, server: '10.0.0.5', export: 'iso' },
+  { storage: 'nas-iso',     type: 'cifs',   content: 'iso,vztmpl',              shared: 1, total: 16 * TiB, used: 13.6 * TiB, server: '10.0.0.5', export: 'iso' },
   { storage: 'pbs',         type: 'pbs',    content: 'backup',                  shared: 1, total: 8 * TiB, used: 2.6 * TiB, server: '10.0.1.16' },
   { storage: 'local',       type: 'dir',    content: 'iso,vztmpl,backup,snippets', shared: 0, total: 94 * GiB, used: 31 * GiB },
   { storage: 'local-lvm',   type: 'lvmthin', content: 'images,rootdir',         shared: 0, total: 140 * GiB, used: 18 * GiB },

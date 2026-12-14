@@ -4,6 +4,7 @@
 import type { FixtureRoute } from './types'
 import { GUESTS } from './data'
 import { inventory } from './apps'
+import { plexSessions } from './media'
 
 export const DEMO_NOTE = 'Demo: answers are pre-written. Install HyperProx and connect a model to ask your own questions.'
 
@@ -12,6 +13,14 @@ interface Canned { id: string; prompt: string; words: RegExp; answer: () => stri
 const gib = (n: number) => `${n.toFixed(1)} GiB`
 
 const CANNED: Canned[] = [
+  {
+    id: 'watching', prompt: 'Who is watching Plex?', words: /watch|streams?\b|viewers?|playing|plex/i,
+    answer: () => {
+      const s = plexSessions()
+      const line = (x: (typeof s)[number]) => `${x.user} is ${x.state === 'paused' ? 'paused on' : 'watching'} ${x.number ? `${x.title} ${x.number}` : x.title} on ${x.player} (${x.mode}, ${x.quality})`
+      return `${s.length} people are on Plex right now, ${s.reduce((n, x) => n + ('streams' in x && typeof x.streams === 'number' ? x.streams : 1), 0)} streams in all. ${s.map(line).join('; ')}. Only ${s.filter(x => x.mode === 'transcode').length} of them is being transcoded, and that one uses the GPU.`
+    },
+  },
   {
     id: 'updates', prompt: 'Which guests are behind on updates?', words: /updat|behind|patch|outdated|upgrade|packages?/i,
     answer: () => {
