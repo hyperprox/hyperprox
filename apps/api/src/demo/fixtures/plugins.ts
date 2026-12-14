@@ -110,7 +110,7 @@ function plexDetail() {
   const topTitles = [['Severance', 41, 2050], ['Bluey', 88, 620], ['The Bear', 30, 990], ['Andor', 24, 1150], ['Shogun', 20, 1180], ['Dune: Part Two', 6, 990]].map(([title, plays, minutes]) => ({ title, plays, minutes }))
   return {
     ok: true,
-    visual: { kind: 'plex', sessions, counts: { streams: 3, transcodes: 1, direct: 2 }, bandwidth: { totalMbps: Math.round(wobble(41.6, 7, 'ptot') * 10) / 10, lanMbps: Math.round(wobble(32.4, 5, 'plan') * 10) / 10, wanMbps: Math.round(wobble(9.2, 2.2, 'pwan') * 10) / 10 }, libraries: PLEX_LIBRARIES, topWatchers, topTitles, recent },
+    visual: { kind: 'plex', sessions, counts: { streams: 4, transcodes: 1, direct: 3 }, bandwidth: { totalMbps: Math.round(wobble(41.6, 7, 'ptot') * 10) / 10, lanMbps: Math.round(wobble(32.4, 5, 'plan') * 10) / 10, wanMbps: Math.round(wobble(9.2, 2.2, 'pwan') * 10) / 10 }, libraries: PLEX_LIBRARIES, topWatchers, topTitles, recent },
     stats: [{ label: 'Watching now', value: '3' }, { label: 'Transcoding', value: '1' }, { label: 'Direct play', value: '2' }, { label: 'Bandwidth', value: '41.6 Mbps' }, { label: 'LAN bandwidth', value: '32.4 Mbps' }, { label: 'WAN bandwidth', value: '9.2 Mbps' }],
     tables: [
       { title: 'Playing now', empty: 'Nobody is watching anything.', columns: [['user', 'Who'], ['title', 'What'], ['player', 'Player'], ['quality', 'Quality'], ['mode', 'Mode'], ['state', 'State'], ['at', 'Progress']].map(([key, label]) => ({ key, label })),
@@ -193,7 +193,7 @@ function meshDetail() {
 
 const DATA: Record<string, unknown> = {
   'home-assistant': { ok: true, headline: '4 need attention', tone: 'warn', rows: [{ label: 'Entities', value: '186' }, { label: 'Lights on', value: '5' }, { label: 'Low battery', value: '1', tone: 'warn' }, { label: 'Unavailable', value: '2', tone: 'warn' }] },
-  plex: { ok: true, headline: '3 watching', tone: 'good', rows: [{ label: 'sam', value: 'Severance · S02E04 · 38%' }, { label: 'jordan', value: 'Dune: Part Two · transcoding · 71%', tone: 'warn' }, { label: 'casey', value: 'Bluey · paused · 52%' }] },
+  plex: { ok: true, headline: '4 watching', tone: 'good', rows: [{ label: 'sam', value: 'Severance · S02E04 · 38%' }, { label: 'jordan', value: 'Dune: Part Two · transcoding · 71%', tone: 'warn' }, { label: 'casey', value: 'Bluey · paused · 52%' }] },
   arrstack: { ok: true, headline: '3 in queue', tone: 'warn', rows: [{ label: 'Downloading', value: '1' }, { label: 'Stalled', value: '1 download', tone: 'warn' }, { label: 'Indexers', value: '6 of 7', tone: 'warn' }] },
   unmanic: { ok: true, headline: '3 encoding · 20 queued', tone: 'good', rows: [{ label: 'pve-c', value: '2 encoding · 14 queued' }, { label: 'pve-b', value: '1 encoding · 6 queued' }] },
   mikrotik: { ok: true, headline: '↓ 48 ↑ 8 Mbps · 53 devices', tone: 'good', rows: [{ label: 'Internet', value: '↓ 48.0 · ↑ 8.0 Mbps', tone: 'good' }, { label: 'CPU', value: '4%' }, { label: 'Devices', value: '53 awake' }] },

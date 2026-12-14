@@ -9,8 +9,8 @@ const ok = (data: unknown) => ({ success: true, data })
 // ================================================================================ Plex: now streaming
 const SESSIONS = [
   { title: 'Severance', episode: 'Who Is Alive?', number: 'S02E04', year: 2025, mediaType: 'episode', user: 'sam', player: 'Living Room TV', quality: '4K', mode: 'direct play', state: 'playing', len: 54 * 60, from: 0.38, bitrate: 22.1, lan: true },
-  { title: 'Dune: Part Two', episode: null, number: null, year: 2024, mediaType: 'movie', user: 'jordan', player: 'iPad', quality: '1080p', mode: 'transcode', state: 'playing', len: 166 * 60, from: 0.71, bitrate: 8.0, lan: false },
-  { title: 'Bluey', episode: 'Sleepytime', number: 'S02E26', year: 2018, mediaType: 'episode', user: 'casey', player: 'Kids Tablet', quality: '1080p', mode: 'direct stream', state: 'paused', len: 7 * 60, from: 0.52, bitrate: 5.4, lan: true },
+  { title: 'Dune: Part Two', episode: null, number: null, year: 2024, mediaType: 'movie', user: 'jordan', player: 'iPad', quality: '1080p', mode: 'transcode', hw: true, state: 'playing', len: 166 * 60, from: 0.71, bitrate: 8.0, lan: false },
+  { title: 'Bluey', episode: 'Sleepytime', number: 'S02E26', year: 2018, mediaType: 'episode', user: 'casey', player: 'Kids Tablet', quality: '1080p', mode: 'direct stream', audioConverted: true, streams: 2, state: 'paused', len: 7 * 60, from: 0.52, bitrate: 5.4, lan: true },
 ]
 /** Progress advances with the clock, so a poll a few seconds later shows people further into what they watch. */
 export function plexSessions() {
@@ -22,7 +22,7 @@ export function plexSessions() {
 export function plexLive() {
   const sessions = plexSessions()
   const lan = Math.round(wobble(32.4, 5, 'plan') * 10) / 10, wan = Math.round(wobble(9.2, 2.2, 'pwan') * 10) / 10
-  return { ok: true, sessions, counts: { streams: 3, transcodes: 1, direct: 2 }, bandwidth: { totalMbps: Math.round((lan + wan) * 10) / 10, lanMbps: lan, wanMbps: wan } }
+  return { ok: true, sessions, counts: { streams: 4, transcodes: 1, direct: 3 }, bandwidth: { totalMbps: Math.round((lan + wan) * 10) / 10, lanMbps: lan, wanMbps: wan } }
 }
 export const PLEX_LIBRARIES = [{ title: 'Movies', count: 842 }, { title: 'TV Shows', count: 188 }, { title: 'Kids', count: 96 }, { title: 'Music', count: 2310 }]
 

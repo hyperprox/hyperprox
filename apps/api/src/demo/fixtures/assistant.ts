@@ -60,6 +60,18 @@ const result = (answer: string) => ({
 })
 
 export const ASSISTANT_ROUTES: FixtureRoute[] = [
+  // Settings > AI: a local model, with Local only on so the page shows the cloud tiers as never used.
+  { path: '/api/ai/operator/settings', get: () => ({ ok: true, settings: {
+      tiers: { local: { enabled: true, model: 'demo-local-8b' }, haiku: { enabled: true, model: 'haiku' }, sonnet: { enabled: true, model: 'sonnet' }, opus: { enabled: false, model: 'opus' } },
+      localBaseUrl: 'http://127.0.0.1:8080/v1', localManagedElsewhere: true, localUseOpenaiKey: false, localOnly: true, opusNeedsApproval: true, monthlyCapUsd: 20,
+      redactBeforeCloud: true, localOnlyTopics: ['passwords', 'photos'], localAutoUnloadMin: 10 },
+    keys: { localKeyStored: false, anthropicKeyStored: false, openaiKeyStored: false, locked: false }, openaiHint: { baseUrl: '', model: '' } }) },
+  { path: '/api/ai/operator/tiers', get: () => ({ ok: true, tiers: [
+      { tier: 'local', enabled: true, model: 'demo-local-8b', cloud: false, configured: true, missing: '', ready: true, health: { state: 'ready', detail: 'answering', word: 'ready' } },
+      { tier: 'haiku', enabled: true, model: 'haiku', cloud: true, configured: false, missing: 'Local only to be turned off (Settings, AI)', ready: false },
+      { tier: 'sonnet', enabled: true, model: 'sonnet', cloud: true, configured: false, missing: 'Local only to be turned off (Settings, AI)', ready: false },
+      { tier: 'opus', enabled: false, model: 'opus', cloud: true, configured: false, missing: 'Local only to be turned off (Settings, AI)', ready: false } ] }) },
+  { path: '/api/ai/operator/spend', get: () => ({ ok: true, month: new Date().toISOString().slice(0, 7), monthUsd: 0, capUsd: 20, localOnly: true }) },
   { path: '/api/ai/operator/demo', get: () => ({ ok: true, demo: true, note: DEMO_NOTE, prompts: CANNED.map(c => ({ id: c.id, text: c.prompt })) }) },
   // Starting a question: the job id names the pre-written answer. The question text arrives in the query and nowhere else.
   { path: '/api/ai/operator/ask', post: (_p, q) => ({ ok: true, demo: true, jobId: `demo-${pick(String(q.q ?? '')).id}` }) },
