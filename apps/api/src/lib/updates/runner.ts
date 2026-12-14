@@ -92,6 +92,13 @@ export interface RunnerTiming {
   handoffMaxMs:    number
   /** Automatic reboots: how often viewers are asked again while a reboot waits for them. */
   rebootStreamRecheckMs?: number
+  /** A wait for viewers sleeps in slices of this length, so Cancel is noticed within one slice. */
+  waitSliceMs?: number
+}
+
+/** A time of day in Toronto (the UI's clock), 24 h, e.g. "01:00". */
+export function torontoClock(ms: number): string {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
 }
 
 export const DEFAULT_TIMING: RunnerTiming = {
@@ -105,6 +112,7 @@ export const DEFAULT_TIMING: RunnerTiming = {
   handoffPollMs:   10_000,
   handoffMaxMs:    40 * 60_000,
   rebootStreamRecheckMs: 10 * 60_000,
+  waitSliceMs: 5_000,
 }
 
 /** What a manual run of chosen targets may carry: the plan hash it was confirmed against, and what to do once it runs. */
@@ -741,7 +749,7 @@ export class UpdatesRunner {
     const r = await this.exec.guestExec(guest, GUEST_REBOOT_REQUIRED_SCRIPT, undefined, 30_000)
     if (r.code !== 0) return { status: 'failed', reason: `could not ask ${guest.vmid} whether it still needs a reboot` }
     if (!/HP_REBOOT_REQUIRED/.test(r.output)) return { status: 'skipped', reason: 'no reboot needed any more' }
-    const quiet = await this.waitForQuiet(jobId, policy, log)
+    const quiet = await this.waitForQuiet(jobId, step, policy, log)
     if (!quiet.ok) return { status: 'skipped', reason: `${quiet.reason} — it waits for the next window` }
     const t0 = this.exec.now()
     const back = await this.rebootGuest(guest, log)
@@ -1824,19 +1832,32 @@ export class UpdatesRunner {
    * Wait out viewers. Re-checks every streamRecheckMs until window_hours from the
    * run's start; then the reboot is skipped and left pending — never forced.
    */
-  private async waitForQuiet(jobId: string, policy: Policy, log: LineSink): Promise<GateResult> {
+  private async waitForQuiet(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<GateResult> {
     // An automatic reboot run waits within its own window, as its settings say ("only when nobody is watching").
     const rr = await this.rebootRunOf(jobId)
     const windowEnd = rr ? Date.parse(rr.windowEnd) : (this.runStartedAt.get(jobId) ?? this.exec.now()) + policy.schedule.windowHours * 3_600_000
     const pol = rr ? { ...policy, plexBlocksReboots: rr.quiet || policy.plexBlocksReboots } : policy
     const every = rr ? (this.timing.rebootStreamRecheckMs ?? DEFAULT_TIMING.rebootStreamRecheckMs!) : this.timing.streamRecheckMs
-    for (;;) {
-      const g = await streamGate(this.exec, pol)
-      if (g.ok) return g
-      if (this.exec.now() + every > windowEnd) return { ok: false, reason: rr ? `${g.reason} until the reboot window closed` : `${g.reason} until the ${policy.schedule.windowHours} h window closed` }
-      log(`${g.reason} — re-checking in ${Math.round(every / 60_000)} min`)
-      await this.exec.sleep(every)
-      if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for streams to end' }
+    const slice = this.timing.waitSliceMs ?? DEFAULT_TIMING.waitSliceMs!
+    let shown = false
+    try {
+      for (;;) {
+        const g = await streamGate(this.exec, pol)
+        if (g.ok) return g
+        if (this.exec.now() + every > windowEnd) return { ok: false, reason: rr ? `${g.reason} until the reboot window closed` : `${g.reason} until the ${policy.schedule.windowHours} h window closed` }
+        const next = this.exec.now() + every
+        log(`${g.reason} — re-checking in ${Math.round(every / 60_000)} min`)
+        // Live, not at the end of the step: the page shows what the step is really doing.
+        shown = true
+        await this.setStep(step, { output: `Waiting: ${g.reason}, next check ${torontoClock(next)}` }).catch(() => undefined)
+        while (this.exec.now() < next) {
+          if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for streams to end' }
+          await this.exec.sleep(Math.min(slice, next - this.exec.now()))
+        }
+        if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for streams to end' }
+      }
+    } finally {
+      if (shown) await this.setStep(step, { output: null }).catch(() => undefined)
     }
   }
 
@@ -1863,7 +1884,7 @@ export class UpdatesRunner {
       this.rebootPending.delete(node)
       return { status: 'skipped', reason: 'no reboot needed' }
     }
-    const quiet = await this.waitForQuiet(jobId, policy, log)
+    const quiet = await this.waitForQuiet(jobId, step, policy, log)
     if (!quiet.ok) {
       this.rebootPending.add(node)
       return { status: 'skipped', reason: `${quiet.reason} — reboot pending` }
@@ -2101,7 +2122,7 @@ export class UpdatesRunner {
       const gate = await this.rebootGate(node, policy)
       if ('stop' in gate) return gate.stop
       if (!forced && !this.rebootNeeded(gate.facts)) return { status: 'skipped', reason: 'no reboot needed' }
-      const quiet = await this.waitForQuiet(jobId, policy, log)
+      const quiet = await this.waitForQuiet(jobId, step, policy, log)
       if (!quiet.ok) { this.rebootPending.add(node); return { status: 'skipped', reason: `${quiet.reason} — reboot pending` } }
       const again = await this.clusterGates(jobId, policy)
       if (!again.ok) return { status: 'failed', reason: `after waiting for viewers: ${again.reason}` }
