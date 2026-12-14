@@ -44,3 +44,18 @@ test('guests: one summary line and groups by node, behind first', () => {
   assert.equal(guestSummary(gs), '2 behind · 1 security · 3 packages')
   assert.deepEqual(guestsByNode(gs.filter(x => x.managed)).map(x => [x.node, x.guests.map((y: any) => y.vmid)]), [['node-a', [103, 102]], ['node-b', [101]]])
 })
+
+test('headers and every row render the same number of step cells, a missing step is a dimmed dash', () => {
+  const mixed = [...steps, st(9, '104', 'snapshot', 'ok'), st(10, '104', 'apt', 'ok'), st(11, '104', 'self', 'running')]
+  const html = renderToStaticMarkup(<RunView job={{ steps: mixed, plan }} startOpen />)
+  const guests = html.split('<section').find(x => x.includes('aria-label="Guests"'))!.split('</section>')[0]
+  const heads = (guests.match(/data-head/g) ?? []).length
+  assert.equal(heads, 3)
+  const rows = guests.split('<li ').slice(1)
+  assert.equal(rows.length, 4)
+  for (const r of rows) {
+    const cells = (r.match(/(?:<button|<span)[^>]*aria-label="(?:Snapshot|Upgrade|HyperProx): /g) ?? []).length
+    assert.equal(cells, 3, 'one cell per header')
+  }
+  assert.ok(guests.includes('title="not needed"'))
+})
