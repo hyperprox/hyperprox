@@ -22,6 +22,8 @@ import { RecipeBrowser } from '@/components/catalogue/RecipeBrowser'
 import { Page, HudHeader, Panel, Pill, Tiles, styles } from '@/components/visual/kit'
 import { RunningInstalls } from '@/components/catalogue/RunningInstalls'
 import { RunSteps, HORIZONTAL_MAX } from '@/components/visual/RunSteps'
+import { RollbackSteps } from '@/components/catalogue/RollbackSteps'
+import { installActions, type RollbackView } from '@/lib/install-actions'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { pointNetworkSteps } from '@/components/plugins/dns-blocker/logic'
 import { TemplateSections } from '@/components/catalogue/TemplateSections'
@@ -49,6 +51,9 @@ interface Job {
   log: string; vmid?: number; node?: string; ip?: string; url?: string; error?: string
   /** This install created its container (so a failed one can be cleaned up), and whether that was done. */
   created?: boolean; removed?: boolean
+  /** Cancel was asked for, and how it ended; the roll-back's steps and plain summary. */
+  cancelRequested?: boolean; cancelled?: boolean; settling?: boolean; rollback?: RollbackView
+  ledger?: unknown; vaultItem?: unknown
   adminCredential?: { user: string; password: string; savedInVault: boolean }
   /** An Arr Stack's apps, each at its own address. */
   arrApps?: Array<{ id: string; name: string; url: string }>
@@ -126,12 +131,12 @@ export default function CataloguePage() {
 
   // An install runs for minutes. Poll rather than guess when it is done.
   useEffect(() => {
-    if (!job || job.status !== 'running') return
+    if (!job || !installActions(job).watching) return
     const id = setInterval(async () => {
       const res = await fetch(`/api/catalogue/jobs/${job.jobId}`).then(r => r.json()).catch(() => null)
       if (res?.success) {
         setJob(res.data)
-        if (res.data.status !== 'running') load()
+        if (!installActions(res.data).watching) load()
       }
     }, 2500)
     return () => clearInterval(id)
@@ -145,18 +150,28 @@ export default function CataloguePage() {
     setWizard(r)
   }
 
-  // A failed install may leave a half-made container. Only the one this install created is offered,
-  // and the server checks the container's mark before it removes anything.
-  const cleanup = async (target: { jobId: string; vmid?: number; node?: string } | null = job, skipConfirm = false) => {
-    if (!target?.vmid) return
-    if (!skipConfirm && !window.confirm(`Remove CT ${target.vmid} on ${target.node}? It was created by an install that did not finish. Its disk is deleted.`)) return
-    setCleaning(true)
-    const r = await apiJson<{ data: { detail: string } }>(`/api/catalogue/wizard/jobs/${target.jobId}/cleanup`, 'POST', undefined, skipConfirm ? undefined : IN_PAGE)
+  // Roll back what a failed or cancelled install made. The server proves the container is this install's own before it
+  // removes anything, undoes only what the install's journal lists, and the page shows each step as it happens.
+  const rollBack = async (target: { jobId: string } | null = job) => {
+    if (!target) return
+    setCleaning(true); setNotice(null)
+    const r = await apiJson<{ data: { rollback: RollbackView } }>(`/api/catalogue/wizard/jobs/${target.jobId}/rollback`, 'POST')
     setCleaning(false)
-    if (!r.ok) return setNotice(r.error ?? 'The container could not be removed.')
-    setNotice(r.body!.data.detail)
-    if (job?.jobId === target.jobId) setJob({ ...job, removed: true })
+    if (!r.ok) return setNotice(r.error ?? 'The roll-back could not start.')
+    const res = await fetch(`/api/catalogue/jobs/${target.jobId}`).then(x => x.json()).catch(() => null)
+    if (res?.success) setJob(res.data); else if (job?.jobId === target.jobId) setJob({ ...job, rollback: r.body!.data.rollback })
     setLeftovers(l => l.filter(x => x.jobId !== target.jobId))
+  }
+
+  // Cancel a running install: it stops after the step it is on, then rolls back what it made.
+  const cancel = async () => {
+    if (!job) return
+    setCleaning(true); setNotice(null)
+    const r = await apiJson<{ data: { detail: string } }>(`/api/catalogue/wizard/jobs/${job.jobId}/cancel`, 'POST')
+    setCleaning(false)
+    if (!r.ok) return setNotice(r.error ?? 'It could not be cancelled.')
+    setNotice(r.body!.data.detail)
+    setJob({ ...job, cancelRequested: true })
   }
 
   // Seerr was left unstarted until it can be claimed: with Plex connected, start it and connect it now.
@@ -248,8 +263,10 @@ export default function CataloguePage() {
       {/* ── Live install ────────────────────────────────────────────────────── */}
       {job && (
         <Panel title={`Installing ${recipes.find(r => r.id === job.recipeId)?.name ?? job.recipeId}`}
-          sub={job.status}
-          actions={job.status !== 'running' ? <button onClick={() => setJob(null)} className={`${styles.btn} ${styles.btnGhost}`}>close</button> : undefined}>
+          sub={installActions(job).cancelling ? 'cancelling' : job.rollback?.status === 'running' ? 'rolling back' : job.status}
+          actions={installActions(job).canCancel
+            ? <button onClick={() => void cancel()} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>Cancel install</button>
+            : !installActions(job).watching ? <button onClick={() => setJob(null)} className={`${styles.btn} ${styles.btnGhost}`}>close</button> : undefined}>
           <div style={{ marginBottom: 14 }}>
             <RunSteps label="Install steps" steps={job.steps} />
           </div>
@@ -343,12 +360,16 @@ export default function CataloguePage() {
               </div>
             )
           })()}
-          {(job.status === 'failed' || job.status === 'interrupted') && job.created && !job.removed && (
+          {installActions(job).cancelling && (
+            <div className={styles.callout} role="status" style={{ marginBottom: 12 }}>Cancelling: it finishes the step it is on, then everything this install made is rolled back.</div>
+          )}
+          {job.rollback && <RollbackSteps rollback={job.rollback} />}
+          {installActions(job).canRollBack && (
             <div className={styles.row} style={{ gap: 12, marginBottom: 12 }}>
-              <button onClick={() => void cleanup(job)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
-                {cleaning ? 'removing…' : `Remove the half-made CT ${job.vmid}`}
+              <button onClick={() => void rollBack(job)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
+                {cleaning ? 'starting…' : installActions(job).retry ? 'Retry the roll-back' : 'Roll back this install'}
               </button>
-              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Only the container this install created; nothing else is touched.</span>
+              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Removes only what this install made: its container, public name, proxy host, certificate and generated login. Anything it reused is left alone.</span>
             </div>
           )}
           {job.log && (
@@ -391,8 +412,8 @@ export default function CataloguePage() {
       {unfinished.length > 0 && (
         <Panel title="Half-installed: remove, then install again" sub={`${unfinished.length} left behind`}>
           <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-muted)' }}>
-            These failed, or were cut off when HyperProx restarted, and may have left a container. Removing one deletes only the
-            container that install created; HyperProx checks its mark first.
+            These failed, or were cut off when HyperProx restarted, and may have left a container. Rolling one back removes only what
+            that install made (its container, public name, proxy host, certificate and generated login); HyperProx checks the container's mark first.
           </p>
           <ul className={styles.guests} aria-label="Unfinished installs">
             {unfinished.map(l => (
@@ -401,8 +422,8 @@ export default function CataloguePage() {
                   <b>CT {l.vmid} · {l.node}</b>
                   <small>{recipes.find(r => r.id === l.recipeId)?.name ?? l.recipeId} · {l.status === 'interrupted' ? 'interrupted by a restart' : 'failed'}{l.error ? ` - ${l.error}` : ''}</small>
                 </div>
-                <button onClick={() => void cleanup(l)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
-                  Remove CT {l.vmid}
+                <button onClick={() => void rollBack(l)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
+                  Roll back CT {l.vmid}
                 </button>
               </li>
             ))}

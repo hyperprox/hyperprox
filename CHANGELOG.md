@@ -21,6 +21,14 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — Cancel an install, or roll it back
+### New
+- **Catalogue**: a running install has a **Cancel install** button. It finishes the step it is on, then removes only what that install made: its container, public name, proxy host, certificate (unless another host uses it) and generated login. Anything it reused is left alone.
+- A failed install offers the same **Roll back**. You watch each step happen, then get a plain summary such as "Rolled back: removed CT 105 and its generated login." If a step cannot finish, it says exactly what is still there and offers **Retry the roll-back**.
+### Improved
+- Deleting a website that HyperProx installed now ticks its container by default (you still type its hostname), so the container is not left running behind a deleted site.
+    - Technical: `POST /api/catalogue/wizard/jobs/:id/cancel` and `.../rollback`; the job reads "running" until the roll-back ends, so a deploy waits.
+
 ## 2026-12-14 — Restarts and disk waits are told straight
 ### Fixed
 - **Updates**: a machine that still needs a restart no longer shows a green "Up to date". It shows **Restart waiting · Mon 09:00** when an automatic restart is scheduled, or **Restart needed** when none is, and its details say the same. Each has a **Restart now** button, with a confirmation.

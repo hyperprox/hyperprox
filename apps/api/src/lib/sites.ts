@@ -26,6 +26,7 @@ import type { HostSpec } from './proxy/types'
 import { wizardStore } from './catalogue-store'
 import { findRecipe, healthProblem, type CatalogueRecipe } from './catalogue'
 import { ownHeaders } from './own-user-agent'
+import { npmCertificateUsers } from './npm-cert-users'
 export { WP_LOGIN_MU_PLUGIN } from './catalogue'
 
 // ── What publishing needs, so tests can stand in for every outside call ──────
@@ -48,6 +49,10 @@ export interface ProxyLike {
   requestCertificate(instanceId: string, domains: string[], email: string, actor: { email: string }): Promise<{ id: string }>
   /** The address the proxy instance is at (an IPv4 address), for an app that must trust it; null when it is not known. */
   instanceAddress?(instanceId: string): Promise<string | null>
+  /** Certificate removal, the same answers site removal and redirect removal use (lib/npm-cert-users.ts). Absent: certificates are left. */
+  certificateUsers?(instanceId: string): Promise<Array<{ hostKind: string; id: string; certificateId: string | null }>>
+  certificateIds?(instanceId: string): Promise<string[]>
+  deleteCertificate?(instanceId: string, certId: string): Promise<void>
 }
 
 export interface PublishDeps {
@@ -78,6 +83,12 @@ async function realDns(): Promise<DnsLike | null> {
   }
 }
 
+
+async function npmClientOf(instanceId: string) {
+  const { provider } = await proxyService().provider(instanceId)
+  if (provider.kind !== 'npm') throw new Error('Only Nginx Proxy Manager certificates are removed here.')
+  return (provider as import('./proxy/providers/npm').NpmProvider).client
+}
 
 const realProxy: ProxyLike = {
   async instances() {
@@ -112,6 +123,13 @@ const realProxy: ProxyLike = {
   async requestCertificate(instanceId, domains, email, actor) {
     const c = await proxyService().requestCertificate(instanceId, domains, email, actor)
     return { id: String(c.id) }
+  },
+  async certificateUsers(instanceId) { return npmCertificateUsers(await npmClientOf(instanceId)) },
+  async certificateIds(instanceId) { return (await (await npmClientOf(instanceId)).getCertificates()).map(c => String(c.id)) },
+  async deleteCertificate(instanceId, certId) {
+    if (!/^\d+$/.test(certId)) throw new Error('That is not a certificate id.')
+    await (await npmClientOf(instanceId)).deleteCertificate(Number(certId))
+    await proxyService().audit('proxy.certificate.delete', `proxy:${instanceId}`, { id: certId }).catch(() => {})
   },
   async instanceAddress(instanceId) {
     const i = (await proxyService().listInstances()).find(x => x.id === instanceId)
@@ -326,8 +344,7 @@ export async function runPublish(
 
 /**
  * Remove what a run's ledger says it made, newest first. A DNS record is deleted only while it still holds the
- * exact address the run wrote; the name may have been reused since. A certificate stays: proxies offer no way
- * to remove one here, and it expires by itself. Returns one sentence per thing.
+ * exact address the run wrote; the name may have been reused since. A certificate this run requested is removed too, but only when no host uses it. Returns one sentence per thing.
  */
 export async function cleanupPublish(ledger: PublishLedger, owner: string, d: PublishDeps): Promise<string[]> {
   const out: string[] = []
@@ -350,7 +367,26 @@ export async function cleanupPublish(ledger: PublishLedger, owner: string, d: Pu
     try { await d.proxy.deleteHost(ledger.proxyHost.instanceId, ledger.proxyHost.hostId, actor); out.push('Removed the proxy host.'); ledger.proxyHost = undefined }
     catch (e: any) { out.push(`The proxy host was kept: ${e.message}`) }
   }
-  if (ledger.certificate) out.push('The certificate was left on the proxy; it expires by itself, or remove it there.')
+  if (ledger.certificate) {
+    const c = ledger.certificate
+    if (ledger.proxyHost) out.push(`The certificate was kept: its proxy host is still there, so it is still in use.`)
+    else if (!d.proxy.certificateUsers || !d.proxy.deleteCertificate) out.push('The certificate was left on the proxy; it expires by itself, or remove it there.')
+    else {
+      try {
+        // Only the certificate this run requested (it is in the ledger), and only while no host at all uses it.
+        const ids = await d.proxy.certificateIds?.(c.instanceId)
+        const using = (await d.proxy.certificateUsers(c.instanceId)).filter(u => u.certificateId === c.id)
+        if (ids && !ids.includes(c.id)) { out.push('The certificate is already gone.'); ledger.certificate = undefined }
+        else if (using.length) { out.push(`The certificate was kept: ${using.length} other host${using.length === 1 ? '' : 's'} use it.`); ledger.certificate = undefined }
+        else {
+          await d.proxy.deleteCertificate(c.instanceId, c.id)
+          const left = await d.proxy.certificateIds?.(c.instanceId)
+          if (left?.includes(c.id)) out.push('The certificate was kept: the proxy still lists it after the delete.')
+          else { out.push(`Removed the certificate (${c.id}).`); ledger.certificate = undefined }
+        }
+      } catch (e: any) { out.push(`The certificate was kept: ${e.message}`) }
+    }
+  }
   return out
 }
 

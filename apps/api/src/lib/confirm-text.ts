@@ -273,6 +273,8 @@ const RULES: Rule[] = [
   // ── Catalogue, sites ──
   ['POST', /^\/api\/catalogue\/wizard\/apply$/, () => 'Install this app? HyperProx creates the container and sets it up.'],
   ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/cleanup$/, () => 'Clean up this failed install? The container it created is destroyed.'],
+  ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/cancel$/, () => 'Cancel this install? It stops after the step it is on, then removes only what this install made: its container, public name, proxy host, certificate and generated login. Anything it reused is left alone. This cannot be undone.'],
+  ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/rollback$/, () => 'Roll back this install? Only what this install made is removed: its container (destroyed with its disks), public name, proxy host and generated login. Anything it reused is left alone. This cannot be undone.'],
   ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/finish-seerr$/, () => 'Finish setting up Seerr with these choices?'],
   ['POST', /^\/api\/catalogue\/standard\/guest\/(\d+)\/fix$/, (m, _p, body) => {
     const what: Record<string, string> = {

@@ -184,7 +184,7 @@ const SITE_METRICS_RECONFIRM: Array<[string, RegExp]> = [
 // The Catalogue standard (routes/catalogue-standard.ts): admin for every method; a fix changes the cluster, so it is confirmed too.
 const CATALOGUE_STANDARD = /^\/api\/catalogue\/standard(\/|$)/
 const CATALOGUE_STANDARD_FIX = /^\/api\/catalogue\/standard\/guest\/[^/]+\/fix$/
-const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cleanup|finish-seerr))$/
+const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cleanup|cancel|rollback|finish-seerr))$/
 // Guest config editor (routes/guest-config.ts): reads are viewer like any GET, previews admin by the default
 // rule. Applying a preview writes a cluster-replicated guest config, so it is confirmed on the page; showing one
 // secret value of a config needs the master password.

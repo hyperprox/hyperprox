@@ -137,3 +137,15 @@ matches the generated password. A key only one appliance reads can be passed as 
 **A failed install.** The container, if it was made, is left in place and named. "Remove what it made" stops and destroys it with its
 disks, but only while its description still carries this job's mark; it also takes out the HA and backup-job entries the job added, the
 vault login it made and any public name it made. A job that made nothing says so.
+
+**Cancel and roll back.** A running install has Cancel (`POST /api/catalogue/wizard/jobs/:id/cancel`). It sets a flag that is read only
+where a step is about to start, so a step is never cut short; the job reads "running" (so a deploy keeps waiting) until the
+roll-back has finished. The roll-back (`rollBackJob`, also `POST .../rollback` for a failed, interrupted or half-rolled-back job)
+works from the job's journal and shows its own steps: check the container is this job's own (mark, node, type, not under HA), remove
+the public names in the ledger, stop and destroy the container, undo the NAS mount, disconnect the plug-in it connected, delete the
+vault login it created. Anything the install reused (a DNS record that existed, a vault item from before) is not in the journal and is
+never touched; the certificate this install requested is removed after its proxy host, only when no other host uses it (otherwise it is kept and the step says so). A step that fails does not stop the others (except that nothing
+is removed when the container cannot be proven to be the job's); the summary says exactly what is still there, and running the roll-back
+again continues from what the journal still lists. Both routes are admin-only and confirmed on the page, which writes the audit entry.
+An install past its last safe point (it is finishing or setting up extras) can no longer be cancelled. When a site this install made is
+deleted from Websites, its container and its backup-job entries are ticked by default (the hostname is still typed).
