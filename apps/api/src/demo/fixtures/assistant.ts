@@ -2,7 +2,6 @@
 // demo) and picked by a plain keyword match on the question. Nothing here calls a model, reads a key or leaves the
 // process; the question text is used only to choose among the answers below and is never echoed back.
 import type { FixtureRoute } from './types'
-import { NOT_FOUND } from './types'
 import { GUESTS } from './data'
 import { inventory } from './apps'
 
@@ -70,8 +69,8 @@ export const ASSISTANT_ROUTES: FixtureRoute[] = [
       const id = p.id.replace(/^demo-/, '')
       const c = CANNED.find(x => x.id === id)
       if (c) return { ok: true, demo: true, state: 'done', result: result(c.answer()) }
-      if (id === 'none') return { ok: true, demo: true, state: 'done', result: result(NONE) }
-      return NOT_FOUND
+      // Any other number gets the polite reply: the demo has no jobs of its own to look up.
+      return { ok: true, demo: true, state: 'done', result: result(NONE) }
     },
   },
 ]
