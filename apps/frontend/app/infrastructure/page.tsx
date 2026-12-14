@@ -174,7 +174,7 @@ export default function InfrastructurePage() {
   const title = loading ? 'Reading the guests…' : `${running} of ${liveRows.length} guests running`
 
   return (
-    <Page>
+    <Page className="infra-bright">
       {bkDlg && home && bkServer && <BackupJobDialog clusterId={home.id} server={bkServer} guests={bkDlg.guests.map(g => ({ type: g.type, vmid: g.vmid, name: g.name }))} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { setPicked(new Set()); void bk.reload() }} />}
       {backup && home && <ActionDialog g={backup} act={{ kind: 'backup' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setBackup(null)} onDone={backupDone} />}
       {deleting && home && <ActionDialog g={deleting} act={{ kind: 'delete' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setDeleting(null)} onDone={() => { setSelected(null); void fetchData(); void haBadges.reload() }} />}
