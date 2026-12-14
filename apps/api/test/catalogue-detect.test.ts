@@ -145,14 +145,14 @@ test('catalogue: the list leaves out the website recipes (sent apart for the Web
     || r.id === 'apt-cacher-ng'), 'every catalogue app can be detected')
 })
 
-test('nav: Websites is its own rail item at /sites; a site page is titled under it and links back', async () => {
+test('nav: Websites is a rail item at /sites, under Apps; a site page is titled under it and links back', async () => {
   // nav.tsx draws its icons with JSX; the API's compiler emits React.createElement, so stand one in to load the map.
   ;(globalThis as any).React ??= { createElement: () => null }
   const { NAV, pageMeta } = await import('../../frontend/components/layout/nav')
-  const web = NAV.find(g => g.section === 'Web')!
-  assert.deepEqual(web.items.map(i => [i.href, i.label]), [['/sites', 'Websites']])
-  assert.ok(!NAV.flatMap(g => g.items).some(i => i.href === '/sites' && NAV.find(g => g.items.includes(i))!.section !== 'Web'))
-  assert.deepEqual(pageMeta('/sites'), { crumb: 'Web', title: 'Websites' })
+  const apps = NAV.find(g => g.section === 'Apps')!
+  assert.deepEqual(apps.items.filter(i => i.href === '/sites').map(i => [i.href, i.label]), [['/sites', 'Websites']])
+  assert.ok(!NAV.filter(g => g !== apps).flatMap(g => g.items).some(i => i.href === '/sites'))
+  assert.deepEqual(pageMeta('/sites'), { crumb: 'Apps', title: 'Websites' })
   const site = pageMeta('/sites/a1b2c3')
   assert.deepEqual(site, { crumb: 'Websites', title: 'Site metrics' })
   assert.equal(resolvePageMeta(site, '/sites/a1b2c3').crumbHref, '/sites')

@@ -150,7 +150,7 @@ screens:
       paths: [.pw/, .pw-browsers/]
   script:
     - mkdir -p "$PW_DIR" && npm install --prefix "$PW_DIR" --no-save --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
-    - "$PW_DIR/node_modules/.bin/playwright" install chromium
+    - $PW_DIR/node_modules/.bin/playwright install chromium
     - HYPERPROX_DEMO_HOST=127.0.0.1 bash scripts/demo.sh > demo.log 2>&1 & echo $! > demo.pid
     - for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3100/api/auth/status >/dev/null 2>&1 && break; sleep 2; done
     - node scripts/ci-screens.mjs http://127.0.0.1:3100 screens
