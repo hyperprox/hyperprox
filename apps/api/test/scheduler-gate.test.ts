@@ -11,7 +11,7 @@ import { NODE_APT_REFRESH_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND, NODE
 import { BOOT_ID } from '../src/lib/updates/runner'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-gate-'))
-const P = { doc: path.join(dir, 'doc.json'), pol: path.join(dir, 'policy.json'), state: path.join(dir, 'state'), reboot: path.join(dir, 'reboot-required'), corosync: path.join(dir, 'corosync.conf') }
+const P = { doc: path.join(dir, 'doc.json'), pol: path.join(dir, 'policy.json'), state: path.join(dir, 'state'), reboot: path.join(dir, 'reboot-required'), corosync: path.join(dir, 'corosync.conf'), lock: path.join(dir, 'reboot.lock') }
 const gate = path.join(dir, 'gate.py')
 fs.writeFileSync(gate, gateSource({ ...P, host: 'node-a', checkOwner: false })); fs.writeFileSync(P.doc, JSON.stringify(gateDocument()))
 const stubs = path.join(dir, 'bin'); fs.mkdirSync(stubs)
@@ -80,6 +80,8 @@ test('reboot: only when needed, only when the node policy says auto, not twice i
   stub('ha-manager', 'echo "lrm node-a (maintenance mode, ts)"; echo "lrm node-b (idle)"')
   assert.equal(run(NODE_REBOOT_COMMAND).status, 0)                        // this node in maintenance is the normal sequence
   assert.equal(refused(NODE_REBOOT_COMMAND), true)                        // a second one within 6 h
+  assert.match(fs.readFileSync(path.join(P.lock, 'stamp'), 'utf8'), /^node-a \d+\n$/)   // the cluster lock holds the stamp (node, time)
+  fs.rmSync(P.lock, { recursive: true, force: true })
   fs.rmSync(P.state, { recursive: true, force: true }); fs.unlinkSync(P.corosync); fs.unlinkSync(P.reboot)
 })
 
@@ -111,4 +113,21 @@ test('authorized key line: restrict, forced command, source address, no user rc;
 
 test('noout and maintenance changes are logged to syslog (the gate source carries the state-change line)', () => {
   assert.match(GATE_SOURCE, /state change/)
+})
+
+test('cluster reboot lock: refused while one younger than 30 minutes exists, a stale one is replaced, nothing else is written', () => {
+  setPolicy({}); fs.writeFileSync(P.reboot, ''); fs.writeFileSync(P.corosync, '')
+  stub('pvecm', `printf 'Expected votes:   3\\nTotal votes:      3\\nQuorate:         Yes\\n'`)
+  stub('pvesh', `echo '[{"node":"node-a","status":"online","uptime":9999},{"node":"node-b","status":"online","uptime":9999}]'`)
+  stub('ha-manager', 'echo "lrm node-a (maintenance mode, ts)"; echo "lrm node-b (idle)"')
+  const reset = () => { fs.rmSync(P.state, { recursive: true, force: true }); fs.rmSync(P.lock, { recursive: true, force: true }) }
+  reset()
+  fs.mkdirSync(P.lock); fs.writeFileSync(path.join(P.lock, 'stamp'), 'node-b 1\n')
+  assert.equal(refused(NODE_REBOOT_COMMAND), true)                        // fresh lock held by another node
+  assert.equal(fs.existsSync(P.state), false)                             // refused before anything was recorded
+  const old = new Date(Date.now() - 31 * 60_000); fs.utimesSync(P.lock, old, old)
+  assert.equal(run(NODE_REBOOT_COMMAND).status, 0)                        // stale: removed and retaken
+  assert.match(fs.readFileSync(path.join(P.lock, 'stamp'), 'utf8'), /^node-a \d+\n$/)
+  assert.ok(Date.now() - fs.statSync(P.lock).mtimeMs < 60_000)
+  reset(); fs.unlinkSync(P.corosync); fs.unlinkSync(P.reboot)
 })

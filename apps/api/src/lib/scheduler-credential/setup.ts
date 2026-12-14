@@ -20,6 +20,7 @@ import { NODE_SERVICES_COMMAND } from '../updates/commands'
 import { keyFileScript } from './keyfile'
 import { GATE_PATH, GATE_PATTERNS_PATH, GATE_POLICY_PATH, GATE_STATE_DIR, authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
+import { whenProxmoxEnvReady } from '../credentials'
 import {
   SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealedPlex, runAsScheduler, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
 } from './index'
@@ -123,17 +124,24 @@ export async function setUpSchedulerCredential(log: (m: string) => void = () => 
 }
 
 let migrating = false
-/** Existing installs: on an unlock, set it up once if it is on and nothing is sealed; otherwise keep the Plex copy fresh. */
+/**
+ * Existing installs: on an unlock, set it up once if it is on and nothing is sealed; otherwise keep the Plex copy fresh.
+ * The unlock callbacks run before the vault's Proxmox values reach the environment, so the work starts only when
+ * `whenProxmoxEnvReady` says the Proxmox client is usable (or does nothing if HyperProx locks first). Never a retry loop.
+ */
 export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => void): void {
   onUnlock(() => {
     if (migrating) return
-    if (!runsWhileLockedSetting()) { if (revokePending()) { migrating = true; void revokeSchedulerCredential(m => log(m)).then(() => setRevokePending(false)).catch((e: any) => log(`[scheduler] revoke is still pending: ${e?.message ?? e}`, 'warn')).finally(() => { migrating = false }) } ; return }
+    const revoking = !runsWhileLockedSetting()
+    if (revoking && !revokePending()) return
     migrating = true
     void (async () => {
       try {
-        if (openBundle()) { await refreshSealedPlex(plexCopy); await refreshNodePolicies(m => log(m, 'warn')) }
+        if (!(await whenProxmoxEnvReady())) return   // locked again before Proxmox was usable: nothing was done
+        if (revoking) { await revokeSchedulerCredential(m => log(m)); setRevokePending(false) }
+        else if (openBundle()) { await refreshSealedPlex(plexCopy); await refreshNodePolicies(m => log(m, 'warn')) }
         else await setUpSchedulerCredential(m => log(m))
-      } catch (e: any) { log(`[scheduler] could not set up the scheduler credential: ${e?.message ?? e}`, 'warn') }
+      } catch (e: any) { log(revoking ? `[scheduler] revoke is still pending: ${e?.message ?? e}` : `[scheduler] could not set up the scheduler credential: ${e?.message ?? e}`, 'warn') }
       finally { migrating = false }
     })()
   })

@@ -27,6 +27,8 @@ export const GATE_POLICY_PATH = '/etc/hyperprox/maint-policy'
 
 /** Written at unlock. `rebootAuto`: this node's policy says reboot: auto (a locked run may reboot it). */
 export interface NodeMaintPolicy { upgrade: 'upgrade' | 'dist-upgrade'; rebootAuto: boolean; denyGuests: number[]; noReboot: number[]; denySubnets: string[] }
+/** The cluster-wide reboot lock (a directory holding a stamp). The one place the gate writes under /etc/pve. */
+export const CLUSTER_REBOOT_LOCK = '/etc/pve/priv/hyperprox-reboot.lock'
 export const GATE_STATE_DIR = '/var/lib/hyperprox-gate'
 
 const SENT = 'ZZSENTINELZZ'
@@ -75,7 +77,7 @@ const GATE_TEMPLATE = String.raw`#!/usr/bin/env python3
 # logs everything else. Reads no environment settings: its files are fixed.
 import json, os, re, socket, stat, subprocess, sys, syslog, time, ipaddress
 
-DOC, POL, STATE, RR, COROSYNC = __DOC__, __POL__, __STATE__, __RR__, __COROSYNC__
+DOC, POL, STATE, RR, COROSYNC, LOCK = __DOC__, __POL__, __STATE__, __RR__, __COROSYNC__, __LOCK__
 HOST = __HOST__ or socket.gethostname().split('.')[0]
 CHECK_OWNER = __CHECK_OWNER__
 os.environ['PATH'] = os.environ.get('PATH', '') + ':/usr/sbin:/sbin'
@@ -189,6 +191,44 @@ for p in doc['maintEnable']:
         if m.group(1).strip("'") != HOST:
             refuse('maintenance only for this node (%s)' % HOST, cmd)
         go()
+def take_cluster_lock():
+    """One reboot at a time across the cluster: an atomic mkdir in the cluster filesystem, holding a stamp (node, time).
+    Refused while one younger than 30 minutes exists; an older one is stale and is removed first. The only write there."""
+    stamp = LOCK + '/stamp'
+    for attempt in (0, 1):
+        try:
+            os.mkdir(LOCK, 0o700)
+        except FileExistsError:
+            try:
+                age = time.time() - os.stat(LOCK).st_mtime
+            except OSError:
+                refuse('the cluster reboot lock cannot be read', cmd)
+            if age < 1800:
+                refuse('another reboot was started in the last 30 minutes (cluster reboot lock)', cmd)
+            if attempt:
+                refuse('the stale cluster reboot lock could not be replaced', cmd)
+            try:
+                try:
+                    os.unlink(stamp)
+                except FileNotFoundError:
+                    pass
+                os.rmdir(LOCK)
+            except OSError:
+                refuse('the stale cluster reboot lock could not be removed', cmd)
+            continue
+        except OSError:
+            refuse('the cluster reboot lock could not be taken', cmd)
+        try:
+            with open(stamp, 'w') as f:
+                f.write('%s %d\n' % (HOST, int(time.time())))
+        except OSError:
+            try:
+                os.rmdir(LOCK)
+            except OSError:
+                pass
+            refuse('the cluster reboot lock could not be stamped', cmd)
+        return
+
 for p in doc['reboot']:
     if re.fullmatch(p, cmd):
         if pol is None or not reboot_auto:
@@ -201,6 +241,7 @@ for p in doc['reboot']:
         except FileNotFoundError:
             pass
         cluster_safe()
+        take_cluster_lock()
         os.makedirs(STATE, mode=0o700, exist_ok=True)
         open(STATE + '/last-reboot', 'w').close()
         go()
@@ -229,13 +270,13 @@ for p in doc['guestExec']:
 refuse('not a scheduled-maintenance command', cmd)
 `
 
-export interface GateBuild { doc: string; pol: string; state: string; reboot: string; host: string | null; corosync: string; checkOwner: boolean }
-const SHIPPED: GateBuild = { doc: GATE_PATTERNS_PATH, pol: GATE_POLICY_PATH, state: GATE_STATE_DIR, reboot: '/var/run/reboot-required', host: null, corosync: '/etc/pve/corosync.conf', checkOwner: true }
+export interface GateBuild { doc: string; pol: string; state: string; reboot: string; host: string | null; corosync: string; checkOwner: boolean; lock?: string }
+const SHIPPED: GateBuild = { doc: GATE_PATTERNS_PATH, pol: GATE_POLICY_PATH, state: GATE_STATE_DIR, reboot: '/var/run/reboot-required', host: null, corosync: '/etc/pve/corosync.conf', checkOwner: true, lock: CLUSTER_REBOOT_LOCK }
 
 /** The gate's source with its fixed paths filled in. Tests build a copy that points at a temp folder; the shipped one has no overrides. */
 export function gateSource(b: GateBuild = SHIPPED): string {
   return GATE_TEMPLATE.replace('__DOC__', JSON.stringify(b.doc)).replace('__POL__', JSON.stringify(b.pol)).replace('__STATE__', JSON.stringify(b.state))
-    .replace('__RR__', JSON.stringify(b.reboot)).replace('__COROSYNC__', JSON.stringify(b.corosync)).replace('__HOST__', b.host ? JSON.stringify(b.host) : 'None').replace('__CHECK_OWNER__', b.checkOwner ? 'True' : 'False')
+    .replace('__RR__', JSON.stringify(b.reboot)).replace('__COROSYNC__', JSON.stringify(b.corosync)).replace('__HOST__', b.host ? JSON.stringify(b.host) : 'None').replace('__LOCK__', JSON.stringify(b.lock ?? CLUSTER_REBOOT_LOCK)).replace('__CHECK_OWNER__', b.checkOwner ? 'True' : 'False')
 }
 export const GATE_SOURCE = gateSource()
 

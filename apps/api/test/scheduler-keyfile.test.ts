@@ -54,3 +54,32 @@ test('a grep failure (anything but exit 0 or 1) refuses', () => {
   const r = spawnSync('bash', ['-c', keyFileScript({ body: KEY, line: null, file: f, backups: bk })], { encoding: 'utf8', env: { PATH: `${stub}:/usr/bin:/bin` } })
   assert.equal(r.status, 4); assert.equal(lines(f).length, 2)
 })
+
+test('an empty key body is refused (it would match every line) and nothing changes', () => {
+  const f = mk('emptybody', 'ssh-rsa AAAA one\nssh-rsa AAAA two\n')
+  const r = spawnSync('bash', ['-c', keyFileScript({ body: '', line: null, file: f, backups: bk })], { encoding: 'utf8' })
+  assert.equal(r.status, 9); assert.match(r.stdout, /empty-body/); assert.equal(lines(f).length, 2)
+  const r2 = spawnSync('bash', ['-c', keyFileScript({ body: '', line: NEW, file: f, backups: bk })], { encoding: 'utf8' })
+  assert.equal(r2.status, 9); assert.equal(lines(f).length, 2)
+})
+
+test('the line count is re-checked right before the write: a file changed underneath is refused and left alone', () => {
+  const f = mk('race', `ssh-rsa AAAA one\n${OLD}\nssh-rsa AAAA three\n`)
+  // A grep stub: on the second whole-file count of the key file (the one right before the write) another writer appends a line first.
+  const stub = path.join(dir, 'rbin'); fs.mkdirSync(stub, { recursive: true }); const mark = path.join(dir, 'race-mark'); try { fs.unlinkSync(mark) } catch { /* none */ }
+  fs.writeFileSync(path.join(stub, 'grep'), `#!/bin/sh\nif [ "$1" = "-c" ] && [ "$3" = '${f}' ]; then if [ -e '${mark}' ]; then echo 'ssh-rsa AAAA intruder' >> '${f}'; else : > '${mark}'; fi; fi\nexec /usr/bin/grep "$@"\n`); fs.chmodSync(path.join(stub, 'grep'), 0o755)
+  const r = spawnSync('bash', ['-c', keyFileScript({ body: KEY, line: null, file: f, backups: bk })], { encoding: 'utf8', env: { PATH: `${stub}:/usr/bin:/bin` } })
+  assert.equal(r.status, 10); assert.match(r.stdout, /changed-underneath/)
+  assert.equal(lines(f).length, 4); assert.ok(fs.readFileSync(f, 'utf8').includes('intruder'))
+})
+
+test('a failed write is restored from the backup', () => {
+  const f = mk('failwrite', `ssh-rsa AAAA one\n${OLD}\nssh-rsa AAAA three\n`)
+  const original = fs.readFileSync(f, 'utf8')
+  // A cat that writes part of the new content, then fails, but only for the script's temp file (the restore uses the backup path).
+  const stub = path.join(dir, 'cbin'); fs.mkdirSync(stub, { recursive: true })
+  fs.writeFileSync(path.join(stub, 'cat'), `#!/bin/sh\ncase "$1" in "${bk}"/*) exec /usr/bin/cat "$@";; esac\nhead -c 5 "$1"; exit 1\n`); fs.chmodSync(path.join(stub, 'cat'), 0o755)
+  const r = spawnSync('bash', ['-c', keyFileScript({ body: KEY, line: null, file: f, backups: bk })], { encoding: 'utf8', env: { PATH: `${stub}:/usr/bin:/bin` } })
+  assert.equal(r.status, 11); assert.match(r.stdout, /write-failed-restored/)
+  assert.equal(fs.readFileSync(f, 'utf8'), original)
+})
