@@ -1,10 +1,11 @@
 // =============================================================================
 //  HyperProx — self-update: is there a newer HyperProx?
 //
-//    stable  the newest release (GitHub Releases; the tags when there are none)
+//    stable  the newest full release (GitHub Releases; the tags when there are none); pre-releases only when asked
+//    beta    the same, pre-releases included ("0.9.0-beta")
 //            whose version is newer than the installed one, or the same version
 //            with newer commits (a release cut after this build of it)
-//    alpha   the newest commit on main
+//    alpha   the newest commit on main (the developer "track main" channel)
 //
 //  What comes back is everything the page shows before anyone presses
 //  anything: version, date, what's new (the plain-English CHANGELOG.md entries
@@ -59,6 +60,9 @@ export interface AvailableUpdate {
     keyholder:  boolean
     /** The installed commit is not on upstream (local commits, or upstream rewrote its history). */
     unknownBase: boolean
+    /** Upstream rewrote its history: the target does not contain the installed commit but is plainly newer. It is
+     *  fetched and checked out by id (never merged), only by hand, after the usual checks on the target. */
+    historyRewritten?: boolean
     /** Files changed was not available: the migration and keyholder flags are not known. */
     filesUnknown: boolean
   }
@@ -89,6 +93,12 @@ export function plainCommit(subject: string): string | null {
   if (!s) return null
   return s[0].toUpperCase() + s.slice(1)
 }
+
+/** Files that never ship in the build: tests, docs, CI and the README. A change to only these is not an update. */
+const NON_SHIPPING = [/^apps\/[^/]+\/test\//, /^test\//, /(^|\/)[^/]+\.(test|spec)\.[cm]?[jt]sx?$/, /^docs\//, /^\.github\//, /^\.gitlab-ci\.ya?ml$/, /^\.gitlab\//, /^(?!CHANGELOG\.md$)[^/]+\.md$/, /^LICENSE$/, /^RELEASE_NOTES$/]
+export const shipsInBuild = (file: string): boolean => !NON_SHIPPING.some(r => r.test(file))
+/** The compare lists files and every one of them is a test, doc, CI or README file. (A cut-off list, 300 files, is never trusted.) */
+export const onlyNonShipping = (files: string[] | null): boolean => !!files && files.length > 0 && files.length < 300 && files.every(f => !shipsInBuild(f))
 
 const BREAKING = /\bBREAKING(?: CHANGES?)?\b|\bbreaking change/i
 const MIGRATION_NOTE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:MIGRATION|UPGRADE NOTE|Migration note)s?\b/i
@@ -133,38 +143,74 @@ export async function changelogFor(up: Upstream, sha: string, installed: Install
   catch { return notesFor(null, fromDay) }
 }
 
+/** True when `a` is a later moment than `b`; false when either is missing or not a date. */
+function laterThan(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = a ? Date.parse(a) : NaN, y = b ? Date.parse(b) : NaN
+  return Number.isFinite(x) && Number.isFinite(y) && x > y
+}
+
+/** Where upstream lists the commits whose ids changed when its history was rewritten ({ map: { oldSha: newSha } }). */
+export const REWRITE_MAP_FILE = 'scripts/history-rewrite-map.json'
+
+/**
+ * An install built before upstream rewrote its history holds commits upstream no longer has, so every comparison says
+ * "diverged" and it would never be offered anything again. Upstream publishes old-to-new ids for exactly that; if this
+ * install's commit is in the list, its new id is what to compare from. Anything unreadable gives null: not offered.
+ */
+export async function rewrittenSha(up: Upstream, headSha: string, sha: string): Promise<string | null> {
+  if (!up.file) return null
+  try {
+    const text = await up.file(headSha, REWRITE_MAP_FILE)
+    const next = text ? (JSON.parse(text) as { map?: Record<string, unknown> })?.map?.[sha] : null
+    return typeof next === 'string' && /^[0-9a-f]{40}$/.test(next) ? next : null
+  } catch { return null }
+}
+
 /** Ask one upstream. Throws when it cannot answer (the caller tries the next). */
-export interface FindOptions { branch?: string; /** Stable: also offer GitHub pre-releases (default true while every version is -alpha). */ includePrereleases?: boolean }
+export interface FindOptions { branch?: string; /** Stable: also offer GitHub pre-releases (the beta channel always does). */ includePrereleases?: boolean }
 
 export async function findUpdate(installed: Installed, channel: Channel, up: Upstream, opts: FindOptions = {}): Promise<{ available: AvailableUpdate | null; note: string }> {
   const branch = opts.branch ?? 'main'
-  const pre = opts.includePrereleases ?? true
+  // Beta always offers pre-releases; stable only when asked to.
+  const pre = channel === 'beta' || (opts.includePrereleases ?? false)
   if (channel === 'alpha') {
     const head = await up.head(branch)
     if (head.sha === installed.sha) return { available: null, note: `You are on the newest commit on ${branch} (${head.sha.slice(0, 7)}).` }
-    const cmp = await up.compare(installed.sha, head.sha)
+    let cmp = await up.compare(installed.sha, head.sha)
+    if (cmp.status === 'diverged' || cmp.status === 'unknown') {
+      const moved = await rewrittenSha(up, head.sha, installed.sha)
+      if (moved) {
+        if (moved === head.sha) return { available: null, note: `You are on the newest commit on ${branch} (history was rewritten upstream; this is the same code).` }
+        installed = { ...installed, sha: moved }
+        cmp = await up.compare(moved, head.sha)
+      }
+    }
     if (cmp.status === 'identical') return { available: null, note: `You are on the newest commit on ${branch}.` }
     if (cmp.status === 'behind') return { available: null, note: `This install is ahead of ${branch} upstream (${installed.sha.slice(0, 7)} has commits ${branch} does not).` }
     // Only a head that contains this install is an update, as on the stable channel. Diverged or unknown history
     // (local commits, a rewritten branch, an install from another source) could be older: never offered.
-    if (cmp.status !== 'ahead') {
+    // The exception: upstream's history was rewritten (a force-push) so this install's commit is not in it. The
+    // update is fetched and checked out by id, never merged, so that is safe when the head is plainly newer.
+    const reshaped = (cmp.status === 'diverged' || cmp.status === 'unknown') && laterThan(head.date, installed.date)
+    if (cmp.status !== 'ahead' && !reshaped) {
       return { available: null, note: cmp.status === 'diverged'
         ? `This install (${installed.sha.slice(0, 7)}) and ${branch} upstream (${head.sha.slice(0, 7)}) have each moved on separately, so there is nothing to offer as an update.`
         : `Upstream ${branch} (${head.sha.slice(0, 7)}) does not contain this install's commit ${installed.sha.slice(0, 7)}, so it is not offered as an update.` }
     }
+    if (onlyNonShipping(cmp.files)) return { available: null, note: 'Up to date: newer commits only change tests/docs.' }
     const { list, total } = commitsFrom(cmp)
     const changelog = await changelogFor(up, head.sha, installed, cmp)
     return {
       available: {
         channel, sha: head.sha, ref: branch, label: `${branch} @ ${head.sha.slice(0, 7)}`, version: null, date: head.date,
         notes: null, changelog, url: null, commits: list.length ? list : [{ sha: head.sha, text: plainCommit(head.subject) ?? head.subject, date: head.date }],
-        totalCommits: total || 1, flags: flagsFrom(null, cmp), signature: null,
+        totalCommits: total || 1, flags: reshaped ? { ...flagsFrom(null, null), unknownBase: false, historyRewritten: true } : flagsFrom(null, cmp), signature: null,
       },
-      note: `${total || 1} new commit${total === 1 ? '' : 's'} on ${branch}.`,
+      note: reshaped ? `${branch} was rewritten upstream; the newest commit (${head.sha.slice(0, 7)}) is newer than this install, so it is offered. Your settings and data are kept.` : `${total || 1} new commit${total === 1 ? '' : 's'} on ${branch}.`,
     }
   }
 
-  // stable
+  // stable and beta
   const releases = await up.releases()
   // A pre-release is one GitHub marks as such, or (for bare tags) a version with a pre-release part.
   let candidates = releases.map(r => ({ tag: r.tag, version: tagVersion(r.tag), release: r as typeof r | null, prerelease: r.prerelease || /-/.test(tagVersion(r.tag) ?? '') }))
@@ -173,23 +219,28 @@ export async function findUpdate(installed: Installed, channel: Channel, up: Ups
   const all = candidates.length
   if (!pre) candidates = candidates.filter(c => !c.prerelease)
   if (!candidates.length) {
-    return { available: null, note: all ? 'Only pre-releases have been published. Turn on "include pre-releases" to be offered them.' : 'No releases have been published yet. The alpha channel follows main.' }
+    return { available: null, note: all ? 'Only pre-releases have been published so far. Choose the beta channel to be offered them.' : 'No releases have been published yet. The developer "track main" channel follows main.' }
   }
   candidates.sort((a, b) => compareVersions(b.version!, a.version!))
   const best = candidates[0]
   const installedVersion = isVersion(installed.version) ? installed.version : null
   const cmpV = installedVersion ? compareVersions(best.version!, installedVersion) : 1
   // Never a downgrade: a release older than the install is not offered, and the note says where newer code is.
-  if (cmpV < 0) return { available: null, note: `This install (${installed.version}) is newer than the newest release, ${best.tag}, so stable has nothing newer to offer. The alpha channel follows main.` }
+  if (cmpV < 0) return { available: null, note: `This install (${installed.version}) is newer than the newest release, ${best.tag}, so the ${channel} channel has nothing newer to offer. The developer "track main" channel follows main.` }
   const tag = await up.tag(best.tag)
   if (tag.commit === installed.sha) return { available: null, note: `You are on the newest release, ${best.tag}.` }
-  const cmp = await up.compare(installed.sha, tag.commit)
+  let cmp = await up.compare(installed.sha, tag.commit)
+  if (cmp.status === 'diverged' || cmp.status === 'unknown') {
+    // Upstream rewrote its history: compare from this install's commit as upstream now knows it (see rewrittenSha).
+    const moved = await rewrittenSha(up, tag.commit, installed.sha)
+    if (moved) { installed = { ...installed, sha: moved }; cmp = await up.compare(moved, tag.commit) }
+  }
   // A release is offered only when it contains the installed commit: never an older one, whatever its tag says.
   if (cmp.status !== 'ahead') {
     const why = cmp.status === 'behind' ? `this install already contains ${best.tag} and more`
       : cmp.status === 'identical' ? `you are on ${best.tag}`
-      : `${best.tag} does not contain this install's commit ${installed.sha.slice(0, 7)} (other history, or upstream does not know it); reinstall, or use the alpha channel`
-    return { available: null, note: `Nothing to offer on stable: ${why}.` }
+      : `${best.tag} does not contain this install's commit ${installed.sha.slice(0, 7)} (other history, or upstream does not know it); reinstall, or use the developer "track main" channel`
+    return { available: null, note: `Nothing to offer on ${channel}: ${why}.` }
   }
   const { list, total } = commitsFrom(cmp)
   const notes = best.release?.notes?.trim() || null

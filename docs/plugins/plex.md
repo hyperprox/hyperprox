@@ -2,6 +2,12 @@
 
 **Plex** needs only your Plex server. There are two ways to add it, both in the plug-in's settings.
 
+**What it can do**
+- Find titles nobody watches, with keep rules for classics and new arrivals.
+- Remove a title after a preview, through Sonarr or Radarr when they manage it, and never while someone is watching.
+- Tell you when something new is added to the library.
+- Sign in with a short code at plex.tv/link.
+
 - **Sign in with Plex** (the easy way). HyperProx shows a 4-character code: go to plex.tv/link on any
   device signed in to Plex and type it in. On a computer you can instead use **Or sign in to Plex in a
   new tab**. HyperProx waits for Plex to confirm, then lists the servers your Plex account owns, with
@@ -36,6 +42,29 @@
   "Everything" level. Nothing is ever announced twice, and turning it on does not announce what is
   already there. Covers are not attached: they would need a public picture address, and HyperProx's
   covers need a sign-in. If Tautulli already sends you these, you will get them twice.
+
+**Plex.tv identity** checks that plex.tv still lists your server as a server. plex.tv keeps one record per
+server, and anything else that signs in to plex.tv with the server's own identifier overwrites it. Home
+Assistant's built-in Plex integration did that once: plex.tv then listed the server as a Home Assistant
+remote, the Plex website stopped showing it and its home screen said "Your home screen is empty", while apps
+that remembered the server's address kept working, so nobody noticed for days.
+
+- HyperProx reads plex.tv's device list with the token saved in this plug-in and finds the entry with your
+  server's machine id (what the server itself reports). It is a problem when the entry is missing, does not
+  provide a server, is not Plex Media Server, comes from a client platform such as Home Assistant, or says the
+  server is offline while it is running. The Plex page says it in plain words, for example "Plex.tv thinks your
+  server is a Home Assistant remote, so the Plex website can't see it", and shows what plex.tv holds.
+- **Re-register with Plex.tv** restarts the Plex service so it writes its own record again, then checks the
+  record after about a minute (and twice more, 30 seconds apart, if it is still wrong). The dialog first says
+  who is watching right now and offers **Restart now** or **Restart when nobody is watching**. The second looks
+  every 30 seconds, restarts at the first moment nobody is watching, and gives up after 6 hours without
+  restarting anything; you can cancel it. Plex is never restarted without that choice. It needs the operator
+  role, an API token cannot do it, and the audit log records who asked, the restart and how it ended. It
+  restarts only when the record is wrong, and only when Plex runs as the `plexmediaserver` service in a
+  container HyperProx may enter; otherwise it says so and you restart Plex yourself and press **Check again**.
+- HyperProx looks every 5 minutes. After two bad looks in a row it sends one warning to the notification
+  channels that take the Media family (`plex.identity`), and one message when the record is right again. A
+  look that could not be made (plex.tv or Plex did not answer) is neither.
 
 **Plex Clear-out** shows what nobody watches. It reads your Plex server itself, because Plex's own play
 history covers every account. That history only goes back as far as Plex's records, so the page says "history since"
@@ -137,3 +166,7 @@ Covers on the Plex page come through HyperProx. The browser only ever gets a Hyp
 API fetches the picture from Plex with the token from the vault, so the token never reaches the browser.
 It only fetches Plex's own cover pictures, at a fixed size, and keeps them for a short while. If a cover
 cannot be loaded, the page shows the title card instead.
+
+## Updates
+
+The **Updates** card shows the installed Plex Media Server version, the newest public one and what changed. **Update** installs that exact version of the Plex package (from the Plex repository, or the vendor package checked against its published checksum). If people are watching you are told how many and can update anyway or choose **Update when idle**. HyperProx never touches the NVIDIA driver: it refuses if the package manager would change anything but Plex, and checks the guest's NVIDIA packages are unchanged afterwards.

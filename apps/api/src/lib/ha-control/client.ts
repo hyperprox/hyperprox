@@ -36,6 +36,7 @@ export class HAUnreachableError extends Error {
   constructor(message: string) { super(message); this.name = 'HAUnreachableError' }
 }
 
+export interface HAAddon { slug: string; name: string; state: string; ingress: boolean; /** Container port to the port published on the Home Assistant machine (null: not published). */ ports: Record<string, number | null> }
 export interface HAUser { name: string; isAdmin: boolean; isOwner: boolean }
 export interface HARegistry {
   areas:    Array<{ area_id: string; name: string }>
@@ -44,6 +45,10 @@ export interface HARegistry {
   /** platform is the integration (e.g. "tplink"); original_name is the name the integration gave it. */
   entities: Array<{ entity_id: string; area_id: string | null; device_id: string | null; hidden?: boolean; platform?: string | null; original_name?: string | null }>
 }
+
+/** One integration entry as Home Assistant lists it: only what a person needs to recognise it. */
+export interface HAConfigEntry { entryId: string; domain: string; title: string; source: string; state: string }
+const ENTRY_ID = /^[0-9A-Za-z]{8,40}$/
 
 /** The calls the service layer makes. An interface so tests can count what reached which instance. */
 export interface HAClient {
@@ -54,6 +59,12 @@ export interface HAClient {
   callService(call: ServiceCall): Promise<void>
   registry(): Promise<HARegistry>
   currentUser(): Promise<HAUser>
+  /** Home Assistant's Plex integration entries (domain "plex" only). Absent in a fake that has none. */
+  plexEntries?(): Promise<HAConfigEntry[]>
+  /** Delete one Plex integration entry. Refuses anything that is not a domain "plex" entry Home Assistant lists right now. */
+  deletePlexEntry?(entryId: string): Promise<void>
+  /** Read-only: the Supervisor's installed add-ons that look like Tautulli, with the host ports they publish. Absent in a fake that has none. */
+  tautulliAddons?(): Promise<HAAddon[]>
 }
 
 /** Strip anything address- or token-shaped out of an error before it is shown. */
@@ -94,7 +105,7 @@ export class HttpHAClient implements HAClient {
   }
 
   /** One request, with a wall-clock deadline for the whole of it (connect, headers and body). */
-  private async request(method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<{ status: number; text: string }> {
+  private async request(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<{ status: number; text: string }> {
     const url = new URL(path.replace(/^\//, ''), this.base)
     const payload = body === undefined ? undefined : JSON.stringify(body)
     const mod = url.protocol === 'https:' ? https : http
@@ -129,7 +140,7 @@ export class HttpHAClient implements HAClient {
     })
   }
 
-  private async json(method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs?: number): Promise<any> {
+  private async json(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, timeoutMs?: number): Promise<any> {
     let r: { status: number; text: string }
     try { r = await this.request(method, path, body, timeoutMs) } catch (e) { throw plainError(e, 'is unreachable') }
     if (r.status === 401 || r.status === 403) throw new HAUnreachableError('Home Assistant refused the token (it may have been deleted, or belong to a user without access).')
@@ -184,6 +195,54 @@ export class HttpHAClient implements HAClient {
         platform: short(e.platform), original_name: short(e.original_name),
       })),
     }
+  }
+
+  /**
+   * The Supervisor's add-on list (a read, over the WebSocket's supervisor/api), cut down to what looks like Tautulli, then
+   * each one's own info for its published ports. Nothing is written; a Home Assistant with no Supervisor answers with an
+   * error and this returns nothing.
+   */
+  async tautulliAddons(): Promise<HAAddon[]> {
+    const [list] = await this.ws([{ type: 'supervisor/api', endpoint: '/addons', method: 'get' }])
+    const all: any[] = Array.isArray(list?.addons) ? list.addons : []
+    const found = all.filter(a => typeof a?.slug === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(a.slug) && /tautulli/i.test(`${a.slug} ${a.name ?? ''}`)).slice(0, 5)
+    const out: HAAddon[] = []
+    for (const a of found) {
+      const [info] = await this.ws([{ type: 'supervisor/api', endpoint: `/addons/${a.slug}/info`, method: 'get' }])
+      const net = info && typeof info.network === 'object' && info.network ? info.network : {}
+      const ports: Record<string, number | null> = {}
+      for (const [k, v] of Object.entries(net)) if (/^\d{1,5}\/(tcp|udp)$/.test(k)) ports[k] = typeof v === 'number' ? v : null
+      out.push({ slug: a.slug, name: String(a.name ?? a.slug).slice(0, 80), state: String(a.state ?? info?.state ?? '').slice(0, 20), ingress: !!info?.ingress, ports })
+    }
+    return out
+  }
+
+  /**
+   * The Plex integration's entries (a read over the WebSocket). Only domain "plex" is ever returned, whatever Home
+   * Assistant sends. A refusal (the token's user is not an administrator) is an error, never "no entries".
+   */
+  async plexEntries(): Promise<HAConfigEntry[]> {
+    const [list] = await this.ws([{ type: 'config_entries/get', domain: 'plex' }])
+    if (!Array.isArray(list)) throw new HAUnreachableError('Home Assistant would not list its integrations. The token may belong to a user who is not an administrator.')
+    return list
+      .filter((e: any) => e && e.domain === 'plex' && typeof e.entry_id === 'string' && ENTRY_ID.test(e.entry_id))
+      .slice(0, 20)
+      .map((e: any) => ({
+        entryId: e.entry_id, domain: 'plex',
+        title: String(e.title ?? 'Plex').replace(/[\r\n\t]+/g, ' ').slice(0, 80),
+        source: String(e.source ?? '').slice(0, 20), state: String(e.state ?? '').slice(0, 30),
+      }))
+  }
+
+  /**
+   * Delete one Plex entry. The entry must be listed, with domain "plex", by Home Assistant itself a moment before:
+   * an id of anything else (another integration, an invented id) is refused here, whoever asked.
+   */
+  async deletePlexEntry(entryId: string): Promise<void> {
+    if (typeof entryId !== 'string' || !ENTRY_ID.test(entryId)) throw new HAUnreachableError('That is not a Home Assistant entry id.')
+    const have = await this.plexEntries()
+    if (!have.some(e => e.entryId === entryId)) throw new HAUnreachableError('That is not a Plex entry in Home Assistant (any more), so nothing was removed.')
+    await this.json('DELETE', `/api/config/config_entries/entry/${entryId}`, undefined, 15_000)
   }
 
   async currentUser(): Promise<HAUser> {

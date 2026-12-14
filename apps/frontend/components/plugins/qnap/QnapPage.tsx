@@ -14,12 +14,16 @@
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IN_PAGE } from '@/lib/confirm-bus'
+import { IN_PAGE, askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { useClusters } from '@/lib/clusters'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
-import { HudHeader, Panel, Cols, Icon, styles as vs } from '@/components/visual/kit'
+import { Feed, HudHeader, Panel, Cols, Icon, styles as vs } from '@/components/visual/kit'
+import { ReadFailed } from '@/components/plugins/visual/keep-last-notice'
+import { keepLast } from '@/components/plugins/visual/keep-last'
+import { FindServer, urlFromLink } from '@/components/plugins/visual/find-server'
+import { attention } from './logic'
 import { DetailsSection, PluginSwitcher } from '@/components/plugins/visual/plugin-kit'
 import { Sheet } from '@/components/plugins/home-assistant/HomeVisual'
 import { BayView, FirmwareCard, NetworkList, SensorGauges, ShareTiles, VolumeRings, hudChips, usage, type Disk, type Reading } from './QnapVisual'
@@ -81,7 +85,8 @@ function NasView({ n }: { n: Nas }) {
     inFlight.current = true; setBusy(true)
     const r = await apiJson<{ data: { ok: boolean; reading?: Reading; error?: string; held?: boolean } }>(`${API}/instances/${n.id}/reading${fresh ? '?fresh=1' : ''}`)
     inFlight.current = false; setBusy(false)
-    setData(r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the NAS.' })
+    const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the NAS.' }
+    setData(prev => keepLast(prev, d))
   }, [n.id])
 
   // A NAS changes slowly: every 60 seconds while the tab is visible.
@@ -119,7 +124,7 @@ function NasView({ n }: { n: Nas }) {
       <Band n={n} />
       {n.held && <Notice kind="error">{n.held}</Notice>}
       {!data && <BusyNote>Reading {n.name}…</BusyNote>}
-      {data && !data.ok && <Notice kind="error">{data.error}{data.held ? '' : ' The page tries again every minute.'}</Notice>}
+      {data && !data.ok && <ReadFailed error={data.error} hasReading={!!data.reading} readAt={data.reading?.fetchedAt} every="minute" held={data.held} busy={busy} onRetry={() => void load(true)} />}
       {r && u && (
         <>
           <HudHeader level={2} label={`${n.name} overview`} eyebrow={`${n.remote ? 'Remote' : 'Home'} · QNAP · ${r.model ?? 'NAS'}`} title={n.name}
@@ -139,6 +144,18 @@ function NasView({ n }: { n: Nas }) {
             </Notice>
           )}
 
+          {(() => {
+            const todo = attention(r, n.diskTempWarnC)
+            return todo.length > 0 && (
+              <Panel title="Needs attention" sub={`${todo.length}`}>
+                <Feed label="Needs attention" items={todo.map(t => ({
+                  key: t.key, tone: t.tone, title: t.title, detail: t.next,
+                  action: t.smartBay !== undefined && canTest ? <button type="button" className={vs.btn} disabled={smartBusy !== null} onClick={() => { const d = r.disks.find(x => x.bay === t.smartBay); if (d) void smartTest(d) }}>{smartBusy === t.smartBay ? 'Starting…' : 'Run a quick SMART test'}</button> : undefined,
+                }))} />
+              </Panel>
+            )
+          })()}
+
           <Panel title="Drive bays" sub={`${r.disks.length} disk${r.disks.length === 1 ? '' : 's'} · tap one for SMART`}>
             <BayView disks={r.disks} warnC={n.diskTempWarnC ?? r.thresholds.diskWarnC ?? 55} errC={r.thresholds.diskErrC} busyBay={smartBusy} onOpen={setDisk} />
           </Panel>
@@ -150,7 +167,7 @@ function NasView({ n }: { n: Nas }) {
             <Panel title="Temperature and load">
               <SensorGauges r={r} />
             </Panel>
-            <FirmwareCard r={r} readAt={ago(r.fetchedAt)} />
+            <FirmwareCard r={r} readAt={ago(r.fetchedAt)} url={canTest ? n.url : undefined} />
             <Panel title="Network"><NetworkList r={r} /></Panel>
           </Cols>
 
@@ -169,7 +186,7 @@ function NasView({ n }: { n: Nas }) {
           )}
 
           <div onClickCapture={() => void openDetails()}>
-            <DetailsSection count={detail?.tables?.length ?? 6}>
+            <DetailsSection count={detail?.tables?.length}>
               {!detail && <BusyNote>Reading…</BusyNote>}
               {detail && !detail.ok && <Notice kind="error">{detail.error}</Notice>}
               {detail?.ok && (detail.tables ?? []).map((t: any) => (
@@ -239,10 +256,10 @@ function NasView({ n }: { n: Nas }) {
 
 const ADVICE = 'Give HyperProx its own QNAP user, not "admin" and not your own: Control Panel → Users → Create, a long unique password, 2-step verification off for this user (HyperProx cannot answer it), and "No access" on every shared folder so the login cannot read your files. QTS lets only administrators read some health details (SMART, firmware) and restart or shut down, so add the user to the administrators group only if you want those; the page says which parts the NAS would not answer. The login is kept in the vault and never shown again.'
 
-function NasForm({ n, onSaved, onCancel }: { n: Nas | null; onSaved: () => void; onCancel?: () => void }) {
+function NasForm({ n, onSaved, onCancel, startUrl }: { n: Nas | null; onSaved: () => void; onCancel?: () => void; startUrl?: string }) {
   const { clusters } = useClusters()
   const [f, setF] = useState({
-    name: n?.name ?? '', url: n?.url ?? '', username: n?.username ?? '', password: '', clusterId: n?.clusterId ?? '', node: n?.node ?? '',
+    name: n?.name ?? '', url: n?.url ?? startUrl ?? '', username: n?.username ?? '', password: '', clusterId: n?.clusterId ?? '', node: n?.node ?? '',
     reach: n?.reach ?? 'auto', insecureTLS: n?.insecureTLS ?? false, fingerprint: n?.fingerprint ?? '', alerts: n?.alerts ?? true,
     diskTempWarnC: n?.diskTempWarnC === null || n?.diskTempWarnC === undefined ? '' : String(n.diskTempWarnC),
   })
@@ -275,7 +292,7 @@ function NasForm({ n, onSaved, onCancel }: { n: Nas | null; onSaved: () => void;
   }
 
   const remove = async () => {
-    if (!n || !window.confirm(`Remove ${n.name} from HyperProx? Its login is deleted from the vault. The NAS itself is not touched.`)) return
+    if (!n || !(await askConfirm({ summary: `Remove ${n.name} from HyperProx? Its login is deleted from the vault. The NAS itself is not touched.` }))) return
     const r = await apiJson(`${API}/instances/${n.id}`, 'DELETE', undefined, IN_PAGE)
     if (!r.ok) { setErr(r.error ?? 'Could not remove'); return }
     onSaved()
@@ -287,13 +304,14 @@ function NasForm({ n, onSaved, onCancel }: { n: Nas | null; onSaved: () => void;
       <Notice kind="info">{ADVICE}</Notice>
       <label><span style={LABEL}>Name</span><input style={INPUT} value={f.name} onChange={e => set('name', e.target.value)} placeholder="Office NAS" /></label>
       <label><span style={LABEL}>Address (the NAS web interface)</span><input style={INPUT} value={f.url} onChange={e => set('url', e.target.value)} placeholder="http://10.0.0.20:8080" /></label>
+      <FindServer pluginId="qnap" what="NAS" onPick={u => set('url', u)} />
       <label><span style={LABEL}>QNAP user</span><input style={INPUT} autoComplete="off" value={f.username} onChange={e => set('username', e.target.value)} placeholder="hyperprox" /></label>
       <label><span style={LABEL}>Password {n?.hasPassword ? '(saved; leave blank to keep it)' : ''}</span>
         <input style={INPUT} type="password" autoComplete="new-password" value={f.password} onChange={e => set('password', e.target.value)} /></label>
       {n && (f.url !== (n.url ?? '') || f.username !== (n.username ?? '')) && <small style={{ color: 'var(--warn-2)' }}>A new address or user needs the password again: enter it above in the same save.</small>}
-      <label><span style={LABEL}>Beside which server</span>
+      <label><span style={LABEL}>Which cluster is this NAS next to? (optional)</span>
         <select style={INPUT} value={f.clusterId} onChange={e => set('clusterId', e.target.value)}>
-          <option value="">Not linked (home)</option>
+          <option value="">None</option>
           {(clusters ?? []).map(c => <option key={c.id} value={c.id}>{c.name}{c.kind === 'remote' ? ' (remote)' : ''}</option>)}
         </select></label>
       {remote && (
@@ -333,7 +351,7 @@ function NasForm({ n, onSaved, onCancel }: { n: Nas | null; onSaved: () => void;
       <fieldset className="flex flex-col gap-2 rounded-md border p-3" style={{ borderColor: 'var(--border-strong)' }}>
         <legend className="px-1 text-sm font-semibold" style={{ color: 'var(--text)' }}>Alerts</legend>
         <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
-          <input type="checkbox" checked={f.alerts} onChange={e => set('alerts', e.target.checked)} /> Notify my channels (resources) about this NAS
+          <input type="checkbox" checked={f.alerts} onChange={e => set('alerts', e.target.checked)} /> Send alerts about this NAS to my notification channels
         </label>
         <small style={{ color: 'var(--text-dimmer)' }}>Once when a disk&apos;s SMART turns bad, a volume is degraded or passes 90% full, or a temperature runs high; once more when it clears. Checked every 5 minutes while HyperProx is unlocked.</small>
         <label><span style={LABEL}>Disk temperature warning (°C, blank: the NAS&apos;s own, or 55)</span>
@@ -356,7 +374,8 @@ export function QnapPage() {
   const { list, error, reload } = useNas()
   const [sel, setSel] = useState<string | null>(null)
   const [tab, setTab] = useState<'nas' | 'settings'>('nas')
-  const [adding, setAdding] = useState(false)
+  const [startUrl] = useState(() => (typeof window === 'undefined' ? '' : urlFromLink()))
+  const [adding, setAdding] = useState(!!startUrl)
   const n = list?.find(i => i.id === sel) ?? list?.[0] ?? null
   const admin = atLeast(role, 'admin')
 
@@ -371,7 +390,7 @@ export function QnapPage() {
         <PluginSwitcher current="qnap" />
         {error && <Notice kind="error">{error}</Notice>}
         {!list && !error && <BusyNote>Reading…</BusyNote>}
-        {adding && <NasForm n={null} onCancel={() => setAdding(false)} onSaved={() => { setAdding(false); void reload() }} />}
+        {adding && <NasForm n={null} startUrl={startUrl} onCancel={() => setAdding(false)} onSaved={() => { setAdding(false); void reload() }} />}
         {list && list.length === 0 && !adding && <Notice kind="info">No NAS is set up yet.{admin ? ' Use "Add a NAS".' : ' An admin can add one.'}</Notice>}
         {list && n && (
           <>

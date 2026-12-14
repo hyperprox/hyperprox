@@ -18,6 +18,18 @@
 // =============================================================================
 
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric } from '../lib/plugin-host'
+import { fetchJson, httpGet } from '../lib/app-updates/net'
+import type { Fetchers } from '../lib/app-updates/show-only'
+import { homeAssistantUpdates } from '../lib/app-updates/show-only'
+
+const fetchers: Fetchers = {
+  json: fetchJson,
+  async text(url) {
+    const r = await httpGet(url, { timeoutMs: 15_000 })
+    if (r.status !== 200) throw new Error(`${new URL(url).host} answered HTTP ${r.status}`)
+    return r.body
+  },
+}
 
 export interface HAState {
   entity_id:    string
@@ -61,6 +73,8 @@ export interface HealthOptions {
    * devices' addresses and hostnames, is not read out.
    */
   viewer?: { hide: (s: HAState) => boolean }
+  /** Entity ids the owner left out of "needs attention": they are not counted, and are listed under Ignored. */
+  ignored?: string[]
 }
 
 export function buildHealthDetail(states: unknown, config: any, log: unknown, warn: number, opts: HealthOptions = {}): PluginDetail {
@@ -68,12 +82,13 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
   const list = opts.viewer ? all.filter(s => !opts.viewer!.hide(s)) : all
   if (opts.viewer) log = ''
 
-  const dead    = list.filter(s => DEAD.has(s.state))
-  const lowBatt = list
+  const skip    = new Set(opts.ignored ?? [])
+  const dead    = list.filter(s => DEAD.has(s.state) && !skip.has(s.entity_id))
+  const lowBatt = list.filter(s => !skip.has(s.entity_id))
     .map(s => ({ s, b: batteryLevel(s) }))
     .filter(x => x.b !== null && x.b < warn)
     .sort((a, b) => (a.b ?? 0) - (b.b ?? 0))
-  const updates = list.filter(s => s.entity_id.startsWith('update.') && s.state === 'on')
+  const updates = list.filter(s => s.entity_id.startsWith('update.') && s.state === 'on' && !skip.has(s.entity_id))
   const autos   = list.filter(s => s.entity_id.startsWith('automation.'))
   const onNow   = list.filter(s => /^(light|switch|fan)\./.test(s.entity_id) && s.state === 'on')
 
@@ -94,11 +109,11 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
 
   const attention = [
     ...updates.map(s => ({
-      what: nameOf(s), kind: 'update waiting',
+      entityId: s.entity_id, what: nameOf(s), kind: 'update waiting',
       detail: `${s.attributes?.installed_version ?? '?'} → ${s.attributes?.latest_version ?? '?'}`,
     })),
-    ...lowBatt.map(x => ({ what: nameOf(x.s), kind: 'battery', detail: `${x.b}%` })),
-    ...dead.slice(0, 40).map(s => ({ what: nameOf(s), kind: s.state, detail: since(s.last_changed) })),
+    ...lowBatt.map(x => ({ entityId: x.s.entity_id, what: nameOf(x.s), kind: 'battery', detail: `${x.b}%` })),
+    ...dead.slice(0, 40).map(s => ({ entityId: s.entity_id, what: nameOf(s), kind: s.state, detail: since(s.last_changed) })),
   ]
 
   return {
@@ -138,7 +153,7 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
           .map(s => ({ s, b: batteryLevel(s) }))
           .filter(x => x.b !== null)
           .sort((a, b) => (a.b ?? 0) - (b.b ?? 0))
-          .map(x => ({ name: nameOf(x.s), level: `${x.b}%`, seen: since(x.s.last_changed) })),
+          .map(x => ({ entityId: x.s.entity_id, name: nameOf(x.s), level: `${x.b}%`, seen: since(x.s.last_changed) })),
       },
       {
         title: 'Unavailable',
@@ -154,7 +169,13 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
         rows: dead
           .slice()
           .sort((a, b) => new Date(a.last_changed).getTime() - new Date(b.last_changed).getTime())
-          .map(s => ({ name: nameOf(s), id: s.entity_id, state: s.state, since: since(s.last_changed) })),
+          .map(s => ({ entityId: s.entity_id, name: nameOf(s), id: s.entity_id, state: s.state, since: since(s.last_changed) })),
+      },
+      {
+        title: `Ignored (${skip.size})`,
+        empty: 'Nothing is ignored.',
+        columns: [{ key: 'name', label: 'Entity' }, { key: 'id', label: 'Entity id' }],
+        rows: [...skip].sort().map(id => { const s = all.find(x => x.entity_id === id); return { entityId: id, name: s ? nameOf(s) : id, id } }),
       },
       {
         title: 'Automations',
@@ -209,6 +230,10 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
 }
 
 export const homeAssistantPlugin: Plugin = {
+  async updateInfo(ctx: PluginContext) {
+    const states = await ctx.get('/api/states', { timeoutMs: 20_000 })
+    return homeAssistantUpdates(states, ctx.option('url') ?? null, fetchers)
+  },
   manifest: {
     id:   'home-assistant',
     name: 'Home Assistant',
@@ -238,14 +263,18 @@ export const homeAssistantPlugin: Plugin = {
     const list = Array.isArray(states) ? states : []
     const warn = Number(ctx.option('battery_warn') ?? 20) || 20
 
-    const dead    = list.filter(s => DEAD.has(s.state))
-    const lowBatt = list.filter(s => { const b = batteryLevel(s); return b !== null && b < warn })
-    const updates = list.filter(s => s.entity_id.startsWith('update.') && s.state === 'on')
+    // Entities the owner chose to leave out of "needs attention" (Health tab: Ignore). Not having the list is fine.
+    const skip = new Set(await (async () => {
+      try { return (await (await import('../routes/ha-control')).productionHAControl().instances.get('default'))?.policy.ignored ?? [] } catch { return [] as string[] }
+    })())
+    const dead    = list.filter(s => DEAD.has(s.state) && !skip.has(s.entity_id))
+    const lowBatt = list.filter(s => !skip.has(s.entity_id) && (() => { const b = batteryLevel(s); return b !== null && b < warn })())
+    const updates = list.filter(s => s.entity_id.startsWith('update.') && s.state === 'on' && !skip.has(s.entity_id))
     const on      = list.filter(s => /^(light|switch|fan)\./.test(s.entity_id) && s.state === 'on')
 
     const rows = [
       { label: 'Entities',    value: String(list.length) },
-      { label: 'Unavailable', value: String(dead.length),
+      { label: 'Unavailable', value: dead.length || !skip.size ? String(dead.length) : `0 (${skip.size} ignored)`,
         tone: (dead.length ? 'warn' : 'good') as 'warn' | 'good' },
       { label: 'Low battery', value: lowBatt.length ? `${lowBatt.length} under ${warn}%` : 'none',
         tone: (lowBatt.length ? 'warn' : 'good') as 'warn' | 'good' },

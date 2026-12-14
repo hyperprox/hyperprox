@@ -19,10 +19,23 @@ const CIDR = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/
 const named = (v: unknown, fallback: string) => (str(v) ? `"${str(v)}"` : fallback)
 const guest = (type: string, vmid: string) => `${type === 'qemu' || type === 'vm' ? 'VM' : 'container'} ${vmid}`
 
+
+// Backups: the numbers and words a confirmation shows, taken from the request and cleaned (never trusted as markup).
+const backupNum = (v: unknown): string => (Number.isInteger(Number(v)) && Number(v) > 0 ? String(Number(v)) : '?')
+/** The guest number inside a backup's volume ID ("…/ct/112/…" on a backup server, "vzdump-lxc-112-…" on a file storage). */
+const volGuest = (v: unknown): string => { const x = String(v ?? ''); const m = /\/(?:ct|vm)\/(\d+)\//.exec(x) ?? /vzdump-(?:lxc|qemu)-(\d+)-/.exec(x); return m ? m[1] : '?' }
+const volWhen = (v: unknown): string => {
+  const x = String(v ?? '')
+  const m = /\/(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(x) ?? /-(\d{4})_(\d{2})_(\d{2})-(\d{2})_(\d{2})/.exec(x)
+  if (!m) return 'that time'
+  return m.length === 3 ? `${m[1]} ${m[2]}` : `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`
+}
+const backupWhen = (j: any): string => `${str(j?.schedule, 40) || 'its schedule'}, ${str(j?.mode, 12) || 'snapshot'} mode, to ${str(j?.storage) || 'the storage you chose'}${j?.enabled === false ? ', turned off' : ''}`
+
 const PLUGIN: Record<string, string> = {
   'home-assistant': 'Home Assistant', qnap: 'QNAP NAS', pihole: 'Pi-hole', adguard: 'AdGuard Home', asus: 'ASUS router',
   pbs: 'Proxmox Backup Server', nextcloud: 'Nextcloud', k3s: 'K3s cluster', homepage: 'Homepage', '3proxy': '3proxy',
-  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama',
+  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik',
 }
 const pluginName = (id: string) => PLUGIN[id] ?? id
 
@@ -71,6 +84,18 @@ function vpnFixSentence(b: any): string {
   return 'Run this fix on the VPN?'
 }
 
+function vpnSwitchSentence(b: any, provider: boolean): string {
+  const ok = (v: unknown) => typeof v === 'string' && /^[\p{L}\p{N} .()&-]{1,60}$/u.test(v)
+  if (!provider) {
+    return ok(b?.region)
+      ? `Switch the VPN to ${b.region}? Downloads pause for about a minute. If it does not come up and forward a port within about two minutes, HyperProx puts the old place back.`
+      : 'Switch the VPN to another server? Downloads pause for about a minute.'
+  }
+  const name = typeof b?.provider === 'string' ? str(b.provider, 40).replace(/\b\w/g, c => c.toUpperCase()) : ''
+  const where = ok(b?.place) ? ` (${b.place})` : ''
+  return `Switch the VPN to ${name || 'another provider'}${where}? Downloads pause for a few minutes. If it does not come up and forward a port within about three minutes, HyperProx puts the old provider's settings back.`
+}
+
 const IMMICH_QUEUE = /^[A-Za-z]{1,40}$/
 /** What an Immich queue fix will do, in the page's words. The queue name is shown only when it is a plain name. */
 function immichSentence(b: any): string {
@@ -92,6 +117,39 @@ function ollamaSentence(b: any): string {
     case 'benchmark': return `Run a short speed test on ${m ?? 'this model'}? It loads the model if it is not loaded, which can push another model out of memory, and writes about 100 words.`
     case 'restart-service': return 'Restart the Ollama service in its container? Anything it is answering stops and loaded models are unloaded; installed models stay.'
     default: return 'Make this change to Ollama?'
+  }
+}
+
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/
+const plain = (v: unknown, fallback: string) => (typeof v === 'string' && PLAIN_NAME.test(v.trim()) ? v.trim() : fallback)
+/** What an LLDAP, Authelia or Authentik action will do, in the page's words. A name is echoed only when it is a plain name. */
+function ssoAppSentence(app: 'lldap' | 'authelia' | 'authentik', b: any): string {
+  const who = plain(b?.userId ?? b?.username ?? b?.target, 'this person')
+  const group = plain(b?.group, 'the group')
+  const name = pluginName(app)
+  switch (`${app}:${b?.action}`) {
+    case 'lldap:add-user': return `Add ${plain(b?.userId ?? b?.username, 'this person')} to LLDAP${b?.group ? ` and put them in ${group}` : ''}? They get no password from this: LLDAP emails them a link if it can send mail.`
+    case 'lldap:delete-user': return `Delete ${who} from LLDAP? Their account and group memberships are removed and they can no longer sign in anywhere that uses LLDAP. This cannot be undone.`
+    case 'lldap:remove-from-group': return `Take ${who} out of ${group}? They lose whatever access that group gives them.`
+    case 'lldap:set-email': return `Set the email address of ${who} in LLDAP? Only the email changes.`
+    case 'lldap:reset-password': return `Email ${who} a link to choose a new password? LLDAP only sends it when it has email set up; the old password keeps working until they choose one.`
+    case 'authelia:set-disabled': return b?.disabled === false
+      ? `Enable ${who} in Authelia? They can sign in again. A backup of the users file is made first.`
+      : `Disable ${who} in Authelia? They cannot sign in to anything Authelia protects until you enable them again. Their entry stays in the file; a backup of it is made first.`
+    case 'authelia:add-to-group': return `Add ${who} to ${group} in Authelia? They gain whatever access that group has. A backup of the users file is made first.`
+    case 'authelia:restart': return 'Restart Authelia? Everyone is signed out of the apps it protects for a few seconds; nothing is changed in its files.'
+    case 'authentik:add-user': return `Add ${plain(b?.username, 'this person')} to Authentik${b?.group ? ` and put them in ${group}` : ''}? They get no password from this: make a recovery link so they can choose one.`
+    case 'authentik:set-active': return b?.active === false
+      ? 'Deactivate this person in Authentik? They cannot sign in to anything until you turn the account on again. Nothing is deleted.'
+      : 'Reactivate this person in Authentik? They can sign in again.'
+    case 'authentik:recovery-link': return 'Make a recovery link for this person? Anyone who has the link can set their password, so give it only to them. It is shown once and is not kept.'
+    default: break
+  }
+  switch (b?.action) {
+    case 'add-to-group': return `Add ${who} to ${group} in ${name}? They gain whatever access that group has.`
+    case 'create-group': return `Make the group ${plain(b?.name, 'this group')} in ${name}? Nobody is added to it.`
+    case 'create-sso-groups': return `Make the groups hyperprox-admins, hyperprox-operators and hyperprox-viewers in ${name}? Nobody is added to them.`
+    default: return `Make this change to ${name}?`
   }
 }
 
@@ -118,6 +176,20 @@ function routerLibrarySentence(b: any): string {
   const list = n.groups.slice(0, 6).map(g => str(g, 120)).join('; ')
   const more = n.groups.length > 6 ? `; and ${n.groups.length - 6} more groups` : ''
   return `Move ${n.count} ${n.count === 1 ? 'item' : 'items'} in your library into the folders your rules pick? ${list}${more}. Their files move with them, 20 a minute.`
+}
+
+function indexerActionSentence(b: any): string {
+  const nm = typeof b?.name === 'string' && /^[\p{L}\p{N} .()&_+-]{1,60}$/u.test(b.name) ? b.name : 'this indexer'
+  switch (b?.action) {
+    case 'test': return `Test ${nm} now? Prowlarr searches it once; it can take up to a minute.`
+    case 'flaresolverr': return `Send ${nm} through FlareSolverr? It adds the FlareSolverr tag to this one indexer and tests it. No other indexer changes.`
+    case 'pause': return `Switch ${nm} off for ${Number.isInteger(b?.days) ? b.days : 'a few'} days? It switches itself back on afterwards.`
+    case 'disable': return `Switch ${nm} off and leave it off? It stays in Prowlarr and you can switch it on again.`
+    case 'enable': return `Switch ${nm} on again?`
+    case 'remove': return `Remove ${nm} from Prowlarr? Its settings are deleted. You can add it again from the list of indexers.`
+    case 'add': return `Add ${nm} to Prowlarr? Prowlarr tests it first and does not add it if the test fails.`
+    default: return 'Change an indexer in Prowlarr?'
+  }
 }
 
 function requestActionSentence(b: any): string {
@@ -149,7 +221,9 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/updates\/nodes\/([^/]+)\/reboot$/, m =>
     `Reboot ${m[1]}? Its HA guests move to other nodes first, then it restarts. This usually takes about 5 minutes.`],
   ['POST', /^\/api\/updates\/jobs$/, (_m, _p, b) =>
-    (Array.isArray(b?.select) ? `Install the updates on the ${b.select.length} chosen target${b.select.length === 1 ? '' : 's'}? Guests may restart.`
+    (Array.isArray(b?.select) && b.select.length >= 1 && b.select.every((x: unknown) => typeof x === 'string' && /^guest:\d+:(app|fix):/.test(x))
+      ? 'Update this app? A snapshot of its guest is taken first where one is possible, the service stops while it is replaced, then the version and its health are checked.'
+      : Array.isArray(b?.select) ? `Install the updates on the ${b.select.length} chosen target${b.select.length === 1 ? '' : 's'}? Guests may restart.`
       : 'Run the updates now? Nodes and guests may restart while they install.')
       + (b?.autoReboot === true ? ' Then, in the next reboot window, whatever this run leaves needing a reboot restarts on its own, where your policy allows it (reboot: auto).' : '')],
   ['POST', /^\/api\/updates\/jobs\/[^/]+\/confirm$/, () => 'Carry on with this update run? The next step starts as soon as you confirm.'],
@@ -161,14 +235,27 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/updates\/reboots\/now$/, (_m, _p, b) =>
     b?.all === true ? 'Reboot every node now, one at a time? HA guests move first; guests that cannot move restart with their node.'
       : 'Reboot everything that is waiting for a reboot now, one at a time? HA guests move first; guests that cannot move restart with their node.'],
+  ['PUT', /^\/api\/updates\/policy\/editor$/, (_m, _p, b) => {
+    const op = b?.op
+    if (op?.kind === 'guest') return `Save this Updates policy change for guest ${str(op.vmid, 8)}? It is written to the policy file (a backup is kept) and applies to the next run.${op.updateWhileStopped === true ? ' A run will start it, update it, then shut it down again.' : ''}`
+    if (op?.kind === 'node') return `Save this Updates policy change for node ${str(op.node, 40)}? It is written to the policy file (a backup is kept) and applies to the next run.`
+    return 'Save this change to the Updates policy? It is written to the policy file (a backup is kept) and applies to the next run.'
+  }],
   ['POST', /^\/api\/updates\/reboots\/make-safe$/, () => 'Clear what the stopped reboot left on? HA maintenance comes off; Ceph noout comes off only if every OSD is up.'],
   ['POST', /^\/api\/self-update\/install$/, () => 'Update HyperProx now? It restarts and you will need to sign in again.'],
+  ['POST', /^\/api\/self-update\/rollback$/, () => 'Roll HyperProx back to the previous version? It restarts and you will need to sign in again. The database is not changed.'],
   ['PUT', /^\/api\/self-update\/settings$/, () => 'Save how HyperProx updates itself?'],
   // ── Guests ──
   ['DELETE', /^\/api\/proxmox\/nodes\/([^/]+)\/(lxc|qemu)\/(\d+)$/, m =>
     `Delete ${guest(m[2], m[3])} on ${m[1]}? Its disks are destroyed. This cannot be undone.`],
   ['POST', /^\/api\/clusters\/[^/]+\/guests\/([^/]+)\/(lxc|qemu)\/(\d+)\/delete$/, m =>
     `Delete ${guest(m[2], m[3])} on ${m[1]}? Its disks are destroyed. This cannot be undone.`],
+  ['POST', /^\/api\/proxmox\/(lxc|vm)$/, (m, _p, b) =>
+    `Create ${m[1] === 'lxc' ? 'a container' : 'a virtual machine'}${named(b?.params?.hostname ?? b?.params?.name, '') ? ` ${named(b?.params?.hostname ?? b?.params?.name, '')}` : ''}${str(b?.node, 40) ? ` on ${str(b?.node, 40)}` : ''}${b?.params?.vmid !== undefined ? ` with ID ${Number(b.params.vmid) || '?'}` : ''}? It is made with the settings on the form.`],
+  ['DELETE', /^\/api\/infra\/vms\/([^/]+)\/(\d+)\/(lxc|qemu)\/snapshots\/([^/]+)$/, m =>
+    `Delete the snapshot "${str(decodeURIComponent(m[4]), 40)}" of ${guest(m[3], m[2])} on ${m[1]}? You can no longer roll back to it.`],
+  ['POST', /^\/api\/infra\/vms\/([^/]+)\/(\d+)\/(lxc|qemu)\/snapshots\/([^/]+)\/rollback$/, m =>
+    `Roll ${guest(m[3], m[2])} on ${m[1]} back to "${str(decodeURIComponent(m[4]), 40)}"? Everything since that snapshot is lost, and a running guest is stopped.`],
   ['POST', /^\/api\/infra\/guest-config\/apply$/, () => 'Apply these changes to the guest\'s configuration? Some take effect only after it restarts.'],
   ['POST', /^\/api\/placement\/guests\/(lxc|qemu)\/(\d+)\/move$/, (m, _p, b) =>
     `Move ${guest(m[1], m[2])}${str(b?.target) ? ` to ${str(b.target)}` : ''}${b?.when === 'next-quiet' ? ' in the next quiet hours' : ' now'}? It may be briefly unreachable.`],
@@ -179,10 +266,21 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/ha\/plans\/[^/]+\/apply$/, () => 'Apply these HA changes? They are written to the whole cluster\'s HA configuration.'],
   ['POST', /^\/api\/removed-guests\/(\d+)\/clean-up$/, m =>
     `Clean up after removed guest ${m[1]}? Its saved logins are deleted and it is taken out of backup jobs and HA.`],
+  ['PUT', /^\/api\/accepted-warnings\/([A-Z][A-Z0-9_]{2,63})$/, m =>
+    `Accept the warning ${m[1]}? It stays listed but no longer counts as something that needs attention.`],
+  ['DELETE', /^\/api\/accepted-warnings\/([A-Z][A-Z0-9_]{2,63})$/, m =>
+    `Stop accepting the warning ${m[1]}? It counts as something that needs attention again.`],
   // ── Catalogue, sites ──
   ['POST', /^\/api\/catalogue\/wizard\/apply$/, () => 'Install this app? HyperProx creates the container and sets it up.'],
   ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/cleanup$/, () => 'Clean up this failed install? The container it created is destroyed.'],
   ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/finish-seerr$/, () => 'Finish setting up Seerr with these choices?'],
+  ['POST', /^\/api\/catalogue\/standard\/guest\/(\d+)\/fix$/, (m, _p, body) => {
+    const what: Record<string, string> = {
+      backup: 'add it to a backup job (or make one)', monitoring: 'check it every minute and alert when it stops answering',
+      vault: 'keep the login you made in the vault', updates: 'put it under the update policy', plugin: 'connect its plug-in', address: 'make a DNS record, a proxy host and a certificate for it',
+    }
+    return `Set up guest ${m[1]}: ${what[str(body?.point, 20)] ?? 'bring it up to the Catalogue standard'}?`
+  }],
   ['PUT', /^\/api\/catalogue\/wizard\/naming$/, () => 'Save the naming and address settings? Every new guest follows them.'],
   ['POST', /^\/api\/sites\/[^/]+\/delete$/, () => 'Delete this website? Its DNS, proxy hosts and anything else you chose go with it.'],
   // ── Plug-ins ──
@@ -200,8 +298,29 @@ const RULES: Rule[] = [
   }],
   ['POST', /^\/api\/plugins\/mikrotik\/lan-guard\/undo$/, () => 'Remove the LAN guard from the router? Exactly the address list "hyperprox-lan" and the one rule HyperProx added are deleted; nothing else is touched.'],
   ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/mesh\/[^/]+\/adopt$/, () => 'Add this AiMesh unit to HyperProx? Its address is the one the main unit lists, and the main unit\'s saved login is tried on it once. Nothing is changed on the unit.'],
+  ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/devices\/name$/, (_m, _p, b) => `Save the name “${String(b?.name ?? '').replace(/[^\w .'’&()-]/g, '').slice(0, 60)}” for this device? It is kept in HyperProx only; nothing is changed on the router or the device.`],
+  ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/devices\/accept$/, () => 'Save the suggested names for the devices that have none? Each is a guess from what the device and its maker say; you can rename any of them. Kept in HyperProx only.'],
+  ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/devices\/forget$/, () => 'Remove the name you gave this device? HyperProx goes back to the best name it can find.'],
+  ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/identify-settings$/, (_m, _p, b) => b?.probing ? 'Let HyperProx probe the devices on this network? About once a day, one device at a time, it asks each new device for its name (mDNS, SSDP, NetBIOS and the title of its web page). It logs in to nothing and changes nothing.' : 'Stop probing the devices on this network? Names already found are kept.'],
   ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/actions$/, () => 'Run this action on the router? Your network may drop for a few minutes.'],
   ['POST', /^\/api\/plugins\/(pihole|adguard)\/instances\/[^/]+\/secure-actions$/, m => `Make this change to ${pluginName(m[1])}? It affects DNS for everything that uses it.`],
+  // Backups and restores for the whole cluster (routes/backups.ts). Every sentence names the guest number or job it acts on.
+  ['POST', /^\/api\/backups\/jobs$/, (_m, _p, b) => `Create a backup job: ${backupWhen(b?.job)}? It runs on its own from now on.`],
+  ['PUT', /^\/api\/backups\/jobs\/([^/]+)$/, (m, _p, b) => `Save changes to backup job ${str(m[1])}: ${backupWhen(b?.job)}? The next run uses them.`],
+  ['DELETE', /^\/api\/backups\/jobs\/([^/]+)$/, m => `Delete backup job ${str(m[1])}? Backups it already made stay where they are until they are pruned.`],
+  ['POST', /^\/api\/backups\/jobs\/([^/]+)\/enable$/, m => `Turn backup job ${str(m[1])} on? It runs at its next scheduled time.`],
+  ['POST', /^\/api\/backups\/jobs\/([^/]+)\/disable$/, m => `Turn backup job ${str(m[1])} off? Nothing is backed up by it until you turn it on again.`],
+  ['POST', /^\/api\/backups\/jobs\/([^/]+)\/run$/, m => `Run backup job ${str(m[1])} now? It backs up every guest the job covers, with the job's own settings, and can take a while.`],
+  ['POST', /^\/api\/backups\/jobs\/add-guest$/, (_m, _p, b) => `Add guest ${backupNum(b?.vmid)} to backup job ${str(b?.job)}? It is backed up the next time that job runs.`],
+  ['POST', /^\/api\/backups\/jobs\/remove-guest$/, (_m, _p, b) => `Take guest ${backupNum(b?.vmid)} out of backup job ${str(b?.job)}?${b?.deleteIfEmpty === true ? ' It is the only guest in that job, so the job is deleted too.' : ''} Its existing backups stay until pruned.`],
+  ['POST', /^\/api\/backups\/jobs\/fix-dead$/, () => 'Take every guest number that no longer exists out of the backup jobs? A job left with no guest is deleted. Nothing that exists is touched.'],
+  ['POST', /^\/api\/backups\/backup-now$/, (_m, _p, b) => `Back up guest ${backupNum(b?.vmid)} now to ${str(b?.storage) || 'the storage you chose'}, in ${str(b?.mode, 12) || 'snapshot'} mode?${b?.mode === 'stop' ? ' It is shut down while it is backed up.' : b?.mode === 'suspend' ? ' It is paused while it is backed up.' : ''}`],
+  ['POST', /^\/api\/backups\/contents\/notes$/, (_m, _p, b) => `Save this note on the backup of guest ${volGuest(b?.volid)}?`],
+  ['POST', /^\/api\/backups\/contents\/protect$/, (_m, _p, b) => b?.protected === true ? `Protect the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)}? Pruning and removal skip it.` : `Stop protecting the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)}? The next prune may remove it.`],
+  ['POST', /^\/api\/backups\/contents\/delete$/, (_m, _p, b) => `Remove the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} for good? It cannot be brought back.`],
+  ['POST', /^\/api\/backups\/restore\/new$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} as a NEW guest ${backupNum(b?.newId)} on ${str(b?.node, 40)}, disks on ${str(b?.targetStorage)}? ${b?.disconnected === false ? 'Its network is connected, so it can clash with the original.' : 'Its network starts disconnected.'} The original is not touched.`],
+  ['POST', /^\/api\/backups\/restore\/over$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} OVER the existing guest ${volGuest(b?.volid)}? The guest is stopped and its current disks are replaced by the backup. ${b?.safety === 'none' ? 'Nothing of the current state is kept.' : b?.safety === 'snapshot' ? 'A snapshot of the current state is kept first.' : 'A backup of the current state is made first.'}`],
+  ['POST', /^\/api\/backups\/files\/download$/, (_m, _p, b) => `Download ${str(b?.path, 120) || 'this file'} from the backup of guest ${volGuest(b?.volid)}?`],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/actions\/verify$/, () => 'Start a verify on this backup server now? It reads every backup and can take hours.'],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage\/apply$/, () => 'Apply these backup changes on the backup server?'],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage\/gc$/, () => 'Start garbage collection on this datastore now?'],
@@ -212,9 +331,13 @@ const RULES: Rule[] = [
     const n = Array.isArray(b?.items) ? b.items.length : Array.isArray(b?.ids) ? b.ids.length : 0
     return `Remove ${n ? `${n} item${n === 1 ? '' : 's'}` : 'these items'} from your library? Their files are deleted.`
   }],
+  ['POST', /^\/api\/storage\/space\/bins\/empty$/, () => 'Empty this recycle bin? Everything in it is deleted for good and the space is given back. The apps\' library files are not touched.'],
   ['POST', /^\/api\/plugins\/arrstack\/better\/grab$/, (_m, _p, b) => betterGrabSentence(b)],
   ['POST', /^\/api\/plugins\/arrstack\/vpn\/actions$/, (_m, _p, b) => vpnFixSentence(b)],
+  ['POST', /^\/api\/plugins\/arrstack\/vpn\/switch$/, (_m, _p, b) => vpnSwitchSentence(b, false)],
+  ['POST', /^\/api\/plugins\/arrstack\/vpn\/provider\/switch$/, (_m, _p, b) => vpnSwitchSentence(b, true)],
   ['POST', /^\/api\/plugins\/arrstack\/requests\/actions$/, (_m, _p, b) => requestActionSentence(b)],
+  ['POST', /^\/api\/plugins\/arrstack\/indexers\/actions$/, (_m, _p, b) => indexerActionSentence(b)],
   ['POST', /^\/api\/plugins\/arrstack\/tunarr\/actions$/, (_m, _p, b) => tunarrActionSentence(b)],
   ['POST', /^\/api\/plugins\/arrstack\/router\/settings$/, (_m, _p, b) => routerSettingsSentence(b)],
   ['POST', /^\/api\/plugins\/arrstack\/router\/move$/, (_m, _p, b) => routerMoveSentence(b)],
@@ -228,6 +351,14 @@ const RULES: Rule[] = [
   }],
   ['POST', /^\/api\/plugins\/arrstack\/router\/library\/stop$/, (_m, _p, b) => `Stop sorting the ${b?.app === 'sonarr' ? 'shows' : 'films'} in your library? It stops before the next move; what has moved stays moved.`],
   ['POST', /^\/api\/local\/([^/]+)\//, m => `Run this ${m[1]} action?`],
+  ['POST', /^\/api\/templates\/ct\/download$/, (_m, _p, b) => `Download the container template ${String(b?.template ?? '').slice(0, 80)} to ${String(b?.storage ?? 'a storage').slice(0, 40)} on ${String(b?.node ?? 'the node').slice(0, 40)}? It is fetched from Proxmox's own list and its checksum is checked.`],
+  ['POST', /^\/api\/templates\/download$/, (_m, _p, b) => `Download ${String(b?.filename || b?.url || 'this file').slice(0, 100)} to ${String(b?.storage ?? 'a storage').slice(0, 40)}? ${b?.checksum ? 'Proxmox checks it against the checksum you gave.' : 'It is NOT checked against a checksum.'}`],
+  ['POST', /^\/api\/templates\/volumes\/delete$/, (_m, _p, b) => `Delete ${String(b?.volid ?? 'this file').slice(0, 120)} from the storage? It is refused if a guest still uses it. This cannot be undone.`],
+  ['POST', /^\/api\/templates\/vm\/convert$/, (_m, _p, b) => `Turn VM ${Number(b?.vmid) || ''} into a template? This is one way: a template can be cloned but never started again, and the VM stops being a normal machine.`],
+  ['POST', /^\/api\/templates\/(create|cloud)\/apply$/, (m) => m[1] === 'cloud' ? 'Download the cloud image, build the VM and turn it into a template? The last step is one way.' : 'Create this guest exactly as the plan shows? Its login is saved in the vault first.'],
+  ['POST', /^\/api\/templates\/sources$/, (_m, _p, b) => `Change which sources the Catalogue's base systems come from (${Object.entries(b ?? {}).filter(([k]) => ['proxmox', 'turnkey', 'own'].includes(k)).map(([k, v]) => `${k} ${v ? 'on' : 'off'}`).join(', ') || 'no change'})? Nothing is installed or removed.`],
+  ['POST', /^\/api\/templates\/turnkey\/(\d+)\/restart$/, (m, _p, b) => `Restart the service ${String(b?.unit ?? '').slice(0, 60)} in CT ${m[1]}? Whatever it serves is down for a few seconds.`],
+  ['POST', /^\/api\/templates\/turnkey\/(\d+)\/security-updates$/, (m) => `Apply the waiting security updates in CT ${m[1]}? Debian's own security policy decides which; a service may restart.`],
   ['POST', /^\/api\/plugins\/apt-cacher-ng\/guests\/repair$/, () =>
     'Write the package cache setting on every guest Updates looks after, and check each can reach it?'],
   ['POST', /^\/api\/plugins\/apt-cacher-ng\/guests\/remove$/, () =>
@@ -235,7 +366,11 @@ const RULES: Rule[] = [
   ['PUT', /^\/api\/plugins\/apt-cacher-ng\/use$/, (_m, _p, b) => b?.mode === 'off'
     ? 'Stop Updates using the package cache?' : 'Save how Updates uses the package cache for the guests it looks after?'],
   ['POST', /^\/api\/plugins\/immich\/actions$/, (_m, _p, b) => immichSentence(b)],
+  ['PUT', /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/, (m, _p, b) => b?.vmid === null
+    ? `Forget the container you picked for ${pluginName(m[1])} and find it by its address again?`
+    : `Use this container as the one ${pluginName(m[1])} runs in? HyperProx enters it to update or restart ${pluginName(m[1])}, so pick the one it really runs in.`],
   ['POST', /^\/api\/plugins\/ollama\/actions$/, (_m, _p, b) => ollamaSentence(b)],
+  ['POST', /^\/api\/plugins\/(lldap|authelia|authentik)\/actions$/, (m, _p, b) => ssoAppSentence(m[1] as 'lldap' | 'authelia' | 'authentik', b)],
   ['POST', /^\/api\/plugins\/openwebui\/actions$/, (_m, _p, b) => b?.action === 'close-signup'
     ? 'Turn off open sign-up in Open WebUI? People can then only be added by an administrator.'
     : 'Point Open WebUI at the Ollama HyperProx knows, checked first? Open WebUI\'s connection settings change; no chat or account does.'],

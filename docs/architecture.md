@@ -41,5 +41,5 @@ single `docker-compose.yml`; `COMPOSE_PROFILES` in `.env` picks the optional par
 | Frontend | Next.js 14, React 18, Tailwind CSS, Radix UI, xterm.js |
 | API | Node.js 20, Fastify 4, WebSockets, ssh2 |
 | Data | PostgreSQL 16 with Prisma, Redis 7 |
-| Secrets | Vaultwarden 1.37.4 and the Bitwarden protocol |
+| Secrets | Vaultwarden 1.37.5 and the Bitwarden protocol |
 | Monitoring | Prometheus, Grafana, prometheus-pve-exporter |

@@ -184,7 +184,7 @@ const createLine = c => c.calls().split('\n').find(l => l.startsWith('pct create
 test('-y --dry-run: a tidy list per node, a plan per node, and nothing changed', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node', 'node-c': 'server-no-gpu' })
   try {
-    const r = c.run(['-y', '--dry-run'])
+    const r = c.run(['-y', '--host-monitoring', '--dry-run'])
     const out = plain(r.stdout)
     assert.equal(r.status, 0, out + r.stderr)
     assert.match(out, /Found 3 nodes:\n\s+• node-a: NVIDIA GeForce GTX 1070 Ti \(dedicated\) · health monitoring ✓/)
@@ -261,7 +261,7 @@ test('health and GPU monitoring already on every node: neither is asked, and bot
 test('health monitoring on some nodes: asked only about the rest, by name', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' })
   try {
-    const out = plain(c.run(['-y', '--dry-run']).stdout)
+    const out = plain(c.run(['-y', '--host-monitoring', '--dry-run']).stdout)
     assert.ok(out.includes(askOf('node-health')))
     assert.match(out, /Already on node-a; this is about node-b\./)
     assert.match(out, /• node-b: Health monitoring/)
@@ -272,7 +272,7 @@ test('health monitoring on some nodes: asked only about the rest, by name', () =
 test('an AMD-only cluster is asked about its GPU, and the plan turns on node_exporter\'s AMD figures', () => {
   const c = cluster({ 'node-a': 'amd-apu' })
   try {
-    const out = plain(c.run(['-y', '--dry-run']).stdout)
+    const out = plain(c.run(['-y', '--host-monitoring', '--dry-run']).stdout)
     assert.ok(out.includes(askOf('gpu')))
     assert.doesNotMatch(out, /not covered/)
     assert.match(out, /node-a: AMD GPU monitoring/)
@@ -451,7 +451,7 @@ test('at a terminal the address is asked for: a used one is asked again, then th
   try {
     // ID Enter; address: junk, .50 (a config), .61 (answers a ping), .60; gateway: Enter (none known), then
     // 192.0.2.1; health, charts, dns, ai: no; VPN not now; create yes
-    const r = c.run([], '', { HPX_TTY: c.tty('\nfoo\n192.0.2.50/24\n192.0.2.61/24\n192.0.2.60/24\n\n198.51.100.1\n192.0.2.1\nn\nn\nn\nn\n\ny\n') })
+    const r = c.run([], '', { HPX_TTY: c.tty('\nfoo\n192.0.2.50/24\n192.0.2.61/24\n192.0.2.60/24\n\n198.51.100.1\n192.0.2.1\nn\nn\nn\nn\nn\n\ny\n') })
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /foo is not one of the choices/)
@@ -497,7 +497,7 @@ test('VPN at a terminal: WireGuard asks for a tunnel network that overlaps nothi
   const c = cluster({ 'node-a': 'server-no-gpu' }, { guests: { 'node-a/lxc/950': lxc('192.0.2.50/24') } })
   try {
     // ID, address: Enter; health, charts, dns, ai: no; VPN 2; tunnel: one on the LAN, then Enter; address: Enter
-    const r = c.run(['--dry-run'], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\n2\n192.0.2.1/24\n10.99.0.255/24\n10.99.0.0/24\n\n\n') })
+    const r = c.run(['--dry-run'], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\nn\n2\n192.0.2.1/24\n10.99.0.255/24\n10.99.0.0/24\n\n\n') })
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /How do you want to reach HyperProx when you are away from home\?/)
@@ -526,7 +526,7 @@ test('VPN at a terminal without the WireGuard module: the menu says why and how,
   try {
     fs.rmSync(path.join(c.root, 'sys/module/wireguard'), { recursive: true })
     // ID, address: Enter; health, charts, dns, ai: no; VPN 2 (refused), then 3
-    const r = c.run(['--dry-run'], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\n2\n3\n\n') })
+    const r = c.run(['--dry-run'], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\nn\n2\n3\n\n') })
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /WireGuard\s+not available here: no wireguard module/)
@@ -623,7 +623,7 @@ test('VPN: Tailscale that cannot install, or gives no sign-in link, warns with t
     try {
       const t0 = Date.now()
       // ID, address: Enter; health, charts, dns, ai: no; VPN 1 (Tailscale); create yes
-      const r = c.run([], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\n1\ny\n'), ...extra })
+      const r = c.run([], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\nn\n1\ny\n'), ...extra })
       const out = plain(r.stdout + r.stderr)
       assert.equal(r.status, 0, out)
       assert.match(out, why)
@@ -715,7 +715,7 @@ test('token name: a taken one is asked about at a terminal (Enter makes a free o
   const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], tokens: ['hyperprox'] })
   try {
     // ID, address: Enter; health, charts, dns, ai: no; token: Enter; VPN: Enter; create yes
-    const r = c.run([], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\n\n\ny\n') })
+    const r = c.run([], '', { HPX_TTY: c.tty('\n\nn\nn\nn\nn\nn\n\n\ny\n') })
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /A token named hyperprox exists already/)
@@ -741,7 +741,7 @@ test('token name: a taken one is asked about at a terminal (Enter makes a free o
 test('the end: one card with the setup link and its key, no yes pipe, the run mark replaced, checks summarised', () => {
   const c = cluster({ 'node-a': 'fresh-intel-node' }, { have: [T13_AMD] })
   try {
-    const r = c.run(['-y', '--no-pve-metrics'])
+    const r = c.run(['-y', '--host-monitoring', '--no-pve-metrics'])
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
@@ -782,8 +782,8 @@ test('through a pipe, like curl | bash: questions come from the terminal and the
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' })
   try {
     // ID and address: Enter; health yes, power no, gpu yes, built-in graphics no, charts yes, metrics no, dns no,
-    // ai no, VPN not now, create yes
-    const r = c.piped([], { HPX_TTY: c.tty('\n\ny\nn\ny\nn\ny\nn\nn\nn\n\ny\n') })
+    // ai no, node login no, VPN not now, create yes
+    const r = c.piped([], { HPX_TTY: c.tty('\n\ny\nn\ny\nn\ny\nn\nn\nn\nn\n\ny\n') })
     const out = plain(r.stdout)
     assert.equal(r.status, 0, out + r.stderr)
     assert.match(out, /Create it\? \[Y\/n\]/)
@@ -849,7 +849,7 @@ test('Ctrl+C while the container is being made: the container and the downloaded
 test('a failed install undoes what it made, and never touches what was there before', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' }, { have: [T13_AMD], tokens: ['hyperprox'] })
   try {
-    const r = c.run(['-y', '--igpu', '--skip-rapl'], '', { FAKE_INSTALL_FAIL: '1' })
+    const r = c.run(['-y', '--host-monitoring', '--igpu', '--skip-rapl'], '', { FAKE_INSTALL_FAIL: '1' })
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 1, out)
     assert.match(out, /Stopped — undoing what this run created/)
@@ -884,7 +884,7 @@ test('--keep-on-failure keeps the container for a look', () => {
 test('a full -y run: one node at a time, checked from here, a plain checklist at the end', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' })
   try {
-    const r = c.run(['-y', '--no-pve-metrics'])
+    const r = c.run(['-y', '--host-monitoring', '--no-pve-metrics'])
     const out = plain(r.stdout)
     assert.equal(r.status, 0, out + r.stderr)
     assert.deepEqual(c.steps(), ['node-b node_exporter', 'node-b Power', 'node-b Intel GPU'])
@@ -914,7 +914,7 @@ test('a GoDaddy key is checked before it is held, and a wrong one is dropped', (
     const c = cluster({ 'node-a': 'server-no-gpu' })
     try {
       // ID and address: Enter; health no, charts no, dns yes + key + secret, ai no, VPN not now, "Create it?" yes
-      const r = c.run([], '', { HPX_TTY: c.tty(`\n\nn\nn\ny\n${key}\ngood-secret\nn\n\ny\n`) })
+      const r = c.run([], '', { HPX_TTY: c.tty(`\n\nn\nn\ny\n${key}\ngood-secret\nn\nn\n\ny\n`) })
       const out = plain(r.stdout + r.stderr)
       assert.equal(r.status, 0, out)
       if (accepted) {

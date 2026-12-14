@@ -19,14 +19,14 @@
 // =============================================================================
 
 import { planHash, PLAN_CHANGED } from './plan-hash'
-import type { UpdatesClusterRef, UpdatesItemOutcome, UpdatesPlan, UpdatesPlanItem, UpdatesRebootPreview, UpdatesRebootResult, UpdatesRebootRun, UpdatesReport, UpdatesStepAction, UpdatesWsPayload } from './types'
+import type { UpdatesClusterRef, UpdatesInventory, UpdatesItemOutcome, UpdatesPlan, UpdatesPlanItem, UpdatesRebootPreview, UpdatesRebootResult, UpdatesRebootRun, UpdatesReport, UpdatesStepAction, UpdatesWsPayload } from './types'
 import type { UpdatesExecutor, GuestListing, LineSink } from './executor'
 import { parseOsdOkToStop, parseCephState, parseOsdFlags, judgeRestoredState, type CephState } from './ceph-safety'
 import { prepareAptCache, type AptCacheHook } from './apt-cache'
 import { SAFETY_SKIP, osdVerdict, osdNames, monVerdict, annotatePlanSafety, withoutSafetyNote } from './ceph-checks'
 import { type PolicyLoad, type Policy, guestPolicy, nodePolicy, effectiveUpgrade } from './policy'
 import { shortReason } from '../redact-addresses'
-import { readInventory, findSelfGuest, selfVmidOf, type InventoryResult } from './inventory'
+import { readInventory, findSelfGuest, selfVmidOf, type InventoryOptions, type InventoryResult } from './inventory'
 import { buildPlan, detailKey, DETAIL, orderNodes } from './planner'
 import { guestPolicyRefusal, nodePolicyRefusal, immovableReason, inPlaceAllowed, newestKernel, nodeRebootNeeded, parseQuorumTool, QUORUM_VOTES_COMMAND, rebootQuorumGate, SELF_GUEST_WORDS, type HaRule, type QuorumVotes } from './reboots'
 import {
@@ -47,15 +47,22 @@ import {
 import { hasIgnoreTag } from '../guest-guard'
 import { homeGuards } from './guards'
 import { LOOK_INSIDE_WORDS, lookInsideList, lookInsideReason } from './look-inside'
+import { refreshLists } from './refresh'
+import { FRESH_MS, isFresh } from './pool'
 import {
   buildSelectedPlan, parseTargetId, packagesOf, composeKeyOf, DEPENDS_ON, MAX_SELECTION, nodeGuarded, type GuardContext,
 } from './targets'
 import { handoffNodeOf, handoffTag, readHandoff, selfGuestScript, selfNodeRebootScript, startHandoff } from './handoff'
-import { type AppEnv, APPROVAL_ID, runAppStep } from './apps'
+import { type AppEnv, APPROVAL_ID, runAppStep, restoreApp } from './apps'
+import { selfMayUpdate } from './self-apps'
+import { registerLongJob, endLongJob } from '../long-jobs'
 import { ActiveJobError, TERMINAL, jobView, stepView, type JobRecord, type StepRecord, type UpdatesStore } from './store'
 import type { UpdatesJobStatus } from './types'
 import type { NotifyEventInput, Severity } from '../notify/types'
+import { leftLine, parseLeft, leftSentence, isBehind, splitHeld, type LeftBehind } from './behind'
 import { auditBy } from '../http/request-actor'
+import { itemLines } from './item-lines'
+import { isUpdatingItself, UPDATING_MESSAGE } from '../maintenance'
 
 export class PolicyRequiredError extends Error {
   constructor(detail?: string) {
@@ -116,6 +123,13 @@ export interface RunnerDeps {
   onInventory?: (r: InventoryResult) => void
   /** Called once after a job reaches done, failed or cancelled and its lock is released. */
   onJobFinished?: () => void
+  /**
+   * The last inventory read of this cluster (the API's cache). A preflight takes every guest read less than 15 minutes ago
+   * from it instead of asking again, so a run straight after a check, or after a cancel, goes to the machines it touches.
+   */
+  cachedInventory?: () => UpdatesInventory | null
+  /** Some machines were read again on their own (a guest a run just finished, the machines a run touched): merged into the cache and pushed to the page. */
+  onMachines?: (inv: UpdatesInventory) => void
   /** The notification bus (lib/notify). Without it, nothing is announced. */
   publish?:   (e: NotifyEventInput) => Promise<void>
   log?:       (msg: string, level?: 'warn' | 'error') => void
@@ -204,6 +218,7 @@ export class UpdatesRunner {
   private timing: RunnerTiming
   private driving: Promise<void> = Promise.resolve()
   private cancelRequested = new Set<string>()
+  private pausedTold = new Map<string, string>()
   /** Plan hashes a manual run was confirmed against, and what to do once it runs, by job id (see plan-hash.ts). */
   private expectedHash = new Map<string, { hash: string; actor?: string }>()
   private onRunning = new Map<string, (jobId: string) => Promise<void> | void>()
@@ -245,6 +260,8 @@ export class UpdatesRunner {
 
   async start(mode: 'run' | 'dry-run', trigger: 'manual' | 'schedule' = 'manual', actor?: string, scope: 'all' | 'guests' = 'all',
               approvals: string[] = [], selection?: string[], opts: StartOptions = {}): Promise<JobRecord> {
+    // HyperProx is switching to a new release: a run started now would be cut off by the restart (lib/maintenance.ts).
+    if (isUpdatingItself()) throw new JobStateError(UPDATING_MESSAGE)
     // A scheduled run has nobody to approve anything: only `auto` apps go in. Nor does it choose targets.
     if (trigger === 'schedule') { approvals = []; selection = undefined }
     if (selection) {
@@ -796,18 +813,29 @@ export class UpdatesRunner {
     const chosenGuests = new Set(chosen ? chosen.flatMap(t => ('vmid' in t ? [t.vmid] : [])) : [])
     // Guests whose compose projects were chosen are read as projects again, wherever the policy stands on docker.
     const composeFor = new Set(chosen ? chosen.flatMap(t => (t.kind === 'compose' ? [t.vmid] : [])) : [])
-    const readInv = () => this.inventory(policy, composeFor.size ? composeFor : undefined)
+    // A run that only updates programs a plug-in installed (apps and their config fixes) looks at those guests and their
+    // nodes only: no cluster-wide read, no apt refresh, no Ceph, holds or pin checks. Nothing it does touches them.
+    const appOnly = !!chosen && chosen.length > 0 && chosen.every(t => t.kind === 'app' || t.kind === 'app-fix')
+    // Guests read in the last 15 minutes (by the daily check, or by the run before this one) are not asked again; the ones
+    // this run is about to touch are re-read after their lists refresh. Never for a run of programs only.
+    const readInv = (extra: { force?: Set<number>; carryExtras?: boolean } = {}) =>
+      this.inventory(policy, composeFor.size ? composeFor : undefined, appOnly ? chosenGuests : undefined,
+        appOnly ? undefined : { reuse: { inv: this.deps.cachedInventory?.() ?? null, force: new Set([...(extra.force ?? []), ...composeFor]) }, carryExtras: extra.carryExtras })
     const makePlan = (inv: InventoryResult, extra: { policyNote?: string }) => selection
       ? buildSelectedPlan(inv.inventory, policy, { ...this.planContext(inv, policy, { ...extra, ...appPlan }), ...guards, selection })
       : buildPlan(inv.inventory, policy, this.planContext(inv, policy, { ...extra, scope, ...appPlan }))
     const load = this.deps.loadPolicy()
     const policy = load.policy
     const policyNote = load.loaded ? undefined : `${load.error ?? 'No policy file'} — this plan uses the built-in safe defaults.`
-    const [preStep] = await this.store.addSteps(jobId, [{ seq: 1, target: 'cluster', action: 'preflight', detail: 'quorum, Ceph health, HA, nodes reachable, free space, holds and pin' }])
+    const names = appOnly ? await this.guestMap().catch(() => new Map<number, GuestListing>()) : null
+    const where = appOnly ? [...chosenGuests].map(v => names?.get(v)?.name ?? String(v)).join(', ') : ''
+    const [preStep] = await this.store.addSteps(jobId, [{ seq: 1, target: appOnly ? [...chosenGuests].join(',') : 'cluster', action: 'preflight',
+      detail: appOnly ? `Checking the ${where} ${chosenGuests.size > 1 ? 'guests' : 'container'}…` : 'quorum, Ceph health, HA, nodes reachable, free space, holds and pin' }])
 
     const box: { inv: InventoryResult | null } = { inv: null }
     const pre = await this.runStep(jobId, preStep, async () => {
       box.inv = await readInv()
+      if (appOnly) return this.appOnlyPreflight(box.inv, chosenGuests)
       // Chosen targets: the per-node gates cover the nodes it will act on and can (a node it cannot act on is refused
       // in the plan, with the reason, instead of stopping the run for every other target).
       const facts = box.inv.facts
@@ -848,27 +876,35 @@ export class UpdatesRunner {
     if (pre.status !== 'ok') return void await this.finish(jobId, 'failed', `Preflight stopped the run before anything changed: ${pre.reason}`)
     if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
 
-    const [refresh] = await this.store.addSteps(jobId, [{ seq: 2, target: 'cluster', action: 'refresh', detail: 'apt update on every node and managed guest, then re-read' }])
+    const [refresh] = await this.store.addSteps(jobId, [{ seq: 2, target: 'cluster', action: 'refresh', detail: appOnly ? 'No package lists to refresh: only a program is updated' : 'apt update on every node and managed guest, then re-read' }])
     const ref = await this.runStep(jobId, refresh, async (log) => {
-      const lines: string[] = []
-      if (scope === 'all') {
-        for (const n of box.inv!.inventory.nodes.filter(x => x.online && (allNodes || chosenNodes.has(x.node)))) {
-          await this.exec.nodeAptRefresh(n.node)
-          log(`${n.node}: apt update done`)
-        }
-      }
+      // The guests were just read, with their apps, by the check above: nothing is read again.
+      if (appOnly) return { status: 'ok', output: 'not needed: only a program is updated, so no apt lists change' }
+      const inv0 = box.inv!.inventory
       const listing = await this.guestMap()
-      const managed = box.inv!.inventory.guests.filter(g => g.managed && guestPolicy(policy, g.vmid).apt && (!chosen || chosenGuests.has(g.vmid)))
-      for (let i = 0; i < managed.length; i += policy.batchSize) {
-        await Promise.all(managed.slice(i, i + policy.batchSize).map(async g => {
-          const ref = listing.get(g.vmid)
-          if (!ref) return
-          const r = await this.exec.guestExec(ref, GUEST_REFRESH_SCRIPT, undefined, 10 * 60_000).catch(e => ({ code: -1, output: String(e.message), timedOut: false }))
-          // A guest whose lists did not refresh is planned from the old ones, and says so.
-          if (r.code !== 0) lines.push(`${g.vmid}: apt update failed (${tail(r.output, 200).trim()})`)
-        }))
-      }
-      box.inv = await readInv()
+      const nodes = scope === 'all' ? inv0.nodes.filter(x => x.online && (allNodes || chosenNodes.has(x.node))).map(x => x.node) : []
+      const managed = inv0.guests.filter(g => g.managed && guestPolicy(policy, g.vmid).apt && (!chosen || chosenGuests.has(g.vmid)))
+      const refs = managed.map(g => listing.get(g.vmid)).filter((g): g is GuestListing => !!g)
+      const t0 = this.exec.now()
+      const res = await refreshLists(this.exec, {
+        nodes, guests: refs, inv: inv0,
+        stop: () => this.cancelRequested.has(jobId),
+        onMachine: e => {
+          if (e.state === 'doing') log(`${e.name}: apt update…`)
+          else if (e.state === 'done') log(`${e.name}: apt update done${e.ms !== undefined ? ` (${Math.max(1, Math.round(e.ms / 1000))} s)` : ''}`)
+          else if (e.state === 'failed') log(`${e.name}: apt update failed (${e.reason ?? 'no reason'})`)
+          else if (e.reason !== 'not running') log(`${e.name}: lists are ${e.reason}, left as they are`)
+        },
+      })
+      // A node whose lists cannot be refreshed stops the run, as before. A guest's is planned from the old lists, and says so.
+      const nodeFail = res.failed.find(f => f.key.startsWith('node:'))
+      if (nodeFail) throw new Error(`${nodeFail.key.slice(5)}: ${nodeFail.reason}`)
+      const lines = res.failed.map(f => `${f.key.slice(6)}: ${f.reason}`)
+      // Only the machines whose lists just changed are read again, and without their apps and compose projects (nothing
+      // there changes with apt update); everything else keeps the read it has.
+      const again = new Set(res.refreshed.filter(k => k.startsWith('guest:')).map(k => Number(k.slice(6))))
+      box.inv = await readInv({ force: again, carryExtras: true })
+      log(`lists refreshed on ${res.refreshed.length}, ${res.skipped.length} left as they were, read again in ${Math.round((this.exec.now() - t0) / 1000)} s`)
       return { status: 'ok', output: lines.join('\n') || 'all lists refreshed' }
     })
     if (ref.status !== 'ok') return void await this.finish(jobId, 'failed', `Refreshing package lists failed: ${ref.reason}`)
@@ -1010,6 +1046,18 @@ export class UpdatesRunner {
     }
 
     if (!await this.stillRunning(jobId)) return
+    // A run of chosen targets otherwise ends by itself with its failed item in the report. An app that failed after
+    // this run snapshotted its guest is the exception: the job waits, paused, so the rollback to that snapshot is
+    // offered (rollbackGuest) instead of the run looking finished. Nothing is rolled back unasked.
+    if (items.active) {
+      const failedApps = new Set<string>()
+      for (const s of await this.store.getSteps(jobId)) {
+        if ((s.action === 'app' || s.action === 'app-config') && s.status === 'failed' && await this.snapshotOf(jobId, s.target)) failedApps.add(s.target)
+      }
+      if (failedApps.size) {
+        return this.pause(jobId, `The app update failed in ${[...failedApps].join(', ')}. Nothing was rolled back: the snapshot taken before it is kept. Roll the guest back to it from the failed step, or press Cancel to leave it as it is.`)
+      }
+    }
     await this.finish(jobId, 'done', undefined, undefined, ['running'])
   }
 
@@ -1067,7 +1115,7 @@ export class UpdatesRunner {
             snapshot = name
             return { status: 'ok', output: `snapshot ${name}` }
           }
-          case 'apt':    return this.guestApt(guest, policy, log, snapshot)
+          case 'apt':    return (step.detail ?? '').startsWith(DETAIL.stoppedApt) ? this.guestStoppedApt(guest, policy, log, snapshot) : this.guestApt(guest, policy, log, snapshot)
           case 'apt-packages': return this.guestPackages(guest, policy, packagesOf(step.detail), log, snapshot)
           case 'docker': {
             // A chosen compose project: only that one, by its name and every config file Docker lists for it now
@@ -1109,6 +1157,32 @@ export class UpdatesRunner {
       if (out.status === 'failed') return this.skipRest(steps, step)
     }
     if (guest && snapshot) await this.pruneSnapshots(guest)
+    // This guest's row is read again now, so the lists follow the run machine by machine. Not waited for.
+    if (guest) void this.rereadMachines([guest.vmid], [])
+  }
+
+  /**
+   * "Roll back to <old version>": put one app back on the version HyperProx kept (its old compose file and old image), and
+   * prove it healthy. Only on a person's request, never while a job runs, audited before it starts. Not a job: it is one
+   * guest's one service, and the answer comes back when it has been checked.
+   */
+  async restoreApp(vmid: number, provider: string, key: string, actor?: string): Promise<{ ok: boolean; message: string; output?: string; version?: string }> {
+    if (!this.deps.apps) throw new JobStateError('app updates are not available in this HyperProx')
+    if (await this.store.activeJob()) throw new JobStateError('Another update job is running. Wait for it to finish, then try again.')
+    const guest = (await this.guestMap()).get(vmid)
+    if (!guest) throw new JobStateError(`No guest ${vmid}`)
+    if (!guest.running) throw new JobStateError(`${guest.name} (${vmid}) is not running`)
+    const policy = this.deps.loadPolicy().policy
+    if (hasIgnoreTag(guest.tags)) throw new JobStateError('That guest is tagged hyperprox-ignore: left alone')
+    if (guestPolicy(policy, vmid).excluded) throw new JobStateError('That guest is excluded in the Updates policy: left alone')
+    const notInside = lookInsideReason(await lookInsideList(this.exec), guest)
+    if (notInside) throw new JobStateError(`${LOOK_INSIDE_WORDS[notInside]}: left alone`)
+    if (!selfMayUpdate(provider) && findSelfGuest(await this.exec.listGuests(), policy, this.deps.hostname)?.vmid === vmid) throw new JobStateError("That app is inside HyperProx's own container, which a run does not change")
+    await this.store.audit('updates.app.restore', String(vmid), { provider, key, ...auditBy(actor) })
+    const busy = `app-restore-${vmid}`
+    try { registerLongJob({ id: busy, owner: 'updates', label: `Putting an app back on its earlier version in guest ${vmid}`, detached: false }) } catch { /* the marker is a courtesy to deploys */ }
+    try { return await restoreApp(this.deps.apps, this.exec, guest, provider, key, line => this.log(line)) }
+    finally { try { endLongJob(busy) } catch { /* ignore */ } }
   }
 
   /** The hp-upd-* snapshot this job took of `target`, if it took one. */
@@ -1315,13 +1389,69 @@ export class UpdatesRunner {
       if (left.length) return { status: 'failed', reason: `upgraded, but apt still offers ${left.length} package${left.length === 1 ? '' : 's'}: ${left.map(p => p.name).join(', ')}${snapshot ? ` (snapshot ${snapshot})` : ''}`, output: tail(r.output + '\nstill offered:\n' + left.map(p => `${p.name} ${p.from ?? ''} -> ${p.to}`).join('\n')) }
       log('read-back: nothing left to upgrade (held and kept-back packages untouched)')
     }
+    // What the guest still has after the upgrade, said in the report: kept back or held (a guest cannot tell them apart).
+    let leftNote = ''
+    try {
+      const again = await this.exec.guestExec(guest, GUEST_PENDING_SCRIPT, undefined, 120_000)
+      if (again.code === 0) {
+        const pg = parseGuestPending(again.output)
+        const l = { heldByPolicy: [] as string[], keptBack: [...new Set(pg.keptBack)].sort(), pending: pg.pending.map(p => p.name).sort() }
+        if (l.keptBack.length || l.pending.length) leftNote = `\n${leftLine(l)}`
+      }
+    } catch { /* the report simply has no left-behind line for this guest */ }
     const wantsReboot = /HP_REBOOT_REQUIRED/.test(r.output)
     if (!(guest.type === 'qemu' && wantsReboot && guestPolicy(policy, guest.vmid).reboot === 'if-required')) {
-      return { status: 'ok', output: tail(r.output) + (wantsReboot ? '\n(reboot requested by the guest; policy does not reboot it)' : '') }
+      return { status: 'ok', output: tail(r.output) + leftNote + (wantsReboot ? '\n(reboot requested by the guest; policy does not reboot it)' : '') }
     }
     const reboot = await this.rebootGuest(guest, log)
     if (!reboot.ok) return { status: 'failed', reason: `upgraded, but the reboot failed: ${reboot.reason}`, output: tail(r.output) }
-    return { status: 'ok', output: tail(r.output) + '\nrebooted: ' + reboot.reason }
+    return { status: 'ok', output: tail(r.output) + leftNote + '\nrebooted: ' + reboot.reason }
+  }
+
+  /**
+   * "Update while stopped": start the guest, upgrade it, shut it down again. The policy is checked again now: a guest
+   * that is "never start", or no longer opted in, is not started. A guest found running is upgraded and left running.
+   * HA guests go through ha-manager (its desired state returns to stopped), others through pct/qm. The shutdown is
+   * attempted even when the upgrade failed, and a guest that cannot be shut down is reported loudly.
+   */
+  private async guestStoppedApt(guest: GuestListing, policy: Policy, log: LineSink, snapshot: string | null): Promise<Outcome> {
+    const pol = guestPolicy(policy, guest.vmid)
+    if (pol.neverStart) return { status: 'skipped', reason: 'the policy says never start this guest' }
+    if (!pol.updateWhileStopped) return { status: 'skipped', reason: 'the policy no longer allows updating this guest while it is stopped' }
+    const noReboot: Policy = { ...policy, guests: { ...policy.guests, [String(guest.vmid)]: { ...policy.guests[String(guest.vmid)], reboot: 'never' } } }
+    const now = (await this.exec.listGuests()).find(g => g.vmid === guest.vmid)
+    if (!now) return { status: 'failed', reason: `guest ${guest.vmid} is no longer in the cluster` }
+    if (now.running) {
+      log('it is running now: updated in place and left running')
+      await this.exec.guestExec(now, GUEST_REFRESH_SCRIPT, undefined, 10 * 60_000).catch(() => undefined)
+      return this.guestApt(now, noReboot, log, snapshot)
+    }
+    const sid = `${now.type === 'lxc' ? 'ct' : 'vm'}:${now.vmid}`
+    const ha = (await this.exec.haResources()).includes(sid)
+    const isUp = async () => (await this.exec.listGuests()).some(g => g.vmid === now.vmid && g.running)
+    log(`starting ${sid}${ha ? ' through ha-manager' : ''}`)
+    await this.mustExec(now.node, ha ? haSetState(sid, 'started') : `${now.type === 'qemu' ? 'qm' : 'pct'} start ${now.vmid}`, log)
+    let result: Outcome
+    try {
+      const up = await this.waitFor(async () => (await this.exec.guestExec(now, 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0, this.timing.guestBootMs)
+      if (!up) result = { status: 'failed', reason: `${sid} was started but did not answer in time${now.type === 'qemu' ? ' (is its guest agent installed?)' : ''}; it is being shut down again` }
+      else {
+        const r = await this.exec.guestExec(now, GUEST_REFRESH_SCRIPT, undefined, 10 * 60_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false }))
+        if (r.code !== 0) log(`apt update failed (${tail(r.output, 200).trim()}); upgrading from the lists it has`)
+        result = await this.guestApt(now, noReboot, log, snapshot)
+      }
+    } catch (e: any) {
+      result = { status: 'failed', reason: `${e?.message ?? e}` }
+    }
+    log(`shutting ${sid} down again`)
+    let down = false
+    try {
+      if (ha) await this.mustExec(now.node, haSetState(sid, 'stopped'), log)
+      else await this.mustExec(now.node, `${now.type === 'qemu' ? 'qm' : 'pct'} shutdown ${now.vmid} --timeout 180`, log)
+      down = await this.waitFor(async () => !(await isUp()), this.timing.guestBootMs)
+    } catch { down = false }
+    if (!down) return { status: 'failed', reason: `${result.status === 'ok' ? 'updated, but ' : ''}${sid} could NOT be shut down again and is still running: stop it by hand`, output: result.output }
+    return result.status === 'ok' ? { ...result, output: `${result.output ?? ''}\nshut down again` } : result
   }
 
   /** HA-managed guests go through ha-manager, never qm/pct: the HA stack owns their state. */
@@ -1619,7 +1749,7 @@ export class UpdatesRunner {
     if (!after.ok) return { status: 'failed', reason: `after the upgrade: ${after.reason} — not repaired; a person must look`, output: tail(said + r.output) }
     const kern = guardedNode ? kernelsChanged(before, afterFacts) : ''
     if (kern) return { status: 'failed', reason: `after the upgrade: ${kern} — not repaired; a person must look`, output: tail(said + r.output) }
-    if (!this.remote) return { status: 'ok', output: tail(said + r.output) }
+    if (!this.remote) return { status: 'ok', output: tail(said + r.output) + await this.leftBehindNote(node, verb, afterFacts, policy) }
 
     // Read-back (remote): every package where apt said it would land, held packages still held, the API answering.
     // The reason (which reaches the pause, the audit log and notifications) names packages only; versions and
@@ -1638,8 +1768,28 @@ export class UpdatesRunner {
     const reboot = this.rebootNeeded(afterFacts) ? ` A reboot is needed (${afterFacts.runningKernel ?? 'unknown'} is running); HyperProx does not reboot this node on its own.` : ''
     if (reboot) this.rebootPending.add(node)
     if (words.length) return { status: 'failed', reason: shortReason(`read-back after apt-get ${verb}: ${words.join('; ')}`, 400), output: tail(said + r.output + '\nread-back:\n' + details.join('\n')) }
-    return { status: 'ok', output: tail(said + r.output) + `\nread-back: ${changes.length} package${changes.length === 1 ? '' : 's'} at the expected versions; holds and pin unchanged.${reboot}` }
+    return { status: 'ok', output: tail(said + r.output) + `\nread-back: ${changes.length} package${changes.length === 1 ? '' : 's'} at the expected versions; holds and pin unchanged.${reboot}` + await this.leftBehindNote(node, verb, afterFacts, policy) }
   }
+
+  /**
+   * After a node upgrade: what apt would still do (a second simulation, read-only), as a marker line the report reads.
+   * Held-by-policy packages are named but are not "behind"; kept-back and still-pending ones are.
+   */
+  private async leftBehindNote(node: string, verb: 'upgrade' | 'dist-upgrade', facts: NodeFacts, policy: Policy): Promise<string> {
+    try {
+      const sim = await this.exec.nodeExec(node, nodeSimulateCommand(verb), undefined, 10 * 60_000)
+      const parsed = sim.code === 0 ? parseAptSimulation(sim.output) : null
+      if (!parsed?.changes) return '\nleft behind: could not be checked after the upgrade'
+      const pol = nodePolicy(policy, node)
+      const guarded = Boolean(pol.requireHolds.length || pol.requirePin || facts.pinned || facts.holds.some(isGuardedKernelPackage))
+      const o = { held: facts.holds, requireHolds: pol.requireHolds, guarded }
+      const pend = splitHeld(parsed.changes.filter(c => c.action !== 'remove').map(c => c.name), o)
+      const kept = splitHeld(parsed.keptBack, o)
+      const line = { heldByPolicy: [...new Set([...pend.heldByPolicy, ...kept.heldByPolicy])].sort(), keptBack: kept.behind, pending: pend.behind }
+      return line.heldByPolicy.length || line.keptBack.length || line.pending.length ? `\n${leftLine(line)}` : '\nleft behind: nothing'
+    } catch (e: any) { return `\nleft behind: could not be checked (${e?.message ?? e})` }
+  }
+
 
   private rebootNeeded(f: NodeFacts): boolean { return nodeRebootNeeded(f) }
 
@@ -2088,6 +2238,9 @@ export class UpdatesRunner {
     if (!await this.transition(jobId, ['running'], { status: 'paused', pauseReason: reason })) return
     await this.store.audit('updates.job.paused', jobId, { reason })
     const steps = await this.store.getSteps(jobId)
+    // One message per pause: the same reason on the same job is not announced again.
+    if (this.pausedTold.get(jobId) === reason) return
+    this.pausedTold.set(jobId, reason)
     await this.announce({
       type: 'updates.job.paused', severity: reportSeverity('paused', steps), title: 'Updates paused',
       lines: [`${reason.replace(/\.$/, '')}.`, 'Resume or cancel it on the Updates page.'],
@@ -2098,13 +2251,42 @@ export class UpdatesRunner {
     await this.finish(jobId, 'cancelled', 'Cancelled')
   }
 
+  /**
+   * Read some machines again on their own and hand the rows to the cache (which pushes them to the page). Best effort and
+   * read-only: a failure here never touches a run, and the next check fixes what it missed.
+   */
+  async rereadMachines(guestIds: number[], nodes: string[]): Promise<void> {
+    if (!this.deps.onMachines || (!guestIds.length && !nodes.length)) return
+    try {
+      const policy = this.deps.loadPolicy().policy
+      const base = { rebootPending: this.rebootPending, hostname: this.deps.hostname, apps: this.deps.apps, ...this.inventoryOptions() }
+      const r = await readInventory(this.exec, policy, {
+        ...base,
+        ...(guestIds.length ? { onlyGuests: new Set(guestIds) } : { noGuests: true }),
+        onlyNodes: new Set(nodes),
+        reuse: { inv: this.deps.cachedInventory?.() ?? null, maxAgeMs: 0 },
+      })
+      this.deps.onMachines(r.inventory)
+    } catch (e: any) { this.deps.log?.(`[updates] could not read the machines again: ${e?.message ?? e}`, 'warn') }
+  }
+
+  /** The machines a job acted on (a step of theirs ran, or failed), read again. */
+  private async rereadTouched(jobId: string): Promise<void> {
+    try {
+      const steps = (await this.store.getSteps(jobId)).filter(x => ['ok', 'failed', 'running'].includes(x.status) && x.action !== 'preflight' && x.action !== 'refresh')
+      const guests = [...new Set(steps.filter(x => /^\d+$/.test(x.target)).map(x => Number(x.target)))]
+      const nodes = [...new Set(steps.filter(x => !/^\d+$/.test(x.target) && x.target !== 'cluster').map(x => x.target))]
+      await this.rereadMachines(guests, nodes)
+    } catch (e: any) { this.deps.log?.(`[updates] could not work out what to read again: ${e?.message ?? e}`, 'warn') }
+  }
+
   /** Null when the job was no longer in one of `from` (someone else finished or moved it first). */
   private async finish(jobId: string, status: 'done' | 'failed' | 'cancelled', reason?: string, report?: UpdatesReport,
                        from: UpdatesJobStatus[] = NOT_FINISHED): Promise<JobRecord | null> {
     const claimed = await this.store.transitionJob(jobId, from, { status, finishedAt: new Date(this.exec.now()), pauseReason: status === 'done' ? null : (reason ?? null) })
     if (!claimed) return null
     this.cancelRequested.delete(jobId)
-    this.expectedHash.delete(jobId); this.onRunning.delete(jobId)
+    this.expectedHash.delete(jobId); this.onRunning.delete(jobId); this.pausedTold.delete(jobId)
     for (const s of await this.store.getSteps(jobId)) {
       if (s.status === 'pending') await this.setStep(s, { status: 'skipped', reason: status === 'cancelled' ? 'cancelled' : 'the run stopped before this step' })
     }
@@ -2112,6 +2294,9 @@ export class UpdatesRunner {
     const job = await this.setJob(jobId, { report: rep })
     await this.store.releaseLock(jobId)
     try { this.deps.onJobFinished?.() } catch (e: any) { this.deps.log?.(`[updates] after-job hook: ${e?.message ?? e}`, 'warn') }
+    // However the run ended (finished, failed, cancelled), the machines it touched are read again, so the lists are never
+    // the copy from before it. Only those machines, in parallel; not waited for.
+    void this.rereadTouched(jobId)
     this.runStartedAt.delete(jobId)
     this.cephKnown.delete(jobId)
     const steps = await this.store.getSteps(jobId)
@@ -2126,7 +2311,13 @@ export class UpdatesRunner {
     await this.announce({
       type: 'updates.job.finished', severity, title,
       lines: [
-        `${count('ok')} steps ok, ${count('skipped')} skipped, ${count('failed')} failed.`,
+        // Items (a guest, a node, one app) when the run has them: counted and named, with the reason for each that failed.
+        // Steps only for a run without items.
+        ...(rep.items?.length ? itemLines(rep.items) : [
+          `${count('ok')} steps ok, ${count('skipped')} skipped, ${count('failed')} failed.`,
+          ...(rep.changed.length ? [`Updated: ${rep.changed.map(c => `${c.target} (${c.packages})`).join(', ')}.`] : ['Nothing was updated.']),
+        ]),
+        ...(rep.leftBehind ?? []).map(l => isBehind(l) ? `Still behind: ${leftSentence(l)}.` : `Held by policy, not behind: ${l.target} (${l.heldByPolicy.join(', ')}).`),
         ...safety.map(x => `${x.target}: ${withoutSafetyNote(x.detail) || x.action} ${x.reason}`),
         ...(reason && status !== 'done' ? [`${reason.replace(/\.$/, '')}.`] : []),
         ...(rep.rebootsPending.length ? [`Reboot pending: ${rep.rebootsPending.join(', ')}.`] : []),
@@ -2143,6 +2334,13 @@ export class UpdatesRunner {
       if (s.action === 'self' && detailKey(s) !== DETAIL.selfGuest) continue
       changed.set(s.target, (changed.get(s.target) ?? 0) + n)
     }
+    const left = new Map<string, LeftBehind>()
+    for (const s of steps.filter(x => x.status === 'ok' && ['apt', 'node-upgrade', 'node-packages', 'apt-packages'].includes(x.action))) {
+      const l = parseLeft(s.target, s.output)
+      if (l) left.set(s.target, l)
+    }
+    const leftBehind = [...left.values()]
+    const behindNow = leftBehind.filter(isBehind)
     const skipped = steps.filter(s => s.status === 'skipped' && s.reason).map(s => ({ target: s.target, reason: `${s.action}: ${s.reason}` }))
     const count = (st: string) => steps.filter(s => s.status === st).length
     const pending = [...this.rebootPending].sort()
@@ -2158,7 +2356,10 @@ export class UpdatesRunner {
       summary: `${head}: ${count('ok')} ok, ${count('skipped')} skipped, ${count('failed')} failed.` +
         (reason && status !== 'done' ? ` ${reason}.` : '') +
         (safety.length ? ` Skipped for safety, nothing restarted: ${safety.map(s => `${withoutSafetyNote(s.detail) || s.action} on ${s.target}`).join(', ')}.` : '') +
-        (pending.length ? ` Reboot pending: ${pending.join(', ')}.` : ''),
+        (pending.length ? ` Reboot pending: ${pending.join(', ')}.` : '') +
+        (behindNow.length ? ` Still behind after the run: ${behindNow.map(leftSentence).join(' | ')}.` : '') +
+        (leftBehind.length > behindNow.length ? ` Held by policy, not behind: ${leftBehind.filter(l => !isBehind(l)).map(l => `${l.target} (${l.heldByPolicy.join(', ')})`).join(', ')}.` : ''),
+      ...(leftBehind.length ? { leftBehind } : {}),
       changed: [...changed].map(([target, packages]) => ({ target, packages })),
       skipped,
       rebootsPending: pending,
@@ -2305,16 +2506,35 @@ export class UpdatesRunner {
     return new Map((await this.exec.listGuests()).map(g => [g.vmid, g]))
   }
 
-  private async inventory(policy: Policy, composeFor?: Set<number>): Promise<InventoryResult> {
+  /**
+   * The check before a run that only updates programs: each guest was read and answers, is running, and has no read
+   * error. The plug-in's own pre-flight (disk space, health, who is using it) is part of the app's read and the plan.
+   * Quorum and HA are asked (two quick questions); nothing else of the cluster is.
+   */
+  private async appOnlyPreflight(r: InventoryResult, guests: Set<number>): Promise<{ status: 'ok'; output: string } | { status: 'failed'; reason: string }> {
+    const bad: string[] = []
+    for (const v of guests) {
+      const g = r.inventory.guests.find(x => x.vmid === v)
+      if (!g) bad.push(`${v}: not found on this cluster`)
+      else if (!g.running) bad.push(`${v} (${g.name}) is not running`)
+      else if (g.error) bad.push(`${v} (${g.name}): ${g.error}`)
+    }
+    const [qa, ...ha] = await quorumHaGates(this.exec, this.remote)
+    for (const x of [qa, ...ha]) if (!x.ok) bad.push(x.reason)
+    return bad.length ? { status: 'failed', reason: bad.join('; ') } : { status: 'ok', output: `${[...guests].join(', ')} answered; ${qa.reason}` }
+  }
+
+  private async inventory(policy: Policy, composeFor?: Set<number>, onlyGuests?: Set<number>, more: Partial<InventoryOptions> = {}): Promise<InventoryResult> {
     const opts = this.inventoryOptions()
     if (composeFor) opts.discoverCompose = composeFor
-    const r = await readInventory(this.exec, policy, { rebootPending: this.rebootPending, hostname: this.deps.hostname, apps: this.deps.apps, ...opts })
+    if (onlyGuests) opts.onlyGuests = onlyGuests
+    const r = await readInventory(this.exec, policy, { rebootPending: this.rebootPending, hostname: this.deps.hostname, apps: this.deps.apps, ...opts, ...more })
     this.deps.onInventory?.(r)
     return r
   }
 
   /** How this cluster's inventory is read: home as always; a remote through apt's simulation, with backups. */
-  inventoryOptions(): { noSelf?: boolean; nodePreview?: 'apt-simulation'; backups?: boolean; noSnapshotAck?: boolean; apps?: undefined; discoverCompose?: 'policy' | 'all' | Set<number> } {
+  inventoryOptions(): { noSelf?: boolean; nodePreview?: 'apt-simulation'; backups?: boolean; noSnapshotAck?: boolean; apps?: undefined; discoverCompose?: 'policy' | 'all' | Set<number>; onlyGuests?: Set<number> } {
     const compose = this.deps.discoverCompose ? { discoverCompose: 'policy' as const } : {}
     return this.remote ? { noSelf: true, nodePreview: 'apt-simulation', backups: true, noSnapshotAck: true, apps: undefined, ...compose } : compose
   }

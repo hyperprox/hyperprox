@@ -9,6 +9,24 @@ extra for when you want a reading right away. Behind the page, HyperProx reads t
 with every open page for 3 seconds after it finishes (a slow reading is shared while it runs, and given up after 45
 seconds), so extra tabs do not cost Sonarr and Radarr extra requests. The page remembers the tab you last used.
 
+**What it can do**
+- Find another copy of a stuck or failed download: blocklist the release and search again.
+- Retry a blocked import, and match files by name when they carry no season or episode.
+- Swap single episodes for a season pack.
+- Fix every stalled download at once.
+- Clear a finished download from the list, or clear all the finished ones.
+- Move a download to the top of the queue.
+- Remove a download and say why: try a different copy, stop looking for it, or just remove the download.
+- Remove downloads in qBittorrent that none of your apps own.
+- Find a better or faster copy, or download a release anyway when it was refused.
+- Approve or decline Seerr requests.
+- Sort new requests, and your existing library, into your own folders, with a preview and an undo.
+- Search weekly for missing TV, films and music, and give up after a number of weeks you choose.
+- Refresh the Live TV guide, or restart a failed channel stream.
+- Put the VPN's forwarded port into qBittorrent, reconnect the VPN, or restart qBittorrent.
+- Show how far each VPN server is and switch the VPN to another server or provider, putting the old one back if the new one does not work.
+- Alert you when the VPN has been down, or its port wrong, for ten minutes, and again when it is fixed.
+
 - **One summary, in plain words.** For example: "56 shows · 3 films · 15 downloading now · 9.2 MB/s · 1 stuck". It counts
   shows, films and (with Lidarr) artists, never episodes, queue rows or torrents: a season pack, or twenty single
   episodes of one show, is one show. "Downloading now" is the shows, films and artists that are moving right now, the
@@ -37,9 +55,9 @@ seconds), so extra tabs do not cost Sonarr and Radarr extra requests. The page r
   state are only under that file's **Technical details**.
 - **One ⋯ menu per row** (admins): **Fix** (only when something is wrong), **Find better copy** (for a single download:
   the release search described further down), **Move to top** (torrents, when the qBittorrent address is saved) and
-  **Remove** (it asks first, listing exactly which downloads go, with a "Blocklist this release" box that is off). A
-  finished download gets **Clear from queue** instead of Fix and Remove. On a show or an artist the menu works on all of
-  its downloads at once.
+  **Remove…** (on every row; it opens a short sheet of three choices, described below). A finished download also gets
+  **Clear from queue**. On a show or an artist the menu works on all of its downloads at once. Every "Needs you" card has
+  **Remove…** beside **Fix**, and the little button that clears a result message says **Hide**: it only hides the message.
 
 - **Every download, not 200 rows.** HyperProx reads every page of the Sonarr and Radarr queues. Sonarr
   lists a queue row for each episode, so a 23-episode season pack arrives as 23 rows. HyperProx folds the
@@ -105,8 +123,20 @@ use them. The result shows right under the buttons, and the queue refreshes itse
   does this for each of its downloads that still has a problem; the server reads the queue fresh and checks each one
   first, so one that has cleared up or finished since is left alone and named. A download Sonarr or Radarr never matched
   to an episode or movie is skipped, because there is nothing to search for; use Remove.
-- **Remove.** The same removal with a "Blocklist this release" box (off by default) and no search. On a show or an
-  artist it removes all of that item's downloads, at most 50 at a time.
+- **Remove…** (every download, on Needs you, in the ⋯ menu and on every row). Opens a small sheet with three plain choices;
+  each one shows a confirm message first and lists exactly which downloads it found:
+  - **Try a different copy.** Removes the download, blocks that release and lets Sonarr, Radarr or Lidarr search again.
+  - **Remove and stop looking** (you changed your mind). Removes the download, blocks the release and sets the episode,
+    film or album to not monitored, so the app stops wanting it. HyperProx reads it back to check it shows as not
+    monitored. For a season pack that is every episode the pack covered. Files already in your library are **not** deleted.
+  - **Just remove the download.** Removes it from the download client only, without blocking it, so it may be grabbed again.
+
+  It works on a show or an artist (all its downloads, at most 50 at a time) as well as on one download, and the
+  server checks each one is still in the queue before it acts. Afterwards it reads the queue and qBittorrent back and
+  says whether the download is really gone. Admin only, no API tokens, audited with the choice that was made.
+  Under **Downloading**, a folded list **Other downloads in qBittorrent** shows torrents that no app owns (and only when
+  every app answered, so nothing is listed by mistake). Each has a **Remove…** that removes the download from qBittorrent;
+  the server checks again that no app's queue lists it, nothing is blocked, and the files it downloaded stay on disk.
 - **Try the import again** (on a blocked or failed import, as part of Fix). Asks Sonarr or Radarr to check its downloads
   again and shows the import messages. If a message looks like a permissions problem, HyperProx adds a line of advice and
   nothing more: it does not change permissions. A wrong match just shows the message.
@@ -120,7 +150,7 @@ use them. The result shows right under the buttons, and the queue refreshes itse
   found; singles will be re-grabbed". Finished downloads waiting to import are left alone.
 - **Fix all stuck** (on Needs you, when two or more downloads are stalled). Get another copy for every stalled download.
   The confirm lists each one; any that stopped being stalled before you confirmed are skipped and named.
-- **Clear from queue** (on a done download; it replaces Fix and Remove, which are hidden for done downloads).
+- **Clear from queue** (on a done download; it sits beside Remove…).
   Removes it from the queue and the download client without blocklisting it and without searching: the same
   Remove, with the same confirm, admin-only rule and audit entry.
 - **Clear all done (N)** (at the top of Downloading). The same, for every done download at once. The confirm lists them.
@@ -330,8 +360,31 @@ shown to admins only; everyone else sees that it is hidden. Without Gluetun, the
     qBittorrent**;
   - qBittorrent is not using the VPN's network at all: the panel says so; this one is fixed in the stack's compose
     file, not from HyperProx.
-- **Switching region is not offered.** The region sits in the same settings file as your VPN login, and changing it
-  means recreating both containers, so it is left to you.
+- **Choosing the server.** Under the tunnel the panel lists the places your VPN provider offers with port
+  forwarding, nearest first, each with its measured round-trip time (three pings from the Arr Stack, the median) and the
+  one in use marked. It also shows the live tunnel's own time (a small fetch through it) and a short download test.
+  The list is Gluetun's own `servers.json`, so the names are exactly the ones Gluetun accepts. Results are kept for ten
+  minutes; **Re-measure** (admin) runs them again. The time is the distance to the server, not its speed: a nearby
+  server can still be slow. When the place in use is at least twice as far as the best one, a tip offers the better one.
+  **Switch** (admin, confirmed: "Downloads pause for about a minute") changes **only the one setting the place comes
+  from** in the stack's settings file, keeps a dated copy of the file next to it, recreates Gluetun and what shares its
+  network, waits for the tunnel and the forwarded port, puts the port into qBittorrent and reads it back. If that does
+  not hold within about two minutes, HyperProx puts the copy back and says so. The switch runs in the background and the
+  panel shows how it is going. It works when the compose file takes the place from a setting (the Catalogue's Arr Stack
+  does); if the place is written straight into the compose file, the panel says so and offers nothing. Your VPN login is
+  never read, shown or logged: the one place setting is the only line of the file that is touched.
+- **Choosing the provider.** The **Providers** tab lists every provider Gluetun knows. For the ones HyperProx has
+  checked against Gluetun's documentation (Private Internet Access, ProtonVPN, Perfect Privacy, PrivateVPN, Mullvad) it
+  shows the protocols (OpenVPN, WireGuard) and whether Gluetun can forward a port. **Only the first four can**; a provider
+  without one carries the warning "Slower torrents: no open port." The others are listed as "Switch not available yet".
+  To switch, an admin fills a short form for the provider's login (a username and password, or a WireGuard private key
+  and address). The login goes into the HyperProx vault and is never shown again; only the settings that provider needs
+  are written to the stack's settings file, with a dated copy kept first. The same checks and the same automatic
+  put-back apply (tunnel up, port forwarded and given to qBittorrent, within about three minutes). It needs a stack whose
+  compose file takes the provider, the login and the place from settings (the Catalogue's Arr Stack does; a hand-written
+  one that names its provider directly cannot be switched, and the panel says why). The protocol cannot change: a stack
+  set up for OpenVPN stays on OpenVPN. ProtonVPN over WireGuard with port forwarding is often the fastest choice (turn
+  on NAT-PMP when you create the WireGuard file at Proton); it is offered as an option, not pushed.
 - **An alert** goes out through your notification channels when the tunnel has been down, or the port has been wrong,
   for more than ten minutes, and one more when it is fixed. HyperProx checks every two minutes while it is unlocked,
   and remembers what it has announced across a restart, so it neither repeats an alert nor forgets the all-clear.
@@ -426,3 +479,7 @@ folder it belongs in, about a minute after it is added and usually before it dow
   its own folder. You see the list first; confirming it moves those shows, 20 a minute, and keeps graduating shows that
   finish later (checked every six hours) for as long as those two rules name the same folders. A show graduated once
   is never graduated again, so one you move back stays where you put it.
+
+## Updates
+
+The page has an **Updates** card for Sonarr, Radarr, Prowlarr, Lidarr, qBittorrent, gluetun, Seerr and FlareSolverr: installed version, newest version, the changelog (breaking changes highlighted) and an **Update** button per service. A service is updated alone: its new image is pulled first, the old image and the compose file are kept, then only that service is recreated and checked. gluetun's update also recreates what shares its connection (qBittorrent). **Update all** goes one service at a time and stops at the first failure. The Needs you section shows "N updates available". See [Updates inside every plug-in](../updates.md#updates-inside-every-plug-in).

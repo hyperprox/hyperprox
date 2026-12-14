@@ -39,7 +39,7 @@ test("matchRecipe normalises, suggests, and never matches prototype keys", () =>
 test("every wizard recipe has a health path, an expected status and a first-run kind", () => {
   const w = wizardRecipes()
   assert.deepEqual(w.map(r => r.id).sort(),
-    ["gitea", "homepage", "jellyfin", "nextcloud", "static-site", "uptime-kuma"])
+    ["gitea", "homepage", "nextcloud", "static-site", "uptime-kuma"])
   for (const r of w) {
     assert.ok(r.healthPath.startsWith("/"), r.id)
     assert.ok(r.expectStatus.length > 0, r.id)
@@ -51,8 +51,8 @@ test("every wizard recipe has a health path, an expected status and a first-run 
   for (const id of ["nginx-proxy-manager", "haproxy", "ollama", "tautulli", "grafana", "vaultwarden", "wordpress"]) assert.equal(findRecipe(id)!.wizard, false)
   // The wizard cannot hand a generated admin secret back yet, so no wizard recipe needs one.
   for (const r of w) assert.notEqual(r.firstRun.kind, "env-admin", r.id)
-  // 27, plus K3s (server and agent) and the package cache (apt-cacher-ng), then Home Assistant, Immich and Open WebUI.
-  assert.equal(CATALOGUE.length, 33)
+  // 27, plus K3s (server and agent) and the package cache (apt-cacher-ng), then Home Assistant, Immich and Open WebUI, then LLDAP, Authelia and Authentik.
+  assert.equal(CATALOGUE.length, 36)
 })
 
 test("env values reach the script quoted, in a private .env, and bad names are refused", () => {

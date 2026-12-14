@@ -25,6 +25,7 @@ import { HOME_ID, clusterRow } from '../clusters/registry'
 import { connectionKey } from '../pve-env'
 import type { GuardContext } from './targets'
 import type { AptCacheHook } from './apt-cache'
+import { FileInventorySnapshots, type InventorySnapshots } from './inventory-snapshot'
 
 export interface ClusterUpdates {
   ref:        UpdatesClusterRef
@@ -35,9 +36,12 @@ export interface ClusterUpdates {
   loadPolicy: () => PolicyLoad
   /** The inventory, read once and shared by the page's inventory and plan requests; per cluster. */
   /** `discover`: also look for compose projects in every guest (a person asked), not only where the policy turns docker on. */
-  inventory(refresh: boolean, discover?: boolean): Promise<UpdatesInventory>
+  /** `join`: while a read is under way, wait for that one instead of returning the old copy (a page asking again after a 202). */
+  inventory(refresh: boolean, discover?: boolean, join?: boolean): Promise<UpdatesInventory>
   /** The last inventory read, without reading anything (null before the first read). */
   cached(): UpdatesInventory | null
+  /** Replace the rows of the machines a read covered (the daily check, a run's re-read), pushing each to the page. */
+  merge(part: UpdatesInventory): void
 }
 
 export interface UpdatesServicesDeps {
@@ -61,6 +65,8 @@ export interface UpdatesServicesDeps {
   guards?:     () => Promise<GuardContext>
   /** The package cache step before apt (lib/updates/apt-cache.ts), for every cluster; its setting is per cluster. */
   aptCache?:   AptCacheHook
+  /** Where the last inventory read is kept between restarts. Default: a file in data/ (none under a test executor). */
+  snapshots?:  InventorySnapshots | null
   /** Any cluster's runner finished a job (the daily check looks again). */
   onJobFinished?: () => void
 }
@@ -108,12 +114,45 @@ export class UpdatesServices {
     const loadPolicy = remote ? () => policyForCluster(d.loadPolicy(), ref) : d.loadPolicy
     const connection = remote ? () => (d.connection ?? connectionKey)(id) : undefined
     const store = new ScopedStore(d.store, { cluster: ref, connection, nameOf: x => clusterRow(x)?.name ?? null })
+    const snapshots = d.snapshots === undefined ? (d.exec || d.remoteExec ? null : new FileInventorySnapshots()) : d.snapshots
     let cached: UpdatesInventory | null = null
     let reading: Promise<UpdatesInventory> | null = null
+    // The copy in `cached` came from disk after a restart: one background read follows, whatever asks first.
+    let fromDisk = false
+    const ensure = (): UpdatesInventory | null => {
+      if (!cached && snapshots) { const sv = snapshots.load(ref.id); if (sv) { cached = { ...sv, cluster: { ...ref } }; fromDisk = true } }
+      return cached
+    }
+    const keep = (inv: UpdatesInventory): UpdatesInventory => {
+      cached = { ...inv, cluster: { ...ref } }; fromDisk = false
+      snapshots?.save(ref.id, cached)
+      d.emit?.({ kind: 'inventory', cluster: ref.id, inventory: cached })
+      return cached
+    }
+    // The one copy of what every machine has pending. A read of some machines (a guest a run just finished, what a run
+    // touched, what the daily check read) replaces only their rows, and each is pushed to the page as it lands.
+    const merge = (part: UpdatesInventory): void => {
+      if (!ensure() || !cached) return
+      const nodes = new Map(cached.nodes.map(n => [n.node, n]))
+      const guests = new Map(cached.guests.map(g => [g.vmid, g]))
+      for (const n of part.nodes) nodes.set(n.node, n)
+      for (const g of part.guests) guests.set(g.vmid, g)
+      cached = {
+        ...cached, refreshedAt: part.refreshedAt, ...(part.notice !== undefined ? { notice: part.notice } : {}),
+        nodes: [...nodes.values()].sort((a, b) => a.node.localeCompare(b.node)),
+        guests: [...guests.values()].sort((a, b) => a.vmid - b.vmid),
+      }
+      fromDisk = false
+      snapshots?.save(ref.id, cached)
+      for (const n of part.nodes) d.emit?.({ kind: 'machine', cluster: ref.id, node: n, refreshedAt: part.refreshedAt })
+      for (const g of part.guests) d.emit?.({ kind: 'machine', cluster: ref.id, guest: g, refreshedAt: part.refreshedAt })
+    }
     const runner = new UpdatesRunner({
       store, exec, loadPolicy,
       emit: d.emit,
-      onInventory: r => { cached = { ...r.inventory, cluster: { ...ref } } },
+      onInventory: r => { keep(r.inventory) },
+      cachedInventory: ensure,
+      onMachines: merge,
       log: d.log,
       hostname: remote ? undefined : d.hostname,
       timing: d.timing,
@@ -132,19 +171,33 @@ export class UpdatesServices {
     })
     const svc: ClusterUpdates = {
       ref, remote, exec, store, runner, loadPolicy,
-      cached: () => cached,
-      async inventory(refresh: boolean, discover = false) {
-        if (cached && !refresh && !discover) return cached
+      cached: ensure, merge,
+      async inventory(refresh: boolean, discover = false, join = false) {
+        if (!cached && snapshots) {
+          const s = snapshots.load(ref.id)
+          if (s) { cached = { ...s, cluster: { ...ref } }; fromDisk = true }
+        }
+        if (cached && fromDisk && !reading) {
+          // A read from before the restart is shown at once; a new one is made behind it (never while a job is active).
+          fromDisk = false
+          void store.activeJob().then(job => {
+            if (job || reading) return
+            reading = readInventory(exec, loadPolicy().policy, { rebootPending: runner.rebootPending, hostname: remote ? undefined : d.hostname, apps: remote ? undefined : d.apps, ...runner.inventoryOptions() })
+              .then(r => keep(r.inventory)).finally(() => { reading = null })
+            reading.catch(() => undefined)
+          }).catch(() => undefined)
+        }
+        if (cached && !refresh && !discover && !(join && reading)) return cached
         // While a job is active the runner keeps the cache current; a page refresh must not send a second round
         // of reads into guests mid-upgrade.
-        if (cached && await store.activeJob()) return cached
+        if (cached && !reading && await store.activeJob()) return cached
         if (!reading) {
           reading = readInventory(exec, loadPolicy().policy, {
             rebootPending: runner.rebootPending, hostname: remote ? undefined : d.hostname,
             apps: remote ? undefined : d.apps, ...runner.inventoryOptions(),
             ...(discover ? { discoverCompose: 'all' as const } : {}),
           })
-            .then(r => { cached = { ...r.inventory, cluster: { ...ref } }; return cached })
+            .then(r => keep(r.inventory))
             .finally(() => { reading = null })
         }
         return reading

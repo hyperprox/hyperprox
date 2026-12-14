@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { Notice } from '@/components/vault/ui'
-import { GuestTable } from '@/components/guest-config/GuestList'
+import { GuestTable, type BackupColumn } from '@/components/guest-config/GuestList'
+import { BackupJobDialog, useBackupStatus } from '@/components/plugins/pbs/BackupChip'
 import { GuestDrawer } from '@/components/guest-config/GuestDrawer'
 import { DevicesPanel } from '@/components/guest-config/DevicesPanel'
 import { CreateGuestModal } from '@/components/guest-config/CreateGuest'
@@ -15,7 +16,8 @@ import { API, type GuestRow } from '@/components/guest-config/types'
 import { useHaBadges } from '@/components/ha'
 import { ActionDialog } from '@/components/clusters/GuestActions'
 import { useClusters } from '@/lib/clusters'
-import { formatUptime } from '@/lib/utils'
+import { formatUptime, formatBytes } from '@/lib/utils'
+import { guestMemoryOn } from '@/components/guest-config/memory'
 import { Page, Panel, HudHeader, NodeTile, NodeTiles, Pill, styles, type StatChip } from '@/components/visual/kit'
 
 interface PVENode { node: string; status: string; maxcpu: number; maxmem: number; cpu?: number; mem?: number; disk?: number; maxdisk?: number; uptime?: number }
@@ -46,6 +48,7 @@ export default function InfrastructurePage() {
   const [node, setNode] = useState('all')
   const [onlyGpu, setOnlyGpu] = useState(false)
   const [onlyHa, setOnlyHa] = useState(false)
+  const [onlyTpl, setOnlyTpl] = useState(false)
   const [search, setSearch] = useState('')
   const [group, setGroup] = useState(false)
   const [selected, setSelected] = useState<{ type: string; vmid: number } | null>(null)
@@ -56,6 +59,13 @@ export default function InfrastructurePage() {
   const { clusters } = useClusters()
   const home = clusters?.find(c => c.kind === 'home') ?? null
   const [backup, setBackup] = useState<GuestRow | null>(null)
+  const [deleting, setDeleting] = useState<GuestRow | null>(null)
+  // Backups: each guest's chip, a selection for a bulk add, and the add / remove dialog (the same API and rules as the backup server's page).
+  const bk = useBackupStatus()
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const [bkDlg, setBkDlg] = useState<{ guests: GuestRow[]; mode: 'add' | 'remove' } | null>(null)
+  const bkServer = bk.map ? Object.values(bk.map)[0]?.server : undefined
+  const backups: BackupColumn | undefined = home && bk.map ? { map: bk.map, clusterId: home.id, selected: picked, toggle: r => setPicked(s => { const n = new Set(s); n.has(r.vmid) ? n.delete(r.vmid) : n.add(r.vmid); return n }), onJobs: (r, mode) => setBkDlg({ guests: [r], mode }) } : undefined
 
   useEffect(() => { try { setGroup(localStorage.getItem('infra.group') === '1') } catch { /* private mode */ } }, [])
   const toggleGroup = () => setGroup(g => { try { localStorage.setItem('infra.group', g ? '0' : '1') } catch { /* ignore */ } return !g })
@@ -77,25 +87,28 @@ export default function InfrastructurePage() {
       .then(r => { if (r.ok) setNodePower(Object.fromEntries(r.body!.data.nodes.map(x => [x.node, x.total]))) })
   }, [lastSync?.getMinutes()])   // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A status line clears itself; the table below (refreshed every few seconds) shows what actually happened.
+  useEffect(() => { if (!msg) return; const t = setTimeout(() => setMsg(null), 15_000); return () => clearTimeout(t) }, [msg])
+
   /** Power from the list. HA guests go through HA state; the rest use the power routes as before. */
   const power = async (g: GuestRow, action: string) => {
     const ha = action.startsWith('ha:')
     const path = ha ? `/api/infra/ha/${encodeURIComponent(`${g.type === 'qemu' ? 'vm' : 'ct'}:${g.vmid}`)}` : `/api/infra/vms/${g.node}/${g.vmid}/${g.type}/${action}`
     const r = await apiJson(path, ha ? 'PUT' : 'POST', ha ? { state: action.slice(3) } : undefined)
-    setMsg(r.ok ? `${g.name}: ${ha ? `HA ${action.slice(3)}` : action} requested` : `${g.name}: ${r.error ?? 'failed'}`)
+    setMsg(r.ok ? `${g.name}: ${ha ? `HA ${action.slice(3)}` : action} asked for; the list shows when it has happened` : `${g.name}: ${r.error ?? 'failed'}`)
     setTimeout(fetchData, 1200)
   }
 
   const q = search.trim().toLowerCase()
   const filtered = useMemo(() => rows
-    .filter(r => !r.template)
+    .filter(r => onlyTpl ? r.template : !r.template)
     .filter(r => status === 'all' || (status === 'running' ? r.status === 'running' : r.status !== 'running'))
     .filter(r => type === 'all' || r.type === type)
     .filter(r => node === 'all' || r.node === node)
     .filter(r => !onlyGpu || r.gpu.vendors.length > 0 || r.gpu.toggle === 'off')
     .filter(r => !onlyHa || r.ha.managed)
     .filter(r => !q || r.name.toLowerCase().includes(q) || String(r.vmid).includes(q) || (r.ip ?? '').includes(q) || r.tags.some(t => t.includes(q)))
-    .sort((a, b) => a.vmid - b.vmid), [rows, status, type, node, onlyGpu, onlyHa, q])
+    .sort((a, b) => a.vmid - b.vmid), [rows, status, type, node, onlyGpu, onlyHa, onlyTpl, q])
 
   const groups = useMemo(() => {
     if (!group) return [{ node: null as string | null, rows: filtered }]
@@ -122,7 +135,9 @@ export default function InfrastructurePage() {
 
   return (
     <Page>
+      {bkDlg && home && bkServer && <BackupJobDialog clusterId={home.id} server={bkServer} guests={bkDlg.guests.map(g => ({ type: g.type, vmid: g.vmid, name: g.name }))} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { setPicked(new Set()); void bk.reload() }} />}
       {backup && home && <ActionDialog g={backup} act={{ kind: 'backup' }} clusterId={home.id} clusterName={home.name} kind="home" onClose={() => setBackup(null)} onDone={backupDone} />}
+      {deleting && home && <ActionDialog g={deleting} act={{ kind: 'delete' }} clusterId={home.id} clusterName={home.name} kind="home" onClose={() => setDeleting(null)} onDone={() => { setSelected(null); void fetchData(); void haBadges.reload() }} />}
       {create && <CreateGuestModal type={create} nodes={nodes} viewedNode={node === 'all' ? null : node} onClose={() => { setCreate(null); void fetchData() }} />}
 
       <HudHeader level={2} label="Compute status" eyebrow="Compute" title={title} chips={chips}
@@ -152,7 +167,7 @@ export default function InfrastructurePage() {
             const off = n.status !== 'online'
             return (
               <NodeTile key={n.node} name={n.node} state={off ? 'off' : 'ok'} cpu={Math.round((n.cpu ?? 0) * 100)} mem={n.maxmem && n.mem ? Math.round(n.mem / n.maxmem * 100) : 0}
-                sub={off ? 'offline' : `${n.maxcpu} threads · disk ${n.maxdisk ? Math.round((n.disk ?? 0) / n.maxdisk * 100) : 0}% · up ${formatUptime(n.uptime ?? 0)} · ${on} on · ${nr.length - on} off`}>
+                sub={off ? 'offline' : `${n.maxcpu} threads · disk ${n.maxdisk ? Math.round((n.disk ?? 0) / n.maxdisk * 100) : 0}% · RAM ${formatBytes(n.mem ?? 0, 0)} used, guests ${formatBytes(guestMemoryOn(nr, n.node), 0)} · up ${formatUptime(n.uptime ?? 0)} · ${on} on · ${nr.length - on} off`}>
                 <div className="flex flex-wrap justify-center gap-1.5">
                   {gpu && <Pill tone="violet">GPU</Pill>}
                   {n.node in nodePower && <Pill tone={nodePower[n.node] === null ? undefined : 'warn'} title="CPU package plus any discrete GPU. Drives, fans and PSU losses are not measured.">{nodePower[n.node] === null ? '— W' : `${Math.round(nodePower[n.node]!)} W`}</Pill>}
@@ -176,17 +191,19 @@ export default function InfrastructurePage() {
               {(['all', 'lxc', 'qemu'] as const).map(ty => <Chip key={ty} active={type === ty} onClick={() => setType(ty)}>{ty === 'all' ? 'Any type' : ty === 'lxc' ? 'Containers' : 'VMs'}</Chip>)}
               <Chip active={onlyGpu} onClick={() => setOnlyGpu(x => !x)}>GPU</Chip>
               <Chip active={onlyHa} onClick={() => setOnlyHa(x => !x)}>HA</Chip>
+              <Chip active={onlyTpl} onClick={() => setOnlyTpl(x => !x)} title="VM templates: open one to clone it">Templates</Chip>
               <Chip active={group} onClick={toggleGroup} title="Group the list by node">By node</Chip>
             </div>
           </div>
           {msg && <div className="mb-3"><Notice kind="info">{msg}</Notice></div>}
+          {backups && canAdmin && picked.size > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" style={{ color: 'var(--text)' }}><b>{picked.size} selected</b><button type="button" className={styles.btn} onClick={() => setBkDlg({ guests: rows.filter(r => picked.has(r.vmid)), mode: 'add' })}>Add to backups…</button><button type="button" className={styles.btn} onClick={() => setPicked(new Set())}>Clear</button></div>}
           {err && <div className="mb-3"><Notice kind="error">{err}</Notice></div>}
           {loading ? <p className={styles.empty} role="status">Loading infrastructure…</p> : (
             <div className="space-y-6">
               {groups.map(gr => (
                 <section key={gr.node ?? 'all'} className="space-y-2">
                   {gr.node && <h3 className="font-display font-semibold" style={{ fontSize: 16, color: 'var(--text-bright)' }}>{gr.node} <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{gr.rows.length}</span></h3>}
-                  <GuestTable rows={gr.rows} canOperate={canOperate} canAdmin={canAdmin} onOpen={r => setSelected({ type: r.type, vmid: r.vmid })} onPower={power} onRefresh={() => { void fetchData(); void haBadges.reload() }} onBackup={home ? setBackup : undefined} ha={haBadges.get} />
+                  <GuestTable rows={gr.rows} canOperate={canOperate} canAdmin={canAdmin} onOpen={r => setSelected({ type: r.type, vmid: r.vmid })} onPower={power} onRefresh={() => { void fetchData(); void haBadges.reload() }} onBackup={home ? setBackup : undefined} ha={haBadges.get} backups={backups} />
                 </section>
               ))}
               {filtered.length === 0 && <p className={styles.empty}>No guests match.</p>}
@@ -195,7 +212,7 @@ export default function InfrastructurePage() {
         </Panel>
       )}
 
-      {sel && <GuestDrawer row={sel} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} onClose={() => setSelected(null)} onRefresh={fetchData} />}
+      {sel && <GuestDrawer row={sel} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} onClose={() => setSelected(null)} onRefresh={fetchData} onDelete={home ? setDeleting : undefined} />}
     </Page>
   )
 }

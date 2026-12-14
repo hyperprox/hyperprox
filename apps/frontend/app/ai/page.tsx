@@ -4,8 +4,11 @@ import { useEffect, useState, useCallback } from 'react'
 import { alpha } from '@/lib/theme'
 import { BoltIcon } from './icons'
 import { assistantMode } from '@/lib/ai-assistant-mode'
-import { Page, HudHeader, Tiles, styles } from '@/components/visual/kit'
+import { Page, HudHeader, Tiles, ProgressBar, styles } from '@/components/visual/kit'
+import { apiJson } from '@/lib/api'
+import { pullFor, type PullProgress } from '@/lib/ai-pulls'
 import { useAiPanel } from '@/components/ai/panel/PanelProvider'
+import { ConfirmDialog } from '@/components/vault/ConfirmDialog'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -106,13 +109,18 @@ function SectionHeader({ title, subtitle }: { title: string; subtitle?: string }
   )
 }
 
+const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`
+
 function ModelCard({
-  model, onPull, onDelete, pulling,
+  model, onPull, onDelete, pulling, pull, onCancel,
 }: {
   model:   ModelSpec
-  onPull:  (id: string) => void
-  onDelete:(id: string) => void
+  onPull:  (model: ModelSpec) => void
+  onDelete:(model: ModelSpec) => void
   pulling: string | null
+  /** What the server reports for this model's download, when one is running or has just failed. */
+  pull?: PullProgress
+  onCancel?: (model: ModelSpec) => void
 }) {
   const tierColor = TIER_COLOR[model.tier] ?? 'var(--text-muted)'
   const isPulling = pulling === model.id
@@ -142,7 +150,7 @@ function ModelCard({
         </div>
         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
           {!model.installed ? (
-            <button onClick={() => onPull(model.id)} disabled={!!pulling}
+            <button onClick={() => onPull(model)} disabled={!!pulling}
               style={{
                 padding: '6px 14px', fontSize: 13,
                 cursor: pulling ? 'default' : 'pointer',
@@ -152,7 +160,7 @@ function ModelCard({
               {isPulling ? '↓ pulling...' : '↓ install'}
             </button>
           ) : (
-            <button onClick={() => onDelete(model.id)}
+            <button onClick={() => onDelete(model)}
               style={{ padding: '6px 12px', borderRadius: 6, fontSize: 13, cursor: 'pointer', background: 'transparent', color: 'var(--text-dimmer)', border: '1px solid transparent' }}
               onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = 'var(--crit)'; (e.currentTarget as HTMLElement).style.borderColor = 'color-mix(in srgb, var(--crit) 19%, transparent)' }}
               onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = 'var(--text-dimmer)'; (e.currentTarget as HTMLElement).style.borderColor = 'transparent' }}
@@ -161,6 +169,16 @@ function ModelCard({
         </div>
       </div>
 
+      {pull && pull.state === 'running' && (
+        <div style={{ marginBottom: 10 }}>
+          <ProgressBar value={pull.percent} label={`Downloading ${model.name}`} />
+          <div style={{ fontSize: 12, color: 'var(--text-soft)', marginTop: 4, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>{pull.percent !== null ? `${pull.percent}%` : 'starting'}{pull.totalBytes > 0 ? ` · ${gb(pull.completedBytes)} of ${gb(pull.totalBytes)}` : ''} · {pull.status}</span>
+            {onCancel && <button type="button" onClick={() => onCancel(model)} style={{ background: 'none', border: '1px solid var(--border-strong)', borderRadius: 6, color: 'var(--text)', padding: '2px 10px', cursor: 'pointer', fontSize: 12 }}>Stop</button>}
+          </div>
+        </div>
+      )}
+      {pull && pull.state === 'failed' && <div role="alert" style={{ fontSize: 13, marginBottom: 10, color: 'var(--crit-2)' }}>The download failed: {pull.error ?? 'Ollama stopped it.'} Press install to try again; what was downloaded is kept.</div>}
       <p style={{ fontSize: 14, color: 'var(--text-soft)', lineHeight: 1.5, marginBottom: 12 }}>{model.description}</p>
 
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -186,10 +204,15 @@ function ModelCard({
 export default function AIPage() {
   const panel = useAiPanel()
   const [tab,         setTab]         = useState<'models' | 'settings'>('models')
+  const [pullAsk,     setPullAsk]     = useState<ModelSpec | null>(null)
+  const [removeAsk,   setRemoveAsk]   = useState<ModelSpec | null>(null)
+  const [modelErr,    setModelErr]    = useState<string | null>(null)
+  const [provErr,     setProvErr]     = useState<string | null>(null)
   const [status,      setStatus]      = useState<OllamaStatus | null>(null)
   const [catalog,     setCatalog]     = useState<CatalogData | null>(null)
   const [loading,     setLoading]     = useState(true)
   const [pulling,     setPulling]     = useState<string | null>(null)
+  const [pulls,       setPulls]       = useState<PullProgress[]>([])
   const [ollamaUrl,   setOllamaUrl]   = useState('')
   const [detecting,   setDetecting]   = useState(false)
   const [detected,    setDetected]    = useState<Array<{url:string;name:string;vmid:number}>>([])
@@ -226,12 +249,25 @@ export default function AIPage() {
   // Without a model the assistant still answers by code, so the input stays usable either way.
   const mode = assistantMode({ providerReady, planning: false, providerName: activeInfo?.name, model: activeInfo?.model })
 
+  // Another page can link straight to a tab (/ai?tab=settings).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('tab') === 'settings') setTab('settings')
+  }, [])
+
   const selectProvider = async (id: ProviderId) => {
-    setActiveProv(id)
-    await fetch('/api/ai/provider/select', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider: id }),
-    })
+    const before = activeProv
+    setActiveProv(id); setProvErr(null)
+    try {
+      const res  = await fetch('/api/ai/provider/select', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: id }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'The server did not switch providers.')
+    } catch (e: any) {
+      setActiveProv(before)
+      setProvErr(e?.message && !/fetch/i.test(e.message) ? e.message : 'Could not switch providers. Check the connection and try again.')
+    }
   }
 
   const saveProvider = async (id: ProviderId) => {
@@ -252,7 +288,7 @@ export default function AIPage() {
 
   const testProvider = async (id: ProviderId) => {
     setProvBusy(id)
-    setProvResult(r => ({ ...r, [id]: 'planning a test deployment…' }))
+    setProvResult(r => ({ ...r, [id]: 'Checking the key…' }))
     const res  = await fetch('/api/ai/provider/test', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider: id }),
@@ -284,25 +320,59 @@ export default function AIPage() {
     else setConnectErr(json.error)
   }
 
+  // A download runs on the server and is read back while it goes: percent, bytes, a failure's reason, and Stop.
+  const readPulls = useCallback(async () => {
+    const r = await apiJson<{ data: { pulls: PullProgress[] } }>('/api/plugins/ollama/overview')
+    if (r.ok) setPulls(r.body?.data?.pulls ?? [])
+    return r
+  }, [])
+
   const handlePull = async (modelId: string) => {
+    setModelErr(null)
     setPulling(modelId)
-    await fetch('/api/ai/pull', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ model: modelId }),
-    })
-    const poll = setInterval(async () => {
-      const res  = await fetch('/api/ai/status')
-      const data = await res.json()
-      setStatus(data)
-      const installed = (data.models ?? []).some((m: any) => m.name.startsWith(modelId.split(':')[0]))
-      if (installed) { clearInterval(poll); setPulling(null); fetchAll() }
-    }, 3000)
+    const r = await apiJson<{ data: { message: string } }>('/api/plugins/ollama/actions', 'POST', { action: 'pull', model: modelId })
+    if (!r.ok) { setPulling(null); if (r.status !== 499 && r.error) setModelErr(r.error); return }
+    void readPulls()
   }
 
+  const handleCancel = async (m: ModelSpec) => {
+    const r = await apiJson('/api/plugins/ollama/actions', 'POST', { action: 'cancel-pull', model: m.id })
+    if (!r.ok && r.error) setModelErr(r.error)
+    void readPulls()
+  }
+
+  // While a model is pulling, ask every two seconds; stop when it is done or failed, and on leaving the page.
+  useEffect(() => {
+    if (!pulling) return
+    let live = true
+    const tick = async () => {
+      const r = await readPulls()
+      if (!live || !r.ok) return
+      const mine = pullFor(r.body?.data?.pulls ?? [], pulling)
+      if (!mine) { setPulling(null); void fetchAll(); return }
+      if (mine.state === 'done') { setPulling(null); void fetchAll() }
+      else if (mine.state === 'failed') { setPulling(null); setModelErr(`${pulling} did not download: ${mine.error ?? 'Ollama stopped it.'}`) }
+    }
+    const t = setInterval(() => { void tick() }, 2000)
+    return () => { live = false; clearInterval(t) }
+  }, [pulling, readPulls, fetchAll])
+
   const handleDelete = async (modelId: string) => {
-    await fetch(`/api/ai/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' })
+    setModelErr(null)
+    try {
+      const res  = await fetch(`/api/ai/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'The model could not be removed.')
+    } catch (e: any) {
+      setModelErr(e?.message && !/fetch/i.test(e.message) ? e.message : 'The model could not be removed. Check the connection and try again.')
+    }
     fetchAll()
+  }
+
+  // A model that does not fit the biggest machine's memory is asked about first; one that fits goes straight ahead.
+  const askPull = (m: ModelSpec) => {
+    if (!m.fits_cpu && !m.fits_gpu) setPullAsk(m)
+    else void handlePull(m.id)
   }
 
   if (loading) return (
@@ -343,6 +413,8 @@ export default function AIPage() {
         The assistant now lives in the side panel, open on every page.{' '}
         <button onClick={() => panel.openPanel('assistant')} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', padding: 0, font: 'inherit', textDecoration: 'underline' }}>Open it</button>
       </p>
+      {modelErr && <div role="alert" style={{ marginBottom: 12, fontSize: 14, padding: '8px 10px', borderRadius: 6, ...errBox }}>✗ {modelErr}</div>}
+      {provErr && <div role="alert" style={{ marginBottom: 12, fontSize: 14, padding: '8px 10px', borderRadius: 6, ...errBox }}>✗ {provErr}</div>}
       {tab === 'models' && (
         <div>
           {catalog?.hardware && (
@@ -357,7 +429,7 @@ export default function AIPage() {
           )}
           <SectionHeader title="Model Library" subtitle="Download and manage AI models. Recommended models are highlighted for your hardware." />
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
-            {(catalog?.catalog ?? []).map(model => (<ModelCard key={model.id} model={model} onPull={handlePull} onDelete={handleDelete} pulling={pulling} />))}
+            {(catalog?.catalog ?? []).map(model => (<ModelCard key={model.id} model={model} onPull={askPull} onDelete={m => setRemoveAsk(m)} pulling={pulling} pull={pullFor(pulls, model.id)} onCancel={handleCancel} />))}
           </div>
         </div>
       )}
@@ -439,16 +511,35 @@ export default function AIPage() {
               </div>
             )}
           </div>
-          <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 10, padding: '1.5rem', opacity: 0.6 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 10, padding: '1.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-bright)', marginBottom: 4 }}>Deploy managed Ollama</div>
-                <div style={{ fontSize: 14, color: 'var(--text-soft)' }}>HyperProx creates a dedicated Ollama LXC on your cluster automatically.</div>
+                <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-bright)', marginBottom: 4 }}>Set up a new Ollama</div>
+                <div style={{ fontSize: 14, color: 'var(--text-soft)' }}>HyperProx can install Ollama in its own container on your cluster. The install wizard shows the plan before anything is created.</div>
               </div>
-              <span style={badge('var(--text-dimmer)')}>v1.0</span>
+              <a href="/catalogue?recipe=ollama" style={{ height: 40, padding: '0 18px', display: 'inline-flex', alignItems: 'center', fontSize: 14, fontWeight: 600, textDecoration: 'none', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: 6 }}>Install Ollama</a>
             </div>
           </div>
         </div>
+      )}
+      {pullAsk && (
+        <ConfirmDialog
+          title="This model may not fit"
+          message={`${pullAsk.name} needs about ${pullAsk.ramGB} GB of memory, which is more than the machine has free. It can slow the machine down or fail to load. Download ${pullAsk.sizeGB} GB anyway?`}
+          confirmLabel="Download anyway"
+          onCancel={() => setPullAsk(null)}
+          onConfirm={() => { const m = pullAsk; setPullAsk(null); void handlePull(m.id) }}
+        />
+      )}
+      {removeAsk && (
+        <ConfirmDialog
+          title={`Remove ${removeAsk.name}?`}
+          message={`This frees about ${removeAsk.sizeGB} GB. Downloading it again takes a while.`}
+          confirmLabel="Remove model"
+          danger
+          onCancel={() => setRemoveAsk(null)}
+          onConfirm={() => { const m = removeAsk; setRemoveAsk(null); void handleDelete(m.id) }}
+        />
       )}
     </Page>
   )

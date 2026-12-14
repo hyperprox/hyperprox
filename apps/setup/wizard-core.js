@@ -118,7 +118,7 @@ function bootstrapSummary(rows, taken) {
   if (c.ok) parts.push(c.ok + ' checked from here')
   if (c.skipped) parts.push(c.skipped + ' skipped')
   if (c.failed) parts.push(c.failed + ' failed')
-  if (!parts.length) return 'bootstrap.sh ran but recorded no results.'
+  if (!parts.length) return 'bootstrap.sh ran and changed nothing on your nodes.'
   return 'When you ran bootstrap.sh: ' + parts.join(', ') + '.' + (taken ? ' Readings ' + taken + '.' : '')
 }
 
@@ -134,13 +134,13 @@ function stepLabel(index, total) {
 
 /**
  * The Done page's line for a service the scan found and the person kept on. Found is not connected: NPM and PBS
- * need a login HyperProx does not have yet (the wizard never asks for one), so they say where they were found and
- * where to add the login, with a link there. Ollama needs no login, so it is connected.
+ * need a login HyperProx does not have yet (the wizard does not ask for one), so they say where they were found and
+ * where to add the login, with a link straight to that place (the Proxy tab of Settings, the plug-in's own page). Ollama needs no login, so it is connected.
  */
 function serviceDoneRow(a) {
   const LOGIN_PLACE = {
-    npm: { where: 'Settings → Proxy', href: '/proxy' },
-    pbs: { where: 'Plug-ins → Proxmox Backup Server', href: '/plugins' },
+    npm: { where: 'Settings → Proxy', href: '/settings?tab=proxy' },
+    pbs: { where: 'Plug-ins → Proxmox Backup Server', href: '/plugins/pbs' },
   }
   if (!a.enabled) return { label: a.name, status: 'skipped', reason: 'found, and left off as you chose' }
   const at = `${a.host}:${a.port}`
@@ -151,4 +151,18 @@ function serviceDoneRow(a) {
   return { label: a.name, status: 'done', reason: `connected at ${at}` }
 }
 
-module.exports = { serviceDoneRow, retryAsync, serviceCandidates, servicesFromScan, serviceToggles, serviceHosts, setupKeyFromLocation, takenLabel, bootstrapSummary, statusLabel, stepLabel }
+/**
+ * What the wizard shows for the Proxmox it connected to. A server that is not in a cluster has no "cluster" row
+ * in /cluster/status: it is one standalone server, named after itself, with nothing to have a quorum with.
+ */
+function clusterShape(statusRows, nodes, host) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const entry = (Array.isArray(statusRows) ? statusRows : []).find(e => e && e.type === 'cluster')
+  if (!entry) {
+    const only = list.length === 1 && list[0] && list[0].node ? String(list[0].node) : ''
+    return { standalone: true, name: only || host, quorate: true, nodeCount: list.length }
+  }
+  return { standalone: false, name: entry.name || host, quorate: Boolean(entry.quorate), nodeCount: list.length }
+}
+
+module.exports = { clusterShape, serviceDoneRow, retryAsync, serviceCandidates, servicesFromScan, serviceToggles, serviceHosts, setupKeyFromLocation, takenLabel, bootstrapSummary, statusLabel, stepLabel }

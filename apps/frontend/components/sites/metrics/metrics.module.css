@@ -177,3 +177,12 @@
 .secKinds { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: .86rem; color: var(--text-soft); }
 .secKinds b { font: 600 .82rem var(--font-mono); color: var(--text); }
 .secFoot { margin: 8px 0 0; font-size: .74rem; color: var(--text-muted); }
+
+/* Google Search numbers merged into the page: tiles under the visitor tiles, a chart block in the Traffic card, tabs on the lists. */
+.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 8px; }
+.gtag { font: 600 .54rem var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent-ink); background: var(--accent); border-radius: 4px; padding: 1px 5px; vertical-align: middle; }
+.chip[data-empty='true'] dd { color: var(--text-muted); }
+.gblock { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ghead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 500 .62rem var(--font-mono); letter-spacing: .08em; color: var(--text-muted); }
+.stack { display: flex; flex-direction: column; }
+@media (max-width: 640px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

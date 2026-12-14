@@ -27,7 +27,7 @@ import { ProxmoxClient } from '../lib/proxmox-client'
 import { pveFromEnv, homePve, forgetRemoteClient, CertificateNotConfirmedError } from '../lib/pve-env'
 import { commandCenter } from '../lib/clusters/overview'
 import { scanCluster } from '../lib/clusters/scan'
-import { checkGuest, power, snapshot, backupNow, backupStorages, taskStatus, destroy, GuestActionRefusal, type PowerAction } from '../lib/clusters/guest-actions'
+import { checkGuest, power, snapshot, backupNow, addToBackupJob, backupStorages, taskStatus, destroy, GuestActionRefusal, type PowerAction } from '../lib/clusters/guest-actions'
 import { forgetAfterDelete } from '../lib/removed-guests/after-delete'
 import { probeHostKey, execOnNode, nodeCredential } from '../lib/node-exec'
 import { confirmPin, PinConfirmRefusal, forgetPin, pinnedKey, pinSource, isConfirmedSource, PinVerifyRefusal } from '../lib/hostkey-pins'
@@ -44,6 +44,7 @@ import { updateCluster as updateClusterRow, looksLikeHome, homeAddresses, HOME_D
 import { scanMonitoring, previewMonitoring, applyMonitoring, planSteps, MonitoringRefusal } from '../lib/clusters/monitoring'
 import { afterCopyScan } from '../lib/clusters/send-simple'
 import { sendRoutes } from './send'
+import { setupDeckAccess, removeDeckAccess, forgetDeckAccess, forgetDeckList } from '../lib/clusters/deck'
 
 /** At most `max` calls a minute per signed-in session for the routes that open connections on request. */
 const hits = new Map<string, number[]>()
@@ -413,13 +414,15 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
       // Standing access first, while its logins still exist: sending keys on destination nodes and in the
       // vault, and Prometheus collecting from it.
       const sending = await forgetClusterSending(row.id)
+      const deck = await forgetDeckAccess(row.id)
+      forgetDeckList(row.id)
       if (writeRemoteTargets(row.id, [])) await fetch(`${prometheusBase()}/-/reload`, { method: 'POST' }).catch(() => undefined)
       await removeCluster(row.id)
       forgetRemoteClient(row.id)
       forgetRemoteGuestConfigService(row.id)
       await auditCredentialUse('cluster.remove', `cluster:${row.id}`, { ...auditBy(contextActor()), name: row.name })
       const [user, token] = (tokenId ?? 'hyperprox@pve!main').split('!')
-      return { success: true, data: { removed: true, cleanup: [`pveum user token remove ${user} ${token}`, `pveum user delete ${user}`], sendingKeysRemoved: sending.removed, sendingKeysManual: sending.manual } }
+      return { success: true, data: { removed: true, cleanup: [`pveum user token remove ${user} ${token}`, `pveum user delete ${user}`], sendingKeysRemoved: sending.removed, sendingKeysManual: sending.manual, deckKeysRemoved: deck.removed, deckKeysManual: deck.manual } }
     } catch (e) { return fail(reply, e) }
   })
 
@@ -519,6 +522,32 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
       await removeRemoteNodeLogin(row.id, req.params.node)
       await auditCredentialUse('cluster.node_login.remove', `cluster:${row.id}`, { ...auditBy(contextActor()), node: req.params.node })
       return { success: true }
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // ── Deck terminal access (lib/clusters/deck.ts) ──────────────────────────
+  // Set up: one labelled line in that node's root authorized_keys, from a key HyperProx made and keeps in the vault.
+  // Admin, re-confirmed on the page (lib/roles.ts), and audited. The one-time login in the body is never kept.
+  fastify.post<{ Params: { id: string; node: string }; Body: { login?: any } }>('/:id/deck/:node', async (req, reply) => {
+    const row = clusterOr404(req.params.id, reply); if (!row) return
+    if (row.kind !== 'remote') return reply.status(422).send({ success: false, error: 'Home nodes have their own login on Settings -> Setup checklist.' })
+    if ((req as any).apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot give HyperProx a login to a server.' })
+    if (limited('deck', reply)) return
+    try {
+      const data = await setupDeckAccess({ cluster: row.id, node: req.params.node, by: contextActor().email, login: req.body?.login })
+      forgetDeckList(row.id)
+      return { success: true, data }
+    } catch (e) { return fail(reply, e) }
+  })
+
+  fastify.delete<{ Params: { id: string; node: string }; Body: { forgetLocal?: boolean } }>('/:id/deck/:node', async (req, reply) => {
+    const row = clusterOr404(req.params.id, reply); if (!row) return
+    if (row.kind !== 'remote') return reply.status(422).send({ success: false, error: 'Home nodes have their own login on Settings -> Setup checklist.' })
+    if (limited('deck', reply)) return
+    try {
+      const data = await removeDeckAccess({ cluster: row.id, node: req.params.node, by: contextActor().email, forgetLocal: req.body?.forgetLocal === true })
+      forgetDeckList(row.id)
+      return { success: true, data }
     } catch (e) { return fail(reply, e) }
   })
 
@@ -636,6 +665,17 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
   // After the delete, what HyperProx held for the guest is cleaned up too (home cluster only); what its install published
   // (proxy host, DNS name) only when the person ticked removePublished.
   fastify.post<G & { Body: { confirmName?: string; removePublished?: boolean } }>('/:id/guests/:node/:type/:vmid/delete', guestRoute((g, b) => destroy({ pve: pveFromEnv(), afterDestroy: pbsMountCleanup, forget: forgetAfterDelete({ published: b.removePublished === true }) }, g, String(b.confirmName ?? '')), 'delete'))
+
+  // Put one guest into a backup job that lists guests by number (admin; the page confirms and names the job).
+  fastify.post<{ Params: { id: string; job: string }; Body: { vmid?: unknown } }>('/:id/backup-jobs/:job/add', async (req, reply) => {
+    const row = clusterOr404(req.params.id, reply); if (!row) return
+    try {
+      const vmid = Number(req.body?.vmid)
+      const out = await runInCluster(row.id, () => addToBackupJob(pveFromEnv(), req.params.job, vmid))
+      await auditCredentialUse('cluster.backup-job.add', `cluster:${row.id}`, { ...auditBy(contextActor()), job: req.params.job, vmid, ok: out.ok })
+      return reply.status(out.ok ? 200 : 502).send({ success: out.ok, data: { ...out, cluster: row.name }, ...(out.ok ? {} : { error: out.words }) })
+    } catch (e) { return fail(reply, e) }
+  })
 
   fastify.get<{ Params: { id: string; node: string } }>('/:id/nodes/:node/backup-storages', async (req, reply) => {
     const row = clusterOr404(req.params.id, reply); if (!row) return

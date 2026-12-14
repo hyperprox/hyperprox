@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { compareVersions } from '../src/lib/app-updates/versions'
+import { isTaggedDescribe, releaseVsInstalled } from '../src/lib/self-update/channel'
 import { findUpdate, flagsFrom, plainCommit, tagVersion, type Installed } from '../src/lib/self-update/check'
 import { GitHubUpstream, GitLabUpstream, HttpCache, RateLimitedError, githubRepo, gitlabProject, type Fetcher, type FetchResponse, type Upstream } from '../src/lib/self-update/upstream'
 import { inWindow, mergeSettings, DEFAULT_SETTINGS, SettingsError } from '../src/lib/self-update/settings'
@@ -27,6 +28,24 @@ test('version order: semver precedence, pre-releases below their release, tags w
   assert.equal(tagVersion('0.3.0'), '0.3.0')
   assert.equal(tagVersion('nightly'), null)
   assert.equal(tagVersion('v1.2'), null)
+})
+
+test('version order with the beta suffix: 0.9.0-beta sits above every alpha and below 0.9.0', () => {
+  assert.ok(compareVersions('0.9.0-beta', '0.2.0-alpha') > 0)
+  assert.ok(compareVersions('0.9.0-beta', '0.9.0-alpha.7') > 0)
+  assert.ok(compareVersions('0.9.0', '0.9.0-beta') > 0)
+  assert.ok(compareVersions('0.9.0-beta', '0.9.0') < 0)
+  assert.ok(compareVersions('0.9.0-beta.2', '0.9.0-beta') > 0)
+  assert.ok(compareVersions('0.9.0-beta.2', '0.9.0-beta.10') < 0)
+  assert.ok(compareVersions('0.9.0-rc.1', '0.9.0-beta.10') > 0)
+  assert.ok(compareVersions('0.9.0-beta+main.1a2b3c4', '0.9.0-beta') === 0)
+  assert.equal(tagVersion('v0.9.0-beta'), '0.9.0-beta')
+  assert.equal(releaseVsInstalled('0.9.0-beta', '0.2.0-alpha'), 'newer')
+  assert.equal(releaseVsInstalled('0.2.0-alpha', '0.9.0-beta'), 'older')
+  assert.equal(releaseVsInstalled('0.9.0-beta', '0.9.0-beta'), 'same')
+  assert.equal(releaseVsInstalled('0.9.0', '0.9.0-beta'), 'newer')
+  assert.ok(isTaggedDescribe('v0.9.0-beta'))
+  assert.ok(!isTaggedDescribe('v0.9.0-beta-12-g1a2b3c4'))
 })
 
 test('commits in plain words; breaking, migration and keyholder flags', () => {
@@ -85,7 +104,7 @@ test('stable: the newest release newer than the installed version, with notes, c
     [`${R}/git/tags/${SHA_T}`]: { body: { object: { type: 'commit', sha: SHA_B }, verification: { verified: true, reason: 'valid' } } },
     [`${R}/compare/${SHA_A}...${SHA_B}`]: { body: { status: 'ahead', total_commits: 2, commits: [commit(SHA_C, 'feat: one'), commit(SHA_B, 'fix: two')], files: [{ filename: 'apps/api/prisma/migrations/2026_x/migration.sql' }] } },
   })
-  const r = await findUpdate(installed(), 'stable', up)
+  const r = await findUpdate(installed(), 'beta', up)
   assert.ok(r.available, r.note)
   assert.equal(r.available!.label, 'v0.3.0-alpha')
   assert.equal(r.available!.sha, SHA_B)
@@ -97,23 +116,23 @@ test('stable: the newest release newer than the installed version, with notes, c
 
 test('stable: nothing newer, an older release, and the same version with newer commits', async () => {
   const rel = (tag: string) => ({ [`${R}/releases?per_page=30`]: { body: [{ tag_name: tag, body: '' }] } })
-  const none = await findUpdate(installed(), 'stable', gh({ [`${R}/releases?per_page=30`]: { body: [] }, [`${R}/tags?per_page=100`]: { body: [] } }).up)
+  const none = await findUpdate(installed(), 'beta', gh({ [`${R}/releases?per_page=30`]: { body: [] }, [`${R}/tags?per_page=100`]: { body: [] } }).up)
   assert.equal(none.available, null); assert.match(none.note, /No releases/)
-  const older = await findUpdate(installed(), 'stable', gh(rel('v0.1.0-alpha')).up)
+  const older = await findUpdate(installed(), 'beta', gh(rel('v0.1.0-alpha')).up)
   assert.equal(older.available, null); assert.match(older.note, /newer than the newest release/)
   const same = gh({ ...rel('v0.2.0-alpha'),
     [`${R}/git/ref/tags/v0.2.0-alpha`]: { body: { object: { type: 'commit', sha: SHA_B } } },
     [`${R}/compare/${SHA_A}...${SHA_B}`]: { body: { status: 'ahead', total_commits: 1, commits: [commit(SHA_B, 'Release v0.2.0-alpha')], files: [] } } })
-  const s = await findUpdate(installed(), 'stable', same.up)
+  const s = await findUpdate(installed(), 'beta', same.up)
   assert.ok(s.available); assert.match(s.note, /commits newer than this build/)
   const behind = gh({ ...rel('v0.2.0-alpha'),
     [`${R}/git/ref/tags/v0.2.0-alpha`]: { body: { object: { type: 'commit', sha: SHA_B } } },
     [`${R}/compare/${SHA_A}...${SHA_B}`]: { body: { status: 'behind', total_commits: 0, commits: [], files: [] } } })
-  assert.equal((await findUpdate(installed(), 'stable', behind.up)).available, null)
+  assert.equal((await findUpdate(installed(), 'beta', behind.up)).available, null)
   // No releases: the tags stand in.
   const tagsOnly = gh({ [`${R}/releases?per_page=30`]: { body: [] }, [`${R}/tags?per_page=100`]: { body: [{ name: 'v0.4.0' }, { name: 'junk' }] },
     [`${R}/git/ref/tags/v0.4.0`]: { body: { object: { type: 'commit', sha: SHA_B } } } })
-  const t = await findUpdate(installed(), 'stable', tagsOnly.up)
+  const t = await findUpdate(installed(), 'beta', tagsOnly.up)
   assert.equal(t.available, null, 'compare 404: upstream does not know the installed commit, so stable offers nothing')
   assert.match(t.note, /does not contain this install's commit/)
   const withCmp = gh({ [`${R}/releases?per_page=30`]: { body: [] }, [`${R}/tags?per_page=100`]: { body: [{ name: 'v0.4.0' }] },
@@ -134,17 +153,19 @@ test('stable: a newer version number that does not contain the installed commit 
   assert.equal((await findUpdate(installed(), 'stable', mk('diverged'))).available, null, 'diverged is not ahead')
 })
 
-test('stable: pre-releases only with "include pre-releases" (on by default)', async () => {
+test('stable skips pre-releases unless asked (off by default); beta always offers them', async () => {
   const routes = {
     [`${R}/releases?per_page=30`]: { body: [{ tag_name: 'v0.3.0-alpha', body: '', prerelease: true }, { tag_name: 'v0.1.0', body: '', prerelease: false }] },
     [`${R}/git/ref/tags/v0.3.0-alpha`]: { body: { object: { type: 'commit', sha: SHA_B } } },
     [`${R}/compare/${SHA_A}...${SHA_B}`]: { body: { status: 'ahead', total_commits: 1, commits: [commit(SHA_B, 'x')], files: [] } },
   }
-  assert.equal((await findUpdate(installed(), 'stable', gh(routes).up)).available?.label, 'v0.3.0-alpha')
+  assert.equal((await findUpdate(installed(), 'stable', gh(routes).up)).available, null, 'stable skips the pre-release by default')
+  assert.equal((await findUpdate(installed(), 'stable', gh(routes).up, { includePrereleases: true })).available?.label, 'v0.3.0-alpha')
+  assert.equal((await findUpdate(installed(), 'beta', gh(routes).up)).available?.label, 'v0.3.0-alpha', 'beta always includes them')
   const off = await findUpdate(installed(), 'stable', gh(routes).up, { includePrereleases: false })
   assert.equal(off.available, null, 'v0.1.0 is older than the installed 0.2.0-alpha, and the pre-release is excluded')
   const onlyPre = gh({ [`${R}/releases?per_page=30`]: { body: [{ tag_name: 'v0.3.0-alpha', body: '', prerelease: true }] } })
-  assert.match((await findUpdate(installed(), 'stable', onlyPre.up, { includePrereleases: false })).note, /Only pre-releases/)
+  assert.match((await findUpdate(installed(), 'stable', onlyPre.up, { includePrereleases: false })).note, /Only pre-releases.*beta channel/)
 })
 
 test('alpha: a stale GitLab mirror behind this install is "behind", never offered as an update', async () => {
@@ -261,19 +282,20 @@ test('rate limit: a spent limit stops every request until its reset, and a mirro
 })
 
 test('repo URLs: GitHub and GitLab parsing', () => {
-  assert.deepEqual(githubRepo('https://github.com/hyperprox/alpha.git'), { owner: 'hyperprox', repo: 'alpha' })
-  assert.deepEqual(githubRepo('git@github.com:hyperprox/alpha.git'), { owner: 'hyperprox', repo: 'alpha' })
+  assert.deepEqual(githubRepo('https://github.com/hyperprox/hyperprox.git'), { owner: 'hyperprox', repo: 'hyperprox' })
+  assert.deepEqual(githubRepo('git@github.com:hyperprox/hyperprox.git'), { owner: 'hyperprox', repo: 'hyperprox' })
   assert.equal(githubRepo('https://gitlab.example.com/root/hyperprox.git'), null)
   assert.deepEqual(gitlabProject('https://gitlab.example.com/root/hyperprox.git'), { base: 'https://gitlab.example.com', project: 'root/hyperprox' })
   assert.equal(gitlabProject('http://gitlab.example.com/root/x'), null)
 })
 
-test('settings: defaults off, validated, auto-install only on stable; the maintenance window', () => {
-  assert.deepEqual({ ...DEFAULT_SETTINGS, window: undefined }, { channel: 'stable', checkEveryHours: 6, notify: false, requireSigned: false, includePrereleases: true, autoInstall: false, window: undefined })
+test('settings: defaults off, validated, auto-install on stable or beta, never main; the maintenance window', () => {
+  assert.deepEqual({ ...DEFAULT_SETTINGS, window: undefined }, { channel: 'stable', checkEveryHours: 6, notify: false, requireSigned: false, includePrereleases: false, autoInstall: false, window: undefined })
   assert.throws(() => mergeSettings(DEFAULT_SETTINGS, { channel: 'nightly' }), SettingsError)
   assert.throws(() => mergeSettings(DEFAULT_SETTINGS, { checkEveryHours: 0 }), SettingsError)
   assert.throws(() => mergeSettings(DEFAULT_SETTINGS, { repoUrl: 'https://evil.example/x.git' }), /not a self-update setting/)
-  assert.throws(() => mergeSettings(DEFAULT_SETTINGS, { channel: 'alpha', autoInstall: true }), /stable/)
+  assert.throws(() => mergeSettings(DEFAULT_SETTINGS, { channel: 'alpha', autoInstall: true }), /never main/)
+  assert.equal(mergeSettings(DEFAULT_SETTINGS, { channel: 'beta', autoInstall: true }).autoInstall, true, 'beta may install automatically')
   assert.throws(() => mergeSettings(DEFAULT_SETTINGS, { window: { start: '25:00' } }), SettingsError)
   const s = mergeSettings(DEFAULT_SETTINGS, { autoInstall: true, window: { days: [1, 3], start: '22:00', end: '02:00' } })
   assert.equal(s.autoInstall, true)
@@ -300,4 +322,54 @@ test('version identity: describe from git, or from VERSION in an unpacked archiv
     assert.match(fs.readFileSync(path.join(root, 'VERSION'), 'utf8'), /^\$Format:%\(describe:tags\) %H\$$/m)
     assert.match(fs.readFileSync(path.join(root, '.gitattributes'), 'utf8'), /^VERSION export-subst$/m)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('alpha: an install from before a history rewrite is offered the update, compared from its new id', async () => {
+  const OLD = SHA_A, NEW = SHA_C
+  const routes = {
+    [`${R}/commits/main`]: { body: commit(SHA_B, 'after the rewrite') },
+    [`${R}/compare/${OLD}...${SHA_B}`]: { body: { status: 'diverged', total_commits: 1, commits: [commit(SHA_B, 'x')], files: [] } },
+    [`${R}/compare/${NEW}...${SHA_B}`]: { body: { status: 'ahead', total_commits: 2, commits: [commit(SHA_B, 'Fix a thing')], files: [] } },
+  }
+  const g = gh(routes)
+  const base = g.up
+  const withMap = (map: unknown): Upstream => ({ ...base, source: base.source, mirror: base.mirror, where: base.where, head: b => base.head(b), tag: t => base.tag(t), tags: () => base.tags(), releases: () => base.releases(), compare: (a, b) => base.compare(a, b),
+    file: async (_r: string, p: string) => p === 'scripts/history-rewrite-map.json' ? JSON.stringify({ map }) : null }) as Upstream
+  const r = await findUpdate(installed(), 'alpha', withMap({ [OLD]: NEW }))
+  assert.equal(r.available?.sha, SHA_B)
+  // not in the list, or a malformed new id: still not offered
+  assert.equal((await findUpdate(installed(), 'alpha', withMap({ [SHA_T]: NEW }))).available, null)
+  assert.equal((await findUpdate(installed(), 'alpha', withMap({ [OLD]: 'nope' }))).available, null)
+  // the rewritten id is already the newest commit
+  const same = await findUpdate(installed(), 'alpha', withMap({ [OLD]: SHA_B }))
+  assert.equal(same.available, null); assert.match(same.note, /newest commit/)
+})
+
+test('alpha: a rewritten main whose head is newer than the install is offered as a rewritten-history update; an older head is not', async () => {
+  const mk = (headDate: string) => {
+    const routes = {
+      [`${R}/commits/main`]: { body: { ...commit(SHA_B, 'after the force-push'), commit: { message: 'after the force-push', author: { date: headDate }, committer: { date: headDate } } } },
+      [`${R}/compare/${SHA_A}...${SHA_B}`]: { status: 404, body: {} },
+    }
+    return gh(routes).up
+  }
+  const inst = installed({ date: '2026-11-20T00:00:00Z' })
+  const newer = await findUpdate(inst, 'alpha', mk('2026-12-01T00:00:00Z'))
+  assert.equal(newer.available?.sha, SHA_B)
+  assert.equal(newer.available?.flags.historyRewritten, true)
+  assert.equal(newer.available?.flags.unknownBase, false)
+  assert.equal((await findUpdate(inst, 'alpha', mk('2026-11-01T00:00:00Z'))).available, null)
+  assert.equal((await findUpdate(installed(), 'alpha', mk('2026-12-01T00:00:00Z'))).available, null, 'no install date: not offered')
+})
+
+test('alpha: newer commits that only change tests, docs, CI or the README are not an update', async () => {
+  const mk = (files: string[]) => gh({
+    [`${R}/commits/main`]: { body: commit(SHA_B, 'Tests: one') },
+    [`${R}/compare/${SHA_A}...${SHA_B}`]: { body: { status: 'ahead', total_commits: 1, commits: [commit(SHA_B, 'Tests: one')], files: files.map(filename => ({ filename })) } },
+  }).up
+  const r = await findUpdate(installed(), 'alpha', mk(['apps/api/test/a.test.ts', 'docs/x.md', 'README.md', '.github/workflows/ci.yml']))
+  assert.equal(r.available, null); assert.equal(r.note, 'Up to date: newer commits only change tests/docs.')
+  const real = await findUpdate(installed(), 'alpha', mk(['apps/api/test/a.test.ts', 'apps/api/src/index.ts']))
+  assert.equal(real.available?.label, 'main @ bbbbbbb', 'a shipped file keeps the update')
+  assert.ok((await findUpdate(installed(), 'alpha', mk([]))).available, 'an unlisted change is never assumed harmless')
 })

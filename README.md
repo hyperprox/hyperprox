@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <strong>Your Proxmox infrastructure, hypercharged.</strong>
+  <strong>Open-source management dashboard for Proxmox VE. Your Proxmox infrastructure, hypercharged.</strong>
 </p>
 
 <p align="center">
   <a href="https://www.gnu.org/licenses/agpl-3.0"><img src="https://img.shields.io/badge/License-AGPL_v3-blue.svg" alt="License: AGPL v3"></a>
-  <a href="https://github.com/hyperprox/alpha/stargazers"><img src="https://img.shields.io/github/stars/hyperprox/alpha?style=flat" alt="GitHub Stars"></a>
+  <a href="https://github.com/hyperprox/hyperprox/stargazers"><img src="https://img.shields.io/github/stars/hyperprox/hyperprox?style=flat" alt="GitHub Stars"></a>
   <a href="https://hyperprox.dev"><img src="https://img.shields.io/badge/website-hyperprox.dev-2fd6e8?style=flat" alt="Website: hyperprox.dev"></a>
 </p>
 
@@ -18,7 +18,7 @@
 
 ## What it is
 
-HyperProx is a self-hosted control panel that sits on top of Proxmox VE. It puts the things a homelab runs
+HyperProx is a free, open-source, self-hosted management dashboard for Proxmox VE that sits on top of your clusters. It puts the things a homelab runs
 around the hypervisor (reverse proxy hosts, DNS records, TLS certificates, monitoring, updates, SSH access,
 backups and the services on your network) into one web interface, behind a built-in, zero-knowledge vault.
 
@@ -31,17 +31,34 @@ More: [hyperprox.dev](https://hyperprox.dev) (tour, comparison, roadmap) · [Doc
 
 - **Proxmox**: every VM and container with power actions, snapshots, migration, HA state and an SSH console.
 - **Reverse proxy, DNS and certificates**: Nginx Proxy Manager, Traefik, Caddy, HAProxy and more in one table; GoDaddy and Cloudflare records; ACME issuance and renewal. Every change is previewed, then read back.
-- **Updates**: pending packages everywhere, and a gated update run that respects HA and quorum and refuses a restart that would take data offline.
+
+  **Redirects.** For Nginx Proxy Manager, the Proxy page also lists and makes redirects, which send one name to another address. You give the name, the full address to send visitors to, an HTTP code (302 unless you pick 301, 307 or 308) and whether to keep the visitor's path (off unless you turn it on). After you confirm a preview, HyperProx adds the DNS record if the name has none, makes the redirect, waits for the name to resolve, requests a Let's Encrypt certificate, then forces HTTPS and turns on HSTS, showing each step as it happens. The address is kept as you wrote it, path and query included; the few characters that would break NPM's configuration are written as percent codes, and a semicolon is refused. Removing a redirect leaves its DNS record and certificate where they are. Redirects are for admins.
+- **Updates**: one list of every node and guest that says what is out of date, runs a gated update that respects HA and quorum and refuses a restart that would take data offline, and shows the result in each row.
 - **Catalogue**: guided installs of Nextcloud, Jellyfin, Pi-hole, Proxmox Backup Server, a wired-up Arr stack and many more.
-- **Websites**: from a domain to a live HTTPS site (WordPress, Ghost or static), with privacy-friendly metrics.
+- **Templates in the Catalogue**: Proxmox base systems, cloud images, TurnKey appliances and your own VM templates are installed from the Catalogue with a checked plan, a suggested node, ID and address, and the login kept in the vault. Templates and ISOs on each storage are managed under Storage; convert and clone are on the guest. A daily sync picks up new TurnKey appliances by itself.
+- **Websites**: from a domain to a live HTTPS site (WordPress, Ghost or static), with privacy-friendly metrics and, once you connect Google Search Console, your search clicks, impressions, queries and position beside the visitor numbers.
 - **Monitoring and alerts**: bundled Prometheus and Grafana, with alerts to Discord, Slack, Teams, ntfy, Gotify, Telegram or a webhook.
-- **Storage and backups**: every storage on every node, Ceph health, and Proxmox Backup Server health.
-- **Terminal**: browser SSH with persistent tmux sessions, split panes and saved layouts.
-- **Plug-ins**: Arr Stack, Plex, Home Assistant, MikroTik, QNAP, Nextcloud, Pi-hole and more, none of them with access to your credentials.
+- **Storage**: every storage on every node, Ceph health, and Proxmox Backup Server health.
+- **Backups and restores**: every backup job and every backup on every storage in one page, with Back up now, restore to the same or a new number onto a storage you choose, single files from a backup server, and a fix button for each problem (the guests no job covers, stale numbers in jobs). See [docs/features/backups.md](docs/features/backups.md).
+- **Terminal (the Deck)**: browser SSH with persistent tmux sessions, split panes and saved layouts, for your cluster and for every other server you connect, each under its own heading.
+- **Single sign-on**: sign in with Authentik, Authelia, Pocket ID, Keycloak or Google (OIDC), or a directory such as LLDAP or Active Directory (LDAP), with groups mapped to roles. It never unlocks the vault, and your vault account always works.
+- **Plug-ins**: Arr Stack, Plex, Home Assistant, MikroTik, QNAP, Nextcloud, Pi-hole, LLDAP, Authelia, Authentik and more, none of them with access to your credentials. The Plex plug-in warns you when plex.tv stops listing your server as a server, and has a button that fixes it.
 - **AI assistant**: ask about your cluster, or describe a deploy in plain language and confirm it.
 - **More than one cluster**: a command center for all of them.
 
 The full list is in [docs/features.md](docs/features.md).
+
+## Connect Google Search Console
+
+A site's page can show its Google search numbers: clicks, impressions, click-through rate, average position, top queries, pages, countries and devices. HyperProx reads them with a read-only Google service account. The key goes in the vault. Admins do this once:
+
+1. [Create a Google Cloud project](https://console.cloud.google.com/projectcreate), or use one you already have. It is free and only holds the service account.
+2. [Enable the Google Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) in that project: press Enable.
+3. In Google Cloud, open [Credentials](https://console.cloud.google.com/apis/credentials) and press Create credentials. When it asks "What data will you be accessing?", choose **Application data** (not User data), then Next. Give the service account a name and skip the optional role and access screens. Open the service account, go to Keys, then Add key, then Create new key, JSON. Google downloads the key file.
+4. In [Search Console](https://search.google.com/search-console/users), pick your property, then Settings, Users and permissions, Add user. Add the service account's email (it ends in `.iam.gserviceaccount.com`; HyperProx shows it with a copy button once the key is pasted, and it is the `client_email` in the key file) as **Restricted**.
+5. Open the site in HyperProx, press **Google Search** at the top of its page, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
+
+Search Console runs two to three days behind and a new property starts with little data, so the first numbers can take several days; every figure shows the date the data runs to. More in [docs/features/websites.md](docs/features/websites.md).
 
 ## Quick install
 
@@ -55,7 +72,7 @@ The full list is in [docs/features.md](docs/features.md).
 Open a shell on a Proxmox node (**Node → Shell** in the Proxmox web interface, or `ssh root@<your-node>` from Windows PowerShell, macOS Terminal or Linux), then run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperprox/alpha/main/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash
 ```
 
 When it finishes, open the setup link it prints (`https://<container-ip>/setup#k=<setup key>`), finish the
@@ -74,12 +91,13 @@ Details, and what is not protected: [docs/security-model.md](docs/security-model
 ## More
 
 - [Documentation index](docs/README.md): features, plug-ins, the Catalogue, architecture, troubleshooting and how HyperProx compares
+- [Verifying a release](docs/verifying-releases.md): the release signing key and how to check a tag
 - [CHANGELOG.md](CHANGELOG.md): every change in plain English, newest first (also at [hyperprox.dev/changelog.html](https://hyperprox.dev/changelog.html), with an [RSS feed](https://hyperprox.dev/feed.xml))
 - [ROADMAP.md](ROADMAP.md): what is built, partly built and next
 
 ## Contributing and licence
 
-Bug reports, ideas and pull requests are welcome through [GitHub Issues](https://github.com/hyperprox/alpha/issues).
+Bug reports, ideas and pull requests are welcome through [GitHub Issues](https://github.com/hyperprox/hyperprox/issues). See [Reporting a bug](docs/reporting-bugs.md) for what to include and how to redact it.
 
 Keep [CHANGELOG.md](CHANGELOG.md) updated: a change people will notice gets a plain-English line under today's
 entry (New, Improved, Fixed, or Before you update), written by hand, with any technical detail indented under it.
@@ -90,3 +108,7 @@ HyperProx is free software under the [GNU AGPL v3](https://www.gnu.org/licenses/
 <p align="center">
   <a href="https://hyperprox.dev">hyperprox.dev</a>
 </p>
+
+---
+
+Proxmox and Proxmox VE are trademarks of Proxmox Server Solutions GmbH. HyperProx is an independent open-source project and is not affiliated with, endorsed by or sponsored by Proxmox Server Solutions GmbH.

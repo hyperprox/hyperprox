@@ -98,6 +98,7 @@ const PATHS: Record<string, string> = {
   error: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16h.01',
   plugin: 'M9 3h6v4h4v6h-4v4H9v-4H5V7h4z',
   cloud: 'M7 19h10a4.5 4.5 0 0 0 .6-8.96A6 6 0 0 0 6.2 8.6 5.2 5.2 0 0 0 7 19z',
+  storage: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
   proxy: 'M3 12h6M15 12h6M18 9l3 3-3 3M9 7h6v10H9zM12 3v4M12 17v4',
 }
 
@@ -173,15 +174,19 @@ export function SemiGauge({ value, max, label, unit, color = 'var(--hx-accent)' 
 export interface StatChip { label: string; value: ReactNode; tone?: Tone }
 
 /** The header every plug-in page opens with: brackets, a scan line, a ring or an icon, the title and its chips. */
-export function HudHeader({ eyebrow, title, icon, ring, core, chips, actions, label, level = 1, children }: {
+export function HudHeader({ eyebrow, title, icon, ring, core, chips, actions, label, level = 1, intro, children }: {
   eyebrow?: ReactNode; title: ReactNode; icon?: string; ring?: { value: number; text: ReactNode; label: string }
   /** Concentric rings instead of one: the dashboard's cluster core. */
   core?: CoreProps
   chips?: StatChip[]; actions?: ReactNode; label?: string; children?: ReactNode
+  /** A short explanation of the page: shown in full on a wide screen, folded under "What is this?" on a phone. */
+  intro?: ReactNode
   /** The heading level: 1 when the HUD heads the page, 2 under a page that already has its own title. */
   level?: 1 | 2
 }) {
   const H = level === 1 ? 'h1' : 'h2'
+  const [introOpen, setIntroOpen] = useState(false)
+  const introId = useId()
   return (
     <section className={s.hud} aria-label={label ?? 'Overview'}>
       <div className={s.scan} aria-hidden />
@@ -199,6 +204,12 @@ export function HudHeader({ eyebrow, title, icon, ring, core, chips, actions, la
               </div>
             ))}
           </dl>
+        )}
+        {intro && (
+          <div className={s.hudIntro}>
+            <button type="button" className={s.hudIntroToggle} aria-expanded={introOpen} aria-controls={introId} onClick={() => setIntroOpen(o => !o)}>{introOpen ? 'Hide' : 'What is this?'}</button>
+            <div id={introId} className={s.hudIntroBody} data-open={introOpen ? 'true' : 'false'}>{intro}</div>
+          </div>
         )}
         {children}
         {actions && <div className={s.hudActions}>{actions}</div>}
@@ -393,12 +404,16 @@ export type FeedTone = 'ok' | 'warn' | 'bad' | 'off'
 const FEED_WORD: Record<FeedTone, string> = { ok: 'fine', warn: 'worth a look', bad: 'problem', off: 'inactive' }
 
 /** "What happened": a dot, a line in bold, the rest, and when and where in small type. */
-export function Feed({ items, label }: { items: Array<{ key: string; title: ReactNode; detail?: ReactNode; meta?: ReactNode; tone?: FeedTone }>; label: string }) {
+export interface FeedItem { key: string; title: ReactNode; detail?: ReactNode; meta?: ReactNode; tone?: FeedTone
+  /** Where to deal with it (a link) and, beside it, buttons that act on it now. */
+  href?: string; hrefLabel?: string; action?: ReactNode }
+
+export function Feed({ items, label }: { items: FeedItem[]; label: string }) {
   return (
     <ul className={s.feed} aria-label={label}>
       {items.map(it => (
         <li key={it.key} data-tone={it.tone ?? 'ok'}>
-          <span><span className={s.srOnly}>{FEED_WORD[it.tone ?? 'ok']}: </span><b>{it.title}</b>{it.detail && <> {it.detail}</>}{it.meta && <small>{it.meta}</small>}</span>
+          <span><span className={s.srOnly}>{FEED_WORD[it.tone ?? 'ok']}: </span><b>{it.title}</b>{it.detail && <> {it.detail}</>}{it.meta && <small>{it.meta}</small>}{(it.href || it.action) && <span className={s.feedActions}>{it.href && <Link href={it.href} className={s.feedLink}>{it.hrefLabel ?? 'Open'} →</Link>}{it.action}</span>}</span>
         </li>
       ))}
     </ul>

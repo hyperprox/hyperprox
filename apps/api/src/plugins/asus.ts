@@ -18,6 +18,9 @@
 import { PluginNotConfigured } from '../lib/plugin-host'
 import type { Plugin, PluginContext, PluginDetail, PluginTileData } from '../lib/plugin-host'
 import { detailOf, mbps, duration, type ReadingRow } from '../lib/asus'
+import { fetchJson, httpGet } from '../lib/app-updates/net'
+import type { Fetchers } from '../lib/app-updates/show-only'
+import { asusUpdates } from '../lib/app-updates/show-only'
 
 /**
  * A name the router (or a person on the network) chose, made safe to hand to the AI page as data: control
@@ -35,6 +38,9 @@ async function rows(ctx: PluginContext): Promise<ReadingRow[]> {
 }
 
 export const asusPlugin: Plugin = {
+  async updateInfo(ctx: PluginContext) {
+    return asusUpdates(await rows(ctx))
+  },
   manifest: {
     id: 'asus',
     name: 'ASUS',
@@ -70,9 +76,13 @@ export const asusPlugin: Plugin = {
 
   async detail(ctx: PluginContext): Promise<PluginDetail> {
     const list = await rows(ctx)
-    const first = list.find(r => r.reading)
-    if (!first) throw new Error(list[0].error ?? 'No router could be read.')
-    return detailOf(first.name, first.reading!)
+    const read = list.filter(r => r.reading)
+    if (!read.length) throw new Error(list[0].error ?? 'No router could be read.')
+    const first = detailOf(read[0].name, read[0].reading!)
+    if (read.length === 1) return first
+    // More than one router: the first one's summary, then every router's tables under its own name.
+    const tables = read.flatMap(r => (detailOf(r.name, r.reading!).tables ?? []).map(t => ({ ...t, title: `${r.name}: ${t.title}` })))
+    return { ...first, stats: [{ label: 'Routers', value: `${read.length} read` }, ...(first.stats ?? [])], tables }
   },
 
   /** Read-only, and viewer-shaped for everyone: the AI page never sees a MAC or an address. */
@@ -93,7 +103,7 @@ export const asusPlugin: Plugin = {
       for (const m of r.mesh) lines.push(`${x.name} AiMesh ${m.main ? 'main unit' : 'node'} ${quoted(m.name)}: ${m.online ? 'online' : 'offline'}${m.main ? '' : `, ${m.backhaul === 'wired' ? 'wired backhaul' : m.backhaul ? `${m.backhaul} backhaul${m.rssi !== null ? ` at ${m.rssi} dBm` : ''}` : 'backhaul not reported'}`}, ${m.clients} client${m.clients === 1 ? '' : 's'}${m.update ? ', firmware update available' : ''}.`)
       const wired = r.devices.filter(d => d.connection === 'wired').length
       lines.push(`${x.name} devices online: ${r.devices.length} (${wired} wired, ${r.devices.length - wired} on Wi-Fi).`)
-      const named = r.devices.slice(0, 25).map(d => `${quoted(d.name)} (${d.connection === 'wired' ? 'wired' : d.band ?? 'Wi-Fi'})`)
+      const named = r.devices.slice(0, 25).map(d => `${quoted(d.name)} (${d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'connection not known' : d.band ?? 'Wi-Fi'})`)
       if (named.length) lines.push(`${x.name} online: ${named.join(', ')}${r.devices.length > 25 ? ', …' : ''}.`)
     }
     // Last, so the first line stays the headline the AI page shows.

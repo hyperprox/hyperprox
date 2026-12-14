@@ -1,7 +1,7 @@
 # Changelog
 
-What's new in HyperProx, newest first. Each entry is dated; HyperProx is in alpha, and the alpha channel
-follows `main`, so most entries cover a few days of work rather than a numbered release.
+What's new in HyperProx, newest first. Each entry is dated; HyperProx is in beta. Releases are numbered from
+0.9.0-beta on, and an entry can land on `main` (the "Developer: track main" channel) before the next release.
 
 The same entries are on [hyperprox.dev/changelog.html](https://hyperprox.dev/changelog.html), with an RSS feed at
 [hyperprox.dev/feed.xml](https://hyperprox.dev/feed.xml), and HyperProx shows the ones that are new to you on
@@ -20,6 +20,371 @@ How to write an entry (read this before adding one):
 Write it by hand. Never paste commit messages. Keep "Before you update" for things a person must
 know or do before they install. Newest entry at the top.
 -->
+
+## 2026-12-14 — Backups and restores, in one page
+### New
+- A **Backups** page for the whole cluster. It shows every backup job (what it backs up, when, where to, and what it keeps), every backup on every storage, and what needs attention, all readable on a phone.
+- Make, change, turn on or off, run now and delete a backup job, with the schedule, the guests (chosen ones, all but some, or a pool), the storage, the mode, the compression, the notifications and how many backups to keep. The form tells you what each guest would do before you save, so a mistake shows up as you choose, not after.
+- **Back up now** for one guest, to a storage you choose.
+- Every backup on a storage, grouped by guest, with its size, date, whether the backup server verified it, its note and whether it is protected. Add a note, protect or unprotect it, or remove it (you type the guest's number to confirm).
+- **Restore** to a new number or over the original, onto the storage you choose. A new guest starts with its network disconnected unless you say otherwise; replacing a guest asks you to type its number, keeps its current state first, and says what it will do. For a backup server's snapshots you can also browse and download single files (beta).
+- A **Not backed up** list with a button that adds each guest to a job it may join. A guest that hosts a backup server is never offered a job that writes to itself: backing a server up into itself stalls its own backup and every guest queued behind it, so HyperProx refuses it when you make a job, change one, turn one on, run one now or back up a guest.
+- **Stale numbers** (a guest that no longer exists but is still listed in a job make Proxmox fail that whole job on every node) are shown with one button that takes them out, and are left out automatically when you save a job.
+- A map of what the Proxmox web interface does that HyperProx does not yet cover, in the order it will be built: Firewall, SDN, then Ceph. It is in the docs under roadmap.
+    - Technical: `GET/POST/PUT/DELETE /api/backups/...` (`routes/backups.ts`, `lib/backups/`), the cluster-wide counterpart of the Proxmox Backup Server plug-in's backups routes; reads are operator (files and runs admin), every change is admin and confirmed and refused to API tokens, audited as `backups`. Restore reuses `lib/pbs/guest-backups/restore.ts`, which now takes an exact volume and a typed number. Run now sends one `vzdump` per node for the guests the job covers, with the job's own settings. The backup server's guest is found from the address of the cluster's `pbs` storage, never from a name or number.
+
+## 2026-12-14 — Google numbers sit with the other metrics
+### Changed
+- A website's Google search numbers are no longer a separate block at the bottom of its page. Clicks, impressions, click-through rate and average position are four tiles right under the visitor tiles, marked Google, and the Google chart sits in the Traffic card under the visitor chart. Google's top pages, queries and countries are tabs on the Top pages and "Where visitors came from" cards.
+- Connecting, refreshing and disconnecting Google moved behind a small Google Search button at the top of the page. Until Google has numbers, or when it is not connected, the tiles show a dash and say why instead of showing zeros.
+    - Technical: `useSearch` reads `/api/site-metrics/sites/:id/search` once for the page; `GoogleTiles`, `GoogleChart`, `GoogleList` and `GoogleSettings` replace the old `SearchConsole` section. No API change.
+
+## 2026-12-14 — Google search numbers on each website
+### New
+- A website's page can now show how it does in Google search: clicks, impressions, click-through rate and average position over time, plus the top queries (ones containing "proxmox" are marked), top pages, countries and devices. Connect it once with a read-only Google service account; the page lists the five steps with links, shows the email to add in Search Console with a copy button, and says in plain words what is missing if something is not set up yet. The key is kept in the vault.
+- The first read takes your last 16 months and shows its progress; after that HyperProx reads the latest days once a day, and Refresh now reads again at once. Google runs two to three days behind, so every figure says which day its data runs to.
+    - Technical: `/api/site-metrics/sites/:id/search`, `/api/site-metrics/search/key`; tables `SiteSearchRow` and `SiteSearchState`; the key is the vault item `hyperprox:search/google-search-console`.
+
+## 2026-12-12 — Redirects
+### New
+- The Proxy page can now make redirects on Nginx Proxy Manager: give a name and the address it should send visitors to, and HyperProx makes the DNS record, the redirect and its HTTPS certificate, showing each step while DNS spreads. Long addresses with a path and query are kept as written.
+    - Technical: `/api/proxy/redirects` (preview, apply, job, list); NPM stores the path inside `forward_domain_name`, so characters nginx would misread are percent-encoded and `;` is refused.
+
+## 2026-12-08 — Plex says why it could not delete, and ASUS names get smarter
+### Improved
+- When Plex cannot delete something, HyperProx now says why in plain words: which folder Plex cannot write to and how to fix it, or that the Allow media deletion setting is off. Plex, Sonarr and Radarr failures no longer show bare status codes.
+- The ASUS page names more devices correctly: smart plugs, switches, bulbs, cameras, speakers and network gear are recognised from their model, generic host names are no longer taken as names, machines HyperProx already knows from your cluster are named from it, and a device is only called wired when the router says so.
+
+## 2026-12-07 — Guests: container memory now includes shared memory
+### Fixed
+- A container's RAM in the Guests list was too low whenever an app kept data in shared memory (a model loaded into shared memory is the usual case), because Proxmox leaves it out. The list now shows apps plus shared memory, and hovering the figure shows "apps, shared, cache".
+- Each node tile now shows the node's used RAM beside what its running guests hold, so the two can be compared.
+    - Technical: the figure is read from each running container's cgroup `memory.stat` over the node login, one read-only command per node, cached 15 s; without a node login the list keeps Proxmox's number. `memParts` on the guest list rows.
+
+## 2026-12-07 — ASUS: every device on your Wi-Fi gets a real name
+### New
+- The ASUS page no longer says "Unknown device". Each device shows the best name HyperProx can find, an icon for what it is, and one line saying how it knows. A guess is marked as a guess.
+- Names come from, best first: a name you gave it, the name the router's DHCP lease holds, the ASUS router's own client list, Home Assistant, Plex and Tautulli, and what the device's software and maker say it is. The maker comes from a complete built-in copy of the IEEE registry, so nothing is looked up online.
+- A phone or laptop with a private Wi-Fi address now says so, is matched on its software and host name where it gives them, and is offered for naming instead of being left blank.
+- Every card has **Name this device**: a name, what it is, whose it is and which room. It is kept in HyperProx only and recorded in the audit log. A new **Unnamed devices** filter lists what still needs a name, and **Accept suggested names** saves the guesses in one go.
+- Probing is off by default, and an admin can turn it on per network. About once a day and one device at a time, it asks each new device for its name. It never logs in or changes anything. When it is off, the page says what it would add.
+    - Technical: `lib/asus/identify`, `routes/asus-identity.ts`; names in `data/asus-device-names.json`; `POST /api/plugins/asus/instances/:iid/devices/{name,accept,forget}` (operator, confirmed) and `.../identify-settings` (admin, confirmed). The registry is `scripts/build-oui.mjs`.
+
+## 2026-12-03 — Plex: HyperProx notices when plex.tv loses your server
+### New
+- The Plex page now checks that plex.tv still lists your server as a server. If another app overwrote its record (Home Assistant's Plex integration once did, which hid the server from the Plex website while apps that remembered its address kept working), the page says so in plain words, and you get a warning in your notification channels within minutes instead of days.
+- **Re-register with Plex.tv** restarts Plex so it writes its own record again, then checks it. Before anything restarts, it shows who is watching right now and lets you restart now or wait until nobody is watching.
+- On the Home Assistant page, **Repair Plex link** removes the Plex integration that caused it, runs the same restart and tells you the one step left: add Plex to Home Assistant again with its sign-in.
+    - Technical: `GET /api/plugins/plex/identity`, `POST /identity/reregister|cancel` (operator) and `/identity/ha-repair` (admin), each restart confirmed in the page and audited. Home Assistant entries are deleted only when Home Assistant lists them as domain `plex` at that moment. Alert type `plex.identity` (Media family).
+
+## 2026-12-02 — The Updates page opens on what it already knows
+### Fixed
+- The Updates page now opens at once on the last read of your machines, stamped "As of …", instead of showing dashes and a disabled button for minutes after HyperProx restarts. A new read runs behind it, and the button is never held back by it.
+    - Technical: the last inventory read is kept in `data/updates-inventory-<cluster>.json` and served first after a restart while a fresh read runs; only one forced read runs at a time.
+- The red "Could not reach HyperProx" message no longer appears when HyperProx is simply still working or a connection blips for a second. It shows only when the connection really stays down or the server reports an error, and it says what could not be loaded.
+- The pick-your-own list and the daily check now count the same thing: packages, with app and image updates named separately, and the time they were read.
+- The line about the last update no longer says "nothing needs attention" while updates or security fixes are waiting. History shows "done with issues" (amber) when something in a run failed.
+- A guest that lists openssl as "held or kept back" is now explained: Ubuntu rolls some updates out in stages and the guest's turn has not come yet, so it arrives by itself. A real hold is still named as one.
+    - Technical: the plan and the run use the same `apt-get upgrade --with-new-pkgs`; packages apt reports as "deferred due to phasing" are now read and told apart from holds and dependency conflicts.
+### Improved
+- On a phone, the plan preview wraps instead of cutting off its last column, and each History run is a card with the whole summary readable.
+
+## 2026-12-02 — Update now no longer hangs, and the Updates numbers agree
+### Fixed
+- Pressing Update now no longer sits on "Reading the machines…". It uses the check you just ran, so the plan appears within a few seconds. If HyperProx really does have to read the machines, the button shows how long it has been, and after a minute and a half it stops with a clear message, and nothing is changed.
+    - Technical: `updateNow` reads `GET /api/updates/targets` from the cache instead of forcing `?refresh=1`; the read gives up after 90 s and reports it.
+- The headline, the Nodes list and the Guests list now come from the same check. Before, a check that finished after the page was opened could leave "12 machines have updates" above "0 of 5 behind". The "last update finished" line also says newer updates have come out when machines are behind.
+- The "Updates finished" message now counts items, not steps, and says what failed and why: "0 of 1 item updated, 1 failed", then "Failed: Plex Media Server 1.43.5 → 1.43.6: the check failed…". An app update reads the same as a package update.
+- The address that messages link to is now set in Settings (Public address, also listed on the Settings page) and always wins. Before, an address set when HyperProx was installed could not be changed from the page, so a Discord message could link to an address your phone cannot open. Saving is checked and recorded in the audit log, and clearing it goes back to the installed address.
+    - Technical: the saved setting now takes precedence over `HYPERPROX_PUBLIC_URL`, which stays as the default.
+- An app update's "Check before updating" box no longer calls an addition a breaking change. A note such as "Report database migration progress in the maintenance response" is left alone; only real breaking language (breaking, removed, no longer supported, incompatible, a required migration) is flagged.
+- The app-update dialog no longer says "the job says how to undo it by hand" for apps that keep their previous version. It says HyperProx puts the old version back by itself if the check fails, and a Roll back button stays afterwards.
+- On a phone the floating AI button no longer covers the buttons of a dialog (it hides while one is open) or the last buttons on a page.
+### Improved
+- Guest names on a phone are shown in full, with the badges under them, instead of being cut to "ru…" and "se…". A node with many badges (such as the one that runs HyperProx) shows them on their own line.
+- The two "Check now" buttons say what they check: "Check machines now" and "Check for a HyperProx update". The HyperProx card now comes after the machines, and the Skipped list says why guests were skipped before you open it. The channel choice in the HyperProx settings no longer runs off the edge of a phone.
+
+## 2026-12-02 — Failing indexers can be fixed from the card, and Plex updates safely
+### New
+- A failing indexer on the Arr Stack's "Needs you" tab now says why it is failing (a Cloudflare check, too many requests, a timeout, the site down) and has buttons on the card itself: Test again, Use FlareSolverr, Pause for a few days, Turn off, Remove, and Find a replacement. Each one asks first, is written to the audit log, and reads the result back from Prowlarr.
+    - Technical: `GET /api/plugins/arrstack/indexers`, `GET /indexers/replacements`, `POST /indexers/actions` (admin, confirmed in the page, refused to API tokens). The reason is read from Prowlarr's own log; a pause is kept in the settings table and ended by a 15-minute timer.
+- Find a replacement lists public torrent indexers Prowlarr knows that you do not have yet. Prowlarr tests one before it is added, so a broken one is never added.
+### Improved
+- Plex updates now refuse while anyone is watching and offer only "Update when idle". The update keeps a copy of the Plex package it replaces, so Go back works even though a container with shared folders cannot be snapshotted.
+- After a Plex update HyperProx checks that Plex answers with the new version and that the graphics card is still visible inside the container, and undoes the update if it is not.
+    - Technical: the previous `.deb` is kept in `/var/lib/hyperprox-plex-previous` (apt, the apt cache or plex.tv, checked by name and version), the update is refused when no copy can be had, and `restore()` reinstalls it. `AppIssue.idleOnly` hides the "anyway" button.
+
+## 2026-12-02 — The same GPU dials for every graphics chip
+### New
+- Every GPU on the dashboard (NVIDIA, Intel and AMD) is now the same dial card: Load, Memory, Temp, Power and Video, three across on a phone, with the last hour as a small trend line under each dial.
+- NVIDIA cards also show the video encoder and decoder load (what Plex hardware transcoding uses), fan speed, core and memory clocks, the performance state, PCIe link and encoder sessions with their frame rate.
+- When a card is being slowed down it says why in plain words, such as "slowed down: too hot" or "slowed down: power limit".
+- Every process using a GPU is listed with the container or VM it runs in and the video memory it holds, so a Plex transcode shows up next to the AI jobs. Built-in Intel and AMD graphics list theirs too.
+- Built-in graphics have no temperature or power sensor of their own on some chips. The Temp dial then shows the processor package temperature, and AMD chips that only report whole-chip power show it labelled "Package". A figure a chip does not give is an empty "not reported" dial with the reason, never a broken one.
+### Fixed
+- A GPU can no longer appear twice in the list, and every card now has a "Used by" line.
+- The GPU cards stay where they are between refreshes: dedicated cards first, then by server name, each card keeps its dials and lines (a missing figure says "not reported" in place), and one slow answer no longer flips a card to "not monitored".
+- The dial's screen-reader label now reads the value shown (such as 41 W) instead of the percentage of the dial.
+    - Technical: new `lib/gpu-detail.ts` reads nvidia-smi (`--query-gpu`, `pmon -s um`) and DRM fdinfo through the existing node login, read-only, cached 10 seconds; `lib/gpu-live.ts` adds RAPL package power, coretemp/k10temp package temperature, per-card NVIDIA power and a one-hour `query_range` history; the card is `GpuRow` in `GpuCard.tsx` for every vendor.
+
+## 2026-12-01 — Updates say what they left behind
+### Fixed
+- Servers with a few packages held on purpose, such as a GPU server whose kernel is pinned, now get the packages that apt used to keep back for lack of a new dependency. It installs new dependencies but never removes anything, never touches a hold and never moves the kernel pin.
+- A server is never left out of an Updates plan without a line saying why: up to date, nothing it can install, or what is wrong.
+- Packages held on purpose are listed as "held by policy" and no longer count as being behind.
+- When a run finishes, the report and the Discord message name every machine still behind and the packages kept back, and say how many machines were updated. One message per run.
+- Pressing Update twice joins the run already going instead of failing.
+- The Updates page no longer counts packages held on purpose as behind. The Discord history now keeps what each message said, and repeated identical Updates available or paused messages are sent once.
+    - Technical: node and guest upgrades use `apt-get upgrade --with-new-pkgs`; `UpdatesNode.heldPending` / `keptBack`, `UpdatesReport.leftBehind`; `POST /api/updates/jobs` returns 200 `{ joined: true }` for the same ask while a job is active.
+
+## 2026-12-01 — Start the local AI model from the AI panel
+
+### New
+- The AI panel and the AI operator settings page can now start the local model themselves. The line under the question box says "Local model: not running" with a Start button, shows how far loading has got, and offers Unload once it is ready.
+- Before loading on a graphics card, HyperProx checks how much video memory is free. If loading would squeeze something that shares the card (a media server transcoding, for example) it tells you in plain words how much is needed and how much is free, and offers "Load on CPU instead" (slower, the card is left alone), "Load anyway", or leave it. It never stops anything else.
+- A local model that HyperProx started is unloaded again after it has sat idle (15 minutes by default, set on the AI operator page, 0 keeps it loaded), so the graphics card goes back to the other things that use it. A model you started yourself is never unloaded for you.
+- With no local model set up, the line offers "Set up a local model" and recommends a small one.
+- Start and Unload are admin actions, confirmed on the page and written to the audit log.
+    - Technical: `GET /api/ai/operator/local`, `POST /api/ai/operator/local/start` (`mode`: auto, cpu, anyway; 409 `gpu_tight` with `options` when free VRAM is short) and `POST /api/ai/operator/local/stop`. A llama-server service is found from the address's port and started or stopped with systemctl through Remote access; "on CPU" uses a drop-in under /run that is gone at the next reboot. New setting `localAutoUnloadMin`.
+
+## 2026-12-01 — Updating one app is quick, and a failed one tells you where things stand
+### Fixed
+- "Update all" in a plug-in no longer times out after 60 seconds. It reads only that plug-in's own apps, shows "Reading 3 of 5 apps…" while it works, and names any app that was slow with a Retry for just that one.
+- Updating one app no longer waits minutes for a check of the whole cluster. It checks only the guest the app lives in, skips the package-list refresh it never needed, and the screen says what it is doing ("Checking the arrstack container…", "Pulling FlareSolverr and restarting it…").
+- Updating an app from a compose file no longer fails with "the compose file no longer reads cleanly". The check was given the project name with stray quotes in it. The same slip is fixed in the Nextcloud update.
+- HyperProx no longer restarts for an update while an install, copy, restore or certificate order is running. One check covers every kind of job, and says what is running.
+- When an update fails and puts your compose file back, it now says so plainly (your file is back as it was and the app is still on its old version), and offers Retry instead of telling you to restore by hand.
+    - Technical: lib/busy.ts mirrors every database job table and registered in-memory source into the busy markers once a second; deploy.sh reads them (`HYPERPROX_DEPLOY_WAIT_MIN=N` waits); test/busy-registry.test.ts fails for an unregistered job kind. plugin-apps reads run as background jobs (202 with progress, join=1), per-app 20 s limits, guest reads 5 min cache, plan guards cached 60 s (a run still reads them live), excluded guests are never read by a plan; scoped `onlyGuests` inventory for app-only runs; compose `C` is a shell function.
+
+## 2026-12-01 — The Deck lists your other servers
+
+### New
+- The Deck now lists every server you have connected to HyperProx, each under its own heading with its nodes, containers and VMs, and a one-click terminal for each.
+- Each server has a "Set up terminal access" button (admins only, with a confirm). It adds HyperProx's own key, one labelled line, to that node's root `authorized_keys`, and says so plainly. "Remove terminal access" takes exactly that line out again.
+- Every Deck session on another server is recorded in the audit log: who, which server, which host, and when it started and ended.
+- A server that cannot be reached is shown as unreachable with the reason in words, and the list follows servers as you add or remove them.
+    - Technical: `GET /api/terminal/remote-clusters`; `POST|DELETE /api/clusters/:id/deck/:node` (admin, re-confirmed). The key lives in the vault under `cluster-ssh/<id>` as `deck-<node>`; panes use ids `rc-<id>-node-<node>`, `rc-<id>-lxc-<vmid>`, `rc-<id>-qemu-<vmid>`, and guests are entered through their node with `pct enter` or `qm terminal`. Audit actions: `cluster.deck_access.setup|remove`, `deck.remote.session.start|end|failed`.
+
+## 2026-12-01 — Installing on a single standalone Proxmox server
+
+### Fixed
+- The one-command installer no longer stops at the end, and undoes everything, on a Proxmox server that is not part of a cluster.
+- The installer's failure message names the right step, and no longer says a token was both removed and not removed.
+- The installer no longer warns that Docker will fail on a container where it works.
+- The setup wizard calls a single server a server, with its own name and one node, instead of "no quorum".
+- Skipping node health monitoring no longer leaves a critical "Node is down" alert on the dashboard.
+- Installs made before the project's history was tidied up are offered updates again on the developer "track main" channel, instead of being told nothing can be offered.
+- Update HyperProx works again: since deploys became zero-downtime, the updater refused every new version as "not one it knows how to follow". It now accepts them.
+- If the project's history is ever rewritten again, an install on the developer "track main" channel is offered the newest commit when it is newer than the one it runs, and moves to it by hand-started update with its settings and data kept.
+
+- The Catalogue install review now shows picked media folders as part of the install (and the backup note says the guest is paused briefly), and a graphics card you chose is no longer described as something to add later.
+
+### Changed
+- `bootstrap.sh -y` no longer installs monitoring software on your Proxmox nodes by default; add `--host-monitoring` to switch it on, or say yes when it asks.
+
+## 2026-12-01 — A standard for every Catalogue app, and media libraries that are ready
+
+### New
+- Every Catalogue app is held to seven points: a web address with a proxy host and certificate, its login in the vault, a backup, monitoring with an alert, a place under the update policy, a plug-in panel, and, for media apps, your media library. The install review shows what will be done about each, and the backup, monitoring, update and plug-in steps can each be switched off.
+- Open an app in the Catalogue to see which points hold and which are missing. Each missing one that HyperProx can set up has a **Set this up** button, so apps you installed earlier can be brought up to the standard too.
+  - Technical: `lib/catalogue-standard`; backups go in a job HyperProx made (snapshot, suspend for a container with a bind mount, stop for a machine with a device), monitoring is `hyperprox_app_up` with the `CatalogueAppDown` rule.
+- The media folders you pick now become libraries in the app: Jellyfin, Plex (movies, shows and music), Unmanic, Tdarr (with processing left off until you turn it on), the Arr Stack's root folders, and Immich's photo libraries. Each is read back from the app.
+- Hardware transcoding for Jellyfin on Intel or AMD graphics is an option in the install (the default is none). It says that the card is shared, and an existing guest's graphics settings are never touched. The Catalogue can also list each node's graphics and what already uses them.
+- For apps where you make the first account yourself (Nextcloud, Gitea, Uptime Kuma, Tautulli, Nginx Proxy Manager), **Set this up** keeps that login in the vault. A new Nextcloud trusts its public name, and giving an installed one a name adds it to Nextcloud's trusted domains.
+- Tautulli running as a Home Assistant add-on is found by reading Home Assistant's add-on list (nothing in Home Assistant is changed) and offered to the Plex plug-in.
+
+## 2026-12-01 — Templates move into the Catalogue, Storage and Guests
+
+### Changed
+- The separate **Templates** page is gone; its old address redirects. **Base systems** (Proxmox's official container templates and cloud images), **TurnKey** appliances and **Your templates** (your VM templates, ready to clone) are now sections of the **Catalogue**, with a **Catalogue sources** panel that switches each on or off. Installing any of them opens one form (node, ID and address from your naming rule, size, the login kept in the vault) and shows the plan first.
+- **Storage** has a new **Templates & ISOs** tab: per storage, the downloaded container templates and ISOs, the space they use, ISO download from a web address with a checksum, and delete (refused for an ISO a guest uses).
+- **Convert to template** (one way, with a warning) and **Clone** are now on the guest itself, and a **Templates** filter on the guest list shows your templates.
+
+### New
+- Each TurnKey appliance is matched to the HyperProx plug-in that fits it (Nextcloud, WordPress and Ghost, Jellyfin). Every other appliance gets the **TurnKey appliance** panel: version, services with a restart button, web links, TKLBAM backup status, waiting security updates, and where its login is kept in the vault; every problem has a fix button.
+- **Request a plug-in** on every Catalogue item without one opens a pre-filled GitHub issue from your own account (only the app name and id are sent). When one exists the button reads **Add your vote**, and the most requested come first with their thumbs-up count.
+- A daily **Catalogue sync** notices new, updated and withdrawn TurnKey appliances and base templates by itself, adds a "What's new in the Catalogue" note, notifies on big additions and alerts if it fails. Withdrawn templates are marked, never removed from your guests.
+- Community collections are designed (docs/design/community-collections.md), shown switched off, and not built.
+    - Technical: `/api/templates/sources`, `/vztmpl`, `/news`, `/turnkey/*`; `/api/catalogue/plugin-requests` (public GitHub issues, cached six hours; the repository is the single constant `PLUGIN_REQUEST_REPO`); `lib/templates/catalogue-sync.ts`; `.github/ISSUE_TEMPLATE/plugin_request.yml`.
+
+## 2026-12-01 — Updating HyperProx itself, and going back
+### New
+- **A HyperProx card at the top of Updates.** It is about the HyperProx application itself and shows the version you run, the newest version on your channel, and what changed between the two. The container HyperProx runs in is separate: its packages are updated with the other guests, below.
+- **Update HyperProx** installs a tagged release without taking HyperProx down for more than a restart: it is built on the side, switched in, checked, and put back automatically if it does not come up. Progress shows live, even through the restart.
+- **Roll back to previous version.** One button switches back to the build kept from before the last update. Nothing is rebuilt and your data is not touched; it is refused when the version you run changed the database in a way the older one cannot read.
+- **A Beta channel.** It offers releases including pre-releases, such as 0.9.0-beta. Stable offers full releases only, and "Developer: track main" is the old alpha channel for people who build HyperProx.
+- **Automatic install for the channel you follow** (stable or beta). It stays off until you turn it on, and installs only in a quiet window (03:00 to 05:00 unless you change it).
+    - Technical: `/api/self-update/rollback` and `/rollback/preview`; the updater runs `rollback.js`, which switches releases with `bin/hyperprox-release`. A release tag is read again at the remote and must still point at the commit you confirmed.
+
+### Improved
+- In an update run, the HyperProx container is now called "HyperProx's container" (its operating-system packages), so it is not confused with updating HyperProx itself.
+- Updating HyperProx now waits for any Updates run, plug-in job or file copy to finish, instead of restarting under it.
+
+### Before you update
+- The stable channel no longer offers pre-releases. An install on a pre-release such as 0.9.0-beta follows the Beta channel by default; the choice is in Updates → HyperProx → Settings.
+
+## 2026-12-01 — Backups from the Backup Server page: coverage, restore and tests
+### New
+- The Proxmox Backup Server page now lists every guest with whether a backup job covers it, when it was last backed up, and why not if it is left out (a job that is off, an excluded guest, no job at all). Admins can add a guest to a job, take it out, or make a new job (schedule, storage, mode, retention, notifications). Every change goes through Proxmox itself and is read back.
+    - Technical: changes use the cluster's backup-job API with HyperProx's own Proxmox credentials; the backup server's read-only token is not widened. Admin, confirmed in the page, refused for API tokens, audited.
+- Built-in safety rules: the backup server's own guest is refused a job that writes to that same server (self-backup stalls every other backup) and offered a different storage; stopped guests are warned about (they are read in full every run); a container with a bind mount cannot use snapshot mode, and the page says why. Jobs that list a guest that no longer exists show as a problem card with a fix button.
+- Restore from a per-guest timeline of backups (date, size, verified, protected): as a new guest (a new number and address from your naming rule, your choice of node and storage, started with its network disconnected so it cannot clash with the original), over the original (you type its name; HA is stopped through HA and put back; the current state is backed up first), with live output. "Test this backup" restores to a throwaway with the network off, checks it boots, and removes it; it can also run on a schedule (off by default).
+- Clearing and pruning: unprotect a protected backup (its own confirmation), delete a guest's whole group by typing its number, see what a prune keeps and removes and how much it frees, edit the prune job's retention, and delete orphaned backups of guests that no longer exist. Space returns after the next clean-up.
+- Every guest list now shows a Backup chip (backed up and when, or not backed up), an "Add to backups / Remove from backups" action that chooses the job, and a bulk "add these to a job" for selected guests.
+### Before you update
+- Browsing a backup's files (beta) lists files but downloading one depends on Proxmox's file-restore helper, which can time out; the page then offers to restore the whole guest as new instead. The restore over the original, the restore test and the HA stop and start are covered by automated tests but have not yet been run against a live cluster.
+
+
+## 2026-12-01 — Jellyfin, and media folders in the Catalogue
+### New
+- Installing Jellyfin from the Catalogue now ends with a working library: pick your media folders, say what each holds (Movies, TV, Music, Photos or Other), and HyperProx mounts them, finishes Jellyfin's setup, creates one library per folder and starts the first scan.
+    - Technical: new Media folders step in the install wizard; folders are bind-mounted (read-only if chosen), shared only when the path exists on every node, and reached by a group map, never by remapping a user.
+- A Jellyfin plug-in shows who is watching and whether each stream is direct play or transcoding (and why), your libraries, what nobody watches and duplicate copies. Removal goes through Radarr or Sonarr, never Jellyfin's own delete.
+- Jellyfin problem cards come with fix buttons: restart a server that stopped answering, stop and rescan a stuck library scan, and update with the changelog.
+- "Your media folders" can be remembered in HyperProx, so later installs start from them.
+
+## 2026-11-30 — Signed releases
+
+### New
+- **Release tags are now signed.** The signing key's fingerprint and a short guide to checking a tag are in the docs and on hyperprox.dev, so you can confirm a release really came from HyperProx.
+    - Technical: SSH signing key published in `.github/allowed_signers`; see docs/verifying-releases.md. v0.9.0-beta was re-tagged (same commit) with a signature.
+
+## 2026-11-30 — HyperProx 0.9.0-beta
+
+### New
+- **HyperProx is now in beta.** This is the first numbered release: installs on the stable channel are offered it on the Updates page, and its version shows in Settings, the sidebar footer and the health check.
+- **Easier bug reports.** There is a "Report a bug" guide on hyperprox.dev and in the docs, and the GitHub issue forms ask for the version, your Proxmox version, steps, logs and screenshots, with a reminder to remove host names and IP addresses first.
+
+### Improved
+- **Beta versions are compared correctly.** HyperProx knows 0.9.0-beta is newer than any alpha and older than the final 0.9.0, so it never offers you an older version.
+
+### Before you update
+- It is beta software. Take a backup first, as for any update.
+
+## 2026-11-30 — Single sign-on
+
+### New
+- **Sign in with your own provider.** Settings → Single sign-on lets people sign in with Authentik, Authelia, Pocket ID, Keycloak, Google and other OpenID Connect providers, or with a directory such as LLDAP, Active Directory or OpenLDAP.
+- **Groups decide what people can do.** You say which group is a viewer, an operator or an admin. Someone in none of them is refused, and nobody can become the owner this way.
+- **It never opens the vault.** Single sign-on cannot unlock HyperProx, reveal a secret, open Users or API tokens, change the sign-in settings or save into the vault. Your vault sign-in always works, even if the provider is down.
+- **New plug-ins for LLDAP, Authelia and Authentik** show your users and groups, recent sign-ins and failures (and Authentik's apps and outposts), with a fix button on every problem and **Use as HyperProx's sign-in**.
+- **New Catalogue installs for LLDAP, Authelia and Authentik.** Authentik needs more memory (2 GB at least, 4 GB recommended).
+    - Technical: `lib/sso` (openid-client with PKCE, state, nonce and a signature check; ldapts with LDAPS or StartTLS), sessions with an `sso:` id that are never vault sessions (`lib/auth.ts`, `lib/gate.ts`), settings in the vault item `auth/sso`, `PUT /api/sso/settings` owner-only with the master password.
+
+## 2026-11-30 — Pick your VPN server, and your VPN provider
+
+### New
+- The Arr Stack's VPN panel now lists the servers your VPN offers with port forwarding, nearest first, each with how long it takes to reach, and shows how the tunnel is doing right now. Press **Switch** on one and downloads pause for about a minute while the VPN moves there.
+- If the new server does not come up and give you a forwarded port within about two minutes, HyperProx puts the old one back and tells you.
+- A tip appears when the server you use is far slower to reach than the best one.
+- A **Providers** tab lists the VPN providers Gluetun supports and which of them can forward a port (a provider without one is marked "Slower torrents: no open port"). An admin can save a provider's login in the vault and switch to it; the same automatic put-back applies.
+    - Technical: `GET /vpn/servers`, `POST /vpn/servers/measure`, `GET /vpn/providers`, `POST /vpn/provider/login`, `POST /vpn/switch`, `POST /vpn/provider/switch` (both confirmed), `GET /vpn/switch` (progress) in `routes/arr-vpn.ts`; `lib/arr-vpn/servers.ts` reads Gluetun's `servers.json` in the container, pings from the guest and builds one base64 plan of the settings keys to write (only the keys the compose file takes from the settings file; a dated `.env.bak-vpnswitch-*` copy first, restored on a failed verify). Logins are stored under the `arr-vpn` vault category and never audited or logged.
+
+## 2026-11-30 — Every Catalogue app says what it is
+
+### New
+- Every app in the Catalogue now has a one-line summary and small **Website** and **Docs** links on its card. Open the details drawer for the full picture: what the app is, what HyperProx sets up when it installs it, what size it needs, how it is kept up to date, its licence, and a link to its plug-in when it has one.
+- hyperprox.dev has a page for each app (Catalogue, then **Details**), with the same information, and the Catalogue there is shorter to scan: a short card per app, with search and category filters.
+    - Technical: the words and links live in one file, `apps/api/src/lib/catalogue-info.ts`. Sizes and the setup list are worked out from each recipe, `GET /api/catalogue` sends them as `info`, and `docs/catalogue.md` lists every app from the same data. A test fails if a recipe has no entry or a link is malformed.
+
+## 2026-11-30 — Storage explains where the space went
+
+### New
+- Storage has a Space tab that explains the numbers. After you delete something big, the used figure drops slowly because Ceph releases the space in the background; HyperProx now says how much is still being released and about how long is left, with a progress bar.
+- Recycle bins: HyperProx finds the recycle bin that Sonarr, Radarr and Lidarr keep, shows how big it is, how old its oldest item is and when the apps clean it themselves, and lets an admin empty it with Empty now after seeing what is inside.
+- Each pool is shown against Ceph's own limits, in plain words ("the fullest disk, osd.12, is at 83%; Ceph warns at 88%"), with how fast it is filling and when it would run out.
+- See what is using the space: the biggest folders on CephFS, the biggest disk images, who is reading and writing the most right now, and any rebalancing in progress.
+- A card at the top of Storage lists anything that needs a look (a disk close to the warning level, a pool that fills within 30 days, a recycle bin over 50 GB, a release that has stopped) with a button for the fix. Every figure shows when it was read.
+    - Technical: `GET /api/storage/space`, `POST /api/storage/space/bins/empty` (admin, confirmed on the page, refused to API tokens, audited before and after; deletes only the entries shown, inside the bin the app names, and never follows a link).
+
+## 2026-11-30 — Load balancing keeps headroom
+
+### New
+- Load balancing no longer suggests a move that would leave the node it goes to short of room. By default no move may take a node above 75% memory or 70% CPU, and a move that lands close to those limits has to gain twice as much to be worth it. Both limits are in Settings.
+- **Placement pins.** Under any guest on the Load balancing page you can choose Keep on this node, Never move, Avoid these nodes or Prefer these nodes, and the plan respects it and says "pinned by you".
+- Each node can now be marked Infrastructure (keep extra headroom) or Don't fill (never a destination), and can keep some memory for itself, which counts as in use.
+- A new **Moves not suggested** list under the plan shows each move that was looked at and the limit that stopped it, for example "would push this node's RAM to 82% (limit 75%)".
+
+### Improved
+- A move that would leave its destination busier than the node it came from is now explained in that list instead of silently skipped.
+    - Technical: new settings `destMemMax`, `destCpuMax`, `pins`, `nodeRoles`; `PUT/DELETE /api/placement/guests/:type/:vmid/pin` and `/api/placement/nodes/:node/role` (admin, audited); `BalancePlan.notSuggested`.
+
+## 2026-11-30 — Templates
+
+### New
+- A new **Templates** page covers what Proxmox offers for installing things, in one place. Browse Proxmox's container templates (Debian, Ubuntu, Alpine, TurnKey appliances and more) as tiles, search them, and download one with a progress bar. Tiles show what is already downloaded and where.
+- **ISO images** lists every image with the guests that still use it, downloads from a web address with the publisher's checksum checked by Proxmox, and refuses to delete an image a guest still uses.
+- **VM templates**: turn a stopped VM into a template (it says this is one way), see your templates and the clones that depend on them, and clone one, linked or full.
+- **Cloud images**: pick an official Debian or Ubuntu cloud image and HyperProx builds a cloud-init template from it, so new VMs are ready in a few clicks.
+- **Create from template** works for containers and VMs: it suggests the best node, an ID and an address from your naming rule, makes the root password or SSH key and keeps it in the vault, can add the guest to HA and a backup job, and shows you the plan before it runs. It then runs as a tracked job with live output.
+- Every change is confirmed, kept to admins, refused to API tokens and written to the audit log.
+    - Technical: `/api/templates/*` (`routes/templates.ts`, `lib/templates`). Uses Proxmox's `aplinfo`, storage `download-url`, qemu `clone`/`template` and the normal create calls; a running job holds a busy marker so deploys wait.
+## 2026-11-30 — Update programs from inside their plug-ins
+
+### New
+- Every plug-in whose software HyperProx can update now has an **Updates** card: each program with its installed version, the newest version, "Up to date" or "Update available", and when it was checked. Arr Stack (Sonarr, Radarr, Prowlarr, Lidarr, qBittorrent, gluetun, Seerr), Plex, Immich, Nextcloud, Open WebUI, Ollama and MeshCentral update from there with the same snapshot, confirmation, live output and roll back as before.
+- Every update shows **what changed**: the release notes of each version between yours and the newest, newest first, with breaking changes, migrations and deprecations highlighted, and a link to the full notes. When the notes cannot be read it says "No changelog available" and still links to them.
+- **Update all** in a plug-in runs its waiting updates one at a time and stops at the first failure.
+- Plex warns when people are watching ("2 people are watching") and offers **Update anyway** or **Update when idle**. A Plex update never touches the NVIDIA driver.
+- A plug-in's "What needs you" section now says "N updates available", with the button beside it.
+- Home Assistant, QNAP firmware, MikroTik RouterOS and ASUS firmware show their version and changelog with a link to where you update them. They are not updated from HyperProx, and the card says why.
+    - Technical: new providers in lib/app-updates (compose-app, plex-app, nextcloud-app), changelog.ts, show-only.ts; route GET /api/updates/plugin-apps; the version parser accepts a fourth build number.
+
+## 2026-11-30 — Edit the updates policy on the page
+
+### New
+- **Policy** on the Updates page edits what is updated without opening a file: exclude or include a guest (with a reason), choose upgrade-only or full for a node, add or remove its package holds, change the accepted Ceph warnings and the schedule. Each change is confirmed, recorded, and kept safe with a backup of the old file; the page shows who last edited it and when.
+- Removing a hold or kernel pin from a protected node, or giving it a full upgrade, makes you type the node's name first.
+- **Update while stopped** for guests that are normally off: a run starts the guest, updates it, then shuts it down again. **Never start** keeps a guest from ever being started.
+
+### Improved
+- The Skipped list now says why each guest is skipped and offers the fix next to it: Edit policy, Update while stopped?, or "Not updated by HyperProx (Windows)".
+    - Technical: `GET`/`PUT /api/updates/policy/editor` (admin, in-page confirmation, never an API token, etag-checked, audited as `updates.policy.edit`); writes through the `yaml` Document API so comments survive, with `.bak-` copies and `.edited.json` beside the file. New policy keys `update_while_stopped`, `never_start`, `note` (guests) and `protected` (nodes).
+
+
+## 2026-11-30 — Change your mind about a download
+
+### New
+- Every download on the Arr Stack page now has **Remove…**, in the ⋯ menu and beside Fix on each "Needs you" card. It asks which you mean: **Try a different copy** (remove it, block that release and look again), **Remove and stop looking** (you changed your mind: remove it, block the release and stop monitoring the episode, film or album) or **Just remove the download** (the release is not blocked, so it may come back).
+- Each choice shows what it will do before it does it, and afterwards checks that the download is really gone and, for "stop looking", that it shows as not monitored. Files already in your library are never deleted.
+- Downloads that sit in qBittorrent but belong to none of your apps are listed in a folded section on the Downloading tab, each with its own Remove…. Their files stay on disk.
+
+### Improved
+- The button that clears a result message now says **Hide**, because that is all it does.
+    - Technical: new `remove-choice` action on `POST /api/plugins/arrstack/queue/actions` (`another`: blocklist=true, skipRedownload=false; `stop`: blocklist=true, skipRedownload=true, then episode/monitor, movie/editor or album/monitor with monitored=false and a read-back; `just`: blocklist=false, skipRedownload=true) and `remove-torrent` for torrents no queue lists (deleteFiles=false). Same admin-only, no-token, no-master-password gate, preview, confirm, rate limit and audit as the other queue actions.
+
+## 2026-11-30 — Update just one app
+
+### New
+- Any app that is behind now has an **Update** button. The Ollama card's "a newer Ollama is available" now has **Update to 0.40.19** instead of telling you to run a script yourself.
+- The same button sits beside each app in a guest's row on the Updates page ("Update just this app") and in the Catalogue's details for an app that is installed.
+- It shows what will happen first: the versions, the steps in order, whether a snapshot of the guest is taken first (and a plain warning when none is possible), and how to undo it. One confirmation starts it, and you watch it live.
+- When it finishes, HyperProx checks the new version and that the app is healthy. If the check fails, nothing is undone on its own: you are offered a roll back to the snapshot, and asked once more before it is done.
+- Ollama and MeshCentral update this way today. Models and settings in Ollama are kept.
+
+### Improved
+- Rolling a guest back from an update run is now always confirmed, and an API token can no longer do it.
+- A run of chosen updates that fails an app after taking its snapshot now waits, paused, so the roll back is offered, instead of ending looking finished.
+    - Technical: `GET /api/updates/apps` and `/api/updates/apps/plan` (read-only) build the plan for one app; starting is the existing `POST /api/updates/jobs` with the app's target id and the plan hash. Upgrade methods are declared in `lib/app-updates/upgrade-spec.ts`; the Ollama provider is `lib/app-updates/ollama-app.ts`.
+
+## 2026-11-30 — Plug-in pages say what each plug-in can do
+
+### Improved
+- Every plug-in page on the website now has a What it can do list, in plain words: what you can press, change or switch, as well as what you can see.
+- The Arr Stack page covers the Gluetun VPN panel properly: the tunnel, where it comes out, the forwarded port beside qBittorrent’s, speeds, the three VPN buttons and the ten-minute alert.
+- Plug-in summaries now describe what a plug-in does instead of saying it fixes things.
+
+## 2026-11-30 — A fresh install works from the first minute
+
+### New
+- The installer now asks whether HyperProx may log in to your nodes (Enter says yes). It makes a key just for HyperProx, adds it to your nodes and checks that it works, so the Catalogue, Updates, VPN and Terminal work straight away instead of refusing with "no node login stored". Say no and nothing is added.
+    - Technical: `bootstrap.sh --node-login | --no-node-login`; the key's public half goes in root's `authorized_keys` (marked `hyperprox-ct<ID>`), the private half goes to the setup wizard over loopback and into the vault at the owner's first sign-in. A failed install removes the line again.
+
+### Fixed
+- Your nodes' SSH host keys are now verified by themselves after you create the owner account. On a fresh install they used to stay unverified until you pressed Verify automatically, and anything that needed a node login failed with "has no pinned host key".
+- If you say no to reading Proxmox's own metrics, the metrics exporter is no longer started to fail with errors in its log. It starts once it has a token.
+- The DNS question now says to skip it if you use a provider other than GoDaddy.
+    - Technical: `verifyHomeHostKeys` no longer returns early when no pin exists yet; `pve-exporter` is in compose profile `pve-metrics`, added to `COMPOSE_PROFILES` when `pve.yml` holds a token.
 
 ## 2026-11-30 — An Ollama plug-in
 

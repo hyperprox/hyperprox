@@ -11,7 +11,8 @@
 //  each called once by the composition root.
 // =============================================================================
 
-import { isUnlocked } from '../vault/state'
+import { isUnlocked, whenVaultSettled } from '../vault/state'
+import { registerLongJob, endLongJob } from '../long-jobs'
 import { publish as publishEvent, type NotifyEventInput } from '../notify'
 import { HOME_ID, clusterRow, listClusters, setRenameGuard } from '../clusters/registry'
 import { loadPolicy as loadPolicyFile, renameRefusal, type PolicyLoad } from './policy'
@@ -22,18 +23,20 @@ import type { UpdatesStore } from './store'
 import { productionAppEnv, type AppEnv } from './apps'
 import { UpdatesServices, type ClusterUpdates } from './service'
 import { jobCluster } from './cluster-store'
+import type { InventorySnapshots } from './inventory-snapshot'
 import { UpdatesChecker, FileCheckState, type CheckStateStore } from './check'
 import { setCheckSummarySource } from './check-summary'
 import { setTargetsSource } from './targets-summary'
 import { selfVmidOf } from './inventory'
 import { buildTargets, type GuardContext } from './targets'
-import { guardsFrom, homeGuards } from './guards'
+import { guardsFrom, homeGuards, homeGuardsCached } from './guards'
 import { lastComposeOwnership } from '../compose-owners'
 import { busyJobs } from '../long-jobs'
 import { productionAptCacheHook, type AptCacheHook } from './apt-cache'
 import type { UpdatesInventory, UpdatesWsPayload } from './types'
 import { AutoReboots } from './auto-reboots'
-import { FileAutoInstall, withAutoInstall, type AutoInstallStore } from './auto-install'
+import { FileAutoInstall, FileAutoRun, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore } from './auto-install'
+import { sendSkippedInstallAlert } from '../vault/lock-alert'
 import { FileRebootState, type RebootStateStore } from './reboots'
 
 export interface UpdatesRuntimeDeps {
@@ -44,6 +47,8 @@ export interface UpdatesRuntimeDeps {
   remoteExec?: (clusterId: string) => UpdatesExecutor
   /** The policy file; its top level is home's, `clusters:` holds the remotes'. Default: the file on disk. */
   loadPolicy?: () => PolicyLoad
+  /** Where the last inventory read is kept between restarts (tests pass a memory one; none under a test executor). */
+  inventorySnapshots?: InventorySnapshots | null
   /** Where the daily check keeps its result. Default data/updates-check.json. */
   checkState?: CheckStateStore
   /** The daily check's pauses between machines. */
@@ -69,6 +74,9 @@ export interface UpdatesRuntimeDeps {
   rebootState?: RebootStateStore
   /** Where the "Install updates automatically" switch is kept. Default data/updates-auto.json. */
   autoInstall?: AutoInstallStore
+  autoRun?: AutoRunStore
+  /** Tells people an automatic install was skipped while locked (tests). Default: the alert channels that work while locked. */
+  skippedAlert?: (when: string) => Promise<unknown>
   /** Whether HyperProx is unlocked (tests). Default the vault's state. */
   isUnlocked?: () => boolean
   /** The clock automatic reboots read their window with (tests). */
@@ -88,6 +96,8 @@ export class UpdatesRuntime {
   readonly hostname: string | undefined
   /** The "Install updates automatically" switch. */
   readonly autoInstall: AutoInstallStore
+  /** What happened to the last automatic install (started, skipped while locked), for the page and the unlock screen. */
+  readonly autoRun: AutoRunStore
   private readonly scheduler: UpdatesScheduler
   /** Automatic reboots: the window timer, the card's status and its actions. */
   readonly reboots: AutoReboots
@@ -98,6 +108,7 @@ export class UpdatesRuntime {
     this.store = d.store
     this.loadPolicy = d.loadPolicy ?? (() => loadPolicyFile())
     this.autoInstall = d.autoInstall ?? new FileAutoInstall()
+    this.autoRun = d.autoRun ?? new FileAutoRun()
     this.apps = d.apps ?? (d.exec ? undefined : productionAppEnv())
     this.appProviders = this.apps?.providers.map(r => r.provider.id)
     this.hostname = d.hostname
@@ -110,28 +121,43 @@ export class UpdatesRuntime {
       publish, emit: d.emit, onJobFinished: () => this.checker?.jobEnded(),
       log: d.log, connection: d.connection, guards: d.guards,
       aptCache: d.aptCache ?? (d.exec ? undefined : productionAptCacheHook()),
+      snapshots: d.inventorySnapshots,
     })
     this.runner = this.services.get(HOME_ID).runner
     this.checker = new UpdatesChecker({
       clusters: () => listClusters().map(c => {
         const s = this.services.get(c.id)
-        return { ref: { id: c.id, name: c.name, kind: c.kind }, exec: s.exec, loadPolicy: s.loadPolicy, remote: s.remote }
+        return { ref: { id: c.id, name: c.name, kind: c.kind }, exec: s.exec, loadPolicy: s.loadPolicy, remote: s.remote, cached: () => s.cached(), merge: inv => s.merge(inv) }
       }),
       loadPolicy: this.loadPolicy, isUnlocked: d.isUnlocked ?? isUnlocked,
       activeJob: () => d.store.activeJob(),
       state: d.checkState ?? new FileCheckState(),
       publish,
       log: d.log,
+      settled: d.exec ? undefined : whenVaultSettled,
+      markBusy: d.exec ? undefined : on => { if (on) registerLongJob({ id: 'updates-check', owner: 'updates', label: 'An Updates check is reading the machines', detached: false }); else endLongJob('updates-check') },
       gapMs: d.checkGapMs, clusterGapMs: d.checkGapMs, afterJobMs: d.checkAfterJobMs,
     })
     // Scheduled runs are home-only. The daily check covers every cluster, read-only.
     this.scheduler = new UpdatesScheduler({ runner: this.runner, loadPolicy: () => withAutoInstall(this.loadPolicy(), this.autoInstall.load()),
       // The automatic install is read in the cluster's time zone (the reboot window's), so 08:00 is 08:00 there.
-      tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, log: d.log })
+      tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, log: d.log,
+      record: r => { recordAutoRun(this.autoRun, { at: r.at.toISOString(), outcome: r.outcome, ...(r.jobId ? { jobId: r.jobId } : {}) }) },
+      onSkippedLocked: at => { void (d.skippedAlert ?? ((w: string) => sendSkippedInstallAlert(w, { log: d.log ? { info: m => d.log!(m), warn: m => d.log!(m, 'warn') } : undefined })))(this.whenLabel(at)).catch(() => undefined) } })
     this.reboots = new AutoReboots({
       service: id => this.services.get(id), state: d.rebootState ?? new FileRebootState(),
       isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
     })
+  }
+
+  /** A due time as people read it: "Mon 08:00" in the cluster's time zone. */
+  whenLabel(at: Date): string {
+    const tz = this.reboots?.settings(HOME_ID).timezone
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(tz ? { timeZone: tz } : {}) }).formatToParts(at)
+      const g = (t: string) => parts.find(p => p.type === t)?.value ?? ''
+      return `${g('weekday')} ${g('hour')}:${g('minute')}`
+    } catch { return at.toISOString().slice(0, 16).replace('T', ' ') }
   }
 
   /** The service for one cluster. */
@@ -139,6 +165,9 @@ export class UpdatesRuntime {
 
   /** What the plug-ins say about home guests now: the compose projects their pages manage, their long jobs. */
   async guardsFor(s: ClusterUpdates): Promise<GuardContext> { return s.remote ? {} : (this.guardsDep ?? homeGuards)() }
+
+  /** For plans and read-only pages: the same from a read within the last minute, never waiting on a slow plug-in (a run reads live). */
+  async guardsForRead(s: ClusterUpdates): Promise<GuardContext> { return s.remote ? {} : (this.guardsDep ?? homeGuardsCached)() }
 
   /** The same, from what was read last, for callers that cannot wait (the assistant's summary). */
   lastGuards(s: ClusterUpdates): GuardContext { return s.remote ? {} : guardsFrom(lastComposeOwnership(), busyJobs()) }

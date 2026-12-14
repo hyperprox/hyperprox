@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const IMAGE = 'vaultwarden/server:1.37.4@sha256:efb3cde962015fcc036b2ea625242248611943b27212ebf4392841fb30fad055'
+const IMAGE = 'vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f'
 const NAME = 'abtest-vault-gate'
 const PORT = 18353
 const URL_ = `https://127.0.0.1:${PORT}`
@@ -63,7 +63,11 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
 
 let app: FastifyInstance
 
+// These two talk to a real Vaultwarden container; a machine without Docker (the CI runner) skips them.
+const HAS_DOCKER = (() => { try { execFileSync('docker', ['version'], { stdio: 'ignore' }); return true } catch { return false } })()
+
 before(async () => {
+  if (!HAS_DOCKER) return
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2',
     '-subj', '/CN=hyperprox-vault', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
     '-keyout', path.join(tlsDir, 'key.pem'), '-out', path.join(tlsDir, 'cert.pem')], { stdio: 'ignore' })
@@ -104,7 +108,7 @@ after(async () => {
   console.log('# e2e timings (ms):', JSON.stringify(timings))
 })
 
-describe('vault gate end to end (real Vaultwarden over TLS)', { timeout: 900_000 }, () => {
+describe('vault gate end to end (real Vaultwarden over TLS)', { skip: !HAS_DOCKER, timeout: 900_000 }, () => {
   let ownerCookie = ''
 
   it('locked: data route 423, status answers (not bootstrapped)', async () => {

@@ -63,9 +63,16 @@ import { APTCACHE_SETUP_STEPS, runAptCacheSetup } from './aptcache/setup'
 import { IMMICH_SETUP_STEPS, immichScriptEnv, accelOf } from './immich/recipe'
 import { immichPreview, immichPrepare } from './immich/preview'
 import { runImmichSetup } from './immich/setup'
+import { JELLYFIN_SETUP_STEPS, runJellyfinSetup } from './jellyfin/setup'
+import { jellyfinAccelPrepare, jellyfinAccelPreview } from './accelerators/jf-accel'
+import { appLibraries, takesMediaFolders, type AppLibrary, type MediaFolder } from './media-folders/logic'
+import { planFor as planMedia, type MediaPlan } from './media-folders/service'
+import { applyScript as mediaApplyScript, groupScript as mediaGroupScript } from './media-folders/scripts'
 import { OPENWEBUI_SETUP_STEPS } from './openwebui/recipe'
 import { openwebuiPreview } from './openwebui/preview'
 import { runOpenWebuiSetup } from './openwebui/setup'
+import { SSO_SETUP_STEPS, runSsoAppSetup } from './ssoapps/setup'
+import { SSO_APP_PORTS, SSO_APP_NAMES, isSsoApp } from './ssoapps/recipe'
 import { HA_SETUP_STEPS, usbList } from './homeassistant/recipe'
 import { createHaVm, imageFor, runHaSetup, type HaSetupDeps } from './homeassistant/job'
 import { haSocket } from './homeassistant/ws'
@@ -74,6 +81,9 @@ import { InstanceStore as HaInstanceStore } from './ha-control/instances'
 import { deleteCredential } from './credentials'
 import { isPrivateV4 as aptCachePrivate } from './aptcache/net'
 import { DEFAULT_CACHE_GB } from './aptcache/recipe'
+import { checkChoices, planStandard, type PlanItem, type StandardChoices } from './catalogue-standard/plan'
+import { runStandardSteps, standardSteps, type StepLike } from './catalogue-standard/steps'
+import type { FixDeps as StandardFixDeps } from './catalogue-standard/fix'
 import {
   planPublish, runPublish, cleanupPublish, recordSite, realPublishDeps, PUBLISH_STEPS,
   type PublishDeps, type PublishPlan, type PublishLedger, type PublishInput,
@@ -136,10 +146,15 @@ export interface InstallJob {
   tcFollowUp?: { recipeId: string; label: string; url: string; options?: Record<string, string> }
   /** What was set on a K3s container over the node login (keyctl), in words. */
   k3sPrepared?: string
+  /** What the Media folders step mounted, in words, and the libraries the app is given from it. */
+  mediaPrepared?: string
+  mediaLibraries?: AppLibrary[]
   startedAt: number
   finishedAt?: number
   /** True once Proxmox accepted a create this job asked for: there is a container this job made. */
   created?: boolean
+  /** Set when the stall watch ended this job: no step, output or result for too long. */
+  stalled?: boolean
   /** Set once the half-made container was removed on request. */
   removed?: boolean
   /** The vault item holding the generated admin login, and whether this job created it (not merged into one). */
@@ -177,6 +192,8 @@ export interface InstallDeps {
   /** The status at url, or the status and the page (a recipe with healthBody needs the page); null if nothing answered. */
   probe:       (url: string) => Promise<number | { status: number; body: string } | null>
   wait:        (ms: number) => Promise<unknown>
+  /** How long an install may show no progress before it is marked failed (default INSTALL_STALL_MS). Tests only. */
+  stallMs?:    number
   /** Can the vault be written now (unlocked, with a signed-in session)? Asked before anything is created. */
   vaultOpen:   () => Promise<boolean>
   /** Write several keys of one vault item in a single write. */
@@ -220,6 +237,8 @@ export interface InstallDeps {
   knownOllama?: () => Promise<string | null>
   /** The plug-in settings in the vault, for undoing the connection an install made (default: the credential store). */
   pluginCreds?: PluginCreds
+  /** The Catalogue standard's reach (backup jobs, app checks, the update policy, plug-ins); tests pass fakes. */
+  standard?: (by: string) => StandardFixDeps
 }
 
 export interface PluginCreds {
@@ -278,6 +297,9 @@ function realHaproxySetupDeps(): HaproxySetupDeps {
 }
 
 const realDeps = (): InstallDeps => ({
+  // The Catalogue standard's reach, loaded on first use (it reaches the update policy, the plug-ins and Prometheus).
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  standard:   by => (require('./catalogue-standard/deps') as typeof import('./catalogue-standard/deps')).realStandardDeps(by, async () => ({ apps: {}, builtAt: 0, probed: 0, errors: [] })),
   ha:         realHaDeps,
   knownOllama: () => getCredential('ai', 'ollama', 'url').catch(() => null),
   client:     pve(),
@@ -351,6 +373,67 @@ function persistFailed(job: InstallJob, e: unknown): void {
   try { installerLog.error({ err: e, jobId: job.jobId, recipe: job.recipeId }, 'install progress could not be saved') } catch { /* logging must not break an install */ }
 }
 
+
+/** The last status logged for each step of each job, so the journal gets one line per change. */
+const LOGGED = new WeakMap<InstallJob, Map<string, string>>()
+
+/**
+ * One journal line each time a step starts or ends, and when the job itself ends. Never the log text, never a
+ * secret: only ids, statuses and the step's own short detail. This is what makes the next stalled install findable.
+ */
+function logStepChanges(job: InstallJob): void {
+  try {
+    let seen = LOGGED.get(job)
+    if (!seen) { seen = new Map(); LOGGED.set(job, seen) }
+    for (const st of job.steps) {
+      if (st.status === 'pending' || seen.get(st.id) === st.status) continue
+      seen.set(st.id, st.status)
+      const line = { jobId: job.jobId, recipe: job.recipeId, vmid: job.vmid, step: st.id, status: st.status, ...(st.status === 'failed' && st.detail ? { detail: String(st.detail).slice(0, 300) } : {}) }
+      if (st.status === 'failed') installerLog.warn(line, 'install step')
+      else installerLog.info(line, 'install step')
+    }
+    if (job.status !== 'running' && seen.get('@job') !== job.status) {
+      seen.set('@job', job.status)
+      installerLog.info({ jobId: job.jobId, recipe: job.recipeId, vmid: job.vmid, status: job.status, created: job.created === true, ...(job.error ? { error: job.error.slice(0, 300) } : {}) }, 'install job ended')
+    }
+  } catch { /* logging must not break an install */ }
+}
+
+/** How long an install may go without any step, output or result before it is called stalled. */
+export const INSTALL_STALL_MS = 25 * 60_000
+
+/**
+ * Watch a running install. If nothing about it changes (no step, no script output, no new detail) for `stallMs`,
+ * it is marked failed, so it shows the "Half-installed: Remove or Retry" card (clean-up is offered for any failed
+ * job that created a guest) instead of sitting at "running" forever beside a bare guest. A late finish of the
+ * original work still wins: it overwrites the stalled state with its own. Returns the settle hook to give the runner,
+ * which runs exactly once whichever side gets there first, and a stop function.
+ */
+export function watchStall(job: InstallJob, stallMs: number | undefined, onSettled: () => Promise<void> | void): { settle: () => Promise<void>; stop: () => void } {
+  const limit = stallMs ?? INSTALL_STALL_MS
+  const sig = () => `${job.log.length}|${job.status}|${job.steps.map(x => `${x.id}:${x.status}:${x.detail ?? ''}`).join(',')}|${job.ip ?? ''}`
+  let last = sig(), at = Date.now(), done = false
+  const once = async () => { if (done) return; done = true; await Promise.resolve(onSettled()).catch(() => {}) }
+  const timer = setInterval(() => {
+    const now = sig()
+    if (now !== last) { last = now; at = Date.now(); return }
+    if (job.status !== 'running' || Date.now() - at < limit) return
+    clearInterval(timer)
+    const mins = Math.max(1, Math.round(limit / 60_000))
+    job.status = 'failed'
+    job.stalled = true
+    job.error = `This install stopped making progress for ${mins} minute${mins === 1 ? '' : 's'}, so it was marked failed.` +
+      (job.created ? ` Its guest${job.vmid ? ` (${job.vmid})` : ''} may be half-installed: remove it, or remove it and install again.` : '')
+    const running = job.steps.find(x => x.status === 'running')
+    if (running) { running.status = 'failed'; running.detail = job.error }
+    job.finishedAt = Date.now()
+    installerLog.error({ jobId: job.jobId, recipe: job.recipeId, vmid: job.vmid, stalledMs: limit, step: running?.id }, 'install stalled')
+    void persistJob(job).catch(e => persistFailed(job, e)).then(once)
+  }, Math.max(5, Math.min(15_000, Math.floor(limit / 4))))
+  timer.unref?.()
+  return { settle: async () => { clearInterval(timer); await once() }, stop: () => clearInterval(timer) }
+}
+
 function step(job: InstallJob, id: string): InstallStep {
   const s = job.steps.find(x => x.id === id)!
   s.status = 'running'
@@ -381,6 +464,7 @@ export function jobPrunable(job: Pick<InstallJob, 'status' | 'created' | 'remove
  * fails: the final write is awaited and its failure recorded on the job, never swallowed.
  */
 export function persistJob(job: InstallJob): Promise<void> {
+  logStepChanges(job)
   const data = structuredClone({ ...job, log: job.log.slice(-4000) })
   const expiresAt = jobPrunable(job) ? new Date(job.startedAt + JOB_KEEP_MS) : null
   const prev = CHAINS.get(job.jobId) ?? Promise.resolve()
@@ -525,7 +609,9 @@ const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, ba
     // HAProxy's own setup takes the place of the generic wiring.
     ...(recipe.setup === 'haproxy' ? HAPROXY_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : recipe.setup === 'immich' ? IMMICH_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
+      : recipe.setup === 'jellyfin' ? JELLYFIN_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : recipe.setup === 'openwebui' ? OPENWEBUI_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
+      : recipe.setup === 'ssoapp' ? SSO_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : [{ id: 'wire',      label: 'Configure the integration', status: 'pending' as Phase }]),
     ...(recipe.registersProxy ? [{ id: 'proxy', label: 'Add it to the Proxy page', status: 'pending' as Phase }] : []),
     ...(balance && recipe.setup === 'haproxy' ? [{ ...BALANCE_STEP, status: 'pending' as Phase }] : []),
@@ -593,7 +679,7 @@ async function runJob(
   job: InstallJob, recipe: CatalogueRecipe, deps: InstallDeps,
   container: () => Promise<{ distro: Distro; ip?: string }>,
   onSettled: () => Promise<void> | void = () => {},
-  ctx: { options?: Record<string, string>; publish?: PublishPlan; arrPublish?: ArrPublishPlan[]; balance?: InstallBalance } = {},
+  ctx: { options?: Record<string, string>; publish?: PublishPlan; arrPublish?: ArrPublishPlan[]; balance?: InstallBalance; standard?: StandardChoices } = {},
 ): Promise<void> {
   const options = ctx.options ?? {}
   const tc = isTranscode(recipe) ? kindOf(recipe.id) : null
@@ -602,7 +688,7 @@ async function runJob(
     const s1 = step(job, 'container')
     const { distro, ip: fixedIp } = await container()
     s1.status = 'done'
-    s1.detail = `CT ${job.vmid} on ${job.node}`
+    s1.detail = `CT ${job.vmid} on ${job.node}${job.mediaPrepared ? `: ${job.mediaPrepared}` : ''}`
 
     // 2. An address, so the health check and the integration have somewhere to point.
     const s2 = step(job, 'network')
@@ -776,7 +862,7 @@ async function runJob(
       const s0 = job.steps.find(x => x.id === 'container')
       if (s0 && job.tcPrepared) s0.detail = `${s0.detail}: ${job.tcPrepared}`
       const out = await tcRunSetup({
-        kind: tc, ip: job.ip, hostname: job.hostname ?? recipe.id, options, owner: job.owner,
+        kind: tc, ip: job.ip, hostname: job.hostname ?? recipe.id, options, owner: job.owner, mediaLibraries: job.mediaLibraries,
         // Recorded the moment the main Unmanic has the link, so a failure after it can still be undone.
         onLink: r => { job.tcLink = r; void persistJob(job).catch(e => persistFailed(job, e)) },
       }, id => step(job, id), { arr: deps.arr, wait: deps.wait })
@@ -796,6 +882,7 @@ async function runJob(
       const out = await arrRunSetup({
         ip: job.ip, owner: job.owner, options, admin, vault: { category: job.vaultItem.category, provider: job.vaultItem.provider },
         publish: ctx.arrPublish, recipe, ledgers: (job.arrLedgers ??= {}), save: () => { void persistJob(job).catch(e => persistFailed(job, e)) },
+        mediaLibraries: job.mediaLibraries,
       }, id => step(job, id), {
         arr: deps.arr, wait: deps.wait, publish: deps.publish, saveSecrets: deps.saveSecrets, readSecrets: deps.readSecrets,
         sh: arrSh, stopContainer: arrStopContainer,
@@ -847,15 +934,21 @@ async function runJob(
     }
 
     // Immich and Open WebUI: the administrator, HyperProx's own key, the plug-in and the checks, over the container's own address.
-    const appSetup = recipe.setup === 'immich' || recipe.setup === 'openwebui'
+    const appSetup = recipe.setup === 'immich' || recipe.setup === 'openwebui' || recipe.setup === 'ssoapp' || recipe.setup === 'jellyfin'
     if (appSetup) {
       const arr = deps.arr?.()
       if (!job.ip || !admin || !job.vaultItem || !arr) throw new Error(`${recipe.name} needs its address, its generated login and the vault to be set up.`)
       const sd = { sh: arrSh, http: arr.http, wait: deps.wait, saveSecrets: deps.saveSecrets, savePluginSettings: async (id: string, v: Record<string, string>) => { await arr.savePluginSettings(id, v); job.connected = { plugin: id }; await persistJob(job).catch(e => persistFailed(job, e)) }, pluginSettings: arr.pluginSettings }
       const vault = { category: job.vaultItem.category, provider: job.vaultItem.provider }
       const ip = job.ip.split('/')[0]
-      if (recipe.setup === 'immich') {
-        const out = await runImmichSetup({ ip, admin: { email: admin.user, name: options.IMMICH_ADMIN_NAME || 'Administrator', password: admin.password }, ffmpeg: (options.IMMICH_FFMPEG as any) || 'disabled', vault }, id => step(job, id), sd)
+      if (recipe.setup === 'ssoapp' && isSsoApp(recipe.id)) {
+        const out = await runSsoAppSetup({ app: recipe.id, ip, admin: { user: admin.user, password: admin.password }, token: extra.find(x => x.vaultKey === 'bootstrap_token')?.value }, id => step(job, id), sd)
+        void out
+      } else if (recipe.setup === 'jellyfin') {
+        const out = await runJellyfinSetup({ ip, admin: { user: admin.user, password: admin.password }, libraries: job.mediaLibraries ?? [], ...(options.JF_ACCEL === 'vaapi' ? { accel: { device: options.JF_RENDER_DEV || '/dev/dri/renderD128' } } : {}), vault, guest: `${job.node}:${job.vmid}` }, id => step(job, id), sd)
+        void out
+      } else if (recipe.setup === 'immich') {
+        const out = await runImmichSetup({ ip, admin: { email: admin.user, name: options.IMMICH_ADMIN_NAME || 'Administrator', password: admin.password }, ffmpeg: (options.IMMICH_FFMPEG as any) || 'disabled', vault, libraries: job.mediaLibraries }, id => step(job, id), sd)
         void out
       } else {
         const out = await runOpenWebuiSetup({ ip, admin: { email: admin.user, password: admin.password }, ollama: options.OWUI_OLLAMA_ENABLED === 'true', vault }, id => step(job, id), sd)
@@ -946,6 +1039,7 @@ async function runJob(
     const running = job.steps.find(s => s.status === 'running')
     if (running) { running.status = 'failed'; running.detail = e.message }
   } finally {
+    await standardAfter(job, recipe, ctx.standard, deps, 'lxc')
     job.finishedAt = Date.now()
     try { await persistJob(job) }
     catch (e: any) {
@@ -1056,11 +1150,19 @@ export interface InstallPlan {
   balance?: InstallBalance
   /** Open WebUI with no Ollama to use: the finished page offers to install one next. */
   offerOllama?: boolean
+  /** The media folders chosen in the wizard's Media folders step, checked: mounted into the container and given to the app. */
+  mediaFolders?: MediaFolder[]
+  /** The Catalogue standard's optional steps (backup, monitoring, update policy, plug-in), as the plan showed them. */
+  standard?: StandardChoices
   unprivileged: true
 }
 
-export type WizardInput = Omit<InstallPlan, 'template' | 'downloadTemplate' | 'unprivileged' | 'publish' | 'options' | 'arrPublish' | 'balance'> & {
+export type WizardInput = Omit<InstallPlan, 'template' | 'downloadTemplate' | 'unprivileged' | 'publish' | 'options' | 'arrPublish' | 'balance' | 'mediaFolders' | 'standard'> & {
   options?: Record<string, unknown>
+  /** The Media folders step: [{ path, kind, readOnly }]. Checked into `mediaFolders` by the preview. */
+  mediaFolders?: unknown
+  /** The Catalogue standard's switches: { backup, monitoring, updates, plugin } (booleans; all on when absent). */
+  standard?: unknown
   /** An Arr Stack's VPN login. Never kept in the plan: the preview puts it in the vault. */
   arrVpn?: Record<string, unknown>
   /** An Arr Stack's public names: one zone, one proxy, a name per app. Checked into `arrPublish` by the preview. */
@@ -1133,8 +1235,7 @@ function wizardDeps(over: Partial<WizardDeps> = {}): WizardDeps {
       const host = await nodeAddress(pve(), node).catch(() => '')
       if (!host) return null
       // A device that drops pings still answers ARP, so after the ping the node's neighbour table is asked too.
-      const command = `if ping -c 2 -W 1 ${ip} >/dev/null 2>&1; then echo up; ` +
-        `elif ip neigh show ${ip} 2>/dev/null | grep -q lladdr && ! ip neigh show ${ip} | grep -Eq 'FAILED|INCOMPLETE'; then echo up; else echo down; fi`
+      const command = addressProbeCommand(ip)
       const r = await execOnNode({ host, cred, command, timeoutMs: 15_000 })
         .catch(() => null)
       if (!r) return null
@@ -1608,8 +1709,9 @@ export class WizardRefusal extends Error {
 /** Check a plan against the cluster now and hold it, server-side, under an id. Nothing is created. */
 export async function previewInstall(
   input: WizardInput & { addressAck?: string[] }, owner: string, over: Partial<WizardDeps> = {},
-): Promise<{ preview?: Preview; errors: string[]; warnings: string[]; checks: string[]; unknowns?: string[] }> {
+): Promise<{ preview?: Preview; errors: string[]; warnings: string[]; checks: string[]; unknowns?: string[]; standard?: PlanItem[] }> {
   const deps = wizardDeps(over)
+  const standardChoices = checkChoices(input.standard)
   const recipe = findRecipe(input.recipeId)
   if (!recipe) return { errors: [`No recipe called ${input.recipeId}.`], warnings: [], checks: [] }
   if (!owner) return { errors: ['Sign in to install.'], warnings: [], checks: [] }
@@ -1650,6 +1752,15 @@ export async function previewInstall(
     storageFreeGb: view.storages.find(x => x.node === input.node && x.storage === input.storage)?.freeGb,
   }, deps) : null
   if (tcp) { r.errors.push(...tcp.errors); r.warnings.push(...tcp.warnings); r.checks.push(...tcp.checks); input = { ...input, options: tcp.options } }
+  // Jellyfin's optional hardware transcoding: the node's graphics read, the choice resolved, the card's sharing said.
+  if (recipe.id === 'jellyfin' && !r.errors.length) {
+    if (!deps.nodeRun) r.errors.push('HyperProx cannot reach the node to look at its graphics.')
+    else {
+      const jp = await jellyfinAccelPreview(checkOptions(recipe, input.options).values, input.node, { nodeRun: deps.nodeRun })
+      r.errors.push(...jp.errors); r.warnings.push(...jp.warnings); r.checks.push(...jp.checks)
+      input = { ...input, options: jp.options }
+    }
+  }
   // K3s: its logins go to the vault, so it must be writable; an agent names a server HyperProx looks after.
   if (isK3s(recipe)) {
     if (!await deps.vaultOpen()) r.errors.push(`${recipe.name}'s admin login and HyperProx's tokens are kept in the vault, and the vault is locked. Sign in to unlock it.`)
@@ -1714,6 +1825,19 @@ export async function previewInstall(
     const pc = await pbsPreview(input, recipe, deps)
     r.errors.push(...pc.errors); r.warnings.push(...pc.warnings); r.checks.push(...pc.checks)
   }
+  // The Media folders step: every folder checked on every node, its group read from the node, the mounts worked out.
+  let mediaFolders: MediaFolder[] | undefined
+  if (!r.errors.length && input.mediaFolders !== undefined && input.mediaFolders !== null && !(Array.isArray(input.mediaFolders) && !input.mediaFolders.length)) {
+    if (!deps.nodeRun) r.errors.push('HyperProx cannot reach the node to check the media folders.')
+    else {
+      const mp = await planMedia(recipe.id, input.mediaFolders, input.node, { nodeRun: deps.nodeRun, nodes: async () => view.nodes.map(n => n.node) }, mediaTaken(recipe))
+      r.errors.push(...mp.errors); r.warnings.push(...mp.warnings)
+      if (!mp.errors.length) {
+        mediaFolders = mp.mounts.map(m => m.folder)
+        r.checks.push(`Media folders: ${mp.mounts.map(m => `${m.folder.path} at ${m.target}${m.folder.readOnly ? ' (read-only)' : ''}`).join(', ')}.`)
+      }
+    }
+  }
   if (r.errors.length) return r
   // A virtual machine is made from the vendor's image, not a container template.
   const isVm = recipe.install.kind === 'vm'
@@ -1741,10 +1865,16 @@ export async function previewInstall(
       ...(arr?.publish?.length ? { arrPublish: arr.publish } : {}),
       template: t.template, ...(t.download ? { downloadTemplate: true } : {}), unprivileged: true,
       ...(offerOllama ? { offerOllama: true } : {}),
+      ...(mediaFolders?.length ? { mediaFolders } : {}),
+      standard: standardChoices,
     },
   }
   await store.put({ id: preview.id, kind: 'preview', owner, data: preview, expiresAt: new Date(preview.expiresAt) })
-  return { preview, ...r }
+  // The seven points of the Catalogue standard, with what this install will do about each.
+  const picked = Boolean(mediaFolders?.length)
+  const accel = (recipe.options?.length ? checkOptions(recipe, input.options, { trustHidden: true }).values : {}) as Record<string, string>
+  const standard = planStandard(recipe, { publish: !!publish, mediaFolders: picked, bindMounts: picked, accelerator: accel.JF_ACCEL === 'vaapi' }, standardChoices)
+  return { preview, ...r, standard }
 }
 
 /** A fresh read for preview and apply: never cached, and the ping is always sent for a static address. */
@@ -1806,6 +1936,10 @@ export async function applyPreview(id: string, owner: string, over: Partial<Wiza
       const again = await balancePreview({ ...plan.balance, ...(plan.balance.publish ? { publish: true, zone: plan.balance.publish.zone, proxyInstanceId: plan.balance.publish.proxyInstanceId } : {}) }, await (deps.haproxyBalanceCheck ?? realBalanceCheckDeps)())
       r.errors.push(...again.errors)
     }
+    // What the steps after the create need is checked now, not found missing once a guest exists.
+    if (!deps.nodeRun && (plan.mediaFolders?.length || (recipe.id === 'jellyfin' && plan.options?.JF_ACCEL === 'vaapi'))) {
+      r.errors.push('HyperProx cannot reach the node to set up the media folders or the graphics device, so nothing was created.')
+    }
     if (r.errors.length) {
       throw new WizardRefusal('The cluster changed since the preview, so nothing was created.', 'changed', r.errors)
     }
@@ -1839,8 +1973,10 @@ export async function applyPreview(id: string, owner: string, over: Partial<Wiza
       CREATING.delete(plan.vmid)
       await store.delete(markId).catch(e => installerLog.warn({ err: e }, 'could not remove an install create mark'))
     }
+    // Whatever happens to the work, the job cannot sit at "running" with no sign of life: the watch fails it.
+    const watch = watchStall(job, deps.stallMs, settle)
     if (isVm) {
-      void runVmJob(job, recipe, deps, plan, settle)
+      void runVmJob(job, recipe, deps, plan, watch.settle)
       return job
     }
     void runJob(job, recipe, deps, async () => {
@@ -1872,10 +2008,24 @@ export async function applyPreview(id: string, owner: string, over: Partial<Wiza
         await persistJob(job).catch(e => persistFailed(job, e))
         await waitRunning(deps, plan.node, plan.vmid)
       }
+      if (plan.mediaFolders?.length) {
+        const m = await mediaApply(plan, recipe, deps)
+        job.mediaPrepared = m.detail; job.mediaLibraries = m.libraries
+        await persistJob(job).catch(e => persistFailed(job, e))
+        await waitRunning(deps, plan.node, plan.vmid)
+      }
+      if (recipe.id === 'jellyfin' && plan.options?.JF_ACCEL === 'vaapi') {
+        // The graphics device, passed to this new container only, and read back; then it starts again.
+        if (!deps.nodeRun) throw new Error('HyperProx cannot reach the node to pass the graphics device.')
+        const detail = await jellyfinAccelPrepare(plan, { nodeRun: deps.nodeRun, fetchConfig: (n, v) => deps.client.fetchStrict<Record<string, unknown>>(`/nodes/${encodeURIComponent(n)}/lxc/${v}/config`) })
+        job.mediaPrepared = [job.mediaPrepared, detail].filter(Boolean).join('; ')
+        await persistJob(job).catch(e => persistFailed(job, e))
+        await waitRunning(deps, plan.node, plan.vmid)
+      }
       const distro = distroOf(plan.template)
       if (!distro) throw new Error(`${plan.template} is neither Debian nor Ubuntu.`)
       return { distro, ...(plan.ip !== 'dhcp' ? { ip: parseCidr(plan.ip)!.ip } : {}) }
-    }, settle, { options: plan.options ?? {}, publish: plan.publish, arrPublish: plan.arrPublish, balance: plan.balance })
+    }, watch.settle, { options: plan.options ?? {}, publish: plan.publish, arrPublish: plan.arrPublish, balance: plan.balance, standard: plan.standard })
     return job
   } finally {
     APPLYING.delete(id)
@@ -1927,6 +2077,17 @@ export function cleanupCandidates(owner: string): InstallJob[] {
   if (!owner) return []
   return [...JOBS.values()].filter(j => j.owner === owner && (j.status === 'failed' || j.status === 'interrupted') && j.created && !j.removed)
     .sort((a, b) => b.startedAt - a.startedAt)
+}
+
+/** Every install running now, in words (the restart guard asks: a restart here leaves a half-made container). */
+export function runningInstallLabels(): string[] {
+  return [...JOBS.values()].filter(j => j.status === 'running').map(j => `an install of ${j.recipeId}`)
+}
+
+/** The caller's installs that are running now, newest first, so a page opened after a reload can show them again. */
+export function runningInstalls(owner: string): InstallJob[] {
+  if (!owner) return []
+  return [...JOBS.values()].filter(j => j.owner === owner && j.status === 'running').sort((a, b) => b.startedAt - a.startedAt)
 }
 
 /**
@@ -2394,6 +2555,7 @@ async function runVmJob(job: InstallJob, recipe: CatalogueRecipe, deps: WizardDe
     const running = job.steps.find(x => x.status === 'running')
     if (running) { running.status = 'failed'; running.detail = e.message }
   } finally {
+    await standardAfter(job, recipe, plan.standard, deps, 'qemu')
     job.finishedAt = Date.now()
     try { await persistJob(job) }
     catch (e: any) {
@@ -2413,9 +2575,9 @@ async function removeConnection(job: InstallJob, deps: WizardDeps): Promise<stri
   const c = job.connected
   const pc = deps.pluginCreds ?? realPluginCreds
   if (!c) return ''
-  const port = c.plugin === 'immich' ? 2283 : c.plugin === 'openwebui' ? 8080 : 8123
+  const port = isSsoApp(c.plugin) ? SSO_APP_PORTS[c.plugin] : c.plugin === 'immich' ? 2283 : c.plugin === 'openwebui' ? 8080 : 8123
   const mine = job.ip ? `http://${job.ip.split('/')[0]}:${port}` : null
-  const label = c.plugin === 'home-assistant' ? 'Home Assistant' : c.plugin === 'immich' ? 'Immich' : 'Open WebUI'
+  const label = isSsoApp(c.plugin) ? SSO_APP_NAMES[c.plugin] : c.plugin === 'home-assistant' ? 'Home Assistant' : c.plugin === 'immich' ? 'Immich' : 'Open WebUI'
   try {
     // Only a connection that still points at THIS install is removed: the plug-in may have been moved to another one since.
     const now = (await pc.get(c.plugin, 'url').catch(() => null))?.replace(/\/+$/, '') ?? null
@@ -2440,5 +2602,70 @@ async function removeConnection(job: InstallJob, deps: WizardDeps): Promise<stri
     return ` The ${label} plug-in connection this install made was removed.`
   } catch (e: any) {
     return ` The plug-in connection this install made could not be removed: ${e.message}`
+  }
+}
+
+/**
+ * The shell command that says whether something answers on an address (`up` or `down`), run on a node. A device that
+ * drops pings still answers ARP, so the neighbour table is asked too. A guest that was destroyed a moment ago leaves
+ * a STALE neighbour entry behind, which used to read as "something answers here": so the entry is flushed and the
+ * address pinged once more, which makes the node ask who has it right now. Only a live ARP answer counts.
+ */
+export function addressProbeCommand(ip: string): string {
+  return `if ping -c 2 -W 1 ${ip} >/dev/null 2>&1; then echo up; ` +
+    `else ip neigh flush to ${ip} >/dev/null 2>&1; ping -c 1 -W 1 ${ip} >/dev/null 2>&1; ` +
+    `if ip neigh show ${ip} 2>/dev/null | grep -q lladdr && ! ip neigh show ${ip} | grep -Eq 'FAILED|INCOMPLETE|STALE'; then echo up; else echo down; fi; fi`
+}
+
+
+// ---------------------------------------------------------------------------
+//  The Media folders step
+// ---------------------------------------------------------------------------
+
+/** mp slots a recipe's own library mount already uses (the Arr Stack and the transcoders put theirs at mp0). */
+const mediaTaken = (recipe: CatalogueRecipe): number[] => (recipe.stack === 'arr' || isTranscode(recipe) || recipe.setup === 'immich' ? [0] : [])
+
+/**
+ * After the container exists, before the app is installed: the folders are mounted (read-only where chosen, shared only
+ * where the path exists on every node), the container's group map is written, and the container starts again. The plan
+ * is made again from the node as it is now, so a folder that has gone since the preview refuses the apply.
+ */
+async function mediaApply(plan: InstallPlan, recipe: CatalogueRecipe, deps: WizardDeps): Promise<{ detail: string; libraries: AppLibrary[] }> {
+  if (!deps.nodeRun) throw new Error('HyperProx cannot reach the node to mount the media folders.')
+  const nodes = async () => (await deps.client.getClusterResources('node').catch(() => [])).map((n: any) => String(n.node)).filter(Boolean)
+  const mp: MediaPlan = await planMedia(recipe.id, plan.mediaFolders, plan.node, { nodeRun: deps.nodeRun, nodes }, mediaTaken(recipe))
+  if (mp.errors.length) throw new Error(`The media folders changed since the preview: ${mp.errors.join(' ')}`)
+  const run = await deps.nodeRun(plan.node, mediaApplyScript({ vmid: plan.vmid, mounts: mp.mounts, maps: mp.maps }), 180_000)
+  if (run.code !== 0 || !/@@media ok/.test(run.output)) throw new Error(`The media folders could not be mounted: ${run.output.trim().split('\n').slice(-1)[0] || 'the node gave no reason'}.`)
+  if (mp.maps.length) {
+    const grp = mediaGroupScript(mp.maps)
+    await deps.nodeRun(plan.node, `pct exec ${plan.vmid} -- bash -s <<'HPX_EOF'\n${grp}HPX_EOF\n`, 60_000).catch(() => null)
+  }
+  return { detail: `${mp.mounts.length} media folder${mp.mounts.length === 1 ? '' : 's'} mounted${mp.mounts.some(m => m.shared) ? '' : ' (this container cannot be migrated)'}`, libraries: appLibraries(recipe.id, mp.mounts) }
+}
+
+// ---------------------------------------------------------------------------
+//  The Catalogue standard's steps (lib/catalogue-standard)
+// ---------------------------------------------------------------------------
+
+/**
+ * After a finished install: the optional points the plan left on (update policy, monitoring, backup, plug-in) run as steps
+ * of the same job. The job reads "running" while they do, so the page keeps showing them. A failure never undoes the
+ * install: the step says why, and the app's Catalogue page offers "Set this up".
+ */
+async function standardAfter(job: InstallJob, recipe: CatalogueRecipe, choices: StandardChoices | undefined, deps: InstallDeps, type: 'lxc' | 'qemu'): Promise<void> {
+  if (!choices || job.status !== 'completed' || !job.vmid || !job.node) return
+  // Only where the caller gave it (production does, in realDeps): a test of the install never reaches the real cluster.
+  if (!deps.standard) return
+  try {
+    for (const s of standardSteps(recipe, choices)) if (!job.steps.some(x => x.id === s.id)) job.steps.push(s as InstallStep)
+    const sd = deps.standard(job.owner || 'hyperprox')
+    job.status = 'running'
+    await runStandardSteps(recipe, { vmid: job.vmid, node: job.node, type, ip: job.ip ? job.ip.split('/')[0] : null, ...(job.hostname ? { hostname: job.hostname } : {}) },
+      choices, job.steps as StepLike[], sd, () => { void persistJob(job).catch(e => persistFailed(job, e)) })
+  } catch (e: any) {
+    installerLog.warn({ err: e, jobId: job.jobId }, 'the Catalogue standard steps could not run')
+  } finally {
+    if (job.status === 'running') job.status = 'completed'
   }
 }

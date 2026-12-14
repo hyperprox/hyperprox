@@ -102,19 +102,31 @@ export class CredentialIdRefused extends Error {
  * may open a guest pane must not be able to open one with a node's login. The shared login is for the shelf
  * of guests it was saved for, not for a hand-added host or a plug-in's device.
  */
-export async function loadCredential(id: string): Promise<TerminalCredential | null> {
+export async function loadCredentials(id: string): Promise<TerminalCredential[]> {
   const key = credentialId(id)
   if (key.toLowerCase().startsWith('node-')) throw new CredentialIdRefused('Node logins are not available in the Terminal.')
   if (key === SHARED_CREDENTIAL_ID) throw new CredentialIdRefused('The shared login is used only through a guest\'s own id.')
   const candidates = /^(lxc|qemu)-\d{1,9}$/.test(key) ? [key, SHARED_CREDENTIAL_ID] : [key]
+  const found: TerminalCredential[] = []
   for (const candidate of candidates) {
     const raw = await getCredential(CREDENTIAL_CATEGORY, CRED_PROVIDER, candidate)
     if (raw) {
-      try { return JSON.parse(raw) as TerminalCredential }
+      try { found.push(JSON.parse(raw) as TerminalCredential) }
       catch { throw new Error(`Stored credential "${candidate}" is not readable JSON`) }
     }
   }
-  return null
+  // Keys before passwords (stable otherwise: a host's own login before the shared one). A saved password must
+  // never shadow a key that would have worked, and root logins by password are often switched off.
+  return [...found.filter(c => !!c.privateKey), ...found.filter(c => !c.privateKey)]
+}
+
+/** True when the server turned a login away (as opposed to a network or host-key failure). */
+export function isAuthRefusal(e: any): boolean {
+  return /authentication|permission denied/i.test(`${e?.message ?? ''} ${e?.level ?? ''}`)
+}
+
+export async function loadCredential(id: string): Promise<TerminalCredential | null> {
+  return (await loadCredentials(id))[0] ?? null
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +197,16 @@ export interface ConnectOptions {
   useTmux?: boolean
   /** tmux session to attach to or create. Defaults to TMUX_SESSION. */
   session?: string
+  /**
+   * Run this one command in the pane's pty instead of a login shell (a guest on a remote server is entered through
+   * its node: `pct enter 101`). It is HyperProx's own text, never the browser's, and it implies no tmux.
+   */
+  command?: string
+  /**
+   * Replaces the pin check: called with the offered key's fingerprint, it resolves to accept and throws to refuse
+   * (the error reaches the caller). A remote server's pins are kept per server and only confirmed ones count.
+   */
+  strictPin?: (fingerprint: string) => Promise<void>
 }
 
 /**
@@ -195,7 +217,7 @@ export interface ConnectOptions {
  */
 export function connect(opts: ConnectOptions): Promise<ConnectResult> {
   const { host, port, cred, cols, rows } = opts
-  const useTmux = opts.useTmux !== false
+  const useTmux = opts.useTmux !== false && !opts.command
   const tmuxName = sessionName(opts.session)
   const pinKey  = credentialId(`${host}:${port}`)
 
@@ -229,7 +251,9 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
 
         const pty = { term: 'xterm-256color', cols, rows }
 
-        if (persistent) {
+        if (opts.command) {
+          client.exec(opts.command, { pty }, done)
+        } else if (persistent) {
           // new-session -A attaches to an existing session or creates it.
           client.exec(`tmux new-session -A -s ${tmuxName}`, { pty }, done)
         } else {
@@ -261,6 +285,10 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
       keepaliveInterval: 20_000,
       hostVerifier: (key: Buffer, verified: (ok: boolean) => void) => {
         fingerprint = fingerprintOf(key)
+        if (opts.strictPin) {
+          opts.strictPin(fingerprint).then(() => verified(true)).catch(e => { fail(e as Error); verified(false) })
+          return
+        }
         getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinKey)
           .then(async pinned => {
             if (!pinned) {

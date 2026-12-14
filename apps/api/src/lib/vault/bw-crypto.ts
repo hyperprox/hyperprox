@@ -502,8 +502,21 @@ export async function createOrganization(api: VaultwardenApi, accessToken: strin
   }
 }
 
-export async function enableAuthenticator(api: VaultwardenApi, accessToken: string, hash: string, secret: string, code: string): Promise<void> {
-  await api.api('POST', '/api/two-factor/authenticator', accessToken, { key: secret, token: code, masterPasswordHash: hash })
+/**
+ * Start authenticator enrolment. Vaultwarden 1.37.5 binds the enrolment to a key it
+ * picks and a 5-minute `userVerificationToken`, so the secret shown to the person
+ * is the server's key, not one made here.
+ */
+export async function beginAuthenticator(api: VaultwardenApi, accessToken: string, hash: string): Promise<{ secret: string; verificationToken: string }> {
+  const r = await api.api('POST', '/api/two-factor/get-authenticator', accessToken, { masterPasswordHash: hash })
+  const secret = String(r?.authenticator?.key ?? r?.Authenticator?.Key ?? '')
+  const verificationToken = String(r?.userVerificationToken ?? r?.UserVerificationToken ?? '')
+  if (!secret || !verificationToken) throw new Error('the vault did not return an authenticator key')
+  return { secret, verificationToken }
+}
+
+export async function enableAuthenticator(api: VaultwardenApi, accessToken: string, hash: string, secret: string, code: string, verificationToken: string): Promise<void> {
+  await api.api('POST', '/api/two-factor/authenticator', accessToken, { key: secret, token: code, masterPasswordHash: hash, userVerificationToken: verificationToken })
 }
 
 export const GROUP_OPERATORS = 'HyperProx operators'

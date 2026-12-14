@@ -10,8 +10,8 @@
 //
 //  Roles: a viewer sees names, connection types, signal and online time; MAC
 //  addresses, client addresses and the WAN address are for operators and up
-//  (the API leaves them out below that). Reboot is admin only: the master
-//  password, the phrase and the router's name typed.
+//  (the API leaves them out below that). Reboot is admin only: a
+//  confirmation, the phrase and the router's name typed.
 //
 //  Adding a router asks for the address, the admin user and its password and
 //  nothing else: HyperProx finds the router, pins an https certificate on
@@ -19,11 +19,13 @@
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IN_PAGE } from '@/lib/confirm-bus'
+import { IN_PAGE, askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { HudHeader, Panel, Cols, Icon, styles as vs } from '@/components/visual/kit'
+import { ReadFailed } from '@/components/plugins/visual/keep-last-notice'
+import { keepLast } from '@/components/plugins/visual/keep-last'
 import { DetailsSection, PluginSwitcher } from '@/components/plugins/visual/plugin-kit'
 import { BandTiles, DeviceList, HealthList, MeshView, type MeshActions, UplinkPanel, WanPanel, hudChips, routes, type Reading } from './AsusVisual'
 import a from './asus.module.css'
@@ -88,7 +90,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
     const r = await apiJson<{ data: Answer }>(`${API}/instances/${n.id}/reading${fresh ? '?fresh=1' : ''}`)
     inFlight.current = false; setBusy(false)
     const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the router.' }
-    setData(d)
+    setData(prev => keepLast(prev, d))
     if (d.name && d.name !== n0.name) onRenamed?.()
     const w = d.reading?.wan
     if (w && w.downBps !== null && w.upBps !== null) setTrail(t => ({ down: [...t.down, w.downBps!].slice(-24), up: [...t.up, w.upBps!].slice(-24) }))
@@ -135,7 +137,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
     <div className={vs.page}>
       {n.held && <Notice kind="error">{n.held}</Notice>}
       {!data && <BusyNote>Reading {n.name}…</BusyNote>}
-      {data && !data.ok && <Notice kind="error">{data.error}{data.held ? '' : ' The page tries again every 10 seconds.'}</Notice>}
+      {data && !data.ok && <ReadFailed error={data.error} hasReading={!!data.reading} readAt={data.reading?.fetchedAt} every="10 seconds" held={data.held} busy={busy} onRetry={() => void load(true)} />}
       {last && (
         <Notice kind={last.state === 'not_back' ? 'error' : last.state === 'back' ? 'info' : 'warn'}>
           Reboot{last.by ? ` by ${last.by}` : ''} {ago(last.at)}: {n.name} {ACTION_WORD[last.state]}{last.detail ? ` (${last.detail})` : ''}.
@@ -174,7 +176,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
             </Panel>
             <Panel title={r.health.level === 'good' ? 'Health' : 'Needs attention'} sub={r.health.reasons.length ? `${r.health.reasons.length}` : undefined}>
               <HealthList r={r} />
-              {r.update.available && <p className="mt-3 text-sm" style={{ color: 'var(--text-soft)' }}>Install firmware from the router itself (Administration → Firmware Upgrade). HyperProx does not update router firmware.</p>}
+              {r.update.available && <p className="mt-3 text-sm" style={{ color: 'var(--text-soft)' }}>Install firmware from the router itself (Administration → Firmware Upgrade). HyperProx does not update router firmware.{operator && n.url && <> <a href={n.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>Open the router</a></>}</p>}
             </Panel>
           </Cols>
 
@@ -186,7 +188,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
           )}
 
           <Panel title="Connected devices" sub={`${r.devices.length} online${operator ? '' : ' · MACs and addresses for operators'}`}>
-            <DeviceList devices={r.devices} bands={r.bands} offline={r.offlineKnown} />
+            <DeviceList devices={r.devices} bands={r.bands} offline={r.offlineKnown} info={r.identify} routerId={n.id} operator={operator} admin={admin} onChanged={() => void load(true)} />
           </Panel>
 
           {admin && (
@@ -199,7 +201,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
           )}
 
           <div onClickCapture={() => void openDetails()}>
-            <DetailsSection count={detail?.tables?.length ?? 4}>
+            <DetailsSection count={detail?.tables?.length}>
               {!detail && <BusyNote>Reading…</BusyNote>}
               {detail && !detail.ok && <Notice kind="error">{detail.error}</Notice>}
               {detail?.ok && (detail.tables ?? []).map((t: any) => (
@@ -276,7 +278,7 @@ function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () =>
     if (!r.ok) { setErr(r.error ?? 'Could not look for a router'); return }
     const list = r.body!.data ?? []
     setFound(list)
-    if (list.length === 1 && !f.url) set('url', list[0].url)
+    if (list.length === 1 && (!n || !f.url)) set('url', list[0].url)
   }
 
   const save = async () => {
@@ -297,7 +299,7 @@ function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () =>
   }
 
   const remove = async () => {
-    if (!n || !window.confirm(`Remove ${n.name} from HyperProx? Its login is deleted from the vault. The router itself is not touched.`)) return
+    if (!n || !(await askConfirm({ summary: `Remove ${n.name} from HyperProx? Its login is deleted from the vault. The router itself is not touched.` }))) return
     const r = await apiJson(`${API}/instances/${n.id}`, 'DELETE', undefined, IN_PAGE)
     if (!r.ok) { setErr(r.error ?? 'Could not remove'); return }
     onSaved()
@@ -309,7 +311,7 @@ function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () =>
       <Notice kind="info">{ADVICE}</Notice>
       <label><span style={LABEL}>Address (the router&apos;s web page)</span>
         <input style={INPUT} value={f.url} onChange={e => set('url', e.target.value)} placeholder="http://10.0.0.1" /></label>
-      {!n && (
+      {(
         <div className="flex flex-wrap items-center gap-2">
           <GhostButton type="button" disabled={finding} onClick={() => void find()}>{finding ? 'Looking…' : 'Find my router'}</GhostButton>
           {found && found.length === 0 && <small style={{ color: 'var(--text-muted)' }}>No ASUS router answered at this network&apos;s gateway. Type its address instead.</small>}

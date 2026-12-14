@@ -12,6 +12,14 @@ audio** send the same per-device actions one by one, and leave security devices 
 at a time. Offline devices are listed at the bottom. A switch named like another switch plus " LED"
 (the status light some smart switches add) is hidden.
 
+**What it can do**
+- Switch lights, switches and fans on and off, and set brightness, colour temperature and fan speed.
+- Open, close and position blinds and covers, and set the climate target and mode.
+- Play, pause and set the volume of media players, run scenes and scripts, press buttons and start vacuums.
+- Lock and unlock doors, arm and disarm alarm panels, each after a confirmation.
+- Turn all lights off, or pause all audio, in one tap.
+- Add as many houses as you like.
+
 | Kind | Controls |
 |---|---|
 | Lights | on, off, brightness, colour temperature |
@@ -70,3 +78,25 @@ controls stop until you pin its certificate or give it a LAN, Tailscale or `http
 remote server and it also appears on that server's page (a **Home Assistant** tab, in amber) and in
 the Command center. The Home Assistant you had already set up is the first house, called "Home", with
 nothing to redo.
+
+## Plex integration identity clash
+
+Home Assistant's Plex integration can overwrite plex.tv's record of your Plex server (the Plex plug-in's **Plex.tv identity**
+check explains how, and what it looks like). The Health tab of the first house shows **Plex integration identity clash**
+when plex.tv's record of your server says its platform is Home Assistant. It lists the Plex entries Home Assistant has
+(read with the house's saved token) and names the one called like your server as the cause. Several Plex entries and none
+named like the server: nothing is guessed, and the card says to remove the right one in Home Assistant yourself.
+
+**Repair Plex link** (admin, never an API token, confirmed in the page, audited) does three things in order and stops at
+the first that fails:
+
+1. Deletes the flagged Plex entry in Home Assistant. Only a `plex` entry that Home Assistant itself lists at that moment
+   can be deleted, and each deletion is read back. This needs a token of a Home Assistant administrator; with another
+   user the card says Home Assistant refused.
+2. Restarts Plex now, or when nobody is watching, exactly as the Plex page's **Re-register with Plex.tv** does.
+3. Tells you the one step left: **In Home Assistant: Add integration → Plex → sign in.** HyperProx does not do this
+   itself: Home Assistant's Plex sign-in is a plex.tv login that only a person can approve.
+
+## Updates
+
+The **Updates** card lists Home Assistant Core and every other update entity with installed and newest versions and, for Core, the release notes. HyperProx does not update Home Assistant: it has its own updater, which backs up first. The card says so and links to its Updates page.

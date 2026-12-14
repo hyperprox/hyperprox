@@ -8,8 +8,9 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { getBroker, setVaultLogger, isVaultConnectionError, VaultAuthError, VaultSessionError, BootstrapNotPendingError, type VaultSession } from '../lib/vault/broker'
 import { isUnlocked, unlock, lock, touch } from '../lib/vault/state'
+import { FileAutoRun } from '../lib/updates/auto-install'
 import {
-  addSession, removeSession, markReconfirmed, buildAuthCookie, isLocalCliRequest,
+  addSession, removeSession, markReconfirmed, buildAuthCookie, isLocalCliRequest, isSsoSid,
   SESSION_SECONDS,
 } from '../lib/auth'
 import { hasRole } from '../lib/roles'
@@ -184,7 +185,10 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /api/auth/status — always answers, locked or not
   fastify.get('/status', async (req) => {
     const s = await vaultStatus()
+    // Said on the unlock screen: automatic installs that did not run because HyperProx was locked. A time and a count, no secrets.
+    const skipped = isUnlocked() ? null : (() => { try { const r = new FileAutoRun().load(); return r.skippedLocked > 0 && r.last ? { count: r.skippedLocked, at: r.last.at } : null } catch { return null } })()
     return {
+      ...(skipped ? { updatesSkipped: skipped } : {}),
       ok: true,
       locked:       !isUnlocked(),
       bootstrapped: s.bootstrapped,
@@ -329,7 +333,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     reply.header('Set-Cookie', buildAuthCookie('', 0, req.headers))
     if (s) {
       removeSession(s.sid)
-      try { await getBroker().signOut(s.sid) } catch (e: any) { req.log.warn({ err: e?.message }, '[auth] vault sign-out failed') }
+      // A single-sign-on session has no vault session to sign out of.
+      if (!isSsoSid(s.sid)) try { await getBroker().signOut(s.sid) } catch (e: any) { req.log.warn({ err: e?.message }, '[auth] vault sign-out failed') }
     }
     return { ok: true }
   })
@@ -355,6 +360,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     if (!isUnlocked()) return reply.status(423).send({ ok: false, locked: true })
     const s = req.session
     if (!s) return reply.status(401).send({ ok: false, error: 'Authentication required' })
+    // Single sign-on has no master password: it can never re-confirm, so it can never reach what needs one.
+    if (isSsoSid(s.sid)) return reply.status(403).send({ ok: false, code: 'sso_forbidden', error: 'You signed in with single sign-on. This needs the vault sign-in (email, master password and 2FA code).' })
     const password = str(req.body?.password)
     if (!password) return reply.status(400).send({ ok: false, error: 'password is required' })
     const tooBig = authInputProblem({ password })

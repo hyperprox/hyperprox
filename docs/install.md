@@ -21,7 +21,16 @@ Then it asks, in this order:
    [Monitoring, power, GPUs and more](features/monitoring.md#monitoring-power-gpus-and-more)). It never asks about something that is
    already there: if health monitoring already runs on every node, it says so and moves on, and if it runs on
    some, it names the nodes the question is about.
-3. **Remote access.** How you want to reach HyperProx when you are away from home:
+3. **Node login.** Whether HyperProx may log in to your nodes over SSH (Enter says yes). The Catalogue,
+   Updates, VPN and Terminal all work on your nodes that way, so without it the first Catalogue install is refused
+   with "has no node login stored". Say yes and the installer makes a key just for HyperProx (named
+   `hyperprox-ct<ID>`), adds its public half to root's `authorized_keys` (a Proxmox cluster shares that file, so
+   one entry covers every node), proves it works on each node, and hands the private half to the setup wizard,
+   which holds it in memory until you create the owner account and then keeps it in the vault. It is never
+   written in the container. To revoke it later, delete the line ending `hyperprox-ct<ID>` from
+   `/root/.ssh/authorized_keys` on any node. If the install fails, the installer removes the line again.
+   Say no and add a login later under Settings → Setup checklist.
+4. **Remote access.** How you want to reach HyperProx when you are away from home:
    - **Tailscale**: installed in HyperProx's own container. It shows a sign-in link and a QR code; you sign in
      with your Tailscale account in a browser or on your phone. Nothing to open on your router, and no key to
      paste. The container keeps its own DNS settings (Tailscale's DNS is not switched on in it).
@@ -71,7 +80,7 @@ Then it does the work:
   own. WireGuard needs the `wireguard` kernel module loaded on the node; if it is not, the installer says so
   and skips it rather than load it.
 
-`-y` (or `HYPERPROX_YES=1`) takes every default. Without a terminal and without `-y`, it shows the
+`-y` (or `HYPERPROX_YES=1`) takes every default, except that it does not install monitoring software on your nodes unless you add `--host-monitoring`. Without a terminal and without `-y`, it shows the
 defaults and stops before creating anything. `--dry-run` looks and asks, shows the plan, and changes nothing.
 
 If the install stops part-way, because you pressed Ctrl+C or something failed, it removes what this run
@@ -86,7 +95,7 @@ failure, so you can look inside the container.
 Pass options through `bash -s --`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperprox/alpha/main/bootstrap.sh | bash -s -- --ip 192.0.2.50/24 --gateway 192.0.2.1 -y
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --ip 192.0.2.50/24 --gateway 192.0.2.1 -y
 ```
 
 | Option | Default | Meaning |
@@ -101,15 +110,19 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/alpha/main/bootstrap.sh |
 | `--ip CIDR` | asked; fits your numbering, or `dhcp` | Static address, for example `192.0.2.50/24` |
 | `--gateway IP` | | Gateway, required with `--ip` |
 | `--dns IP[,IP]` | the node's own | The container's DNS servers (IPv4 or IPv6, up to three). When the node's resolver is one a container cannot reach (Tailscale's 100.100.100.100 or anything in 100.64.0.0/10, a local 127.x or `::1` stub), the container gets 1.1.1.1 and the summary says so. With `HPX_API_URL` (https only) and `HPX_API_TOKEN` (a read-only viewer token) pointing at an existing HyperProx, the DNS saved in its Naming & addresses is used instead; its certificate is checked, or pinned with `HPX_API_PINNEDPUBKEY=sha256//...` for a self-signed one |
+| `--token-name NAME` | `hyperprox` | Name of the Proxmox API token made for HyperProx (the exporter token is `NAME-exporter`); asked at a terminal when that name is taken |
+| `--template-storage NAME` | a storage that already holds a Debian 13 template | Where the container template is kept or downloaded; else a file share that is not CephFS with the most free space |
 | `--ref REF` | `main` | Install a release tag, branch or commit |
 | `--password PASS` | generated | Container root password |
 | `--skip-exporter` | | Answer no to watching node health |
 | `--skip-rapl` | | Answer no to power monitoring |
 | `--skip-gpu-exporter` | | Answer no to GPU monitoring |
+| `--host-monitoring` | | With `-y` or no terminal, answer yes to node health, power and GPU monitoring (without it they are not installed on your nodes) |
 | `--no-charts` | | Answer no to Prometheus and Grafana |
 | `--no-pve-metrics` | | Answer no to reading Proxmox's own metrics |
 | `--ai`, `--no-ai` | | Answer yes or no to a local AI assistant |
 | `--igpu`, `--no-igpu` | | Answer yes or no to letting containers use the nodes' built-in graphics |
+| `--node-login`, `--no-node-login` | asked; yes with `-y` | Answer yes or no to giving HyperProx its own SSH key on your nodes (see above) |
 | `--vpn KIND` | asked; `none` with `-y` | Remote access: `tailscale`, `wireguard` or `none` |
 | `--tailscale-authkey file:PATH` | | Join Tailscale without a browser sign-in, for unattended installs, with the auth key in that file. Or set `TS_AUTHKEY` in the environment. A key typed on the command line is refused (it would show in the process list). Never printed or written to a log |
 | `--wg-subnet CIDR` | a free one, such as `10.99.0.1/24` | WireGuard tunnel network |
@@ -138,7 +151,7 @@ not stop it half-way (if it does stop, run it again: see below):
 
 ```bash
 apt update && apt install -y git curl
-git clone https://github.com/hyperprox/alpha.git /opt/hyperprox
+git clone https://github.com/hyperprox/hyperprox.git /opt/hyperprox
 bash /opt/hyperprox/install.sh
 ```
 
@@ -204,7 +217,7 @@ with a valid HyperProx session while HyperProx is unlocked.
 The installer makes a self-signed certificate, so the browser warns until you either accept it or
 replace it. To use your own, put the full chain in `/opt/hyperprox/certs/cert.pem` and the key in
 `/opt/hyperprox/certs/key.pem`, then run `docker restart hyperprox-nginx`. The Certificates page can
-also issue and install a real certificate for HyperProx itself (see [Certificates](features/certificates.md#certificates)).
+also issue and install a real certificate for HyperProx itself (see [Certificates](features/certificates.md#certificates)). When you open HyperProx by its address, an owner or admin sees a Dashboard card that opens the Certificates page; **Not now** hides it on that browser.
 
 To trust the self-signed certificate instead, copy it to your computer
 (`scp root@<container-ip>:/opt/hyperprox/certs/cert.pem .` works on Windows, macOS and Linux) and:
@@ -231,8 +244,8 @@ header to the `:443` server in `config/nginx/conf.d/hyperprox.conf`.
 ## First-run setup
 
 The installer prints a wizard link with a setup key: `https://<container-ip>/setup#k=<key>`. Keep it
-private. If you lose it before setup is done, run `grep SETUP_SECRET /opt/hyperprox/.env` on the
-HyperProx machine. The same key is needed to create the owner account, so it stays until the owner's first
+private. If you lose it before setup is done, run `hyperprox setup-link` on the
+HyperProx machine to print the link again. The same key is needed to create the owner account, so it stays until the owner's first
 sign-in removes it from `.env`; nothing writes it back after that. The wizard saves its progress, so reloading it resumes at the step you reached.
 
 1. **Connect your Proxmox.** Sign in with your Proxmox web login (two-factor codes are supported).
@@ -246,8 +259,8 @@ sign-in removes it from `.env`; nothing writes it back after that. The wizard sa
    and asks whether you want charts and dashboards (Prometheus and Grafana). To run Nginx Proxy Manager,
    install it from the [Catalogue](catalogue.md#catalogue) after setup. **Found is not connected:** the wizard asks for
    no logins, so a Nginx Proxy Manager or Proxmox Backup Server it found is listed at the end as *found at
-   host:port, not connected yet*, with a button to where you add its login (Settings → Proxy, or the Proxmox
-   Backup Server plug-in). Until then Proxy, Certificates and the plug-in show it as not set up. Ollama needs
+   host:port, not connected yet*, with a button that opens the place to add its login (the Proxy tab of Settings, or the
+   Proxmox Backup Server plug-in's page). Until then Proxy, Certificates and the plug-in show it as not set up. Ollama needs
    no login, so it is connected.
 4. **Options.** The same yes/no questions as `bootstrap.sh`, only those that apply (see
    [Monitoring, power, GPUs and more](features/monitoring.md#monitoring-power-gpus-and-more)). If you say yes to anything on
@@ -257,6 +270,11 @@ sign-in removes it from `.env`; nothing writes it back after that. The wizard sa
 5. **Done.** The wizard starts your chosen services, writes Prometheus's list of nodes and GPUs, checks
    in Prometheus that each answer worked, restarts HyperProx, and exits for good. It ends with a list of
    what was done, skipped or failed, and why.
+
+After you create the owner account, HyperProx verifies your nodes' SSH host keys by itself (against what the
+installer read on the node it ran on: the cluster's own record and that node's key files), so there are no
+fingerprints to compare; Settings → Setup checklist shows each node as verified. If a node cannot be proven that
+way it stays *not pinned*, and the checklist says what to do.
 
 Then open `https://<container-ip>/login` and **create the owner account**: the setup key (filled in when you
 come from the wizard's last button), an email, a master password and an authenticator app (two-factor is
@@ -271,7 +289,7 @@ you sign in with this vault account from now on.
 Run the diagnostics script and read what it finds. It changes nothing, and it blanks passwords, tokens and keys:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperprox/alpha/main/scripts/diagnose.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/scripts/diagnose.sh | sudo bash
 ```
 
 It checks the services and containers, the local health endpoints, DNS and HTTPS to everything the install
@@ -298,23 +316,28 @@ and its `-exporter`. `pveum user token list root@pam` lists them.
 
 ## Updating HyperProx
 
-**From the app.** Updates → **HyperProx** shows the version you run (also in Settings and at the foot of the
-sidebar), and whether a newer one is out. A small **Update available** chip appears in the top bar when there
-is. HyperProx checks every 6 hours, and when you press **Check now**.
+**From the app.** The **HyperProx** card at the top of Updates is about the HyperProx application itself: the
+version you run (also in Settings and at the foot of the sidebar), the newest version on your channel, and what
+changed between the two. It is separate from the container HyperProx runs in: that container's operating-system
+packages are updated with the other guests further down the page. A small **Update available** chip appears in the
+top bar when there is a newer version. HyperProx checks every 6 hours, and when you press **Check now**.
 
-- **Channel.** *Stable* (the default) offers GitHub Releases newer than your version that contain the commit you
-  run (never an older one, whatever its tag says). Pre-releases are included while **Include pre-releases** is
-  on, which it is by default because every HyperProx release is an `-alpha` for now. *Alpha* follows every
-  commit on `main` (or on the branch the install came from, `HYPERPROX_UPDATE_BRANCH`), and only ever offers a
-  commit newer than yours. Before you install you see the version, its date, **what's new** (the plain-English
+- **Channel.** *Stable* (the default for a full release) offers the newest full GitHub Release that is newer than your
+  version and contains the commit you run (never an older one, whatever its tag says). *Beta* (the default while your
+  version is a pre-release such as `0.9.0-beta`) offers the same, with pre-releases included. *Developer: track main*
+  follows every commit on `main` (or on the branch the install came from, `HYPERPROX_UPDATE_BRANCH`) and only ever
+  offers a commit newer than yours; it installs unreleased, unsigned code and is for people who build HyperProx.
+  Stable and beta install **tagged releases**, never whatever `main` is. Before you install you see the version, its
+  date, **what's new** (the plain-English
   [CHANGELOG.md](../CHANGELOG.md) entries of the version on offer that you do not have yet, with "Before you update"
   first; "No notes for this update yet" and the number of changes when there are none), and flags for breaking
   changes, database migrations, and a keyholder change (which locks HyperProx once, so you sign in again). The
   notes are read from the offered version itself, and commit messages are never shown. After an update, the page
   shows what's new in the version you are running once, until you dismiss it. The top-bar chip's tooltip names
   the new entries too.
-- **Install.** Admins only, confirmed on the page; an API token can never do it. **Preview**
-  lists what will happen and anything that stops it. The update runs in a process of its own, so it carries on
+- **Install.** **Update HyperProx**: admins only, confirmed on the page; an API token can never do it. It lists
+  what will happen and anything that stops it, including an Updates run, a plug-in job or a file copy still going
+  (restarting would cut it short). The update runs in a process of its own, so it carries on
   while HyperProx restarts, and the page picks the progress up again when it comes back:
   1. check the disk space; refuse if the install has local changes, another update or a `deploy.sh` is running,
      or HyperProx is locked;
@@ -333,14 +356,21 @@ is. HyperProx checks every 6 hours, and when you press **Check now**.
   restored from the backup as well, and the page says so (anything written in between is lost). If that restore
   fails, the API is left stopped on purpose and the page gives the exact commands to recover by hand. Every update is audited at the
   start and at the end, and the end result goes to your notification channels.
+- **Roll back to previous version.** The same card has a button for going back. `deploy.sh` keeps the last few
+  builds, so a rollback rebuilds nothing: it backs up the database, checks out the commit of the build that was
+  live before, and switches to that build with one restart and the same health gate, putting the current build
+  back by itself if the older one does not come up. It never restores or changes the database, so it is refused
+  when the version you run added a database migration the older one does not have (migrations only go forward);
+  in that case update forward instead. It has the same guards, confirmation, audit and notification as an update,
+  and an update that was rolled back is not installed again automatically.
 - **Settings** (Updates → HyperProx → Settings): channel, how often to check, a notification when an update is
   out (off by default), **Require signed releases** (off by default; always on when trusted keys are configured),
-  **Include pre-releases**, and **Automatic install** (off by default; stable releases only, inside the
-  maintenance window you set, only with trusted keys configured, never from the mirror, and never retried for a
-  version that did not succeed).
+  and **Automatic install** (off by default; releases of the channel you follow, stable or beta, never `main`,
+  inside the maintenance window you set (03:00 to 05:00 by default), only with trusted keys configured, never from
+  the mirror, and never retried for a version that did not succeed).
 - **Where updates come from** is set in `.env`, not in the app: `HYPERPROX_UPDATE_REPO` (default
-  `https://github.com/hyperprox/alpha.git`; `install.sh` writes the repository it installed from),
-  `HYPERPROX_UPDATE_BRANCH` (the branch the alpha channel follows; `install.sh` writes the branch it installed,
+  `https://github.com/hyperprox/hyperprox.git`; `install.sh` writes the repository it installed from),
+  `HYPERPROX_UPDATE_BRANCH` (the branch the developer "track main" channel follows; `install.sh` writes the branch it installed,
   else `main`), `HYPERPROX_UPDATE_MIRROR` (a GitLab mirror, tried when GitHub does
   not answer or its hourly limit for requests without a token is used up), and `HYPERPROX_UPDATE_TRUSTED_KEYS`
   (an SSH `allowed_signers` file or a GPG key file, for signed releases). The self-update needs an install made

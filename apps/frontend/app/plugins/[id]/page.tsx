@@ -10,6 +10,7 @@
 // =============================================================================
 
 import { failureText } from '@/lib/api'
+import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState, use } from 'react'
 import type { PluginVisual } from '@hyperprox/types'
 import { PluginIntro } from '@/components/plugins/PluginIntro'
@@ -19,6 +20,7 @@ import { DnsBlockerPage } from '@/components/plugins/dns-blocker/DnsBlockerPage'
 import { AsusPage } from '@/components/plugins/asus/AsusPage'
 import { PbsPage } from '@/components/plugins/pbs/PbsPage'
 import { NextcloudPage } from '@/components/plugins/nextcloud/NextcloudPage'
+import TurnkeyPage from '@/components/plugins/turnkey/TurnkeyPage'
 import { HomepagePage } from '@/components/plugins/homepage/HomepagePage'
 import { HaproxyPage } from '@/components/plugins/haproxy/HaproxyPage'
 import { WebProxyPage } from '@/components/plugins/webproxy/WebProxyPage'
@@ -28,21 +30,27 @@ import { AptCachePage } from '@/components/plugins/aptcache/AptCachePage'
 import { ImmichPage } from '@/components/plugins/immich/ImmichPage'
 import { OpenWebuiPage } from '@/components/plugins/openwebui/OpenWebuiPage'
 import { OllamaPage } from "@/components/plugins/ollama/OllamaPage"
+import { LldapPage } from "@/components/plugins/sso/LldapPage"
+import { AutheliaPage } from "@/components/plugins/sso/AutheliaPage"
+import { AuthentikPage } from "@/components/plugins/sso/AuthentikPage"
 import { HudHeader, styles as vs, type StatChip } from '@/components/visual/kit'
 import { DetailsSection, PLUGIN_ICON, PluginSwitcher } from '@/components/plugins/visual/plugin-kit'
 import { PlexClearOut } from '@/components/plugins/plex/ClearOut'
 import { PlexLibrary } from '@/components/plugins/plex/Library'
+import { PlexIdentityCard } from '@/components/plugins/plex/Identity'
+import { JellyfinLibrary, JellyfinView, jellyfinChips } from '@/components/plugins/jellyfin/JellyfinView'
 import { ArrUpcoming } from '@/components/plugins/arr/Upcoming'
 import { ArrActions, ArrQueue, useArrQueue } from '@/components/plugins/arr/Queue'
 import { ArrNeeds } from '@/components/plugins/arr/Needs'
 import { ArrHeader, readTab, type ArrTab } from '@/components/plugins/arr/ArrHeader'
 import { ArrBehindNumbers } from '@/components/plugins/arr/Advanced'
-import { needsCount, summaryLine } from '@/components/plugins/arr/arr-plain'
-import { ArrVpn } from '@/components/plugins/arr/Vpn'
+import { needsCount, otherNeeds, summaryLine } from '@/components/plugins/arr/arr-plain'
+import { ArrVpn, useVpnStatus, vpnProblemCount } from '@/components/plugins/arr/Vpn'
 import { ArrRouter } from '@/components/plugins/arr/Router'
 import { ArrRequests } from '@/components/plugins/arr/Requests'
 import { ArrLiveTv } from '@/components/plugins/arr/LiveTv'
 import { ArrView, MeshView, PlexView, RouterView, UnmanicView, plexChips, routerChips, unmanicChips, type Stuck } from '@/components/plugins/visual/views'
+import { PluginUpdates } from '@/components/updates/PluginUpdates'
 
 interface Column { key: string; label: string; align?: 'left' | 'right' }
 interface Table  { title: string; columns: Column[]; rows: Array<Record<string, any>>; empty?: string; total?: number }
@@ -57,7 +65,11 @@ interface Detail {
 function agoLabel(at: number | null): string {
   if (!at) return ''
   const s = Math.max(0, Math.round((Date.now() - at) / 1000))
-  return s < 60 ? `${s}s ago` : `${Math.floor(s / 60)}m ago`
+  if (s < 60) return `${s}s ago`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ago`
+  const h = Math.floor(m / 60)
+  return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`
 }
 
 const ACCENT = 'var(--accent)'
@@ -257,6 +269,7 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
   const loadStuck = useCallback(async () => {
     const r = await fetch(`/api/plugins/${params.id}/stuck`).then(x => x.json()).catch(() => null)
     if (r?.success) setStuck(r.data)
+    return r?.success ? (r.data as Stuck[]) : null
   }, [params.id])
 
   useEffect(() => { load() }, [load])
@@ -286,6 +299,8 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
   // nothing flickers and the posters stay put. A change in who is watching what also re-reads the whole page.
   // Paused while the tab is hidden, and read at once when it is shown again.
   const isPlex = params.id === 'plex'
+  const isJelly = params.id === 'jellyfin'
+  const [jellyTab, setJellyTab] = useState<'now' | 'library'>('now')
   const [plexTab, setPlexTabRaw] = useState<'now' | 'clearout' | 'library'>('now')
   useEffect(() => {
     try { const t = window.localStorage.getItem('hp.plex.tab'); if (t === 'now' || t === 'clearout' || t === 'library') setPlexTabRaw(t) } catch { /* no storage */ }
@@ -301,6 +316,14 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
   const showArrQueue = () => { setArrTab('downloading'); window.scrollTo({ top: 0 }) }
   // The grouped queue every few seconds from one light call (like Plex's /live), paused while the tab is hidden.
   const arrQ = useArrQueue(isArr && live && configured === true)
+  // What is wrong outside the queue (VPN, an app not answering, failing indexers) counts on "Needs you" too.
+  const arrVpn = useVpnStatus(isArr && configured === true)
+  const arrOther = isArr ? otherNeeds(detail?.ok && detail.visual?.kind === 'arrstack' ? detail.visual : null, vpnProblemCount(arrVpn.v)) : []
+  const [advTab, setAdvTabRaw] = useState<'pipeline' | 'vpn' | 'sorting' | 'details'>('pipeline')
+  const setAdvTab = (t: 'pipeline' | 'vpn' | 'sorting' | 'details') => { setAdvTabRaw(t); try { window.localStorage.setItem('hp.arr.adv', t) } catch { /* no storage */ } }
+  useEffect(() => {
+    try { const t = window.localStorage.getItem('hp.arr.adv'); if (t === 'pipeline' || t === 'vpn' || t === 'sorting' || t === 'details') setAdvTabRaw(t) } catch { /* no storage */ }
+  }, [])
   const setPlexTab = (t: 'now' | 'clearout' | 'library') => { setPlexTabRaw(t); try { window.localStorage.setItem('hp.plex.tab', t) } catch { /* no storage */ } }
   const [liveAt, setLiveAt] = useState<number | null>(null)
   const sessionKeys = useRef<string | null>(null)
@@ -351,16 +374,23 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
     setRescuing(s.id); setRescueNote(null)
     const r = await fetch(`/api/plugins/${params.id}/stuck/${encodeURIComponent(s.id)}`, { method: 'POST' })
       .then(x => x.json()).catch(() => null)
-    setRescuing(null)
     setRescueNote(r?.success ? r.data.message : (r?.error ?? 'The rescue could not be started.'))
-    setTimeout(() => { load(); loadStuck() }, 4000)
+    if (!r?.success) { setRescuing(null); return }
+    // Keep "importing…" on the row and look again every few seconds until it has left the list, up to a minute.
+    for (let waited = 0; waited < 60_000; waited += 4000) {
+      await new Promise(res => setTimeout(res, 4000))
+      const now = await loadStuck()
+      if (now && !now.some(x => x.id === s.id)) break
+    }
+    setRescuing(null)
+    void load()
   }
 
   const v = detail?.ok ? detail.visual : undefined
   const unmatchedStuck = v?.kind === 'arrstack' ? stuck.filter(x => !v.blocked.some(b => b.downloadId === x.id)) : stuck
   // Finished Arr Stack downloads the library cannot file and no queue entry shows: counted with the stuck ones.
   const arrUnfiled = isArr ? unmatchedStuck : []
-  const chips: StatChip[] = !detail?.ok ? [] : v?.kind === 'plex' ? plexChips(v) : v?.kind === 'arrstack' ? []
+  const chips: StatChip[] = !detail?.ok ? [] : v?.kind === 'plex' ? plexChips(v) : v?.kind === 'jellyfin' ? jellyfinChips(v).map(c => ({ ...c, tone: c.tone === 'bad' ? 'crit' as const : c.tone === 'warn' ? 'warn' as const : undefined })) : v?.kind === 'arrstack' ? []
     : v?.kind === 'unmanic' ? unmanicChips(v) : v?.kind === 'mikrotik' ? routerChips(v)
     : (detail.stats ?? []).slice(0, 4).map(x => ({ label: x.label, value: x.value, tone: x.tone === 'bad' ? 'crit' as const : x.tone === 'warn' ? 'warn' as const : undefined }))
 
@@ -446,23 +476,35 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
           ? (() => {
               const at = arrQ.at
               const last = Math.max(at ?? 0, fetchedAt ?? 0)
-              return <ArrHeader summary={summaryLine(arrQ.data?.plain, arrUnfiled.length)} live={live} fresh={!!at && Date.now() - at < 15_000} lastWord={last ? agoLabel(last) : null}
+              return <ArrHeader summary={summaryLine(arrQ.data?.plain, arrUnfiled.length, arrOther.length)} live={live} fresh={!!at && Date.now() - at < 15_000} lastWord={last ? agoLabel(last) : null}
                 onLive={everySeconds > 0 ? () => setLive(!live) : undefined} onRefresh={() => { void load(); arrQ.refresh() }} loading={loading}
-                tab={arrTab} onTab={setArrTab} needs={needsCount(arrQ.data?.plain, arrUnfiled.length)} />
+                tab={arrTab} onTab={setArrTab} needs={needsCount(arrQ.data?.plain, arrUnfiled.length, arrOther.length)} />
             })()
           : <HudHeader level={2} eyebrow={`Plug-in${detail?.ok ? ' · live data' : ''}`} title={name} icon={PLUGIN_ICON[params.id] ?? 'plugin'} chips={chips} label={`${name} overview`} />}
 
         {loading && !detail && <p className="text-sm" role="status" style={{ color: 'var(--text-dimmer)' }}>reading…</p>}
 
-        {detail && !detail.ok && (
+        {detail && !detail.ok && configured === false && (
+          <div className="rounded-lg border px-5 py-4" role="status" style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)' }}>
+            <p className="font-mono text-[11px] uppercase tracking-[0.14em]" style={{ color: 'var(--text-muted)' }}>not set up</p>
+            <p className="mt-1.5 text-sm" style={{ color: 'var(--text-soft)' }}>{detail.error}</p>
+            <Link href="/plugins" className={`${vs.btn} ${vs.btnPri} mt-3`} style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Set it up</Link>
+          </div>
+        )}
+        {detail && !detail.ok && configured !== false && (
           <div className="rounded-lg border px-5 py-4" role="alert" style={{ borderColor: 'color-mix(in srgb, var(--crit) 33%, transparent)', background: 'var(--surface)' }}>
             <p className="font-mono text-[11px] uppercase tracking-[0.14em]" style={{ color: TONE.bad }}>not reporting</p>
             <p className="mt-1.5 text-sm" style={{ color: 'var(--text-soft)' }}>{detail.error}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" onClick={() => void load()} disabled={loading} className={vs.btn}>Try again</button>
+              <Link href="/plugins" className={vs.btn} style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Check settings</Link>
+            </div>
           </div>
         )}
 
         {detail?.ok && (
           <>
+            {isPlex && <PlexIdentityCard />}
             {isPlex && (
               <div role="tablist" aria-label="Plex views" className="flex flex-wrap gap-2">
                 {([['now', 'Now playing'], ['clearout', 'Clear-out'], ['library', 'Library']] as const).map(([k, label]) => (
@@ -479,21 +521,49 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
             {/* What nobody watches, and the whole library. Read on their own (Plex itself), so they never slow the live view. */}
             {isPlex && plexTab === 'clearout' && <PlexClearOut live={live} />}
             {isPlex && plexTab === 'library' && <PlexLibrary />}
+            {isJelly && (
+              <div role="tablist" aria-label="Jellyfin views" className="flex flex-wrap gap-2">
+                {([['now', 'Now playing'], ['library', 'Library']] as const).map(([k, label]) => (
+                  <button key={k} role="tab" aria-selected={jellyTab === k} onClick={() => setJellyTab(k)}
+                    className="h-10 rounded-md border px-4 font-display text-sm font-semibold uppercase tracking-[0.1em]"
+                    style={{ borderColor: jellyTab === k ? 'color-mix(in srgb, var(--accent) 45%, transparent)' : 'var(--border-strong)', color: jellyTab === k ? 'var(--accent)' : 'var(--text)' }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {v?.kind === 'jellyfin' && (!isJelly || jellyTab === 'now') && <JellyfinView v={v} reload={() => void load()} />}
+            {isJelly && jellyTab === 'library' && <JellyfinLibrary />}
             {v?.kind === 'arrstack' && (
               <ArrActions q={arrQ}>
                 {arrTab === 'needs' && <ArrNeeds data={arrQ.data} error={arrQ.error} stuck={stuck} unfiled={arrUnfiled} rescueNote={rescueNote} onMap={rescue}
-                  summary={arrQ.data ? `${arrQ.data.plain.summary.text.replace(/ · nothing stuck$/, '')}.` : undefined} />}
+                  other={arrOther} vpn={arrVpn} onGoto={() => { setAdvTab(arrVpn.v?.present && arrVpn.v.problems.length && !arrOther.some(o => o.key !== 'vpn') ? 'vpn' : 'pipeline'); setArrTab('advanced') }}
+                  summary={arrQ.data?.plain ? `${arrQ.data.plain.summary.text.replace(/ · nothing stuck$/, '')}.` : undefined} />}
                 {arrTab === 'downloading' && <ArrQueue q={arrQ} />}
                 {arrTab === 'requests' && <ArrRequests />}
                 {arrTab === 'comingup' && <ArrUpcoming onQueue={showArrQueue} />}
                 {arrTab === 'livetv' && <ArrLiveTv />}
                 {arrTab === 'advanced' && (
                   <div className="flex flex-col gap-3">
-                    <ArrBehindNumbers data={arrQ.data} v={v} />
-                    <ArrView v={v} stuck={stuck} rescuing={rescuing} onRescue={rescue} rescueNote={rescueNote} />
-                    <ArrVpn />
-                    <details className="min-w-0"><summary className="flex min-h-10 cursor-pointer items-center font-display text-[15px] font-semibold uppercase tracking-[0.08em]" style={{ color: 'var(--text-soft)' }}>Folder sorting</summary><ArrRouter /></details>
-                    {(tableCount > 0 || !!detail.stats?.length) && <DetailsSection count={tableCount}>{statsGrid}{tables}</DetailsSection>}
+                    <div role="tablist" aria-label="Advanced views" className="flex flex-wrap gap-2">
+                      {([['pipeline', 'Pipeline'], ['vpn', 'VPN'], ['sorting', 'Folder sorting'], ['details', 'Details']] as const).map(([k, label]) => (
+                        <button key={k} role="tab" aria-selected={advTab === k} onClick={() => setAdvTab(k)}
+                          className="min-h-10 rounded-md border px-4 font-display text-sm font-semibold uppercase tracking-[0.1em]"
+                          style={{ borderColor: advTab === k ? 'color-mix(in srgb, var(--accent) 45%, transparent)' : 'var(--border-strong)',
+                            color: advTab === k ? 'var(--accent)' : 'var(--text)', background: advTab === k ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : 'transparent' }}>
+                          {label}{k === 'vpn' && vpnProblemCount(arrVpn.v) > 0 && <span aria-label="has a problem" style={{ color: 'var(--crit)' }}> ●</span>}
+                        </button>
+                      ))}
+                    </div>
+                    {advTab === 'pipeline' && (<>
+                      <ArrBehindNumbers data={arrQ.data} v={v} />
+                      <ArrView v={v} stuck={stuck} rescuing={rescuing} onRescue={rescue} rescueNote={rescueNote} />
+                    </>)}
+                    {advTab === 'vpn' && <ArrVpn vpn={arrVpn} />}
+                    {advTab === 'sorting' && <ArrRouter />}
+                    {advTab === 'details' && ((tableCount > 0 || !!detail.stats?.length)
+                      ? <DetailsSection count={tableCount}>{statsGrid}{tables}</DetailsSection>
+                      : <p className="text-sm" style={{ color: 'var(--text-dimmer)' }}>No detail tables for this reading.</p>)}
                   </div>
                 )}
               </ArrActions>
@@ -569,13 +639,17 @@ function PluginBody(props: { params: Promise<{ id: string }> }) {
   if (params.id === '3proxy') return <ThreeProxyPage />
   if (params.id === 'k3s') return <K3sPage />
   if (params.id === 'apt-cacher-ng') return <AptCachePage />
+  if (params.id === 'turnkey') return <TurnkeyPage />
   if (params.id === 'immich') return <ImmichPage />
   if (params.id === 'openwebui') return <OpenWebuiPage />
   if (params.id === "ollama") return <OllamaPage />
+  if (params.id === "lldap") return <LldapPage />
+  if (params.id === "authelia") return <AutheliaPage />
+  if (params.id === "authentik") return <AuthentikPage />
   return params.id === 'home-assistant' ? <HomeAssistantPage /> : <PluginDetailPage params={params} />
 }
 
 export default function PluginPage(props: { params: Promise<{ id: string }> }) {
   const { id } = use(props.params)
-  return <><PluginIntro id={id} /><PluginBody {...props} /></>
+  return <><PluginIntro id={id} /><PluginUpdates plugin={id} /><PluginBody {...props} /></>
 }

@@ -57,7 +57,7 @@ test('bootstrapSummary: says what bootstrap did, from the row statuses', () => {
   assert.equal(core.bootstrapSummary(rows, 'taken 2 hours ago'),
     'When you ran bootstrap.sh: 2 set up on your nodes, 1 already in place, 3 checked from here, 1 skipped, 1 failed. Readings taken 2 hours ago.')
   assert.doesNotMatch(core.bootstrapSummary([{ status: 'ok' }], ''), /set up/, 'checks only: nothing claimed as done')
-  assert.equal(core.bootstrapSummary([], ''), 'bootstrap.sh ran but recorded no results.')
+  assert.equal(core.bootstrapSummary([], ''), 'bootstrap.sh ran and changed nothing on your nodes.')
 })
 
 test('statusLabel: a check is "checked", not "done"', () => {
@@ -123,10 +123,11 @@ test('Done page: a found NPM or PBS with no login says where to add it; found is
   const npm = core.serviceDoneRow({ key: 'npm', name: 'Nginx Proxy Manager', found: true, enabled: true, host: '192.0.2.5', port: '81' })
   assert.equal(npm.status, 'found')
   assert.match(npm.reason, /found at 192\.0\.2\.5:81; not connected yet: add its login in Settings → Proxy/)
-  assert.equal(npm.href, '/proxy')
+  assert.equal(npm.href, '/settings?tab=proxy')
   assert.doesNotMatch(npm.reason, /connected at/)
   const pbs = core.serviceDoneRow({ key: 'pbs', name: 'Proxmox Backup Server', found: true, enabled: true, host: '192.0.2.6', port: '8007' })
   assert.match(pbs.reason, /Plug-ins → Proxmox Backup Server/)
+  assert.equal(pbs.href, '/plugins/pbs')
   assert.equal(core.serviceDoneRow({ key: 'npm', name: 'NPM', found: true, enabled: true, host: 'h', port: '81', hasLogin: true }).status, 'done')
   assert.equal(core.serviceDoneRow({ key: 'ollama', name: 'Ollama', found: true, enabled: true, host: 'h', port: '11434' }).reason, 'connected at h:11434')
   assert.equal(core.serviceDoneRow({ key: 'npm', name: 'NPM', found: true, enabled: false }).status, 'skipped')

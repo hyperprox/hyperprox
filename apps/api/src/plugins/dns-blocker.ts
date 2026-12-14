@@ -16,11 +16,12 @@ import { PluginNotConfigured } from '../lib/plugin-host'
 import type { Plugin, PluginContext, PluginDetail, PluginTileData } from '../lib/plugin-host'
 import { DNS_KINDS, KIND_NAME, type DnsKind, type TileRow } from '../lib/dns-blocker/types'
 import '../lib/dns-blocker'
+import { article } from '../lib/article'
 
 const num = (n: number) => n.toLocaleString('en')
 
 export function tileOf(kind: DnsKind, rows: TileRow[]): PluginTileData {
-  if (!rows.length) throw new PluginNotConfigured(`Not configured yet: HyperProx connects a ${KIND_NAME[kind]} it finds by itself; none found so far.`)
+  if (!rows.length) throw new PluginNotConfigured(`Not configured yet: HyperProx connects ${article(KIND_NAME[kind])} ${KIND_NAME[kind]} it finds by itself; none found so far.`)
   const lines = rows.map(x => {
     const r = x.reading
     if (!r) return { label: x.name, value: x.error ?? 'not reachable', tone: 'bad' as const }
@@ -61,7 +62,7 @@ function makePlugin(kind: DnsKind): Plugin {
     manifest: {
       id: kind,
       name,
-      about: `Shows what ${name} is blocking: queries today, the top blocked domains and busiest devices, and whether its upstream DNS answers. It fixes what is wrong (a stale list, a dead upstream) from the page, and the page says how to point your network at it.`,
+      about: `Shows what ${name} is blocking: queries today, the top blocked domains and busiest devices, and whether its upstream DNS answers. It can update a stale list or switch away from a dead upstream from the page, and the page says how to point your network at it.`,
       description: `Each ${name}: queries today and the share blocked, the top blocked domains and busiest devices (hideable), whether its upstream DNS servers answer and how fast, the age of its block lists and whether blocking is on, with a fix for each problem: turn blocking back on, pause it for a while, update the lists, switch the upstream, allow a domain or restart it.`,
       kind: 'device',
       icon: kind === 'pihole' ? '🛡️' : '🚫',
@@ -71,7 +72,7 @@ function makePlugin(kind: DnsKind): Plugin {
       settings: [],
       refreshSeconds: 60,
     },
-    needsWhat: `a ${name} on the cluster (connected by itself once found)`,
+    needsWhat: `${article(name)} ${name} on the cluster (connected by itself once found)`,
 
     async load(ctx: PluginContext): Promise<PluginTileData> {
       return tileOf(kind, await ctx.get('/readings'))
@@ -79,7 +80,7 @@ function makePlugin(kind: DnsKind): Plugin {
 
     async detail(ctx: PluginContext): Promise<PluginDetail> {
       const rows: TileRow[] = await ctx.get('/readings')
-      if (!Array.isArray(rows) || !rows.length) throw new PluginNotConfigured(`Not configured yet: HyperProx connects a ${name} it finds by itself; none found so far.`)
+      if (!Array.isArray(rows) || !rows.length) throw new PluginNotConfigured(`Not configured yet: HyperProx connects ${article(name)} ${name} it finds by itself; none found so far.`)
       return detailOf(kind, rows)
     },
 

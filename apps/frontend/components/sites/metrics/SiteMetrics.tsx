@@ -3,8 +3,8 @@
 // =============================================================================
 //  HyperProx — a site's Metrics tab
 //
-//  HUD (uptime ring and five chips), traffic (people and bots), top pages and
-//  referrers, devices and browsers, responses and broken links, the Security
+//  HUD (uptime ring and five chips, then four Google search tiles), traffic (with Google clicks under it) (people and bots), top pages and
+//  referrers (each with a Google tab), devices and browsers, responses and broken links, the Security
 //  card (scanner probes), the container, and for WordPress what WP-CLI
 //  reports. Everything here comes from counts the API keeps: no log line or
 //  address reaches this page. A viewer sees totals only; pages, referrers,
@@ -12,9 +12,11 @@
 //  browser behaved like a browser; the unconfirmed and bots are shown apart.
 // =============================================================================
 
+import { useState } from 'react'
 import { bytes as fmtBytes, duration } from '@/components/visual/kit'
 import { Bars, Gauge, StackBar, StatusIcon, StatusRows, TrafficChart, UptimeRing } from './charts'
 import { KIND_WORD, PROBE_WORD, fmtCount, fmtMs, fmtPct, type Range, type Security, type SiteDetail } from './types'
+import { GoogleChart, GoogleList, GoogleTiles, Tabs, type SearchApi } from './SearchConsole'
 import s from './metrics.module.css'
 
 const RANGE_SUB: Record<Range, string> = { '24h': 'LAST 24 HOURS · PER HOUR', '7d': 'LAST 7 DAYS · PER DAY', '30d': 'LAST 30 DAYS · PER DAY' }
@@ -65,7 +67,32 @@ function SecurityCard({ sec, own, range }: { sec: Security; own: number; range: 
   )
 }
 
-export function SiteMetrics({ d, range }: { d: SiteDetail; range: Range }) {
+
+/** Top pages and where visitors came from, each with a Google tab (pages in search; queries and countries). */
+function TopLists({ d, g }: { d: SiteDetail; g?: SearchApi }) {
+  const [pt, setPt] = useState<'visits' | 'google'>('visits')
+  const [rt, setRt] = useState<'referrers' | 'queries' | 'countries'>('referrers')
+  const on = Boolean(g?.enabled)
+  if (!d.pages && !on) return null
+  return (
+    <div className={s.cols}>
+      <section className={s.panel}>
+        <h3>Top pages <small>{pt === 'google' ? 'FROM GOOGLE SEARCH' : 'PAGE VIEWS'}</small></h3>
+        {on && <Tabs label="Top pages source" value={pt} onChange={setPt} tabs={[['visits', 'Visits'], ['google', 'Google']]} />}
+        {pt === 'google' && g ? <GoogleList g={g} kind="pages" />
+          : d.pages ? <Bars items={d.pages} label="Top pages" empty="No page views yet." /> : <p className={s.note}>Page lists need operator access.</p>}
+      </section>
+      <section className={s.panel}>
+        <h3>{rt === 'referrers' ? 'Where visitors came from' : rt === 'queries' ? 'What people searched' : 'Search countries'} <small>{rt === 'referrers' ? 'REFERRING SITES' : 'GOOGLE SEARCH'}</small></h3>
+        {on && <Tabs label="Source list" value={rt} onChange={setRt} tabs={[['referrers', 'Referrers'], ['queries', 'Google queries'], ['countries', 'Google countries']]} />}
+        {rt !== 'referrers' && g ? <GoogleList g={g} kind={rt} />
+          : d.pages ? <Bars items={d.referrers ?? []} label="Referring sites" empty="No referring sites yet: visitors typed the address or used a bookmark." /> : <p className={s.note}>Referrer lists need operator access.</p>}
+      </section>
+    </div>
+  )
+}
+
+export function SiteMetrics({ d, range, g }: { d: SiteDetail; range: Range; g?: SearchApi }) {
   const sum = d.summary
   const total = d.status.s2xx + d.status.s3xx + d.status.s4xx + d.status.s5xx
   const share = (n: number) => (total ? Math.round((n / total) * 1000) / 10 : 0)
@@ -90,6 +117,7 @@ export function SiteMetrics({ d, range }: { d: SiteDetail; range: Range }) {
             <div className={s.chip} title={d.hud.hasRequestTime ? undefined : 'The log has no request time yet'}><dt>p95 response</dt><dd>{fmtMs(d.hud.p95Ms)}</dd></div>
             <div className={s.chip}><dt>served · {RANGE_SHORT[range]}</dt><dd>{fmtBytes(d.hud.bytes)}</dd></div>
           </dl>
+          {g && <GoogleTiles g={g} />}
         </div>
       </section>
 
@@ -109,15 +137,10 @@ export function SiteMetrics({ d, range }: { d: SiteDetail; range: Range }) {
           <span className={s.legend} aria-hidden><span><i style={{ background: 'var(--chart-1)' }} />People</span><span><i style={{ background: 'var(--chart-2)' }} />Bots</span></span>
         </h3>
         <TrafficChart points={d.series} label={`Requests over the ${RANGE_SHORT[range]} range, people and bots`} when={whenFor(range)} />
+        {g && <GoogleChart g={g} />}
       </section>
 
-      {d.pages && (
-        <div className={s.cols}>
-          <section className={s.panel}><h3>Top pages <small>PAGE VIEWS</small></h3><Bars items={d.pages} label="Top pages" empty="No page views yet." /></section>
-          <section className={s.panel}><h3>Where visitors came from <small>REFERRING SITES</small></h3>
-            <Bars items={d.referrers ?? []} label="Referring sites" empty="No referring sites yet: visitors typed the address or used a bookmark." /></section>
-        </div>
-      )}
+      <TopLists d={d} g={g} />
 
       <div className={s.cols}>
         <section className={s.panel}>

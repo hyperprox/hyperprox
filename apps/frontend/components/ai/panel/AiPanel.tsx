@@ -11,11 +11,12 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent as KE, type PointerEvent as PE } from 'react'
 import { AnswerCard } from '@/components/ai/operator/OperatorView'
+import { LocalModelControl } from '@/components/ai/operator/LocalModel'
 import { AssistantChat } from '@/components/ai/AssistantChat'
+import { apiJson } from '@/lib/api'
 import { FixCards } from './FixCards'
 import { useAiPanel, DEMO, type Msg, type PanelTab } from './PanelProvider'
-import { apiJson } from '@/lib/api'
-import { TIERS, spendPercent, spendTone, tierWord, usd, type Tier } from '@/lib/operator-view'
+import { TIERS, spendPercent, spendTone, tierWord, usd, type Tier, type TierStatus } from '@/lib/operator-view'
 import { ITEM_CHIPS, PANEL_MIN, RAIL_WIDTH, maxWidthFor, workingWords } from '@/lib/ai-panel'
 import s from './panel.module.css'
 
@@ -75,6 +76,9 @@ function Message({ m }: { m: Msg }) {
   )
 }
 
+/** The local model's one line and its buttons (components/ai/operator/LocalModel.tsx): Start, loading with progress, Unload, or the plug-in link. */
+function LocalChip() { return <LocalModelControl /> }
+
 /** The demo's suggested questions and its note, from the demo API. */
 function DemoPrompts({ onPick, disabled }: { onPick: (t: string) => void; disabled: boolean }) {
   const [info, setInfo] = useState<{ note: string; prompts: Array<{ id: string; text: string }> } | null>(null)
@@ -111,6 +115,7 @@ function AskTab() {
       </div>
       {DEMO && <DemoPrompts onPick={t => void p.send(t)} disabled={!!p.pending} />}
       {!p.canAsk && <p className={s.notice} role="status">Asking the AI needs the admin role.</p>}
+      {p.canAsk && <LocalChip />}
       <div className={s.context} aria-label="What the question is about">
         <span className={s.ctxChip}>On: {p.page}</span>
         {p.item && <span className={`${s.ctxChip} ${s.ctxItem}`}>{p.item.title}<button type="button" onClick={p.clearItem} aria-label="Stop asking about this item">×</button></span>}

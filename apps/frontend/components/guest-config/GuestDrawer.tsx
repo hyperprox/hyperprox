@@ -9,10 +9,10 @@ import { useRouter } from 'next/navigation'
 import { apiJson } from '@/lib/api'
 import { isUpid, taskWords, upidNode, waitForTask, type TaskStatus } from '@/lib/pve-task'
 import { formatBytes, formatUptime } from '@/lib/utils'
+import { memoryTitle } from './memory'
 import { ReconfirmModal } from '@/components/vault/ReconfirmModal'
 import { GhostButton, Modal, Notice, PrimaryButton, BusyNote, INPUT, LABEL } from '@/components/vault/ui'
 import { hasBindMount } from '@/lib/guest-mounts'
-import { deleteNameOk } from '@/lib/confirm-name'
 import { ConfigEditor, NetworkEditor, Section } from './ConfigEditor'
 import { GpuPanel } from './GpuPanel'
 import { PreviewDialog } from './PreviewDialog'
@@ -20,10 +20,13 @@ import { GUEST_TABS } from './tabs'
 import { MiniBar, StatusDot, TypeBadge, VpnBadge, GpuBadge } from './GuestList'
 import { gpath, type GuestRow, type GuestView, type HistoryItem } from './types'
 import { HaPanel } from '@/components/ha'
+import { CreateWizard } from '@/components/templates/CreateWizard'
 
-export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefresh, remote = false }: {
+export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefresh, onDelete, remote = false }: {
   row: GuestRow; nodes: Array<{ node: string; status: string }>; canOperate: boolean; canAdmin: boolean
   onClose: () => void; onRefresh: () => void
+  /** Delete goes through the page's one delete dialog (typed name, cleaning up what HyperProx kept, the proxy host and DNS name). */
+  onDelete?: (row: GuestRow) => void
   /**
    * The guest is on a remote cluster (Command center). The console opens the Terminal, which knows home guests
    * only, and HA and VPN are home features: those tabs are left out rather than pointing at a home guest with
@@ -79,7 +82,7 @@ export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefre
         </div>
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4">
           {viewErr && tab !== 'overview' && <Notice kind="error">{viewErr}</Notice>}
-          {tab === 'overview' && <OverviewTab row={row} view={view} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} onRefresh={saved} onClose={onClose} />}
+          {tab === 'overview' && <OverviewTab row={row} view={view} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} onRefresh={saved} onClose={onClose} onDelete={onDelete} />}
           {tab === 'config' && (view ? <ConfigEditor key={view.digest} view={view} canEdit={canAdmin} onSaved={saved} /> : <BusyNote>Reading the config…</BusyNote>)}
           {tab === 'network' && (view ? <NetworkEditor view={view} canEdit={canAdmin} onSaved={saved} /> : <BusyNote>Reading the config…</BusyNote>)}
           {tab === 'devices' && (view ? <GpuPanel view={view} nodes={nodes.map(n => n.node)} canEdit={canAdmin} onSaved={saved} /> : <BusyNote>Reading the config…</BusyNote>)}
@@ -96,16 +99,16 @@ export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefre
 
 // ── overview: live stats and actions ─────────────────────────────────────────
 
-function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClose }: {
+function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClose, onDelete }: {
+  onDelete?: (row: GuestRow) => void
   row: GuestRow; view: GuestView | null; nodes: Array<{ node: string; status: string }>; canOperate: boolean; canAdmin: boolean; onRefresh: () => void; onClose: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
   const [reconfirm, setReconfirm] = useState<null | (() => void)>(null)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [typedName, setTypedName] = useState('')
   const [target, setTarget] = useState('')
   const [restart, setRestart] = useState(false)
+  const [clone, setClone] = useState(false)
   const running = row.status === 'running'
   const [ask, setAsk] = useState<Ask | null>(null)
   const sid = `${row.type === 'qemu' ? 'vm' : 'ct'}:${row.vmid}`
@@ -144,7 +147,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
         ].map(([l, v, p]) => (
           <div key={l as string} className="rounded-md border p-3" style={{ borderColor: 'var(--border-dim)', background: 'var(--ground-deep)' }}>
             <div className="font-mono uppercase" style={{ fontSize: 10, letterSpacing: '0.14em', color: 'var(--text-dimmer)' }}>{l}</div>
-            <div className="text-sm mt-1" style={{ color: 'var(--text-bright)' }}>{v}</div>
+            <div className="text-sm mt-1" style={{ color: 'var(--text-bright)' }} title={l === 'Memory' ? memoryTitle(row) : undefined}>{v}</div>
             {p !== null && <div className="mt-2"><MiniBar pct={p as number} muted={l === 'Memory' && row.type === 'qemu'} /></div>}
           </div>
         ))}
@@ -156,7 +159,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
       )}
       {restart && view && <PreviewDialog guest={view.guest} change={{ kind: 'restart' }} title={`Restart ${row.name}`} onClose={() => setRestart(false)} onApplied={onRefresh} />}
 
-      {canOperate && (
+      {canOperate && !row.template && (
         <Section title="Power" note={row.ha.managed ? 'HA-managed: start and stop go through HA state, never a direct stop and start (HA would fight it).' : undefined}>
           <div className="flex flex-wrap gap-2">
             {row.ha.managed ? (<>
@@ -174,7 +177,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
         </Section>
       )}
 
-      {canAdmin && (
+      {canAdmin && !row.template && (
         <Section title="Migrate">
           <div className="flex gap-2 flex-wrap">
             <select style={{ ...INPUT, width: 'auto', minWidth: 180 }} value={target} onChange={e => setTarget(e.target.value)}>
@@ -192,20 +195,22 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
         </Section>
       )}
 
+      {canAdmin && row.type === 'qemu' && (
+        <Section title="Template" note={row.template ? 'A template is never started. Clone it to make a new VM.' : 'Turn this VM into a template to clone new VMs from it.'}>
+          {row.template
+            ? <PrimaryButton style={{ height: 36 }} disabled={busy} onClick={() => setClone(true)}>Clone…</PrimaryButton>
+            : <GhostButton style={{ height: 36 }} disabled={busy || running || row.ha.managed} onClick={() => setAsk({ title: `Convert ${row.name} to a template?`, text: 'This is one way. A template can be cloned but never started again, and this VM stops being a normal machine. Disks, settings and cloud-init stay as they are.', label: 'Convert to template', go: () => void call('Convert to template', '/api/templates/vm/convert', 'POST', { vmid: row.vmid }) })}>Convert to template…</GhostButton>}
+          {!row.template && running && <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Shut it down first.</p>}
+          {!row.template && !running && row.ha.managed && <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Remove it from HA first.</p>}
+        </Section>
+      )}
+      {clone && <CreateWizard kind="vm" source={String(row.vmid)} sourceName={row.name} onClose={() => { setClone(false); onRefresh() }} />}
+
       {canAdmin && (
         <Section title="Danger zone">
-          {!confirmDelete ? <GhostButton style={{ height: 36, color: 'var(--crit-soft)' }} disabled={busy || running} onClick={() => setConfirmDelete(true)}>Delete {row.type === 'lxc' ? 'container' : 'VM'}</GhostButton> : (
-            <div className="space-y-2 rounded-md border p-3" style={{ borderColor: 'color-mix(in srgb, var(--crit-2) 35%, transparent)' }}>
-              <p className="text-sm" style={{ color: 'var(--crit-soft)' }}>Delete {row.name} ({row.vmid}) and its disks? This cannot be undone. Type the name to confirm. You are asked to confirm before it is deleted.</p>
-              <div><label style={LABEL}>Type <b style={{ color: 'var(--text-bright)' }}>{row.name}</b> to delete it</label>
-                <input style={INPUT} value={typedName} onChange={e => setTypedName(e.target.value)} autoComplete="off" aria-label={`Type ${row.name} to confirm`} /></div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <GhostButton style={{ height: 32, color: 'var(--crit-soft)' }} disabled={busy || !deleteNameOk(typedName, row.name)} onClick={() => call('Delete', `/api/proxmox/nodes/${row.node}/${row.type}/${row.vmid}`, 'DELETE', undefined, onClose)}>Delete</GhostButton>
-                <GhostButton style={{ height: 32 }} onClick={() => { setConfirmDelete(false); setTypedName('') }}>Cancel</GhostButton>
-              </div>
-            </div>
-          )}
+          <GhostButton style={{ height: 36, color: 'var(--crit-soft)' }} disabled={busy || running || row.ha.managed || !onDelete} onClick={() => onDelete?.(row)}>Delete {row.type === 'lxc' ? 'container' : 'VM'}…</GhostButton>
           {running && <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Stop it before deleting.</p>}
+          {!running && row.ha.managed && <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Remove it from HA before deleting.</p>}
         </Section>
       )}
     </div>
@@ -344,7 +349,7 @@ function VpnTab({ row }: { row: GuestRow }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2"><VpnBadge vpn={v} always /></div>
-      {v.state === 'not-available' && <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No VPN service is set up in HyperProx yet. When remote access is configured, this tab shows whether {row.name} is on the VPN, its address there and when it was last seen.</p>}
+      {v.state === 'not-available' && <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No VPN service is set up in HyperProx yet. When remote access is configured, this tab shows whether {row.name} is on the VPN, its address there and when it was last seen. <a href="/vpn" style={{ color: 'var(--accent)' }}>Open VPN</a></p>}
       {v.state !== 'not-available' && (
         <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 text-sm">
           {[['Provider', v.provider], ['State', v.state], ['VPN address', v.address], ['VPN name', v.hostname], ['Last seen', v.lastSeen && new Date(v.lastSeen).toLocaleString()]].filter(([, x]) => x).flatMap(([k, x]) => [

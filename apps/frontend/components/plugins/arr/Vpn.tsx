@@ -11,6 +11,7 @@
 //  the tab is visible. The VPN's login is never on this page.
 // =============================================================================
 
+import { GuestPicker } from '@/components/plugins/GuestPicker'
 import { useCallback, useEffect, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
 import { IN_PAGE } from '@/lib/confirm-bus'
@@ -19,6 +20,7 @@ import { Panel, Pill, RingGauge, duration, rate, styles as s } from '@/component
 import c from './giveup.module.css'
 import b from './better.module.css'
 import { ConfirmBox } from './GiveUp'
+import { VpnChoose } from './VpnServers'
 import { FIX_LABEL, fixConfirm, portWord, tunnelWord, type FixName, type VpnActResult, type VpnStatus } from './better-view'
 
 /** The panel's body for one reading (rendered in tests). */
@@ -69,9 +71,13 @@ export function VpnView({ v, canAct, onFix }: { v: VpnStatus; canAct: boolean; o
   )
 }
 
-export function ArrVpn() {
-  const { role } = useSession()
-  const canAct = atLeast(role, 'admin')
+export interface VpnState {
+  v: VpnStatus | null; err: string | null; fix: FixName | null; setFix: (f: FixName | null) => void
+  busy: boolean; result: VpnActResult | null; run: () => Promise<void>; reload: () => Promise<void>
+}
+
+/** The tunnel reading, read every 30 s while the tab is visible, and the confirmed fix flow. One reading serves the Needs tab, the badge and this panel. */
+export function useVpnStatus(enabled = true): VpnState {
   const [v, setV] = useState<VpnStatus | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [fix, setFix] = useState<FixName | null>(null)
@@ -84,10 +90,11 @@ export function ArrVpn() {
     setErr(null); setV(r.body.data)
   }, [])
   useEffect(() => {
+    if (!enabled) return
     void load()
     const t = setInterval(() => { if (!document.hidden) void load() }, 30_000)
     return () => clearInterval(t)
-  }, [load])
+  }, [load, enabled])
 
   const run = async () => {
     if (!fix) return
@@ -97,6 +104,47 @@ export function ArrVpn() {
     if (!r.ok || !r.body?.data) { setErr(r.error ?? 'The fix did not run.'); return }
     setResult(r.body.data); setV(r.body.data.status)
   }
+  return { v, err, fix, setFix, busy, result, run, reload: load }
+}
+
+/** How many VPN problems there are (0 when there is no VPN or it could not be read). */
+export function vpnProblemCount(v: VpnStatus | null): number {
+  return v?.present ? v.problems.length : 0
+}
+
+/** The VPN's problems with their confirmed fix buttons, for the Needs tab. Shows nothing when the VPN is fine. */
+export function VpnNeeds({ vpn, canAct }: { vpn: VpnState; canAct: boolean }) {
+  const { v, fix, setFix, busy, result, run } = vpn
+  if (!v?.present || (v.problems.length === 0 && !result)) return null
+  return (
+    <div aria-label="VPN problems">
+      {result && (
+        <div className={c.result} data-result={result.done ? 'queued' : 'removed-executable'} role="status">
+          <p>{result.summary}</p>{result.notes.map(n => <p key={n} className={c.note}>{n}</p>)}
+        </div>
+      )}
+      {fix && <ConfirmBox text={fixConfirm(fix, v)} yes={FIX_LABEL[fix]} busy={busy} onYes={() => void run()} onNo={() => setFix(null)} />}
+      {v.problems.length > 0 && (
+        <>
+          <ul className={b.problems} aria-label="VPN problems">
+            {v.problems.map(p => (
+              <li key={p.code} className={b.problem} data-code={p.code}>
+                <p>{p.text}</p>
+                {canAct && !fix && p.fix ? <div className={c.row}><button type="button" className={c.primary} onClick={() => setFix(p.fix!)}>{FIX_LABEL[p.fix]}</button></div>
+                  : !canAct ? <p className={c.note}>Ask an admin to fix this.</p> : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function ArrVpn({ vpn }: { vpn: VpnState }) {
+  const { role } = useSession()
+  const canAct = atLeast(role, 'admin')
+  const { v, err, fix, setFix, busy, result, run, reload: load } = vpn
 
   // A stack without Gluetun shows nothing at all.
   if (!v && !err) return null
@@ -105,6 +153,7 @@ export function ArrVpn() {
     <Panel title="VPN" sub={v?.guest ? `GLUETUN · ${v.guest.toUpperCase()}` : 'GLUETUN'}>
       {err && <p className={c.bad} role="alert">{err}</p>}
       {v?.unavailable && <p className={c.note} role="status">{v.unavailable}</p>}
+      {canAct && v?.unavailable && /which container runs your Arr Stack/.test(v.unavailable) && <GuestPicker plugin="arrstack" question="Which container runs your Arr Stack?" onChanged={() => void load()} />}
       {result && (
         <div className={c.result} data-result={result.done ? 'queued' : 'removed-executable'} role="status">
           <p>{result.summary}</p>{result.notes.map(n => <p key={n} className={c.note}>{n}</p>)}
@@ -113,6 +162,7 @@ export function ArrVpn() {
       {fix && v && <ConfirmBox text={fixConfirm(fix, v)} yes={FIX_LABEL[fix]} busy={busy} onYes={() => void run()} onNo={() => setFix(null)} />}
       {busy && fix === 'reconnect' && <p className={s.empty}>Reconnecting… this can take a minute.</p>}
       {v?.present && <VpnView v={v} canAct={canAct && !fix} onFix={setFix} />}
+      {v?.present && !v.unavailable && <VpnChoose canAct={canAct} current={v.chosen} onDone={() => void load()} />}
     </Panel>
   )
 }

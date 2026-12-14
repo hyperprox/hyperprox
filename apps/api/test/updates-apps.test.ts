@@ -197,7 +197,7 @@ test('planner: a stale approval is reported; HyperProx itself is left alone; an 
   const p = buildPlan(inventory, policy, { approvals: ['app:101:demoapp:abc123abc123@1.1.0', 'app:150:demoapp:abc123abc123@1.2.0'], selfVmid: 150, appProviders: ['demoapp'] })
   assert.deepEqual(steps(p), ['101:snapshot', '101:apt'])
   assert.ok(p.warnings.some(w => /Approval app:101:demoapp:abc123abc123@1\.1\.0 matches nothing/.test(w)))
-  assert.ok(p.warnings.some(w => /150 is HyperProx itself: apps inside it are not updated/.test(w)))
+  assert.ok(p.warnings.some(w => /150 is HyperProx's container: apps inside it are not updated/.test(w)))
   assert.ok(p.warnings.some(w => /no plug-in provides: apps\.demoap/.test(w)))
 })
 
@@ -344,4 +344,27 @@ test('readGuestApps reports errors from latest() on the row and still runs the p
   assert.match(r.apps[0].error!, /registry down/)
   assert.equal(r.apps[0].approvalId, null)
   assert.equal(r.apps[0].issues.length, 1)
+})
+
+// --- a run that only updates an app looks at that guest, not the cluster -------------------------------------------------
+
+test('app-only run: scoped preflight, no apt refresh anywhere, the current step in words, and fast (timing)', async () => {
+  const st = state()
+  const { runner, store, fake } = setup(st)
+  const t0 = Date.now()
+  const job = await runner.start('run', 'manual', 'admin@example.com', 'all', [APPROVE], ['guest:101:app:abc123abc123'])
+  await settle(runner)
+  const planned = Date.now() - t0
+  const steps = await store.getSteps(job.id)
+  const pre = steps.find(s => s.action === 'preflight')!
+  assert.equal(pre.status, 'ok', pre.reason ?? '')
+  assert.match(pre.detail!, /^Checking the guest-101 container…$/, 'the step says in words what it is doing')
+  assert.equal(pre.target, '101')
+  const refresh = steps.find(s => s.action === 'refresh')!
+  assert.match(refresh.detail!, /No package lists to refresh/)
+  assert.equal(fake.calls.filter(c => c.cmd === 'POST apt/update').length, 0, 'no node apt refresh')
+  assert.equal(fake.calls.filter(c => /apt-update|apt-refresh|refresh/.test(c.cmd)).length, 0, 'no guest apt refresh')
+  const touched = new Set(fake.calls.map(c => c.where))
+  assert.ok([...touched].every(w => w === '101' || w === 'node-a'), `only the app's guest and its node were read: ${[...touched].join(', ')}`)
+  assert.ok(planned < 10_000, `plan plus preflight took ${planned} ms`)
 })

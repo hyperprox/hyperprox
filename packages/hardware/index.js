@@ -145,7 +145,7 @@ const QUESTIONS = [
     what: 'Makes a read-only Proxmox token (PVEAuditor) for the metrics exporter.' },
   { id: 'dns', nodeWork: false, default: false, optional: true,
     ask: 'Do you manage your domains at GoDaddy? HyperProx can manage their DNS for you.',
-    what: 'It needs a GoDaddy API key, kept in the vault. You can skip this and add it later.' },
+    what: 'It needs a GoDaddy API key, kept in the vault. Skip this if you use another DNS provider, or want to add it later.' },
   { id: 'ai', nodeWork: false, default: false,
     ask: 'Do you want a local AI assistant? HyperProx can run a small one on this machine, or you can connect one later.',
     what: 'Runs Ollama here (3 CPUs, 4 GB) and downloads a small model (about 2 GB).' },
@@ -281,7 +281,8 @@ function targetsFor(nodes, addr = n => n, opts = {}) {
   const t = (port, node) => ({ targets: [port ? `${addr(node)}:${port}` : addr(node)], labels: { node } })
   const files = { 'nodes.json': [], 'pve.json': [], 'intel-gpu.json': [], 'nvidia.json': [], 'ceph.json': [] }
   for (const n of nodes ?? []) {
-    files['nodes.json'].push(t(9100, n.node))
+    // No node exporter wanted (or none installed): no target, or Prometheus reports every node as down.
+    if (opts.nodeHealth !== false) files['nodes.json'].push(t(9100, n.node))
     files['pve.json'].push(t(0, n.node))
     if (n.gpus.some(g => g.vendor === 'intel')) files['intel-gpu.json'].push(t(8081, n.node))
     if (n.gpus.some(g => g.vendor === 'nvidia')) files['nvidia.json'].push(t(9835, n.node))

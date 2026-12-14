@@ -50,7 +50,7 @@ test('progress is a per-machine list with ticks', () => {
   assert.deepEqual(rows.map(r => `${r.name}:${r.state}`), ['a:done', 'b:working', 'c:waiting', 'd:failed'])
   const html = renderToStaticMarkup(<UpdatesHero {...heroProps({ job: job([step('a', 'ok'), step('b', 'pending')]) })} />)
   assert.match(html, /✓/); assert.match(html, /waiting/)
-  assert.match(finishedLine(job([step('a', 'ok')], 'done', { finishedAt: mins(2) })) ?? '', /1 machine updated, nothing needs attention/)
+  assert.match(finishedLine(job([step('a', 'ok')], 'done', { finishedAt: mins(2) })) ?? '', /1 machine updated, no failures/)
   assert.match(finishedLine(job([step('a', 'failed')], 'failed')) ?? '', /need/)
 })
 
@@ -90,6 +90,18 @@ test('nothing to update after a full check says so and never asks or starts', as
   const log: string[] = []
   assert.equal(await updateNow(deps({ log, readSelection: async () => [] })), 'up-to-date')
   assert.ok(log.includes(`say:${UP_TO_DATE_TEXT}`)); assert.ok(!log.includes('confirm') && !log.some(l => l.startsWith('start')) && !log.includes('preview'))
+})
+test('a read that does not finish in time ends with a plain message and starts nothing', async () => {
+  const log: string[] = []
+  assert.equal(await updateNow(deps({ log, readSelection: async () => null })), 'nothing')
+  assert.ok(log.some(l => /^say:Reading the machines is taking longer than it should\. Nothing was changed\. Press Update now to try again\./.test(l)))
+  assert.ok(!log.includes('preview') && !log.includes('confirm') && !log.some(l => l.startsWith('start')))
+})
+test('the last-update line admits newer updates when machines are behind', () => {
+  const lastJob = job([step('a', 'ok')], 'done', { finishedAt: mins(2) })
+  const behind = renderToStaticMarkup(<UpdatesHero {...heroProps({ lastJob, numbers: { behind: 12, securityMachines: 6, securityPackages: 66, total: 28 } })} />)
+  assert.match(behind, /Newer updates have come out since/)
+  assert.doesNotMatch(renderToStaticMarkup(<UpdatesHero {...heroProps({ lastJob })} />), /Newer updates have come out since/)
 })
 test('nothing to update after a partial check does not claim everything is current', async () => {
   const log: string[] = []
@@ -141,15 +153,17 @@ test('the daily check card explains a partial result and offers Check now promin
   assert.match(html, /Check now/)
 })
 
-test('the page never sends an empty selection and keeps everything under Advanced', () => {
+test('the page never sends an empty selection and keeps everything else under Advanced', () => {
   const src = fs.readFileSync(path.join(__dirname, '../app/updates/page.tsx'), 'utf8')
-  assert.match(src, /if \(!ids\.length\) return \{ error: EMPTY_SELECTION_TEXT \}/)
-  assert.match(src, /nothingToUpdate/)
-  assert.ok(CHECKING_NOW_TEXT.startsWith('Nothing to update yet'))
+  assert.match(src, /if \(!ids\.length\) \{ nothingToUpdate\(\); return \}/)
   const at = (x: string) => src.indexOf(x)
-  assert.ok(at('<UpdatesHero') < at('<NodeRows') && at('<NodeRows') < at('<GuestRows') && at('<GuestRows') < at('<ScheduleCard') && at('<ScheduleCard') < at('>Advanced<'), 'hero, nodes, guests, schedule, then Advanced')
+  assert.ok(at('<StatusTop') < at('<MachineList') && at('<MachineList') < at('<ScheduleCard') && at('<ScheduleCard') < at('>Advanced<'), 'status, one list, schedule, then Advanced')
   assert.ok(at('>Advanced<') < at('<PolicyStrip') && at('<PolicyStrip') < at('<RebootsCard') && at('<RebootsCard') < at('<TargetTree'), 'everything else is under Advanced')
   for (const keep of ['<History', '<TargetTree', '<CheckPanel', '<RebootsCard', '<PolicyStrip', '<JobPanel']) assert.ok(src.includes(keep), keep)
-  assert.equal((src.match(/<UpdatesHero/g) ?? []).length, 1)
+  assert.equal((src.match(/<NodeRows|<GuestRows/g) ?? []).length, 0, 'nodes and guests are one list')
   assert.ok(!/localStorage/.test(src), 'Advanced is collapsed on every visit')
+})
+
+test('a refusal because HyperProx is updating itself is a plain "try again in a minute", not an error', () => {
+  assert.equal(plainRefusal({ status: 503, code: 'updating', error: 'HyperProx is updating itself. Start this again in a minute.' }, 'start the update'), 'HyperProx is updating itself. Start this again in a minute.')
 })

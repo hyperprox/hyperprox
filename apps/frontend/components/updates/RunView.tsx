@@ -8,11 +8,14 @@ import { isSettled, machinesOf, stageColumns, cellFor, type Machine } from './ru
 /** Short column heads; the stepper above carries the full names. */
 const SHORT: Record<string, string> = { apt: 'Upgrade', snapshot: 'Snapshot', docker: 'Images', check: 'Check', 'node-upgrade': 'Upgrade', 'node-reboot': 'Reboot', 'kernel-cleanup': 'Kernels', self: 'HyperProx', preflight: 'Preflight', refresh: 'Refresh', ceph: 'Ceph' }
 const short = (a: string) => SHORT[a] ?? ACTION_LABEL[a] ?? a
+/** Phone-width heads. */
+const ABBR: Record<string, string> = { apt: 'Upg', snapshot: 'Snap', docker: 'Img', check: 'Chk', 'node-upgrade': 'Upg', 'node-reboot': 'Boot', 'kernel-cleanup': 'Kern', self: 'HPX', preflight: 'Pre', refresh: 'Ref', ceph: 'Ceph' }
+const abbr = (a: string) => ABBR[a] ?? short(a)
 
-const CELL = 64
+const CELL = 'var(--cell)'
 
 function Cell({ s, action, open, onOpen }: { s: UpdatesStep | null; action: string; open: boolean; onOpen: () => void }) {
-  if (!s) return <span aria-hidden className="inline-block" style={{ width: CELL }} />
+  if (!s) return <span title="not needed" aria-label={`${short(action)}: not needed`} role="img" data-na className="inline-flex items-center justify-center" style={{ width: CELL, minHeight: 32, color: 'var(--text-muted)', opacity: 0.45 }}>–</span>
   const why = s.reason ?? s.detail ?? s.status
   const label = `${short(action)}: ${s.status}${why && why !== s.status ? ` (${why})` : ''}`
   const common = { title: label, 'aria-label': label, style: { width: CELL, minHeight: 32, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } as const }
@@ -21,14 +24,14 @@ function Cell({ s, action, open, onOpen }: { s: UpdatesStep | null; action: stri
     : <span {...common}><StepIcon status={s.status} /></span>
 }
 
-function Row({ m, cols, onRollback, tpl, selected, onSelect }: { m: Machine; cols: string[]; onRollback?: (target: string) => void; tpl: string; selected?: string | null; onSelect?: (t: string) => void }) {
+function Row({ m, cols, onRollback, tpl, colTpl, selected, onSelect }: { m: Machine; cols: string[]; onRollback?: (target: string) => void; tpl: string; colTpl: string; selected?: string | null; onSelect?: (t: string) => void }) {
   const [open, setOpen] = useState<string | null>(null)
   const bad = m.steps.filter(s => s.status === 'failed')
   const shown = m.steps.find(s => s.id === open)
   return (
     <li data-machine={m.target} data-status={m.status} className="rounded-md border px-3 py-1"
         style={{ borderColor: m.status === 'failed' ? 'var(--crit)' : 'var(--border-dim)', background: m.status === 'failed' ? 'var(--surface-notice)' : undefined }}>
-      <div className="run-row" style={{ ['--tpl' as string]: tpl }}>
+      <div className="run-row" style={{ ['--tpl' as string]: tpl, ['--cols' as string]: colTpl }}>
         <span className="flex min-w-0 items-baseline gap-2 text-sm">
           {onSelect
             ? <button type="button" onClick={() => onSelect(m.target)} aria-pressed={selected === m.target} className="truncate text-left hover:underline" style={{ color: selected === m.target ? 'var(--accent)' : 'var(--text-bright)', minHeight: 32 }} title={`Show the output of ${m.label}`}>{m.label}</button>
@@ -56,23 +59,24 @@ function Group({ title, rows, onRollback, startOpen, selected, onSelect }: { tit
   const [showDone, setShowDone] = useState(!!startOpen)
   if (!rows.length) return null
   const cols = stageColumns(rows)
-  const tpl = `minmax(0,1fr) repeat(${cols.length}, ${CELL}px)`
+  const tpl = `minmax(0,1fr) auto`
+  const colTpl = `repeat(${cols.length}, ${CELL})`
   const active = rows.filter(m => !isSettled(m))
   const settled = rows.filter(isSettled)
   return (
     <section aria-label={title} className="space-y-1">
-      <div className="run-row run-head text-xs uppercase tracking-wider" style={{ ['--tpl' as string]: tpl, color: 'var(--text-muted)' }}>
+      <div className="run-row run-head text-xs uppercase tracking-wider" style={{ ['--tpl' as string]: tpl, ['--cols' as string]: colTpl, color: 'var(--text-muted)' }}>
         <h3 className="font-semibold">{title}</h3>
-        <span className="run-cells" aria-hidden>{cols.map(a => <span key={a} className="inline-block text-center" style={{ width: CELL, fontSize: 10 }}>{short(a)}</span>)}</span>
+        <span className="run-cells" aria-hidden>{cols.map(a => <span key={a} data-head className="text-center" title={short(a)} style={{ fontSize: 10, minWidth: 0, whiteSpace: 'nowrap' }}><span className="run-full">{short(a)}</span><span className="run-abbr">{abbr(a)}</span></span>)}</span>
       </div>
-      {active.length > 0 && <ul className="space-y-1">{active.map(m => <Row key={m.target} m={m} cols={cols} tpl={tpl} onRollback={onRollback} selected={selected} onSelect={onSelect} />)}</ul>}
+      {active.length > 0 && <ul className="space-y-1">{active.map(m => <Row key={m.target} m={m} cols={cols} tpl={tpl} colTpl={colTpl} onRollback={onRollback} selected={selected} onSelect={onSelect} />)}</ul>}
       {settled.length > 0 && (
         <>
           <button type="button" onClick={() => setShowDone(v => !v)} aria-expanded={showDone} className="inline-flex items-center text-sm underline-offset-2 hover:underline"
                   style={{ color: 'var(--text-soft)', minHeight: 44 }}>
             {settled.length} done ✓ · {showDone ? 'hide' : 'show'}
           </button>
-          {showDone && <ul className="space-y-1">{settled.map(m => <Row key={m.target} m={m} cols={cols} tpl={tpl} onRollback={onRollback} selected={selected} onSelect={onSelect} />)}</ul>}
+          {showDone && <ul className="space-y-1">{settled.map(m => <Row key={m.target} m={m} cols={cols} tpl={tpl} colTpl={colTpl} onRollback={onRollback} selected={selected} onSelect={onSelect} />)}</ul>}
         </>
       )}
     </section>
@@ -84,8 +88,9 @@ export function RunView({ job, onRollback, startOpen, selected, onSelect }: { jo
   const rows = machinesOf(job.steps, job.plan)
   return (
     <div className="space-y-4" data-runview>
-      <style>{`.run-row{display:grid;grid-template-columns:var(--tpl);align-items:center;column-gap:8px}.run-cells{display:flex;justify-content:flex-end}
-        @media (max-width:640px){.run-row{grid-template-columns:1fr}.run-cells{justify-content:flex-start;flex-wrap:wrap}.run-head .run-cells{display:none}}`}</style>
+      <style>{`[data-runview]{--cell:72px}.run-row{display:grid;grid-template-columns:var(--tpl);align-items:center;column-gap:8px}
+        .run-cells{display:grid;grid-template-columns:var(--cols);column-gap:4px;justify-content:end;justify-items:center}.run-abbr{display:none}
+        @media (max-width:640px){[data-runview]{--cell:42px}.run-cells{column-gap:2px}.run-full{display:none}.run-abbr{display:inline}}`}</style>
       <Group title="Guests" rows={rows.filter(m => m.kind === 'guest')} onRollback={onRollback} startOpen={startOpen} selected={selected} onSelect={onSelect} />
       <Group title="Nodes and cluster" rows={rows.filter(m => m.kind === 'node')} onRollback={onRollback} startOpen={startOpen} selected={selected} onSelect={onSelect} />
     </div>

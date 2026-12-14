@@ -269,8 +269,17 @@ function exporterConfigPath() {
 
 function restartExporter() {
   exec('docker restart hyperprox-pve-exporter', (err) => {
-    if (err) console.log('[setup] pve-exporter not restarted (not running yet; it reads pve.yml when it starts)')
+    if (!err) return
+    // It only exists once it has a token: create and start it now that pve.yml has one.
+    exec('docker compose --profile pve-metrics up -d --no-deps pve-exporter', { cwd: HPX_DIR }, (err2) => {
+      if (err2) console.log('[setup] pve-exporter not started (it reads pve.yml when it starts)')
+    })
   })
+}
+
+/** True when pve.yml holds a token: the exporter has something to sign in with. */
+function exporterConfigured() {
+  try { return /token_value:\s*"[^"]+"/.test(fs.readFileSync(exporterConfigPath(), 'utf8')) } catch { return false }
 }
 
 /**
@@ -317,7 +326,7 @@ async function testProxmox(host, port, tokenId, tokenSecret) {
   const version  = await pveRequest(host, port, tokenId, tokenSecret, '/version')
   const nodes    = (await pveRequest(host, port, tokenId, tokenSecret, '/nodes') || []).slice().sort((a, b) => String(a.node).localeCompare(String(b.node)))
   const status   = await pveRequest(host, port, tokenId, tokenSecret, '/cluster/status')
-  const cluster  = status.find(e => e.type === 'cluster') || {}
+  const shape    = core.clusterShape(status, nodes, host)
 
   let runningVms = 0, runningCts = 0
   try {
@@ -370,12 +379,13 @@ async function testProxmox(host, port, tokenId, tokenSecret) {
   } catch {}
 
   return {
-    name:       cluster.name || host,
+    name:       shape.name,
+    standalone: shape.standalone,
     // /version answers { version: '9.2.26', release: '9.2' }: the release is the start of the version, so show the version once.
     version:    String(version.version || version.release || ''),
     nodes:      nodes || [],
-    quorate:    Boolean(cluster.quorate),
-    nodeCount:  (nodes || []).length,
+    quorate:    shape.quorate,
+    nodeCount:  shape.nodeCount,
     runningVms,
     runningCts,
     ceph,
@@ -566,6 +576,8 @@ function bootstrapTakenAt(dir) {
 function composeProfiles(env) {
   const profiles = []
   if (env.INSTALL_PROMETHEUS === 'true' || env.INSTALL_GRAFANA === 'true') profiles.push('monitoring')
+  // The Proxmox exporter runs only when it has a token to sign in with (otherwise it just logs 401s).
+  if (profiles.includes('monitoring') && exporterConfigured()) profiles.push('pve-metrics')
   return profiles.join(',')
 }
 
@@ -830,10 +842,10 @@ function stepCluster(){
   return \`<div class="card">
     <div class="eyebrow">\${stepLabel(1, STEPS.length)}</div>
     <div class="card-title">Cluster detected ✓</div>
-    <div class="card-desc">HyperProx found your Proxmox cluster. Confirm the details look right before continuing.</div>
-    <div class="detect-row"><span>Cluster name</span><span style="font-family:'IBM Plex Mono',monospace">\${c.name}</span><span class="badge badge-ok">online</span></div>
+    <div class="card-desc">HyperProx found your Proxmox \${c.standalone ? 'server' : 'cluster'}. Confirm the details look right before continuing.</div>
+    <div class="detect-row"><span>\${c.standalone ? 'Server name' : 'Cluster name'}</span><span style="font-family:'IBM Plex Mono',monospace">\${c.name}</span><span class="badge badge-ok">online</span></div>
     <div class="detect-row"><span>Proxmox version</span><span style="font-family:'IBM Plex Mono',monospace">\${c.version}</span><span class="badge badge-ok">supported</span></div>
-    <div class="detect-row"><span>Nodes</span><span style="font-family:'IBM Plex Mono',monospace">\${c.nodeCount} nodes</span><span class="badge \${c.quorate?'badge-ok':'badge-warn'}">\${c.quorate?'quorate':'no quorum'}</span></div>
+    <div class="detect-row"><span>Nodes</span><span style="font-family:'IBM Plex Mono',monospace">\${c.nodeCount} \${c.nodeCount === 1 ? 'node' : 'nodes'}</span><span class="badge \${c.quorate?'badge-ok':'badge-warn'}">\${c.standalone?'standalone':(c.quorate?'quorate':'no quorum')}</span></div>
     <div class="detect-row"><span>Running workloads</span><span style="font-family:'IBM Plex Mono',monospace">\${c.runningVms} VMs · \${c.runningCts} CTs</span><span class="badge badge-ok">✓</span></div>
     \${c.ceph ? \`<div class="detect-row"><span>CEPH storage</span><span style="font-family:'IBM Plex Mono',monospace">\${c.ceph.pools} pools</span><span class="badge \${c.ceph.healthy?'badge-ok':'badge-warn'}">\${c.ceph.healthy?'healthy':(c.ceph.health==='HEALTH_ERR'?'error':'warning')}</span></div>\` : ''}
     <div class="node-grid">\${nodeCards}</div>
@@ -1299,7 +1311,7 @@ async function finishSetup(answers, svc = { applied: [] }) {
   const ctx = await clusterCtx().catch(() => null)
   const nodes = onboard.job.nodes.length ? onboard.job.nodes : ctx ? await onboard.detectFromProxmox(ctx.pve, ctx.nodes, ctx.addrs) : []
   try {
-    onboard.writeTargets(path.join(HPX_DIR, 'config/prometheus/targets'), nodes, ctx ? ctx.addrs : {})
+    onboard.writeTargets(path.join(HPX_DIR, 'config/prometheus/targets'), nodes, ctx ? ctx.addrs : {}, { nodeHealth: answers['node-health'] !== false })
     try { require('../../packages/hardware/dashboard').writeClusterDashboard(HPX_DIR, require('../../packages/hardware/dashboard').vendorsOf(nodes)) } catch {}
     add('Metrics list', 'done', `${nodes.length} node(s), with their GPUs; kept up to date by HyperProx from now on`)
   } catch (e) { add('Metrics list', 'failed', e.message) }
@@ -1663,8 +1675,11 @@ const server = http.createServer(async (req, res) => {
     // ── hold-secrets: bootstrap.sh hands over a GoDaddy key on stdin ──────────
     if (req.method === 'POST' && route === 'hold-secrets') {
       const gd = body.godaddy
-      if (!gd || !gd.key || !gd.secret) return sendJson(res, 400, { ok: false, error: 'Nothing to hold.' })
-      onboard.holdGodaddy(gd.key, gd.secret)
+      const nl = body.nodeLogin
+      const okNl = nl && typeof nl.username === 'string' && nl.username && typeof nl.privateKey === 'string' && nl.privateKey && Array.isArray(nl.nodes)
+      if (!(gd && gd.key && gd.secret) && !okNl) return sendJson(res, 400, { ok: false, error: 'Nothing to hold.' })
+      if (gd && gd.key && gd.secret) onboard.holdGodaddy(gd.key, gd.secret)
+      if (okNl) onboard.holdNodeLoginKey(nl.username, nl.privateKey, nl.nodes)
       return sendJson(res, 200, { ok: true, held: onboard.heldSummary() })
     }
 
@@ -1679,7 +1694,10 @@ const server = http.createServer(async (req, res) => {
       if (!env.PROXMOX_HOST || !env.PROXMOX_TOKEN_SECRET) errors.push('Proxmox not configured')
       if (errors.length) return sendJson(res, 400, { ok: false, errors })
       if (finish && finish.status === 'running') return sendJson(res, 200, { ok: true })
-      const answers = { ...(onboard.bootstrapAnswers(HPX_DIR) || {}).answers, ...sanitizeAnswers(body.answers) }
+      const boot = (onboard.bootstrapAnswers(HPX_DIR) || {}).answers || {}
+      const answers = { ...boot, ...sanitizeAnswers(body.answers) }
+      // What bootstrap.sh was told not to do on the nodes stays not done: the wizard's own defaults must not turn it back on.
+      for (const k of ['node-health', 'power', 'gpu']) if (boot[k] === false) answers[k] = false
       const services = sanitizeServices(body.services)
       const serviceHosts = sanitizeServiceHosts(body.serviceHosts)
       const svc = applyServices(services, serviceHosts)

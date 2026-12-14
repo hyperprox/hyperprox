@@ -136,6 +136,7 @@ export function bearerApiToken(headers: Record<string, any>): string | null {
  *   /api/plugins/arrstack/router/*        Arr folder sorter: library test, rules, moves, graduating shows (any non-GET)
  *   /api/plugins/arrstack/requests/*      Seerr requests: approve, decline, retry, fix settings, reconnect (any non-GET)
  *   /api/placement moves, running a balancing plan, saving automatic balancing (it can turn on applying)
+ *   /api/ai/wizard/execute   the assistant's plan runner (guests, proxy hosts and DNS records)
  *   /api/plugins/{nginx|caddy|envoy}/instances   connect (POST), actions (POST …/actions/:a), disconnect (DELETE)
  * Requests that need the master password (lib/roles.ts needsPassword) are refused
  * by the gate as reconfirm_required, and requests that are confirmed on the page
@@ -147,6 +148,10 @@ export function tokenForbidden(method: string, path: string): boolean {
   const p = normalisePath(path)
   if (p === '/api/auth' || p.startsWith('/api/auth/')) return !(p === '/api/auth/status' && (m === 'GET' || m === 'HEAD'))
   if (p === '/api/secrets' || p.startsWith('/api/secrets/')) return true
+  // The audit trail is a signed-in admin to read, never a token.
+  if (p === '/api/audit') return true
+  // Single sign-on settings, tests and the plug-ins' "use this as the sign-in" are about who can sign in: a person's act.
+  if (p === '/api/sso' || p.startsWith('/api/sso/')) return true
   if (p === '/api/terminal' || p.startsWith('/api/terminal/')) return true
   // Local plug-ins are for a signed-in person only, reads included (lib/local-plugins.ts).
   if (p === '/api/local' || p.startsWith('/api/local/')) return true
@@ -155,30 +160,36 @@ export function tokenForbidden(method: string, path: string): boolean {
   // are a signed-in admin's act, never a token's.
   if (m === 'POST' && (p === '/api/placement/plans' || /^\/api\/placement\/guests\/(lxc|qemu)\/\d+\/move$/.test(p))) return true
   if (m === 'PUT' && p === '/api/placement/auto') return true
+  // Templates: downloads, deletes, converting a VM, creating guests and cloud images are a signed-in admin's act, never a token's.
+  if (m !== 'GET' && m !== 'HEAD' && /^\/api\/templates(\/|$)/.test(p)) return true
   // Arr Stack queue actions (remove, blocklist, search, retry, prioritise): a signed-in admin's act, never a token's.
   if (/^\/api\/plugins\/arrstack\/queue\/actions$/.test(p)) return true
   // Arr Stack give-up: rules, try again, release searches and downloads are a signed-in admin's act, never a token's.
   if (m !== 'GET' && /^\/api\/plugins\/arrstack\/give-up\//.test(p)) return true
   // Arr Stack "Find a better copy" (searches, downloads, swaps) and the VPN panel's fixes: a signed-in admin's act, never a token's.
-  if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/(better|vpn)\//.test(p)) return true
+  if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/(better|vpn|indexers)\//.test(p)) return true
   // Arr Stack Seerr requests (approve, decline, retry, fix Seerr's settings, reconnect): a signed-in admin's act, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/requests(\/|$)/.test(p)) return true
   // Arr Stack Live TV (refresh the guide, stop a stream): a signed-in admin's act, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/tunarr(\/|$)/.test(p)) return true
   // Arr Stack folder sorter: the library test, the rules, moves and graduating finished shows, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/router(\/|$)/.test(p)) return true
+  // Storage space: emptying a recycle bin is a signed-in admin's act, never a token's.
+  if (m !== 'GET' && m !== 'HEAD' && /^\/api\/storage\/space(\/|$)/.test(p)) return true
   // MikroTik LAN guard (adds and removes a firewall rule on the router): a signed-in admin's act, never a token's.
   if (/^\/api\/plugins\/mikrotik\/lan-guard(\/|$)/.test(p)) return true
   // MikroTik router manager (fixed addresses, port forwards, device blocks, change history): reads too, never a token's.
   if (/^\/api\/plugins\/mikrotik\/(control|change|changes)(\/|$)/.test(p)) return true
   // Automatic reboots: settings, Reboot now and Make safe are a signed-in admin's act, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/updates\/reboots\//.test(p)) return true
+  // The Updates policy editor: what is excluded, held or pinned is a signed-in admin's call, never a token's.
+  if (/^\/api\/updates\/policy\/editor$/.test(p)) return true
   // Install updates automatically: the switch is a signed-in admin's act, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/updates\/auto-install$/.test(p)) return true
   // Package cache changes (fixes, settings, Updates' setting, the setting on every guest): a signed-in admin's act.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/apt-cacher-ng\//.test(p)) return true
   // The Immich and Open WebUI plug-ins' pages (their overview names users) and every fix on them: a signed-in admin's act.
-  if (/^\/api\/plugins\/((immich|openwebui)\/(overview|actions)|ollama\/(overview|show|actions))$/.test(p)) return true
+  if (/^\/api\/plugins\/((immich|openwebui|lldap|authelia|authentik)\/(overview|actions)|ollama\/(overview|show|actions))$/.test(p)) return true
   // Nextcloud actions (fixes, updates, mail, 2FA): a signed-in admin's act, never a token's.
   if (/^\/api\/plugins\/nextcloud\/instances\/[^/]+\/((actions|secure-actions)\/[^/]+|jobs\/[^/]+\/stop-watching)$/.test(p)) return true
   // HAProxy actions (drain, weights, servers, the balance algorithm, load-balancing an app) and disconnecting one change
@@ -191,7 +202,10 @@ export function tokenForbidden(method: string, path: string): boolean {
   // The handbook (playbooks and house rules) is what it reads before it answers, so changing it is the same.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/ai\/(operator|handbook)(\/|$)/.test(p)) return true
   // Installing a new HyperProx, or changing how it updates itself, is a person's act (routes/self-update.ts).
-  if (p === '/api/self-update/install' || p === '/api/self-update/settings') return true
+  if (p === '/api/self-update/install' || p === '/api/self-update/rollback' || p === '/api/self-update/settings') return true
+  // The assistant's plan runner makes guests, proxy hosts and DNS records: the same work the Catalogue wizard confirms
+  // on the page, so it is never an API token's.
+  if (m !== 'GET' && m !== 'HEAD' && p === '/api/ai/wizard/execute') return true
   return false
 }
 

@@ -22,6 +22,8 @@ import { pluginBadge, pluginKind, pluginWord } from '@/lib/plugin-status'
 interface Card {
   id: string; name: string; icon: string; hasDetail: boolean
   headline?: string
+  /** The server is still reading it; asked again in a few seconds. */
+  loading?: boolean
   tone?: 'good' | 'warn' | 'bad'
   /** not_configured: the plug-in has nothing to talk to yet (shown as Not set up). */
   code?: string
@@ -38,6 +40,8 @@ const TONE = { good: 'var(--good)', warn: 'var(--warn)', bad: 'var(--crit)' } as
  */
 export function PluginCards({ heading = 'Plug-ins', rowLimit = 4, variant = 'cards' }: { heading?: string; rowLimit?: number; variant?: 'cards' | 'strip' | 'chips' }) {
   const [cards, setCards] = useState<Card[]>([])
+  // True when the last refresh failed: what is shown is the last good reading, not a current one.
+  const [stale, setStale] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -45,7 +49,7 @@ export function PluginCards({ heading = 'Plug-ins', rowLimit = 4, variant = 'car
     const load = async () => {
       try {
         const list = await fetch('/api/plugins').then(r => r.json())
-        if (!list.success) return
+        if (!list.success) { if (!cancelled) setStale(true); return }
 
         // Only plug-ins that are set up. An unconfigured one is a normal state,
         // not something to occupy space on a dashboard.
@@ -60,29 +64,36 @@ export function PluginCards({ heading = 'Plug-ins', rowLimit = 4, variant = 'car
             const data = d?.data ?? {}
             return data.ok
               ? { ...base, headline: data.headline, tone: data.tone, rows: data.rows }
-              : { ...base, error: data.error, code: data.code }
+              : data.loading ? { ...base, headline: 'Reading…', loading: true } : { ...base, error: data.error, code: data.code }
           } catch (e: any) {
             return { ...base, error: failureText(e) }
           }
         }))
 
-        if (!cancelled) setCards(next)
+        if (!cancelled) { setCards(next); setStale(false) }
+        // A card the server is still reading asks again in a few seconds, not at the next 30 s turn.
+        if (!cancelled && next.some((c: any) => c.loading)) setTimeout(() => { if (!cancelled && !document.hidden) void load() }, 3000)
       } catch {
+        if (!cancelled) setStale(true)
         // Whatever page this sits on has its own job; plug-ins are additive and
         // must never take it down.
       }
     }
 
     load()
-    const timer = setInterval(load, 30_000)
-    return () => { cancelled = true; clearInterval(timer) }
+    // Nothing is read while the tab is hidden (the devices behind these cards are not asked for nobody), and the
+    // cards catch up the moment the tab is shown again.
+    const timer = setInterval(() => { if (!document.hidden) void load() }, 30_000)
+    const onShow = () => { if (!document.hidden) void load() }
+    document.addEventListener('visibilitychange', onShow)
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener('visibilitychange', onShow) }
   }, [variant])
 
   if (!cards.length) return null
 
   if (variant === 'chips') {
     return (
-      <Panel title={heading || 'Plug-ins'} href="/plugins" linkLabel="All">
+      <Panel title={heading || 'Plug-ins'} sub={stale ? 'could not refresh: showing the last reading' : undefined} href="/plugins" linkLabel="All">
         <ul aria-label="Plug-in status" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: 0, padding: 0, listStyle: 'none' }}>
           {cards.map(p => {
             const kind = pluginKind(p)
@@ -103,11 +114,11 @@ export function PluginCards({ heading = 'Plug-ins', rowLimit = 4, variant = 'car
 
   if (variant === 'strip') {
     return (
-      <Panel title={heading || 'Plug-ins'} href="/plugins" linkLabel="All">
+      <Panel title={heading || 'Plug-ins'} sub={stale ? 'could not refresh: showing the last reading' : undefined} href="/plugins" linkLabel="All">
         <PluginStrip label="Plug-in health">
           {cards.map(p => (
             <PluginTile key={p.id} name={p.name} icon={PLUGIN_ICON[p.id] ?? 'plugin'} href={p.hasDetail ? `/plugins/${p.id}` : undefined}
-              health={pluginKind(p) === 'not-set-up' ? 'unknown' : p.error ? 'bad' : p.tone ?? 'good'} sub={pluginKind(p) === 'not-set-up' ? 'not set up' : p.error ? 'unreachable' : p.headline} />
+              health={pluginKind(p) === 'not-set-up' ? 'unknown' : p.error ? 'bad' : p.tone ?? 'good'} sub={pluginKind(p) === 'not-set-up' ? 'not set up' : p.error ? <span title={p.error}>unreachable</span> : p.headline} />
           ))}
         </PluginStrip>
       </Panel>
@@ -118,6 +129,7 @@ export function PluginCards({ heading = 'Plug-ins', rowLimit = 4, variant = 'car
     <section>
       <h2 className="mb-4 font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>
         {heading}
+        {stale && <small className="ml-3 text-sm font-normal" style={{ color: 'var(--warn-2)' }}>could not refresh: showing the last reading</small>}
       </h2>
 
       <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))' }}>

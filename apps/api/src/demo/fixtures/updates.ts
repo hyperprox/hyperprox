@@ -89,8 +89,53 @@ function selfStatus() {
   }
 }
 
+
+// ---- Automatic reboots, the automatic install, the policy editor and the per-app reads -----------------------------------
+const CLUSTER_REF = { id: 'home', name: 'homelab', kind: 'home' as const }
+function nextWindowOf(): { start: string; end: string } {
+  const d = new Date(); d.setUTCHours(9, 0, 0, 0); if (d.getTime() < Date.now()) d.setUTCDate(d.getUTCDate() + 1)
+  return { start: d.toISOString(), end: new Date(d.getTime() + 3 * HOUR).toISOString() }
+}
+function reboots() {
+  const inv = inventory() as unknown as { nodes: any[] }
+  const need = inv.nodes.filter(n => n.rebootRequired || n.rebootPending)
+  const w = nextWindowOf()
+  const yesterday = new Date(Date.now() - 2 * DAY).toISOString()
+  return {
+    cluster: CLUSTER_REF, available: true,
+    settings: { nodes: true, guests: false, window: { start: '03:00', hours: 3, days: [0, 1, 2, 3, 4, 5, 6] }, timezone: 'America/Toronto', quiet: true },
+    inWindow: false, nextWindow: w, queued: null,
+    waiting: { nodes: need.map(n => ({ node: n.node, why: 'a new kernel is installed and not running yet' })), guests: [], at: need.length ? w.start : null, guestsAt: null },
+    never: [], byHand: [{ target: 'guest:104', reason: 'It runs HyperProx itself, so it is restarted by hand.' }], active: null, leftOn: null,
+    history: [{ id: 'demo-reboot-1', kind: 'window', status: 'done', startedAt: yesterday, finishedAt: new Date(Date.parse(yesterday) + 14 * 60_000).toISOString(),
+      summary: 'Rebooted pve-c (kernel 6.14.8-2 to 6.14.11-1) in 4 minutes; every guest was back.',
+      machines: [{ target: 'node:pve-c', kind: 'node', status: 'done', result: { kernelBefore: '6.14.8-2-pve', kernelAfter: '6.14.11-1-pve', downSeconds: 187, back: ['plex', 'arr-stack', 'unmanic', 'minecraft', 'ubuntu-dev'] } }] }],
+  }
+}
+function autoInstall() {
+  const d = new Date(); d.setUTCHours(8, 30, 0, 0); if (d.getTime() < Date.now()) d.setUTCDate(d.getUTCDate() + 1)
+  return {
+    enabled: true, time: '04:30', scheduleOn: true, cron: '30 4 * * *', nextRun: d.toISOString(),
+    outlook: { certain: true, why: 'ok', keyholder: true, idleMinutes: 30, idleLocksAt: null, nextWhen: 'tomorrow at 04:30' },
+    last: { at: iso(19 * HOUR), when: 'yesterday at 04:30', outcome: 'started', result: 'done', jobId: 'demo-job-1' },
+  }
+}
+function policyEditor() {
+  const inv = inventory() as unknown as { nodes: any[] }
+  return {
+    path: 'config/updates.yaml', etag: 'demo-etag', guests: [{ vmid: 306, excluded: false, note: 'a workstation: updated by hand', updateWhileStopped: false, neverStart: false }, { vmid: 307, excluded: false, updateWhileStopped: false, neverStart: true }],
+    nodes: inv.nodes.map(n => ({ node: n.node, upgrade: n.policy.upgrade, reboot: n.policy.reboot, requireHolds: false, protected: false })),
+    acceptedWarnings: [], schedule: { enabled: true, cron: '30 4 * * *', windowHours: 3 }, edited: { at: iso(12 * DAY), by: 'alex@example.com' }, history: [],
+  }
+}
+
 export const UPDATE_ROUTES: FixtureRoute[] = [
   { path: '/api/updates/targets', get: () => ok(targets()) },
+  { path: '/api/updates/reboots', get: () => reboots() },
+  { path: '/api/updates/auto-install', get: () => autoInstall() },
+  { path: '/api/updates/policy/editor', get: () => policyEditor() },
+  { path: '/api/updates/apps', get: () => ({ refreshedAt: iso(8 * HOUR), cluster: CLUSTER_REF, apps: [] }) },
+  { path: '/api/updates/plugin-apps', get: () => ({ cluster: CLUSTER_REF, card: null }) },
   { path: '/api/self-update/status', get: () => selfStatus() },
   { path: '/api/self-update/job', get: () => ({ job: null }) },
   { path: '/api/self-update/summary', get: () => ({ available: null, updating: false }) },

@@ -51,7 +51,7 @@ export function StepList({ steps, onRollback }: { steps: UpdatesStep[]; onRollba
   )
 }
 
-function LogTail({ lines, steps, selected, onClear }: { lines: LogLine[]; steps: UpdatesStep[]; selected: string | null; onClear: () => void }) {
+export function LogTail({ lines, steps, selected, onClear }: { lines: LogLine[]; steps: UpdatesStep[]; selected: string | null; onClear: () => void }) {
   const el = useRef<HTMLPreElement>(null)
   const pinned = useRef(true)
   const [wrap, setWrap] = useState(false)

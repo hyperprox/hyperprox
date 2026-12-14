@@ -18,10 +18,12 @@ pending package and kernel pin on every host. Live progress goes over its own so
 these frames carry command output from hosts); a lock closes it. Every job start,
 confirmation, resume, cancel and node reboot is written to the audit log.
 
-HyperProx's own update is on the same page, in the **HyperProx** card (home cluster only): its version, the
-channel (stable releases or every commit on `main`), what a newer version brings, and an install that runs in
-a process of its own, survives the restart and rolls itself back when something fails. It is not part of a
-run and is not governed by the policy file. How it works and its settings: "Updating HyperProx" in the
+HyperProx's own update is on the same page, in the **HyperProx** card at the top (home cluster only). It is about
+the HyperProx application, not the container it runs in (that container is one of the guests and gets its
+operating-system packages like any other): the installed version and channel, the newest version on that channel
+(stable, beta, or the developer "track main" channel), the changelog between the two, **Update HyperProx**, which
+installs a tagged release through the zero-downtime deploy path and shows its progress live, and **Roll back to
+previous version**. It is not part of a run and is not governed by the policy file. How it works and its settings: "Updating HyperProx" in the
 README; how releases are cut: `RELEASING.md`.
 
 ## Getting started
@@ -82,7 +84,7 @@ Docker image is pulled. (The design's example file uses `dist-upgrade` and
    every PG active+clean, then maintenance off and `noout` cleared. With `reboot: manual`
    the node is marked *reboot pending*. Then old kernels are removed — the running one, a
    pinned one and one fallback are always kept — and the apt cache is cleaned.
-6. **HyperProx itself, last.** Upgrading the container HyperProx runs in, and rebooting
+6. **HyperProx's container, last.** Upgrading the operating-system packages of the container HyperProx runs in, and rebooting
    the node under it, would kill the API mid-step. Both run as a detached script on a node
    (the container's own node for the upgrade, another node for the reboot) that writes
    its result to `/var/lib/hyperprox-updates/`; HyperProx reads it when it is back.
@@ -186,7 +188,7 @@ on the top card, and **Update just this** on a guest's row, go the same way: the
 guests, all compose projects, all nodes, or only the security updates.
 
 Before anything starts you see the order it runs in. Guests come before their node, Ceph before the
-nodes, and the nodes run one at a time in policy order, with HyperProx itself last. Then you confirm. The job does its preflight and `apt update`, shows the order once more, and waits
+nodes, and the nodes run one at a time in policy order, with HyperProx's container last. Then you confirm. The job does its preflight and `apt update`, shows the order once more, and waits
 for **Confirm**. Starting, confirming and resuming a chosen run are each confirmed on the page, on every cluster, so an
 API token can never do it.
 
@@ -320,25 +322,49 @@ Adding the home cluster again as a remote is refused ("This is your home cluster
 as Home"): the same address as the home cluster or one of its nodes, the same certificate, the same
 cluster name, the same set of node names, or a lone node with the home node's name and address.
 
-## The simple page and Install updates automatically
+## The page, in one list, and Install updates automatically
 
-The Updates page opens on one card per cluster: a status line, three numbers (machines behind, machines with
-security fixes, next automatic install), the **Held by policy** and **Reboots needed** notes when they apply, and one
-**Update now** button, with the machines of a run listed while it goes. A machine is a node or a guest; the security
-number counts machines, and the security-package count under it counts packages. Below are **Nodes** and
-**Guests** (one row each; a node's row opens to its pending packages, first few and a count, and its Reboot, which
-still asks first; a guest's row opens to its packages, apps and compose projects, with **Update just this**) and one
-**Schedule** card: the daily check, the automatic install, the reboot window and HyperProx's own update, with
-**Edit schedule…** (the install switch and the reboot window) and **Check now**. Everything else (Everything or Guests only, Dry run,
-the policy file, choosing individual packages, the last check per cluster, the full history, HyperProx itself,
-Automatic reboots with Reboot now (rolling), and finding compose projects) is under **Advanced**, closed on every visit.
-**Update now** checks first when the last check is more than an
-hour old or partial, then shows the real plan in one question (how many machines, snapshots first where possible and which
-guests cannot have one, anything left out, reboots in the reboot window or left for you by hand) and runs it. The
-question is bound to that plan's hash: when the run re-reads the plan after refreshing and it is the same, it goes
-ahead on that one confirmation; when a machine or step was added, or something is refused or no longer refused, it
-stops at "Go ahead" with a plain line. A reboot asked for with the run is queued only once the run starts, so a plan
-that is cancelled or expires leaves none waiting. The Advanced path (Update selected, Dry run) is unchanged. **Install updates automatically** (home cluster, off by default, admin, confirmed
+The page answers four questions in order: is anything out of date, what will happen, do it, and show me it worked.
+
+- **Top.** One plain line: "13 of 32 machines need updates · 13 have security fixes", then how fresh it is ("checked
+  2 min ago"; never "before the last update") and when the next automatic install is. **Update now** is the main
+  button; **Choose machines…** puts a checkbox on every row. **Held by policy** is one short line.
+- **One list.** Nodes and guests together: **Needs updates** (security first, open), **Up to date** (closed) and
+  **Skipped** (closed, each with its reason and what to do). A row is the name, a small node / CT / VM label and one
+  plain status. Snapshot first, HA, app updates, held and pinned details are inside the row when you open it.
+- **While it runs.** Progress lives in the rows: waiting, running with the step ("upgrading 87 packages"), done ("Up to
+  date · 12 applied") or failed with **Retry**. A slim bar reads "Updating 5 of 13 · name: upgrading 87 packages" with
+  **Stop after this machine**. The raw output is under **Show output**.
+- **After a run, finished, failed or cancelled.** The machines it touched are read again by the server at once, and each
+  row changes the moment its machine has been read; the summary at the top is worked out from the same copy, so
+  they cannot disagree. A card says "Updated 6 · 7 left · 0 failed" with **Continue with the 7 left**, which runs only
+  those and does not re-read the rest.
+- **Restart needed.** Machines that want a restart are listed with **Restart now**, or **at the next quiet window**,
+  which turns on Automatic reboots (below) rather than doing something of its own.
+
+One copy of the inventory lives on the server (`GET /api/updates/inventory`), every row stamped with when that machine was
+read. The daily check, the preflight of a run and the re-read after a run all write into it, and the page is pushed each
+row over the Updates socket (`machine` and `inventory` events), so nothing on the page is older than the rest.
+
+**Fast reads.** A run begins by reading the cluster and refreshing package lists. Both are now parallel (at most four
+machines at once on one node, sixteen overall), reuse anything read in the last 15 minutes, pass over stopped guests at
+once, and say which machine is being read. A resume or "Continue" therefore goes straight to the machines it is about to
+touch. The unattended daily check keeps its gentle one-at-a-time pace.
+
+**Does the automatic install run?** The scheduler runs only while HyperProx is unlocked, and an automatic install never
+counts as use (it does not hold the idle lock off). The keyholder keeps HyperProx unlocked across restarts and deploys,
+but the idle lock still locks it. The top line therefore promises "next automatic install Mon 08:00" only when it will really be
+unlocked then (keyholder on, and the idle lock ends after the install). Otherwise it says "Mon 08:00, only if HyperProx
+is still unlocked then", with the reason and a link to the setting. When an install comes due while locked it is skipped and
+written down (`data/updates-auto-last.json`: when, what happened, a count; no secrets). The page then says "Last automatic
+install: skipped Mon 08:00, HyperProx was locked" (and, otherwise, when the last one ran and how it ended); an alert goes
+out through the channels that are usable while locked ("Automatic updates skipped Mon 08:00: HyperProx was locked"; it is a
+critical `vault` event); and the unlock screen says "1 automatic update run was skipped while HyperProx was locked"
+(`GET /api/auth/status` adds `updatesSkipped: { count, at }` only while locked). Starting an update by hand clears it.
+
+**Update now** shows the real plan in one question (how many machines, snapshots first where possible and which guests cannot have one, anything left out, reboots in the reboot window or left for you by hand) and runs it. The question is bound to that plan's hash: when the run re-reads the plan after refreshing and it is the same, it goes ahead on that one confirmation; when a machine or step was added, or something is refused or no longer refused, it stops at "Go ahead" with a plain line. A reboot asked for with the run is queued only once the run starts, so a plan that is cancelled or expires leaves none waiting.
+
+**Install updates automatically** (home cluster, off by default, admin, confirmed
 and audited) turns on the scheduled run every morning at 08:00 in the cluster's time zone (the Automatic reboots window's), after the busiest hours of the day; choose a reboot window that opens after installs have finished. It is kept in `data/updates-auto.json` and overrides the
 policy's `schedule:` while on. `GET`/`PUT /api/updates/auto-install`.
 
@@ -381,6 +407,11 @@ card on the Updates page and the **Updates** line on each Command center panel s
 any machine when the page opens. Each cluster shows when it was checked, how many machines have updates,
 how many packages, how many security fixes, and anything that could not be read. Held packages are
 counted as *held or kept back, not offered*, never as updates to apply.
+
+Reading every machine takes minutes, so the page never waits for it: the last read of the machines is kept in
+`data/updates-inventory-<cluster>.json` and shown at once, stamped with when it was read, while a new read runs behind
+it. Some updates are rolled out in stages by the distribution (Ubuntu "phasing"): apt lists them but defers them on a
+machine until its turn. The plan says so and a run leaves them for later; a real hold is reported as a hold.
 
 **The message.** When a check finds something **new** since the last message (a package on a machine that
 was not reported before; a newer version of a package already reported is not new), one
@@ -540,7 +571,7 @@ both while it sits a year behind, security releases included. Plug-ins can contr
 **app-update provider** that finds such an app in a guest and updates it; the Updates
 feature treats it as a third kind of update, with the same run order, snapshot, gates,
 policy excludes, dry run and one-job-at-a-time lock as apt and docker. Bundled today:
-**MeshCentral**.
+**MeshCentral**, **Ollama** and (read-only) **Tunarr**.
 
 **What the Updates page shows.** An **Apps** panel lists every install a provider found:
 guest, app, installed → latest version, a red **security update** badge when the update is
@@ -624,6 +655,80 @@ afterwards; and `mesherrors.txt` gained nothing since the update started. The pu
 the plug-in's `public_url` setting, or else the proxy hosts HyperProx manages that forward to
 the guest's MeshCentral port (matched against the addresses the guest reports for itself, so
 set `public_url` where that matters). The page check follows redirects on the same host only.
+
+## Updating one app
+
+Every app HyperProx can update has a button that updates just that app, to the version shown, and nothing else in
+its guest. The same button and the same steps appear in three places:
+
+- on a plug-in's problem card: the Ollama card's *Ollama 0.40.19 is available* now has **Update to 0.40.19**;
+- on the Updates page, in a guest's row, beside each app that is behind: **Update just this app**;
+- in the Catalogue, in the detail drawer of an app that is installed and behind: **Update to <version>**.
+
+**What the button shows first.** The plan for that one app, read again from the guest just then: from and to
+versions, a **security update** badge when it is one, the steps in order, whether a snapshot of the guest is taken
+first, and how to undo it. A guest that cannot be snapshotted (bind-mounted storage) is said so in the dialog and in
+the confirmation, and the job then says how to undo the update by hand. A blocking pre-flight finding keeps the
+**Update** button off, with the exact config change offered where there is one. An app the policy sets to `off`, one
+already at the newest version, and HyperProx's own guest are refused with the reason.
+
+**Starting it.** The button is the confirmation: it shows what will happen and the one button starts the Updates job for
+that one app (`POST /api/updates/jobs` with the app's target id, bound to the plan's hash, so a plan that changed
+asks again). Admin only; confirmed in the page and never by an API token; written to the audit log; one job at a time,
+so it is refused while another update job is running, and says so. If a plug-in is in the middle of a long job in that guest (a Nextcloud update, say), the guest is left alone and the step says why.
+
+**While it runs.** The dialog follows the job live: the steps (snapshot, update, check) and the output of each.
+
+**When it succeeds.** The version and the app's own health check are verified, and the dialog says so.
+
+**When it fails.** The job pauses (it does not finish looking as if nothing happened), the dialog shows the reason,
+and **nothing is rolled back on its own**. If a snapshot was taken, **Roll back to the snapshot** is offered and asks
+again before it puts the whole guest back, which drops anything changed in it since. Otherwise it says how to undo it
+by hand. **Leave it as it is** ends the job.
+
+**Which apps update with one click**
+
+| App | How it is updated | Verified by |
+|---|---|---|
+| MeshCentral | `npm install` the exact version as the install's owner, unit stopped first | files on disk, steady service, no crash log, a sign-in probe through its public address |
+| Ollama | the vendor's install script, downloaded and checked first, pinned to the exact version, service stopped around it; models and settings are kept | the program, the service and its API all report the new version, and every model that was installed still lists |
+
+Not one click yet: **Tunarr** (listed on the Updates page, but it runs in Docker, so its image is updated by the
+guest's Docker update, below) and every other Catalogue app. Docker apps are already covered by the compose project's
+own step; apps installed from a package are covered by the guest's apt update. What is missing for the rest is a
+definition of how to read their version and verify them. A definition says three things: how to read the installed
+version, how to find the newest, and how to upgrade it (the install method: apt package, vendor script, a GitHub
+release binary with its checksum verified, or compose pull and up; `lib/app-updates/upgrade-spec.ts`), plus how to
+check afterwards. Adding an app means adding that definition to its plug-in.
+
+## Updates inside every plug-in
+
+Each plug-in whose software HyperProx can update, or at least read the version of, has an **Updates** card at the top of its page (admins only). It lists every program with the installed version, the newest version, **Up to date** or **Update available**, and when the guests were last read. **Check now** reads them again.
+
+| Plug-in | Programs | How they update |
+|---|---|---|
+| Arr Stack | Sonarr, Radarr, Prowlarr, Lidarr, qBittorrent, gluetun, Seerr, FlareSolverr | One compose service at a time: pull the image, recreate that service, check it. The old image and its digest are kept. |
+| Plex | Plex Media Server | The one package, pinned, from the Plex repository or the vendor .deb with its checksum. Warns if anyone is streaming. |
+| Immich | Immich (server and machine learning together) | The version written in the compose file or `.env`, then both services recreated. |
+| Nextcloud | Nextcloud | Database dump first, then rebuild or pull and recreate. One major version at a time. |
+| Open WebUI | Open WebUI | The compose service, as for Arr Stack. |
+| Unmanic | Unmanic | Shows the version and notes. Workers started with `docker run` cannot be recreated safely, so the card says to update them in the guest. |
+| Ollama, MeshCentral | as before | The vendor installer, or npm. |
+| Home Assistant, QNAP, MikroTik RouterOS, ASUS | the version and the changelog | **Show only.** There is no one-click update from HyperProx: router and NAS firmware are too risky to update over the network they run, and Home Assistant has an updater of its own that backs up first. The row says so and links to where you update it. |
+
+### What changed
+
+Every update shows its changelog before you confirm: the notes of each version between the installed one and the newest, newest first, grouped by version. Lines that mention a **breaking** change, a **migration** or a **deprecation** are picked out at the top and their version is opened and marked. A new major version is flagged too. If the notes cannot be read, the dialog says **No changelog available** and still links to the full notes. Notes come from the project's GitHub releases (for container images, the project the image is built from), plex.tv for Plex, upgrade.mikrotik.com for RouterOS and Home Assistant's own release notes. They are kept for an hour, and the last good copy is shown if the source is down.
+
+### Update all in this plug-in
+
+When two or more programs of one plug-in have an update waiting, **Update all** runs them one at a time, in the order shown, with one confirmation. It stops at the first failure; the ones after it are not touched. A snapshot is taken first of each guest that can have one, and a failed step offers the roll back as it does for a single app.
+
+### Update when idle (Plex)
+
+If people are streaming, the dialog says how many and offers **Update anyway** or **Update when idle**. Waiting for idle needs the window to stay open: HyperProx looks again every minute and starts the update when nobody is watching, and gives up after six hours. The update never touches the NVIDIA driver: it refuses to run if the package manager would change anything but Plex, and the check afterwards compares the guest's NVIDIA packages before and after.
+
+The same gates apply as to every update: admin only, never an API token, a confirmation in the page, audited, one job at a time, and refused while a check is running. The plug-in's **What needs you** section shows "N updates available" with the button beside it.
 
 ## When something fails
 

@@ -12,6 +12,7 @@ import { clusterColor, clusterInk, bytes } from '@/lib/clusters'
 import { INPUT, LABEL, Notice, BusyNote, Modal } from '@/components/vault/ui'
 import { GuestDrawer } from '@/components/guest-config/GuestDrawer'
 import type { GuestRow } from '@/components/guest-config/types'
+import { BackupChip, BackupJobDialog, useBackupStatus } from '@/components/plugins/pbs/BackupChip'
 
 type Kind = 'home' | 'remote'
 export type GuestAction = { kind: 'power'; action: 'start' | 'stop' | 'shutdown' | 'reboot' } | { kind: 'snapshot' } | { kind: 'backup' } | { kind: 'delete' }
@@ -125,6 +126,10 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
   // guest is on now, not the one it was opened on.
   const openRow = open ? (rows ?? []).find(r => r.type === open.type && r.vmid === open.vmid) ?? open : null
   const [q, setQ] = useState('')
+  // Backups: the same chip and add / remove entry as the Infrastructure list and the backup server's page.
+  const bk = useBackupStatus()
+  const bkServer = bk.map ? Object.values(bk.map)[0]?.server : undefined
+  const [bkDlg, setBkDlg] = useState<{ g: GuestRow; mode: 'add' | 'remove' } | null>(null)
   const load = useCallback(async () => {
     const [o, n] = await Promise.all([apiJson<{ data: GuestRow[] }>('/api/infra/guest-config/overview'), apiJson<{ data: Array<{ node: string; status: string }> }>('/api/proxmox/nodes')])
     if (o.ok) { setRows((o.body!.data ?? []).filter(r => !r.template).sort((a, b) => a.vmid - b.vmid)); setErr(null) } else setErr(o.error ?? 'Could not read the guests')
@@ -135,7 +140,8 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
   const shown = (rows ?? []).filter(r => !q || r.name.toLowerCase().includes(q.toLowerCase()) || String(r.vmid).includes(q))
   return (
     <div className="flex flex-col gap-3">
-      {act && <ActionDialog g={act.g} act={act.a} clusterId={clusterId} clusterName={clusterName} kind={kind} onClose={() => setAct(null)} onDone={() => { void load() }} />}
+      {bkDlg && bkServer && <BackupJobDialog clusterId={clusterId} server={bkServer} guests={[{ type: bkDlg.g.type, vmid: bkDlg.g.vmid, name: bkDlg.g.name }]} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { void bk.reload() }} />}
+      {act && <ActionDialog g={act.g} act={act.a} clusterId={clusterId} clusterName={clusterName} kind={kind} onClose={() => setAct(null)} onDone={() => { if (act.a.kind === 'delete') setOpen(null); void load() }} />}
       <input type="search" placeholder="Search name or ID" value={q} onChange={e => setQ(e.target.value)} className="text-sm px-3 rounded-md outline-none w-full sm:w-64" style={{ height: 36, background: 'var(--ground-deep)', border: '1px solid var(--border-strong)', color: 'var(--text-bright)' }} />
       {err && <Notice kind="error">{err}</Notice>}
       {rows === null && !err ? <BusyNote>Reading guests…</BusyNote> : (
@@ -148,7 +154,7 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
         <div className={styles.tableWrap}>
           <table className={styles.table} style={{ minWidth: '40rem' }}>
             <thead><tr>
-              <th>Guest</th><th>Name</th><th>Node</th><th>State</th><th>Memory</th><th>Actions</th>
+              <th>Guest</th><th>Name</th><th>Node</th><th>State</th><th>Memory</th>{bk.map && <th>Backup</th>}<th>Actions</th>
             </tr></thead>
             <tbody>
               {shown.map(g => {
@@ -160,6 +166,7 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
                     <td className="py-2 pr-3" style={{ color: 'var(--text-dim)' }}>{g.node}</td>
                     <td className="py-2 pr-3 font-semibold" style={{ color: running ? 'var(--good)' : 'var(--text-dimmer)' }}>{g.status}</td>
                     <td className="py-2 pr-3 font-mono text-xs" style={{ color: 'var(--text-dim)' }}>{running ? `${bytes(g.mem)} / ${bytes(g.maxmem)}` : bytes(g.maxmem)}</td>
+                    {bk.map && <td className="py-2 pr-3"><BackupChip info={bk.map[`${clusterId}:${g.vmid}`]} /></td>}
                     <td className="py-2"><div className="flex gap-1.5 flex-wrap">
                       {canOperate && (running ? (
                         <>
@@ -170,8 +177,12 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
                       ) : <button className="text-xs font-semibold rounded-md border px-2" style={btn(kind)} onClick={() => setAct({ g, a: { kind: 'power', action: 'start' } })}>Start</button>)}
                       {canAdmin && <button className="text-xs font-semibold rounded-md border px-2" style={btn(kind)} onClick={() => setAct({ g, a: { kind: 'snapshot' } })}>Snapshot</button>}
                       {canAdmin && <button className="text-xs font-semibold rounded-md border px-2" style={btn(kind)} onClick={() => setAct({ g, a: { kind: 'backup' } })}>Back up now</button>}
+                      {canAdmin && bkServer && bk.map?.[`${clusterId}:${g.vmid}`] && !bk.map[`${clusterId}:${g.vmid}`].template && <button className="text-xs font-semibold rounded-md border px-2" style={btn(kind)} onClick={() => setBkDlg({ g, mode: bk.map![`${clusterId}:${g.vmid}`].backedUp ? 'remove' : 'add' })}>{bk.map[`${clusterId}:${g.vmid}`].backedUp ? 'Remove from backups' : 'Add to backups'}</button>}
                       <button className="text-xs font-semibold rounded-md border px-2" style={btn(kind)} onClick={() => setOpen(g)}>Settings</button>
-                      {canAdmin && <button className="text-xs font-semibold rounded-md border px-2" style={{ ...btn(kind), color: 'var(--crit-soft)' }} onClick={() => setAct({ g, a: { kind: 'delete' } })}>Delete</button>}
+                      {canAdmin && (() => {
+                        const why = running ? 'Stop it first.' : g.ha.managed ? 'Remove it from HA first.' : ''
+                        return <button className="text-xs font-semibold rounded-md border px-2" style={{ ...btn(kind), color: 'var(--crit-soft)', opacity: why ? 0.45 : 1 }} disabled={!!why} title={why || undefined} onClick={() => setAct({ g, a: { kind: 'delete' } })}>Delete</button>
+                      })()}
                     </div></td>
                   </tr>
                 )
@@ -182,7 +193,7 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
         </div>
         </>
       )}
-      {openRow && <GuestDrawer row={openRow} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} remote={kind === 'remote'} onClose={() => setOpen(null)} onRefresh={() => { void load() }} />}
+      {openRow && <GuestDrawer row={openRow} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} remote={kind === 'remote'} onClose={() => setOpen(null)} onRefresh={() => { void load() }} onDelete={g => setAct({ g, a: { kind: 'delete' } })} />}
     </div>
   )
 }

@@ -3,7 +3,7 @@
 #  HyperProx — One-Shot Installer
 #  Supports: Debian 12, Debian 13, Ubuntu 22.04, Ubuntu 24.04
 #  Targets:  Proxmox LXC (privileged), bare metal, VM
-#  Usage:    curl -fsSL https://raw.githubusercontent.com/hyperprox/alpha/main/install.sh | bash
+#  Usage:    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
 #            — or —
 #            bash install.sh [--no-build] [--dev] [--ref=REF]
 #
@@ -33,7 +33,7 @@ done
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 HYPERPROX_DIR="/opt/hyperprox"
-REPO_URL="${HYPERPROX_REPO_URL:-https://github.com/hyperprox/alpha.git}"
+REPO_URL="${HYPERPROX_REPO_URL:-https://github.com/hyperprox/hyperprox.git}"
 INSTALL_REF="${HYPERPROX_REF:-}"
 NODE_VERSION="20"
 # 10: pnpm-workspace.yaml carries overrides and allowBuilds, which pnpm 9 ignores, so a frozen install fails.
@@ -394,7 +394,7 @@ ui_table_bottom() { printf '  %s╚%s╧%s╝%s\n' "$C_ACC" "$(ui_rep '═' 14)"
 # ui_failure_card ERROR CLEANUP LOG: the red card when an install stops (plain: the same facts as lines).
 ui_failure_card() {
   local where="step ${UI_STEP}/${UI_STEPS} · ${UI_STEP_TITLE}" l
-  local try="curl -fsSL https://raw.githubusercontent.com/hyperprox/alpha/main/scripts/diagnose.sh | bash"
+  local try="curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/scripts/diagnose.sh | bash"
   if [ "$UI_FANCY" -ne 1 ]; then
     printf '[fail] Install stopped at %s: %s\n' "$where" "$1"
     [ -z "$2" ] || printf '       %s\n' "$2"
@@ -557,7 +557,18 @@ detect_environment() {
   if [[ "${VIRT_TYPE}" == "lxc" ]]; then
     # Check overlay filesystem — this is the definitive test for Docker compatibility.
     # Overlay requires both privileged container AND nesting=1 in Proxmox.
-    if grep -q overlay /proc/filesystems 2>/dev/null; then
+    # /proc/filesystems only lists overlay once the module has been used, so a fresh container can say no
+    # while overlay works. Try a real mount instead.
+    _ovl_ok() {
+      grep -q overlay /proc/filesystems 2>/dev/null && return 0
+      local d; d="$(mktemp -d)" || return 1
+      mkdir -p "$d/l" "$d/u" "$d/w" "$d/m"
+      if mount -t overlay overlay -o "lowerdir=$d/l,upperdir=$d/u,workdir=$d/w" "$d/m" 2>/dev/null; then
+        umount "$d/m" 2>/dev/null; rm -rf "$d"; return 0
+      fi
+      rm -rf "$d"; return 1
+    }
+    if _ovl_ok; then
       ok "LXC container: privileged + nesting ✓"
     else
       warn "overlay filesystem not available — Docker will fail."
@@ -1073,7 +1084,7 @@ configure_update_source() {
 # Idempotent: runs for fresh installs and for existing .env files that predate the vault. Existing values
 # are never overwritten, so re-running the installer keeps the admin token that is already in force.
 # 1.37.x reports a Manager as type 4 (Custom); HyperProx's roles rely on that (apps/api/src/lib/users/roles.ts).
-VAULT_IMAGE="vaultwarden/server:1.37.4@sha256:efb3cde962015fcc036b2ea625242248611943b27212ebf4392841fb30fad055"
+VAULT_IMAGE="vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f"
 
 env_has() { grep -qE "^$1=" "${ENV_FILE}" 2>/dev/null; }
 

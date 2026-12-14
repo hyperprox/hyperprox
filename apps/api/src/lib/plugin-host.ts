@@ -220,6 +220,12 @@ export interface Plugin {
    */
   appUpdates?: AppUpdateProvider[]
   /**
+   * Programs this plug-in shows the version and changelog of, and does NOT update (Home Assistant has its own
+   * updater; NAS and router firmware is too risky to update from here). Read-only, through the same brokered context
+   * as load(). Each row says where to update it and why HyperProx does not.
+   */
+  updateInfo?(ctx: PluginContext): Promise<ShownUpdate[]>
+  /**
    * A few lines a person (or the AI page) can read to learn the current state: "Outside light: on".
    * Read-only, through the same brokered context as load(). Never include a secret, token, password,
    * webhook URL or log text; keep it to what answers "what is the state of this right now".
@@ -270,6 +276,26 @@ export interface AppInstall {
 
 export interface AppReleaseNote { version: string; url?: string; text: string }
 
+/** A program a plug-in shows but does not update. */
+export interface ShownUpdate {
+  name:            string
+  installed:       string | null
+  latest:          string | null
+  updateAvailable: boolean
+  /** Release notes after the installed version, newest first; empty when none could be read. */
+  notes:           AppReleaseNote[]
+  notesUrl:        string | null
+  /** Where to update it, when there is a page for it. */
+  updateUrl:       string | null
+  updateLabel:     string
+  /** How to update it, in words. */
+  where:           string
+  /** Why HyperProx does not, in words. */
+  why:             string
+  /** Set when the program did not say whether an update is waiting. */
+  unknown?:        string
+}
+
 export interface AppRelease {
   /** Newest stable version, or null when it could not be read. */
   latest:        string | null
@@ -277,6 +303,8 @@ export interface AppRelease {
   notes:         AppReleaseNote[]
   isSecurity:    boolean
   securityNote?: string
+  /** The page with the full release notes. */
+  notesUrl?:     string
 }
 
 /** A configuration change, shown to a person word for word and applied only when approved by `id`. */
@@ -287,9 +315,14 @@ export interface AppIssue {
   /** Blocking: the update is not planned until this is resolved, by hand or by approving `fix`. */
   blocking: boolean
   fix?:     AppFix
+  /** The warning is "someone is using it right now"; the dialog then offers to wait until it is idle. */
+  busy?:    boolean
+  /** With `busy`: the update is refused while it holds (Plex), so the dialog offers only "Update when idle". */
+  idleOnly?: boolean
 }
 
-export interface AppStepResult { ok: boolean; message: string; output?: string }
+/** `restored`: the step failed and put everything back as it was (files restored, service untouched): the message says so and nothing needs undoing. */
+export interface AppStepResult { ok: boolean; message: string; output?: string; restored?: boolean }
 
 export interface AppHttpResult { status: number; headers: Record<string, string>; body: string }
 
@@ -342,6 +375,16 @@ export interface AppUpdateProvider {
   applyFix?(install: AppInstall, fixId: string, ctx: AppContext): Promise<AppStepResult>
   /** How to undo an update, in words a person can follow. */
   rollback(install: AppInstall, snapshot: string | null): string
+  /**
+   * Read-only: the version HyperProx kept to go back to after its last update of this app (the old file and the old
+   * image), and when. null: nothing is kept. A provider with `restore` has this too.
+   */
+  previous?(install: AppInstall, ctx: AppContext): Promise<{ version: string | null; at: string } | null>
+  /**
+   * Put that version back and prove it healthy: the old file, the old image, the service recreated, then the same check
+   * as after an update. Done by itself when the check after an update fails, and on a person's request.
+   */
+  restore?(install: AppInstall, ctx: AppContext): Promise<AppStepResult>
 }
 
 export interface RegisteredAppProvider { pluginId: string; provider: AppUpdateProvider }
@@ -711,7 +754,7 @@ class Requester {
    * A GET to one of the endpoint's declared credentialOrigins with the stored credential; the answer as text (it
    * may be XML), at most `maxBytes`. Certificates are always checked and redirects never followed.
    */
-  async textAt(origin: string, path: string, timeoutMs = 15_000, maxBytes = 4 * 1024 * 1024): Promise<string> {
+  async textAt(origin: string, path: string, timeoutMs = 15_000, maxBytes = 4 * 1024 * 1024, extra: Record<string, string> = {}): Promise<string> {
     if (this.manifest.coreTransport) throw new Error(`${this.manifest.name} reaches nothing else.`)
     if (!(this.endpoint.credentialOrigins ?? []).includes(origin) || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) {
       throw new Error(`${this.manifest.name} does not send its credential to ${origin}.`)
@@ -720,6 +763,11 @@ class Requester {
     const url = new URL(origin + path)
     if (url.origin !== origin) throw new Error('Not a path.')
     const headers: Record<string, string> = { Accept: 'application/json, application/xml;q=0.9' }
+    // Only Plex's own descriptive headers (the client identifier, product name), never anything that could carry or replace the credential.
+    for (const [k, v] of Object.entries(extra)) {
+      if (!/^X-Plex-(Client-Identifier|Product|Version|Platform|Device-Name)$/i.test(k) || !/^[\x20-\x7e]{1,100}$/.test(v)) throw new Error('Not a header HyperProx sends to plex.tv.')
+      headers[k] = v
+    }
     const auth = this.endpoint.auth
     if (auth.kind === 'header') {
       const v = this.settings[auth.fromSetting]
@@ -963,7 +1011,7 @@ export interface CoreEndpointClient {
   /** A GET with another credential in place of the stored one (Plex: a shared account's own server token). Optional. */
   getAs?(path: string, credential: string, timeoutMs?: number): Promise<any>
   /** A GET to one of the endpoint's declared credentialOrigins (Plex: plex.tv), answered as text. Optional. */
-  textAt?(origin: string, path: string, timeoutMs?: number): Promise<string>
+  textAt?(origin: string, path: string, timeoutMs?: number, extraHeaders?: Record<string, string>): Promise<string>
 }
 
 /**
@@ -997,7 +1045,7 @@ export async function pluginEndpointClient(plugin: Plugin, endpointKey = 'defaul
     patch:  (path, body, timeoutMs) => r.request('PATCH', path, body, timeoutMs),
     trigger: (path, timeoutMs) => r.trigger(path, timeoutMs),
     getAs:  (path, credential, timeoutMs) => r.requestAs(path, credential, timeoutMs),
-    textAt: (origin, path, timeoutMs) => r.textAt(origin, path, timeoutMs),
+    textAt: (origin, path, timeoutMs, extraHeaders) => r.textAt(origin, path, timeoutMs, undefined, extraHeaders),
     post:   (path, body, timeoutMs) => r.request('POST', path, body, timeoutMs),
     postForm: (path, form, timeoutMs) => r.requestForm(path, form, timeoutMs),
     deleteBody: (path, body, timeoutMs) => r.request('DELETE', path, body, timeoutMs),
@@ -1023,6 +1071,11 @@ export async function runPluginDetail(plugin: Plugin): Promise<PluginDetail> {
 export async function runPluginSummary(plugin: Plugin): Promise<{ title: string; lines: string[] }> {
   if (!plugin.summary) return { title: plugin.manifest.name, lines: [] }
   return plugin.summary(await contextFor(plugin))
+}
+
+export async function runPluginUpdateInfo(plugin: Plugin): Promise<ShownUpdate[]> {
+  if (!plugin.updateInfo) return []
+  return plugin.updateInfo(await contextFor(plugin))
 }
 
 export async function runPluginMetrics(plugin: Plugin): Promise<PluginMetric[]> {

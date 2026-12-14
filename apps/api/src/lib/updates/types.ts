@@ -61,12 +61,19 @@ export type UpdatesNode = {
   isSelf:         boolean           // the node HyperProx itself runs on
   /** Packages on hold (`apt-mark showhold`): reported as held, never offered or installed. */
   held?:          string[]
+  /** Pending packages that are held by policy (held, required held, or a kernel package on a kernel-pinned node): never installed, so not "behind". */
+  heldPending?:   string[]
+  /** Packages `apt-get upgrade --with-new-pkgs` still keeps back, held ones excluded: a node with any is behind. */
+  keptBack?:      string[]
   /** apt's own simulation of the node upgrade (remote clusters). */
   preview?:       UpdatesNodePreview
   /** A one-node server with no cluster: no quorum or HA to check. */
   standalone?:    boolean
   /** Why this node gets `upgrade` although its policy default is `dist-upgrade` (holds or a pinned kernel seen). */
   upgradeNote?:   string
+  /** When this node was last read (ISO), and when its package lists were last refreshed by `apt update`. */
+  checkedAt?:     string
+  listsAt?:       string
   error?:         string
 }
 
@@ -97,6 +104,7 @@ export type UpdatesGuest = {
   pending:          UpdatesPkgChange[]
   rebootRequired:   boolean
   keptBack?:        string[]          // held, or kept back by `apt-get upgrade`: never installed by a run
+  phased?:          string[]          // the part of keptBack the distribution is rolling out in stages: this machine's turn has not come
   haManaged:        boolean
   snapshotCapable:  boolean
   docker:           'none' | 'auto' | 'manual'
@@ -112,6 +120,15 @@ export type UpdatesGuest = {
   lastBackup?:      { at: string; ok: boolean; thisGuest: boolean } | null
   /** Compose projects in the guest and their images (home cluster). */
   compose?:         UpdatesComposeProject[]
+  /** Stopped, and the policy lets a run start it, update it and shut it down again ("update while stopped"). */
+  stoppedUpdate?:   boolean
+  /** The policy says Updates must never start this guest. */
+  neverStart?:      boolean
+  /** The note the policy carries for this guest (why it is excluded, say). */
+  policyNote?:      string
+  /** When this guest was last read (ISO), and when its package lists were last refreshed by `apt update`. */
+  checkedAt?:       string
+  listsAt?:         string
   error?:           string
 }
 
@@ -133,9 +150,19 @@ export type UpdatesAppIssue = {
   /** A blocking issue keeps the update out of the plan until it is fixed (by hand, or by approving `fix`). */
   blocking: boolean
   fix?:     UpdatesAppFix
+  /** "Someone is using it right now" (Plex streams): the dialog offers to wait until it is idle. */
+  busy?:    boolean
+  /** With busy: refused while it holds, so only wait-for-idle is offered. */
+  idleOnly?: boolean
 }
 
-export type UpdatesAppNote = { version: string; url?: string; text: string }
+export type UpdatesAppNote = {
+  version: string; url?: string; text: string
+  /** A line of the notes talks about a breaking change, a migration or a deprecation. */
+  breaking?: boolean
+  /** Those lines, for the highlight. */
+  breakingLines?: string[]
+}
 
 export type UpdatesApp = {
   provider:       string            // provider id, e.g. "meshcentral"
@@ -152,11 +179,58 @@ export type UpdatesApp = {
   isSecurity:     boolean
   securityNote?:  string            // the line or advisory that made it a security update
   notes:          UpdatesAppNote[]  // release notes between installed and latest, newest first, trimmed
+  /** The page with the full release notes. */
+  notesUrl?:      string
+  /** An update is waiting but no release notes could be read for it: the dialog says "No changelog available" with the link. */
+  notesMissing?:  boolean
   issues:         UpdatesAppIssue[]
-  rollback:       string            // how to undo an update, in words
+  rollback:       string            // how to undo an update, in words (technical: the manual steps)
+  /** HyperProx puts the old version back by itself when the check after an update fails. */
+  autoRestore?:   boolean
+  /** The version HyperProx kept to go back to after its last update of this app, and when; null/absent: none kept. */
+  previous?:      { version: string | null; at: string } | null
   /** Send this id to approve the update to `latest` for one run; null when there is nothing to approve. */
   approvalId:     string | null
   error?:         string
+}
+
+// --- "Update this app": one app's plan, for the button wherever it appears --------------
+
+/** An app the inventory found, with the guest it is in and the Updates target id that selects it. */
+export type UpdatesAppEntry = {
+  vmid:            number
+  guestName:       string
+  node:            string
+  guestType:       'lxc' | 'qemu'
+  snapshotCapable: boolean
+  targetId:        string
+  updateAvailable: boolean
+  app:             UpdatesApp
+}
+
+/** What "Update <app> to <version>" will do, in words, and what to send to start it (POST /api/updates/jobs). */
+export type UpdatesAppPlan = {
+  app:      { provider: string; name: string; key: string; installed: string; latest: string | null; isSecurity: boolean; mode: UpdatesAppMode }
+  guest:    { vmid: number; name: string; node: string; type: 'lxc' | 'qemu' }
+  select:   string[]
+  approve:  string[]
+  planHash?: string
+  steps:    { action: string; words: string }[]
+  snapshot: { taken: boolean; words: string }
+  issues:   { message: string; blocking: boolean; fix?: UpdatesAppFix; busy?: boolean; idleOnly?: boolean }[]
+  notes:    UpdatesAppNote[]
+  notesUrl?: string
+  notesMissing?: boolean
+  /** The manual steps, for a "Technical details" fold. */
+  rollback: string
+  /** What happens if the check after the update fails, in plain words. */
+  rollbackWords: string
+  /** HyperProx puts the old version back by itself, and a "Roll back" button is offered when a kept version exists. */
+  autoRestore?: boolean
+  previous?: { version: string | null; at: string } | null
+  confirm:  string
+  canStart: boolean
+  blocked:  string | null
 }
 
 export type UpdatesInventory = { refreshedAt: string; nodes: UpdatesNode[]; guests: UpdatesGuest[]; cluster?: UpdatesClusterRef
@@ -360,6 +434,8 @@ export type UpdatesReport = {
   changed:       { target: string; packages: number }[]
   skipped:       { target: string; reason: string }[]
   rebootsPending: string[]
+  /** Machines a run left behind (or held by policy), with the packages and why. */
+  leftBehind?:   { target: string; heldByPolicy: string[]; keptBack: string[]; pending: string[] }[]
   /** A run of chosen targets: each item's outcome. */
   items?:        UpdatesItemOutcome[]
 }
@@ -378,6 +454,25 @@ export type UpdatesJob = {
   finishedAt?:  string | null
   steps:        UpdatesStep[]
 }
+
+/** What the Policy editor shows and changes (GET/PUT /api/updates/policy/editor). */
+export type UpdatesPolicyEditMeta = { by: string; at: string; summary: string }
+export type UpdatesPolicyEditor = {
+  path: string
+  /** Sent back with every change; a change made against an older file is refused. */
+  etag: string
+  guests: { vmid: number; excluded: boolean; note?: string; updateWhileStopped: boolean; neverStart: boolean }[]
+  nodes: { node: string; upgrade: 'upgrade' | 'dist-upgrade'; reboot: 'auto' | 'manual'; requireHolds: string[]; requirePin?: string; protected: boolean; explicit: boolean }[]
+  acceptedWarnings: string[]
+  schedule: { enabled: boolean; cron: string; windowHours: number }
+  edited: UpdatesPolicyEditMeta | null
+  history: UpdatesPolicyEditMeta[]
+}
+export type UpdatesPolicyOp =
+  | { kind: 'guest'; vmid: number; include?: boolean; note?: string | null; updateWhileStopped?: boolean; neverStart?: boolean }
+  | { kind: 'node'; node: string; upgrade?: 'upgrade' | 'dist-upgrade'; addHold?: string; removeHold?: string; requirePin?: string | null; protected?: boolean }
+  | { kind: 'warnings'; accepted: string[] }
+  | { kind: 'schedule'; enabled?: boolean; cron?: string; windowHours?: number }
 
 export type UpdatesPolicyStatus = {
   loaded:   boolean
@@ -443,8 +538,36 @@ export type UpdatesCheckCluster = {
   security:  number
 }
 
+/** One machine in a running check. `key` is `node:<name>` or `guest:<vmid>`. */
+export type UpdatesCheckProgressItem = {
+  key:     string
+  kind:    'node' | 'guest'
+  name:    string
+  /** waiting: nothing yet. refreshing: apt update (read-only). reading: working out what is pending. */
+  state:   'waiting' | 'refreshing' | 'reading' | 'done' | 'failed' | 'skipped'
+  /** Whether its package lists were refreshed (na: not applicable, e.g. a guest left alone or stopped). */
+  lists:   'todo' | 'doing' | 'done' | 'na'
+  /** When the current state began, for "taking longer than usual". */
+  since?:  string
+  packages?: number
+  security?: boolean
+  reason?:   string
+}
+
+/** Live progress of the running check, for the cluster it is reading now. */
+export type UpdatesCheckProgress = {
+  cluster:   UpdatesClusterRef
+  startedAt: string
+  /** What it is doing right now, in plain words. */
+  phase:     'listing' | 'refreshing' | 'reading'
+  note:      string
+  items:     UpdatesCheckProgressItem[]
+}
+
 export type UpdatesCheckStatus = {
   running:   boolean
+  /** Present only while a check runs. */
+  progress?: UpdatesCheckProgress | null
   lastRun:   string | null
   nextRun:   string | null
   clusters:  UpdatesCheckCluster[]
@@ -455,9 +578,71 @@ export type UpdatesCheckStatus = {
   manualAfter?: string | null
   /** A check is owed or about to run because an Updates job ended. */
   recheck?: boolean
+  /** HyperProx restarted while a check was running, so this check is the one that resumed. */
+  resumed?: boolean
 }
 
 export type UpdatesWsPayload =
   | { kind: 'job';  job: Omit<UpdatesJob, 'steps'> }
   | { kind: 'step'; jobId: string; step: UpdatesStep }
   | { kind: 'log';  jobId: string; stepId: string; line: string }
+  /** One machine was read again: the page replaces its row, so the lists follow a run as it goes. */
+  | { kind: 'machine'; cluster: string; node?: UpdatesNode; guest?: UpdatesGuest; refreshedAt: string }
+  /** The whole inventory was replaced (a read of everything finished). */
+  | { kind: 'inventory'; cluster: string; inventory: UpdatesInventory }
+
+// --- The Updates card inside a plug-in ----------------------------------------------------------------------
+
+/** One program on a plug-in's Updates card: updatable here (an entry the inventory found) or shown only. */
+export type UpdatesCardProgram = {
+  /** `update`: HyperProx can update it. `show`: it only shows the version and notes. */
+  kind:            'update' | 'show'
+  name:            string
+  where?:          string                // the guest, for programs HyperProx updates
+  installed:       string | null
+  latest:          string | null
+  updateAvailable: boolean
+  notes:           UpdatesAppNote[]
+  notesUrl:        string | null
+  /** Shown for `update` programs. */
+  ref?:            { vmid: number; provider: string; key: string }
+  /** Why it cannot be updated from here right now (a blocking issue), or null. */
+  blocked:         string | null
+  /** Its guest is excluded by the update policy: shown, never updated until it is included. */
+  excluded?:       boolean
+  /** The program says an update is waiting, but could not say which version (`show` programs). */
+  unknown?:        string
+  /** Shown for `show` programs: where to update it, why HyperProx does not, and a link when there is a page. */
+  updateWhere?:    string
+  why?:            string
+  updateUrl?:      string | null
+  updateLabel?:    string
+  error?:          string
+}
+
+export type UpdatesCard = {
+  plugin:       string
+  /** When the guests were last read (the inventory's own time). */
+  checkedAt:    string | null
+  programs:     UpdatesCardProgram[]
+  /** How many can be updated from here right now. */
+  updatable:    number
+  /** The ids "Update all in this plug-in" would run, for the plan. */
+  updateAll:    boolean
+}
+
+/** The plan for "Update all in this plug-in": every program with an update waiting, one at a time. */
+export type UpdatesAllPlan = {
+  plugin:   string
+  programs: { name: string; guest: string; installed: string; latest: string; notes: UpdatesAppNote[]; notesUrl?: string }[]
+  skipped:  { name: string; why: string }[]
+  /** Apps that could not be read (slow or failed), named; `retry` is the `provider:key` to ask again for just that one. */
+  problems?: { name: string; guest: string; why: string; retry: string }[]
+  select:   string[]
+  approve:  string[]
+  planHash?: string
+  snapshots: string
+  confirm:  string
+  canStart: boolean
+  blocked:  string | null
+}

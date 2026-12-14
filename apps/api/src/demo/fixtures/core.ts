@@ -23,13 +23,29 @@ const DEMO_GPU_GUESTS: Record<string, Array<{ vmid: number; name: string; type: 
   'pve-c': [{ vmid: 301, name: 'plex', type: 'lxc', status: 'running' }, { vmid: 303, name: 'unmanic', type: 'lxc', status: 'running' }],
 }
 
-function demoGpuLive(node: string, vendor: string) {
-  const blank = { engines: null, freqMHz: null, powerW: null, vramUsed: null, vramTotal: null, gttUsed: null, gttTotal: null, tempC: null, note: null }
-  if (vendor === 'intel') return { ...blank, kind: 'intel', busy: Math.round(wobble(34, 14, node + 'ib')), engines: { render: Math.round(wobble(12, 8, node + 'ir')), video: Math.round(wobble(34, 14, node + 'iv')), enhance: Math.round(wobble(4, 3, node + 'ie')) }, freqMHz: Math.round(wobble(900, 200, node + 'if')), powerW: +wobble(4.2, 1.2, node + 'ip').toFixed(1) }
-  if (vendor === 'amd') return { ...blank, kind: 'amd', busy: Math.round(wobble(9, 6, node + 'ab')), vramUsed: 402653184, vramTotal: 2147483648, gttUsed: 188743680, gttTotal: 7516192768, tempC: Math.round(wobble(52, 4, node + 'at')) }
-  return { ...blank, kind: 'nvidia', busy: Math.round(wobble(18, 8, 'gpu')), vramUsed: 3156213760, vramTotal: 12884901888, tempC: Math.round(wobble(48, 3, node + 'nt')) }
+function demoSeries(base: number, spread: number, seed: string): number[] {
+  return Array.from({ length: 30 }, (_, i) => Math.max(0, Math.round(wobble(base, spread, `${seed}${i}`) * 10) / 10))
 }
 
+function demoGpuLive(node: string, vendor: string) {
+  const blank = {
+    engines: null, freqMHz: null, powerW: null, vramUsed: null, vramTotal: null, gttUsed: null, gttTotal: null, tempC: null, note: null,
+    powerScope: null, powerLimitW: null, packageW: null, tempScope: null, memKind: 'shared', encPct: null, decPct: null, memClockMHz: null, fanPct: null,
+    pstate: null, throttle: null, pcie: null, encSessions: null, encFps: null, procs: null, history: null,
+  }
+  const proc = (pid: number, name: string, vmid: number, guest: string, mem: number | null, extra: object = {}) => ({ pid, name, vmid, guest, guestType: 'lxc', memBytes: mem, kind: null, sm: null, enc: null, dec: null, ...extra })
+  if (vendor === 'intel') return { ...blank, kind: 'intel', busy: Math.round(wobble(34, 14, node + 'ib')), engines: { render: Math.round(wobble(12, 8, node + 'ir')), video: Math.round(wobble(34, 14, node + 'iv')), enhance: Math.round(wobble(4, 3, node + 'ie')) }, freqMHz: Math.round(wobble(900, 200, node + 'if')), powerW: +wobble(4.2, 1.2, node + 'ip').toFixed(1),
+    powerScope: 'gpu', packageW: 9.6, tempC: 47, tempScope: 'package', procs: [proc(30211, 'ffmpeg', 203, 'immich', null)],
+    history: { load: demoSeries(34, 14, node + 'h1'), mem: [], temp: demoSeries(47, 3, node + 'h3'), power: demoSeries(4.2, 1.2, node + 'h4') } }
+  if (vendor === 'amd') return { ...blank, kind: 'amd', busy: Math.round(wobble(9, 6, node + 'ab')), vramUsed: 402653184, vramTotal: 2147483648, gttUsed: 188743680, gttTotal: 7516192768, tempC: Math.round(wobble(52, 4, node + 'at')),
+    memKind: 'vram', tempScope: 'gpu', powerW: 6.4, powerScope: 'package', packageW: 6.4, procs: [],
+    history: { load: demoSeries(9, 6, node + 'h1'), mem: demoSeries(19, 2, node + 'h2'), temp: demoSeries(52, 4, node + 'h3'), power: demoSeries(6.4, 2, node + 'h4') } }
+  return { ...blank, kind: 'nvidia', busy: Math.round(wobble(18, 8, 'gpu')), vramUsed: 3156213760, vramTotal: 12884901888, tempC: Math.round(wobble(48, 3, node + 'nt')),
+    memKind: 'vram', tempScope: 'gpu', powerW: 41.3, powerScope: 'gpu', powerLimitW: 170, encPct: 22, decPct: 9, freqMHz: 1807, memClockMHz: 7300, fanPct: 34,
+    pstate: 'working (P2)', throttle: null, pcie: { gen: 4, width: 16, maxGen: 4, maxWidth: 16 }, encSessions: 2, encFps: 48,
+    procs: [proc(41822, 'Plex Transcoder', 301, 'plex', 1930485760, { kind: 'graphics', enc: 22, dec: 9 }), proc(52210, 'ffmpeg', 303, 'unmanic', 1226833920, { kind: 'compute', enc: 0, dec: 0, sm: 7 })],
+    history: { load: demoSeries(18, 8, 'h1'), mem: demoSeries(24, 3, 'h2'), temp: demoSeries(48, 3, 'h3'), power: demoSeries(41, 10, 'h4') } }
+}
 export function gpuStatus() {
   return NODES.map(n => ({
     node: n.node, reachable: true, port: n.gpu?.vendor === 'nvidia' ? 9835 : n.gpu?.vendor === 'intel' ? 8081 : 9100, install: null,
@@ -105,6 +121,37 @@ function summary() {
     nodes: pveNodes(), vms: pveGuests(), ceph: cephStatus(), osds: cephOsds(), ha: pveHa(), storage: pveStorage('pve-a'),
     gpu: gpuFull(), clusterName: CLUSTER_NAME, cluster: clusterTotals(),
     services: { npm: { total: 14, enabled: 14, disabled: 0, online: 14, ssl: 14, expiring: 1, expired: 0, state: 'connected', connected: true, url: `https://proxy.${DOMAIN}` } },
+  }
+}
+
+/** Invented numbers for the demo's Space tab: a pool draining after a clear-out, a bin, a pool that fills in about five weeks. */
+function spaceDemo() {
+  const now = Date.now(); const TB = 1024 ** 4; const GB = 1024 ** 3
+  const src = { ok: true, at: now }
+  return {
+    readAt: now, ratios: { nearfull: 0.85, backfillfull: 0.9, full: 0.95 },
+    pools: [
+      { id: 1, name: 'media', kind: 'cephfs', size: 1, stored: 14.2 * TB, used: 14.2 * TB, maxAvail: 3.1 * TB, percentUsed: 82, noReplicas: true, deviceClass: 'hdd', fullest: { name: 'osd.4', percent: 83.5 },
+        sentence: 'The fullest hdd disk, osd.4, is at 84%. Ceph warns at 85%, stops moving data onto a disk at 90% and refuses writes at 95%.', level: 'near',
+        trend: { perDay: 90 * GB, perDayLow: 40 * GB, perDayHigh: 160 * GB, daysToFull: 35, daysToFullSoon: 19, daysToFullLate: 78, days: 14, spark: [14, 14.1, 14.1, 14.2, 14.3, 14.3, 14.4, 14.5, 14.5, 14.6, 14.7, 14.8, 14.8, 14.9, 15, 15, 15.1, 15.2, 15.2, 15.3, 15.3, 15.2, 14.9, 14.5, 14.3, 14.2, 14.2, 14.2] },
+      },
+      { id: 2, name: 'fast', kind: 'rbd', size: 3, stored: 0.9 * TB, used: 2.7 * TB, maxAvail: 2.4 * TB, percentUsed: 53, noReplicas: false, deviceClass: 'ssd', fullest: { name: 'osd.1', percent: 55 },
+        sentence: 'The fullest ssd disk, osd.1, is at 55%. Ceph warns at 85%, stops moving data onto a disk at 90% and refuses writes at 95%.', level: 'ok', trend: null },
+    ],
+    purge: [{ fs: 'media', pendingBytes: 640 * GB, strays: 0, queued: 820, opsRunning: 300, draining: true, bytesPerSec: 700e6, etaSeconds: 900, progress: 38, stalled: false }],
+    trash: [],
+    bins: [{ id: '0123456789', path: '/media/.recyclebin', apps: [{ app: 'Sonarr', cleanupDays: 1 }, { app: 'Radarr', cleanupDays: 1 }], status: 'ok', bytes: 64 * GB, files: 212, oldest: now - 20 * 3600_000,
+      itemCount: 3, more: false, odd: false, items: [], canEmpty: true, why: null, listing: '0123456789abcdef01234567', readAt: now }],
+    binsOff: ['Lidarr'],
+    foldersError: null,
+    folders: [{ mount: '/mnt/media', bytes: 14.2 * TB, files: 410_000, folders: [
+      { path: '/mnt/media/Series', name: 'Series', bytes: 7.1 * TB, files: 200_000, share: 0.5, children: [{ path: '/mnt/media/Series/Example Show', name: 'Example Show', bytes: 1.2 * TB, files: 900, share: 0.08, children: [] }] },
+      { path: '/mnt/media/Movies', name: 'Movies', bytes: 5.0 * TB, files: 3000, share: 0.35, children: [] }, { path: '/mnt/media/Music', name: 'Music', bytes: 1.4 * TB, files: 90_000, share: 0.1, children: [] }] }],
+    images: [{ pool: 'fast', name: 'vm-110-disk-0', provisioned: 200 * GB, snapshots: 2, guest: { vmid: 110, name: 'web', type: 'qemu' } }],
+    activity: { pools: [{ name: 'media', readBps: 96e6, writeBps: 0, readIops: 43, writeIops: 49 }, { name: 'fast', readBps: 9e5, writeBps: 6e5, readIops: 46, writeIops: 60 }],
+      guests: [{ id: 'lxc/210', vmid: 210, name: 'media-server', readBps: 80e6, writeBps: 2e6 }], recovery: null },
+    problems: [{ id: 'fill:media', level: 'warn', title: 'media is on course to fill in about 5 weeks', detail: 'At the last 7 days\' rate (90 GB a day) it runs out of room.', action: { kind: 'open', section: 'folders' } }],
+    sources: { ceph: src, metrics: src, arr: src },
   }
 }
 
@@ -219,6 +266,7 @@ export const CORE: FixtureRoute[] = [
     intelGpu: [{ targets: ['10.0.0.12:8081'], labels: { node: 'pve-b' } }], nvidiaGpu: [{ targets: ['10.0.0.13:9835'], labels: { node: 'pve-c' } }],
     ceph: NODES.map(n => ({ targets: [`${n.ip}:9283`], labels: { node: n.node } })) }) },
   { path: '/api/storage/overview', get: () => ok(storageOverview()) },
+  { path: '/api/storage/space', get: () => ({ ...ok(spaceDemo()), canEmpty: false }) },
   { path: '/api/storage/vms-breakdown', get: () => ok(vmsBreakdown()) },
   { path: '/api/storage/ceph/status', get: () => ok(cephStatus()) },
   { path: '/api/storage/ceph/osds', get: () => ok(cephOsds()) },

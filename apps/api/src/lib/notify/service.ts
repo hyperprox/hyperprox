@@ -9,6 +9,7 @@
 //  out through here: views carry a mask, results carry a status and a code.
 // =============================================================================
 
+import { savedPublicUrl } from './public-url'
 import { unmarkPlain } from './render'
 import crypto from 'node:crypto'
 import dns from 'node:dns/promises'
@@ -71,6 +72,8 @@ export interface ChannelView {
 export interface DeliveryView {
   id: string; channelId: string; type: string; severity: Severity; title: string; status: string; attempts: number
   httpStatus: number | null; errorCode: string | null; createdAt: string; sentAt: string | null; text: string
+  /** The message as sent (its lines; never a webhook URL or a secret: the stored payload is already scrubbed). */
+  body: string
 }
 
 export interface NotifyServiceDeps {
@@ -98,6 +101,9 @@ export function publicUrlFrom(env: Env): string | undefined {
   } catch { return undefined }
 }
 
+/** The address messages link to: the one saved in Settings, else the install's HYPERPROX_PUBLIC_URL. */
+export function effectivePublicUrl(env: Env, saved: string | undefined): string | undefined { return saved ?? publicUrlFrom(env) }
+
 /** Whether a URL's host is (or resolves to) a private or loopback address. */
 export async function resolvesPrivate(url: string): Promise<boolean> {
   const h = new URL(url).hostname.replace(/^\[|\]$/g, '')
@@ -124,7 +130,8 @@ export class NotifyService {
   }
 
   private env(): Env { return this.d.env ?? process.env }
-  private publicUrl(): string | undefined { return this.d.publicUrl ? this.d.publicUrl() : publicUrlFrom(this.env()) }
+  // The address saved in Settings wins; the install's HYPERPROX_PUBLIC_URL is the default until one is saved, so it can always be changed from the page.
+  private publicUrl(): string | undefined { return this.d.publicUrl ? this.d.publicUrl() : effectivePublicUrl(this.env(), savedPublicUrl()) }
   private now(): Date { return this.d.now?.() ?? new Date() }
   private log(m: string): void { this.d.log?.(`[notify] ${m}`) }
   /** A problem on a timer is logged once until it changes, so a down database is one line, not one every five seconds. */
@@ -446,6 +453,7 @@ export class NotifyService {
   async deliveries(channelId: string | undefined, limit = 50): Promise<DeliveryView[]> {
     return (await this.d.store.listOutbox({ channelId, limit: Math.min(Math.max(1, limit), 200) })).map(r => ({
       id: r.id, channelId: r.channelId, type: r.type, severity: r.severity, title: unmarkPlain(r.payload?.title ?? ''), status: r.status,
+      body: unmarkPlain(Array.isArray(r.payload?.lines) ? r.payload.lines.join('\n') : ''),
       attempts: r.attempts, httpStatus: r.httpStatus, errorCode: r.errorCode, createdAt: r.createdAt.toISOString(), sentAt: iso(r.sentAt),
       text: r.status === 'sent' ? describeResult({ ok: true, status: r.httpStatus ?? undefined })
         : r.status === 'failed' ? describeResult({ ok: false, status: r.httpStatus ?? undefined, code: r.errorCode ?? undefined })

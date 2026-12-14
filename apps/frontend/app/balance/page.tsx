@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useRetryWhile, RETRY_NOTE } from '@/lib/retry'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { Page, HudHeader, Panel, Details } from '@/components/visual/kit'
@@ -26,6 +27,7 @@ import { LoadColumns, PlanView, PlanProgress } from '@/components/placement/bala
 import { MoveDialog } from '@/components/placement/MoveDialog'
 import { PlanDialog } from '@/components/placement/PlanDialog'
 import { AutoPanel } from '@/components/placement/AutoPanel'
+import { PinControl } from '@/components/placement/PinControl'
 import { quietWords, when } from '@/components/placement/logic'
 import { GOAL_WORD, afterOf, orderNodes, planChoices, scoreTone, autoWords } from '@/components/placement/balance-logic'
 import type { Advice, BalanceGoal, BalanceView, MapView, MoveRecord, PlanRecord } from '@/components/placement/types'
@@ -64,6 +66,8 @@ export default function BalancePage() {
     if (a.ok && a.body) setAdvice(a.body.data)
   }, [])
   useEffect(() => { void loadBalance(goal) }, [goal, loadBalance])
+  // The cluster read failed and there is nothing to show: keep trying, and say so.
+  useRetryWhile(!!error && !view, () => loadBalance(goal))
   useEffect(() => { void loadRest(); void loadAdvice() }, [loadRest, loadAdvice])
 
   // While a plan runs, follow it; reload everything when it ends.
@@ -135,7 +139,7 @@ export default function BalancePage() {
         </div>
       </HudHeader>
 
-      {error && <Note tone="warn">{error}</Note>}
+      {error && <Note tone="warn">{error}{!view ? ` ${RETRY_NOTE}` : ''}</Note>}
       {note && <Note tone="info">{note}</Note>}
       {view && view.unread.length > 0 && <Note tone="warn">Not read: {view.unread.join('; ')}. Anything that depends on it is left out, never guessed.</Note>}
 
@@ -191,6 +195,7 @@ export default function BalancePage() {
                   <Btn small onClick={() => setPick(null)}>Close</Btn>
                 </div>
                 <WhyHere g={g} />
+                <PinControl key={g.sid + JSON.stringify(map.settings.pins?.[g.sid] ?? null)} type={g.type} vmid={g.vmid} node={g.node} nodes={map.map.nodes.map(n => n.node)} pin={map.settings.pins?.[g.sid]} admin={admin} onSaved={() => { void loadRest(); void loadBalance(goal) }} />
                 {lastMove && <p className="text-sm" style={{ color: 'var(--text-soft)' }}>Last time this moved: {lastMove.fromNode} → {lastMove.toNode || '?'}, {lastMove.status === 'done' ? 'it went fine' : 'it failed'}. {lastMove.corosync ? '' : 'Corosync around it was not checked.'}</p>}
                 {needsCheck && admin && <Btn small disabled={busy} onClick={checkPaths}>Check paths and devices on the nodes</Btn>}
                 <TargetList g={g} action={node => {

@@ -31,6 +31,8 @@ Each channel has:
   Media covers Plex: new in the library (`plex.added`), sent only when the Plex plug-in's "Tell me when something new
   is added" switch is on, and the Arr Stack's daily give-up summary (`arr.gaveup`), sent only when a "give up after X
   tries" rule is on and gave up on something. Both are ordinary messages, so the channel must be set to everything.
+  The Plex plug-in's identity check (`plex.identity`) sends a warning when plex.tv no longer lists your server as a server
+  (two bad looks, five minutes apart), and an ordinary message when it does again.
   Cluster health is Prometheus's alerts (`alert.firing`, `alert.resolved`): one message when an alert
   starts, one when it clears, and one if Prometheus stops answering for 5 minutes. See
   [Storage and Monitoring](features/storage-and-monitoring.md#storage-and-monitoring) for the rules and the not-forwarded list.
@@ -89,8 +91,9 @@ opaque strings, and bare IP addresses (IPv4 and IPv6) and `host:port` are replac
 
 ## Links
 
-Set `HYPERPROX_PUBLIC_URL` in `.env` to the address you open HyperProx at. Messages then link to the page
-that shows the problem; without it they say which page to open.
+Save the address you open HyperProx at in Settings → Notifications ("Link in messages"; it is suggested from the
+address you are using). Messages then link to the page that shows the problem; without it they say which page to
+open. An install that sets `HYPERPROX_PUBLIC_URL` in `.env` keeps using that, and it cannot be changed from the page.
 
 ## Generic webhook payload (version 1)
 

@@ -20,9 +20,13 @@ import { InstallWizard, type WizardRecipe } from '@/components/catalogue/Install
 import { matchesSearch } from '@/components/catalogue/search'
 import { RecipeBrowser } from '@/components/catalogue/RecipeBrowser'
 import { Page, HudHeader, Panel, Pill, Tiles, styles } from '@/components/visual/kit'
+import { RunningInstalls } from '@/components/catalogue/RunningInstalls'
 import { RunSteps, HORIZONTAL_MAX } from '@/components/visual/RunSteps'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { pointNetworkSteps } from '@/components/plugins/dns-blocker/logic'
+import { TemplateSections } from '@/components/catalogue/TemplateSections'
+import { RequestButton } from '@/components/catalogue/RequestButton'
+import { byDemand, requestFor, usePluginRequests } from '@/lib/plugin-requests'
 
 const ACCENT = 'var(--accent)'
 const BORDER = 'var(--border)'
@@ -54,7 +58,7 @@ interface Job {
 
 /** Category names, matching the API's labels; the API's own label wins when it sends one. */
 const CATEGORY_LABEL: Record<string, string> = {
-  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', web: 'Web hosting',
+  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', web: 'Web hosting', identity: 'Sign-in',
 }
 const categoryLabel = (r: { category: string; categoryLabel?: string }) => r.categoryLabel ?? CATEGORY_LABEL[r.category] ?? r.category
 
@@ -78,6 +82,7 @@ export default function CataloguePage() {
   const [category, setCategory] = useState<string>('all')
   const [query, setQuery] = useState('')
   const [cleaning, setCleaning] = useState(false)
+  const requests = usePluginRequests()
   // Arr Stacks whose Seerr waits for a Plex server, and the one being finished.
   const [seerrJobs, setSeerrJobs] = useState<Array<{ jobId: string; vmid?: number; node?: string; ip?: string }>>([])
   const [finishing, setFinishing] = useState<string | null>(null)
@@ -178,7 +183,8 @@ export default function CataloguePage() {
   const loginCount = nodes.filter(n => n.hasLogin).length
   const configured = recipes.filter(r => r.installedAt || (running?.[r.id]?.length ?? 0) > 0).length
   const unfinished = leftovers.filter(l => l.jobId !== job?.jobId)
-  const shown = recipes.filter(r => matchesSearch(r, query))
+  // Most requested first inside each category (see Request a plug-in).
+  const shown = byDemand(recipes.filter(r => matchesSearch(r, query)), r => (r.info?.plugin ? 0 : requestFor(requests?.requests ?? [], r.id, r.name)?.votes ?? 0))
 
   return (
     <Page>
@@ -193,7 +199,7 @@ export default function CataloguePage() {
         ]}
         actions={<div className={styles.row} style={{ gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className={styles.btn} onClick={() => void detect(true)} disabled={detectState === 'loading'}>{detectState === 'loading' ? 'Looking for running apps…' : 'Look again'}</button>
-          <Link href="/catalogue/settings" className={styles.btn} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>Container ID rule →</Link>
+          <Link href="/settings/naming" className={styles.btn} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>Naming &amp; addresses →</Link>
         </div>}>
         <p style={{ margin: 0, maxWidth: 680, fontSize: 15, lineHeight: 1.6, color: 'var(--text-soft)' }}>
           HyperProx talks to things you already run. This is for the ones you do not. Each install walks you through
@@ -207,6 +213,8 @@ export default function CataloguePage() {
           <button onClick={() => setNotice(null)} className={`${styles.btn} ${styles.btnGhost}`}>dismiss</button>
         </div>
       )}
+
+      <RunningInstalls recipeName={id => recipes.find(r => r.id === id)?.name ?? id} skipId={job?.jobId} onChange={() => void load()} />
 
       {/* ── Node logins. Nothing installs without one, so it leads. ────────── */}
       <Panel title="Node logins" sub={canInstall ? 'ready to install' : 'needed before any install'}
@@ -322,6 +330,19 @@ export default function CataloguePage() {
               </div>
             )
           })()}
+          {job.status === 'completed' && recipes.find(r => r.id === job.recipeId)?.ssoApp && (() => {
+            const r = recipes.find(x => x.id === job.recipeId)!
+            return (
+              <div className={styles.callout} style={{ marginBottom: 12 }}>
+                <a href={`/plugins/${r.ssoApp}`} className={`${styles.btn} ${styles.btnGhost}`} style={{ display: 'inline-flex', textDecoration: 'none' }}>
+                  Use as HyperProx&apos;s sign-in →
+                </a>
+                <small style={{ display: 'block', marginTop: 8, color: 'var(--text-dim)' }}>
+                  This opens the {r.name} plug-in, where the owner turns it on with the master password. Turning this on never unlocks the vault: the owner account still works as the break-glass sign-in.
+                </small>
+              </div>
+            )
+          })()}
           {(job.status === 'failed' || job.status === 'interrupted') && job.created && !job.removed && (
             <div className={styles.row} style={{ gap: 12, marginBottom: 12 }}>
               <button onClick={() => void cleanup(job)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
@@ -368,7 +389,7 @@ export default function CataloguePage() {
 
       {/* ── Unfinished installs, kept across restarts ─────────────────────── */}
       {unfinished.length > 0 && (
-        <Panel title="Unfinished installs" sub={`${unfinished.length} left behind`}>
+        <Panel title="Half-installed: remove, then install again" sub={`${unfinished.length} left behind`}>
           <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-muted)' }}>
             These failed, or were cut off when HyperProx restarted, and may have left a container. Removing one deletes only the
             container that install created; HyperProx checks its mark first.
@@ -378,7 +399,7 @@ export default function CataloguePage() {
               <li key={l.jobId} className={styles.guest} style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
                 <div>
                   <b>CT {l.vmid} · {l.node}</b>
-                  <small>{recipes.find(r => r.id === l.recipeId)?.name ?? l.recipeId} · {l.status === 'interrupted' ? 'interrupted by a restart' : 'failed'}</small>
+                  <small>{recipes.find(r => r.id === l.recipeId)?.name ?? l.recipeId} · {l.status === 'interrupted' ? 'interrupted by a restart' : 'failed'}{l.error ? ` - ${l.error}` : ''}</small>
                 </div>
                 <button onClick={() => void cleanup(l)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
                   Remove CT {l.vmid}
@@ -401,7 +422,9 @@ export default function CataloguePage() {
         {query.trim() && shown.length === 0 && <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--text-dim)' }}>Nothing matches &ldquo;{query.trim()}&rdquo;. Try a plainer word, or clear the search.</p>}
       </div>
       <RecipeBrowser recipes={recipes} running={running} detectState={detectState} filter={category} onFilter={setCategory}
-        shown={shown} categoryLabel={categoryLabel} where={where} canInstall={canInstall} installing={job?.status === 'running'} onInstall={install} />
+        shown={shown} categoryLabel={categoryLabel} where={where} canInstall={canInstall} installing={job?.status === 'running'} onInstall={install}
+        extra={r => r.info?.plugin ? null : <RequestButton view={requests} id={r.id} app={r.name} />} />
+      <TemplateSections />
     </Page>
   )
 }

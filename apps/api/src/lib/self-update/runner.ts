@@ -59,6 +59,14 @@ export function upstreamAllowed(url: string, allowInsecure: boolean): boolean {
 }
 
 /** Which of build/migrate/restart a deploy.sh "→ ..." line belongs to; null for any other line. */
+/**
+ * A deploy.sh this updater can follow: it migrates the database, and it restarts the API itself or hands the
+ * switch to bin/hyperprox-release (zero-downtime deploys moved the restart there).
+ */
+export function deployScriptKnown(text: string): boolean {
+  return /prisma migrate deploy/.test(text) && (/systemctl restart hyperprox-api/.test(text) || /hyperprox-release/.test(text))
+}
+
 export function deployPhase(line: string): 'build' | 'migrate' | 'restart' | null {
   const m = /^\s*→\s+(.*)$/.exec(line)
   if (!m) return null
@@ -161,8 +169,8 @@ export async function runUpdate(job: UpdateJob, d: RunnerDeps): Promise<UpdateSt
 
     // --- 3 fetch, verify, stage, check out -----------------------------------------------------
     current = 'fetch'; setStep('fetch', 'running')
-    const tag = job.target.channel === 'stable' ? tagName(job.target.ref) : null
-    if (job.target.channel === 'stable' && !tag) throw new StepFailure('fetch', `"${job.target.ref}" is not a release tag.`)
+    const tag = job.target.channel !== 'alpha' ? tagName(job.target.ref) : null
+    if (job.target.channel !== 'alpha' && !tag) throw new StepFailure('fetch', `"${job.target.ref}" is not a release tag.`)
     const branch = job.target.channel === 'alpha' ? job.target.ref : 'main'
     if (!/^[A-Za-z0-9._\/-]{1,100}$/.test(branch) || branch.includes('..')) throw new StepFailure('fetch', `"${branch}" is not a branch name.`)
     const refspecs = [`+refs/heads/${branch}:${REF_NS}/heads/${branch}`]
@@ -199,7 +207,7 @@ export async function runUpdate(job: UpdateJob, d: RunnerDeps): Promise<UpdateSt
         say(`  ${tag}: signature verified against the trusted keys`)
       }
     } else {
-      if (job.requireSigned) throw new StepFailure('fetch', 'The alpha channel follows unsigned commits on main, and this install requires signed releases. Switch to the stable channel or turn the setting off.')
+      if (job.requireSigned) throw new StepFailure('fetch', 'The developer "track main" channel follows unsigned commits on main, and this install requires signed releases. Switch to the stable or beta channel or turn the setting off.')
       const tip = await revParse(`${REF_NS}/heads/${branch}`)
       if (!tip) throw new StepFailure('fetch', `${branch} was not found at ${fetchedFrom}.`)
       const anc = await git('fetch', ['merge-base', '--is-ancestor', job.target.sha, tip], { quiet: true, ok: [0, 1, 128] })
@@ -214,7 +222,7 @@ export async function runUpdate(job: UpdateJob, d: RunnerDeps): Promise<UpdateSt
       const missing = REQUIRED_FILES.filter(f => !fs.existsSync(path.join(staging, f)))
       if (missing.length) throw new StepFailure('fetch', `The new version is missing ${missing.join(', ')}; it was not installed.`)
       const deploy = fs.readFileSync(path.join(staging, 'deploy.sh'), 'utf8')
-      if (!/prisma migrate deploy/.test(deploy) || !/systemctl restart hyperprox-api/.test(deploy)) throw new StepFailure('fetch', 'The new version\'s deploy.sh is not one this updater knows how to follow; it was not installed.')
+      if (!deployScriptKnown(deploy)) throw new StepFailure('fetch', 'The new version\'s deploy.sh is not one this updater knows how to follow; it was not installed.')
       try { stagedVersion = JSON.parse(fs.readFileSync(path.join(staging, 'package.json'), 'utf8')).version ?? null } catch { stagedVersion = null }
     } finally {
       await git('fetch', ['worktree', 'remove', '--force', staging], { quiet: true, ok: [0, 1, 128] }).catch(() => undefined)
@@ -227,7 +235,7 @@ export async function runUpdate(job: UpdateJob, d: RunnerDeps): Promise<UpdateSt
     const fwd = await git('fetch', ['merge-base', '--is-ancestor', job.from.sha, job.target.sha], { quiet: true, ok: [0, 1, 128] })
     if (fwd.code !== 0) {
       if (!job.allowUnrelated || job.how === 'auto') throw new StepFailure('fetch', `${short(job.target.sha)} does not contain the installed ${short(job.from.sha)}: it is older, or from other history. Refused, so nothing was changed.`)
-      say(`! ${short(job.target.sha)} does not contain the installed ${short(job.from.sha)}; going ahead because ${job.by} confirmed it.`)
+      say(`! ${short(job.target.sha)} does not contain the installed ${short(job.from.sha)}; going ahead: ${job.by} started this update, and upstream rewrote its history (checked out by id, nothing merged).`)
     }
     const added = (await git('fetch', ['diff', '--name-only', '--diff-filter=A', job.from.sha, job.target.sha, '--', MIGRATIONS], { quiet: true, ok: [0, 128] })).stdout
     newMigrations = added.split('\n').filter(l => /\/migration\.sql$/.test(l)).length

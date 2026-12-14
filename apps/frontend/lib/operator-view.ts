@@ -5,7 +5,7 @@ import type { FixProposal } from '@/lib/ai-panel'
 export type Tier = 'local' | 'haiku' | 'sonnet' | 'opus'
 export const TIERS: Tier[] = ['local', 'haiku', 'sonnet', 'opus']
 
-export interface TierStatus { tier: Tier; enabled: boolean; model: string; cloud: boolean; configured: boolean; missing: string; ready: boolean }
+export interface TierStatus { tier: Tier; enabled: boolean; model: string; cloud: boolean; configured: boolean; missing: string; ready: boolean; health?: { state: 'ready' | 'loading' | 'not_running' | 'offline' | 'unconfigured'; detail: string; word: string } }
 export interface ChainStep { tier: Tier; model: string; outcome: 'answered' | 'error' | 'skipped'; confidence?: string; note?: string; costUsd?: number }
 export interface Spend { month: string; monthUsd: number; capUsd: number }
 
@@ -25,7 +25,7 @@ export function usedSentence(u: Used | undefined): string {
 export type OperatorResult =
   | { status: 'answered'; answer: string; tier: Tier; model: string; confidence: string; chain: ChainStep[]; notes: string[]; costUsd: number; redacted: boolean; localOnly: boolean; used?: Used; drafted?: { id: string; title: string }; proposals?: FixProposal[]; spend?: Spend }
   | { status: 'needs_approval'; tier: 'opus'; model: string; reason: string; promptPreview: string; approvalToken: string; chain: ChainStep[]; notes: string[]; partial?: { answer: string; tier: Tier; confidence: string } }
-  | { status: 'refused'; code: string; message: string; chain: ChainStep[]; notes: string[]; retryWith?: Tier }
+  | { status: 'refused'; code: string; message: string; chain: ChainStep[]; notes: string[]; retryWith?: Tier; fix?: { label: string; href: string } }
 
 export const tierWord = (t: Tier): string => (t === 'local' ? 'Local model' : t[0].toUpperCase() + t.slice(1))
 
@@ -38,7 +38,11 @@ export const TIER_BLURB: Record<Tier, string> = {
 
 export type LadderState = 'ready' | 'needs-setup' | 'off'
 export const ladderState = (t: TierStatus): LadderState => (!t.enabled ? 'off' : t.configured ? 'ready' : 'needs-setup')
+/** The local model's one-line state for the panel chip and the settings page. Empty for any other tier or before it is known. */
+export const localHealthLine = (t: TierStatus | undefined): string =>
+  t?.tier === 'local' && t.enabled && t.health ? `Local model: ${t.health.word}` : t?.tier === 'local' && t.enabled === false ? 'Local model: turned off' : ''
 export const ladderWord = (t: TierStatus): string =>
+  t.tier === 'local' && t.enabled && t.health && t.health.state !== 'ready' ? `Local model: ${t.health.word}` :
   ladderState(t) === 'ready' ? 'Ready' : ladderState(t) === 'off' ? 'Turned off' : `Needs ${t.missing || 'setup'}`
 
 export const usd = (n: number): string => `$${(Number.isFinite(n) ? n : 0).toFixed(n > 0 && n < 0.1 ? 4 : 2)}`
@@ -63,3 +67,50 @@ export const chainText = (c: ChainStep[]): string =>
 
 /** The topics box is one per line or comma separated. */
 export const parseTopics = (text: string): string[] => [...new Set(text.split(/[\n,]+/).map(t => t.trim()).filter(Boolean))]
+
+// ── the local model's controls (the panel chip and the settings page) ───────────────────────────────
+
+export interface LocalStatus {
+  state: 'ready' | 'loading' | 'starting' | 'not_running' | 'offline' | 'unconfigured'
+  word: string
+  detail: string
+  kind: 'llama-server' | 'ollama' | null
+  canStart: boolean
+  canStop: boolean
+  why: string
+  mode: 'gpu' | 'cpu' | null
+  loading: { elapsedS: number; expectedS: number | null } | null
+  autoUnloadMin: number
+  unloadInMin: number | null
+  setup: { model: string; sizeGb: number; note: string; href: string } | null
+  pluginHref: string
+}
+
+/** What the chip says and offers for each state. `action` is the one button it shows. */
+export function localChip(l: LocalStatus | null): { text: string; action: 'start' | 'stop' | 'plugin' | 'setup' | 'none'; busy: boolean } {
+  if (!l) return { text: '', action: 'none', busy: false }
+  switch (l.state) {
+    case 'ready': return {
+      text: `Local model: ready${l.mode === 'cpu' ? ' (on the CPU)' : ''}${l.unloadInMin !== null ? `. Unloads after ${l.autoUnloadMin} min idle (in about ${l.unloadInMin} min)` : ''}`,
+      action: l.canStop ? 'stop' : 'none', busy: false }
+    case 'starting': case 'loading': return { text: `Local model: loading${loadingProgress(l.loading)}`, action: 'none', busy: true }
+    case 'not_running': return { text: 'Local model: not running', action: l.canStart ? 'start' : 'plugin', busy: false }
+    case 'unconfigured': return { text: 'Local model: not set up', action: 'setup', busy: false }
+    default: return { text: 'Local model: server offline', action: 'plugin', busy: false }
+  }
+}
+
+/** " (42 s of about 90 s)" or " (42 s)" or "". */
+export function loadingProgress(p: LocalStatus['loading']): string {
+  if (!p) return ''
+  const t = (s: number) => (s >= 90 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`)
+  return p.expectedS ? ` (${t(p.elapsedS)} of about ${t(p.expectedS)})` : ` (${t(p.elapsedS)})`
+}
+
+/** A refused start that offers ways out: which buttons to draw. */
+export interface StartRefusal { message: string; options: Array<'cpu' | 'anyway'> }
+export function startRefusal(code: string | undefined, error: string | undefined, body: any): StartRefusal | null {
+  if (code !== 'gpu_tight' && code !== 'no_memory') return null
+  const options = (Array.isArray(body?.options) ? body.options : []).filter((o: unknown): o is 'cpu' | 'anyway' => o === 'cpu' || o === 'anyway')
+  return { message: error ?? 'Loading the local model now would squeeze something else.', options }
+}

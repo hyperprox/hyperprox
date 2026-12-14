@@ -13,7 +13,7 @@ const HOME = { id: 'home', name: 'Home cluster', kind: 'home' as const }
 const REMOTE = { id: 'c0123456789', name: "Remote server 10.0.0.9", kind: 'remote' as const }
 const HOME_YAML = 'nodes:\n  node-a: { upgrade: upgrade, require_holds: [proxmox-default-kernel] }\ncheck:\n  cron: "30 6 * * *"\n  reminder_days: 7\n'
 
-function setup(opts: { yaml?: string; unlocked?: boolean; active?: boolean } = {}) {
+function setup(opts: { yaml?: string; unlocked?: boolean; active?: boolean; markBusy?: (on: boolean) => void; seed?: (s: MemoryCheckState) => void } = {}) {
   const file: PolicyLoad = { loaded: true, path: '/t', policy: parsePolicy(opts.yaml ?? HOME_YAML) }
   const home = new FakeCluster({
     nodes: [homeNode('node-a', { holds: ['proxmox-default-kernel'], pending: [homePkg('curl', '8.1-2', '8.1-1')] })],
@@ -27,6 +27,7 @@ function setup(opts: { yaml?: string; unlocked?: boolean; active?: boolean } = {
   ]
   const sent: any[] = []
   const state = new MemoryCheckState()
+  opts.seed?.(state)
   let now = new Date('2026-11-10T06:30:00Z')
   const slept: number[] = []
   const checker = new UpdatesChecker({
@@ -34,7 +35,7 @@ function setup(opts: { yaml?: string; unlocked?: boolean; active?: boolean } = {
     activeJob: async () => (opts.active ? { id: 'job1' } : null),
     isUnlocked: () => opts.unlocked ?? true,
     state, publish: async e => { sent.push(e) },
-    now: () => now, gapMs: 5, clusterGapMs: 7, sleep: async ms => { slept.push(ms) },
+    markBusy: opts.markBusy, now: () => now, gapMs: 5, clusterGapMs: 7, sleep: async ms => { slept.push(ms) },
   })
   return { checker, home, remote, sent, state, slept, setNow: (d: Date) => { now = d } }
 }
@@ -47,7 +48,7 @@ test('read-only: lists are refreshed and apt only simulates; nothing is installe
     assert.ok(!f.ran(/apt-get -y|apt-mark (un)?hold\b|proxmox-boot-tool kernel (un)?pin|systemctl reboot|dist-upgrade$|snapshot/), 'nothing changed')
     assert.ok(!f.cmds().some(c => c === 'guest:apt' || c.startsWith('snapshot ')))
   }
-  assert.ok(home.ran(/apt-get -s .* upgrade 2>&1/) && !home.ran(/apt-get -s .* dist-upgrade/), 'the home node policy (upgrade only) decides what is simulated')
+  assert.ok(home.ran(/apt-get -s .* upgrade --with-new-pkgs 2>&1/) && !home.ran(/apt-get -s .* dist-upgrade/), 'the home node policy (upgrade only) decides what is simulated')
   assert.ok(remote.ran(/apt-get -s .* dist-upgrade/), 'the remote gets its own (dist-upgrade) policy')
   assert.deepEqual(remote.refused, [], 'every remote command passed the script guard')
 })
@@ -69,13 +70,13 @@ test('results per cluster: counts, kernel and reboot flags, held reported as hel
   assert.equal(h.result, 'ok')
   const hn = h.targets.find(t => t.kind === 'node')!
   assert.equal(hn.packages, 1)
-  assert.equal(hn.held, 1, 'the held kernel package is counted as held, not offered')
+  assert.equal(hn.held, 0, 'a held package is held by policy, not behind')
   assert.equal(h.targets.find(t => t.name === 'quiet'), undefined)
   const rn = r.targets.find(t => t.kind === 'node')!
   assert.equal(rn.packages, 4)
   assert.equal(rn.kernel, true)
   assert.equal(rn.rebootNeeded, true)
-  assert.equal(rn.held, 1)
+  assert.equal(rn.held, 0)
   assert.equal(r.available, 2)
   assert.equal(checker.summary(REMOTE.id)!.available, 2, 'stored for the Command center')
 })
@@ -164,7 +165,7 @@ test('the message: names and counts only — no versions, addresses or secrets; 
   assert.ok(!/token|password|secret/i.test(text))
   assert.match(text, /node pve1 3 packages \(kernel update, reboot needed\)/)
   assert.match(text, /kernel update, reboot needed/)
-  assert.match(text, /Home cluster \(home\): node node-a 1 package; container guest-201 1 package; 1 held or kept back, not offered\./)
+  assert.match(text, /Home cluster \(home\): node node-a 1 package; container guest-201 1 package./)
   assert.equal(m.link, '/updates')
   assert.equal(stripAddresses('reach https://pve1.example:8006 or 10.0.0.9:22 or fe80::1:2:3'), 'reach [link] or [address] or [address]')
 })
@@ -176,4 +177,23 @@ test('the event goes only to channels that take Updates events', () => {
   assert.equal(matches({ enabled: true, minSeverity: 'info', eventFilter: 'all' }, m), true)
   assert.equal(matches({ enabled: false, minSeverity: 'info', eventFilter: ['updates'] }, m), false)
   assert.equal(buildMessage([], false).lines!.length, 0)
+})
+
+test('a running check is busy work (a deploy waits for it) and is recorded as in progress until it ends', async () => {
+  const calls: boolean[] = []
+  let during: string | null | undefined
+  const { checker, state } = setup({ markBusy: on => { calls.push(on); if (on) during = 'marked' } })
+  const p = checker.run('manual')
+  assert.equal(state.load().inProgress ? 'recorded' : 'missing', 'recorded')
+  await p
+  assert.deepEqual(calls, [true, false]); assert.equal(during, 'marked')
+  assert.ok(!state.load().inProgress, 'cleared when it finishes')
+})
+
+test('a restart under a running check: the check is owed again and the page is told it resumed; the flag clears after', async () => {
+  const { checker, state } = setup({ seed: s => { const x = s.load(); x.inProgress = '2026-11-10T06:00:00Z'; s.save(x) } })
+  const before = checker.status()
+  assert.equal(before.resumed, true); assert.equal(before.recheck, true)
+  const after = await checker.run('manual')
+  assert.equal(after.resumed, undefined); assert.ok(!state.load().inProgress)
 })

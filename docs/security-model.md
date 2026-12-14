@@ -7,8 +7,8 @@ not protected, are in [docs/security.md](security.md).
   `127.0.0.1:8222` over TLS. The API does not start without it. Public sign-ups are off.
 - **One login.** You sign in with your vault account: email, master password and two-factor code.
 - **Locked by default.** After a reboot nothing is decrypted and every route except health and sign-in
-  answers `423`. Signing in unlocks it. It locks again after `VAULT_IDLE_LOCK_MINUTES` (default 30)
-  with no activity, or at once with **Lock now** or `hyperprox lock`.
+  answers `423`. Signing in unlocks it. It locks again after 30 minutes with no activity (the owner changes this in Settings, About; an install can also set
+  `VAULT_IDLE_LOCK_MINUTES`), or at once with **Lock now** or `hyperprox lock`.
 - **Secrets in memory only.** Credentials are read from the vault into memory on unlock and never
   written to disk. A small `hyperprox-keyholder` service holds the unlocked state so `deploy.sh` does
   not lock you out; restarting the keyholder, or rebooting, locks.
@@ -32,6 +32,7 @@ not protected, are in [docs/security.md](security.md).
   action is written to the audit log ("confirmed in page") before it runs, and nothing runs if that row cannot be
   written. Where a page already shows a preview with an Apply button, or asks you to type a name, that is the
   confirmation.
+- **Single sign-on** (OIDC or LDAP, off until the owner turns it on) makes a session that is not a vault session. It can never unlock HyperProx, reveal a secret, re-confirm, open the vault, users or API-token pages, change the sign-in settings, or write to the vault, and it is never above admin. Only the vault sign-in can do those, and it always works whatever a provider does. See [Single sign-on](features/sso.md).
 - **The master password** is asked for again (valid five minutes) only to reveal a stored secret (the Secrets page,
   Send, a guest config's secret value, a WireGuard device's private key, deleting a vault item) and to change who can
   sign in or what they may do (inviting, confirming or removing a person, changing a role, creating or revoking an API

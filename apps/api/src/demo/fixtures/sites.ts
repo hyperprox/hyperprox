@@ -110,12 +110,76 @@ const record = (s: DemoSite) => ({
   adminUrl: s.kind === 'wordpress' ? `https://${s.domain}/wp-admin/` : null, createdAt: Date.now() - 41 * DAY, owner: DEMO_OWNER.email,
 })
 
+
+// ---- Google search numbers (invented): the tiles, chart and lists under a site's visitor numbers ---------------------------
+const SEARCH_DAYS: Record<string, number> = { '28d': 28, '3m': 90, '16m': 480 }
+const SEARCH_BASE: Record<string, { clicks: number; ctr: number; pos: number }> = { 'demo-docs': { clicks: 46, ctr: 0.041, pos: 14.2 }, 'demo-blog': { clicks: 9, ctr: 0.028, pos: 22.6 } }
+const SEARCH_QUERIES: Record<string, Array<[string, number]>> = {
+  'demo-docs': [['proxmox dashboard', 100], ['proxmox backup manager', 74], ['homelab management tool', 63], ['manage proxmox from a browser', 52], ['proxmox update all nodes', 44], ['proxmox ceph health page', 37], ['best proxmox web ui', 30], ['homelab cluster monitoring', 26], ['proxmox restore guest to new id', 21], ['nginx proxy manager redirect', 17], ['self hosted cluster dashboard', 13], ['example project install', 9]],
+  'demo-blog': [['sourdough starter feeding schedule', 100], ['family bread recipe', 61], ['first snow photos', 40], ['easy weeknight dinners', 29], ['garden planning notes', 18]],
+}
+const SEARCH_PAGES: Record<string, Array<[string, number]>> = {
+  'demo-docs': [['/', 100], ['/install/', 58], ['/tour/', 41], ['/changelog/', 22], ['/security/', 15]],
+  'demo-blog': [['/', 100], ['/2026/11/first-snow/', 55], ['/recipes/bread/', 44], ['/about/', 12]],
+}
+const COUNTRIES: Array<[string, number]> = [['usa', 38], ['deu', 12], ['gbr', 10], ['can', 8], ['fra', 6], ['nld', 5], ['aus', 4], ['ind', 4], ['bra', 3], ['swe', 2]]
+const DEVICE_SHARE: Array<[string, number]> = [['DESKTOP', 0.62], ['MOBILE', 0.35], ['TABLET', 0.03]]
+
+function searchView(s: DemoSite, range: string) {
+  const days = SEARCH_DAYS[range] ?? 28
+  const base = SEARCH_BASE[s.id] ?? SEARCH_BASE['demo-blog']
+  const through = new Date(dayStart(Date.now()) - 3 * DAY)
+  const dayStr = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  const growth = (d: number) => 0.8 + 0.4 * ((480 - d) / 480)   // a slow climb over the 16 months
+  const row = (offset: number) => {
+    const ms = through.getTime() - offset * DAY, dow = new Date(ms).getUTCDay()
+    const clicks = Math.max(0, Math.round(base.clicks * growth(offset) * (dow === 0 || dow === 6 ? 0.7 : 1.05) * (0.75 + 0.5 * seeded(`${s.id}:sc:${offset}`))))
+    const impressions = Math.round(clicks / (base.ctr * (0.85 + 0.3 * seeded(`${s.id}:ct:${offset}`))))
+    return { day: dayStr(ms), clicks, impressions, ctr: clicks / Math.max(1, impressions), position: Math.round((base.pos + (seeded(`${s.id}:p:${offset}`) - 0.5) * 3) * 10) / 10 }
+  }
+  const sum = (rows: Array<ReturnType<typeof row>>) => {
+    const clicks = rows.reduce((a, r) => a + r.clicks, 0), impressions = rows.reduce((a, r) => a + r.impressions, 0)
+    return { clicks, impressions, ctr: clicks / Math.max(1, impressions), position: Math.round((rows.reduce((a, r) => a + r.position * r.impressions, 0) / Math.max(1, impressions)) * 10) / 10 }
+  }
+  const cur = Array.from({ length: days }, (_, i) => row(days - 1 - i))
+  const prev = Array.from({ length: days }, (_, i) => row(2 * days - 1 - i))
+  let series: Array<{ day: string } & ReturnType<typeof sum>> = cur.map(r => ({ day: r.day, clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position }))
+  let step: 'day' | 'week' = 'day'
+  if (days > 90) {
+    step = 'week'
+    const weeks = new Map<string, Array<ReturnType<typeof row>>>()
+    for (const r of cur) { const ms = Date.parse(`${r.day}T00:00:00Z`); const mon = dayStr(ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY); weeks.set(mon, [...(weeks.get(mon) ?? []), r]) }
+    series = [...weeks].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, rows]) => ({ day, ...sum(rows) }))
+  }
+  const totals = sum(cur)
+  const split = (rows: Array<[string, number]>, n: number, key: string) => {
+    const top = rows[0][1]
+    return rows.map(([k, w], i) => {
+      const clicks = Math.max(1, Math.round((totals.clicks * 0.34 * w) / (top * (1 + i * 0.35))))
+      const impressions = Math.round(clicks / (base.ctr * (0.7 + 0.8 * seeded(`${s.id}:${key}:${k}`))))
+      return { key: k, clicks, impressions, ctr: clicks / Math.max(1, impressions), position: Math.round((base.pos * (0.45 + i * 0.14) + 1) * 10) / 10 }
+    }).slice(0, n)
+  }
+  const dataThrough = dayStr(through.getTime())
+  return {
+    connected: true, account: { email: 'search-reader@example-project.iam.gserviceaccount.com' }, site: { domain: s.domain }, property: `sc-domain:${DOMAIN}`,
+    state: { status: 'idle', progress: null, lastTryAt: Date.now() - 5 * HOUR, lastOkAt: Date.now() - 5 * HOUR, dataThrough, backfilled: true, problem: null },
+    range, from: dayStr(through.getTime() - (days - 1) * DAY), to: dataThrough, empty: null, totals,
+    previous: range === '16m' ? null : sum(prev), series, step,
+    queries: split(SEARCH_QUERIES[s.id] ?? SEARCH_QUERIES['demo-blog'], 25, 'q'), pages: split(SEARCH_PAGES[s.id] ?? SEARCH_PAGES['demo-blog'], 15, 'pg'),
+    countries: split(COUNTRIES, 10, 'c'),
+    devices: DEVICE_SHARE.map(([k, share]) => ({ key: k, clicks: Math.round(totals.clicks * share), impressions: Math.round(totals.impressions * share * (k === 'MOBILE' ? 1.15 : 0.95)), ctr: base.ctr * (k === 'DESKTOP' ? 1.2 : 0.8), position: Math.round((base.pos + (k === 'DESKTOP' ? -1.2 : 1.1)) * 10) / 10 })),
+    canSeeLists: true, canAdmin: true, syncing: false,
+  }
+}
+
 export const SITE_ROUTES: FixtureRoute[] = [
   { path: '/api/sites', get: () => ok({ sites: DEMO_SITES.map(record) }) },
   { path: '/api/sites/:id/health', get: p => ok({ checks: DEMO_SITES.filter(s => s.id === p.id).map(s => ({ url: `https://${s.domain}/`, ok: true, detail: 'answered 200' })) }) },
   { path: '/api/site-metrics/sites', get: () => ok({ sites: DEMO_SITES.map(summary) }) },
   { path: '/api/site-metrics/alerts', get: () => ok({ alerts: DEMO_SITES.flatMap(s => summary(s).alerts.map(a => ({ siteId: s.id, site: s.domain, ...a }))) }) },
   { path: '/api/site-metrics/sites/:id', get: (p, q) => { const s = DEMO_SITES.find(x => x.id === p.id); return s ? ok(detail(s, q.range ?? '7d')) : { success: false, error: 'No such site' } } },
+  { path: '/api/site-metrics/sites/:id/search', get: (p, q) => { const s = DEMO_SITES.find(x => x.id === p.id); return s ? ok(searchView(s, q.range ?? '28d')) : { success: false, error: 'No such site' } } },
   { path: '/api/site-metrics/adopt/guests', get: () => ok({ guests: [{ vmid: 204, name: 'gitea', node: 'pve-b', status: 'running', type: 'lxc' }], defaults: { logPath: '/var/log/nginx/access.log', wpPath: '/var/www/wordpress' } }) },
   { path: '/api/site-metrics/adopt/candidates', get: () => ok(demoCandidates()) },
 ]

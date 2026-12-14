@@ -16,13 +16,16 @@ import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { HudHeader, Icon, Panel, Pill, ProgressBar, SemiGauge, styles as vs } from '@/components/visual/kit'
-import { PluginSwitcher } from '@/components/plugins/visual/plugin-kit'
+import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
+import { AppUpdateButton } from '@/components/updates/AppUpdateDialog'
 import { MODEL_NAME, anyPulling, expiry, fitTone, gaugeMax, modelFacts, placement, plural, shelfOrder, shownRecommendations, size, type Consumer, type Model, type Overview, type PullView, type Problem, type Recommendation } from './logic'
+import { PluginUpdatesLine } from '@/components/updates/PluginUpdates'
+import { GuestPicker } from '@/components/plugins/GuestPicker'
 
 const API = '/api/plugins/ollama'
 const dim = { color: 'var(--text-dim)' } as const
 
-export function ProblemList({ problems, busy, onFix }: { problems: Problem[]; busy: string | null; onFix: (p: Problem) => void }) {
+export function ProblemList({ problems, busy, onFix, onChanged }: { problems: Problem[]; busy: string | null; onFix: (p: Problem) => void; onChanged?: () => void }) {
   if (!problems.length) return <p className="text-sm" style={{ color: 'var(--good)' }}><Icon name="check" size={14} /> No problems: Ollama answers and nothing needs attention.</p>
   return (
     <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -31,7 +34,9 @@ export function ProblemList({ problems, busy, onFix }: { problems: Problem[]; bu
           <Icon name={p.severity === 'bad' ? 'error' : 'warn'} size={18} label={p.severity === 'bad' ? 'Problem' : 'Warning'} />
           <div style={{ flex: 1, minWidth: 200 }}><b>{p.title}</b><p style={{ margin: '2px 0 0', fontSize: 13, ...dim }}>{p.detail}</p></div>
           {p.fix && <button type="button" className={`${vs.btn} ${p.severity === 'bad' ? vs.btnPri : ''}`} disabled={busy === p.id} onClick={() => onFix(p)}>{busy === p.id ? 'Working…' : p.fix.label}</button>}
+          {!p.fix && p.app && <AppUpdateButton app={{ vmid: p.app.vmid, provider: p.app.provider }} label={p.app.label} kind="primary" onChanged={onChanged} />}
           {!p.fix && p.help && <Link href={p.help.href} className={vs.btn} style={{ textDecoration: 'none' }}>{p.help.label}</Link>}
+          {p.pick && <div style={{ flexBasis: '100%', paddingLeft: 28 }}><GuestPicker plugin="ollama" question={p.pick.label} onChanged={onChanged} /></div>}
         </li>
       ))}
     </ul>
@@ -142,10 +147,17 @@ export function OllamaPage() {
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const [typed, setTyped] = useState('')
   const [now, setNow] = useState(() => Date.now())
+  const [readAt, setReadAt] = useState<number | null>(null)
+  const [loading, setLoading] = useState(false)
+  const setup = useSetupState('ollama')
+  // "Expires in" counts down from the clock, not from the last read, so it keeps moving between reads.
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t) }, [])
 
   const load = useCallback(async () => {
+    setLoading(true)
     const r = await apiJson<{ data: Overview }>(`${API}/overview`)
-    if (r.ok) { setO(r.body!.data); setError(null); setNow(Date.now()) } else setError(r.error ?? 'Could not read Ollama.')
+    setLoading(false)
+    if (r.ok) { setO(r.body!.data); setError(null); setNow(Date.now()); setReadAt(Date.now()) } else setError(r.error ?? 'Could not read Ollama.')
   }, [])
   useEffect(() => { if (admin) void load() }, [admin, load])
   const pulling = anyPulling(o)
@@ -183,9 +195,11 @@ export function OllamaPage() {
   return (
     <div className={vs.page}>
       <PluginSwitcher current="ollama" />
-      <HudHeader eyebrow="Plug-in · AI" title="Ollama" icon="cloud" chips={chips} />
-      {error && <Notice kind="error">{error}{' '}<Link href="/ai" style={{ color: 'var(--hx-accent)' }}>Connect an Ollama on the AI page</Link>{' or '}<Link href="/catalogue?recipe=ollama" style={{ color: 'var(--hx-accent)' }}>install one from the Catalogue</Link></Notice>}
-      {!o && !error && <BusyNote>Reading Ollama…</BusyNote>}
+      <HudHeader eyebrow="Plug-in · AI" title="Ollama" icon="cloud" chips={chips} actions={<ReadBar readAt={readAt} loading={loading} onRefresh={() => void load()} />} />
+      {setup.configured === false && !o
+        ? <NotSetUp id="ollama" name="Ollama" needs={setup.needs} hasSettings={setup.hasSettings} installHref="/catalogue?recipe=ollama" installLabel="Install Ollama from the Catalogue" />
+        : error && <Notice kind="error">{error}{' '}<button type="button" onClick={() => void load()} disabled={loading} style={{ color: 'var(--hx-accent)', textDecoration: 'underline' }}>Check again</button>{' · '}<Link href="/ai" style={{ color: 'var(--hx-accent)' }}>Connect an Ollama on the AI page</Link></Notice>}
+      {!o && !error && setup.configured !== false && <BusyNote>Reading Ollama…</BusyNote>}
       {note && <p className="text-sm" role="status" style={{ color: note.ok ? 'var(--good)' : 'var(--warn-2)' }}>{note.text}</p>}
       {o && (
         <>
@@ -195,9 +209,10 @@ export function OllamaPage() {
               {o.updateAvailable && <> <Pill tone="warn">{`${o.latestVersion} is available`}</Pill></>}
               {o.updateAvailable === false && <> <Pill tone="good">up to date</Pill></>}
             </p>
+            {o.guest && <div style={{ marginTop: 6 }}><GuestPicker plugin="ollama" question="Which container runs Ollama?" onChanged={() => void load()} folded /></div>}
             {o.host && <p className="text-sm" style={{ margin: '6px 0 0', ...dim }}>Runs in {o.host.name ?? 'a container'}: {o.host.ramBytes ? `${size(o.host.ramBytes)} memory` : 'memory unknown'}, {o.host.gpu ? `${o.host.gpu.vendor} GPU shared` : 'no GPU shared'}.</p>}
           </Panel>
-          <Panel title="What needs you"><ProblemList problems={o.problems} busy={busy} onFix={p => void fix(p)} /></Panel>
+          <Panel title="What needs you"><ProblemList problems={o.problems} busy={busy} onFix={p => void fix(p)} onChanged={() => void load()} /><PluginUpdatesLine plugin="ollama" /></Panel>
           <Panel title="Model shelf" sub={`${plural(o.models.length, 'model')} · ${o.loadedCount} loaded`}><Shelf models={o.models} now={now} busy={busy} onAct={(a, m) => void tile(a, m)} /></Panel>
           {o.pulls.length > 0 && <Panel title="Pulls"><Pulls pulls={o.pulls} onCancel={p => void act(`cancel:${p.model}`, { action: 'cancel-pull', model: p.model })} /></Panel>}
           <Panel title="Pull a model" sub="Names like llama3.2:3b">

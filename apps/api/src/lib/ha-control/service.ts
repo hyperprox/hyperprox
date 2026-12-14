@@ -161,6 +161,58 @@ export class HAControlService {
     return this.d.clientFor(c)
   }
 
+  /**
+   * Tautulli running as a Home Assistant add-on, on each house: where it answers (the Home Assistant machine's address and the
+   * port the add-on publishes), read through the Supervisor. Read-only; a house with no Supervisor, no token or no such add-on
+   * adds nothing. An add-on reachable only through ingress has no direct address, so it is not offered.
+   */
+  async tautulliAddons(): Promise<Array<{ instanceId: string; instanceName: string; slug: string; state: string; address: string }>> {
+    const out: Array<{ instanceId: string; instanceName: string; slug: string; state: string; address: string }> = []
+    for (const m of await this.d.store.list().catch(() => [] as InstanceMeta[])) {
+      try {
+        const c = await this.d.store.connection(m.id)
+        if (!c) continue
+        const ha = this.d.clientFor(c)
+        if (!ha.tautulliAddons) continue
+        const host = new URL(c.url).hostname
+        for (const a of await ha.tautulliAddons()) {
+          const port = Object.entries(a.ports).find(([k, v]) => /^8181\//.test(k) && v)?.[1] ?? Object.values(a.ports).find(v => v) ?? null
+          if (port) out.push({ instanceId: m.id, instanceName: m.name, slug: a.slug, state: a.state, address: `http://${host}:${port}` })
+        }
+      } catch { /* this house cannot be asked: it adds nothing */ }
+    }
+    return out
+  }
+
+  /**
+   * Read-only: every house's device-tracker states (what the router integrations and the phone apps report: a name, and
+   * often a MAC and an address), for naming the devices a router lists. Null when no house is set up; a house that cannot be
+   * asked adds nothing.
+   */
+  async deviceTrackers(): Promise<HAState[] | null> {
+    const list = await this.d.store.list().catch(() => [] as InstanceMeta[])
+    let any = false
+    const out: HAState[] = []
+    for (const m of list) {
+      try {
+        const c = await this.d.store.connection(m.id)
+        if (!c) continue
+        any = true
+        for (const st of await this.d.clientFor(c).states()) if (typeof st?.entity_id === 'string' && st.entity_id.startsWith('device_tracker.')) out.push(st)
+      } catch { /* this house cannot be asked: it adds nothing */ }
+    }
+    return any ? out : null
+  }
+
+  /** The host names of every house, so a probe can never be pointed at one. */
+  async houseHosts(): Promise<string[]> {
+    const out: string[] = []
+    for (const m of await this.d.store.list().catch(() => [] as InstanceMeta[])) {
+      try { const c = await this.d.store.connection(m.id); if (c) out.push(new URL(c.url).hostname) } catch { /* skip */ }
+    }
+    return out
+  }
+
   clusterOf(m: InstanceMeta): ClusterRef | null {
     return m.clusterId && this.d.cluster ? this.d.cluster(m.clusterId) : null
   }
@@ -214,7 +266,7 @@ export class HAControlService {
       this.healthCache.set(m.id, hit)
     }
     return buildHealthDetail(hit.states, hit.config, hit.log, warn,
-      opts.viewer ? { viewer: { hide: s => tierOf(s as HAState, m.policy) === 'security' } } : {})
+      { ...(opts.viewer ? { viewer: { hide: (s: any) => tierOf(s as HAState, m.policy) === 'security' } } : {}), ignored: m.policy.ignored ?? [] })
   }
 
   /**

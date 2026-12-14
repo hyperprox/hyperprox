@@ -77,6 +77,16 @@ const PUBLIC_AUTH = new Set([
   '/api/auth/join/totp',
 ])
 
+// Single sign-on (routes/sso.ts). Which buttons the sign-in page shows, the redirect to the identity provider and its
+// return, and the directory (LDAP) form are public: there is no session yet. Each one checks for itself and none of
+// them can unlock HyperProx (lib/sso/service.ts).
+const SSO_PUBLIC = /^\/api\/auth\/sso\/(providers|oidc\/start|oidc\/callback|ldap\/sign-in)$/
+// The settings page and its tests (routes/sso.ts): reading and testing are admin, saving is the owner's (and asks for the
+// master password: it decides who can sign in).
+const SSO_ADMIN = /^\/api\/sso(\/|$)/
+/** A test reads only (it checks the saved settings against the provider): admin, no master password. */
+const SSO_TEST = /^\/api\/sso\/test\/(oidc|ldap)$/
+
 /**
  * nginx's auth_request for /grafana/ (config/nginx/conf.d/hyperprox-routes.inc). It answers for itself:
  * 204 for a signed-in person while unlocked, 401 otherwise, locked included. It needs any session (viewer),
@@ -105,7 +115,9 @@ export function bypassesLock(path: string): boolean {
 // A download is confirmed on the page (ARR_CONFIRM); a search is not. No master password: no library file is ever deleted.
 // Arr Stack VPN panel (routes/arr-vpn.ts): the status is a read (viewer; the public address only for an admin); its fixes
 // (put the forwarded port into qBittorrent, reconnect the tunnel, restart qBittorrent) are admin and confirmed on the
-// page (ARR_CONFIRM). Refused to API tokens by name. No master password: nothing permanent changes.
+// page (ARR_CONFIRM). Refused to API tokens by name. No master password: nothing permanent changes. The server list and its
+// timings are a read (viewer); measuring again, saving a provider's login in the vault, and switching the place or the provider
+// are admin (the default for a POST), and the two switches are confirmed on the page.
 // Arr Stack Seerr requests (routes/arr-requests.ts): the list, its health and posters are a read (viewer; who asked is shown
 // to an admin only). Approve, decline, retry, "Fix Seerr's settings" and reconnect are admin and confirmed on the page
 // (ARR_CONFIRM). Refused to API tokens by name. No master password: nothing is deleted.
@@ -117,7 +129,11 @@ export function bypassesLock(path: string): boolean {
 // nothing; saving the rules, "Undo / move to…", moving the finished shows, and starting, stopping or undoing a library sort are
 // admin and confirmed on the page (ARR_CONFIRM). Refused to
 // API tokens by name. No master password: nothing is deleted, and every move can be moved back.
-const ARR_CONFIRM = /^\/api\/plugins\/arrstack\/(better\/grab|vpn\/actions|requests\/actions|tunarr\/actions|router\/(settings|move|graduate|library\/(apply|stop|undo)))$/
+const ARR_CONFIRM = /^\/api\/plugins\/arrstack\/(better\/grab|vpn\/(actions|switch|provider\/switch)|requests\/actions|indexers\/actions|tunarr\/actions|router\/(settings|move|graduate|library\/(apply|stop|undo)))$/
+
+// Storage space (routes/space.ts): the reading is a read (viewer; what is inside a recycle bin only to an admin). Emptying a
+// recycle bin is admin (the default for a POST) and confirmed on the page. Refused to API tokens by name. No master password.
+const STORAGE_SPACE_CONFIRM = /^\/api\/storage\/space\/bins\/empty$/
 
 // Guest power actions. Both route families exist: /api/infra (infrastructure.ts)
 // and /api/proxmox (proxmox.ts).
@@ -132,6 +148,11 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
 ]
 // Guest destroy.
 const DESTROY = /^\/api\/proxmox\/nodes\/[^/]+\/(lxc|qemu)\/[^/]+$/
+// Making a guest from the raw form, and discarding or rewinding a guest's snapshots: each decides what runs on a node or
+// what is lost, so each is confirmed on the page like a delete (which also keeps API tokens out).
+const GUEST_CREATE = /^\/api\/proxmox\/(lxc|vm)$/
+const SNAPSHOT_DISCARD = /^\/api\/infra\/vms\/[^/]+\/[^/]+\/[^/]+\/snapshots\/[^/]+$/
+const SNAPSHOT_ROLLBACK = /^\/api\/infra\/vms\/[^/]+\/[^/]+\/[^/]+\/snapshots\/[^/]+\/rollback$/
 // Proxy (routes/proxy.ts). Reads are viewer, as the host list always was: kinds, instances (the route
 // returns only names, kind, mode and status below admin), hosts, certificates, stats, per-instance hosts, certificates and
 // health. Every write is admin: instances, previews, applying a preview, certificate requests. A GET under
@@ -160,6 +181,9 @@ const SITE_METRICS_RECONFIRM: Array<[string, RegExp]> = [
   ['DELETE', /^\/api\/site-metrics\/adopt\/[^/]+$/],
   ['POST',   /^\/api\/site-metrics\/sites\/[^/]+\/log-format\/apply$/],
 ]
+// The Catalogue standard (routes/catalogue-standard.ts): admin for every method; a fix changes the cluster, so it is confirmed too.
+const CATALOGUE_STANDARD = /^\/api\/catalogue\/standard(\/|$)/
+const CATALOGUE_STANDARD_FIX = /^\/api\/catalogue\/standard\/guest\/[^/]+\/fix$/
 const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cleanup|finish-seerr))$/
 // Guest config editor (routes/guest-config.ts): reads are viewer like any GET, previews admin by the default
 // rule. Applying a preview writes a cluster-replicated guest config, so it is confirmed on the page; showing one
@@ -207,6 +231,10 @@ const DNS_RECONFIRM = /^\/api\/plugins\/(pihole|adguard)\/instances(\/[^/]+(\/se
 // The diagnostics read (raw, redacted router answers): admin even though it is a GET, not re-confirmed, so an admin's
 // API token may call it. It only reads.
 const ASUS_DIAGNOSTICS = /^\/api\/plugins\/asus\/instances\/[^/]+\/diagnostics$/
+// Naming a device a router lists (routes/asus.ts): operator, confirmed in the page (so an API token cannot). Turning
+// probing on for a network is admin and confirmed too: it sends gentle identification packets to the devices on it.
+const ASUS_DEVICE_NAME = /^\/api\/plugins\/asus\/instances\/[^/]+\/devices\/(name|accept|forget)$/
+const ASUS_IDENTIFY_SETTINGS = /^\/api\/plugins\/asus\/instances\/[^/]+\/identify-settings$/
 const ASUS_RECONFIRM = /^\/api\/plugins\/asus\/instances(\/(?!probe-certificate$)[^/]+(\/actions|\/mesh\/[^/]+\/adopt)?)?$/
 // Plex clear-out and Library (routes/plex-clearout.ts). The lists are a read (viewer). Previewing a removal is
 // operator; removing (through Sonarr, Radarr or Plex itself) deletes files, so it is operator with an in-page confirmation, which keeps API
@@ -216,6 +244,15 @@ const PLEX_CLEAROUT_RECONFIRM = /^\/api\/plugins\/plex\/(clearout|library)\/remo
 // Sign in with Plex (routes/plex-signin.ts): admin for every method, reads included (the status names the account's
 // servers and their addresses). Starting one and saving the chosen server save plug-in settings, so both are
 // re-confirmed like a settings save, which also keeps API tokens out.
+// Jellyfin plug-in (routes/jellyfin.ts): the lists are a read (viewer); previews and fixes are operator, a removal and a
+// fix are confirmed in the page, which keeps API tokens out (the route also refuses a token by name). Removing one copy by
+// file is admin (the route checks).
+const JELLYFIN_ACT = /^\/api\/plugins\/jellyfin\/(library\/(preview|preview-copy|remove)|fix\/(rescan|restart))$/
+const JELLYFIN_RECONFIRM = /^\/api\/plugins\/jellyfin\/(library\/remove|fix\/(rescan|restart))$/
+// Plex.tv identity (routes/plex-identity.ts): reading is a viewer's; restarting Plex so it registers with plex.tv again, and
+// cancelling a wait, are operator. Repairing Home Assistant's Plex link deletes an integration in the house: admin, the default.
+// Both restarts are confirmed by the route itself (its sentence names who is watching), which keeps API tokens out too.
+const PLEX_IDENTITY_ACT = /^\/api\/plugins\/plex\/identity\/(reregister|cancel)$/
 const PLEX_SIGNIN = /^\/api\/plugins\/plex\/signin(\/|$)/
 const PLEX_SIGNIN_RECONFIRM = /^\/api\/plugins\/plex\/signin(\/[^/]+\/connect)?$/
 // Proxmox Backup Server (routes/pbs.ts). Every write is admin (the default for a POST/PUT/DELETE) and re-confirmed:
@@ -223,7 +260,20 @@ const PLEX_SIGNIN_RECONFIRM = /^\/api\/plugins\/plex\/signin(\/[^/]+\/connect)?$
 const PBS_RECONFIRM = /^\/api\/plugins\/pbs\/instances(\/(?!probe-certificate$)[^/]+(\/(actions\/verify|forget))?)?$/
 // Backup management (opt-in, lib/pbs/manage.ts): turning it on or off, previews, applies and clean-up. All admin and
 // re-confirmed, which keeps API tokens out; the snapshot list of one group is a read (viewer).
-const PBS_MANAGE_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage(\/(preview|apply|gc))?$/
+const PBS_MANAGE_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage(\/(preview|apply|gc|protect|retention))?$/
+// Backups from the cluster side (routes/pbs-backups.ts, lib/pbs/guest-backups): changing a backup job, a restore, a test
+// restore, a schedule and a download are admin and confirmed in the page (which keeps API tokens out). The previews, the
+// coverage, the options and the job list are reads of the cluster (operator); listing a backup's files and a job's
+// output are admin reads, as they name paths and carry restore output.
+const PBS_BACKUPS_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/backups\/(jobs\/(add|remove|create|fix-dead)|restore\/(new|over)|test|test\/schedule|files\/download)$/
+const PBS_BACKUPS_ADMIN_READ = /^\/api\/plugins\/pbs\/(instances\/[^/]+\/backups\/(files|jobs-run(\/[^/]+)?|test\/schedule)|backups\/download\/[0-9a-f]+)$/
+// Backups and restores for the whole cluster (routes/backups.ts, lib/backups): the overview, a storage's backups and
+// the restore options name guests (operator); a backup's files and the tracked runs are admin. Every change is admin and
+// re-confirmed; only the job preview (it reads) is not.
+const BACKUPS_ADMIN_READ = /^\/api\/backups\/(files|runs(\/[^/]+)?|download\/[0-9a-f]+)$/
+const BACKUPS_OPERATOR_READ = /^\/api\/backups\/(overview|restore\/options|storages\/[^/]+\/contents)$/
+const BACKUPS_RECONFIRM = /^\/api\/backups\/(jobs(\/(?!preview$)[^/]+(\/(enable|disable|run))?)?|backup-now|contents\/(notes|protect|delete)|restore\/(new|over)|files\/download)$/
+const PBS_BACKUPS_OPERATOR_READ = /^\/api\/plugins\/pbs\/(backup-status|instances\/[^/]+\/backups(\/restore\/options)?)$/
 // Nextcloud (routes/nextcloud.ts). The instance list and a reading are viewer (trimmed by the route below admin). The
 // guest list, the 2FA user list and a job's progress are admin, though reads (they name guests, users and paths). Every
 // write is admin, the default for a POST/PUT/DELETE: detection and the update check only read, a snooze changes only
@@ -237,7 +287,7 @@ const NEXTCLOUD_ADMIN_READ = /^\/api\/plugins\/nextcloud\/(candidates|instances\
 // reads. Connecting, renaming or removing a cluster stores or deletes its credentials, and every action changes the
 // cluster: those are re-confirmed, which keeps API tokens out too.
 const K3S_ADMIN_READ = /^\/api\/plugins\/k3s\/(waiting|clusters\/[^/]+\/logs)$/
-const K3S_RECONFIRM = /^\/api\/plugins\/k3s\/clusters(\/[^/]+(\/actions\/[^/]+)?)?$/
+const K3S_RECONFIRM = /^\/api\/plugins\/k3s\/(clusters(\/[^/]+(\/actions\/[^/]+)?)?|waiting\/retry)$/
 const NEXTCLOUD_RECONFIRM = /^\/api\/plugins\/nextcloud\/instances(\/[^/]+(\/secure-actions\/[^/]+|\/jobs\/[^/]+\/stop-watching)?)?$/
 // Homepage (routes/homepage.ts): admin for every method, reads included (the preview maps every LAN address); its
 // gallery card (/api/plugins/homepage/data, the generic plug-in route) stays a viewer read. Turning
@@ -255,6 +305,9 @@ const AUTO_CONNECT = /^\/api\/auto-connect(\/|$)/
 // Removed guests (routes/removed-guests.ts): admin for every method, reads included (it names guests, addresses and
 // backup jobs). Clean up is re-confirmed: it deletes vault items and changes the cluster's backup jobs and HA list.
 const REMOVED_GUESTS = /^\/api\/removed-guests(\/|$)/
+// Accepted warnings (routes/accepted-warnings.ts): a read is a viewer's; accepting or un-accepting one is admin and
+// confirmed on the page (it hides a problem from the count).
+const ACCEPTED_WARNING = /^\/api\/accepted-warnings\/[A-Z][A-Z0-9_]{2,63}$/
 const REMOVED_GUESTS_CLEAN = /^\/api\/removed-guests\/\d{1,9}\/clean-up$/
 const HOMEPAGE_RECONFIRM = /^\/api\/plugins\/homepage\/instances\/[^/]+\/(widgets|secrets|proxmox-token|wire-env|purge-key-backups)$/
 // 3proxy (routes/fwdproxy.ts): admin for every method, reads included (a reading names users and, unless turned off,
@@ -268,12 +321,17 @@ const FWDPROXY_RECONFIRM = /^\/api\/plugins\/3proxy\/proxies\/[^/]+\/(users(\/[^
 // The package cache (routes/aptcache.ts): admin for every method, reads included (a reading names the guests that use
 // it); its gallery card (/api/plugins/apt-cacher-ng/data) stays a viewer read. Who may use it, Updates' "Use the package
 // cache" and writing or removing the setting on every guest are also re-confirmed.
+// Templates (routes/templates.ts): admin for every method, reads included (the wizard names addresses and IDs). Every
+// change is confirmed on the page and refused to API tokens. No master password: the login it makes goes to the vault.
+const TEMPLATES = /^\/api\/templates(\/|$)/
+const TEMPLATES_RECONFIRM = /^\/api\/templates\/(ct\/download|download|volumes\/delete|vm\/convert|create\/apply|cloud\/apply|sources|turnkey\/[0-9]+\/(restart|security-updates))$/
 const APTCACHE = /^\/api\/plugins\/apt-cacher-ng\/(caches|use|guests)(\/|$)/
-// Immich, Open WebUI and Ollama (routes/immich.ts, routes/openwebui.ts, routes/ollama-plugin.ts): admin for every method, reads included (the overview names
+// Immich, Open WebUI, Ollama, LLDAP, Authelia and Authentik (routes/immich.ts, routes/openwebui.ts, routes/ollama-plugin.ts, routes/lldap-plugin.ts, ...): admin for every method, reads included (the overview names
 // Immich's users and what each stores); each gallery card (/api/plugins/<id>/data) stays a viewer read. Every fix is
 // confirmed on the page and audited by the route before it runs.
-const APP_PLUGINS = /^\/api\/plugins\/((immich|openwebui)\/(overview|actions)|ollama\/(overview|show|actions))$/
-const APP_PLUGINS_FIX = /^\/api\/plugins\/(immich|openwebui|ollama)\/actions$/
+const APP_PLUGINS = /^\/api\/plugins\/((immich|openwebui|lldap|authelia|authentik)\/(overview|actions)|ollama\/(overview|show|actions))$/
+const PLUGIN_GUEST = /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/
+const APP_PLUGINS_FIX = /^\/api\/plugins\/(immich|openwebui|ollama|lldap|authelia|authentik)\/actions$/
 const APTCACHE_RECONFIRM = /^\/api\/plugins\/apt-cacher-ng\/(caches\/[^/]+\/settings|use|guests\/(repair|remove))$/
 // A plug-in's settings hold the address its stored credential is sent to: changing them is re-confirmed (which
 // also keeps API tokens out).
@@ -423,6 +481,9 @@ const CLUSTERS_RECONFIRM: Array<[string, RegExp]> = [
   // Verifying host keys changes pins (and may save a node login): a person with the master password only.
   ['POST',   /^\/api\/clusters\/[^/]+\/verify-keys$/],
   ['DELETE', /^\/api\/clusters\/[^/]+\/nodes\/[^/]+\/login$/],
+  // Terminal access for the Deck: adds (or takes out) HyperProx's key in a server's root authorized_keys.
+  ['POST',   /^\/api\/clusters\/[^/]+\/deck\/[^/]+$/],
+  ['DELETE', /^\/api\/clusters\/[^/]+\/deck\/[^/]+$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/guests\/[^/]+\/(lxc|qemu)\/\d+\/delete$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/monitoring\/apply$/],
   ['POST',   /^\/api\/clusters\/files\/keys$/],
@@ -442,11 +503,12 @@ export function requiredRole(method: string, path: string): Role | null {
   if (p === '/health' || p.startsWith('/health/')) return null
   // The public liveness probe (routes/health.ts publicHealthRoute): status only, GET/HEAD, nothing else under it.
   if (p === '/api/health' && (m === 'GET' || m === 'HEAD')) return null
-  if (PUBLIC_AUTH.has(p)) return null
+  if (PUBLIC_AUTH.has(p) || SSO_PUBLIC.test(p)) return null
   // Authenticates itself with METRICS_TOKEN (a scraper has no session).
   if (p === '/api/plugins/metrics' && (m === 'GET' || m === 'HEAD')) return null
 
   if (ROLE_MGMT.test(p)) return 'owner'
+  if (SSO_ADMIN.test(p)) return m === 'GET' || m === 'HEAD' || SSO_TEST.test(p) ? 'admin' : 'owner'
 
   // Sign-out only clears the caller's own cookie, so it must work with a stale one.
   if (p === '/api/auth/sign-out') return null
@@ -459,13 +521,15 @@ export function requiredRole(method: string, path: string): Role | null {
   if (TOKENS.test(p)) return 'admin'
   if (PROXY.test(p)) return (m === 'GET' || m === 'HEAD') && PROXY_READ.test(p) ? 'viewer' : 'admin'
   if (LOCAL.test(p)) return 'admin'
-  if (CATALOGUE_WIZARD.test(p)) return 'admin'
+  if (CATALOGUE_WIZARD.test(p) || CATALOGUE_STANDARD.test(p)) return 'admin'
   if (HOMEPAGE.test(p)) return 'admin'
   if (HAPROXY.test(p)) return 'admin'
   if (FWDPROXY.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && FWDPROXY_ADMIN_READ.test(p)) return 'admin'
   if (APTCACHE.test(p)) return 'admin'
+  if (TEMPLATES.test(p)) return 'admin'
   if (APP_PLUGINS.test(p)) return 'admin'
+  if (PLUGIN_GUEST.test(p)) return 'admin'
   if (AUTO_CONNECT.test(p)) return 'admin'
   if (REMOVED_GUESTS.test(p)) return 'admin'
   if (CATALOGUE_DETECTED.test(p)) return 'admin'
@@ -477,6 +541,10 @@ export function requiredRole(method: string, path: string): Role | null {
   if (MIKROTIK_LAN_GUARD.test(p)) return 'admin'
   if (MIKROTIK_CONTROL.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && NEXTCLOUD_ADMIN_READ.test(p)) return 'admin'
+  if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_ADMIN_READ.test(p)) return 'admin'
+  if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_OPERATOR_READ.test(p)) return 'operator'
+  if ((m === 'GET' || m === 'HEAD') && BACKUPS_ADMIN_READ.test(p)) return 'admin'
+  if ((m === 'GET' || m === 'HEAD') && BACKUPS_OPERATOR_READ.test(p)) return 'operator'
   if ((m === 'GET' || m === 'HEAD') && DNS_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && K3S_ADMIN_READ.test(p)) return 'admin'
   if (HA.test(p)) return (m === 'GET' || m === 'HEAD') && HA_READ.test(p) ? 'viewer' : 'admin'
@@ -506,14 +574,19 @@ export function requiredRole(method: string, path: string): Role | null {
     if (VPN.test(p)) return 'admin'
     // ── People in the vault (routes/users.ts): who has access, with their roles and emails. ──
     if (p === '/api/users' || p.startsWith('/api/users/')) return 'admin'
+    // The audit trail: who did what, and when. Admin.
+    if (p === '/api/audit') return 'admin'
     return 'viewer'
   }
 
   if (m === 'POST' && POWER.test(p)) return 'operator'
   if (m === 'POST' && HA_CONTROL_ACT.test(p)) return 'operator'
   if (m === 'POST' && QNAP_ACT.test(p)) return 'operator'
+  if (m === 'POST' && ASUS_DEVICE_NAME.test(p)) return 'operator'
   if (m === 'POST' && DNS_ACT.test(p)) return 'operator'
   if (m === 'POST' && PLEX_CLEAROUT_ACT.test(p)) return 'operator'
+  if (m === 'POST' && PLEX_IDENTITY_ACT.test(p)) return 'operator'
+  if (m === 'POST' && JELLYFIN_ACT.test(p)) return 'operator'
   for (const [tm, re] of TERMINAL_OPERATOR) if (m === tm && re.test(p)) return 'operator'
 
   return 'admin'
@@ -531,6 +604,7 @@ export function requiredRole(method: string, path: string): Role | null {
  *   POST   /api/vpn/wg/peers/:id/reveal                          a WireGuard device's configuration and private key
  *   POST|PUT|DELETE /api/users/...                               invite, confirm, change a role, remove a person
  *   POST|PUT|DELETE /api/auth/tokens/...                         create or revoke an API token, or change what one may do
+ *   PUT|POST|DELETE /api/sso/... (not /test)                      single sign-on settings and "use this as the sign-in" (who may sign in)
  *   anything but GET under /api/roles and /api/auth/roles        role management (reserved)
  *   POST   /api/remote/machines/:id/(tailscale|netbird)/manual-key    a one-time join key
  *   POST   /api/remote/machines/:id/(tailscale|netbird)/login-url     a sign-in link that joins a machine
@@ -552,6 +626,8 @@ export function needsPassword(method: string, path: string): boolean {
   if (m !== 'GET' && m !== 'HEAD' && ROLE_MGMT.test(p)) return true
   if ((m === 'POST' || m === 'DELETE' || m === 'PUT') && TOKENS.test(p)) return true
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/users(\/|$)/.test(p)) return true
+  // Single sign-on settings: who may sign in through which provider, and as what role.
+  if (m !== 'GET' && m !== 'HEAD' && SSO_ADMIN.test(p) && !SSO_TEST.test(p)) return true
   for (const [am, re] of ACCESS_PASSWORD) if (m === am && re.test(p)) return true
   return false
 }
@@ -569,13 +645,17 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (needsPassword(m, p)) return false
   if (opts.tokenPluginScope && tokenPluginScope(m, p)) return false
   if (m === 'DELETE' && DESTROY.test(p)) return true
+  if (m === 'POST' && GUEST_CREATE.test(p)) return true
+  if (m === 'DELETE' && SNAPSHOT_DISCARD.test(p)) return true
+  if (m === 'POST' && SNAPSHOT_ROLLBACK.test(p)) return true
   // Setup checklist changes: storing a node login, and anything that runs as root on your nodes or shreds files.
   if (SETUP_CHECKLIST.test(p)) return true
   // A new Grafana admin password goes straight into the vault, but it is still a credential being replaced.
   if (m === 'POST' && p === '/api/monitoring/grafana-admin/reset') return true
-  if (m === 'POST' && CATALOGUE_RECONFIRM.test(p)) return true
+  if (m === 'POST' && (CATALOGUE_RECONFIRM.test(p) || CATALOGUE_STANDARD_FIX.test(p))) return true
   // Naming & addresses decides which network every new guest lands on.
   if (m === 'PUT' && p === '/api/catalogue/wizard/naming') return true
+  if (m === "PUT" && p === "/api/catalogue/wizard/media-folders") return true
   if (m === 'POST' && SITES_RECONFIRM.test(p)) return true
   for (const [sm, re] of SITE_METRICS_RECONFIRM) if (m === sm && re.test(p)) return true
   if (m === 'POST' && GUEST_CONFIG_APPLY.test(p)) return true
@@ -588,23 +668,31 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (QNAP_RECONFIRM.test(p)) return true
   if (DNS_RECONFIRM.test(p)) return true
   if (ASUS_RECONFIRM.test(p)) return true
+  if (m === 'POST' && (ASUS_DEVICE_NAME.test(p) || ASUS_IDENTIFY_SETTINGS.test(p))) return true
   if (PBS_RECONFIRM.test(p)) return true
   if (PBS_MANAGE_RECONFIRM.test(p)) return true
+  if ((m === 'POST' || m === 'PUT') && PBS_BACKUPS_RECONFIRM.test(p)) return true
+  if (BACKUPS_RECONFIRM.test(p)) return true
   if (NEXTCLOUD_RECONFIRM.test(p)) return true
   if (K3S_RECONFIRM.test(p)) return true
   if (HOMEPAGE_RECONFIRM.test(p)) return true
   if (FWDPROXY_RECONFIRM.test(p)) return true
   if (APTCACHE_RECONFIRM.test(p)) return true
+  if (m === 'POST' && TEMPLATES_RECONFIRM.test(p)) return true
   if (APP_PLUGINS_FIX.test(p)) return true
+  if (m === 'PUT' && PLUGIN_GUEST.test(p)) return true
   if (m === 'PUT' && PLUGIN_SETTINGS.test(p)) return true
   // Disconnecting a plug-in deletes its vault item (every key it had).
   if (m === 'DELETE' && PLUGIN_SETTINGS.test(p)) return true
   if (m === 'POST' && REMOVED_GUESTS_CLEAN.test(p)) return true
+  if ((m === 'PUT' || m === 'DELETE') && ACCEPTED_WARNING.test(p)) return true
   if (m === 'POST' && PLEX_SIGNIN_RECONFIRM.test(p)) return true
   if (m === 'POST' && PLEX_CLEAROUT_RECONFIRM.test(p)) return true
+  if (m === 'POST' && JELLYFIN_RECONFIRM.test(p)) return true
   if (m === 'POST' && MIKROTIK_LAN_GUARD.test(p)) return true
   // Arr Stack: downloading a better copy, the VPN panel's fixes, and the folder sorter's changes.
   if (m === 'POST' && ARR_CONFIRM.test(p)) return true
+  if (m === 'POST' && STORAGE_SPACE_CONFIRM.test(p)) return true
   if (m === 'PUT' && SETTINGS_SAVE.test(p)) return true
   if (m === 'POST' && SETTINGS_TEST.test(p)) return true
   for (const [rm, re] of REMOTE_RECONFIRM) if (m === rm && re.test(p)) return true
@@ -614,7 +702,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
     const id = LOCAL_PLUGIN_ID.exec(p)?.[1]
     return !(id && localPluginSkipsReconfirm(id))
   }
-  if (m === 'POST' && p === '/api/self-update/install') return true
+  if (m === 'POST' && (p === '/api/self-update/install' || p === '/api/self-update/rollback')) return true
   if (m === 'PUT' && p === '/api/self-update/settings') return true
   return false
 }

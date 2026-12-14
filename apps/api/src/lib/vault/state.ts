@@ -76,6 +76,8 @@ let khRetry: NodeJS.Timeout | null = null
 let khLastLock: KeyholderLastLock | null = null
 let khAttached = false
 let lastTouchSent = 0
+/** When a person last used HyperProx while it was unlocked (ms), so the idle lock's end can be told. 0: unknown. */
+let lastActivityAt = 0
 let saveQueued = false
 let saving: Promise<void> = Promise.resolve()
 
@@ -208,6 +210,8 @@ function connectKeyholder(): Promise<boolean> {
           if (!got.unlocked || !got.snapshot || !got.epoch) throw new Error('keyholder locked in between')
           await restoreSnapshot(got.snapshot)
           khEpoch = got.epoch
+          // The keyholder says how long is left before it locks on its own: that is when the idle lock ends.
+          lastActivityAt = typeof got.remainingMs === 'number' ? Date.now() - Math.max(0, idleLockMs() - got.remainingMs) : Date.now()
           log.info('[vault] unlocked state restored from the keyholder')
           for (const cb of unlockCallbacks) { try { cb('restored') } catch { /* a callback must not stop it */ } }
         } catch (e) {
@@ -234,7 +238,21 @@ function connectKeyholder(): Promise<boolean> {
  * Keyholder mode: attaches, restoring the unlocked state if the keyholder holds one; keeps
  * trying in the background if it is not up yet (waits up to `waitMs` for the first answer).
  */
+let settled: Promise<void> | null = null
+/**
+ * Resolves once start-up has finished asking the keyholder for the unlock state. Until then `isUnlocked()` can say
+ * locked although the keyholder is about to restore it: background work waits here instead of recording "locked".
+ * Resolves at once when start-up never began (tests, tools).
+ */
+export function whenVaultSettled(): Promise<void> { return settled ?? Promise.resolve() }
+
 export async function attachUnlockState(waitMs = 10_000): Promise<{ mode: 'in-process' | 'keyholder'; reachable: boolean }> {
+  let done!: () => void
+  settled = new Promise<void>(r => { done = r })
+  try { return await attachUnlockStateNow(waitMs) } finally { done() }
+}
+
+async function attachUnlockStateNow(waitMs: number): Promise<{ mode: 'in-process' | 'keyholder'; reachable: boolean }> {
   if (!keyholderMode()) {
     await lock('restart')
     return { mode: 'in-process', reachable: true }
@@ -259,6 +277,25 @@ export async function attachUnlockState(waitMs = 10_000): Promise<{ mode: 'in-pr
 /** Why the keyholder last locked (from its hello), for the lock alert after an API restart. */
 export function keyholderLastLock(): KeyholderLastLock | null {
   return khLastLock
+}
+
+/**
+ * Whether HyperProx can be expected to still be unlocked at a later time, for the Updates page's "next automatic install".
+ * Automation never resets the idle timer (lib/gate.ts), so an install at a quiet hour runs only when someone used HyperProx
+ * within the idle-lock length before it. A restart locks it too, unless the keyholder holds the state.
+ */
+export interface UnlockOutlook {
+  unlocked: boolean
+  /** The keyholder holds the unlocked state, so an API restart or a deploy does not lock it. */
+  keyholder: boolean
+  idleMinutes: number
+  /** When the idle lock ends if nobody uses HyperProx before then (ISO); null when locked or unknown. */
+  idleLocksAt: string | null
+}
+export function unlockOutlook(now = Date.now()): UnlockOutlook {
+  const idle = idleLockMs()
+  const at = key && lastActivityAt ? lastActivityAt + idle : null
+  return { unlocked: !!key, keyholder: keyholderMode(), idleMinutes: Math.round(idle / 60_000), idleLocksAt: at && at > now ? new Date(at).toISOString() : null }
 }
 
 /** Tests: drop this process's memory and connection as an API crash would, without telling the keyholder. */
@@ -315,8 +352,10 @@ export async function unlock(fromSid: string): Promise<void> {
         throw new KeyholderUnavailableError()
       }
       lastTouchSent = Date.now()
+      lastActivityAt = Date.now()
     } else {
       armIdleTimer()
+      lastActivityAt = Date.now()
     }
     cache = next
     key = k
@@ -408,6 +447,7 @@ export function cachedSecrets(): SecretItem[] {
  */
 export function touch(): void {
   if (!key) return
+  lastActivityAt = Date.now()
   if (!keyholderMode()) { armIdleTimer(); return }
   const now = Date.now()
   const gap = Math.min(10_000, Math.floor(idleLockMs() / 10))

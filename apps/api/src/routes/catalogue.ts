@@ -11,8 +11,9 @@ import { sendFailure } from '../lib/failure'
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
 import { pickMediaServer, serversFromSettings } from '../lib/arr/media-server'
 import { CATALOGUE, CATEGORY_LABELS, findRecipe } from '../lib/catalogue'
+import { standardRoutes } from './catalogue-standard'
 import {
-  getInstallJob, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates,
+  getInstallJob, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates, runningInstalls,
   wizardView, identityView, placementFor, spreadNodes, nextIdOf, checkIdentity, readVmidRule, saveVmidRule, WizardRefusal, finishSeerr, seerrWaiting,
   transcodeHardware, homeAssistantUsb, readNamingSettings, saveNamingSettings, detectFromView, proposeFor, readLiveAddresses, notePartial,
   type InstallJob, type WizardDeps, type WizardInput,
@@ -35,6 +36,7 @@ import { pbsSetupNodeRunner } from '../lib/pbs/setup-deps'
 import { pbsService } from '../lib/pbs'
 import { qnapService } from '../lib/qnap'
 import { RECIPE_ID as PBS_RECIPE_ID } from '../lib/pbs/catalogue'
+import { requestsCache } from '../lib/plugin-requests'
 
 function pve(): ProxmoxClient {
   return new ProxmoxClient(
@@ -119,6 +121,9 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
   }
   return async (fastify) => {
 
+  // The Catalogue standard: the seven points for an installed app, and "Set this up" for each missing one.
+  await fastify.register(standardRoutes(deps.detected), { prefix: '/standard' })
+
   // GET / — what can be installed, and what is already here
   fastify.get('/', async (_req, reply) => {
     const [addrs, nodes] = await Promise.all([
@@ -143,6 +148,7 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       stack: r.stack ?? null,
       sizes: r.sizes ?? null,
       pointNetwork: Boolean(r.pointNetwork),
+      ssoApp: r.ssoApp ?? null,
       // The words people search for, and whether the wizard offers a public name; a virtual machine says so.
       keywords: r.keywords ?? [],
       publishable: Boolean(r.publishable),
@@ -151,6 +157,8 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       // fix for a problem the user does not have.
       installedAt,
       detectable: Boolean(r.detect?.length),
+      builtIn: r.builtIn ?? null,
+      info: r.info ?? null,
     }))
     const [recipes, websites] = await Promise.all([
       Promise.all(CATALOGUE.filter(isCatalogueListed).map(view)),
@@ -171,6 +179,9 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
   })
 
   // GET /detected — where each catalogue app is already running (admin: it names guests and addresses)
+  // What people have asked for (open plugin-request issues on GitHub), cached; the Catalogue shows the votes.
+  fastify.get('/plugin-requests', async () => ({ success: true, data: await requestsCache.get() }))
+
   fastify.get<{ Querystring: { refresh?: string } }>('/detected', async (req, reply) => {
     const role = (req.session?.role ?? 'viewer') as Role
     if (!hasRole(role, 'admin')) return reply.status(403).send({ ok: false, code: 'forbidden', error: 'This needs the admin role', required: 'admin' })
@@ -349,13 +360,15 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       ...(b.balance && typeof b.balance === 'object' && !Array.isArray(b.balance) ? { balance: b.balance } : {}),
       // Ghost's SMTP password: straight to the vault by the preview, never kept in the plan.
       ...(typeof b.ghostSmtpPassword === 'string' && b.ghostSmtpPassword ? { ghostSmtpPassword: b.ghostSmtpPassword } : {}),
+      // The Catalogue standard's switches (backup, monitoring, update policy, plug-in); only booleans are read.
+      ...(b.standard && typeof b.standard === 'object' && !Array.isArray(b.standard) ? { standard: b.standard } : {}),
     }
     if (!findRecipe(input.recipeId)) return reply.status(404).send({ success: false, error: 'No such recipe' })
     try {
       const r = await previewInstall(input, owner, deps.wizard)
       if (!r.preview) return reply.status(422).send({ success: false, error: 'The plan cannot be used as it is.', problems: r.errors, warnings: r.warnings, unknowns: r.unknowns ?? [] })
       const p = r.preview
-      return reply.send({ success: true, data: { previewId: p.id, plan: p.plan, checks: p.checks, warnings: p.warnings, expiresAt: p.expiresAt } })
+      return reply.send({ success: true, data: { previewId: p.id, plan: p.plan, checks: p.checks, warnings: p.warnings, expiresAt: p.expiresAt, standard: r.standard ?? [] } })
     } catch (e) { return refusal(reply, e) }
   })
 
@@ -451,6 +464,15 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
   fastify.get('/wizard/jobs', async (req, reply) => {
     const jobs = cleanupCandidates(deps.whoami(req)).map(j => ({
       jobId: j.jobId, recipeId: j.recipeId, status: j.status, vmid: j.vmid, node: j.node, error: j.error, startedAt: j.startedAt,
+    }))
+    return reply.send({ success: true, data: { jobs } })
+  })
+
+  // GET /wizard/running — the caller's installs that are running now (read again after a reload, so a started install is never lost from view)
+  fastify.get('/wizard/running', async (req, reply) => {
+    const jobs = runningInstalls(deps.whoami(req)).map(j => ({
+      jobId: j.jobId, recipeId: j.recipeId, startedAt: j.startedAt, vmid: j.vmid, node: j.node,
+      steps: j.steps.map(s => ({ id: s.id, label: s.label, status: s.status })),
     }))
     return reply.send({ success: true, data: { jobs } })
   })

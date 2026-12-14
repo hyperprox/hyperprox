@@ -13,7 +13,9 @@
 import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesStep } from './types'
 import { type Policy, guestPolicy, nodePolicy, unknownAppProviders } from './policy'
 import { isCephPackage } from './commands'
+import { leftOutNodeNotes } from './behind'
 import { appStepDetail } from './apps'
+import { selfMayUpdate } from './self-apps'
 import { compareVersions, isVersion } from '../app-updates/versions'
 
 export type PlanStep = Omit<UpdatesStep, 'id' | 'status'>
@@ -27,6 +29,7 @@ export const DETAIL = {
   rebootStandalone: 'standalone',
   selfGuest:     'guest-apt',
   selfReboot:    'node-reboot',
+  stoppedApt:    'while-stopped',
 } as const
 
 /** The first word of a step's detail. */
@@ -131,14 +134,24 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
   for (const g of [...inv.guests].sort((a, b) => a.vmid - b.vmid)) {
     // A guest without apt can still hold an app a provider updates.
     const appOnly = !g.managed && g.unmanagedReason === 'no-apt' && Boolean(g.apps?.length)
+    // Stopped, and the policy says "update while stopped": started, upgraded and shut down again by the run. What is
+    // pending is unknown until it is up, so the step says so.
+    if (g.stoppedUpdate && !g.managed && !ctx.remote && !g.neverStart && guestPolicy(policy, g.vmid).updateWhileStopped) {
+      const st = String(g.vmid)
+      add(st, 'snapshot', g.snapshotCapable ? 'before updating' : `${DETAIL.snapshotNone} — bind-mounted storage`)
+      add(st, 'apt', `${DETAIL.stoppedApt} — start it, apt-get upgrade (whatever is pending), shut it down again`)
+      continue
+    }
     if (!g.managed && !appOnly) {
       if (g.error && g.unmanagedReason !== 'excluded') warnings.push(`${g.vmid} (${g.name}): not read — ${g.error}`)
       continue
     }
     const pol = guestPolicy(policy, g.vmid)
-    if (g.keptBack?.length) warnings.push(`${g.vmid} (${g.name}): held or kept back, a run will not install: ${g.keptBack.join(', ')}`)
-    const appSteps = g.vmid === ctx.selfVmid ? [] : planApps(g, approvals, usedApprovals, warnings)
-    if (g.vmid === ctx.selfVmid && g.apps?.some(a => a.approvalId)) warnings.push(`${g.vmid} is HyperProx itself: apps inside it are not updated by a run`)
+    for (const w of keptBackWarnings(g)) warnings.push(w)
+    // HyperProx's own container: only the apps that cannot take HyperProx down are planned (lib/updates/self-apps.ts).
+    const isSelfGuest = g.vmid === ctx.selfVmid
+    const appSteps = isSelfGuest ? planApps({ ...g, apps: (g.apps ?? []).filter(a => selfMayUpdate(a.provider)) }, approvals, usedApprovals, warnings) : planApps(g, approvals, usedApprovals, warnings)
+    if (isSelfGuest && g.apps?.some(a => a.approvalId && !selfMayUpdate(a.provider))) warnings.push(`${g.vmid} is HyperProx's container: apps inside it are not updated by a run`)
     const aptWork = g.managed && pol.apt && g.pending.length > 0
     const dockerWork = pol.docker === 'auto' && pol.composeDirs.length > 0
     if (pol.docker === 'manual') {
@@ -149,13 +162,23 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
 
     const t = String(g.vmid)
     if (g.vmid === ctx.selfVmid) {
+      // An app of its own (Ollama) is planned like any guest's, with its snapshot, unless the container's own packages
+      // are also being upgraded: that goes through the handoff and the app waits for another run.
+      if (appSteps.length && !aptWork) {
+        add(t, 'snapshot', g.snapshotCapable ? 'before updating' : `${DETAIL.snapshotNone} — bind-mounted storage`)
+        for (const a of appSteps) add(t, a.action, a.detail)
+        if (pol.check) add(t, 'check', pol.check)
+        if (dockerWork) warnings.push(`${g.vmid} is HyperProx's container: HyperProx's own application is updated from the HyperProx card, not by this run`)
+        continue
+      }
+      if (appSteps.length) warnings.push(`${g.vmid} is HyperProx's container: its packages are upgraded through the handoff, so the app update waits for the next run`)
       // HyperProx's own guest: an apt run here can restart the API mid-step, so it goes through the handoff, last.
       if (aptWork) {
         selfGuestWork = g.pending.length
         // Taken in the guest phase, so the rollback point exists before the handoff upgrades it.
-        if (g.snapshotCapable) add(t, 'snapshot', 'before updating HyperProx itself')
+        if (g.snapshotCapable) add(t, 'snapshot', 'before updating the HyperProx container')
       }
-      if (dockerWork) warnings.push(`${g.vmid} is HyperProx itself: its own images are updated by deploying HyperProx, not by this run`)
+      if (dockerWork) warnings.push(`${g.vmid} is HyperProx's container: HyperProx's own application is updated from the HyperProx card, not by this run`)
       continue
     }
     if (ctx.remote && !g.snapshotCapable) {
@@ -232,7 +255,8 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
       const verb = n.policy.upgrade
       // A node whose holds and pin are unknown is never proposed for an upgrade: unknown is not safe.
       if (n.factsUnknown) continue
-      const nonCeph = ctx.remote ? n.pending : n.pending.filter(p => !isCephPackage(p.name))
+      // Held by policy is never installed, so it never makes a node upgrade step.
+      const nonCeph = (ctx.remote ? n.pending : n.pending.filter(p => !isCephPackage(p.name))).filter(p => !n.heldPending?.includes(p.name))
       if (nonCeph.length) add(n.node, 'node-upgrade', `apt-get ${verb} (${nonCeph.length} package${nonCeph.length === 1 ? '' : 's'})`)
       if (n.kernelPending || n.rebootRequired || n.preview?.rebootAfter) {
         if (pol.reboot === 'manual') add(n.node, 'node-reboot', `${DETAIL.rebootManual} — left pending for a person`)
@@ -241,6 +265,17 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
       }
       if (n.kernelPending) add(n.node, 'kernel-cleanup', 'keep the running kernel, the pinned one and one fallback; apt clean')
     }
+  }
+
+  // A node never disappears from a plan silently: every online node without a step says why.
+  if (nodePhase) {
+    const planned = new Set(steps.map(s => s.target))
+    warnings.push(...leftOutNodeNotes(ordered, planned, node => {
+      const n = ordered.find(x => x.node === node)!
+      return n.factsUnknown ? 'its package holds and kernel pin could not be read'
+        : n.holdsOk === false ? 'required package holds are missing'
+        : n.pinOk === false ? 'the required kernel pin is not in place' : null
+    }))
   }
 
   // --- HyperProx itself, last ---------------------------------------------------------
@@ -254,4 +289,21 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
   const plan: UpdatesPlan = { steps, warnings, scope: guestsOnly ? 'guests' : 'all' }
   if (usedApprovals.size) plan.approved = [...usedApprovals].sort()
   return plan
+}
+
+/**
+ * Why a guest's listed updates will not be installed by a run, in plain words. The run and this plan use the same
+ * command (`apt-get upgrade --with-new-pkgs`); what it leaves out is either a staged rollout (Ubuntu "phasing": the
+ * update exists but this machine's turn has not come, and it arrives by itself) or a real hold / dependency conflict.
+ */
+export function keptBackWarnings(g: { vmid: number; name: string; keptBack?: string[]; phased?: string[] }): string[] {
+  const kept = g.keptBack ?? []
+  if (!kept.length) return []
+  const phased = kept.filter(p => g.phased?.includes(p))
+  const other = kept.filter(p => !phased.includes(p))
+  const out: string[] = []
+  const who = `${g.vmid} (${g.name})`
+  if (phased.length) out.push(`${who}: ${phased.join(', ')} ${phased.length === 1 ? 'is' : 'are'} being rolled out in stages by the distribution, and this machine's turn has not come yet. A run leaves ${phased.length === 1 ? 'it' : 'them'} for now; ${phased.length === 1 ? 'it arrives' : 'they arrive'} by itself within a few days.`)
+  if (other.length) out.push(`${who}: a run will not install ${other.join(', ')}. It is held (apt-mark hold), or apt would have to remove or replace other packages to install it.`)
+  return out
 }

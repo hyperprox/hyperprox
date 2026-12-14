@@ -16,11 +16,14 @@ import {
   runPluginRescueScan, runPluginRescueRun, PluginSettingsError, PluginNotConfigured,
 } from '../lib/plugin-host'
 import { siteMetricsExposition } from '../lib/site-metrics'
+import { exposition as appChecksExposition } from '../lib/catalogue-standard/monitor'
 import { apiTokenStore } from '../lib/api-tokens'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { deleteProviderCredentials } from '../lib/credentials'
 import { auditOrThrow } from '../lib/audit'
 import { rememberDismissed } from '../lib/auto-connect'
+import { StaleCache } from '../lib/stale-cache'
+import { onLock } from '../lib/vault/state'
 import { actorOf, actorWords } from '../lib/http/request-actor'
 import { PluginDisconnectRefusal, disconnectPlugin } from '../lib/plugin-disconnect'
 
@@ -64,7 +67,7 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
     }))
 
     // Websites (lib/site-metrics): up, visitors, requests, p95 and certificate days, labelled by site name only.
-    return reply.type('text/plain; version=0.0.4').send(renderExposition(samples, up) + await siteMetricsExposition())
+    return reply.type('text/plain; version=0.0.4').send(renderExposition(samples, up) + await siteMetricsExposition() + await appChecksExposition())
   })
 
 
@@ -224,6 +227,12 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
   // Live data for a card or a tile. A plug-in that cannot reach its device is a
   // normal state, not a server fault — 200 with ok:false, so the card can show
   // the reason instead of the page showing an error.
+  // Slow devices never keep a page waiting: the last reading is served at once and refreshed in the background; with
+  // nothing kept yet the first read gets 1.8 s, then the card is told it is still being read and asks again.
+  const readings = new StaleCache<any>({ freshMs: 10_000, waitMs: 1800 })
+  onLock(() => readings.clear())
+  const STILL_READING = { ok: false, loading: true, error: 'Reading it now. This fills in by itself.' }
+
   fastify.get<{ Params: { id: string } }>('/:id/detail', async (req, reply) => {
     const plugin = findPlugin(req.params.id)
     if (!plugin) return reply.status(404).send({ success: false, error: 'No such plug-in' })
@@ -233,7 +242,8 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
       catch (e: any) { return { success: true, data: { ok: false, ...plainFailure(e, 'Home Assistant') } } }
     }
     try {
-      return { success: true, data: { ok: true, ...(await runPluginDetail(plugin)) } }
+      const r = await readings.get(`detail:${plugin.manifest.id}`, async () => ({ ok: true, ...(await runPluginDetail(plugin)) }))
+      return { success: true, data: 'pending' in r ? STILL_READING : r.value }
     } catch (e: any) {
       return { success: true, data: { ok: false, ...plainFailure(e, plugin.manifest.name) } }
     }
@@ -243,7 +253,8 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
     const plugin = findPlugin(req.params.id)
     if (!plugin) return reply.status(404).send({ success: false, error: 'No such plug-in' })
     try {
-      return { success: true, data: { ok: true, ...(await runPlugin(plugin)) } }
+      const r = await readings.get(`data:${plugin.manifest.id}`, async () => ({ ok: true, ...(await runPlugin(plugin)) }))
+      return { success: true, data: 'pending' in r ? STILL_READING : r.value }
     } catch (e: any) {
       return { success: true, data: { ok: false, ...plainFailure(e, plugin.manifest.name) } }
     }

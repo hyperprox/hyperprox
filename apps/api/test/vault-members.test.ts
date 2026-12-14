@@ -143,6 +143,7 @@ test('join step 1: "already exists" counts as registered; onRegistered runs befo
       if (p.endsWith('/send-verification-email')) return 'reg-token'
       if (p.endsWith('/register/finish')) { if (exists) throw new VaultHttpError(400, 'Registration not allowed or user already exists'); exists = true; return {} }
       if (p === '/api/accounts/keys') return { publicKey: rsa.publicDer.toString('base64') }
+      if (p === '/api/two-factor/get-authenticator') return { authenticator: { key: 'A'.repeat(32) }, userVerificationToken: 'vt' }
       return {}
     },
     async passwordLogin() { seen.push('login'); return { accessToken: 'at' } },
@@ -165,7 +166,7 @@ test('join step 1: "already exists" counts as registered; onRegistered runs befo
   b.pendingInvitee.set('new@example.com', { secret: 'S', at: Date.now() })
   assert.equal(b.pendingInviteeSecret('old@example.com'), undefined)
   assert.equal(b.pendingInvitee.has('old@example.com'), false)
-  assert.equal(b.pendingInviteeSecret('new@example.com'), 'S')
+  assert.equal(b.pendingInviteeSecret('new@example.com')?.secret, 'S')
 })
 
 test('remove a member: DELETE on the organization\'s users path, never a crafted id', async () => {

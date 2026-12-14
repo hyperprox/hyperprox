@@ -46,6 +46,19 @@ export function partialWhy(row: UpdatesCheckCluster | null): string {
   return ''
 }
 
+/**
+ * True when the check's numbers were read before the last update job finished (or while it runs): they describe
+ * machines that have since changed, so no count or "Update now" may be built on them.
+ */
+export function olderThanJob(readAt: string | null | undefined, job: Pick<UpdatesJob, 'status' | 'finishedAt' | 'trigger'> | null): boolean {
+  if (!job || job.trigger === 'dry-run' || !job.finishedAt) return false
+  const read = readAt ? Date.parse(readAt) : NaN
+  const done = Date.parse(job.finishedAt)
+  return Number.isFinite(done) && (!Number.isFinite(read) || read < done)
+}
+
+export const RECHECK_TEXT = 'Re-checking after the update…'
+
 export type StatusLine = { text: string; sub: string; tone: 'good' | 'warn' | 'crit' | 'muted' }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
@@ -64,7 +77,7 @@ export function progressOf(job: Pick<UpdatesJob, 'steps'> | null): ProgressRow[]
   })
 }
 
-export function statusLine(i: { row: UpdatesCheckCluster | null; checking: boolean; phase: string | null; job: UpdatesJob | null; loaded: boolean; now?: number }): StatusLine {
+export function statusLine(i: { row: UpdatesCheckCluster | null; checking: boolean; phase: string | null; job: UpdatesJob | null; loaded: boolean; now?: number; staleAfterJob?: boolean }): StatusLine {
   const now = i.now ?? Date.now()
   const last = i.row?.lastOkAt ? `Last full check ${ago(Date.parse(i.row.lastOkAt))}.` : 'No full check yet.'
   if (i.phase) return { text: i.phase, sub: '', tone: 'muted' }
@@ -77,6 +90,12 @@ export function statusLine(i: { row: UpdatesCheckCluster | null; checking: boole
   if (i.job?.status === 'awaiting-confirm') return { text: 'An update plan is waiting for your OK', sub: `${i.job.pauseReason ? `${i.job.pauseReason} ` : ''}It is cancelled by itself after a day if you do nothing.`, tone: 'warn' }
   if (i.checking) return { text: 'Checking…', sub: last, tone: 'muted' }
   if (!i.loaded) return { text: 'Reading the last check…', sub: '', tone: 'muted' }
+  // Read before the last update finished: never shown as a count, whatever the row says.
+  // They are shown, stamped, while the new read runs behind them; Update now checks first.
+  if (i.staleAfterJob && i.row) {
+    const n = i.row.available
+    return { text: n ? `${plural(n, 'machine')} had updates ${ago(Date.parse(i.row.at))}` : `Nothing needed updating ${ago(Date.parse(i.row.at))}`, sub: 'That read is from before the last update. A new one is being made; Update now checks first.', tone: 'muted' }
+  }
   const f = freshness(i.row, now)
   if (!i.row || f === 'none') return { text: 'Not checked yet', sub: 'Press Update now and it will check first.', tone: 'muted' }
   if (f === 'partial') return { text: 'The last check could not read everything', sub: `${partialWhy(i.row)} ${last}`.trim(), tone: 'warn' }
@@ -86,29 +105,46 @@ export function statusLine(i: { row: UpdatesCheckCluster | null; checking: boole
   return { text: `${plural(machines, 'machine')} ${machines === 1 ? 'has' : 'have'} updates${sec ? ` (${sec} with security fixes)` : ''}`, sub: last, tone: sec ? 'crit' : 'warn' }
 }
 
+/**
+ * Machines updated and machines that failed. A job read from the list carries no steps, only its report, so the report is
+ * the source of truth: it is one record for the whole run, however many times it paused, resumed or restarted HyperProx.
+ * Steps are used only when there is no report.
+ */
+export function outcomeCounts(job: Pick<UpdatesJob, 'steps' | 'report'>): { ok: number; failed: number } {
+  const r = job.report
+  if (r && (r.items?.length || r.changed?.length)) {
+    const failed = (r.items ?? []).filter(i => i.status === 'failed').length
+    const names = new Set((r.changed ?? []).map(c => c.target))
+    // A node reboot, or a machine already current, is not a machine updated: only what the report lists as changed counts.
+    return { ok: names.size, failed }
+  }
+  const rows = progressOf(job)
+  return { ok: rows.filter(x => x.state === 'done').length, failed: rows.filter(x => x.state === 'failed').length }
+}
+
 /** One sentence for the finished run, in plain words. */
 export function finishedLine(job: UpdatesJob | null): string | null {
   if (!job || ['running', 'paused', 'awaiting-confirm', 'planned'].includes(job.status)) return null
   const when = job.finishedAt ? ` ${ago(Date.parse(job.finishedAt))}` : ''
   if (job.status === 'cancelled') return `The last update was cancelled${when}. ${job.pauseReason ? `${job.pauseReason.replace(/\.$/, '')}.` : 'Nothing more was changed.'}`
-  const rows = progressOf(job)
-  const failed = rows.filter(r => r.state === 'failed').length
-  const ok = rows.filter(r => r.state === 'done').length
+  const { ok, failed } = outcomeCounts(job)
   if (job.status === 'failed' || failed) return `The last update finished${when}: ${plural(ok, 'machine')} updated, ${failed || 1} need${failed === 1 || !failed ? 's' : ''} a look. Open Advanced for the details.`
   if (job.trigger === 'dry-run') return `The last dry run finished${when}. Nothing was changed.`
-  return `The last update finished${when}: ${plural(ok, 'machine')} updated, nothing needs attention.`
+  return `The last update finished${when}: ${plural(ok, 'machine')} updated, no failures.`
 }
 
 /** A refusal or failure from the API, in a sentence a person can act on. Never the raw message of the server. */
 export function plainRefusal(r: { status: number; code?: string; error?: string }, what: string): string {
   switch (r.code) {
     case 'check_busy': case 'check_running': return 'HyperProx is still reading the machines. Try again in a minute.'
+    case 'updating': return 'HyperProx is updating itself. Start this again in a minute.'
     case 'too_soon': return 'A check was run a few minutes ago. Try again shortly.'
     case 'nothing_to_update': return 'Nothing needs updating right now.'
     case 'invalid_request': if (r.error !== EMPTY_SELECTION_TEXT) return `Could not ${what}. Try Check now, then try again.`; break
     case 'token_refused': return 'Sign in to do this; an API token cannot.'
   }
-  if (r.status === 0) return r.error ?? 'Could not reach HyperProx. Check your connection, then try again.'
+  if (r.status === 0) return `Could not reach HyperProx while trying to ${what}. Check your connection, then try again.`
+  if (r.status >= 500) return `HyperProx had a problem while trying to ${what} (server error ${r.status}). Try again in a minute.`
   if (r.status === 403) return 'Updates is limited to admins.'
   if (r.status === 404) return `The Updates API is not available on this server yet (${what}).`
   if (r.status === 409) return 'An update is already running. Showing it.'
@@ -156,8 +192,8 @@ export interface UpdateNowDeps {
   now?: () => number
   /** Start a check and wait until it has finished (resolves false when it could not run). */
   checkAndWait: () => Promise<boolean>
-  /** Re-read the machines and give back the ids "Update everything" would run (empty when nothing). */
-  readSelection: () => Promise<string[]>
+  /** Read the machines (the check just made, or just found fresh, already holds them) and give back the ids "Update everything" would run (empty when nothing; null when the read did not finish in time). */
+  readSelection: () => Promise<string[] | null>
   /** The row after the check (reads it again). */
   rowAfter: () => Promise<UpdatesCheckCluster | null>
   /** The plan these ids would run (read-only), with the hash the run is confirmed against; null when it cannot be read. */
@@ -184,6 +220,7 @@ export async function updateNow(d: UpdateNowDeps): Promise<UpdateNowResult> {
     d.phase('Reading the machines…')
     const row = await d.rowAfter()
     const ids = await d.readSelection()
+    if (ids === null) { d.say('Reading the machines is taking longer than it should. Nothing was changed. Press Update now to try again.', 'warn'); return 'nothing' }
     if (!ids.length) {
       if (freshness(row, d.now?.() ?? Date.now()) === 'fresh') { d.say(UP_TO_DATE_TEXT, 'info'); return 'up-to-date' }
       d.say('Nothing could be read to update yet. See why in Advanced, then try again.', 'warn')
@@ -203,4 +240,15 @@ export async function updateNow(d: UpdateNowDeps): Promise<UpdateNowResult> {
   } finally {
     d.phase(null)
   }
+}
+
+/** How a finished run is labelled in the history: "done" with failed items is not plain "done". */
+export function runStatusLabel(job: Pick<UpdatesJob, 'status' | 'steps' | 'report'>): { label: string; tone: 'accent' | 'good' | 'warn' | 'crit' | 'muted' } {
+  if (job.status === 'done') {
+    const failed = outcomeCounts(job).failed || (/\b[1-9]\d* failed\b/i.test(job.report?.summary ?? '') ? 1 : 0)
+    if (failed) return { label: 'done with issues', tone: 'warn' }
+    return { label: 'done', tone: 'good' }
+  }
+  const tone = ({ planned: 'muted', 'awaiting-confirm': 'warn', running: 'accent', paused: 'warn', failed: 'crit', cancelled: 'muted' } as const)[job.status as 'planned'] ?? 'muted'
+  return { label: job.status, tone }
 }

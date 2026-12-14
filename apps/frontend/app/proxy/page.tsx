@@ -3,7 +3,7 @@
 // =============================================================================
 //  HyperProx — Proxy page
 //  Every proxy instance (Nginx Proxy Manager, Traefik, Caddy, HAProxy,
-//  Pangolin; several of each) as host cards. Every card names the instance
+//  Pangolin; several of each) as host cards, and the Redirects panel (NPM redirection hosts). Every card names the instance
 //  that owns it; hosts made outside HyperProx are read-only. Every write is
 //  previewed first, then applied, then read back from the proxy.
 // =============================================================================
@@ -14,6 +14,9 @@ import { alpha } from '@/lib/theme'
 import { atLeast, errorText, failureText } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { HudHeader, Page, Panel, styles, type StatChip } from '@/components/visual/kit'
+import { detectedGuests, type DetectedGuest } from '@/lib/proxy-detected'
+import { rememberAcmeEmail, savedAcmeEmail } from '@/lib/acme-email'
+import { RedirectsPanel } from '@/components/proxy/RedirectsPanel'
 import { Badge, HostCard, KIND_COLOR, KIND_SHORT, daysLeft, hostActionRequest, type HostAction, type HostView, type Kind } from '@/components/proxy/HostCard'
 
 // ---------------------------------------------------------------------------
@@ -154,8 +157,10 @@ function PlanDialog({ plan: first, onClose, onDone }: { plan: Plan; onClose: () 
 //  Host form (create / edit) — the same fields for every proxy; NPM adds its own
 // ---------------------------------------------------------------------------
 
-function HostForm({ host, instances, onClose, onPlan }: {
+function HostForm({ host, instances, onClose, onPlan, renew }: {
   host: HostView | null; instances: Instance[]; onClose: () => void; onPlan: (p: Plan) => void
+  /** Opened from "Renew certificate": says what to do and puts the request first. */
+  renew?: boolean
 }) {
   const n = host?.native ?? {}
   const [instanceId, setInstanceId] = useState(host?.instanceId ?? instances[0]?.id ?? '')
@@ -177,6 +182,9 @@ function HostForm({ host, instances, onClose, onPlan }: {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  // The Let's Encrypt contact is asked for once: what was used last time, else the one in the certificates policy.
+  useEffect(() => { savedAcmeEmail().then(e => { if (e) setCertEmail(c => c || e) }) }, [])
 
   useEffect(() => {
     if (inst?.kind !== 'npm') { setCerts([]); return }
@@ -202,6 +210,7 @@ function HostForm({ host, instances, onClose, onPlan }: {
     setBusy(true); setError(null); setMsg('Requesting a certificate from Let’s Encrypt through NPM…')
     try {
       const c = await api<Cert>(`/api/proxy/instances/${instanceId}/certificates`, { method: 'POST', body: JSON.stringify({ domains: body().domains, email: certEmail }) })
+      rememberAcmeEmail(certEmail)
       setCerts(cs => [...cs, { ...c, instanceId }])
       setNpm(x => ({ ...x, certificate_id: Number(c.id), ssl_forced: true }))
       setMsg(`Certificate #${c.id} issued. It is attached when you preview and apply.`)
@@ -238,6 +247,7 @@ function HostForm({ host, instances, onClose, onPlan }: {
         {inst?.kind === 'npm' && (
           <div className="grid gap-3 rounded-md p-4" style={{ border: '1px solid var(--border-soft)' }}>
             <div style={LABEL}>NPM options</div>
+            {renew && <div className="text-sm" role="status" style={{ color: 'var(--warn-2)' }}>This certificate is expiring. Press Request to get a new one for these names, then Preview to attach it.</div>}
             <div>
               <label style={LABEL}>Certificate</label>
               <select value={npm.certificate_id === false ? '' : String(npm.certificate_id)} onChange={e => setNpm(x => ({ ...x, certificate_id: e.target.value ? Number(e.target.value) : false }))} style={INPUT}>
@@ -246,7 +256,7 @@ function HostForm({ host, instances, onClose, onPlan }: {
               </select>
             </div>
             <div className="flex gap-2 items-end">
-              <div className="flex-1"><label style={LABEL}>Let’s Encrypt email (new certificate)</label><input value={certEmail} onChange={e => setCertEmail(e.target.value)} placeholder="you@example.com" style={INPUT} /></div>
+              <div className="flex-1"><label style={LABEL}>Let’s Encrypt email (new certificate; remembered for next time)</label><input value={certEmail} onChange={e => setCertEmail(e.target.value)} placeholder="you@example.com" style={INPUT} /></div>
               <button onClick={requestCert} disabled={busy || !certEmail} style={{ ...BTN_SECONDARY, opacity: busy || !certEmail ? 0.5 : 1 }}>Request</button>
             </div>
             <div className="flex gap-x-6 gap-y-2 flex-wrap">
@@ -285,6 +295,27 @@ function InstanceForm({ kinds, onClose, onSaved }: { kinds: KindInfo[]; onClose:
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [health, setHealth] = useState<Health | null>(null)
+  const [found, setFound] = useState<DetectedGuest[]>([])
+  const [lookingFor, setLookingFor] = useState(false)
+
+  // Managed mode: offer the containers HyperProx has already found running this kind of proxy.
+  useEffect(() => {
+    if (mode !== 'managed') return
+    let live = true
+    setLookingFor(true)
+    api<{ apps: Record<string, Array<{ guest: { vmid: number; name: string; node: string; type: string } | null; target: string; publicUrl: string | null; url?: string }>> }>('/api/catalogue/detected')
+      .then(r => { if (live) setFound(detectedGuests(r.apps?.[kind] ?? [])) })
+      .catch(() => { if (live) setFound([]) })
+      .finally(() => { if (live) setLookingFor(false) })
+    return () => { live = false }
+  }, [mode, kind])
+
+  const pickGuest = (key: string) => {
+    const g = found.find(f => `${f.node}/${f.vmid}` === key)
+    if (!g) { setNode(''); setVmid(''); return }
+    setNode(g.node); setVmid(String(g.vmid))
+    if (!url && g.url) setUrl(g.url)
+  }
 
   useEffect(() => {
     setValues(Object.fromEntries((info?.fields ?? []).filter(f => f.default).map(f => [f.key, f.default!])))
@@ -337,9 +368,26 @@ function InstanceForm({ kinds, onClose, onSaved }: { kinds: KindInfo[]; onClose:
           </div>
         </div>
         {mode === 'managed' && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div><label style={LABEL}>Node</label><input value={node} onChange={e => setNode(e.target.value)} style={INPUT} /></div>
-            <div><label style={LABEL}>Container id</label><input value={vmid} onChange={e => setVmid(e.target.value.replace(/\D/g, ''))} style={INPUT} /></div>
+          <div className="grid gap-3">
+            {found.length > 0 ? (
+              <div>
+                <label style={LABEL}>Where it runs</label>
+                <select value={node && vmid ? `${node}/${vmid}` : ''} onChange={e => pickGuest(e.target.value)} style={INPUT}>
+                  <option value="">Choose a container…</option>
+                  {found.map(f => <option key={`${f.node}/${f.vmid}`} value={`${f.node}/${f.vmid}`}>{f.name} (container {f.vmid} on {f.node})</option>)}
+                </select>
+              </div>
+            ) : (
+              <>
+                <div className="text-xs" style={{ color: 'var(--text-dim)' }}>
+                  {lookingFor ? 'Looking for containers already running this proxy…' : 'No running container of this kind was found, so type where it runs. Or install one from the Catalogue first.'}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div><label style={LABEL}>Node</label><input value={node} onChange={e => setNode(e.target.value)} style={INPUT} /></div>
+                  <div><label style={LABEL}>Container id</label><input value={vmid} onChange={e => setVmid(e.target.value.replace(/\D/g, ''))} style={INPUT} /></div>
+                </div>
+              </>
+            )}
           </div>
         )}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -403,7 +451,7 @@ function InstancesPanel({ instances, kinds, admin, onChanged }: { instances: Ins
   return (
     <Panel title="Proxies" sub={`${instances.length} connected`}
       actions={admin ? <button onClick={() => setAdding(true)} className={styles.btn} style={{ minHeight: 32, padding: '4px 12px', color: 'var(--accent)' }}>+ Add proxy</button> : undefined}>
-      {instances.length === 0 && <div className={styles.empty}>No proxy is connected yet. Add one, or set the NPM login in Settings → Proxy.</div>}
+      {instances.length === 0 && <div className={styles.empty}>No proxy is connected yet. Add one, or set the NPM login in <a href="/settings?tab=proxy" style={{ color: 'var(--accent)' }}>Settings → Proxy</a>.</div>}
       <div className="grid gap-2">
         {instances.map(i => {
           const h = health[i.id]
@@ -452,6 +500,8 @@ export default function ProxyPage() {
   const [search, setSearch] = useState('')
   const [lastSync, setLastSync] = useState<Date | null>(null)
   const [editing, setEditing] = useState<HostView | null | undefined>(undefined)
+  const [renewing, setRenewing] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const [plan, setPlan] = useState<Plan | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -464,6 +514,11 @@ export default function ProxyPage() {
       setHosts(h.hosts); setFailing(h.errors); setInstances(i); setKinds(k); setError(null); setLastSync(new Date())
     } catch (e: any) { setError(failureText(e)) }
     finally { setLoading(false) }
+  }, [])
+
+  // A link from Certificates (?q=name) opens the list on that host.
+  useEffect(() => {
+    try { const q = new URLSearchParams(window.location.search).get('q'); if (q) setSearch(q.toLowerCase()) } catch { /* no address bar */ }
   }, [])
 
   // Poll only while the tab is visible; catch up as soon as it is shown again.
@@ -480,6 +535,16 @@ export default function ProxyPage() {
     const req = hostActionRequest(h, action)
     try { setPlan(await api<Plan>(req.url, req.init)) }
     catch (e: any) { setActionError(failureText(e)) }
+  }
+
+  // "Check again" on a host that is not answering: read every proxy again, and say what the proxy itself reports.
+  const recheck = async (h: HostView) => {
+    setActionError(null); setNotice(`Checking ${h.domains[0] ?? 'the host'} again…`)
+    try {
+      const r = await api<Health>(`/api/proxy/instances/${h.instanceId}/health`)
+      await load()
+      setNotice(`${h.instanceName} ${r.ok ? 'answers' : 'still has a problem'}: ${(r.checks.find(c => !c.ok)?.detail ?? r.checks[0]?.detail ?? 'checked')}. Read at ${new Date().toLocaleTimeString()}.`)
+    } catch (e: any) { setNotice(null); setActionError(failureText(e)) }
   }
 
   const shown = useMemo(() => hosts
@@ -504,12 +569,13 @@ export default function ProxyPage() {
   )
 
   const offline = hosts.filter(h => h.enabled && h.online === false).length
-  const expiring = hosts.filter(h => { const d = daysLeft(h.tls.expiresAt); return d !== null && d < 30 }).length
+  // Hosts, not certificates (one certificate can serve several hosts); already-expired ones show on their own card.
+  const expiring = hosts.filter(h => { const d = daysLeft(h.tls.expiresAt); return d !== null && d >= 0 && d < 30 }).length
   const chips: StatChip[] = [
     { label: 'hosts', value: counts.total },
     { label: 'enabled', value: counts.enabled, tone: 'good' },
     { label: 'with TLS', value: counts.tls },
-    { label: 'certs expiring in 30 days', value: expiring, tone: expiring ? 'warn' : undefined },
+    { label: 'hosts with a cert expiring in 30 days', value: expiring, tone: expiring ? 'warn' : undefined },
   ]
   const title = failing.length ? `${failing.length} prox${failing.length === 1 ? 'y is' : 'ies are'} not answering`
     : offline ? `${offline} host${offline === 1 ? ' is' : 's are'} not answering`
@@ -535,7 +601,9 @@ export default function ProxyPage() {
       {error && <div className={styles.callout} role="alert" style={{ color: 'var(--crit)' }}>{error}</div>}
       {failing.map((f, i) => (
         <div key={i} className={styles.callout} role="alert" style={{ color: 'var(--warn)' }}>
-          {f.instanceName} is not answering: {f.error}. Its hosts are not shown.
+          {f.instanceName} is not answering: {f.error}. Its hosts are not shown.{' '}
+          <button type="button" onClick={() => load()} className="underline" style={{ color: 'var(--accent)' }}>Try again</button>
+          {' '}or press Check on it under Proxies.
         </div>
       ))}
 
@@ -559,15 +627,18 @@ export default function ProxyPage() {
             className={`${styles.input} sm:ml-auto sm:w-64`} style={{ width: undefined }} />
         </div>
         {actionError && <div className="text-sm mb-3" role="alert" style={{ color: 'var(--crit)' }}>{actionError}</div>}
+        {notice && <div className="text-sm mb-3" role="status" style={{ color: 'var(--text-soft)' }}>{notice}</div>}
 
         {shown.length === 0 ? <p className={styles.empty}>No hosts match the current filter</p> : (
           <ul className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 17rem), 1fr))', listStyle: 'none', padding: 0, margin: 0 }} aria-label="Proxy hosts">
-            {shown.map(h => <HostCard key={`${h.instanceId}/${h.id}`} h={h} admin={admin} onEdit={setEditing} onAction={act} />)}
+            {shown.map(h => <HostCard key={`${h.instanceId}/${h.id}`} h={h} admin={admin} onEdit={h => { setRenewing(false); setEditing(h) }} onAction={act} onRenew={h => { setRenewing(true); setEditing(h) }} onRecheck={recheck} instanceUrl={instances.find(i => i.id === h.instanceId)?.url} />)}
           </ul>
         )}
       </Panel>
 
-      {editing !== undefined && <HostForm host={editing} instances={writable} onClose={() => setEditing(undefined)} onPlan={p => { setEditing(undefined); setPlan(p) }} />}
+      <RedirectsPanel admin={admin} instances={instances.filter(i => i.kind === 'npm' && i.status !== 'locked' && i.status !== 'unavailable').map(i => ({ id: i.id, name: i.name, kind: i.kind }))} />
+
+      {editing !== undefined && <HostForm host={editing} instances={writable} renew={renewing} onClose={() => setEditing(undefined)} onPlan={p => { setEditing(undefined); setPlan(p) }} />}
       {plan && <PlanDialog plan={plan} onClose={() => setPlan(null)} onDone={load} />}
     </Page>
   )

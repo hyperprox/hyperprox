@@ -19,6 +19,7 @@
 // =============================================================================
 
 import { DETECT, type Fingerprint } from './catalogue-detect'
+import { buildInfo, type CatalogueInfo } from './catalogue-info'
 import { ARR_RECIPE } from './arr/recipe'
 import { TRANSCODE_RECIPES } from './transcode/recipes'
 import { WEB_PROXY_RECIPES } from './webproxy/recipes'
@@ -33,6 +34,7 @@ import { APTCACHE_RECIPE } from './aptcache/recipe'
 import { GHOST_OPTIONS, GHOST_SCRIPT, GHOST_RECIPE_ID, GHOST_VERSION, MYSQL_VERSION, checkGhostOptions } from './ghost/recipe'
 import { IMMICH_RECIPE } from './immich/recipe'
 import { OPENWEBUI_RECIPE } from './openwebui/recipe'
+import { LLDAP_RECIPE, AUTHELIA_RECIPE, AUTHENTIK_RECIPE } from './ssoapps/recipe'
 import { HA_RECIPE } from './homeassistant/recipe'
 import { HAPROXY_SCRIPT, HAPROXY_RECIPE_ID, HAPROXY_VERSION, HAPROXY_LINE, DATAPLANE_VERSION, METRICS_PORT } from './haproxy/recipe'
 
@@ -51,7 +53,7 @@ export type FirstRun =
       secrets?: Array<{ env: string; vaultKey: string }>
     }
 
-export type RecipeCategory = 'proxy' | 'forward-proxy' | 'ai' | 'media' | 'monitoring' | 'apps' | 'web' | 'network'
+export type RecipeCategory = 'proxy' | 'forward-proxy' | 'ai' | 'media' | 'monitoring' | 'apps' | 'web' | 'network' | 'identity'
 
 /**
  * A setting the person fills in before the install. Its key is also the environment variable the
@@ -140,6 +142,8 @@ export interface CatalogueRecipe {
    * the container's address and port (what the health check sends) and, when published, the domain.
    */
   allowedHostsEnv?: string
+  /** What joins the addresses in that variable: a comma unless the service wants something else (Nextcloud: a space). */
+  allowedHostsSeparator?: string
   /**
    * Files the compose install creates empty beside the compose file, mode 0600, before it starts: a key file the
    * compose file names in env_file (plain form, so it works on every Compose version) must exist.
@@ -160,7 +164,7 @@ export interface CatalogueRecipe {
    * the K3s page connected) replaces the check and the wiring. The package cache's (lib/aptcache/setup.ts) replaces the
    * generic check with its own self-check, on a cache disk of its own.
    */
-  setup?:      'pbs' | 'ghost' | 'haproxy' | 'fwdproxy' | 'k3s' | 'aptcache' | 'immich' | 'openwebui' | 'homeassistant'
+  setup?:      'pbs' | 'ghost' | 'haproxy' | 'fwdproxy' | 'k3s' | 'aptcache' | 'immich' | 'openwebui' | 'homeassistant' | 'ssoapp' | 'jellyfin'
   /**
    * Words people search for that the name does not hold ("google photos" for Immich). The Catalogue page's search reads
    * these with the name and the summary.
@@ -192,6 +196,18 @@ export interface CatalogueRecipe {
    * to point the network at it (the router's DHCP DNS setting), with the container's address filled in.
    */
   pointNetwork?: boolean
+  /**
+   * A sign-in provider (lib/ssoapps): the finished install links to this plug-in's page, where the owner can use the app as
+   * HyperProx's own sign-in. Nothing is turned on by the install.
+   */
+  ssoApp?: 'lldap' | 'authelia' | 'authentik'
+  /**
+   * HyperProx already includes this itself (its own monitoring stack: Prometheus and Grafana). The Catalogue shows it as built in with
+   * a button to HyperProx's own page; a separate copy stays possible, tucked away, for people who want one.
+   */
+  builtIn?: { href: string; what: string }
+  /** Words, links, sizes and what the install sets up (lib/catalogue-info.ts), added to every recipe below. */
+  info?: CatalogueInfo
 }
 
 // ── Web hosting scripts ─────────────────────────────────────────────────────
@@ -744,6 +760,10 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     needsDocker: true,
     defaults: { cores: 2, memoryMb: 2048, diskGb: 20, swapMb: 512 },
     minimum: { cores: 1, memoryMb: 1024, diskGb: 10 },
+    // Nextcloud answers only names it trusts: its own address and, when published, the public name (set on first start).
+    publishable: true,
+    allowedHostsEnv: 'NEXTCLOUD_TRUSTED_DOMAINS',
+    allowedHostsSeparator: ' ',
     firstRun: { kind: 'setup-url', path: '/' },
     wizard: true,
     install: { kind: 'compose', dir: '/opt/app', compose: `services:
@@ -751,29 +771,51 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     image: nextcloud:latest
     restart: unless-stopped
     ports: ["80:80"]
-    volumes: ["./data:/var/www/html"]` },
+    volumes: ["./data:/var/www/html"]
+    environment:
+      - NEXTCLOUD_TRUSTED_DOMAINS=\${NEXTCLOUD_TRUSTED_DOMAINS:?the installer sets this}` },
   },
   {
     id: 'jellyfin',
     detect: DETECT['jellyfin'],
     name: 'Jellyfin',
-    summary: 'A media server for your own films and shows.',
+    summary: 'A media server for your own films and shows. Pick your media folders and it ends with working libraries.',
     category: 'media',
     port: 8096,
     healthPath: '/health',
     expectStatus: [200],
     needsDocker: true,
     wantsGpu: true,
+    publishable: true,
     defaults: { cores: 4, memoryMb: 2048, diskGb: 20, swapMb: 512 },
     minimum: { cores: 2, memoryMb: 1024, diskGb: 10 },
-    firstRun: { kind: 'setup-url', path: '/' },
-    wizard: true,
+    // HyperProx finishes Jellyfin's first-run setup itself, with a generated administrator kept in the vault.
+    firstRun: { kind: 'env-admin', user: 'admin', userEnv: 'JF_ADMIN_USER', passwordEnv: 'JF_ADMIN_PASSWORD' },
+    firstLogin: 'Sign in at http://<its address>:8096 as admin with the generated password (in the vault). The libraries for the folders you picked are already there and scanning.',
+    notes: [
+      'Pick your media folders in the Media folders step: each is mounted into the container (read-only if you choose) and becomes one library of its type.',
+      'Without a media folder there are no libraries yet: add them in Jellyfin under Dashboard, Libraries.',
+    ],
+    options: [
+      { key: 'JF_ACCEL', label: 'Hardware transcoding', kind: 'text', default: 'none',
+        choices: [{ value: 'none', label: 'None: transcode on the CPU' }, { value: 'vaapi', label: 'Intel or AMD graphics (VAAPI), shared with the node\'s other guests' }],
+        hint: 'Off by default. Choosing it puts Jellyfin on a node that has the graphics, and the card is shared with every guest already using it.' },
+      { key: 'JF_DRI', label: 'Graphics device folder', kind: 'text', default: '/dev/null', hidden: true },
+      { key: 'JF_RENDER_DEV', label: 'Render device', kind: 'text', default: '', hidden: true },
+      { key: 'JF_RENDER_GID', label: 'Render group', kind: 'number', default: '2004', min: 1, max: 65535, hidden: true },
+    ],
+    wizard: false,
+    setup: 'jellyfin',
+    // /media holds every chosen folder (/media/movies, /media/tv ...). group_add 2000 is the container group HyperProx
+    // maps to the folders' own group on the node, so Jellyfin reads them without any user being remapped.
     install: { kind: 'compose', dir: '/opt/app', compose: `services:
   jellyfin:
-    image: jellyfin/jellyfin:latest
+    image: jellyfin/jellyfin:12.4
     restart: unless-stopped
     ports: ["8096:8096"]
-    volumes: ["./config:/config", "./media:/media"]` },
+    group_add: ["2000", "2001", "2002", "2003", "\${JF_RENDER_GID:-2004}"]
+    devices: ["\${JF_DRI:-/dev/null}:\${JF_DRI:-/dev/null}"]
+    volumes: ["./config:/config", "./cache:/cache", "/media:/media"]` },
   },
   {
     id: 'vaultwarden',
@@ -782,6 +824,7 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     summary: 'A Bitwarden-compatible password server.',
     category: 'apps',
     port: 80,
+    publishable: true,
     healthPath: '/alive',
     expectStatus: [200],
     needsDocker: true,
@@ -789,6 +832,7 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     minimum: { cores: 1, memoryMb: 512, diskGb: 8 },
     // Sign-ups are off, so a published server is not open to anyone who finds it. The owner signs in to
     // /admin with the generated token (shown once, kept in the vault) and invites users from there.
+    notes: ['HyperProx\'s own sign-in already uses a Vaultwarden it includes. This installs a separate server, for passwords of your own.'],
     firstRun: { kind: 'env-admin', passwordEnv: 'ADMIN_TOKEN', user: '/admin' },
     firstLogin: 'Open /admin and sign in with the admin token shown once after the install (it is kept in the vault). Sign-ups are off: invite each user from there.',
     // Not offered to the wizard until phase 5's first-run lock exists, for the same reason as Grafana:
@@ -812,6 +856,7 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     summary: 'A lightweight Git service with a web UI.',
     category: 'apps',
     port: 3000,
+    publishable: true,
     healthPath: '/',
     expectStatus: [200],
     needsDocker: true,
@@ -833,6 +878,7 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     summary: 'Watches your services and tells you when one goes down.',
     category: 'monitoring',
     port: 3001,
+    publishable: true,
     healthPath: '/',
     expectStatus: [200, 302],
     needsDocker: true,
@@ -854,6 +900,7 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     summary: 'A start page that links to everything you run.',
     category: 'apps',
     port: 3000,
+    publishable: true,
     healthPath: '/',
     expectStatus: [200],
     needsDocker: true,
@@ -883,7 +930,9 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     name: 'Grafana',
     summary: 'Dashboards for metrics and logs.',
     category: 'monitoring',
+    builtIn: { href: '/monitoring', what: 'HyperProx\'s own monitoring: Prometheus and Grafana, with its dashboards and alerts' },
     port: 3000,
+    publishable: true,
     healthPath: '/api/health',
     expectStatus: [200],
     needsDocker: true,
@@ -1043,11 +1092,17 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
   HA_RECIPE,
   IMMICH_RECIPE,
   OPENWEBUI_RECIPE,
+  // Sign-in providers HyperProx can use as its own sign-in (lib/ssoapps).
+  LLDAP_RECIPE,
+  AUTHELIA_RECIPE,
+  AUTHENTIK_RECIPE,
 ]
+
+for (const r of CATALOGUE) r.info = buildInfo(r)
 
 /** The category names the pages show. */
 export const CATEGORY_LABELS: Record<RecipeCategory, string> = {
-  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', web: 'Web hosting', network: 'DNS and network',
+  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', web: 'Web hosting', network: 'DNS and network', identity: 'Sign-in',
 }
 
 const URL_RE   = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::\d{1,5})?(?:\/[A-Za-z0-9._~%+\/-]*)?$/

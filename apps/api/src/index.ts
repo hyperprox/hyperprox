@@ -11,6 +11,7 @@ import { proxmoxRoutes }        from './routes/proxmox'
 import { proxyService } from './lib/proxy'
 import { proxyRoutes }          from './routes/proxy'
 import { dnsRoutes }            from './routes/dns'
+import { redirectRoutes }       from './routes/redirects'
 import { wsRoutes }             from './routes/ws'
 import { settingsRoutes }       from './routes/settings'
 import { infrastructureRoutes } from './routes/infrastructure'
@@ -43,10 +44,13 @@ import { qnapRoutes }           from './routes/qnap'
 import { dnsBlockerRoutes }     from './lib/dns-blocker/routes'
 import { asusRoutes }           from './routes/asus'
 import { plexClearoutRoutes }   from './routes/plex-clearout'
+import { plexIdentityRoutes }   from './routes/plex-identity'
+import { jellyfinRoutes }       from './routes/jellyfin'
 import { mikrotikRoutes }       from './routes/mikrotik'
 import { arrUpcomingRoutes }    from './routes/arr-upcoming'
 import { arrQueueRoutes }       from './routes/arr-queue'
 import { arrGiveUpRoutes }      from './routes/arr-giveup'
+import { arrIndexerRoutes }     from './routes/arr-indexers'
 import { arrRequestsRoutes }    from './routes/arr-requests'
 import { arrTunarrRoutes }      from './routes/arr-tunarr'
 import { arrBetterRoutes } from './routes/arr-better'
@@ -54,6 +58,8 @@ import { arrVpnRoutes } from './routes/arr-vpn'
 import { arrRouterRoutes } from './routes/arr-router'
 import { plexSigninRoutes }     from './routes/plex-signin'
 import { pbsRoutes }            from './routes/pbs'
+import { pbsBackupsRoutes }     from './routes/pbs-backups'
+import { backupsRoutes }        from './routes/backups'
 import { nextcloudRoutes }      from './routes/nextcloud'
 import { haproxyRoutes }        from './routes/haproxy'
 import { k3sRoutes }            from './routes/k3s'
@@ -61,18 +67,31 @@ import { homepageRoutes }       from './routes/homepage'
 import { webProxyRoutes }       from './routes/webproxy'
 import { fwdProxyRoutes }       from './routes/fwdproxy'
 import { aptCacheRoutes }       from './routes/aptcache'
+import { templatesRoutes }       from './routes/templates'
 import { immichRoutes }         from './routes/immich'
 import { openWebuiRoutes }      from './routes/openwebui'
 import { ollamaRoutes as ollamaPluginRoutes } from './routes/ollama-plugin'
+import { pluginGuestRoutes } from './routes/plugin-guest'
+import { lldapRoutes }             from './routes/lldap-plugin'
+import { autheliaRoutes }          from './routes/authelia-plugin'
+import { authentikRoutes }         from './routes/authentik-plugin'
+import { ssoPublicRoutes, ssoAdminRoutes } from './routes/sso'
 import { autoConnectRoutes } from './routes/auto-connect'
 import { removedGuestsRoutes } from './routes/removed-guests'
+import { acceptedWarningsRoutes } from './routes/accepted-warnings'
+import { auditRoutes } from './routes/audit'
 import { catalogueRoutes } from './routes/catalogue'
+import { mediaFolderRoutes } from "./routes/media-folders"
+import { startProbes as startAppChecks } from './lib/catalogue-standard/monitor'
 import { siteRoutes } from './routes/sites'
 // Site metrics (lib/site-metrics): routes under /api/site-metrics and the five-minute collector.
 import { registerSiteMetrics } from './lib/site-metrics'
 import { setWizardStore, PrismaWizardStore } from './lib/catalogue-store'
-import { restoreWizardState, setInstallerLogger } from './lib/catalogue-installer'
+import { restoreWizardState, runningInstallLabels, setInstallerLogger } from './lib/catalogue-installer'
+import { dbJobsSource, registerBusySource, startBusyMirror } from './lib/busy'
 import { jobLog, setAppLog } from './lib/log-once'
+import { startLatencyLog } from './lib/latency'
+import { startCatalogueSync } from './lib/templates/catalogue-sync-prod'
 import { terminalWsRoutes }           from './routes/terminal-ws'
 import { updatesRoutes, updatesWsRoutes } from './routes/updates'
 import { selfUpdateRoutes }     from './routes/self-update'
@@ -80,6 +99,8 @@ import { certsRoutes }            from './routes/certs'
 import { haRoutes }               from './routes/ha'
 import { placementRoutes }        from './routes/placement'
 import { notifyRoutes }           from './routes/notify'
+import { vaultSettingsRoutes }   from './routes/vault-settings'
+import { loadIdleLock }          from './lib/vault/idle-setting'
 import { remoteRoutes }           from './routes/remote'
 import { vpnRoutes }              from './routes/vpn'
 import { monitoringRoutes }       from './routes/monitoring'
@@ -92,11 +113,13 @@ import { setHomeVerifier }      from './lib/hostkey-verify'
 import { verifyHomeHostKeys }   from './lib/setup-checklist'
 import { prismaPlugin }         from './plugins/prisma'
 import { registerGate }         from './lib/gate'
+import { maintenanceHook }      from './lib/maintenance-hook'
 import { attachUnlockState, setStateLogger } from './lib/vault/state'
 import { installLockAlerts }    from './lib/vault/lock-alert'
 import { setApiTokenStore, PrismaApiTokenStore } from './lib/api-tokens'
 import { setNotifyService } from './lib/notify'
 import { productionNotifyService } from './lib/notify/service'
+import { loadSavedPublicUrl } from './lib/notify/public-url'
 import { migrationSettled } from './lib/credentials'
 import { loadPolicy as loadUpdatesPolicy } from './lib/updates/policy'
 import { loadCertsPolicy } from './lib/certs/policy'
@@ -148,6 +171,7 @@ async function main() {
   enableGrafanaAdminSync()
   // Proxy instances (lib/proxy): the registry the Proxy page, the wizard and Certificates read through.
   proxyService(server.prisma)
+  maintenanceHook(server)   // while deploy.sh switches releases, nothing new is started (lib/maintenance.ts)
   await registerGate(server)
   // -- Clusters (Command center) ------------------------------------------------
   // The registry is read into memory once; a page for a remote cluster names it per request and the rest of
@@ -157,6 +181,10 @@ async function main() {
   await loadClusters().catch(e => server.log.error({ err: e?.message }, '[clusters] could not read the cluster list; only the home cluster is available'))
   installClusterContext(server)
   setJobStore(new PrismaJobStore(server.prisma))
+  // What deploy.sh and the updater must not restart under (lib/busy.ts): every database-kept job, and in-memory work that registers.
+  registerBusySource('database-jobs', dbJobsSource(server.prisma as any))
+  registerBusySource('catalogue-installs', runningInstallLabels)
+  startBusyMirror(1000, e => server.log.warn({ err: (e as any)?.message }, '[busy] could not refresh the busy markers'))
   // A home node's key learned on first use is verified in the background soon after (lib/hostkey-verify.ts).
   setHomeVerifier(by => verifyHomeHostKeys(by, { onlyIfNeeded: true }))
 
@@ -176,7 +204,13 @@ async function main() {
     certsUrl: () => loadCertsPolicy().policy.alerts.webhookUrl ?? undefined,
   }, m => server.log.info(m), () => migrationSettled())
   setNotifyService(notify)
+  void loadIdleLock().catch(e => server.log.warn({ err: e }, 'could not read the saved idle-lock length'))
+  void loadSavedPublicUrl().catch(e => server.log.warn({ err: e }, 'could not read the saved HyperProx address for notifications'))
   server.addHook('onClose', async () => notify.stop())
+  // Response times per route, summed up in the log once an hour (lib/latency.ts).
+  const latency = startLatencyLog(m => server.log.info(m))
+  server.addHook('onResponse', async (req, reply) => { latency.record(`${req.method} ${req.routeOptions?.url ?? 'unmatched'}`, reply.elapsedTime) })
+  server.addHook('onClose', async () => { latency.flush(); latency.stop() })
 
   // -- Background services (lib/services/bootstrap.ts) --------------------------
   // Built and started in one place, before the routes that read them: the exclusion list and the compose owners are
@@ -192,6 +226,7 @@ async function main() {
   await server.register(publicHealthRoute,    { prefix: '/api/health' })
   await server.register(proxmoxRoutes,        { prefix: '/api/proxmox' })
   await server.register(proxyRoutes,          { prefix: '/api/proxy' })
+  await server.register(redirectRoutes,       { prefix: '/api/proxy/redirects' })
   await server.register(dnsRoutes,            { prefix: '/api/dns' })
   await server.register(settingsRoutes,       { prefix: '/api/settings' })
   await server.register(infrastructureRoutes, { prefix: '/api/infra' })
@@ -219,10 +254,13 @@ async function main() {
   await server.register(dnsBlockerRoutes('adguard'), { prefix: '/api/plugins/adguard' })
   await server.register(asusRoutes,            { prefix: '/api/plugins/asus' })
   await server.register(plexClearoutRoutes,    { prefix: '/api/plugins/plex' })
+  await server.register(plexIdentityRoutes,    { prefix: '/api/plugins/plex' })
+  await server.register(jellyfinRoutes,        { prefix: '/api/plugins/jellyfin' })
   await server.register(mikrotikRoutes,        { prefix: '/api/plugins/mikrotik' })
   await server.register(arrUpcomingRoutes,     { prefix: '/api/plugins/arrstack' })
   await server.register(arrQueueRoutes,        { prefix: '/api/plugins/arrstack' })
   await server.register(arrGiveUpRoutes,       { prefix: '/api/plugins/arrstack' })
+  await server.register(arrIndexerRoutes,      { prefix: '/api/plugins/arrstack' })
   await server.register(arrRequestsRoutes,     { prefix: '/api/plugins/arrstack' })
   await server.register(arrTunarrRoutes,       { prefix: '/api/plugins/arrstack' })
   await server.register(arrBetterRoutes,       { prefix: '/api/plugins/arrstack' })
@@ -230,6 +268,8 @@ async function main() {
   await server.register(arrRouterRoutes,       { prefix: '/api/plugins/arrstack' })
   await server.register(plexSigninRoutes,      { prefix: '/api/plugins/plex/signin' })
   await server.register(pbsRoutes,             { prefix: '/api/plugins/pbs' })
+  await server.register(pbsBackupsRoutes,      { prefix: '/api/plugins/pbs' })
+  await server.register(backupsRoutes,         { prefix: '/api/backups' })
   await server.register(nextcloudRoutes,       { prefix: '/api/plugins/nextcloud' })
   await server.register(haproxyRoutes,         { prefix: '/api/plugins/haproxy' })
   await server.register(k3sRoutes,             { prefix: '/api/plugins/k3s' })
@@ -237,16 +277,28 @@ async function main() {
   for (const kind of ['nginx', 'caddy', 'envoy'] as const) await server.register(webProxyRoutes(kind), { prefix: `/api/plugins/${kind}` })
   await server.register(fwdProxyRoutes,        { prefix: '/api/plugins/3proxy' })
   await server.register(aptCacheRoutes,        { prefix: '/api/plugins/apt-cacher-ng' })
+  await server.register(templatesRoutes,       { prefix: '/api/templates' })
   await server.register(immichRoutes,          { prefix: '/api/plugins/immich' })
   await server.register(openWebuiRoutes,       { prefix: '/api/plugins/openwebui' })
   await server.register(ollamaPluginRoutes,    { prefix: '/api/plugins/ollama' })
+  await server.register(pluginGuestRoutes,     { prefix: '/api/plugins' })
+  await server.register(lldapRoutes,           { prefix: '/api/plugins/lldap' })
+  await server.register(autheliaRoutes,        { prefix: '/api/plugins/authelia' })
+  await server.register(authentikRoutes,       { prefix: '/api/plugins/authentik' })
+  await server.register(ssoPublicRoutes,       { prefix: '/api/auth/sso' })
+  await server.register(ssoAdminRoutes,        { prefix: '/api/sso' })
   await server.register(autoConnectRoutes,     { prefix: '/api/auto-connect' })
   await server.register(removedGuestsRoutes,   { prefix: '/api/removed-guests' })
+  await server.register(acceptedWarningsRoutes, { prefix: '/api/accepted-warnings' })
+  await server.register(auditRoutes,           { prefix: '/api/audit' })
   // Local plug-ins in the git-ignored apps/api/src/local-plugins (none: nothing is registered but an empty list).
   await registerLocalPlugins(server, loadLocalPlugins(undefined, PLUGINS.map(p => p.manifest.id)))
   await server.register(catalogueRoutes,      { prefix: '/api/catalogue' })
+  await server.register(mediaFolderRoutes(),   { prefix: "/api/catalogue" })
   await server.register(siteRoutes,           { prefix: '/api/sites' })
   await registerSiteMetrics(server)
+  // The Catalogue standard's app checks (one minute each), published as hyperprox_app_up for Prometheus.
+  if (process.env.SITE_METRICS !== 'off') { const stop = startAppChecks(m => server.log.info(m)); server.addHook('onClose', async () => stop()) }
   await server.register(updatesRoutes,        { prefix: '/api/updates' })
   await server.register(updatesWsRoutes,      { prefix: '/ws/updates' })
   await server.register(selfUpdateRoutes,     { prefix: '/api/self-update' })
@@ -254,6 +306,7 @@ async function main() {
   await server.register(haRoutes,             { prefix: '/api/ha' })
   await server.register(placementRoutes,      { prefix: '/api/placement' })
   await server.register(notifyRoutes,         { prefix: '/api/settings/notifications' })
+  await server.register(vaultSettingsRoutes,  { prefix: '/api/settings/vault' })
   await server.register(remoteRoutes,         { prefix: '/api/remote' })
   await server.register(vpnRoutes,            { prefix: '/api/vpn' })
   await server.register(wsRoutes,             { prefix: '/ws' })
@@ -278,6 +331,10 @@ async function main() {
   const alertForwarder = productionAlertForwarder(jobLog(server.log))
   alertForwarder.start()
   server.addHook('onClose', async () => alertForwarder.stop())
+
+  // The daily Catalogue sync (lib/templates/catalogue-sync.ts): new and withdrawn templates, noticed without anyone looking.
+  const catalogueSync = startCatalogueSync(jobLog(server.log))
+  server.addHook('onClose', async () => catalogueSync.stop())
 
   // Prometheus's node, GPU and Ceph lists keep themselves current: on unlock, then whenever a node joins.
   const stopTargets = watchTargets({ log: jobLog(server.log) })

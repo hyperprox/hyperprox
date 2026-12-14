@@ -19,7 +19,7 @@ import { updateEnvFile } from './env-file'
 import { decrypt, mask } from './crypto'
 import { getBroker, type SecretItem } from './vault/broker'
 import { isUnlocked, cachedSecret, putCachedSecret, removeCachedSecret, onLock, onUnlock } from './vault/state'
-import { actingSid, currentContext, grantedPluginSettingsSid, isTokenContext } from './auth'
+import { actingSid, currentContext, grantedPluginSettingsSid, isSsoContext, isTokenContext } from './auth'
 import { appLog } from './log-once'
 
 export interface CredentialDef {
@@ -69,6 +69,11 @@ export const CREDENTIAL_DEFS: CredentialDef[] = [
   { category: 'dns', provider: 'namecheap', key: 'api_key',  label: 'API Key',  masked: true,  envKey: 'NAMECHEAP_API_KEY' },
   { category: 'dns', provider: 'namecheap', key: 'username', label: 'Username', masked: false, envKey: 'NAMECHEAP_USERNAME' },
 
+  // Single sign-on (lib/sso). The settings that are not secret travel as one JSON field; the two secrets are their own.
+  { category: 'auth', provider: 'sso', key: 'config',             label: 'Single sign-on settings (no secrets)', masked: false },
+  { category: 'auth', provider: 'sso', key: 'oidc_client_secret', label: 'Single sign-on client secret',        masked: true  },
+  { category: 'auth', provider: 'sso', key: 'ldap_bind_password', label: 'Directory (LDAP) bind password',      masked: true  },
+
   // Ollama / AI
   { category: 'ai', provider: 'ollama', key: 'url',   label: 'Ollama URL',     masked: false, envKey: 'OLLAMA_URL' },
   { category: 'ai', provider: 'ollama', key: 'model', label: 'Active Model',    masked: false, envKey: 'OLLAMA_MODEL' },
@@ -100,6 +105,9 @@ export const CREDENTIAL_DEFS: CredentialDef[] = [
   // MikroTik WireGuard: a separate, limited RouterOS login (group: read, write, api, rest-api) for peers only.
   { category: 'remote', provider: 'routeros-write', key: 'username', label: 'MikroTik WireGuard login (limited group)', masked: false },
   { category: 'remote', provider: 'routeros-write', key: 'password', label: 'Its password', masked: true },
+
+  // Search Console for site metrics (lib/site-search): a Google service-account key, as the JSON file Google gives out.
+  { category: 'search', provider: 'google-search-console', key: 'service_account_json', label: 'Google service-account key (JSON)', masked: true },
 
   // HyperProx system
   { category: 'system', provider: 'hyperprox', key: 'app_url',   label: 'App URL',   masked: false, envKey: 'NEXT_PUBLIC_API_URL' },
@@ -168,12 +176,21 @@ export class TokenVaultWriteError extends Error {
   }
 }
 
+/** A vault write attempted for a single-sign-on session. Only a vault sign-in can write to the vault (lib/auth.ts actingSid). */
+export class SsoVaultWriteError extends Error {
+  constructor(message = 'You signed in with single sign-on, and that cannot change what HyperProx keeps in its vault. Sign in with the vault account to make this change.') {
+    super(message)
+    this.name = 'SsoVaultWriteError'
+  }
+}
+
 /**
  * The session to write with. `target` is the item a write goes to: an API token's write is refused unless it is
  * an owner-granted plug-in settings save to that plug-in's own item (lib/auth.ts grantedPluginSettingsSid).
  */
 function requireSid(target?: { category: string; provider: string }): string {
   requireUnlocked()
+  if (isSsoContext()) throw new SsoVaultWriteError()
   if (isTokenContext()) {
     const granted = target ? grantedPluginSettingsSid(target.category, target.provider) : null
     if (granted) return granted

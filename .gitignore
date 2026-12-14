@@ -43,6 +43,9 @@ config/prometheus/targets/*.json
 
 # Local DB/config dumps — sits next to the encrypted credential store
 backups/
+!apps/api/src/lib/backups/
+!apps/frontend/app/backups/
+!apps/frontend/components/backups/
 
 # Bearer token for the plug-in metrics scrape — generated per install
 config/prometheus/secrets/*
@@ -71,3 +74,6 @@ config/grafana/gpu-vendors.json
 apps/api/src/local-plugins/
 apps/api/test/local-plugins/
 apps/frontend/local-plugins/
+
+# Releases built by deploy.sh (bin/hyperprox-release)
+releases/

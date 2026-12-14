@@ -25,6 +25,8 @@ export interface AuthStatus {
   demo?:        boolean
   /** The demo only: where to install HyperProx for real. */
   install?:     string
+  /** Automatic update installs skipped because HyperProx was locked, since the last run that started. Counts only. */
+  updatesSkipped?: { count: number; at?: string }
 }
 
 const ROLE_RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2, owner: 3 }
@@ -123,7 +125,7 @@ export function installAuthInterceptor(): void {
 }
 
 /** What a person is told when the API itself is not running (nginx's JSON api_down page, or no JSON at all). */
-export const API_DOWN_TEXT = "HyperProx's server is restarting or stopped. This page will reconnect by itself."
+export const API_DOWN_TEXT = "HyperProx's server is restarting or stopped. Try again in a moment."
 /** What a person is told when the network request itself failed (offline, the host unreachable). */
 export const NO_CONNECTION_TEXT = "Could not reach HyperProx. Check your connection, then try again."
 /** A 5xx that came with no sentence of its own. */

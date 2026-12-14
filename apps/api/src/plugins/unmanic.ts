@@ -10,6 +10,8 @@
 import { plainReason } from '../lib/failure'
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric } from '../lib/plugin-host'
 import type { UnmanicVisual } from '../lib/plugin-visual-types'
+import { composeProvider } from '../lib/app-updates/compose-app'
+import { UNMANIC_APP } from '../lib/app-updates/app-sources'
 
 const NODES = ['default', 'node2', 'node3'] as const
 
@@ -97,6 +99,7 @@ export function buildUnmanicVisual(nodes: NodeState[]): UnmanicVisual {
 }
 
 export const unmanicPlugin: Plugin = {
+  appUpdates: [composeProvider(UNMANIC_APP)],
   manifest: {
     id:   'unmanic',
     name: 'Unmanic',
@@ -131,8 +134,9 @@ export const unmanicPlugin: Plugin = {
 
     const rows = nodes.map(n => ({
       label: n.label,
-      value: n.error ? 'unreachable' : `${n.busy} encoding · ${n.pending} queued`,
-      tone: (n.error ? 'bad' : n.busy ? 'good' : 'warn') as 'good' | 'warn' | 'bad',
+      value: n.error ? `unreachable: ${n.error}` : `${n.busy} encoding · ${n.pending} queued${n.paused ? ` · ${n.paused} paused` : ''}`,
+      // Amber only when something is waiting and this worker is not working on it: an idle worker with an empty queue is fine.
+      tone: (n.error ? 'bad' : n.busy ? 'good' : n.pending > 0 || n.paused > 0 ? 'warn' : 'good') as 'good' | 'warn' | 'bad',
     }))
 
     // Idle workers with a full queue is the failure this is worth watching for:

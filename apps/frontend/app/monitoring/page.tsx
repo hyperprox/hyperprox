@@ -4,8 +4,9 @@ import { useEffect, useState, useCallback } from 'react'
 import { PluginCards } from '@/components/plugins/PluginCards'
 import { WebsitesPanel, fetchSiteAlerts, siteAlertAsMonitoringAlert } from '@/components/sites/metrics/WebsitesPanel'
 import { apiJson, atLeast } from '@/lib/api'
-import { monitoringTitle, criticalCount, cephAlerts, withCephAlerts, type CephReading } from '@/lib/monitoring-title'
+import { monitoringTitle, criticalCount, cephAlerts, withCephAlerts, alertLink, type CephReading } from '@/lib/monitoring-title'
 import { useSession } from '@/lib/session'
+import { useAcceptedWarnings } from '@/lib/accepted-warnings'
 import { Page, Panel, HudHeader, Feed, NodeTile, NodeTiles, GlowBars, Pill, Spark, styles, type StatChip, type FeedTone } from '@/components/visual/kit'
 
 // ---------------------------------------------------------------------------
@@ -46,12 +47,21 @@ const feedTone = (s: string): FeedTone => (s === 'critical' ? 'bad' : s === 'war
 const pillTone = (s: string) => (s === 'critical' ? 'bad' as const : s === 'warning' ? 'warn' as const : 'accent' as const)
 const speed = (kbs: number) => (kbs >= 1024 ? `${(kbs / 1024).toFixed(1)} MB/s` : `${kbs.toFixed(1)} KB/s`)
 
+/** The page's colour scheme, so the embedded Grafana matches it (the chosen theme, else the device's). */
+function currentTheme(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'dark'
+  const t = document.documentElement.getAttribute('data-theme')
+  if (t === 'light' || t === 'dark') return t
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+}
+
 function AlertFeed({ list, label }: { list: Alert[]; label: string }) {
   return (
     <Feed label={label} items={list.map((a, i) => ({
       key: `${a.name}-${a.node}-${i}`, tone: feedTone(a.severity),
       title: <>{a.name} <Pill tone={pillTone(a.severity)}>{a.severity}</Pill> <Pill>{a.state}</Pill></>,
       detail: a.summary || a.description,
+      ...alertLink(a),
       meta: [a.node && `Node: ${a.node}`, a.firedAt && `Since: ${new Date(a.firedAt).toLocaleString()}`].filter(Boolean).join(' · ') || undefined,
     }))} />
   )
@@ -116,16 +126,25 @@ function PveExporterPanel() {
 export default function MonitoringPage() {
   const [tab, setTab]           = useState<'overview' | 'grafana' | 'alerts'>('overview')
   const [grafanaDash, setGrafanaDash] = useState(DASHBOARDS[0].uid)
+  const [theme, setTheme] = useState<'light' | 'dark'>('dark')
+  useEffect(() => {
+    setTheme(currentTheme())
+    const obs = new MutationObserver(() => setTheme(currentTheme()))
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => obs.disconnect()
+  }, [])
   const [promAlerts, setAlerts] = useState<Alert[]>([])
   const [ceph, setCeph] = useState<CephReading | null>(null)
   // Prometheus's alerts and Ceph's health checks, as one list: Monitoring and the dashboard agree.
-  const alerts = withCephAlerts(promAlerts, cephAlerts(ceph)) as Alert[]
+  const acceptedWarnings = useAcceptedWarnings()
+  const alerts = withCephAlerts(promAlerts, cephAlerts(ceph, acceptedWarnings.accepted ?? {})) as Alert[]
   const [nodes, setNodes]       = useState<NodeStat[]>([])
   const [history, setHistory]   = useState<Record<string, number[]>>({})
   const [loading, setLoading]   = useState(true)
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null)
   // Prometheus did not answer the alerts or node reads: nothing below can be called clear.
   const [promErr, setPromErr] = useState<string | null>(null)
+  const [rechecking, setRechecking] = useState(false)
 
 
   // -------------------------------------------------------------------------
@@ -235,7 +254,14 @@ export default function MonitoringPage() {
 
       {promDown && (
         <div className={styles.callout} role="alert" style={{ borderColor: 'var(--crit)', color: 'var(--crit-soft)' }}>
-          Prometheus is not answering, so no alert or node reading on this page can be trusted: {promErr}
+          <p style={{ margin: 0 }}>Prometheus is not answering, so no alert or node reading on this page can be trusted: {promErr}</p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
+            <button className={styles.btn} disabled={rechecking} onClick={async () => { setRechecking(true); try { await fetchData() } finally { setRechecking(false) } }}>
+              {rechecking ? 'Checking…' : 'Check now'}
+            </button>
+            <a href="/settings/setup-checklist" style={{ color: 'var(--accent)', fontSize: 13 }}>Open the monitoring setup</a>
+            {lastUpdate && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Last tried {lastUpdate.toLocaleTimeString()}</span>}
+          </div>
         </div>
       )}
 
@@ -258,7 +284,7 @@ export default function MonitoringPage() {
                       <Spark data={history[n.node] || []} max={100} />
                       <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>CPU, last hour</span>
                       <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        <span style={{ color: 'var(--good)' }}>↓ {speed(n.rxKBs || 0)}</span> · <span style={{ color: 'var(--warn)' }}>↑ {speed(n.txKBs || 0)}</span>
+                        <span title="Network traffic, bytes per second" style={{ color: 'var(--good)' }}>↓ {speed(n.rxKBs || 0)}</span> · <span style={{ color: 'var(--warn)' }}>↑ {speed(n.txKBs || 0)}</span>
                       </span>
                     </div>
                   </NodeTile>
@@ -309,9 +335,9 @@ export default function MonitoringPage() {
             </div>
             <div style={{ borderRadius: 10, overflow: 'hidden', border: '1px solid var(--border)', height: 'calc(100vh - 260px)', minHeight: 360 }}>
               <iframe
-                key={grafanaDash}
+                key={`${grafanaDash}-${theme}`}
                 title={DASHBOARDS.find(d => d.uid === grafanaDash)?.title ?? 'Grafana dashboard'}
-                src={`${GRAFANA}/d/${grafanaDash}?orgId=1&refresh=30s&kiosk&theme=dark&${DASHBOARDS.find(d=>d.uid===grafanaDash)?.vars||''}`}
+                src={`${GRAFANA}/d/${grafanaDash}?orgId=1&refresh=30s&kiosk&theme=${theme}&${DASHBOARDS.find(d=>d.uid===grafanaDash)?.vars||''}`}
                 width="100%"
                 height="100%"
                 frameBorder="0"

@@ -20,6 +20,7 @@ import type { TileRow } from '../lib/nextcloud'
 import { stripAddresses } from '../lib/redact-addresses'
 import { asOfText, clockAt } from '../lib/ai/when'
 import '../lib/nextcloud'
+import { nextcloudProvider } from '../lib/app-updates/nextcloud-app'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 export function tileOf(rows: TileRow[]): PluginTileData {
@@ -31,9 +32,17 @@ export function tileOf(rows: TileRow[]): PluginTileData {
     return { label: x.name, value: parts.length ? parts.join(', ') : `${x.version ?? ''} · all checks pass`.trim(), tone: (c.error ? 'bad' : parts.length ? 'warn' : 'good') as 'good' | 'warn' | 'bad' }
   })
   const bad = lines.filter(l => l.tone !== 'good')
+  // One instance: the card says what is behind the headline, not the headline again under the instance name.
+  const only = rows.length === 1 && rows[0].counts ? rows[0] : null
+  const detail = only ? [
+    ...(only.version ? [{ label: 'Version', value: only.version, tone: (only.update ? 'warn' : 'good') as 'good' | 'warn' | 'bad' }] : []),
+    ...(only.update ? [{ label: 'Update', value: `${only.update} available`, tone: 'warn' as const }] : []),
+    { label: 'Errors', value: String(only.counts!.error), tone: (only.counts!.error ? 'bad' : 'good') as 'good' | 'bad' },
+    { label: 'Warnings', value: String(only.counts!.warning), tone: (only.counts!.warning ? 'warn' : 'good') as 'good' | 'warn' },
+  ] : null
   return {
     headline: !bad.length ? (rows.length === 1 ? 'all checks pass' : `${rows.length} instances, all fine`) : rows.length === 1 ? bad[0].value : `${bad[0].label}: ${bad[0].value}${bad.length > 1 ? ` (+${bad.length - 1})` : ''}`,
-    rows: lines,
+    rows: detail ?? lines,
     tone: lines.some(l => l.tone === 'bad') ? 'bad' : bad.length ? 'warn' : 'good',
   }
 }
@@ -49,10 +58,11 @@ export function detailOf(rows: TileRow[]): PluginDetail {
 }
 
 export const nextcloudPlugin: Plugin = {
+  appUpdates: [nextcloudProvider],
   manifest: {
     id: 'nextcloud',
     name: 'Nextcloud',
-    about: "Shows each Nextcloud's version and available update and groups its setup warnings by how serious they are, with a fix or a guided step for each.",
+    about: "Shows each Nextcloud's version and available update and groups its setup warnings by how serious they are, with a one-click change or a guided step for each.",
     description: 'Each Nextcloud: version and update, the setup warnings grouped by severity with a fix, a guided step or an honest "optional" for each, background jobs, Talk signalling and Client Push, PHP, database, users and the log. Updates a Docker Compose install with a database dump first, after a confirm step.',
     kind: 'device',
     icon: '☁️',

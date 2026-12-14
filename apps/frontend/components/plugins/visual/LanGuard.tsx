@@ -11,6 +11,7 @@
 
 import type { RouterVisual } from '@hyperprox/types'
 import { useState } from 'react'
+import { useRouterControl } from './RouterControl'
 import { Icon, Panel, styles as s } from '@/components/visual/kit'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
@@ -40,7 +41,7 @@ export function guardCard(g: Lan['guard'], canAct: boolean): {
   const routedText = g.routed.length ? ` It also allows ${g.routed.map(r => `${r.subnet} reached via ${r.via}`).join(', ')}.` : ''
   const nets = g.subnets.join(', ')
   const blocked = canAct && g.canWrite === false
-    ? 'This router login can only read, so HyperProx cannot add this. Give that router user a group with the write policy first.'
+    ? 'This router login can only read, so HyperProx cannot add this. In the router, put that user in a group that has the write policy (System, Users, Groups), then try again.'
     : !canAct ? 'Only an admin can do this.' : undefined
   if (g.state === 'on') {
     return { headline: 'Blocked', detail: `The router drops traffic${where} from any address outside ${nets}.${routedText}`, apply: null, undo: canAct && g.canWrite !== false, note: blocked }
@@ -64,8 +65,10 @@ export function guardCard(g: Lan['guard'], canAct: boolean): {
   }
 }
 
-export function StrayPanel({ lan, canAct, busy, msg, err, onApply, onUndo }: {
+export function StrayPanel({ lan, canAct, busy, msg, err, onApply, onUndo, onBlock }: {
   lan: Lan; canAct: boolean; busy: boolean; msg?: string | null; err?: string | null; onApply: () => void; onUndo: () => void
+  /** Block this one device's way out to the internet (a plan to confirm first). Absent: no button. */
+  onBlock?: (mac: string) => void
 }) {
   const card = guardCard(lan.guard, canAct)
   const warn = card.warning && (
@@ -93,6 +96,7 @@ export function StrayPanel({ lan, canAct, busy, msg, err, onApply, onUndo }: {
                 Not one of your networks: {d.net}
               </small>
               <small style={{ display: 'block', color: 'var(--text-muted)', marginTop: 2 }}>{strayFacts(d).join(' · ')}</small>
+              {onBlock && <div style={{ marginTop: 8 }}><button type="button" className={s.btn} disabled={busy || !canAct} onClick={() => onBlock(d.mac)} title="Cuts this device off from the internet only; it keeps the local network. You review the change first, and the router undoes it by itself if HyperProx cannot confirm it.">Block this device from the internet</button></div>}
             </li>
           ))}
         </ul>
@@ -118,6 +122,7 @@ export function LanGuard({ lan, onChanged }: { lan?: RouterVisual['lan']; onChan
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const rc = useRouterControl()
   if (!lan || (lan.strays.length === 0 && lan.guard.state === 'off')) return null
 
   const run = async (path: string, body: unknown) => {
@@ -129,6 +134,7 @@ export function LanGuard({ lan, onChanged }: { lan?: RouterVisual['lan']; onChan
   return (
     <StrayPanel lan={lan} canAct={atLeast(role, 'admin')} busy={busy} msg={msg} err={err}
       onApply={() => run('apply', { interface: lan.guard.interface, subnets: lan.guard.subnets, routed: lan.guard.routed })}
-      onUndo={() => run('undo', {})} />
+      onUndo={() => run('undo', {})}
+      onBlock={rc && rc.props?.c.canWrite !== false ? mac => rc.plan('block.block', { mac }) : undefined} />
   )
 }

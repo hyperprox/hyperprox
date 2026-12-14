@@ -27,6 +27,7 @@ import { hasRole } from '../lib/roles'
 import { onLock } from '../lib/vault/state'
 import { trackSocket } from '../lib/session-sockets'
 import { requireConfirm } from '../lib/confirm'
+import { editorView, editPolicy, checkOp, precheck, PolicyEditError } from '../lib/updates/policy-edit'
 import { policyStatus, unmatchedSections, sectionKeyFor, type PolicyLoad } from '../lib/updates/policy'
 import { type UpdatesExecutor } from '../lib/updates/executor'
 import { annotatePlanSafety } from '../lib/updates/ceph-checks'
@@ -34,15 +35,23 @@ import { buildPlan } from '../lib/updates/planner'
 import { UpdatesRunner, PolicyRequiredError, JobStateError, type RunnerTiming } from '../lib/updates/runner'
 import { type NotifyEventInput } from '../lib/notify'
 import { ActiveJobError, PrismaStore, jobView, type UpdatesStore } from '../lib/updates/store'
-import { APPROVAL_ID, type AppEnv } from '../lib/updates/apps'
+import { APPROVAL_ID, readGuestApps, type AppEnv } from '../lib/updates/apps'
 import { UpdatesServices, type ClusterUpdates } from '../lib/updates/service'
 import { UpdatesChecker, type CheckStateStore } from '../lib/updates/check'
 import { currentClusterId } from '../lib/clusters/context'
 import { listClusters } from '../lib/clusters/registry'
 import { selfVmidOf } from '../lib/updates/inventory'
 import { planHash, PLAN_HASH } from '../lib/updates/plan-hash'
-import { AUTO_INSTALL_TIME, withAutoInstall, type AutoInstallStore } from '../lib/updates/auto-install'
-import { buildSelectedPlan, parseTargetId, MAX_SELECTION, type GuardContext } from '../lib/updates/targets'
+import { AUTO_INSTALL_TIME, autoOutlook, clearSkippedNotice, withAutoInstall, type AutoInstallStore, type AutoRunStore } from '../lib/updates/auto-install'
+import { unlockOutlook } from '../lib/vault/state'
+import { buildSelectedPlan, parseTargetId, targetId, MAX_SELECTION, type GuardContext } from '../lib/updates/targets'
+import { appOnlyGuests, yieldToCheck } from '../lib/updates/check-yield'
+import { buildAppPlanView, listAppEntries, pickEntry } from '../lib/updates/app-update'
+import { ReadJobs, ReadTimeoutError, excludedApps, overlayFresh, peekExcluded, withFreshApps, type FreshOpts } from '../lib/updates/fresh-apps'
+import type { ReadProgress } from '../lib/updates/apps'
+import { buildAllPlanView, buildCard, providerIdsOf, runnable, type CardEntry } from '../lib/updates/plugin-card'
+import { PLUGINS } from '../plugins'
+import { runPluginUpdateInfo, type ShownUpdate } from '../lib/plugin-host'
 import { jobLog } from '../lib/log-once'
 import { UpdatesRuntime, updatesRuntime } from '../lib/updates/runtime'
 import { addSubscriber, broadcast, closeAllSubscribers, removeSubscriber, subscriberCount } from '../lib/updates/broadcast'
@@ -63,12 +72,18 @@ export interface UpdatesRouteDeps {
   remoteExec?: (clusterId: string) => UpdatesExecutor
   /** The policy file; its top level is home's, `clusters:` holds the remotes'. */
   loadPolicy?: () => PolicyLoad
+  /** Where the Policy editor reads and writes (tests); default the policy file's path. */
+  policyFile?: string
   /** Where the daily check keeps its result. Default data/updates-check.json. */
   checkState?: CheckStateStore
+  /** Where the last inventory read is kept (tests). */
+  inventorySnapshots?: import('../lib/updates/inventory-snapshot').InventorySnapshots | null
   /** The daily check's pauses between machines. */
   checkGapMs?: number
   /** Where the automatic-install switch is kept (tests). */
   autoInstall?: AutoInstallStore
+  autoRun?: AutoRunStore
+  skippedAlert?: (when: string) => Promise<unknown>
   /** How HyperProx reaches a remote now (tests); default lib/pve-env.ts connectionKey. */
   connection?: (clusterId: string) => string
   hostname?:   string
@@ -79,6 +94,8 @@ export interface UpdatesRouteDeps {
   onRunner?:   (runner: UpdatesRunner) => void
   /** Minimum time between manual checks (default 15 min). */
   manualCheckGapMs?: number
+  /** How long a page's read waits for the machines before it is told "still reading" (default 1.5 s). */
+  readWaitMs?: number
   /** Exposes every cluster's service and the checker (tests). */
   onServices?: (services: UpdatesServices, checker: UpdatesChecker) => void
   /** The notification bus; default the installed one (a no-op until it is installed). */
@@ -141,6 +158,7 @@ function selectionFrom(raw: unknown): string[] | null {
   return raw.every(x => typeof x === 'string' && parseTargetId(x)) ? [...new Set(raw as string[])] : null
 }
 
+const APP_PROVIDER = /^[a-z0-9][a-z0-9-]{0,40}$/
 const EMPTY_SELECTION = 'Pick at least one machine, or run Check now first.'
 const CHECK_BUSY = 'The daily updates check is reading machines right now. Try again when it has finished (its card on this page shows it); it never takes longer than a few minutes per cluster.'
 
@@ -165,10 +183,10 @@ function approvalsFrom(raw: string | undefined): string[] | null {
 function runtimeFromDeps(deps: UpdatesRouteDeps, fastify: { prisma?: unknown; log: Parameters<typeof jobLog>[0] }): UpdatesRuntime {
   const rt = new UpdatesRuntime({
     store: deps.store ?? new PrismaStore(fastify.prisma as any), exec: deps.exec, remoteExec: deps.remoteExec,
-    loadPolicy: deps.loadPolicy, checkState: deps.checkState, checkGapMs: deps.checkGapMs, connection: deps.connection,
+    loadPolicy: deps.loadPolicy, checkState: deps.checkState, inventorySnapshots: deps.inventorySnapshots, checkGapMs: deps.checkGapMs, connection: deps.connection,
     hostname: deps.hostname, timing: deps.timing, apps: deps.apps, publish: deps.publish, emit: broadcast,
     guards: deps.guards, log: jobLog(fastify.log),
-    autoInstall: deps.autoInstall, rebootState: deps.rebootState, isUnlocked: deps.isUnlocked, now: deps.now,
+    autoInstall: deps.autoInstall, autoRun: deps.autoRun, skippedAlert: deps.skippedAlert, rebootState: deps.rebootState, isUnlocked: deps.isUnlocked, now: deps.now,
   })
   rt.installSources()
   return rt
@@ -182,10 +200,75 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
     deps.onServices?.(services, checker)
     /** The service for the cluster this request is about. */
     const svc = () => services.get(currentClusterId())
+    // Reading every machine takes a minute or more. No request waits that long: it waits a moment, then is told 202
+    // "still reading" (the work goes on in the background), and the page asks again with `join=1` until it is done.
+    // Answering from the last read is immediate, so a page is quick even in the middle of a check.
+    const readWait = deps.readWaitMs ?? 1500
+    const STILL_READING = Symbol('reading')
+    const inventoryWithin = async (s: ClusterUpdates, refresh: boolean, join: boolean, discover = false): Promise<Awaited<ReturnType<ClusterUpdates['inventory']>> | typeof STILL_READING> => {
+      const p = s.inventory(refresh, discover, join)
+      p.catch(() => undefined)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const r = await Promise.race([p, new Promise<typeof STILL_READING>(res => { timer = setTimeout(() => res(STILL_READING), readWait) })])
+      if (timer) clearTimeout(timer)
+      return r
+    }
+    const joined = (q: { join?: string }) => q.join === '1' || q.join === 'true'
+    const stillReading = (reply: FastifyReply, progress?: ReadProgress | null) => reply.status(202).send({ reading: true, message: 'HyperProx is still reading the machines. This page asks again by itself.', ...(progress ? { progress } : {}) })
+    // Reading a few guests' apps again ("Check now", the plan of an update) carries on in the background, whatever the
+    // request does: the request answers within a moment, 202 with how far it is, and the page asks again with join=1.
+    const freshReads = new ReadJobs<Awaited<ReturnType<ClusterUpdates['inventory']>>>()
+    const freshInventory = async (key: string, refresh: boolean, join: boolean, base: Awaited<ReturnType<ClusterUpdates['inventory']>>, start: (progress: (p: ReadProgress) => void) => Promise<Awaited<ReturnType<ClusterUpdates['inventory']>>>) => {
+      if (refresh) freshReads.start(key, start)
+      if (!refresh && !join) return { inv: overlayFresh(base) }
+      const r = await freshReads.wait(key, readWait)
+      if (!r) return { inv: overlayFresh(base) }
+      if (r.state === 'running') return { reading: r.progress ?? null }
+      if (r.state === 'failed') throw r.error
+      return { inv: r.value }
+    }
     const guardsFor = (s: ClusterUpdates): Promise<GuardContext> => rt.guardsFor(s)
+    // Plans and read-only pages use the plug-ins' answers from the last minute; only starting a run reads them live.
+    const guardsRead = (s: ClusterUpdates): Promise<GuardContext> => rt.guardsForRead(s)
     const treeFor = (s: ClusterUpdates, inv: Parameters<UpdatesRuntime['treeFor']>[1], guards?: GuardContext) => rt.treeFor(s, inv, guards)
 
     fastify.addHook('preHandler', adminOnly)
+
+    // --- The Policy editor: admin only, home only, every change confirmed on the page and audited. Never an API token. ---
+    const editorRefusal = (reply: FastifyReply, e: unknown) => {
+      if (!(e instanceof PolicyEditError)) return sendError(reply, e)
+      if (e.code === 'stale') return sendRefusal(reply, 409, 'policy_changed', e.message)
+      if (e.code === 'typed') return sendRefusal(reply, 400, 'typed_required', e.message)
+      if (e.code === 'unreadable') return sendRefusal(reply, 409, 'policy_unreadable', e.message)
+      return sendRefusal(reply, 400, 'invalid_request', e.message)
+    }
+    fastify.get('/policy/editor', async (req, reply) => {
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot open the policy editor. Sign in to edit the policy.')
+      if (svc().remote) return sendRefusal(reply, 400, 'not_available', "A remote cluster's policy is edited in config/updates.yaml.")
+      try { return editorView(deps.policyFile) } catch (e) { return editorRefusal(reply, e) }
+    })
+    fastify.put<{ Body: { op?: unknown; etag?: unknown; typed?: unknown } }>('/policy/editor', async (req, reply) => {
+      const s = svc()
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot change the updates policy. Sign in to edit it.')
+      if (s.remote) return sendRefusal(reply, 400, 'not_available', "A remote cluster's policy is edited in config/updates.yaml.")
+      const { etag, typed } = req.body ?? {}
+      if (typeof etag !== 'string' || !etag) return sendRefusal(reply, 400, 'invalid_request', 'etag is what the editor was showing')
+      if (typed !== undefined && typeof typed !== 'string') return sendRefusal(reply, 400, 'invalid_request', 'typed is text')
+      let op
+      try {
+        op = checkOp(req.body?.op)
+        // Stale file and the typed confirmation are checked before the in-page confirmation is spent.
+        precheck({ op, etag, typed, file: deps.policyFile })
+      } catch (e) { return editorRefusal(reply, e) }
+      if (!(await confirmed(req, reply))) return reply
+      try {
+        const r = await editPolicy({
+          op, etag, typed, file: deps.policyFile, by: req.session?.email ?? 'an admin',
+          audit: async i => { await s.store.audit('updates.policy.edit', s.ref.id, { ...i, ...auditBy(actorOf(req)) }) },
+        })
+        return r.view
+      } catch (e) { return editorRefusal(reply, e) }
+    })
 
     fastify.get('/policy', async () => {
       const s = svc()
@@ -204,19 +287,24 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
     })
 
     // Read-only, refresh included: it re-reads what nodes and guests already know and never runs `apt update`.
-    fastify.get<{ Querystring: { refresh?: string } }>('/inventory', async (req, reply) => {
-      try { return await svc().inventory(req.query.refresh === '1' || req.query.refresh === 'true') }
+    fastify.get<{ Querystring: { refresh?: string; join?: string } }>('/inventory', async (req, reply) => {
+      try {
+        const inv = await inventoryWithin(svc(), req.query.refresh === '1' || req.query.refresh === 'true', joined(req.query))
+        return inv === STILL_READING ? stillReading(reply) : inv
+      }
       catch (e) { return sendError(reply, e) }
     })
 
     // `approve` (comma separated approval ids) previews the plan a run with those approvals would get.
-    fastify.get<{ Querystring: { scope?: string; approve?: string } }>('/plan', async (req, reply) => {
+    fastify.get<{ Querystring: { scope?: string; approve?: string; join?: string } }>('/plan', async (req, reply) => {
       const approvals = approvalsFrom(req.query.approve)
       if (!approvals) return sendRefusal(reply, 400, 'invalid_request', 'approve must be a comma-separated list of approval ids from the inventory')
       try {
         const s = svc()
         const load = s.loadPolicy()
-        const inv = await s.inventory(false)
+        const read = await inventoryWithin(s, false, joined(req.query))
+        if (read === STILL_READING) return stillReading(reply)
+        const inv = read
         const built = buildPlan(inv, load.policy, {
           approvals, appProviders: s.remote ? undefined : appProviders,
           scope: req.query.scope === 'guests' ? 'guests' : 'all',
@@ -235,31 +323,35 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
 
     // Everything that can be updated, as a tree, each row with its own count, preview and whether it can be chosen.
     // Read-only, like the inventory it is built from.
-    fastify.get<{ Querystring: { refresh?: string; discover?: string } }>('/targets', async (req, reply) => {
+    fastify.get<{ Querystring: { refresh?: string; discover?: string; join?: string } }>('/targets', async (req, reply) => {
       // Looking in every guest runs commands in each of them: an admin's act, on its own route (below).
       if (req.query.discover !== undefined) return sendRefusal(reply, 400, 'invalid_request', 'Looking for compose projects in every guest is POST /api/updates/targets/discover (admin).')
       try {
         const s = svc()
-        const inv = await s.inventory(req.query.refresh === '1' || req.query.refresh === 'true')
-        return { refreshedAt: inv.refreshedAt, cluster: { ...s.ref }, targets: treeFor(s, inv, await guardsFor(s)).targets }
+        const read = await inventoryWithin(s, req.query.refresh === '1' || req.query.refresh === 'true', joined(req.query))
+        if (read === STILL_READING) return stillReading(reply)
+        const inv = read
+        return { refreshedAt: inv.refreshedAt, cluster: { ...s.ref }, targets: treeFor(s, inv, await guardsRead(s)).targets }
       } catch (e) { return sendError(reply, e) }
     })
 
     // The tree again, after looking for compose projects in every guest (`docker compose ls` and registry reads in
     // each), not only where the policy turns docker on. Admin (lib/roles.ts: a POST is admin unless listed): it runs
     // commands inside every guest, which a viewer's read must never cause.
-    fastify.post('/targets/discover', async (req, reply) => {
+    fastify.post<{ Querystring: { join?: string } }>('/targets/discover', async (req, reply) => {
       if (!isAdmin(req)) return sendRefusal(reply, 403, 'forbidden', 'Looking inside every guest is for admins.')
       try {
         const s = svc()
-        const inv = await s.inventory(false, true)
-        return { refreshedAt: inv.refreshedAt, cluster: { ...s.ref }, targets: treeFor(s, inv, await guardsFor(s)).targets }
+        const read = await inventoryWithin(s, false, joined(req.query), !joined(req.query))
+        if (read === STILL_READING) return stillReading(reply)
+        const inv = read
+        return { refreshedAt: inv.refreshedAt, cluster: { ...s.ref }, targets: treeFor(s, inv, await guardsRead(s)).targets }
       } catch (e) { return sendError(reply, e) }
     })
 
     // The ordered plan for a selection, from the inventory as last read: what would run, in what order, and what
     // would be refused and why. Read-only (a POST only because a selection can be long).
-    fastify.post<{ Body: { select?: unknown; approve?: unknown } }>('/preview', async (req, reply) => {
+    fastify.post<{ Body: { select?: unknown; approve?: unknown }; Querystring: { join?: string } }>('/preview', async (req, reply) => {
       const select = selectionFrom(req.body?.select)
       if (Array.isArray(req.body?.select) && req.body.select.length === 0) return sendRefusal(reply, 400, 'invalid_request', EMPTY_SELECTION)
       if (!select) return sendRefusal(reply, 400, 'invalid_request', `select must be a list of 1 to ${MAX_SELECTION} target ids from /targets`)
@@ -269,8 +361,10 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       }
       try {
         const s = svc()
-        const inv = await s.inventory(false)
-        const { load, selfVmid, guards } = treeFor(s, inv, await guardsFor(s))
+        const read = await inventoryWithin(s, false, joined(req.query))
+        if (read === STILL_READING) return stillReading(reply)
+        const inv = read
+        const { load, selfVmid, guards } = treeFor(s, inv, await guardsRead(s))
         const plan = buildSelectedPlan(inv, load.policy, {
           ...guards, selection: select, approvals: approve as string[], selfVmid, remote: s.remote || undefined,
           policyNote: load.loaded ? undefined : `${load.error ?? 'No policy file'} — runs are refused until the policy file loads.`,
@@ -281,6 +375,127 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
         try { const a = await annotatePlanSafety(s.exec, out, await s.exec.cephPresent()); return { ...a, planHash: planHash(a) } }
         catch (e: any) { return { ...out, warnings: [...out.warnings, `Ceph safety not checked: ${e?.message ?? e}`], planHash: planHash(out) } }
       } catch (e) { return sendError(reply, e) }
+    })
+
+    // --- One app: "Update <app> to <version>" ----------------------------------------------------------------
+    // The apps the inventory found (optionally one guest's, or one provider's), each with the target id that selects it.
+    // Read-only. `refresh=1` reads the guests again first.
+    fastify.get<{ Querystring: { vmid?: string; provider?: string; refresh?: string; join?: string } }>('/apps', async (req, reply) => {
+      const q = req.query
+      if (q.vmid !== undefined && !/^\d{1,9}$/.test(q.vmid)) return sendRefusal(reply, 400, 'invalid_request', 'vmid is a guest id')
+      if (q.provider !== undefined && !APP_PROVIDER.test(q.provider)) return sendRefusal(reply, 400, 'invalid_request', 'provider is an app id such as ollama')
+      try {
+        const s = svc()
+        if (s.remote) return sendRefusal(reply, 400, 'not_available', 'Apps are updated on the home cluster only.')
+        const read = await inventoryWithin(s, q.refresh === '1' || q.refresh === 'true', joined(q))
+        if (read === STILL_READING) return stillReading(reply)
+        const inv = read
+        return { refreshedAt: inv.refreshedAt, cluster: { ...s.ref }, apps: listAppEntries(inv, { vmid: q.vmid === undefined ? undefined : Number(q.vmid), provider: q.provider }) }
+      } catch (e) { return sendError(reply, e) }
+    })
+
+    // What "Update this app" would do, read-only: the planner's plan for that one app (and any config changes named in
+    // `fix`), in words, with the selection and approvals to send to POST /jobs. Nothing is started here.
+    fastify.get<{ Querystring: { vmid?: string; provider?: string; key?: string; fix?: string; refresh?: string; join?: string } }>('/apps/plan', async (req, reply) => {
+      const q = req.query
+      if (!/^\d{1,9}$/.test(q.vmid ?? '') || !APP_PROVIDER.test(q.provider ?? '')) return sendRefusal(reply, 400, 'invalid_request', 'vmid and provider are needed')
+      if (q.key !== undefined && !/^[a-f0-9]{6,64}$/.test(q.key)) return sendRefusal(reply, 400, 'invalid_request', 'key is an app key from /apps')
+      const fixes = approvalsFrom(q.fix)
+      if (!fixes || !fixes.every(f => f.startsWith('fix:'))) return sendRefusal(reply, 400, 'invalid_request', 'fix is a comma-separated list of config-change ids from /apps')
+      try {
+        const s = svc()
+        if (s.remote) return sendRefusal(reply, 400, 'not_available', 'Apps are updated on the home cluster only.')
+        // Only this guest's apps are read again, not every guest (see lib/updates/fresh-apps.ts), in the background.
+        const read = await inventoryWithin(s, false, joined(q))
+        if (read === STILL_READING) return stillReading(reply)
+        const fr = await freshInventory(`app:${q.vmid}`, (q.refresh === '1' || q.refresh === 'true') && !!rt.apps, joined(q), read,
+          progress => withFreshApps(read, rt.apps!, s.exec, s.loadPolicy().policy, [Number(q.vmid)], { force: true, onProgress: progress }))
+        if ('reading' in fr) return stillReading(reply, fr.reading)
+        const inv = fr.inv
+        const { entry, why } = pickEntry(listAppEntries(inv, { vmid: Number(q.vmid), provider: q.provider, key: q.key }))
+        if (!entry) return sendRefusal(reply, 404, 'not_found', why ?? 'No such app')
+        // Only config changes this app really offers.
+        const offered = new Set(entry.app.issues.flatMap(i => (i.fix ? [i.fix.id] : [])))
+        const fixIds = fixes.filter(f => offered.has(f))
+        const select = [entry.targetId, ...fixIds.map(f => targetId.fix(entry.vmid, f))]
+        const approve = [...(entry.app.approvalId ? [entry.app.approvalId] : []), ...fixIds]
+        const { load, selfVmid, guards } = treeFor(s, inv, await guardsRead(s))
+        const plan = buildSelectedPlan(inv, load.policy, {
+          ...guards, selection: select, approvals: approve, selfVmid,
+          policyNote: load.loaded ? undefined : `${load.error ?? 'No policy file'} — runs are refused until the policy file loads.`,
+        })
+        return { ...buildAppPlanView(entry, { ...plan, planHash: planHash(plan) }, approve, select), cluster: { ...s.ref } }
+      } catch (e) { return e instanceof ReadTimeoutError ? sendRefusal(reply, 504, 'read_timeout', e.message) : sendError(reply, e) }
+    })
+
+
+    // "Roll back to <old version>": put one app back on the version HyperProx kept after its last update (the old compose file
+    // and the old image), then prove it healthy. Admin, confirmed on the page (never an API token), audited before it runs.
+    fastify.post<{ Body: { vmid?: unknown; provider?: unknown; key?: unknown } }>('/apps/rollback', async (req, reply) => {
+      const b = req.body ?? {}
+      if (typeof b.vmid !== 'number' || !Number.isInteger(b.vmid) || b.vmid < 100 || b.vmid > 999_999_999 || typeof b.provider !== 'string' || !APP_PROVIDER.test(b.provider) || typeof b.key !== 'string' || !/^[a-f0-9]{6,64}$/.test(b.key)) {
+        return sendRefusal(reply, 400, 'invalid_request', 'vmid, provider and key of the app are needed')
+      }
+      const s = svc()
+      if (s.remote) return sendRefusal(reply, 400, 'not_available', 'Apps are rolled back on the home cluster only.')
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot roll an app back. Sign in to do this.')
+      if (!(await confirmed(req, reply, `Put ${b.provider.slice(0, 40)} in guest ${b.vmid} back on the version it had before HyperProx's last update? The service is recreated on the old image and checked.`))) return reply
+      try {
+        const r = await s.runner.restoreApp(b.vmid, b.provider, b.key, req.session?.email)
+        if (!r.ok) return sendRefusal(reply, 409, 'rollback_failed', r.message, { output: r.output })
+        return { ok: true, message: r.message, version: r.version ?? null }
+      } catch (e) { return sendError(reply, e) }
+    })
+
+    // The Updates card of one plug-in: each program it can update (read from the guests, as the Updates page does) and
+    // each it only shows, with versions, notes and the time the guests were read. `plan=1` adds the plan for "Update all in
+    // this plug-in". Read-only; starting is POST /jobs with the plan's selection, approvals and hash.
+    fastify.get<{ Querystring: { plugin?: string; plan?: string; refresh?: string; join?: string; only?: string } }>('/plugin-apps', async (req, reply) => {
+      const q = req.query
+      const regs = rt.apps?.providers ?? []
+      const plugin = PLUGINS.find(p => p.manifest.id === q.plugin)
+      const ids = providerIdsOf(regs, q.plugin ?? '')
+      if (!plugin && !ids.length) return sendRefusal(reply, 404, 'not_found', 'No such plug-in')
+      try {
+        const s = svc()
+        if (s.remote) return sendRefusal(reply, 400, 'not_available', 'Apps are updated on the home cluster only.')
+        let shown: ShownUpdate[] = []
+        if (plugin?.updateInfo) shown = await runPluginUpdateInfo(plugin).catch(() => [])
+        if (!ids.length && !shown.length) return { cluster: { ...s.ref }, card: null }
+        // The kept inventory, with only this plug-in's guests read again (a full read of every guest takes minutes). The
+        // read runs in the background and answers 202 with progress; `only` retries just those apps (`provider:key`).
+        const read = await inventoryWithin(s, false, joined(q))
+        if (read === STILL_READING) return stillReading(reply)
+        const only = (q.only ?? '').split(',').filter(Boolean)
+        if (only.length > 20 || !only.every(o => /^[a-z0-9-]{1,41}:[a-f0-9]{6,64}$/.test(o))) return sendRefusal(reply, 400, 'invalid_request', 'only is a comma-separated list of provider:key from /apps')
+        const mine = [...new Set(listAppEntries(read, {}).filter(e => ids.includes(e.app.provider) && (!only.length || only.includes(`${e.app.provider}:${e.app.key}`))).map(e => e.vmid))]
+        // "Check now" and a retry read again; a plan reuses what was read in the last few minutes.
+        const force = q.plan !== '1' || only.length > 0
+        const fr = await freshInventory(`plugin:${q.plugin}${only.length ? `:${only.join(',')}` : ''}`, (q.refresh === '1' || q.refresh === 'true') && !!rt.apps, joined(q), read,
+          progress => withFreshApps(read, rt.apps!, s.exec, s.loadPolicy().policy, mine, { force, only: only.length ? only : undefined, onProgress: progress }))
+        if ('reading' in fr) return stillReading(reply, fr.reading)
+        const inv = fr.inv
+        const { load, selfVmid, guards } = treeFor(s, inv, await guardsRead(s))
+        const entries: CardEntry[] = ids.flatMap(id => listAppEntries(inv, { provider: id }))
+        // A guest the policy excludes is never planned, and a plan does not touch it. The card shows its programs (read-only,
+        // so it can show the version and why there is no button) from a kept read that is renewed in the background.
+        if (rt.apps && ids.length) {
+          const env: AppEnv = { ...rt.apps, providers: regs.filter(r => r.pluginId === q.plugin) }
+          for (const g of inv.guests) {
+            if (g.unmanagedReason !== 'excluded' || !g.running) continue
+            const apps = q.plan === '1' ? peekExcluded(`${q.plugin}:${g.vmid}`) : await excludedApps(`${q.plugin}:${g.vmid}`, async () => (await readGuestApps(env, s.exec, load.policy, { vmid: g.vmid, type: g.type, node: g.node, name: g.name }, g.snapshotCapable)).apps)
+            if (apps.length) entries.push(...listAppEntries({ guests: [{ ...g, apps }] }).map(e => ({ ...e, excluded: true })))
+          }
+        }
+        const card = buildCard(q.plugin!, entries, shown, inv.refreshedAt)
+        if (q.plan !== '1') return { cluster: { ...s.ref }, card }
+        const run = runnable(entries)
+        const select = run.map(e => e.targetId)
+        const approve = run.flatMap(e => (e.app.approvalId ? [e.app.approvalId] : []))
+        const plan = !select.length ? ({ steps: [], refused: [], warnings: [] } as any) : buildSelectedPlan(inv, load.policy, { ...guards, selection: select, approvals: approve, selfVmid,
+          policyNote: load.loaded ? undefined : `${load.error ?? 'No policy file'} — runs are refused until the policy file loads.` })
+        return { cluster: { ...s.ref }, card, all: buildAllPlanView(q.plugin!, entries, { ...plan, planHash: planHash(plan) }, select, approve) }
+      } catch (e) { return e instanceof ReadTimeoutError ? sendRefusal(reply, 504, 'read_timeout', e.message) : sendError(reply, e) }
     })
 
     fastify.post<{ Body: { mode?: string; scope?: string; approve?: unknown; select?: unknown; autoReboot?: unknown; planHash?: unknown } }>('/jobs', async (req, reply) => {
@@ -301,6 +516,14 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       const hash = req.body?.planHash
       if (hash !== undefined && (typeof hash !== 'string' || !PLAN_HASH.test(hash) || mode !== 'run' || !select)) return sendRefusal(reply, 400, 'invalid_request', 'planHash is the hash /preview returned, for a run of chosen machines')
       const s = svc()
+      // Pressing Update twice (or from two tabs) joins the job already running instead of queueing or refusing a second one.
+      if (mode === 'run') {
+        const active = await s.store.activeJob().catch(() => null)
+        const same = (x: readonly string[] | undefined) => JSON.stringify([...(x ?? [])].sort())
+        // The same ask (same chosen machines) joins; a different one is still refused, so nobody believes it was queued.
+        const preparing = !active?.plan?.steps?.length   // a double-click lands before the first job has its plan
+        if (active && (preparing || same(select) === same((active.plan as { selection?: string[] } | null)?.selection))) return reply.status(200).send({ job: jobView(active, await s.store.getSteps(active.id)), joined: true })
+      }
       if (autoReboot && (mode !== 'run' || s.remote)) return sendRefusal(reply, 400, 'invalid_request', s.remote ? 'HyperProx does not reboot the nodes of a remote cluster on its own.' : 'Only a real run can ask for a reboot in the next window.')
       if (mode === 'run' && (s.remote || select || autoReboot) && !(await confirmed(req, reply))) return reply
       if (select) {
@@ -312,7 +535,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
           if (!pv.steps.length) return sendRefusal(reply, 400, 'nothing_to_update', 'Nothing chosen can be updated', { refused: pv.refused ?? [] })
         } catch (e) { return sendError(reply, e) }
       }
-      if (!(await yieldCheck(reply))) return reply
+      if (!(await yieldCheck(reply, appOnlyGuests(select)))) return reply
       try {
         // "Reboot automatically in the next window" is queued only once the run actually starts running (confirmed, or its
         // plan matched the one confirmed): a plan that is cancelled or expires never leaves a reboot waiting.
@@ -327,6 +550,8 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
           rt.reboots.queueNext(s.ref.id, req.session?.email ?? 'an admin', jobId, only)
         } : undefined
         const job = await s.runner.start(mode, 'manual', req.session?.email, scope, approve as string[], select, { planHash: hash as string | undefined, onRunning })
+        // Somebody is updating by hand now: the unlock screen no longer needs to say an automatic install was skipped.
+        if (mode === 'run' && !s.remote) { try { clearSkippedNotice(rt.autoRun) } catch { /* a notice that could not be cleared is harmless */ } }
         return reply.status(201).send({ job: jobView(job, await s.store.getSteps(job.id)) })
       } catch (e) { return sendError(reply, e) }
     })
@@ -364,8 +589,10 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       const target = req.body?.target
       if (typeof target !== 'string' || !/^\d{1,9}$/.test(target)) return sendRefusal(reply, 400, 'invalid_request', 'target must be a guest id')
       const s = svc()
-      if (s.remote && !(await confirmed(req, reply))) return reply
       if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
+      if (!(await s.store.getJob(req.params.id).catch(() => null))) return sendRefusal(reply, 404, 'not_found', `No job ${req.params.id}`)
+      // Always confirmed on the page (never an API token): it restores a guest from a snapshot and drops what changed since.
+      if (!(await confirmed(req, reply))) return reply
       try {
         const job = await s.runner.rollbackGuest(req.params.id, target, req.session?.email)
         return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
@@ -418,7 +645,19 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not install updates on its own on a remote cluster.')
       const st = rt.autoInstall.load()
       const eff = withAutoInstall(loadPolicy(), st).policy.schedule
-      return { enabled: st.enabled, time: AUTO_INSTALL_TIME, scheduleOn: eff.enabled, cron: eff.cron }
+      // Whether the next install can run: the scheduler needs HyperProx unlocked at that moment (see auto-install.ts).
+      const status = policyStatus(withAutoInstall(s.loadPolicy(), st), new Date(), st.enabled ? rt.reboots.settings(s.ref.id).timezone : undefined)
+      const nextAt = status.schedule.enabled && status.schedule.nextRun ? new Date(status.schedule.nextRun) : null
+      const run = rt.autoRun.load()
+      // How the last scheduled run ended: its job's result when it started one.
+      let result: string | null = null
+      if (run.last?.outcome === 'started' && run.last.jobId) result = (await s.store.getJob(run.last.jobId).catch(() => null))?.status ?? null
+      return {
+        enabled: st.enabled, time: AUTO_INSTALL_TIME, scheduleOn: eff.enabled, cron: eff.cron,
+        nextRun: nextAt ? nextAt.toISOString() : null,
+        outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt), nextWhen: rt.whenLabel(nextAt) } : null,
+        last: run.last ? { at: run.last.at, when: rt.whenLabel(new Date(run.last.at)), outcome: run.last.outcome, result, jobId: run.last.jobId ?? null } : null,
+      }
     })
     fastify.put<{ Body: { enabled?: unknown } }>('/auto-install', async (req, reply) => {
       const s = svc()
@@ -436,15 +675,18 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
     })
 
     // "Reboot now (rolling)": the same engine as the window, now. `all`: every node, not only those that need it.
-    fastify.post<{ Body: { all?: unknown } }>('/reboots/now', async (req, reply) => {
+    // `guest`: only that one guest, when it asks for a reboot (the card's "Reboot this guest").
+    fastify.post<{ Body: { all?: unknown; guest?: unknown } }>('/reboots/now', async (req, reply) => {
       const all = req.body?.all
       if (all !== undefined && typeof all !== 'boolean') return sendRefusal(reply, 400, 'invalid_request', 'all is true or false')
+      const guest = req.body?.guest
+      if (guest !== undefined && !(typeof guest === 'number' && Number.isInteger(guest) && guest > 0 && guest < 1_000_000_000)) return sendRefusal(reply, 400, 'invalid_request', 'guest is a guest number')
       const s = svc()
       if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not reboot the nodes of a remote cluster on its own.')
       if (!(await confirmed(req, reply))) return reply
       if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
       try {
-        const job = await rt.reboots.rebootNow(s.ref.id, { all: all === true, actor: req.session?.email })
+        const job = await rt.reboots.rebootNow(s.ref.id, { all: all === true, actor: req.session?.email, ...(guest !== undefined ? { guest: guest as number } : {}) })
         return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
       } catch (e) { return sendError(reply, e) }
     })
@@ -459,13 +701,13 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
     })
 
     // A person's run, Go ahead or Resume takes precedence over a check that is reading: the check stops at the next
-    // machine, keeping what it read (and is owed again afterwards). Refused only if it does not stop within a minute.
-    const yieldCheck = async (reply: FastifyReply): Promise<boolean> => {
-      if (!checker.running) return true
-      checker.abort('an Updates run was started')
-      await Promise.race([checker.idle(), new Promise(r => setTimeout(r, 60_000).unref?.())])
-      if (!checker.running) return true
-      sendRefusal(reply, 409, 'check_busy', 'The daily check is finishing the machine it is reading and stops after it. Try again in a minute.')
+    // machine, keeping what it read (and is owed again afterwards). A run that only updates apps does not touch what the
+    // check reads (package lists, pending packages) and need not stop it at all, unless the check is reading one of
+    // those very guests right now. When the check still has not stopped within a minute, the answer is "queued": the page
+    // waits and asks again by itself (retryMs), so nobody is told to come back later.
+    const yieldCheck = async (reply: FastifyReply, onlyGuests?: number[] | null): Promise<boolean> => {
+      if ((await yieldToCheck(checker, onlyGuests)) === 'go') return true
+      sendRefusal(reply, 409, 'check_busy', 'Starting as soon as the daily check finishes (about a minute).', { queued: true, retryMs: 5_000 })
       return false
     }
 
@@ -475,6 +717,15 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
     let lastManual = 0
     const manualAfter = () => (lastManual ? new Date(lastManual + manualGap).toISOString() : null)
     fastify.get('/check', async () => ({ ...checker.status(), manualAfter: manualAfter() }))
+    // "Skip and finish without it": a machine that is taking too long is left out of this check (it is listed as not read).
+    fastify.post<{ Body: { key?: string } }>('/check/skip', async (req, reply) => {
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot change a running check. Sign in to do this.')
+      const key = typeof req.body?.key === 'string' ? req.body.key : ''
+      if (!/^(node:[A-Za-z0-9._-]{1,64}|guest:\d{1,9})$/.test(key)) return sendRefusal(reply, 400, 'invalid_request', 'key must be node:<name> or guest:<id>')
+      if (!checker.skip(key)) return sendRefusal(reply, 409, 'not_reading', 'That machine is not being read right now.')
+      await store.audit('updates.check.skip', 'check', { ...auditBy(actorOf(req)), key })
+      return reply.status(202).send({ ...checker.status(), manualAfter: manualAfter() })
+    })
     fastify.post('/check', async (req, reply) => {
       if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot start the updates check. Sign in to start one.')
       if (checker.running) return sendRefusal(reply, 409, 'check_running', 'A check is already running.', { status: checker.status() })

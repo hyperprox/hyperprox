@@ -163,7 +163,7 @@ test('the menu offers Fix, Find better copy, Move to top and Remove, each only w
   assert.equal(menuPlan(target({ findable: null }), true, true).better, false, 'a show with many downloads has no single copy to search for')
   assert.equal(menuPlan(target(), true, false).top, false, 'moving up needs qBittorrent')
   assert.equal(menuPlan(target({ torrentIds: [] }), true, true).top, false, 'a usenet download has no queue position to move')
-  assert.deepEqual(menuPlan(target({ done: true }), false, true), { clear: true, fix: false, better: true, top: true, remove: false }, 'a finished one is cleared, not removed')
+  assert.deepEqual(menuPlan(target({ done: true }), false, true), { clear: true, fix: false, better: true, top: true, remove: true }, 'a finished one can be cleared, and every row has Remove…')
   assert.equal(findableId({ downloadIds: ['d:ABC', 'd:DEF'] }), null); assert.equal(findableId({ downloadIds: ['i:12'] }), null); assert.equal(findableId({ downloadIds: ['d:ABC'] }), 'd:ABC')
 })
 
@@ -185,7 +185,7 @@ test('the plug-in page: six tabs, Needs you first, the seven detail tables insid
   const page = fs.readFileSync(path.join(__dirname, '../app/plugins/[id]/page.tsx'), 'utf8')
   assert.match(page, /useState<ArrTab>\('needs'\)/)
   const adv = page.slice(page.indexOf("arrTab === 'advanced'"))
-  assert.match(adv.slice(0, 900), /<DetailsSection count=\{tableCount\}>/)
+  assert.match(adv.slice(0, 3500), /<DetailsSection count=\{tableCount\}>/)
   assert.ok(!/arrTab === 'queue'|arrTab === 'overview'|arrTab === 'sorting'/.test(page), 'the old tabs are gone')
   assert.equal((page.match(/<DetailsSection /g) ?? []).length, 2, 'once in Advanced, once for every other plug-in')
   const tv = fs.readFileSync(path.join(__dirname, '../components/plugins/arr/LiveTv.tsx'), 'utf8')

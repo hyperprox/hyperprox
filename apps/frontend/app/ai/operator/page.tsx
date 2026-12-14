@@ -13,6 +13,7 @@ import Link from 'next/link'
 import { apiJson } from '@/lib/api'
 import { Page, HudHeader, Panel } from '@/components/visual/kit'
 import { Ladder, SpendMeter } from '@/components/ai/operator/OperatorView'
+import { LocalModelControl } from '@/components/ai/operator/LocalModel'
 import s from '@/components/ai/operator/operator.module.css'
 import f from './form.module.css'
 import { TIERS, parseTopics, tierWord, type Spend, type Tier, type TierStatus } from '@/lib/operator-view'
@@ -24,6 +25,7 @@ interface Settings {
   monthlyCapUsd: number
   redactBeforeCloud: boolean
   localOnlyTopics: string[]
+  localAutoUnloadMin: number
 }
 interface Keys { localKeyStored: boolean; anthropicKeyStored: boolean; locked: boolean }
 
@@ -36,6 +38,8 @@ export default function OperatorPage() {
   const [saved, setSaved] = useState('')
   const [topics, setTopics] = useState('')
   const [keyText, setKeyText] = useState('')
+  // Where the last change went: the word "Saved" (or why not) shows beside the field that was edited, not only at the top.
+  const [near, setNear] = useState<{ key: string; ok: boolean; text: string } | null>(null)
 
   const load = useCallback(async () => {
     const [a, b, c] = await Promise.all([
@@ -51,13 +55,17 @@ export default function OperatorPage() {
   }, [])
   useEffect(() => { void load() }, [load])
 
-  const save = async (patch: Record<string, unknown>, what: string) => {
-    setSaved(''); setError('')
+  const save = async (patch: Record<string, unknown>, what: string, key = what) => {
+    setSaved(''); setError(''); setNear(null)
     const r = await apiJson<{ settings: Settings }>('/api/ai/operator/settings', 'PUT', patch)
-    if (!r.ok) { setError(r.error ?? 'That did not save.'); return }
+    if (!r.ok) { setNear({ key, ok: false, text: r.error ?? 'That did not save.' }); setError(r.error ?? 'That did not save.'); return }
     setSaved(`${what} saved.`)
+    setNear({ key, ok: true, text: `Saved at ${new Date().toLocaleTimeString()}` })
     await load()
   }
+  const Near = ({ k }: { k: string }) => near?.key === k
+    ? <span className={near.ok ? f.ok : f.error} role={near.ok ? 'status' : 'alert'} style={{ marginLeft: 8 }}>{near.text}</span> : null
+  const invalid = (k: string, text: string) => { setSaved(''); setNear({ key: k, ok: false, text }) }
 
   const saveKey = async (clear = false) => {
     setSaved(''); setError('')
@@ -79,7 +87,7 @@ export default function OperatorPage() {
         eyebrow="AI / Operator"
         title="Tiers"
         chips={[
-          { label: 'Ready tiers', value: `${tiers.filter(t => t.ready).length} of 4`, tone: tiers.some(t => t.ready) ? 'good' : 'warn' },
+          { label: 'Ready tiers', value: `${tiers.filter(t => t.ready).length} of ${tiers.length || TIERS.length}`, tone: tiers.some(t => t.ready) ? 'good' : 'warn' },
           { label: 'Opus', value: settings.opusNeedsApproval ? 'asks first' : 'runs freely', tone: settings.opusNeedsApproval ? 'good' : 'warn' },
           { label: 'Privacy', value: settings.redactBeforeCloud ? 'hidden before cloud' : 'not hidden', tone: settings.redactBeforeCloud ? 'good' : 'warn' },
         ]} />
@@ -96,22 +104,29 @@ export default function OperatorPage() {
       <Panel title="Spend" sub="Estimated from token counts, not billed. Your provider's invoice is the real figure.">
         {spend && <SpendMeter spend={spend} />}
         <label className={f.field}>
-          <span className={f.label}>Monthly cap in US dollars (0 means no cap)</span>
+          <span className={f.label}>Monthly cap in US dollars (0 means no cap)<Near k="The cap" /></span>
           <input className={f.input} type="number" min={0} step="1" defaultValue={settings.monthlyCapUsd}
-            onBlur={e => { const v = Number(e.target.value); if (Number.isFinite(v) && v !== settings.monthlyCapUsd) void save({ monthlyCapUsd: v }, 'The cap') }} />
+            onBlur={e => { const v = Number(e.target.value); if (!Number.isFinite(v) || v < 0) { invalid('The cap', 'Enter a number, 0 or more.'); return } if (v !== settings.monthlyCapUsd) void save({ monthlyCapUsd: v }, 'The cap') }} />
         </label>
       </Panel>
 
       <Panel title="Local model" sub="Any server that speaks the OpenAI chat format. Nothing you ask it leaves your network.">
+        <LocalModelControl />
         <label className={f.field}>
-          <span className={f.label}>Address</span>
+          <span className={f.label}>Unload after this many idle minutes (0 keeps it loaded)<Near k="The idle time" /></span>
+          <input className={f.input} type="number" min={0} max={1440} step="1" defaultValue={settings.localAutoUnloadMin}
+            onBlur={e => { const v = Number(e.target.value); if (!Number.isInteger(v) || v < 0 || v > 1440) { invalid('The idle time', 'Enter whole minutes, 0 to 1440.'); return } if (v !== settings.localAutoUnloadMin) void save({ localAutoUnloadMin: v }, 'The idle time') }} />
+        </label>
+        <p className={f.hint}>HyperProx unloads a local model it started once it has sat idle this long, so the GPU goes back to Plex and Tunarr. A model that was already running when you opened this page is left alone.</p>
+        <label className={f.field}>
+          <span className={f.label}>Address<Near k="The address" /></span>
           <input className={f.input} defaultValue={settings.localBaseUrl} placeholder="http://10.0.0.5:8080/v1" inputMode="url"
-            onBlur={e => { if (e.target.value.trim() !== settings.localBaseUrl) void save({ localBaseUrl: e.target.value }, 'The address') }} />
+            onBlur={e => { const v = e.target.value.trim(); if (v && !/^https?:\/\//i.test(v)) { invalid('The address', 'The address starts with http:// or https://.'); return } if (v !== settings.localBaseUrl) void save({ localBaseUrl: v }, 'The address') }} />
         </label>
         <label className={f.field}>
-          <span className={f.label}>Model name</span>
+          <span className={f.label}>Model name<Near k="The model name" /></span>
           <input className={f.input} defaultValue={settings.tiers.local.model}
-            onBlur={e => { if (e.target.value.trim() !== settings.tiers.local.model) void save({ tiers: { local: { model: e.target.value } } }, 'The model name') }} />
+            onBlur={e => { const v = e.target.value.trim(); if (!v) { invalid('The model name', 'A model name is needed; the tier is not ready without one.'); return } if (v !== settings.tiers.local.model) void save({ tiers: { local: { model: v } } }, 'The model name') }} />
         </label>
         <label className={f.field}>
           <span className={f.label}>Key for the local model (optional)</span>
@@ -125,20 +140,24 @@ export default function OperatorPage() {
         </div>
       </Panel>
 
-      <Panel title="Each tier" sub="Turn a tier off to skip it. The cloud tiers use the Anthropic key from AI, Providers.">
+      <Panel title="Each tier" sub="Turn a tier off to skip it. The cloud tiers use the Anthropic key from AI, Settings.">
         {TIERS.map(t => (
           <div key={t} className={f.tierRow}>
             <label className={f.check}>
               <input type="checkbox" checked={settings.tiers[t].enabled} onChange={e => void save({ tiers: { [t]: { enabled: e.target.checked } } }, `${tierWord(t)}`)} />
               <span>{tierWord(t)}</span>
             </label>
+            <Near k={tierWord(t)} />
             {t !== 'local' && (
+              <>
+              <Near k={`The ${tierWord(t)} model`} />
               <input className={f.input} aria-label={`${tierWord(t)} model`} defaultValue={settings.tiers[t].model}
-                onBlur={e => { if (e.target.value.trim() !== settings.tiers[t].model) void save({ tiers: { [t]: { model: e.target.value } } }, `The ${tierWord(t)} model`) }} />
+                onBlur={e => { const v = e.target.value.trim(); if (!v) { invalid(`The ${tierWord(t)} model`, 'A model name is needed.'); return } if (v !== settings.tiers[t].model) void save({ tiers: { [t]: { model: v } } }, `The ${tierWord(t)} model`) }} />
+              </>
             )}
           </div>
         ))}
-        {keys && !keys.anthropicKeyStored && <p className={f.notice}>No Anthropic key is stored yet, so Haiku, Sonnet and Opus are not ready. Add one under AI, Providers.</p>}
+        {keys && !keys.anthropicKeyStored && <p className={f.notice}>No Anthropic key is stored yet, so Haiku, Sonnet and Opus are not ready. Add one under <a href="/ai?tab=settings" style={{ color: 'var(--accent)' }}>AI, Settings</a>.</p>}
       </Panel>
 
       <Panel title="Safety" sub="What happens before anything is sent to the cloud.">

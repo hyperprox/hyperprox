@@ -16,13 +16,16 @@ import { alpha } from '@/lib/theme'
 import { ArrPicker, type ArrNames, type ArrVpn } from './ArrPicker'
 import { GhostButton, INPUT, LABEL, Notice, PrimaryButton } from '@/components/vault/ui'
 import { PbsLocation } from './PbsLocation'
+import { MediaFolders, type MediaFolderChoice } from './MediaFolders'
 import { PublishBlock, type PublishChoice } from './PublishBlock'
+import { PlanStandard, STD_DEFAULTS, type StdChoices, type StdPlanItem } from './StandardChecklist'
 import { UsbPicker } from './UsbPicker'
 import { BalanceOnInstall } from '@/components/plugins/haproxy/BalanceOnInstall'
 import { lbBody, lbProblems, type LbForm } from '@/components/plugins/haproxy/logic'
 import { NodeHardware, TranscodePicker, isTcRecipe, type TcKind } from './TranscodePicker'
 import { ModalFrame } from '@/components/layout/ModalFrame'
 import { ConfirmOverride, NamingCallout, confirmNeeded, useProposal, type NamingSettingsView, type Proposal } from './NamingProposal'
+import type { AppInfo } from './app-info'
 
 export interface WizardRecipe {
   id: string; name: string; summary: string; category: string; port: number; needsDocker: boolean
@@ -38,10 +41,16 @@ export interface WizardRecipe {
   stack?: string | null
   /** A DNS blocker: the result page says how to point the network at it. */
   pointNetwork?: boolean
+  /** A sign-in provider: the finished install links to this plug-in's page, where it can be used as HyperProx's sign-in. */
+  ssoApp?: string | null
   /** The words people search for, and whether the wizard offers a public name; a virtual machine says so. */
   keywords?: string[]
   publishable?: boolean
+  /** HyperProx already includes this (its own monitoring): shown as built in, with a button to its page. */
+  builtIn?: { href: string; what: string } | null
   vm?: boolean
+  /** Words, links, sizes and setup list from the API (lib/catalogue-info.ts). */
+  info?: AppInfo | null
 }
 
 export interface RecipeOption {
@@ -87,6 +96,8 @@ interface Identity {
 }
 interface PreviewData {
   previewId: string; checks: string[]; warnings: string[]; expiresAt: number
+  /** The seven points of the Catalogue standard and what this install does about each. */
+  standard?: StdPlanItem[]
   plan: Record<string, string | number | boolean | Record<string, string>>
 }
 
@@ -149,6 +160,11 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
   const [balance, setBalance] = useState<LbForm | null>(null)
   const balanceOk = !isHaproxy || balance === null || lbProblems(balance).length === 0
 
+  // The Media folders step: recipes that finish with libraries made from the chosen folders.
+  const takesFolders = recipe.id === 'jellyfin'
+  const [mediaFolders, setMediaFolders] = useState<MediaFolderChoice[]>([])
+  const [mediaBlocked, setMediaBlocked] = useState(false)
+
   const isArr = recipe.id === 'arr-stack'
   const [arrOpts, setArrOpts] = useState<Record<string, string>>(() => Object.fromEntries((recipe.options ?? []).map(o => [o.key, o.default ?? ''])))
   const [arrVpn, setArrVpn] = useState<ArrVpn>({})
@@ -204,6 +220,8 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
 
   // Step 5: the held plan.
   const [preview, setPreview] = useState<PreviewData | null>(null)
+  // The Catalogue standard's optional steps (backup, monitoring, update policy, plug-in): all on unless switched off in the review.
+  const [std, setStd] = useState<StdChoices>(STD_DEFAULTS)
   const [problems, setProblems] = useState<string[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -325,14 +343,16 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
       if (mode === 'static' && (!ip || (identity?.ip?.problems.length ?? 0) > 0)) return false
       if (unknowns.length && !addressAck) return false
       if (!overrideOk) return false
+      if (takesFolders && mediaBlocked) return false
       return true
     }
     return true
   })()
 
-  const makePreview = async () => {
+  const makePreview = async (stdChoices: StdChoices = std) => {
     setBusy(true); setError(''); setProblems([]); setWarnings([]); setPreview(null)
     const r = await apiJson<{ data: PreviewData }>('/api/catalogue/wizard/preview', 'POST', {
+      standard: stdChoices,
       recipeId: recipe.id, node, vmid, hostname, cores, memoryMb, swapMb, diskGb, storage, bridge,
       ip: mode === 'dhcp' ? 'dhcp' : ip, ...(mode === 'static' && gateway ? { gateway } : {}), ...(dns ? { dns } : {}),
       ...(mode === 'static' && ackedKeys?.length ? { addressAck: ackedKeys } : {}),
@@ -340,6 +360,7 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
       ...(overrideNeed ? { namingConfirm } : {}),
       ...((recipe.pointNetwork || recipe.publishable) && publish ? { publish } : {}),
       ...(options.length ? { options: opts } : {}),
+      ...(takesFolders && mediaFolders.length ? { mediaFolders } : {}),
       ...(isHaproxy && balance ? { balance: lbBody(balance) } : {}),
       // The VPN login goes to the vault at the preview, never into the plan; names only when some are given.
       ...(isTc ? { options: tcOpts } : {}),
@@ -361,6 +382,8 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
     if (!r.ok) {
       setError(r.error ?? 'The install could not be started.')
       setProblems((r.body as any)?.problems ?? [])
+      // A refusal by sign-in or role changed nothing and used nothing: keep the plan so it can be tried again.
+      if (r.status === 403) { setError(r.code === "forbidden" ? "Your sign-in cannot install. Nothing was created. Sign in as an admin, or ask one to install this." : (r.error ?? "This install was refused. Nothing was created.")); return }
       // A used, expired or out-of-date preview cannot be applied again: back to a fresh check.
       setPreview(null)
       return
@@ -612,6 +635,7 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
                   )
                 })}
               </div>
+              {takesFolders && selected?.verdict.eligible && <MediaFolders recipeId={recipe.id} node={selected.node} value={mediaFolders} onChange={setMediaFolders} onProblems={setMediaBlocked} />}
               {isTc && selected?.verdict.eligible && <NodeHardware node={selected.node} choice={tcOpts.TC_ACCEL} />}
               {recipe.id === 'immich' && selected?.verdict.eligible && <NodeHardware node={selected.node} choice={opts.IMMICH_ACCEL || 'cpu'} />}
               {recipe.id === 'home-assistant' && selected?.verdict.eligible && <UsbPicker node={selected.node} value={opts.HA_USB ?? ''} onChange={v => setOpts(o => ({ ...o, HA_USB: v }))} />}
@@ -793,6 +817,10 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
                       <p className="font-mono text-[10px] uppercase tracking-[0.14em] mb-1" style={{ color: 'var(--good)' }}>Checked</p>
                       <ul className="space-y-0.5">{preview.checks.map((c, i) => <li key={i} className="text-[13px]" style={{ color: 'var(--text-muted)' }}>✓ {c}</li>)}</ul>
                     </div>
+                  )}
+                  {preview.standard && preview.standard.length > 0 && (
+                    <PlanStandard items={preview.standard} choices={std} disabled={busy}
+                      onChoices={c => { setStd(c); void makePreview(c) }} />
                   )}
                 </>
               )}

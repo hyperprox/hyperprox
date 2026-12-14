@@ -88,6 +88,8 @@
 .mainFull { overflow: hidden; }
 .content { flex: 1 0 auto; width: 100%; max-width: 92rem; margin: 0 auto; min-width: 0;
   padding: 4px max(18px, env(safe-area-inset-right, 0px)) 60px max(18px, env(safe-area-inset-left, 0px)); }
+/* Phone: the floating AI button (52 px + 16 px margin) must never sit on the last buttons of a page. */
+@media (max-width: 820px) { .content { padding-bottom: 92px; } }
 .contentFull { flex: 1 1 auto; min-height: 0; max-width: none; padding: 0; display: flex; flex-direction: column; }
 .contentFull > * { flex: 1 1 auto; min-height: 0; }
 
@@ -105,6 +107,10 @@
   /* Break between words; a single word breaks only when it cannot fit a line on its own ("DASHB/OARD" was anywhere). */
   overflow-wrap: break-word; word-break: normal; hyphens: manual; }
 .topFull .title { font-size: 1.4rem; }
+/* Scrolled: the bar shrinks to a one-line title, so a tall page gives its room back to the content. */
+.top[data-compact="true"] { padding-top: 8px; padding-bottom: 6px; }
+.top[data-compact="true"] .title { font-size: 1.15rem; }
+.top[data-compact="true"] .crumb { display: none; }
 .topFull .crumb { margin-bottom: 2px; }
 .tools { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .live { display: inline-flex; align-items: center; gap: 7px; font: 500 .68rem var(--font-mono); letter-spacing: .12em; color: var(--accent); text-transform: uppercase; }
@@ -158,7 +164,9 @@
   .col { padding-top: calc(56px + env(safe-area-inset-top, 0px)); }
   .collapseBtn { display: none; }
   .top { position: static; background: transparent; }
-  .search { display: none; }
+  /* Just the magnifier on a phone: there is no / key to press. */
+  .search { min-width: 0; padding: 0 11px; }
+  .search .searchText, .search kbd { display: none; }
   /* The phone bar already carries the badge. */
   .tools .demo { display: none; }
 }
@@ -196,4 +204,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rail, .live i { transition: none; animation: none; }
+}
+
+/* Sign out / Lock now in the session badge: a finger-sized target on touch screens. */
+@media (pointer: coarse) {
+  .sessionBtn { min-height: 44px; }
 }

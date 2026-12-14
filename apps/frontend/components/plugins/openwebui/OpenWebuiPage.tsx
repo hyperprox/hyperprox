@@ -13,8 +13,9 @@ import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { HudHeader, Icon, Panel, Pill, styles as vs } from '@/components/visual/kit'
-import { PluginSwitcher } from '@/components/plugins/visual/plugin-kit'
+import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import { modelSize, modelsBySize, ollamaState, plural, type Overview, type Problem } from './logic'
+import { PluginUpdatesLine } from '@/components/updates/PluginUpdates'
 
 const API = '/api/plugins/openwebui'
 
@@ -58,9 +59,14 @@ export function OpenWebuiPage() {
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
 
+  const [readAt, setReadAt] = useState<number | null>(null)
+  const [loading, setLoading] = useState(false)
+  const setup = useSetupState('openwebui')
   const load = useCallback(async () => {
+    setLoading(true)
     const r = await apiJson<{ data: Overview }>(`${API}/overview`)
-    if (r.ok) { setO(r.body!.data); setError(null) } else setError(r.error ?? 'Could not read Open WebUI.')
+    setLoading(false)
+    if (r.ok) { setO(r.body!.data); setError(null); setReadAt(Date.now()) } else setError(r.error ?? 'Could not read Open WebUI.')
   }, [])
   useEffect(() => { if (admin) void load() }, [admin, load])
 
@@ -88,16 +94,18 @@ export function OpenWebuiPage() {
   return (
     <div className={vs.page}>
       <PluginSwitcher current="openwebui" />
-      <HudHeader eyebrow="Plug-in · AI" title="Open WebUI" icon="cloud" chips={chips} />
-      {error && <Notice kind="error">{error}{' '}<a href="/catalogue?recipe=open-webui" style={{ color: 'var(--hx-accent)' }}>Install Open WebUI from the Catalogue</a></Notice>}
-      {!o && !error && <BusyNote>Reading Open WebUI…</BusyNote>}
+      <HudHeader eyebrow="Plug-in · AI" title="Open WebUI" icon="cloud" chips={chips} actions={<ReadBar readAt={readAt} loading={loading} onRefresh={() => void load()} />} />
+      {setup.configured === false && !o
+        ? <NotSetUp id="openwebui" name="Open WebUI" needs={setup.needs} hasSettings={setup.hasSettings} installHref="/catalogue?recipe=open-webui" installLabel="Install Open WebUI from the Catalogue" />
+        : error && <Notice kind="error">{error}{' '}<button type="button" onClick={() => void load()} disabled={loading} style={{ color: 'var(--hx-accent)', textDecoration: 'underline' }}>Check again</button></Notice>}
+      {!o && !error && setup.configured !== false && <BusyNote>Reading Open WebUI…</BusyNote>}
       {note && <p className="text-sm" role="status" style={{ color: note.ok ? 'var(--good)' : 'var(--warn-2)' }}>{note.text}</p>}
       {o && st && (
         <>
           <Panel title="Ollama" sub={o.version ? `Open WebUI ${o.version}` : undefined}>
             <p className="text-sm" role="status" style={{ margin: 0, color: st.tone === 'good' ? 'var(--good)' : st.tone === 'crit' ? 'var(--crit-soft)' : 'var(--warn-2)' }}><b>{st.text}.</b>{o.ollama.error ? ` ${o.ollama.error}` : ''}</p>
           </Panel>
-          <Panel title="What needs you"><ProblemList problems={o.problems} busy={busy} onFix={p => void fix(p)} /></Panel>
+          <Panel title="What needs you"><ProblemList problems={o.problems} busy={busy} onFix={p => void fix(p)} /><PluginUpdatesLine plugin="openwebui" /></Panel>
           <Panel title="Models available" sub={plural(o.models.length, 'model')}><Models models={o.models} /></Panel>
           <Panel title="Sign-up"><p className="text-sm" style={{ margin: 0, color: 'var(--text-soft)' }}>{o.signupOpen === null ? 'Open WebUI did not say.' : o.signupOpen ? <><Pill tone="bad">open</Pill> Anyone who can reach it can make an account.</> : <><Pill tone="good">closed</Pill> People are added by an administrator.</>}</p></Panel>
         </>
