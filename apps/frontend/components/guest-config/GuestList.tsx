@@ -8,6 +8,7 @@ import { PopPanel } from '@/components/Popover'
 import { formatBytes, formatUptime } from '@/lib/utils'
 import { memoryTitle } from './memory'
 import { formatRate } from './net'
+import { SORT_LABEL, type SortKey, type SortState } from './sort'
 import { PreviewDialog } from './PreviewDialog'
 import { VENDOR_LABEL, type GuestRow, type VpnStatus } from './types'
 import { styles } from '@/components/visual/kit'
@@ -126,9 +127,20 @@ function RowMenu({ row, canOperate, canAdmin, onPower, onOpen, onRefresh, onBack
   )
 }
 
-export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefresh, onBackup, ha, backups, netSort, onNetSort }: {
-  /** Whether the list is ordered busiest first, and the header's way to turn that on and off. */
-  netSort?: boolean; onNetSort?: () => void
+/** A column header that sorts: a button inside the th, an arrow on the active column, aria-sort for screen readers. */
+function SortTh({ k, sort, onSort }: { k: SortKey; sort?: SortState | null; onSort?: (k: SortKey) => void }) {
+  const on = sort?.key === k
+  const label = SORT_LABEL[k]
+  return (
+    <th aria-sort={on ? (sort!.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      {onSort ? <button type="button" onClick={() => onSort(k)} title={`Sort by ${label.toLowerCase()}`} className="uppercase whitespace-nowrap" style={{ font: 'inherit', letterSpacing: 'inherit', color: on ? 'var(--accent)' : 'inherit' }}>{label}{on ? (sort!.dir === 'asc' ? ' ▲' : ' ▼') : ''}</button> : label}
+    </th>
+  )
+}
+
+export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefresh, onBackup, ha, backups, sort, onSort }: {
+  /** The active sort and the header's way to change it; without onSort the headers are plain text. */
+  sort?: SortState | null; onSort?: (k: SortKey) => void
   backups?: BackupColumn
   rows: GuestRow[]; canOperate: boolean; canAdmin: boolean
   /** HA badges, read once per list (useHaBadges). */
@@ -144,9 +156,9 @@ export function GuestTable({ rows, canOperate, canAdmin, onOpen, onPower, onRefr
         <table className={styles.table}>
           <thead>
             <tr>
-              {backups?.map && canAdmin && <th><span className="sr-only">Select</span></th>}<th>Guest</th><th>Node</th><th>CPU</th><th>RAM</th><th>Disk</th>
-              <th aria-sort={netSort ? 'descending' : 'none'}>{onNetSort ? <button type="button" onClick={onNetSort} title="Busiest first" className="uppercase" style={{ font: 'inherit', letterSpacing: 'inherit', color: netSort ? 'var(--accent)' : 'inherit' }}>Net{netSort ? ' ↓' : ''}</button> : 'Net'}</th>
-              <th>Uptime</th><th>IP</th><th>Tags</th><th>HA</th>{backups?.map && <th>Backup</th>}<th><span className="sr-only">Actions</span></th>
+              {backups?.map && canAdmin && <th><span className="sr-only">Select</span></th>}
+              {(['guest', 'node', 'cpu', 'ram', 'disk', 'net', 'uptime', 'ip', 'tags', 'ha'] as SortKey[]).map(k => <SortTh key={k} k={k} sort={sort} onSort={onSort} />)}
+              {backups?.map && <SortTh k="backup" sort={sort} onSort={onSort} />}<th><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>

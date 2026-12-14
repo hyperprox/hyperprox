@@ -37,8 +37,8 @@ test('busiest first; stopped and unmeasured guests come last in ID order', () =>
 
 test('the table has a NET header between Disk and Uptime, and the header sorts', () => {
   const props = { rows: [busy, off], canOperate: false, canAdmin: false, onOpen() {}, onPower() {}, onRefresh() {} }
-  const html = renderToStaticMarkup(<GuestTable {...props} netSort onNetSort={() => {}} />)
-  assert.match(html, /<th>Disk<\/th><th aria-sort="descending"><button[^>]*>Net ↓<\/button><\/th><th>Uptime<\/th>/)
+  const html = renderToStaticMarkup(<GuestTable {...props} sort={{ key: 'net', dir: 'desc' }} onSort={() => {}} />)
+  assert.match(html, /Disk[^>]*>.*?<\/th><th aria-sort="descending"><button[^>]*>Net ▼<\/button><\/th><th aria-sort="none"><button[^>]*>Uptime/)
   assert.match(renderToStaticMarkup(<GuestTable {...props} />), /<th aria-sort="none">Net<\/th>/)
 })
 
