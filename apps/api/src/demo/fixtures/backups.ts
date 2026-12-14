@@ -141,7 +141,24 @@ const FILES: Record<string, Array<{ name: string; path: string; type: 'dir' | 'f
   '': [{ name: 'etc', path: '/etc', type: 'dir', size: null }, { name: 'home', path: '/home', type: 'dir', size: null }, { name: 'opt', path: '/opt', type: 'dir', size: null }, { name: 'var', path: '/var', type: 'dir', size: null }, { name: 'README.md', path: '/README.md', type: 'file', size: 2048 }],
 }
 
+
+/** The chip on every guest (Infrastructure and the guest list): backed up or not, and when the newest backup was made. */
+function backupStatus() {
+  const rows = pbsRows()
+  const guests: Record<string, unknown> = {}
+  for (const g of overview().guests) {
+    const mine = rows.filter(r => r.vmid === g.vmid)
+    const newest = mine[0]
+    guests[`home:${g.vmid}`] = {
+      server: 'pbs', backedUp: g.backedUp, why: g.backedUp ? null : 'It is in no enabled backup job.', jobs: g.jobs.map(j => j.id), template: false, isPbsServer: g.isPbsServer,
+      last: newest ? { time: newest.time, verify: newest.verify ?? 'none', count: mine.length, size: newest.size } : null, lastTask: g.lastTask,
+    }
+  }
+  return ok({ servers: [{ id: 'pbs', name: 'Backup server' }], guests })
+}
+
 export const BACKUP_ROUTES: FixtureRoute[] = [
+  { path: '/api/plugins/pbs/backup-status', get: () => backupStatus() },
   { path: '/api/backups/overview', get: () => ok(overview()) },
   { path: '/api/backups/storages/:storage/contents', get: p => contents(p.storage) ?? { success: false, error: 'That is not a storage that takes backups.' } },
   { path: '/api/backups/restore/options', get: () => restoreOptions() },
