@@ -184,7 +184,7 @@ const createLine = c => c.calls().split('\n').find(l => l.startsWith('pct create
 test('-y --dry-run: a tidy list per node, a plan per node, and nothing changed', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node', 'node-c': 'server-no-gpu' })
   try {
-    const r = c.run(['-y', '--dry-run'])
+    const r = c.run(['-y', '--host-monitoring', '--dry-run'])
     const out = plain(r.stdout)
     assert.equal(r.status, 0, out + r.stderr)
     assert.match(out, /Found 3 nodes:\n\s+• node-a: NVIDIA GeForce GTX 1070 Ti \(dedicated\) · health monitoring ✓/)
@@ -261,7 +261,7 @@ test('health and GPU monitoring already on every node: neither is asked, and bot
 test('health monitoring on some nodes: asked only about the rest, by name', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' })
   try {
-    const out = plain(c.run(['-y', '--dry-run']).stdout)
+    const out = plain(c.run(['-y', '--host-monitoring', '--dry-run']).stdout)
     assert.ok(out.includes(askOf('node-health')))
     assert.match(out, /Already on node-a; this is about node-b\./)
     assert.match(out, /• node-b: Health monitoring/)
@@ -272,7 +272,7 @@ test('health monitoring on some nodes: asked only about the rest, by name', () =
 test('an AMD-only cluster is asked about its GPU, and the plan turns on node_exporter\'s AMD figures', () => {
   const c = cluster({ 'node-a': 'amd-apu' })
   try {
-    const out = plain(c.run(['-y', '--dry-run']).stdout)
+    const out = plain(c.run(['-y', '--host-monitoring', '--dry-run']).stdout)
     assert.ok(out.includes(askOf('gpu')))
     assert.doesNotMatch(out, /not covered/)
     assert.match(out, /node-a: AMD GPU monitoring/)
@@ -741,7 +741,7 @@ test('token name: a taken one is asked about at a terminal (Enter makes a free o
 test('the end: one card with the setup link and its key, no yes pipe, the run mark replaced, checks summarised', () => {
   const c = cluster({ 'node-a': 'fresh-intel-node' }, { have: [T13_AMD] })
   try {
-    const r = c.run(['-y', '--no-pve-metrics'])
+    const r = c.run(['-y', '--host-monitoring', '--no-pve-metrics'])
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
@@ -849,7 +849,7 @@ test('Ctrl+C while the container is being made: the container and the downloaded
 test('a failed install undoes what it made, and never touches what was there before', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' }, { have: [T13_AMD], tokens: ['hyperprox'] })
   try {
-    const r = c.run(['-y', '--igpu', '--skip-rapl'], '', { FAKE_INSTALL_FAIL: '1' })
+    const r = c.run(['-y', '--host-monitoring', '--igpu', '--skip-rapl'], '', { FAKE_INSTALL_FAIL: '1' })
     const out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 1, out)
     assert.match(out, /Stopped — undoing what this run created/)
@@ -884,7 +884,7 @@ test('--keep-on-failure keeps the container for a look', () => {
 test('a full -y run: one node at a time, checked from here, a plain checklist at the end', () => {
   const c = cluster({ 'node-a': 'nvidia-dedicated', 'node-b': 'fresh-intel-node' })
   try {
-    const r = c.run(['-y', '--no-pve-metrics'])
+    const r = c.run(['-y', '--host-monitoring', '--no-pve-metrics'])
     const out = plain(r.stdout)
     assert.equal(r.status, 0, out + r.stderr)
     assert.deepEqual(c.steps(), ['node-b node_exporter', 'node-b Power', 'node-b Intel GPU'])

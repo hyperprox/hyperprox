@@ -66,7 +66,11 @@ async function expectAuth(p: Promise<unknown>, code: string) {
 
 const dirCount = () => (fs.existsSync(shmRoot) ? fs.readdirSync(shmRoot).length : 0)
 
+// These two talk to a real Vaultwarden container; a machine without Docker (the CI runner) skips them.
+const HAS_DOCKER = (() => { try { execFileSync('docker', ['version'], { stdio: 'ignore' }); return true } catch { return false } })()
+
 before(async () => {
+  if (!HAS_DOCKER) return
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2',
     '-subj', '/CN=hyperprox-vault', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
     '-keyout', path.join(tlsDir, 'key.pem'), '-out', path.join(tlsDir, 'cert.pem')], { stdio: 'ignore' })
@@ -99,7 +103,7 @@ after(async () => {
   fs.rmSync(shmRoot, { recursive: true, force: true })
 })
 
-describe('vault broker (real Vaultwarden)', { timeout: 600_000 }, () => {
+describe('vault broker (real Vaultwarden)', { skip: !HAS_DOCKER, timeout: 600_000 }, () => {
   const broker = getBroker()
   let owner: VaultSession
 
