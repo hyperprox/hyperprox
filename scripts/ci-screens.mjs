@@ -58,8 +58,9 @@ for (const [width, height] of WIDTHS) {
     }
     for (const [name, url] of PAGES) {
       const page = await ctx.newPage()
-      await page.goto(BASE + url, { waitUntil: 'networkidle', timeout: 60_000 }).catch(() => {})
-      await page.waitForTimeout(1500)
+      // The stub-backed app polls forever, so it never goes network-idle: wait for the page, then a fixed beat.
+      await page.goto(BASE + url, { waitUntil: APP ? 'load' : 'networkidle', timeout: 60_000 }).catch(() => {})
+      await page.waitForTimeout(APP ? 3000 : 1500)
       const problems = []
       if (APP && phone && panel === 'open') {
         await page.locator('[aria-label="Open the AI panel"]').first().click({ timeout: 8000 }).catch(() => {})

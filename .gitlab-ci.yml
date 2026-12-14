@@ -166,7 +166,7 @@ screens:
     - for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3100/api/auth/status >/dev/null 2>&1 && break; sleep 2; done
     - node scripts/ci-screens.mjs http://127.0.0.1:3100 screens
     # The real build over a stub API: the demo never draws the AI side panel, this does.
-    - node scripts/ci-stub-api.mjs & echo $! > stub.pid
+    - node scripts/ci-stub-api.mjs > stub.log 2>&1 & echo $! > stub.pid
     - (cd apps/frontend && ./node_modules/.bin/next start -p 3131 -H 127.0.0.1 > ../../app.log 2>&1 & echo $! > ../../app.pid)
     - for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:3131/login && break; sleep 2; done
     - APP_MODE=1 node scripts/ci-screens.mjs http://127.0.0.1:3131 screens
