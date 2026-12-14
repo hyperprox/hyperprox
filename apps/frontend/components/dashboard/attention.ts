@@ -1,6 +1,7 @@
 // What needs attention on the dashboard, built once: the headline counts exactly what the "What's happening"
 // list shows. No imports of components (the tests load this file directly).
 import { isDeliberatelyStopped, cephHealthWord } from './summaries'
+import { isAcceptedFullAlert, storageAccepted } from '../../lib/storage-accept'
 
 export type AttnTone = 'ok' | 'warn' | 'bad' | 'off'
 export interface AttnItem {
@@ -21,6 +22,8 @@ export interface AttnInput {
   storagePct: number | null
   /** The single fullest storage; when given, the 85% rule tests it instead of the sum. */
   fullestStorage?: { name: string; pct: number } | null
+  /** Every storage in use; the 85% rule tests each one that has not been accepted as full on purpose. */
+  storages?: Array<{ name: string; pct: number }>
   ha: unknown
   /** Services that answered "unreachable" (not "not configured"). */
   unreachable: Array<{ key: string; name: string; message?: string }>
@@ -33,13 +36,16 @@ export function buildAttention(i: AttnInput): AttnItem[] {
   const out: AttnItem[] = []
   for (const n of i.nodes) if (n.status !== 'online') out.push({ key: `node-${n.node}`, title: `${n.node} is offline`, tone: 'bad', meta: 'node', href: '/infrastructure', hrefLabel: 'Open Infrastructure' })
   if (i.quorate === false) out.push({ key: 'quorum', title: 'The cluster has no quorum', tone: 'bad', meta: 'cluster', href: '/ha', hrefLabel: 'Open High availability' })
-  if (i.fullestStorage && i.fullestStorage.pct >= 85) out.push({ key: 'storage', title: `${i.fullestStorage.name} is ${i.fullestStorage.pct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
+  if (i.storages) {
+    for (const st of i.storages) if (st.pct >= 85 && !storageAccepted(st.name, i.accepted)) out.push({ key: `storage-${st.name}`, title: `${st.name} is ${st.pct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
+  } else if (i.fullestStorage && i.fullestStorage.pct >= 85) out.push({ key: 'storage', title: `${i.fullestStorage.name} is ${i.fullestStorage.pct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
   else if (!i.fullestStorage && i.storagePct !== null && i.storagePct >= 85) out.push({ key: 'storage', title: `Storage is ${i.storagePct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
   // With Ceph's own checks listed below, its whole-cluster alert would count the same warning again (Monitoring
   // drops it the same way: lib/monitoring-title.ts withCephAlerts), so both pages give the same number.
   const cephChecks = Object.keys(i.ceph?.checks ?? {}).length > 0
   for (const a of i.alerts ?? []) {
     if (a.state !== 'firing') continue
+    if (isAcceptedFullAlert(a, i.accepted)) continue
     if (cephChecks && /^CephHealth(Warning|Error)$/.test(a.name)) continue
     out.push({
       key: `alert-${a.name}-${a.node ?? ''}-${a.firedAt ?? ''}`, title: a.summary || a.name, detail: a.description || undefined,

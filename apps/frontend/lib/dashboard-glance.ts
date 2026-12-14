@@ -3,6 +3,7 @@
 // now. Nothing here invents a number: every figure comes from what the page read.
 import { countedStorages } from '../components/dashboard/summaries'
 import type { AttnItem } from '../components/dashboard/attention'
+import { STORAGE_WARN_PCT, storageAccepted, type AcceptedMap } from './storage-accept'
 
 export type Level = 'good' | 'warn' | 'bad'
 
@@ -15,14 +16,14 @@ export const LEVEL_WORD: Record<Level, string> = { good: 'healthy', warn: 'worth
 
 // ── storage ──────────────────────────────────────────────────────────────────
 
-export interface StorageRow { key: string; name: string; pct: number; used: number; total: number; nodes: number; note?: string }
+export interface StorageRow { key: string; name: string; pct: number; used: number; total: number; nodes: number; note?: string; accepted?: boolean }
 
 /**
  * The storages that are in use, fullest first. Empty ones (nothing used) are left out, a shared storage appears once,
  * network storages that are the same device appear once (countedStorages), and a node-local storage that exists on
  * several nodes (every node's `local`) is one row, showing the fullest node, because five near-identical rows say nothing.
  */
-export function storageRows(storage: unknown): StorageRow[] {
+export function storageRows(storage: unknown, accepted?: AcceptedMap): StorageRow[] {
   const byName = new Map<string, StorageRow>()
   for (const { s, alsoAs } of countedStorages(storage)) {
     const total = Number(s.total), used = Number(s.used) || 0
@@ -38,6 +39,7 @@ export function storageRows(storage: unknown): StorageRow[] {
   }
   return [...byName.values()]
     .map(r => (r.nodes > 1 ? { ...r, note: `fullest of ${r.nodes} nodes` } : r))
+    .map(r => (storageAccepted(r.name, accepted) ? { ...r, accepted: true } : r))
     .sort((a, b) => b.pct - a.pct || a.name.localeCompare(b.name))
 }
 
@@ -49,25 +51,38 @@ export interface HealthInput {
   cpuPct: number; memPct: number; storagePct: number | null
   /** The fullest storage, so the reason can say which one. */
   fullest?: { name: string; pct: number } | null
+  /** Every storage in use. One the owner accepted as full on purpose does not raise the verdict; it is counted as accepted. */
+  storages?: Array<{ name: string; pct: number; accepted?: boolean }>
+  /** Accepted items other than those storages (Ceph checks), counted into "N accepted". */
+  acceptedOther?: number
   /** The events listed under "What's happening" (accepted warnings are not among them). */
   events: Array<{ tone: 'warn' | 'bad' }>
 }
 
 /** The cluster's one verdict, with the reasons in words so the ring is never just a colour. */
-export function clusterHealth(i: HealthInput): { level: Level; word: string; reasons: string[] } {
+export function clusterHealth(i: HealthInput): { level: Level; word: string; reasons: string[]; accepted: number } {
   const bad: string[] = [], warn: string[] = []
   if (i.nodesOnline < i.nodesTotal) bad.push(`${i.nodesTotal - i.nodesOnline} node${i.nodesTotal - i.nodesOnline === 1 ? '' : 's'} offline`)
   if (i.quorate === false) bad.push('no quorum')
-  const which = i.fullest ? `${i.fullest.name} ${i.fullest.pct}% full` : null
-  if (i.storagePct !== null && i.storagePct >= 90) bad.push(which ?? 'storage almost full')
-  else if (i.storagePct !== null && i.storagePct >= 80) warn.push(which ?? 'storage filling up')
+  let accepted = i.acceptedOther ?? 0
+  if (i.storages) {
+    for (const st of i.storages) {
+      if (st.pct < STORAGE_WARN_PCT) continue
+      if (st.accepted) { accepted++; continue }
+      (st.pct >= 90 ? bad : warn).push(`${st.name} ${st.pct}% full`)
+    }
+  } else {
+    const which = i.fullest ? `${i.fullest.name} ${i.fullest.pct}% full` : null
+    if (i.storagePct !== null && i.storagePct >= 90) bad.push(which ?? 'storage almost full')
+    else if (i.storagePct !== null && i.storagePct >= 80) warn.push(which ?? 'storage filling up')
+  }
   if (i.cpuPct >= 90) warn.push('CPU is busy')
   if (i.memPct >= 90) warn.push('memory is nearly used')
   const badEv = i.events.filter(e => e.tone === 'bad').length, warnEv = i.events.length - badEv
   if (badEv) bad.push(`${badEv} problem${badEv === 1 ? '' : 's'}`)
   if (warnEv) warn.push(`${warnEv} warning${warnEv === 1 ? '' : 's'}`)
   const level: Level = bad.length ? 'bad' : warn.length ? 'warn' : 'good'
-  return { level, word: level === 'good' ? 'Healthy' : level === 'warn' ? 'Worth a look' : 'Needs you', reasons: [...bad, ...warn] }
+  return { level, word: level === 'good' ? 'Healthy' : level === 'warn' ? 'Worth a look' : 'Needs you', reasons: [...bad, ...warn], accepted }
 }
 
 // ── what is happening ────────────────────────────────────────────────────────

@@ -729,7 +729,7 @@ export default function DashboardView() {
             : <>Live numbers paused. HyperProx can&apos;t reach Proxmox right now. Retrying.</>}
         </div>
       )}
-      <Glance fast={fast} slow={slow} clusterLabel={clusterLabel} lastSync={lastSync} alerts={alerts} alertsDown={alertsDown} accepted={accepted.accepted}/>
+      <Glance fast={fast} slow={slow} clusterLabel={clusterLabel} lastSync={lastSync} alerts={alerts} alertsDown={alertsDown} accepted={accepted.accepted} acceptor={{ accept: accepted.accept, unaccept: accepted.unaccept, busy: accepted.busy, error: accepted.error }}/>
 
       {/* Guests removed from Proxmox that HyperProx still holds records for (admins; nothing shows with none). */}
       <RemovedGuestsNotice/>
