@@ -262,8 +262,10 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/lxc\/(\d+)\/shrink$/, (m, _p, b) =>
     `Shrink ${str(b?.disk, 12) || 'the disk'} of container ${m[2]} on ${m[1]}${str(b?.size, 12) ? ` to ${str(b.size, 12)}` : ''}? It is backed up, stopped, restored smaller and started again: a few minutes of downtime.`],
   ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/undo$/, () => 'Undo the shrink? The container is stopped and restored from the backup, so anything written since is lost.'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/restore-original$/, () => 'Restore the original? The container is stopped and restored from the backup, so anything written since is lost.'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/start$/, () => 'Start this container?'],
   ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/keep$/, () => 'Keep the backup 7 more days?'],
-  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/accept$/, () => 'Keep the smaller disk and remove the backup? Undo is no longer possible.'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/accept$/, () => 'Keep the smaller disk and remove the backup, and the safety backup taken before an Undo if there is one? Undo is no longer possible.'],
   ['POST', /^\/api\/placement\/guests\/(lxc|qemu)\/(\d+)\/move$/, (m, _p, b) =>
     `Move ${guest(m[1], m[2])}${str(b?.target) ? ` to ${str(b.target)}` : ''}${b?.when === 'next-quiet' ? ' in the next quiet hours' : ' now'}? It may be briefly unreachable.`],
   ['POST', /^\/api\/placement\/plans$/, () => 'Run this balancing plan? Each guest in it moves in turn and may be briefly unreachable.'],

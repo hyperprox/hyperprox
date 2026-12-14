@@ -13,9 +13,9 @@ import type { GuestRow } from './types'
 
 const GIB = 1024 ** 3
 export interface DiskRow { key: string; storage: string | null; bytes: number | null; blocked: string | null; freeBytes: number | null; usedBytes: number | null }
-export interface DiskView { disks: DiskRow[]; after: string; shrinkWhy: string | null; keptJob?: Job | null }
+export interface DiskView { disks: DiskRow[]; after: string; shrinkWhy: string | null; keptJob?: Job | null; unresolved?: Job[] }
 interface JobStep { id: string; label: string; state: 'pending' | 'running' | 'done' | 'failed' | 'skipped' }
-export interface Job { expiresAt?: number | null; id: string; state: 'running' | 'done' | 'rolled_back' | 'failed' | 'undone' | 'accepted'; message: string; note: string | null; steps: JobStep[]; hasBackup: boolean }
+export interface Job { expiresAt?: number | null; down?: boolean; id: string; state: 'running' | 'done' | 'rolled_back' | 'failed' | 'undone' | 'accepted'; message: string; note: string | null; steps: JobStep[]; hasBackup: boolean }
 
 const gb = (b: number | null) => (b === null ? '—' : `${Math.round(b / GIB)} GB`)
 /** The smallest root disk that holds `used` with the 15% margin (the server's rule, lib/guest-shrink.ts minGiB). */

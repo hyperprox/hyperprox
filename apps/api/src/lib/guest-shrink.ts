@@ -33,12 +33,18 @@ export interface ShrinkJob {
   id: string; guest: GuestRef; disk: string; fromGiB: number; toGiB: number; by: string
   steps: Step[]; state: JobState; message: string
   backup: Backup | null
-  /** A fresh backup taken just before an Undo, so what was written since the shrink is not lost. */
-  safetyBackup: Backup | null
+  /** Fresh backups taken just before each Undo, so what was written since the shrink is not lost (a second Undo keeps the first's). */
+  safety: Backup[]
   note: string | null
   storage: string; ha: boolean; wasRunning: boolean
   /** Set (and written) BEFORE the shut-down is asked for / the restore is started: from then on the container must be brought back. */
   stopRequested: boolean; restoreStarted: boolean
+  /** The operation in progress or last run: its restore phases and recovery target are its own. */
+  op: 'shrink' | 'undo' | 'restore'
+  /** The container may be stopped and could not be brought back: the person has been told and must act. */
+  down: boolean
+  /** The person has dealt with a failed or rolled-back job. */
+  resolved: boolean
   /** Every Proxmox task this job started, in order. */
   tasks: TaskRef[]
   startedAt: number; finishedAt: number | null
@@ -73,12 +79,14 @@ function persist(job?: ShrinkJob): void {
 }
 function loadJobs(): ShrinkJob[] {
   const dir = dataDir(); if (!dir) return []
-  try { const a = JSON.parse(fs.readFileSync(path.join(dir, 'guest-shrink-jobs.json'), 'utf8')); return Array.isArray(a) ? a.filter(j => j && typeof j.id === 'string' && j.guest).map(j => ({ safetyBackup: null, tasks: [], warning: null, recoverTries: 0, restoreStarted: false, stopRequested: !!j.stopped, ...j })) : [] } catch { return [] }
+  try { const a = JSON.parse(fs.readFileSync(path.join(dir, 'guest-shrink-jobs.json'), 'utf8')); return Array.isArray(a) ? a.filter(j => j && typeof j.id === 'string' && j.guest).map(j => ({ tasks: [], warning: null, recoverTries: 0, restoreStarted: false, stopRequested: !!j.stopped, op: 'shrink', down: false, resolved: false, ...j, safety: Array.isArray(j.safety) ? j.safety : j.safetyBackup ? [j.safetyBackup] : [] })) : [] } catch { return [] }
 }
 
 export interface ShrinkDeps {
   pve: GuestPve
   audit: (action: string, resource: string, details: Record<string, unknown>) => Promise<void>
+  /** Tells the person (a high-severity notice) that a container may be down. */
+  notify?: (j: ShrinkJob, kind: 'down') => Promise<void>
   /** Waits between polls: replaced in tests. */
   sleep?: (ms: number) => Promise<void>
 }
@@ -157,7 +165,10 @@ export async function pickBackupStorage(pve: GuestPve, node: string, need: numbe
 }
 
 const step = (job: ShrinkJob, id: StepId, state: Step['state']) => { job.steps.find(s => s.id === id)!.state = state; persist(job) }
-const finish = (job: ShrinkJob, keepBackup: boolean) => { job.finishedAt = Date.now(); job.expiresAt = keepBackup && (job.backup || job.safetyBackup) ? job.finishedAt + KEEP_MS : null; job.noticed = false; persist(job) }
+const held = (j: ShrinkJob): Backup[] => [j.backup, ...j.safety].filter((b): b is Backup => !!b)
+/** A job has reached an end. Its backups are removed after 7 days (notice first), unless the container may be down: then they stay until the person acts. */
+const finish = (job: ShrinkJob, _keepBackup = true) => { job.finishedAt = Date.now(); job.expiresAt = held(job).length && !job.down ? job.finishedAt + KEEP_MS : null; job.noticed = false; persist(job) }
+async function markDown(d: ShrinkDeps, job: ShrinkJob): Promise<void> { job.down = true; job.expiresAt = null; persist(job); await aud(d, job, 'down'); await d.notify?.(job, 'down').catch(() => {}) }
 const aud = (d: ShrinkDeps, job: ShrinkJob, what: string, extra: Record<string, unknown> = {}) =>
   d.audit('guest.disk.shrink', `lxc/${job.guest.vmid}`, { by: job.by, node: job.guest.node, disk: job.disk, fromGiB: job.fromGiB, toGiB: job.toGiB, step: what, ...extra }).catch(() => {})
 const words = (e: unknown) => String((e as Error)?.message ?? e)
@@ -234,16 +245,18 @@ async function setProtected(d: ShrinkDeps, g: GuestRef, b: Backup, on: boolean):
 }
 async function removeBackup(d: ShrinkDeps, g: GuestRef, b: Backup): Promise<void> {
   if (!d.pve.del) throw new Error('This connection cannot remove the backup.')
-  await setProtected(d, g, b, false).catch(() => {})
-  await d.pve.del(`/nodes/${enc(g.node)}/storage/${enc(b.storage)}/content/${enc(b.volid)}`)
+  // A protected volume cannot be deleted: lift the protection, delete, and put it back if the delete failed.
+  await setProtected(d, g, b, false)
+  try { await d.pve.del(`/nodes/${enc(g.node)}/storage/${enc(b.storage)}/content/${enc(b.volid)}`) }
+  catch (e) { await setProtected(d, g, b, true).catch(() => {}); throw e }
 }
 
 export function startShrink(deps: ShrinkDeps, g: GuestRef, plan: ShrinkPlan, by: string): ShrinkJob {
   // Everything up to the first await is synchronous: the lock, the re-check and the job file cannot be raced.
   const release = takeLock(g)
   const job: ShrinkJob = {
-    id: randomUUID(), guest: g, disk: plan.disk, fromGiB: plan.fromGiB, toGiB: plan.toGiB, by, state: 'running', message: '', backup: null, safetyBackup: null, note: null,
-    storage: plan.storage, ha: plan.ha, wasRunning: plan.running, stopRequested: false, restoreStarted: false, tasks: [],
+    id: randomUUID(), guest: g, disk: plan.disk, fromGiB: plan.fromGiB, toGiB: plan.toGiB, by, state: 'running', message: '', backup: null, safety: [], note: null,
+    storage: plan.storage, ha: plan.ha, wasRunning: plan.running, stopRequested: false, restoreStarted: false, op: 'shrink', down: false, resolved: false, tasks: [],
     startedAt: Date.now(), finishedAt: null, expiresAt: null, noticed: false, warning: null, recoverTries: 0,
     steps: (Object.keys(STEP_LABELS) as StepId[]).map(id => ({ id, label: STEP_LABELS[id], state: 'pending' as const })),
   }
@@ -320,7 +333,7 @@ async function putBack(d: ShrinkDeps, job: ShrinkJob, why: string): Promise<void
   } catch (e2) {
     job.state = 'failed'
     job.message = `${why} Putting the container back also failed (${words(e2)}). It may be down.${job.backup ? ` Restore ${job.backup.volid} from Proxmox to recover it.` : ''}`
-    finish(job, false); await aud(d, job, 'rollback_failed')
+    finish(job, false); await aud(d, job, 'rollback_failed'); await markDown(d, job)
   }
 }
 
@@ -330,18 +343,19 @@ export async function undoShrink(deps: ShrinkDeps, job: ShrinkJob): Promise<void
   const release = takeLock(job.guest)
   try {
     const g = job.guest
-    job.state = 'running'; job.note = 'Undoing'; job.expiresAt = null; persist(job)
+    job.state = 'running'; job.note = 'Undoing'; job.expiresAt = null
+    job.op = 'undo'; job.restoreStarted = false; job.stopRequested = false; persist(job)   // this operation's phases start clean
     const cfg: Record<string, any> = await deps.pve.get<Record<string, any>>(`${base(g)}/config`).catch(() => ({}))
     job.storage = String(cfg?.[job.disk] ?? '').split(':')[0] || job.storage
     await aud(deps, job, 'undo')
     try {
-      job.safetyBackup = await takeBackup(deps, job, 1)
+      job.safety.push(await takeBackup(deps, job, 1))
       persist(job)
       job.stopRequested = true; persistStrict()
       await power(deps, job, 'stopped')
       await restore(deps, job, job.backup!, job.fromGiB)
       await power(deps, job, 'started')
-      job.state = 'undone'; job.message = `Undone: ${job.disk} is back to ${job.fromGiB} GB. What was written since the shrink is kept in a backup for 7 days.`; job.note = null
+      job.state = 'undone'; job.message = `Undone: ${job.disk} is back to ${job.fromGiB} GB. What was written since the shrink is kept in a backup for 7 days.`; job.note = null; job.op = 'shrink'
       finish(job, true); await aud(deps, job, 'undone')
     } catch (e) {
       const why = words(e); job.note = null
@@ -350,37 +364,39 @@ export async function undoShrink(deps: ShrinkDeps, job: ShrinkJob): Promise<void
         const st = await deps.pve.get<any>(`${base(g)}/status/current`).catch(() => null)
         if (st?.status !== 'running') {
           // The restore may have failed part-way: put the container's latest state back if there is one, then start whatever exists.
-          if (job.restoreStarted && job.safetyBackup) { try { await restore(deps, job, job.safetyBackup, job.toGiB) } catch { /* start what exists */ } }
+          if (job.restoreStarted && job.safety.length) { try { await restore(deps, job, job.safety[job.safety.length - 1], job.toGiB) } catch { /* start what exists */ } }
           await power(deps, job, 'started')
           tail = ' The container was started again.'
         } else tail = ' The container is still running.'
       } catch (e2) { tail = ` It could not be started (${words(e2)}); it may be down.` }
-      job.state = 'done'; job.expiresAt = Date.now() + KEEP_MS; job.restoreStarted = false; persist(job)
-      job.message = `Undo failed: ${why}.${tail} The backups ${job.backup!.volid}${job.safetyBackup ? ` and ${job.safetyBackup.volid}` : ''} are still there to restore from Proxmox.`
+      job.state = 'done'; job.expiresAt = Date.now() + KEEP_MS; job.restoreStarted = false; job.op = 'shrink'; persist(job)
+      job.message = `Undo failed: ${why}.${tail} The backups ${held(job).map(b => b.volid).join(', ')} are still there to restore from Proxmox.`
       await aud(deps, job, 'undo_failed')
       throw new DiskRefusal(job.message)
     }
   } finally { release() }
 }
 
-/** The state is written before the backups go; a backup that cannot be removed leaves the job as it was. */
+/** The state is written before the backups go; one that cannot be removed stays listed (and protected), and the job is left as it was. */
 async function removeAll(deps: ShrinkDeps, job: ShrinkJob, to: JobState, msg: string, audit: string): Promise<void> {
   const prev = { state: job.state, message: job.message, expiresAt: job.expiresAt }
-  const list = [job.backup, job.safetyBackup].filter((b): b is Backup => !!b)
+  const list = held(job), gone: string[] = []
   job.state = to; job.message = msg; job.expiresAt = null; persistStrict()
-  try { for (const b of list) await removeBackup(deps, job.guest, b); job.backup = null; job.safetyBackup = null; persist(job); await aud(deps, job, audit, { volids: list.map(b => b.volid) }) }
-  catch (e) { job.state = prev.state; job.message = prev.message; job.expiresAt = prev.expiresAt; persist(job); await aud(deps, job, `${audit}_failed`, { error: words(e).slice(0, 200) }); throw e }
+  try {
+    for (const b of list) { await removeBackup(deps, job.guest, b); gone.push(b.volid); if (job.backup?.volid === b.volid) job.backup = null; job.safety = job.safety.filter(x => x.volid !== b.volid); persist(job) }
+    job.resolved = true; persist(job); await aud(deps, job, audit, { volids: gone })
+  } catch (e) { job.state = prev.state; job.message = prev.message; job.expiresAt = prev.expiresAt; persist(job); await aud(deps, job, `${audit}_failed`, { error: words(e).slice(0, 200), removed: gone }); throw e }
 }
 
 /** "Looks good": the backups are removed. Refused while anything else is running on the guest. */
 export async function acceptShrink(deps: ShrinkDeps, job: ShrinkJob): Promise<void> {
-  if ((job.state !== 'done' && job.state !== 'undone') || !job.backup && !job.safetyBackup) throw new DiskRefusal('There is nothing to confirm.')
+  if (!['done', 'undone', 'rolled_back', 'failed'].includes(job.state) || job.down || !held(job).length) throw new DiskRefusal(job.down ? 'The container may be down: restore it or start it first.' : 'There is nothing to confirm.')
   await withGuestLock(job.guest, () => removeAll(deps, job, 'accepted', 'Kept as it is now. The backup was removed.', 'accepted'))
 }
 
 /** "Keep it longer": the backup stays another 7 days, and the person is told again before it goes. */
 export function keepLonger(job: ShrinkJob, now = Date.now()): void {
-  if (!['done', 'undone', 'rolled_back'].includes(job.state) || (!job.backup && !job.safetyBackup)) throw new DiskRefusal('There is no kept backup to extend.')
+  if (!['done', 'undone', 'rolled_back', 'failed'].includes(job.state) || !held(job).length) throw new DiskRefusal('There is no kept backup to extend.')
   if (locks.has(job.guest.vmid) || activeJobFor(job.guest)) throw new DiskRefusal(BUSY)
   job.expiresAt = Math.max(job.expiresAt ?? now, now) + KEEP_MS; job.noticed = false; persist(job)
 }
@@ -390,7 +406,7 @@ export const keptJobFor = (g: GuestRef) => [...jobs.values()].find(j => j.state 
 /** Hourly: a notice a day before a kept backup goes, then the removal. Skips any guest something is running on. */
 export async function sweepKept(deps: ShrinkDeps, tell: (j: ShrinkJob, days: number) => Promise<void>, now = Date.now()): Promise<void> {
   for (const j of [...jobs.values()]) {
-    if (!['done', 'undone', 'rolled_back'].includes(j.state) || (!j.backup && !j.safetyBackup) || j.expiresAt === null) continue
+    if (!['done', 'undone', 'rolled_back', 'failed'].includes(j.state) || !held(j).length || j.expiresAt === null || j.down) continue
     if (locks.has(j.guest.vmid) || activeJobFor(j.guest)) continue
     if (now >= j.expiresAt) {
       try { await withGuestLock(j.guest, () => removeAll(deps, j, 'accepted', 'Kept as it is now. The backup was removed after 7 days.', 'expired')) } catch { /* audited; tried again next hour */ }
@@ -398,6 +414,43 @@ export async function sweepKept(deps: ShrinkDeps, tell: (j: ShrinkJob, days: num
       j.noticed = true; persist(j); await tell(j, 1).catch(() => { j.noticed = false })
     }
   }
+}
+
+/** Failed or rolled-back jobs the person has not dealt with yet, and that have something to deal with (a container that may be down, or a kept backup). */
+export const unresolvedFor = (g: GuestRef) => [...jobs.values()].filter(j => j.guest.vmid === g.vmid && j.guest.node === g.node && (j.state === 'failed' || j.state === 'rolled_back') && !j.resolved && (j.down || held(j).length > 0))
+
+/** "Restore original": the kept backup restored at the old size and started. For a container that may be down after a failed shrink. */
+export async function restoreOriginal(deps: ShrinkDeps, job: ShrinkJob): Promise<void> {
+  if (!job.backup || !['failed', 'rolled_back', 'done', 'undone'].includes(job.state)) throw new DiskRefusal('There is no backup to restore from.')
+  const release = takeLock(job.guest)
+  try {
+    const prev = job.state
+    job.state = 'running'; job.note = 'Restoring the original'; job.op = 'restore'; job.restoreStarted = false; job.stopRequested = true; job.expiresAt = null; persist(job)
+    try {
+      const st = await deps.pve.get<any>(`${base(job.guest)}/status/current`).catch(e => { if (goneWords(e)) return null; throw e })
+      if (st?.status === 'running') await power(deps, job, 'stopped')
+      await restore(deps, job, job.backup!, job.fromGiB)
+      await power(deps, job, 'started')
+      job.state = 'rolled_back'; job.down = false; job.resolved = true; job.note = null; job.op = 'shrink'
+      job.message = `Restored: ${job.disk} is back to ${job.fromGiB} GB and the container is running.`; finish(job); await aud(deps, job, 'restored_original')
+    } catch (e) {
+      job.state = prev === 'running' ? 'failed' : prev; job.note = null; job.op = 'shrink'
+      job.message = `Restoring the original failed: ${words(e)}. The backup ${job.backup!.volid} is still there to restore from Proxmox.`; persist(job); await aud(deps, job, 'restore_original_failed')
+      throw new DiskRefusal(job.message)
+    }
+  } finally { release() }
+}
+
+/** "Start it": starts a container that may have been left stopped (through HA when it is HA-managed). */
+export async function startIt(deps: ShrinkDeps, job: ShrinkJob): Promise<void> {
+  if (!['failed', 'rolled_back'].includes(job.state)) throw new DiskRefusal('Nothing to start.')
+  const release = takeLock(job.guest)
+  try {
+    const st = await deps.pve.get<any>(`${base(job.guest)}/status/current`).catch(e => { if (goneWords(e)) return null; throw e })
+    if (!st) throw new DiskRefusal('The container does not exist any more. Use Restore original.')
+    if (st.status !== 'running') await power(deps, job, 'started')
+    job.down = false; job.resolved = true; job.message = `${job.message} Started by hand.`; finish(job); await aud(deps, job, 'started_by_hand')
+  } finally { release() }
 }
 
 /**
@@ -438,15 +491,17 @@ async function recoverOne(d: ShrinkDeps, j: ShrinkJob): Promise<boolean> {
     const cfg: Record<string, any> = st ? await d.pve.get<Record<string, any>>(`${base(g)}/config`).catch(() => ({})) : {}
     const bytes = describeDisk(j.disk, cfg?.[j.disk]).bytes
     const gib = bytes ? Math.round(bytes / GIB) : null
+    const target = j.op === 'shrink' ? j.toGiB : j.fromGiB
     if (st?.status === 'running') {
+      if (j.op !== 'shrink') { j.state = gib === j.fromGiB ? 'undone' : 'done'; j.op = 'shrink'; j.message = `HyperProx restarted during the ${j.state === 'undone' ? 'undo; it finished' : 'undo; it did not finish'}. The container is running at ${gib ?? 'an unknown number of'} GB.`; finish(j, true); await aud(d, j, 'recovered_undo'); return true }
       if (gib === j.toGiB && j.backup) { j.state = 'done'; j.message = `Done (finished while HyperProx restarted): ${j.disk} is now ${j.toGiB} GB. The backup is kept in case you want to undo.`; finish(j, true); await aud(d, j, 'recovered_done') }
       else { j.state = 'failed'; j.message = `HyperProx restarted during this job. The container is running at ${gib ?? 'an unknown number of'} GB${gib === j.fromGiB ? ', its original size; nothing was changed' : ''}.`; finish(j, true); await aud(d, j, 'recovered_running') }
       return true
     }
     if (st && !j.stopRequested) { await power(d, j, 'started'); j.state = 'failed'; j.message = 'HyperProx restarted during this job, before the container was stopped. It was started again; nothing was changed.'; finish(j, true); await aud(d, j, 'recovered'); return true }
     // Stopped, or gone mid-restore.
-    if (st && gib === j.toGiB && j.restoreStarted && lastOk !== false && last?.what === 'restore') {
-      await power(d, j, 'started'); j.state = 'done'; j.message = `Done (finished while HyperProx restarted): ${j.disk} is now ${j.toGiB} GB. The backup is kept in case you want to undo.`; finish(j, true); await aud(d, j, 'recovered_forward'); return true
+    if (st && gib === target && j.restoreStarted && lastOk !== false && last?.what === 'restore') {
+      await power(d, j, 'started'); j.state = j.op === 'shrink' ? 'done' : 'undone'; j.op = 'shrink'; j.message = `Done (finished while HyperProx restarted): ${j.disk} is now ${j.toGiB} GB. The backup is kept in case you want to undo.`; finish(j, true); await aud(d, j, 'recovered_forward'); return true
     }
     let verified = false
     if (j.backup) {
@@ -455,15 +510,15 @@ async function recoverOne(d: ShrinkDeps, j: ShrinkJob): Promise<boolean> {
     }
     if (verified && j.backup && (j.restoreStarted || !st)) {
       await restore(d, j, j.backup, j.fromGiB); await power(d, j, 'started')
-      j.state = 'rolled_back'; j.message = `HyperProx restarted during this job. The container was restored from its backup at ${j.fromGiB} GB and started.`; finish(j, true); await aud(d, j, 'recovered'); return true
+      j.state = j.op === 'shrink' ? 'rolled_back' : 'undone'; j.op = 'shrink'; j.message = `HyperProx restarted during this job. The container was restored from its backup at ${j.fromGiB} GB and started.`; finish(j, true); await aud(d, j, 'recovered'); return true
     }
     if (st && Object.keys(cfg).length) {
-      await power(d, j, 'started'); j.state = 'failed'; j.message = 'HyperProx restarted during this job. There was no usable backup, so the container was started as it was.'; finish(j, true); await aud(d, j, 'recovered'); return true
+      await power(d, j, 'started'); j.state = 'failed'; j.message = j.backup ? 'HyperProx restarted during this job. The backup could not be found on its storage, so the container was started as it was.' : 'HyperProx restarted during this job. There was no backup, so the container was started as it was.'; finish(j, true); await aud(d, j, 'recovered'); return true
     }
     throw Object.assign(new Error('The container is gone and there is no usable backup.'), { final: true })
   } catch (e) {
     if ((e as any)?.final || ++j.recoverTries >= MAX_RECOVER_TRIES) {
-      j.state = 'failed'; j.message = `HyperProx restarted during this job and could not put the container back: ${words(e)}.${j.backup ? ` Restore ${j.backup.volid} from Proxmox.` : ''}`; finish(j, false); await aud(d, j, 'recover_failed'); return true
+      j.state = 'failed'; j.message = `HyperProx restarted during this job and could not put the container back: ${words(e)}.${j.backup ? ` Restore ${j.backup.volid} from Proxmox.` : ''}`; finish(j, false); await aud(d, j, 'recover_failed'); await markDown(d, j); return true
     }
     persist(j)
     return false   // transient: tried again on the next pass

@@ -18,7 +18,7 @@ import { auditBy } from '../lib/http/request-actor'
 import { VM_SHRINK_LINE } from '../lib/guest-shrink'
 import { DiskRefusal, diskKeyOk, growDisk, readDisks, type GuestRef } from '../lib/guest-disk'
 import type { GuestPve } from '../lib/guest-config/service'
-import { SHRINK_LINE, acceptShrink, keepLonger, keptJobFor, withGuestLock, recoverJobs, sweepKept, jobById, planShrink, startShrink, undoShrink, type ShrinkJob } from '../lib/guest-shrink'
+import { SHRINK_LINE, acceptShrink, keepLonger, keptJobFor, unresolvedFor, restoreOriginal, startIt, withGuestLock, recoverJobs, sweepKept, jobById, planShrink, startShrink, undoShrink, type ShrinkJob } from '../lib/guest-shrink'
 import { parseSize } from '../lib/guest-disk'
 import { isUnlocked } from '../lib/vault/state'
 import { publish } from '../lib/notify'
@@ -30,7 +30,7 @@ export interface GuestDiskDeps {
 }
 
 /** A job as the page sees it: the steps, the state, and whether the backup is still there. */
-const view = (j: ShrinkJob) => ({ id: j.id, guest: j.guest, disk: j.disk, fromGiB: j.fromGiB, toGiB: j.toGiB, steps: j.steps, state: j.state, message: j.message, note: j.note, hasBackup: !!j.backup || !!j.safetyBackup, warning: j.warning, expiresAt: j.expiresAt })
+const view = (j: ShrinkJob) => ({ id: j.id, guest: j.guest, disk: j.disk, fromGiB: j.fromGiB, toGiB: j.toGiB, steps: j.steps, state: j.state, message: j.message, note: j.note, hasBackup: !!j.backup || j.safety.length > 0, down: j.down, warning: j.warning, expiresAt: j.expiresAt })
 
 const STATUS = { bad_request: 400, refused: 422, not_found: 404, no_room: 422 } as const
 
@@ -67,7 +67,7 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
           else try { await planShrink(pve, ok.g, 'rootfs', Math.max(1, Math.round(root.bytes / 1024 ** 3) - 1)) } catch (e) { if (!(e instanceof DiskRefusal) || !/smallest size that works|not smaller/.test(e.message)) shrinkWhy = e instanceof DiskRefusal ? e.message : 'It could not be checked.' }
         }
         const kept = keptJobFor(ok.g)
-        return { success: true, data: { ...data, shrinkWhy, keptJob: kept ? view(kept) : null } }
+        return { success: true, data: { ...data, shrinkWhy, keptJob: kept ? view(kept) : null, unresolved: unresolvedFor(ok.g).map(view) } }
       } catch (e) { return fail(reply, e) }
     })
 
@@ -102,6 +102,14 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
       const j = jobGuard(req, reply); if (!j) return
       try { keepLonger(j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
     })
+    fastify.post('/jobs/:id/restore-original', async (req: any, reply) => {
+      const j = jobGuard(req, reply); if (!j) return
+      try { const d = deps(); await restoreOriginal({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
+    })
+    fastify.post('/jobs/:id/start', async (req: any, reply) => {
+      const j = jobGuard(req, reply); if (!j) return
+      try { const d = deps(); await startIt({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
+    })
     fastify.post('/jobs/:id/accept', async (req: any, reply) => {
       const j = jobGuard(req, reply); if (!j) return
       try { const d = deps(); await acceptShrink({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
@@ -123,7 +131,7 @@ export const guestDiskRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(buildGuestDiskRoutes(() => ({ pve: livePveAdapter, audit: prismaAudit(db) })))
   // A restart mid-shrink must never leave a container down: finish or undo it as soon as Proxmox can be asked (the
   // token is in the vault, so until it is unlocked this retries each minute). The same timer runs the 7-day clean-up.
-  const deps = { pve: livePveAdapter(), audit: prismaAudit(db) }
+  const deps = { pve: livePveAdapter(), audit: prismaAudit(db), notify: (j: ShrinkJob) => publish({ type: 'jobs.disk.shrink-down', severity: 'critical', title: `Container ${j.guest.vmid} may be stopped after a failed shrink: Restore it`, lines: ['A shrink of its disk failed and HyperProx could not bring it back. Open the guest’s Overview: Restore original, or Start it.'], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.guest.vmid) }, fingerprint: `shrink-down:${j.id}` }) }
   let recovered = false, nextTry = 0, tries = 0
   const tick = async () => {
     if (!isUnlocked()) return
