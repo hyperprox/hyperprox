@@ -94,7 +94,7 @@ export function PlexView({ v }: { v: PlexVisual }) {
                   {(x.streams ?? 1) > 1 && <span className={s.tag}>{x.streams} streams</span>}
                 </div>
                 <ProgressBar value={x.progress} label={`${x.title} progress`} />
-                <small className={s.mono} style={{ color: 'var(--text-dimmer)', fontSize: '.7rem' }}>{Math.round(x.progress)}% watched{x.streams && x.streams > 1 ? ' (furthest)' : ''} · {x.state}</small>
+                <small className={s.mono} style={{ color: 'var(--text-dimmer)', fontSize: '.7rem' }}>{Math.round(x.progress)}% watched · {x.state}</small>
               </div>
             </article>
           ))}
