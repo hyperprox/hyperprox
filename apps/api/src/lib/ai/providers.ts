@@ -200,6 +200,8 @@ export interface StructuredOptions {
   timeoutMs?: number
   /** Told the token counts the provider reported, when it reports them. */
   onUsage?: (u: CallUsage) => void
+  /** Longest reply to ask for (max_tokens). For a server that caps it. */
+  maxTokens?: number
 }
 
 /**
@@ -238,7 +240,9 @@ export function providerError(model: string, status: number, body: string): Erro
     const t = [e?.type, e?.code].filter((x: unknown) => typeof x === 'string' && /^[\w.-]{1,60}$/.test(x as string))
     if (t.length) tag = ` (${t.join(', ')})`
   } catch { /* not JSON: the status alone */ }
-  return new Error(`${model} returned HTTP ${status}${tag}`)
+  // 429 is "busy, try again"; some gateways word a pre-empted request differently, so the code is read too.
+  const busy = status === 429 || /preempt/i.test(tag)
+  return Object.assign(new Error(`${model} returned HTTP ${status}${tag}`), { status, busy })
 }
 
 export function openaiText(data: any): string {
@@ -468,6 +472,13 @@ async function modelFor(provider: ProviderId): Promise<string> {
   return (await cred('ollama', 'model')) || process.env.OLLAMA_MODEL || OLLAMA_DEFAULT_MODEL
 }
 
+/**
+ * Set by the operator when "Local only" is on: say whether this provider is a cloud one that must not be used.
+ * A server pointed at by an endpoint override, or the local Ollama, is never asked about.
+ */
+let cloudBlocked: ((provider: ProviderId) => Promise<boolean>) | null = null
+export function setCloudGuard(fn: ((provider: ProviderId) => Promise<boolean>) | null): void { cloudBlocked = fn }
+
 export async function callStructured<T>(
   r: StructuredRequest<T>,
   provider?: ProviderId,
@@ -476,6 +487,9 @@ export async function callStructured<T>(
 ): Promise<T> {
   // An endpoint override speaks the OpenAI shape and never consults the stored provider or its model.
   const id: ProviderId = opts.endpoint ? 'openai' : (provider ?? (await activeProvider()))
+  if (!opts.endpoint && id !== 'ollama' && cloudBlocked && await cloudBlocked(id)) {
+    throw new ModelCallError('Local only is on, so cloud AI is not used. Turn it off under Settings, AI to use it.', 'rejected')
+  }
   const model = opts.model ?? opts.endpoint?.model ?? (await modelFor(id))
   const ctx: SendContext | undefined = opts.endpoint || opts.onUsage || opts.timeoutMs
     ? { endpoint: opts.endpoint, timeoutMs: opts.timeoutMs, onUsage: opts.onUsage } : undefined
@@ -483,6 +497,7 @@ export async function callStructured<T>(
   const body = id === 'anthropic' ? anthropicBody(r, model)
     : id === 'openai' ? openaiBody(r, model)
     : ollamaBody(r, model, numThread)
+  if (opts.maxTokens && id === 'openai') body.max_tokens = opts.maxTokens
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const text = await (ctx ? send(id, body, ctx) : send(id, body)) // transport errors and refusals are not parse failures: not retried

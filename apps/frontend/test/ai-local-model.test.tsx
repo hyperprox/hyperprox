@@ -49,3 +49,13 @@ test('a squeezed GPU asks: load on CPU instead, load anyway, or leave it', () =>
   const noCpu = renderToStaticMarkup(<LocalModelView local={L({})} refusal={{ message: 'm', options: ['anyway'] }} />)
   assert.doesNotMatch(noCpu, /Load on CPU/)
 })
+
+test('managed elsewhere: a status line only, whatever the state, and no Start, Unload or plug-in link', () => {
+  for (const state of ['ready', 'offline', 'not_running'] as const) {
+    const html = renderToStaticMarkup(<LocalModelView local={L({ state, managedElsewhere: true, canStart: false, detail: 'It cannot be reached.' })} />)
+    assert.match(html, /managed elsewhere/)
+    assert.doesNotMatch(html, />Start<|>Unload<|Open plug-in/)
+  }
+  assert.equal(localChip(L({ state: 'ready', managedElsewhere: true })).text, 'Local AI: answering (managed elsewhere)')
+  assert.equal(localChip(L({ state: 'offline', managedElsewhere: true })).action, 'none')
+})

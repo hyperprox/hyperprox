@@ -98,9 +98,12 @@ export interface LocalStatus {
   /** No local server at all: what to set up. */
   setup: { model: string; sizeGb: number; note: string; href: string } | null
   pluginHref: string
+  /** The server is run by someone else: no controls, only a status line. */
+  managedElsewhere: boolean
 }
 
 const PLUGIN_HREF = '/plugins/ollama'
+const MANAGED_WHY = 'This server is managed elsewhere. HyperProx only sends questions to it; it never starts, stops, loads or unloads anything.'
 const gb = (b: number) => (b / GB).toFixed(1)
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
 
@@ -194,6 +197,7 @@ export class LocalControl {
 
   /** Call when the local tier answers a question: the idle clock restarts. Written to the database at most once a minute. */
   async touch(): Promise<void> {
+    if ((await this.d.settings()).localManagedElsewhere) return
     const r = await this.runtime()
     if (!r.startedByUs) return
     r.lastUsedAt = this.d.now()
@@ -216,13 +220,17 @@ export class LocalControl {
     const s = await this.d.settings()
     const base: LocalStatus = {
       state: 'unconfigured', word: LOCAL_STATE_WORD.unconfigured, detail: '', kind: null, canStart: false, canStop: false, why: '', mode: null,
-      loading: null, autoUnloadMin: s.localAutoUnloadMin, unloadInMin: null, setup: null, pluginHref: PLUGIN_HREF,
+      loading: null, autoUnloadMin: s.localAutoUnloadMin, unloadInMin: null, setup: null, pluginHref: PLUGIN_HREF, managedElsewhere: s.localManagedElsewhere,
     }
     if (!s.localBaseUrl) {
       const r = await this.d.recommend().catch(() => null)
       return { ...base, detail: 'No local model is set up.', setup: r ? { ...r, href: PLUGIN_HREF } : null }
     }
     const h = await this.d.health(fresh)
+    // Run by someone else: report whether it answers and nothing more. No guest lookup, no scripts, no Ollama calls.
+    if (s.localManagedElsewhere) {
+      return { ...base, state: h.state, word: LOCAL_STATE_WORD[h.state], detail: h.detail, why: MANAGED_WHY }
+    }
     const w = await this.where(s.localBaseUrl)
     const kind: ServerKind | null = w.ollama ? 'ollama' : w.facts?.unit ? 'llama-server' : null
     const rt = await this.runtime()
@@ -274,6 +282,7 @@ export class LocalControl {
   /** What loading would need and what is free. Throws LocalRefusal with the plain sentence and the ways out. */
   async plan(mode: StartMode): Promise<Plan> {
     const s = await this.d.settings()
+    if (s.localManagedElsewhere) throw new LocalRefusal('managed_elsewhere', MANAGED_WHY)
     const w = await this.where(s.localBaseUrl)
     const rt = await this.runtime()
     let needBytes: number, modelBytes: number | null, ramAvail: number | null
@@ -319,6 +328,7 @@ export class LocalControl {
   }
 
   async start(mode: StartMode, actor: string): Promise<{ message: string; mode: RunMode }> {
+    if ((await this.d.settings()).localManagedElsewhere) throw new LocalRefusal('managed_elsewhere', MANAGED_WHY)
     const st = await this.status(true)
     if (st.state === 'ready') return { message: 'The local model is already loaded.', mode: st.mode ?? 'gpu' }
     if (st.state === 'starting' || st.loading) throw new LocalRefusal('already', 'The local model is already loading.')
@@ -344,6 +354,7 @@ export class LocalControl {
 
   async stop(actor: string, why: 'manual' | 'idle' = 'manual'): Promise<{ message: string }> {
     const s = await this.d.settings()
+    if (s.localManagedElsewhere) throw new LocalRefusal('managed_elsewhere', MANAGED_WHY)
     if (!s.localBaseUrl) throw new LocalRefusal('cannot_stop', 'No local model is set up.')
     const w = await this.where(s.localBaseUrl)
     await this.d.audit(why === 'idle' ? 'ai.operator.local.auto-unload' : 'ai.operator.local.stop', { by: actor, kind: w.ollama ? 'ollama' : 'llama-server', guest: w.guest?.vmid ?? null })
@@ -366,7 +377,7 @@ export class LocalControl {
     try {
       const s = await this.d.settings()
       const rt = await this.runtime()
-      if (!rt.startedByUs || s.localAutoUnloadMin <= 0 || !s.localBaseUrl) return 'idle-off'
+      if (s.localManagedElsewhere || !rt.startedByUs || s.localAutoUnloadMin <= 0 || !s.localBaseUrl) return 'idle-off'
       if (rt.kind === 'ollama') return 'kept'            // Ollama frees it by itself (keep_alive, set at load)
       if (this.starting && this.d.now() - this.starting.at < 10 * 60_000) return 'kept'
       const h = await this.d.health(true)

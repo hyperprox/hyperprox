@@ -54,6 +54,7 @@ interface Job { owner: string; startedAt: number; state: 'running' | 'done' | 'f
 /** Does this change make the operator less private or less restricted? Those are confirmed. */
 export function loosening(cur: OperatorSettings, next: OperatorSettings): string[] {
   const out: string[] = []
+  if (cur.localOnly && !next.localOnly) out.push('allow the cloud AI again')
   if (cur.redactBeforeCloud && !next.redactBeforeCloud) out.push('stop hiding addresses and host names before cloud calls')
   if (next.localOnlyTopics.length < cur.localOnlyTopics.length || cur.localOnlyTopics.some(t => !next.localOnlyTopics.includes(t))) out.push('remove a keep-it-local topic')
   if (cur.opusNeedsApproval && !next.opusNeedsApproval) out.push('let Opus run without asking each time')

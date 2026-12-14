@@ -7,7 +7,7 @@ export const TIERS: Tier[] = ['local', 'haiku', 'sonnet', 'opus']
 
 export interface TierStatus { tier: Tier; enabled: boolean; model: string; cloud: boolean; configured: boolean; missing: string; ready: boolean; health?: { state: 'ready' | 'loading' | 'not_running' | 'offline' | 'unconfigured'; detail: string; word: string } }
 export interface ChainStep { tier: Tier; model: string; outcome: 'answered' | 'error' | 'skipped'; confidence?: string; note?: string; costUsd?: number }
-export interface Spend { month: string; monthUsd: number; capUsd: number }
+export interface Spend { month: string; monthUsd: number; capUsd: number; /** Local only is on: no cloud tier is ever used. */ localOnly?: boolean }
 
 /** What the handbook and live readings gave an answer: the playbooks it used, the areas read live, how many house rules. */
 export interface Used { playbooks: Array<{ id: string; title: string }>; live: string[]; rules: number }
@@ -84,11 +84,17 @@ export interface LocalStatus {
   unloadInMin: number | null
   setup: { model: string; sizeGb: number; note: string; href: string } | null
   pluginHref: string
+  /** The server is run by someone else: a status line, never a button. */
+  managedElsewhere?: boolean
 }
 
 /** What the chip says and offers for each state. `action` is the one button it shows. */
 export function localChip(l: LocalStatus | null): { text: string; action: 'start' | 'stop' | 'plugin' | 'setup' | 'none'; busy: boolean } {
   if (!l) return { text: '', action: 'none', busy: false }
+  if (l.managedElsewhere) {
+    const word = l.state === 'ready' ? 'answering' : l.state === 'unconfigured' ? 'not set up' : 'cannot be reached'
+    return { text: `Local AI: ${word} (managed elsewhere)`, action: 'none', busy: false }
+  }
   switch (l.state) {
     case 'ready': return {
       text: `Local model: ready${l.mode === 'cpu' ? ' (on the CPU)' : ''}${l.unloadInMin !== null ? `. Unloads after ${l.autoUnloadMin} min idle (in about ${l.unloadInMin} min)` : ''}`,

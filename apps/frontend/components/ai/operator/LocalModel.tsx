@@ -47,6 +47,7 @@ export function LocalModelView({ local, err, busy, refusal, onStart, onStop, onC
         {c.action === 'setup' && <a className={s.btn} href={local.setup?.href ?? local.pluginHref}>Set up a local model</a>}
       </div>
       {c.busy && pct !== null && <span className={s.bar} aria-hidden><i style={{ width: `${pct}%` }} /></span>}
+      {local.managedElsewhere && local.state !== 'ready' && local.state !== 'unconfigured' && <span className={s.warn}>{local.detail}</span>}
       {c.action === 'plugin' && local.why && <span className={s.warn}>{local.why}</span>}
       {c.action === 'setup' && local.setup && <span>Recommended: {local.setup.model} (about {local.setup.sizeGb} GB). {local.setup.note}</span>}
       {refusal && (

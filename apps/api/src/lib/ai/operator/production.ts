@@ -1,6 +1,6 @@
 // Production wiring for the operator: Prisma store, the vault for keys, callStructured for transport.
 import { getCredential, setCredential, deleteCredential } from '../../credentials'
-import { callStructured, type CallUsage } from '../providers'
+import { callStructured, setCloudGuard, type CallUsage } from '../providers'
 import { isUnlocked } from '../../vault/state'
 import { auditOrThrow } from '../../audit'
 import { PrismaOperatorStore } from './store'
@@ -25,7 +25,7 @@ export function makeCall(baseUrl: () => Promise<string>): TierCall {
       void shared?.localControl()?.touch()
       const apiKey = (await getCredential(...LOCAL_KEY)) ?? ''
       const value = await callStructured(req, undefined, undefined, {
-        model: a.model, timeoutMs: a.timeoutMs ?? 330_000, onUsage,
+        model: a.model, timeoutMs: a.timeoutMs ?? 330_000, onUsage, maxTokens: a.maxTokens,
         endpoint: { baseUrl: await baseUrl(), apiKey: apiKey || undefined, model: a.model },
       })
       return { value, usage }
@@ -73,6 +73,14 @@ export function operatorService(prisma?: unknown, wiring: OperatorWiring = {}): 
       return scoreTierOptions(q, { baseUrl, apiKey: (await getCredential(...LOCAL_KEY)) || undefined })
     }),
     context: (q, who) => buildContext(q, { store: book, live: live ? x => live(x, who.role) : undefined }),
+  })
+  // "Local only" also keeps the other AI features (the assistant's plans) off the cloud providers.
+  setCloudGuard(async provider => {
+    if (!(await store.getSettings()).localOnly) return false
+    if (provider === 'anthropic') return true
+    // The OpenAI provider may be pointed at a server of your own: only the real cloud address is blocked.
+    const base = (await getCredential('ai', 'openai', 'base_url')) ?? ''
+    return !base || /^https?:\/\/api\.openai\.com(\/|$)/i.test(base)
   })
   // The chat-connector seam: askOperator() with no deps argument uses these.
   setOperatorDeps(shared.routerDeps())
