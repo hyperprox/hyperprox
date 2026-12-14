@@ -69,6 +69,7 @@ import { fwdProxyRoutes }       from './routes/fwdproxy'
 import { aptCacheRoutes }       from './routes/aptcache'
 import { templatesRoutes }       from './routes/templates'
 import { immichRoutes }         from './routes/immich'
+import { gitlabRoutes }         from './routes/gitlab'
 import { openWebuiRoutes }      from './routes/openwebui'
 import { ollamaRoutes as ollamaPluginRoutes } from './routes/ollama-plugin'
 import { pluginGuestRoutes } from './routes/plugin-guest'
@@ -279,6 +280,7 @@ async function main() {
   await server.register(aptCacheRoutes,        { prefix: '/api/plugins/apt-cacher-ng' })
   await server.register(templatesRoutes,       { prefix: '/api/templates' })
   await server.register(immichRoutes,          { prefix: '/api/plugins/immich' })
+  await server.register(gitlabRoutes,          { prefix: '/api/plugins/gitlab' })
   await server.register(openWebuiRoutes,       { prefix: '/api/plugins/openwebui' })
   await server.register(ollamaPluginRoutes,    { prefix: '/api/plugins/ollama' })
   await server.register(pluginGuestRoutes,     { prefix: '/api/plugins' })

@@ -190,6 +190,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/apt-cacher-ng\//.test(p)) return true
   // The Immich and Open WebUI plug-ins' pages (their overview names users) and every fix on them: a signed-in admin's act.
   if (/^\/api\/plugins\/((immich|openwebui|lldap|authelia|authentik)\/(overview|actions)|ollama\/(overview|show|actions))$/.test(p)) return true
+  // GitLab & Runners: the page's reads (logs, screenshots), every fix and the runner deploy are a signed-in person's act, never a token's.
+  if (/^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|artifact|actions|deploy(\/.*)?)$/.test(p)) return true
   // Nextcloud actions (fixes, updates, mail, 2FA): a signed-in admin's act, never a token's.
   if (/^\/api\/plugins\/nextcloud\/instances\/[^/]+\/((actions|secure-actions)\/[^/]+|jobs\/[^/]+\/stop-watching)$/.test(p)) return true
   // HAProxy actions (drain, weights, servers, the balance algorithm, load-balancing an app) and disconnecting one change
