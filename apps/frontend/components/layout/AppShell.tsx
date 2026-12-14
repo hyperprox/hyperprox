@@ -58,9 +58,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <div className={`${s.content} ${full ? s.contentFull : ''}`}>{children}</div>
             </main>
           </div>
+          {/* The AI panel, on every page: it keeps its conversation while the page changes (components/ai/panel).
+              It sits in the row beside the page, as before: its rail is 100% tall and would squeeze the row to nothing in the column. */}
+          <AiPanel />
         </div>
-        {/* The AI panel, on every page: it keeps its conversation while the page changes (components/ai/panel). */}
-        <AiPanel />
       </div>
       {/* On the page body, not inside the top bar: its own stacking order then puts it above the drawer and the AI button. */}
       {palette && createPortal(<Palette onClose={() => setPalette(false)} />, document.body)}
