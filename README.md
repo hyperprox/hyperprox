@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Your Proxmox infrastructure, hypercharged.</strong>
+  <strong>Open-source management dashboard for Proxmox VE. Your Proxmox infrastructure, hypercharged.</strong>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 
 ## What it is
 
-HyperProx is a self-hosted control panel that sits on top of Proxmox VE. It puts the things a homelab runs
+HyperProx is a free, open-source, self-hosted management dashboard for Proxmox VE that sits on top of your clusters. It puts the things a homelab runs
 around the hypervisor (reverse proxy hosts, DNS records, TLS certificates, monitoring, updates, SSH access,
 backups and the services on your network) into one web interface, behind a built-in, zero-knowledge vault.
 
@@ -95,3 +95,7 @@ HyperProx is free software under the [GNU AGPL v3](https://www.gnu.org/licenses/
 <p align="center">
   <a href="https://hyperprox.dev">hyperprox.dev</a>
 </p>
+
+---
+
+Proxmox and Proxmox VE are trademarks of Proxmox Server Solutions GmbH. HyperProx is an independent open-source project and is not affiliated with, endorsed by or sponsored by Proxmox Server Solutions GmbH.
