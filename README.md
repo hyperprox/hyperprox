@@ -18,9 +18,10 @@
 
 ## What it is
 
-HyperProx is a free, open-source, self-hosted management dashboard for Proxmox VE that sits on top of your clusters. It puts the things a homelab runs
-around the hypervisor (reverse proxy hosts, DNS records, TLS certificates, monitoring, updates, SSH access,
-backups and the services on your network) into one web interface, behind a built-in, zero-knowledge vault.
+HyperProx is a free, open-source, self-hosted management dashboard for Proxmox VE, built to replace the Proxmox web interface. It already runs guests, storage,
+high availability, backups and restores, updates and consoles, and it adds what the Proxmox web interface never covered: reverse proxy hosts, DNS records,
+TLS certificates, monitoring, app installs and the services on your network, in one web interface behind a built-in, zero-knowledge vault.
+The Proxmox firewall, SDN and Ceph management are not here yet and are next, in that order; see [the gap map](docs/roadmap/replace-proxmox-ui.md).
 
 It runs in a single container on your cluster, installs with one command, and talks to Proxmox through its API.
 
