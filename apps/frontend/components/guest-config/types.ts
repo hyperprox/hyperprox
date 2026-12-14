@@ -84,3 +84,12 @@ export const VENDOR_LABEL: Record<string, string> = { nvidia: 'NVIDIA', intel: '
 export const SHARE_LABEL: Record<string, string> = {
   'lxc-dev-shared': 'LXC device (shareable)', 'lxc-dev-exclusive': 'LXC device (one guest)', 'vm-usb': 'VM USB', 'vm-serial': 'VM serial', 'vm-hostpci': 'VM PCI passthrough (exclusive)',
 }
+
+export type TimelineCategory = 'power' | 'moves' | 'backups' | 'config' | 'hyperprox'
+export interface TimelineItem {
+  id: string; at: string; category: TimelineCategory; source: 'task' | 'audit' | 'config'; words: string
+  actor: string | null; node: string | null; outcome: 'ok' | 'failed' | 'running' | null
+  problem?: string; upid?: string; ha?: 'rebalance' | 'recovery'; from?: string; size?: string
+  config?: { id: string; kind: string; tag: string | null; changes: Array<{ key: string; words: string }>; problems: string[] }
+}
+export interface TimelinePageData { events: TimelineItem[]; counts: Record<TimelineCategory | 'all', number>; nextBefore: string | null }

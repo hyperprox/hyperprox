@@ -16,9 +16,10 @@ import { hasBindMount } from '@/lib/guest-mounts'
 import { ConfigEditor, NetworkEditor, Section } from './ConfigEditor'
 import { GpuPanel } from './GpuPanel'
 import { PreviewDialog } from './PreviewDialog'
+import { HistoryTab } from './GuestTimeline'
 import { GUEST_TABS } from './tabs'
 import { MiniBar, StatusDot, TypeBadge, VpnBadge, GpuBadge } from './GuestList'
-import { gpath, type GuestRow, type GuestView, type HistoryItem } from './types'
+import { gpath, type GuestRow, type GuestView } from './types'
 import { HaPanel } from '@/components/ha'
 import { CreateWizard } from '@/components/templates/CreateWizard'
 
@@ -308,38 +309,6 @@ function ConsoleTab({ row }: { row: GuestRow }) {
     <div className="space-y-3">
       <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Opens a pane on the Terminal page: it reconnects, keeps scrollback, and survives closing the tab.</p>
       <PrimaryButton onClick={() => router.push(`/terminal?open=${row.type}-${row.vmid}`)}>Open console</PrimaryButton>
-    </div>
-  )
-}
-
-// ── history and revert ───────────────────────────────────────────────────────
-
-function HistoryTab({ view, canAdmin, onSaved }: { view: GuestView; canAdmin: boolean; onSaved: () => void }) {
-  const [rows, setRows] = useState<HistoryItem[] | null>(null)
-  const [revert, setRevert] = useState<null | { id: string; which: 'before' | 'after' }>(null)
-  useEffect(() => { apiJson<{ data: HistoryItem[] }>(`${gpath(view.guest)}/history`).then(r => setRows(r.ok ? r.body!.data : [])) }, [view])
-  if (rows === null) return <BusyNote>Reading history…</BusyNote>
-  return (
-    <div className="space-y-2">
-      <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Every change HyperProx made to this guest, with the config before and after it. Reverting is itself a previewed, digest-checked change.</p>
-      {rows.length === 0 && <p className="text-sm" style={{ color: 'var(--text-dimmer)' }}>No changes made through HyperProx yet.</p>}
-      {rows.map(r => (
-        <div key={r.id} className="rounded-md border p-3 space-y-1" style={{ borderColor: 'var(--border-dim)', background: 'var(--ground-deep)' }}>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm" style={{ color: 'var(--text-bright)' }}>{new Date(r.createdAt).toLocaleString()}</span>
-            <span className="text-xs" style={{ color: 'var(--text-dimmer)' }}>{r.actor}</span>
-            {r.tag && <span className="font-mono text-[10px] rounded px-1.5" style={{ color: 'var(--accent)', border: '1px solid var(--border-dim)' }}>{r.tag}</span>}
-            <span className="font-mono text-[10px]" style={{ color: r.outcome === 'ok' ? 'var(--good)' : 'var(--crit-soft)' }}>{r.outcome}</span>
-            {canAdmin && r.kind !== 'restart' && <div className="ml-auto flex gap-2">
-              <GhostButton style={{ height: 30 }} onClick={() => setRevert({ id: r.id, which: 'before' })}>Revert this change</GhostButton>
-              {r.outcome === 'ok' && <GhostButton style={{ height: 30 }} onClick={() => setRevert({ id: r.id, which: 'after' })}>Return to this version</GhostButton>}
-            </div>}
-          </div>
-          <ul className="text-[13px]" style={{ color: 'var(--text-muted)' }}>{r.changes.map((c, i) => <li key={i}>· {c.words}</li>)}</ul>
-          {r.problems.map((p, i) => <p key={i} className="text-[12px]" style={{ color: 'var(--crit-soft)' }}>{p}</p>)}
-        </div>
-      ))}
-      {revert && <PreviewDialog guest={view.guest} change={{ kind: 'revert', historyId: revert.id, which: revert.which }} title={revert.which === 'before' ? 'Revert this change' : 'Return to this version'} onClose={() => setRevert(null)} onApplied={onSaved} />}
     </div>
   )
 }
