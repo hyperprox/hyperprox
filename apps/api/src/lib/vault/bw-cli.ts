@@ -53,6 +53,13 @@ export function runBw(args: string[], opts: BwOptions): Promise<BwResult> {
       if (process.env.VAULT_BW_TIMING === '1') process.stderr.write(`[bw] ${args[0]} ${code} ${Date.now() - started}ms\n`)
       resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') })
     })
+    // A child that exits before it reads its stdin (a crash, a bad argument) closes the pipe under the write: that is
+    // EPIPE, and without a handler Node raises it as an uncaught exception and takes the API down. The child's own
+    // exit is reported by 'close' below; any other stdin failure rejects the call.
+    child.stdin.on('error', e => {
+      if ((e as NodeJS.ErrnoException).code === 'EPIPE') return
+      clearTimeout(timer); child.kill('SIGKILL'); reject(e)
+    })
     child.stdin.end(opts.stdin ?? '')
   })
 }
