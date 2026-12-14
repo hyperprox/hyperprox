@@ -38,12 +38,13 @@ export function jobText(j: IdentityJobView | null): string | null {
 }
 
 /** The Plex card: nothing when Plex is not set up; a one-line all-clear; or the problem and its button. */
-export type PlexCard = { kind: 'hidden' } | { kind: 'ok'; text: string } | { kind: 'unknown'; text: string } | { kind: 'problem'; text: string; details: string[] }
+export type PlexCard = { kind: 'hidden' } | { kind: 'ok'; text: string } | { kind: 'problem'; text: string; details: string[] }
 export function plexCard(d: IdentityData | null): PlexCard {
   if (!d || !d.configured || !d.check) return { kind: 'hidden' }
   const c = d.check
   if (c.state === 'ok') return { kind: 'ok', text: c.headline }
-  if (c.state === 'unknown') return { kind: 'unknown', text: c.headline }
+  // An inconclusive check is not something an owner can act on: keep it off the page.
+  if (c.state === 'unknown') return { kind: 'hidden' }
   const r = c.record
   const details = r ? [`plex.tv says: ${r.product || 'no product'} on ${r.platform || 'no platform'}${r.productVersion ? ` ${r.productVersion}` : ''}, provides "${r.provides || 'nothing'}"${r.presence ? '' : ', offline'}.`] : []
   return { kind: 'problem', text: c.headline, details }

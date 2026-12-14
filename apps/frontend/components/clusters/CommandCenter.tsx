@@ -12,6 +12,9 @@ import { Notice } from '@/components/vault/ui'
 import { SendFilesButton } from './SendFiles'
 import { useLinkedHouses, type Instance } from '@/components/plugins/home-assistant/HomeAssistant'
 import { styles as vs } from '@/components/visual/kit'
+import { ClusterCard } from './ClusterCard'
+import { orderedPanels } from '@/lib/cluster-card'
+import cc from './cards.module.css'
 
 export function Dot({ kind, size = 9 }: { kind: 'home' | 'remote'; size?: number }) {
   return <span aria-hidden className="inline-block rounded-full shrink-0" style={{ width: size, height: size, background: clusterColor(kind) }} />
@@ -195,18 +198,14 @@ export function useCommandCenter(everyMs = 30_000) {
   return { data, error, reload: load }
 }
 
-/** The panels and the feed, as one block (the Command center page, and the dashboard when remotes exist). */
+/** One card per cluster (home first), the way into each cluster. The detail is in the bell, so there is no list under the cards. */
 export function CommandCenter() {
   const { data, error } = useCommandCenter()
-  const housesFor = useLinkedHouses()
   if (error) return <Notice kind="error">{error}</Notice>
   if (!data) return <p className="text-sm animate-pulse" style={{ color: 'var(--text-muted)' }}>Reading every cluster…</p>
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,19rem),1fr))' }}>
-        {data.panels.map(p => <PanelView key={p.id} p={p} houses={housesFor(p.id, p.kind)} />)}
-      </div>
-      <AttentionFeed items={data.attention} />
+    <div className={cc.grid} aria-label="Clusters">
+      {orderedPanels(data.panels).map(p => <ClusterCard key={p.id} p={p} />)}
     </div>
   )
 }

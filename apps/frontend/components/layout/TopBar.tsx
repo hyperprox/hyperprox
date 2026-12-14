@@ -11,6 +11,8 @@ import { usePathname } from 'next/navigation'
 import Link from 'next/link'
 import { pageMeta } from './nav'
 import { useClusterName } from '@/lib/cluster-name'
+import { scopeOf } from '@/lib/cluster-scope'
+import { ScopeBar } from './ScopeBar'
 import { pluginIdOf, resolvePageMeta } from '@/lib/page-title'
 import { LOCAL_PLUGINS } from '@local-plugins'
 import s from './shell.module.css'
@@ -38,7 +40,10 @@ function usePluginNames(pathname: string): Record<string, string> | null {
 export function TopBar({ full = false }: { full?: boolean }) {
   const pathname = usePathname()
   const { crumb, title, crumbHref } = resolvePageMeta(pageMeta(pathname), pathname, usePluginNames(pathname), LOCAL_NAMES)
-  const CLUSTER = useClusterName()
+  // On a remote cluster's pages the strip above says which cluster; the home cluster's name (cached from the first load) must not be shown there.
+  const homeName = useClusterName()
+  const scope = scopeOf(pathname)
+  const CLUSTER = scope ? '' : homeName
   // Once the page has scrolled, the title shrinks (the head is sticky and tall pages need the room).
   const [compact, setCompact] = useState(false)
   useEffect(() => {
@@ -67,6 +72,7 @@ export function TopBar({ full = false }: { full?: boolean }) {
 
   return (
     <div ref={bar} className={`${s.top} ${full ? s.topFull : ''}`} data-compact={compact && !full ? 'true' : undefined}>
+      {scope && !full && <ScopeBar />}
       <div className={s.titleBlock}>
         {crumbHref
           ? <Link href={crumbHref} className={s.crumb}>← {crumb}</Link>

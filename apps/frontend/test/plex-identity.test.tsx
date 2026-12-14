@@ -19,6 +19,8 @@ test('the Plex card says the problem in plain words and shows what plex.tv holds
   assert.equal(plexCard({ ...bad, check: { ...bad.check!, state: 'ok', headline: 'Plex.tv lists your server correctly.' } }).kind, 'ok')
   assert.equal(plexCard({ ...bad, configured: false }).kind, 'hidden')
   assert.equal(plexCard(null).kind, 'hidden')
+  // An inconclusive check (plex.tv listed no devices) is not shown to owners.
+  assert.equal(plexCard({ ...bad, check: { ...bad.check!, state: 'unknown', headline: 'Plex.tv answered with no devices at all.' } }).kind, 'hidden')
 })
 
 test('who is watching: names for operators, a count for viewers, never an invented answer', () => {

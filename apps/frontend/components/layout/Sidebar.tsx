@@ -16,6 +16,8 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { NAV, isActive, type NavItem } from './nav'
+import { useClusters } from '@/lib/clusters'
+import { homeEquivalent, navActive, scopeOf, scopedHref } from '@/lib/cluster-scope'
 import { useSession } from '@/lib/session'
 import { navHasMoreBelow } from '@/lib/nav-scroll'
 import { useMenuPlugins } from '@/lib/menu-plugins'
@@ -23,6 +25,19 @@ import { parseFolds, isOpen, toggleFold, openSection, sectionOf, foldKey, railKe
 import s from './shell.module.css'
 
 const PLUGIN_SECTION = 'plugins'
+
+/** Top of the menu while a remote cluster is chosen: whose pages the Cluster section is showing, and the way out. */
+function ScopeBadge({ id, collapsed }: { id: string; collapsed: boolean }) {
+  const { clusters } = useClusters()
+  const name = clusters?.find(c => c.id === id)?.name ?? 'remote cluster'
+  return (
+    <div className={s.scopeSide} role="status" title={`You are on: ${name}`}>
+      <span className={s.scopeSideTag}>{collapsed ? '●' : 'You are on'}</span>
+      {!collapsed && <strong>{name}</strong>}
+      {!collapsed && <Link href="/clusters" className={s.scopeSideBack}>‹ Command center</Link>}
+    </div>
+  )
+}
 
 export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: () => void; menuBtn: RefObject<HTMLButtonElement | null> }) {
   const pathname = usePathname()
@@ -46,7 +61,8 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
   const pinned = NAV[NAV.length - 1]
   const sections = NAV.map(g => ({ id: g.id, label: g.section, items: g.items.map(i => ({ href: i.href, label: i.label })) }))
   // A plug-in page's own address is not in NAV; it belongs to the Plug-ins section.
-  const active = pathname.startsWith('/plugins') ? PLUGIN_SECTION : sectionOf(sections, pathname)
+  const scope = scopeOf(pathname)
+  const active = pathname.startsWith('/plugins') ? PLUGIN_SECTION : sectionOf(sections, scope ? homeEquivalent(pathname) : pathname)
 
   // Going to a page opens its section (the others stay as they were).
   useEffect(() => {
@@ -100,7 +116,7 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
   }, [collapsed, folds, plugins.length])
 
   const link = (item: Pick<NavItem, 'href' | 'label'> & { icon?: React.ReactNode }, on: boolean, extra?: string) => (
-    <Link key={item.href} href={item.href} className={`${s.navLink} ${extra ?? ''}`} aria-current={on ? 'page' : undefined} title={collapsed ? item.label : undefined}>
+    <Link key={item.href} href={scopedHref(item.href, scope)} className={`${s.navLink} ${extra ?? ''}`} aria-current={on ? 'page' : undefined} title={collapsed ? item.label : undefined}>
       {item.icon}<span>{item.label}</span>
     </Link>
   )
@@ -122,6 +138,7 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
           )}
         </div>
 
+        {scope && <ScopeBadge id={scope} collapsed={collapsed} />}
         <nav ref={navRef} className={`${s.nav} ${s.navScroll}`} data-more={more ? 'true' : undefined} aria-label="Main">
           {main.map(g => {
             const isPlug = g.id === PLUGIN_SECTION
@@ -138,7 +155,7 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
                     </button>
                   )}
                 <div id={panel} role="group" aria-label={g.section} hidden={!expanded} className={s.sectionBody}>
-                  {g.items.map(item => link(item, isPlug ? pathname === item.href || (pathname.startsWith('/plugins/') && !menuPlugins.some(p => p.href === pathname)) : isActive(pathname, item.href)))}
+                  {g.items.map(item => link(item, isPlug ? pathname === item.href || (pathname.startsWith('/plugins/') && !menuPlugins.some(p => p.href === pathname)) : scope ? item.href !== '/clusters' && navActive(pathname, item.href, scope) : isActive(pathname, item.href)))}
                   {isPlug && !collapsed && menuPlugins.map(p => link({ href: p.href, label: p.label }, pathname === p.href, s.navSub))}
                 </div>
               </div>

@@ -152,7 +152,7 @@ export function Speedometer({
 // ── Sparkline ────────────────────────────────────────────────────────────────
 
 export function Sparkline({
-  data, color = ACCENT, width = 120, height = 26, fill = true, baseline = 'min',
+  data, color = ACCENT, width = 120, height = 26, fill = true, baseline = 'min', range, guides = false,
 }: {
   data: number[]
   color?: string
@@ -161,6 +161,10 @@ export function Sparkline({
   fill?: boolean
   /** 'zero' keeps the scale honest for rates; 'min' shows shape for slow-moving levels. */
   baseline?: 'zero' | 'min'
+  /** A fixed scale (a percentage is 0 to 100) instead of one fitted to the data, so a quiet line reads as quiet. */
+  range?: [number, number]
+  /** A faint floor and midline, so the line has something to be read against. */
+  guides?: boolean
 }) {
   // The id has to be a plain token. It used to be built from the colour, which is
   // `var(--accent)` here: `url(#sg-var(--accent)-…)` is not a valid reference, the
@@ -173,8 +177,8 @@ export function Sparkline({
     </div>
   }
 
-  const lo   = baseline === 'zero' ? 0 : Math.min(...data)
-  const hi   = Math.max(...data, lo + 1e-9)
+  const lo   = range ? range[0] : baseline === 'zero' ? 0 : Math.min(...data)
+  const hi   = range ? range[1] : Math.max(...data, lo + 1e-9)
   const span = hi - lo || 1
   const step = width / (data.length - 1)
   const y    = (v: number) => height - 2 - ((v - lo) / span) * (height - 4)
@@ -191,8 +195,12 @@ export function Sparkline({
           <stop offset="100%" style={{ stopColor: color }} stopOpacity={0} />
         </linearGradient>
       </defs>
+      {guides && <>
+        <line x1={0} x2={width} y1={y(lo)} y2={y(lo)} stroke="var(--text-faint)" strokeOpacity={0.55} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        <line x1={0} x2={width} y1={y((lo + hi) / 2)} y2={y((lo + hi) / 2)} stroke="var(--text-faint)" strokeOpacity={0.25} strokeWidth={1} strokeDasharray="3 4" vectorEffect="non-scaling-stroke" />
+      </>}
       {fill && <polygon points={`0,${height} ${pts} ${width},${height}`} fill={`url(#${gid})`} />}
-      <polyline points={pts} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+      <polyline points={pts} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
       <circle cx={width} cy={y(data[data.length - 1])} r={2} fill={color} />
     </svg>
   )

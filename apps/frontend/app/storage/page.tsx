@@ -4,6 +4,8 @@ import { apiJson, failureText, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { TemplatesIsos } from '@/components/storage/TemplatesIsos'
 import { useEffect, useState, useCallback } from 'react'
+import { usePathname } from 'next/navigation'
+import { scopeOf } from '@/lib/cluster-scope'
 import { formatBytes } from '@/lib/utils'
 import { alpha } from '@/lib/theme'
 import { cephHealthWord, countedStorages } from '@/components/dashboard/summaries'
@@ -248,6 +250,8 @@ function OSDMap({ osds }: { osds: CephOSD[] | null }) {
 // ---------------------------------------------------------------------------
 
 export default function StoragePage() {
+  // On a remote cluster the space report (it reads the home cluster's own disks and bins) and the templates/ISO manager are not offered yet.
+  const scope = scopeOf(usePathname() ?? '')
   const [overview,  setOverview]  = useState<Overview | null>(null)
   const [loading,   setLoading]   = useState(true)
   const [error,     setError]     = useState<string | null>(null)
@@ -260,7 +264,7 @@ export default function StoragePage() {
   const [vmLoading,   setVmLoading]   = useState(false)
   const [vmError,     setVmError]     = useState<string | null>(null)
 
-  const space = useSpace()
+  const space = useSpace(!scope)
   const emptier = useEmptyBin(space.report, space.reload)
   const openSection = (section: string) => { setTab('space'); setTimeout(() => document.getElementById(sectionDomId(section))?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80) }
 
@@ -318,11 +322,11 @@ export default function StoragePage() {
   const poolCount = (overview.pools ?? []).filter(p => !p.pool_name.startsWith('.')).length
   const tabs = [
     { key: 'volumes',    label: `Volumes (${overview.storage.length})` },
-    { key: 'space',      label: 'Space' },
+    ...(scope ? [] : [{ key: 'space' as const, label: 'Space' }]),
     { key: 'ceph-pools', label: `Ceph pools (${poolCount})` },
     { key: 'osds',       label: `OSDs (${overview.osds?.length ?? 0})` },
     { key: 'vms',        label: 'VM disks' },
-    ...(atLeast(role, 'admin') ? [{ key: 'templates' as const, label: 'Templates & ISOs' }] : []),
+    ...(atLeast(role, 'admin') && !scope ? [{ key: 'templates' as const, label: 'Templates & ISOs' }] : []),
   ] as const
 
   return (
@@ -344,8 +348,9 @@ export default function StoragePage() {
         </div>
       )}
 
-      <SpaceStrip report={space.report} canEmpty={space.canEmpty} onOpen={openSection} onEmpty={emptier.open} />
+      {!scope && <SpaceStrip report={space.report} canEmpty={space.canEmpty} onOpen={openSection} onEmpty={emptier.open} />}
 
+      {scope && <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>The space report and the templates and ISO manager are on the home cluster only for now.</p>}
       <div className={styles.row} role="group" aria-label="Storage view">
         {tabs.map(({ key, label }) => (
           <button key={key} onClick={() => setTab(key)} aria-pressed={tab === key} className={`${styles.btn} ${tab === key ? styles.btnPri : ''}`}>{label}</button>

@@ -1,0 +1,28 @@
+/* The Command center's cluster cards. One card per cluster: a health ring, three small gauges, two counts, one line that needs you. */
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); }
+.card { position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px 16px 14px; text-decoration: none; color: var(--text);
+  background: var(--panel, var(--ground-soft, rgba(255,255,255,.03))); border: 1px solid var(--hx-line, rgba(255,255,255,.1)); border-top: 3px solid var(--kind); border-radius: 12px;
+  transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; }
+.card:hover { transform: translateY(-2px); border-color: var(--kind); box-shadow: 0 10px 28px -14px var(--kind); }
+.card:focus-visible { outline: 2px solid var(--kind); outline-offset: 2px; }
+.head { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.headText { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.name { margin: 0; font: 700 1.35rem/1.1 var(--font-display); letter-spacing: .02em; color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.word { font: 600 .74rem var(--font-mono); letter-spacing: .1em; text-transform: uppercase; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gauges { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; justify-items: center; }
+.gauge { display: flex; flex-direction: column; align-items: center; gap: 4px; font: 500 .72rem var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.counts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .86rem; color: var(--text-soft, var(--text)); }
+.counts b { color: var(--text-bright); font-variant-numeric: tabular-nums; }
+.needs { display: flex; gap: 8px; align-items: flex-start; padding-top: 10px; border-top: 1px solid var(--hx-line, rgba(255,255,255,.1)); font-size: .86rem; line-height: 1.35; color: var(--text-muted); min-width: 0; }
+.needs svg { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 1px; }
+.needs span { min-width: 0; overflow-wrap: anywhere; }
+.needs[data-act="true"] { color: var(--text-bright); }
+.open { margin-left: auto; font: 600 .74rem var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--kind); white-space: nowrap; }
+.off { opacity: .92; }
+.tools { display: flex; flex-direction: column; gap: 10px; }
+.tool { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--hx-line, rgba(255,255,255,.08)); font-size: .88rem; }
+.tool:first-of-type { border-top: 0; }
+.toolWhat { flex: 1 1 14rem; min-width: 0; color: var(--text-soft, var(--text)); }
+.toolWhat b { display: block; color: var(--text-bright); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .card { transition: none; } .card:hover { transform: none; } }

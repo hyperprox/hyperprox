@@ -7,11 +7,19 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { scopeOf, scopedHref } from '@/lib/cluster-scope'
 import { RingGauge, Panel } from '@/components/visual/kit'
 import { Sparkline } from './Viz'
 import { formatBinaryPair } from './summaries'
 import { LEVEL_COLOR, LEVEL_WORD, ageWords, levelOf, type EventRow, type Level, type StorageRow } from '@/lib/dashboard-glance'
 import g from './glance.module.css'
+
+/** A link that follows the cluster this page is for: on a remote cluster's dashboard it stays on that cluster. */
+export function useScoped(): (href: string) => string {
+  const id = scopeOf(usePathname() ?? '')
+  return (href: string) => scopedHref(href, id)
+}
 
 /** Re-renders now and then so "3 min ago" and "read 2 min ago" do not go stale on a page left open. */
 export function useNow(everyMs = 30_000): number {
@@ -39,7 +47,7 @@ export function Dial({ label, pct, caption }: { label: string; pct: number; capt
   const v = Math.max(0, Math.min(100, Math.round(pct)))
   return (
     <div className={g.dial}>
-      <RingGauge value={v / 100} size={96} stroke={9} sweep={0.75} color={LEVEL_COLOR[levelOf(v)]} text={`${v}%`} label={label} compact />
+      <div className={g.dialRing}><RingGauge value={v / 100} size={108} stroke={10} sweep={0.75} color={LEVEL_COLOR[levelOf(v)]} text={`${v}%`} label={label} compact /></div>
       <strong>{label}</strong>
       <span>{caption}</span>
     </div>
@@ -104,13 +112,14 @@ export function useNodeHistory(minutes = 30): NodeHistory | null {
 export interface NodeTileData { node: string; online: boolean; cpuPct: number; memPct: number; running: number; total: number }
 
 export function NodeGrid({ nodes, history }: { nodes: NodeTileData[]; history: NodeHistory | null }) {
+  const to = useScoped()
   return (
     <ul className={g.nodes} aria-label="Nodes">
       {nodes.map(n => {
         const cpuH = history?.cpu[n.node] ?? [], memH = history?.mem[n.node] ?? []
         return (
           <li key={n.node} style={{ minWidth: 0 }}>
-            <Link href="/infrastructure" className={g.node} data-state={n.online ? 'on' : 'off'}>
+            <Link href={to('/infrastructure')} className={g.node} data-state={n.online ? 'on' : 'off'}>
               <span className={g.nodeHead}>
                 <i className={g.dot} data-state={n.online ? 'on' : 'off'} aria-hidden />
                 <h3>{n.node}</h3>
@@ -118,8 +127,8 @@ export function NodeGrid({ nodes, history }: { nodes: NodeTileData[]; history: N
               </span>
               {n.online ? (
                 <>
-                  <span className={g.metric} title={`CPU now ${Math.round(n.cpuPct)}%`}>CPU<span className={g.spark} aria-hidden><Sparkline data={cpuH} color={LEVEL_COLOR[levelOf(n.cpuPct)]} width={120} height={22} baseline="zero" /></span><b>{Math.round(n.cpuPct)}%</b></span>
-                  <span className={g.metric} title={`Memory now ${Math.round(n.memPct)}%`}>RAM<span className={g.spark} aria-hidden><Sparkline data={memH} color={LEVEL_COLOR[levelOf(n.memPct)]} width={120} height={22} baseline="zero" /></span><b>{Math.round(n.memPct)}%</b></span>
+                  <span className={g.metric} title={`CPU now ${Math.round(n.cpuPct)}%`}>CPU<span className={g.spark} aria-hidden><Sparkline data={cpuH} color={LEVEL_COLOR[levelOf(n.cpuPct)]} width={160} height={32} range={[0, 100]} guides /></span><b>{Math.round(n.cpuPct)}%</b></span>
+                  <span className={g.metric} title={`Memory now ${Math.round(n.memPct)}%`}>RAM<span className={g.spark} aria-hidden><Sparkline data={memH} color={LEVEL_COLOR[levelOf(n.memPct)]} width={160} height={32} range={[0, 100]} guides /></span><b>{Math.round(n.memPct)}%</b></span>
                 </>
               ) : <span className={g.nodeOff}>Not answering</span>}
               <span className={g.nodeFoot}>{n.running} of {n.total} guest{n.total === 1 ? '' : 's'} running</span>
@@ -133,8 +142,9 @@ export function NodeGrid({ nodes, history }: { nodes: NodeTileData[]; history: N
 
 export function NodesPanel({ nodes, history, now }: { nodes: NodeTileData[]; history: NodeHistory | null; now: number }) {
   void now
+  const to = useScoped()
   return (
-    <Panel title="Nodes" sub={history ? `trend: last ${history.minutes} min` : 'no trend available'} href="/infrastructure" linkLabel="Infrastructure">
+    <Panel title="Nodes" sub={history ? `trend: last ${history.minutes} min` : 'no trend available'} href={to('/infrastructure')} linkLabel="Infrastructure">
       <NodeGrid nodes={nodes} history={history} />
     </Panel>
   )
@@ -143,14 +153,15 @@ export function NodesPanel({ nodes, history, now }: { nodes: NodeTileData[]; his
 // ── storage ──────────────────────────────────────────────────────────────────
 
 export function StorageRings({ rows, at, now }: { rows: StorageRow[]; at: number | null; now: number }) {
+  const to = useScoped()
   return (
-    <Panel title="Storage" sub={<ReadStamp at={at} now={now} />} href="/storage" linkLabel="Storage">
+    <Panel title="Storage" sub={<ReadStamp at={at} now={now} />} href={to('/storage')} linkLabel="Storage">
       {rows.length === 0 ? <p className={g.more}>No storage in use yet.</p> : (
         <ul className={g.rings} aria-label="Storage in use, fullest first">
           {rows.map(r => (
             <li key={r.key} className={g.ringItem} title={r.note}>
               <RingGauge value={r.pct / 100} size={68} stroke={7} color={LEVEL_COLOR[levelOf(r.pct)]} text={`${r.pct}%`} label={`${r.name} used`} compact />
-              <b>{r.name}</b>
+              <b title={r.name}>{r.name}</b>
               <small>{formatBinaryPair(r.used, r.total)}</small>
             </li>
           ))}
@@ -167,8 +178,9 @@ const BAD_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const OK_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="12" cy="12" r="9" /><path d="m8 12.5 3 3 5-6" /></svg>
 
 export function HappeningPanel({ events, now, loading, note, max = 5 }: { events: EventRow[]; now: number; loading?: boolean; note?: string | null; max?: number }) {
+  const to = useScoped()
   return (
-    <Panel title="What's happening" sub="now" href="/monitoring" linkLabel="Monitoring">
+    <Panel title="What's happening" sub="now" href={to('/monitoring')} linkLabel="Monitoring">
       {events.length === 0 ? (
         <p className={g.quiet}>{OK_ICON}<span>{loading ? <b>Checking…</b> : <><b>All quiet.</b> Nothing is going on that needs you.</>}</span></p>
       ) : (
@@ -182,6 +194,7 @@ export function HappeningPanel({ events, now, loading, note, max = 5 }: { events
         </ul>
       )}
       {events.length > max && <p className={g.more}>and {events.length - max} more in Monitoring.</p>}
+      {events.length > 0 && !loading && <p className={g.calm}>{OK_ICON}<span>Nothing else going on.</span></p>}
       {note && <p className={g.more}>{note}</p>}
     </Panel>
   )

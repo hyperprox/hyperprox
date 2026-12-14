@@ -1,6 +1,7 @@
-// The stream counter on the Plex page: counts merged cards, and says the raw session count only when it differs.
+// The words beside the big stream number on the Plex page (the number is drawn once, separately; none for 0 streams).
+// Counts merged cards, and says the raw session count only when it differs.
 export function streamsRunningText(cards: number, sessions: number): string {
-  const head = cards === 0 ? 'No streams running' : cards === 1 ? '1 stream running' : `${cards} streams running`
+  const head = cards === 0 ? 'No streams running' : cards === 1 ? 'stream running' : 'streams running'
   return cards > 0 && sessions > cards ? `${head} (${sessions} sessions)` : head
 }
 
