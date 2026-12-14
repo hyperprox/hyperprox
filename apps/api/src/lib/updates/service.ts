@@ -40,6 +40,8 @@ export interface ClusterUpdates {
   inventory(refresh: boolean, discover?: boolean, join?: boolean): Promise<UpdatesInventory>
   /** The last inventory read, without reading anything (null before the first read). */
   cached(): UpdatesInventory | null
+  /** Replace the rows of the machines a read covered (the daily check, a run's re-read), pushing each to the page. */
+  merge(part: UpdatesInventory): void
 }
 
 export interface UpdatesServicesDeps {
@@ -117,15 +119,40 @@ export class UpdatesServices {
     let reading: Promise<UpdatesInventory> | null = null
     // The copy in `cached` came from disk after a restart: one background read follows, whatever asks first.
     let fromDisk = false
+    const ensure = (): UpdatesInventory | null => {
+      if (!cached && snapshots) { const sv = snapshots.load(ref.id); if (sv) { cached = { ...sv, cluster: { ...ref } }; fromDisk = true } }
+      return cached
+    }
     const keep = (inv: UpdatesInventory): UpdatesInventory => {
       cached = { ...inv, cluster: { ...ref } }; fromDisk = false
       snapshots?.save(ref.id, cached)
+      d.emit?.({ kind: 'inventory', cluster: ref.id, inventory: cached })
       return cached
+    }
+    // The one copy of what every machine has pending. A read of some machines (a guest a run just finished, what a run
+    // touched, what the daily check read) replaces only their rows, and each is pushed to the page as it lands.
+    const merge = (part: UpdatesInventory): void => {
+      if (!ensure() || !cached) return
+      const nodes = new Map(cached.nodes.map(n => [n.node, n]))
+      const guests = new Map(cached.guests.map(g => [g.vmid, g]))
+      for (const n of part.nodes) nodes.set(n.node, n)
+      for (const g of part.guests) guests.set(g.vmid, g)
+      cached = {
+        ...cached, refreshedAt: part.refreshedAt, ...(part.notice !== undefined ? { notice: part.notice } : {}),
+        nodes: [...nodes.values()].sort((a, b) => a.node.localeCompare(b.node)),
+        guests: [...guests.values()].sort((a, b) => a.vmid - b.vmid),
+      }
+      fromDisk = false
+      snapshots?.save(ref.id, cached)
+      for (const n of part.nodes) d.emit?.({ kind: 'machine', cluster: ref.id, node: n, refreshedAt: part.refreshedAt })
+      for (const g of part.guests) d.emit?.({ kind: 'machine', cluster: ref.id, guest: g, refreshedAt: part.refreshedAt })
     }
     const runner = new UpdatesRunner({
       store, exec, loadPolicy,
       emit: d.emit,
       onInventory: r => { keep(r.inventory) },
+      cachedInventory: ensure,
+      onMachines: merge,
       log: d.log,
       hostname: remote ? undefined : d.hostname,
       timing: d.timing,
@@ -144,7 +171,7 @@ export class UpdatesServices {
     })
     const svc: ClusterUpdates = {
       ref, remote, exec, store, runner, loadPolicy,
-      cached: () => cached,
+      cached: ensure, merge,
       async inventory(refresh: boolean, discover = false, join = false) {
         if (!cached && snapshots) {
           const s = snapshots.load(ref.id)

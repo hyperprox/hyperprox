@@ -322,25 +322,49 @@ Adding the home cluster again as a remote is refused ("This is your home cluster
 as Home"): the same address as the home cluster or one of its nodes, the same certificate, the same
 cluster name, the same set of node names, or a lone node with the home node's name and address.
 
-## The simple page and Install updates automatically
+## The page, in one list, and Install updates automatically
 
-The Updates page opens on one card per cluster: a status line, three numbers (machines behind, machines with
-security fixes, next automatic install), the **Held by policy** and **Reboots needed** notes when they apply, and one
-**Update now** button, with the machines of a run listed while it goes. A machine is a node or a guest; the security
-number counts machines, and the security-package count under it counts packages. Below are **Nodes** and
-**Guests** (one row each; a node's row opens to its pending packages, first few and a count, and its Reboot, which
-still asks first; a guest's row opens to its packages, apps and compose projects, with **Update just this**) and one
-**Schedule** card: the daily check, the automatic install, the reboot window and HyperProx's own update, with
-**Edit schedule…** (the install switch and the reboot window) and **Check now**. Everything else (Everything or Guests only, Dry run,
-the policy file, choosing individual packages, the last check per cluster, the full history,
-Automatic reboots with Reboot now (rolling), and finding compose projects) is under **Advanced**, closed on every visit.
-**Update now** checks first when the last check is more than an
-hour old or partial, then shows the real plan in one question (how many machines, snapshots first where possible and which
-guests cannot have one, anything left out, reboots in the reboot window or left for you by hand) and runs it. The
-question is bound to that plan's hash: when the run re-reads the plan after refreshing and it is the same, it goes
-ahead on that one confirmation; when a machine or step was added, or something is refused or no longer refused, it
-stops at "Go ahead" with a plain line. A reboot asked for with the run is queued only once the run starts, so a plan
-that is cancelled or expires leaves none waiting. The Advanced path (Update selected, Dry run) is unchanged. **Install updates automatically** (home cluster, off by default, admin, confirmed
+The page answers four questions in order: is anything out of date, what will happen, do it, and show me it worked.
+
+- **Top.** One plain line: "13 of 32 machines need updates · 13 have security fixes", then how fresh it is ("checked
+  2 min ago"; never "before the last update") and when the next automatic install is. **Update now** is the main
+  button; **Choose machines…** puts a checkbox on every row. **Held by policy** is one short line.
+- **One list.** Nodes and guests together: **Needs updates** (security first, open), **Up to date** (closed) and
+  **Skipped** (closed, each with its reason and what to do). A row is the name, a small node / CT / VM label and one
+  plain status. Snapshot first, HA, app updates, held and pinned details are inside the row when you open it.
+- **While it runs.** Progress lives in the rows: waiting, running with the step ("upgrading 87 packages"), done ("Up to
+  date · 12 applied") or failed with **Retry**. A slim bar reads "Updating 5 of 13 · name: upgrading 87 packages" with
+  **Stop after this machine**. The raw output is under **Show output**.
+- **After a run, finished, failed or cancelled.** The machines it touched are read again by the server at once, and each
+  row changes the moment its machine has been read; the summary at the top is worked out from the same copy, so
+  they cannot disagree. A card says "Updated 6 · 7 left · 0 failed" with **Continue with the 7 left**, which runs only
+  those and does not re-read the rest.
+- **Restart needed.** Machines that want a restart are listed with **Restart now**, or **at the next quiet window**,
+  which turns on Automatic reboots (below) rather than doing something of its own.
+
+One copy of the inventory lives on the server (`GET /api/updates/inventory`), every row stamped with when that machine was
+read. The daily check, the preflight of a run and the re-read after a run all write into it, and the page is pushed each
+row over the Updates socket (`machine` and `inventory` events), so nothing on the page is older than the rest.
+
+**Fast reads.** A run begins by reading the cluster and refreshing package lists. Both are now parallel (at most four
+machines at once on one node, sixteen overall), reuse anything read in the last 15 minutes, pass over stopped guests at
+once, and say which machine is being read. A resume or "Continue" therefore goes straight to the machines it is about to
+touch. The unattended daily check keeps its gentle one-at-a-time pace.
+
+**Does the automatic install run?** The scheduler runs only while HyperProx is unlocked, and an automatic install never
+counts as use (it does not hold the idle lock off). The keyholder keeps HyperProx unlocked across restarts and deploys,
+but the idle lock still locks it. The top line therefore promises "next automatic install Mon 08:00" only when it will really be
+unlocked then (keyholder on, and the idle lock ends after the install). Otherwise it says "Mon 08:00, only if HyperProx
+is still unlocked then", with the reason and a link to the setting. When an install comes due while locked it is skipped and
+written down (`data/updates-auto-last.json`: when, what happened, a count; no secrets). The page then says "Last automatic
+install: skipped Mon 08:00, HyperProx was locked" (and, otherwise, when the last one ran and how it ended); an alert goes
+out through the channels that are usable while locked ("Automatic updates skipped Mon 08:00: HyperProx was locked"; it is a
+critical `vault` event); and the unlock screen says "1 automatic update run was skipped while HyperProx was locked"
+(`GET /api/auth/status` adds `updatesSkipped: { count, at }` only while locked). Starting an update by hand clears it.
+
+**Update now** shows the real plan in one question (how many machines, snapshots first where possible and which guests cannot have one, anything left out, reboots in the reboot window or left for you by hand) and runs it. The question is bound to that plan's hash: when the run re-reads the plan after refreshing and it is the same, it goes ahead on that one confirmation; when a machine or step was added, or something is refused or no longer refused, it stops at "Go ahead" with a plain line. A reboot asked for with the run is queued only once the run starts, so a plan that is cancelled or expires leaves none waiting.
+
+**Install updates automatically** (home cluster, off by default, admin, confirmed
 and audited) turns on the scheduled run every morning at 08:00 in the cluster's time zone (the Automatic reboots window's), after the busiest hours of the day; choose a reboot window that opens after installs have finished. It is kept in `data/updates-auto.json` and overrides the
 policy's `schedule:` while on. `GET`/`PUT /api/updates/auto-install`.
 

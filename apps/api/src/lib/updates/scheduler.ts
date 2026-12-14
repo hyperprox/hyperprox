@@ -26,6 +26,10 @@ export interface SchedulerDeps {
   now?:       () => Date
   /** A time zone to read the cron in (the cluster's), when one applies; otherwise the server's own clock. */
   tz?:        () => string | undefined
+  /** What happened to each due install, written down (see auto-install.ts): `at` is the minute it was due. */
+  record?:    (r: { at: Date; outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error'; jobId?: string }) => void
+  /** An install was due while HyperProx was locked, so it was skipped: tell people (an alert that works while locked). */
+  onSkippedLocked?: (at: Date) => void
 }
 
 /** Like dueMinutes, but the expression is read as wall-clock time in `tz` (minute, hour and weekday fields only). */
@@ -87,23 +91,33 @@ export class UpdatesScheduler {
     try { const tz = this.deps.tz?.(); due = tz ? dueMinutesIn(load.policy.schedule.cron, since, now, tz) : dueMinutes(load.policy.schedule.cron, since, now) }
     catch (e: any) { this.deps.log?.(`[updates] schedule not understood: ${e.message}`, 'warn'); return 'error' }
     if (!due.length) return 'idle'
+    const dueAt = due[due.length - 1]
+    const note = (outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error', jobId?: string) => {
+      try { this.deps.record?.({ at: dueAt, outcome, ...(jobId ? { jobId } : {}) }) } catch (e: any) { this.deps.log?.(`[updates] could not record the scheduled run: ${e?.message ?? e}`, 'warn') }
+    }
     if (!this.deps.isUnlocked()) {
       this.deps.log?.('[updates] scheduled run skipped: HyperProx is locked, so it has no credentials to run with')
+      note('skipped-locked')
+      try { this.deps.onSkippedLocked?.(dueAt) } catch (e: any) { this.deps.log?.(`[updates] could not raise the skipped-install alert: ${e?.message ?? e}`, 'warn') }
       return 'locked'
     }
     if (this.deps.busy?.()) {
       this.deps.log?.('[updates] scheduled run skipped: the daily check is reading machines')
+      note('skipped-busy')
       return 'busy'
     }
     try {
-      await this.deps.runner.start('run', 'schedule')
+      const job = await this.deps.runner.start('run', 'schedule')
+      note('started', (job as { id?: string } | undefined)?.id)
       return 'started'
     } catch (e: any) {
       if (e instanceof ActiveJobError) {
         this.deps.log?.(`[updates] scheduled run skipped: job ${e.runningJobId} is still active`)
+        note('skipped-busy')
         return 'busy'
       }
       this.deps.log?.(`[updates] scheduled run did not start: ${e.message}`, 'error')
+      note('error')
       return 'error'
     }
   }

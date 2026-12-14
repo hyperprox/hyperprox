@@ -61,6 +61,9 @@ export type UpdatesNode = {
   standalone?:    boolean
   /** Why this node gets `upgrade` although its policy default is `dist-upgrade` (holds or a pinned kernel seen). */
   upgradeNote?:   string
+  /** When this node was last read (ISO), and when its package lists were last refreshed by `apt update`. */
+  checkedAt?:     string
+  listsAt?:       string
   error?:         string
 }
 
@@ -113,6 +116,9 @@ export type UpdatesGuest = {
   neverStart?:      boolean
   /** The note the policy carries for this guest (why it is excluded, say). */
   policyNote?:      string
+  /** When this guest was last read (ISO), and when its package lists were last refreshed by `apt update`. */
+  checkedAt?:       string
+  listsAt?:         string
   error?:           string
 }
 
@@ -570,6 +576,10 @@ export type UpdatesWsPayload =
   | { kind: 'job';  job: Omit<UpdatesJob, 'steps'> }
   | { kind: 'step'; jobId: string; step: UpdatesStep }
   | { kind: 'log';  jobId: string; stepId: string; line: string }
+  /** One machine was read again: the page replaces its row, so the lists follow a run as it goes. */
+  | { kind: 'machine'; cluster: string; node?: UpdatesNode; guest?: UpdatesGuest; refreshedAt: string }
+  /** The whole inventory was replaced (a read of everything finished). */
+  | { kind: 'inventory'; cluster: string; inventory: UpdatesInventory }
 
 // --- The Updates card inside a plug-in ----------------------------------------------------------------------
 

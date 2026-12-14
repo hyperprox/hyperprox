@@ -27,7 +27,8 @@ import type { UpdatesCheckCluster, UpdatesCheckProgress, UpdatesCheckProgressIte
 import type { UpdatesExecutor } from './executor'
 import { type PolicyLoad, type Policy, guestPolicy } from './policy'
 import { readInventory } from './inventory'
-import { GUEST_REFRESH_SCRIPT } from './commands'
+import { refreshLists } from './refresh'
+import type { GuestListing } from './executor'
 import { dueMinutes } from './scheduler'
 import { nextRun } from './cron'
 import type { NotifyEventInput } from '../notify/types'
@@ -143,25 +144,24 @@ export interface RefreshHooks {
   guarded?: <T>(key: string, work: Promise<T>) => Promise<T | undefined>
 }
 
-async function refreshGuests(exec: UpdatesExecutor, policy: Policy, gap: () => Promise<void>, stop: () => Promise<string | null>, hooks: RefreshHooks = {}): Promise<void> {
-  const guests = (await exec.listGuests()).filter(g => g.running && !g.template).sort((a, b) => a.vmid - b.vmid)
+/** The guests whose package lists are worth refreshing: running, not excluded, apt on, and (VMs) Linux with the agent. */
+async function refreshableGuests(exec: UpdatesExecutor, policy: Policy, hooks: RefreshHooks = {}): Promise<GuestListing[]> {
+  const guests = (await exec.listGuests()).filter(g => !g.template).sort((a, b) => a.vmid - b.vmid)
   // Remote access's "never look inside" list (home): a guest on it, or every guest when it cannot be read, is skipped.
   const lookInside = guests.length ? await lookInsideList(exec) : undefined
+  const out: GuestListing[] = []
   for (const g of guests) {
-    if (await stop()) return
+    // A stopped guest has no lists to refresh: passed over at once.
+    if (!g.running) { hooks.guest?.(g.vmid, 'na'); continue }
     const pol = guestPolicy(policy, g.vmid)
     if (pol.excluded || !pol.apt || hasIgnoreTag(g.tags) || lookInsideReason(lookInside, g)) { hooks.guest?.(g.vmid, 'na'); continue }
     if (g.type === 'qemu') {
       const cfg = await exec.guestConfig(g).catch(() => null)
       if (!cfg || /^(win|w2k|wxp|wvista)/.test(String(cfg.ostype ?? '')) || !/^(1|enabled=1)/.test(String(cfg.agent ?? ''))) { hooks.guest?.(g.vmid, 'na'); continue }
     }
-    // A guest whose lists did not refresh is still read; it is simply read from older lists.
-    hooks.guest?.(g.vmid, 'doing')
-    const work = exec.guestExec(g, GUEST_REFRESH_SCRIPT, undefined, 10 * 60_000).catch(() => undefined)
-    await (hooks.guarded ? hooks.guarded(`guest:${g.vmid}`, work) : work)
-    hooks.guest?.(g.vmid, 'done')
-    await gap()
+    out.push(g)
   }
+  return out
 }
 
 // --- The message --------------------------------------------------------------------------
@@ -248,6 +248,9 @@ export interface CheckClusterHandle {
   loadPolicy: () => PolicyLoad
   /** Read the inventory as a run would for this cluster (remote: no self, etc.); the check adds simulation. */
   remote: boolean
+  /** The cluster's shared inventory: what is reused when read a moment ago, and where this read's machines are merged. */
+  cached?: () => UpdatesInventory | null
+  merge?: (inv: UpdatesInventory) => void
 }
 
 export interface CheckDeps {
@@ -506,25 +509,31 @@ export class UpdatesChecker {
       this.setItem(key, { state: 'refreshing' })
       return Promise.race([work, this.skipSignal(key).then(() => undefined)])
     }
-    for (const n of reach.s.nodes.filter(x => x.online)) {
-      if (await stop()) break
-      this.setItem(`node:${n.name}`, { lists: 'doing' })
-      await guarded(`node:${n.name}`, exec.nodeAptRefresh(n.name).catch(e => this.deps.log?.(`[updates] check: apt update on ${n.name} failed: ${e.message}`, 'warn')))
-      this.setItem(`node:${n.name}`, { lists: 'done', state: 'waiting' })
-      await gap()
-    }
-    // Without a policy file nothing says which guests to leave alone, so no guest is touched or read.
-    if (!fileMissing) await refreshGuests(exec, policy, gap, stop, {
-      guest: (vmid, s) => this.setItem(`guest:${vmid}`, s === 'doing' ? { lists: 'doing' } : s === 'done' ? { lists: 'done', state: 'waiting' } : { lists: 'na' }),
+    // Lists are refreshed on every node at once and on guests through the bounded pool (four at a time on one node), each
+    // machine passed over when refreshed in the last 15 minutes. Nothing is installed.
+    const cachedInv = h.cached?.() ?? null
+    const eligible = fileMissing ? [] : await refreshableGuests(exec, policy, { guest: (vmid) => this.setItem(`guest:${vmid}`, { lists: 'na' }) })
+    await refreshLists(exec, {
+      nodes: reach.s.nodes.filter(x => x.online).map(x => x.name), guests: eligible, inv: cachedInv,
+      stop: async () => !!(await stop()),
+      gap,
       guarded,
+      onMachine: e => {
+        if (e.state === 'doing') this.setItem(e.key, e.key.startsWith('node:') ? { lists: 'doing' } : { lists: 'doing' })
+        else this.setItem(e.key, e.state === 'skipped' && e.reason === 'not running' ? { lists: 'na' } : { lists: 'done', state: 'waiting' })
+        if (e.state === 'failed') this.deps.log?.(`[updates] check: apt update on ${e.name} failed: ${shortReason(e.reason ?? '')}`, 'warn')
+      },
     })
     if (this.progress) { this.progress.phase = 'reading'; this.progress.note = 'Working out what each machine has pending (read-only, using the refreshed lists).' }
     const inv = (await readInventory(exec, policy, {
       nodePreview: 'apt-simulation', nodeBatch: 1, guestBatch: 1, gap,
+      ...(cachedInv ? { reuse: { inv: cachedInv } } : {}),
       noSelf: h.remote, rebootPending: new Set(), noGuests: fileMissing, stopCheck: stop,
       onItem: e => this.setItem(e.key, { state: e.state, packages: e.packages, security: e.security, reason: e.reason ? shortReason(e.reason) : undefined }),
       skipSignal: key => this.skipSignal(key),
     })).inventory
+    // The same read feeds the lists on the page: one copy of what each machine has pending, wherever it was read.
+    try { h.merge?.(inv) } catch (e: any) { this.deps.log?.(`[updates] check: could not share the read with the page: ${e?.message ?? e}`, 'warn') }
     const targets = targetsOf(inv)
     const unread = unreadOf(inv)
     const offered = targets.filter(t => t.packages > 0)

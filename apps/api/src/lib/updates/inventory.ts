@@ -23,6 +23,7 @@ import { splitHeld } from './behind'
 import { type AppEnv, readGuestApps } from './apps'
 import { IGNORE_TAG, hasIgnoreTag } from '../guest-guard'
 import { EXCLUSIONS_UNKNOWN_NOTICE, lookInsideList, lookInsideReason } from './look-inside'
+import { FRESH_MS, PER_NODE_CAP, TOTAL_CAP, isFresh, runLimited } from './pool'
 
 export interface InventoryOptions {
   /** Nodes whose reboot an earlier run deferred. */
@@ -70,6 +71,20 @@ export interface InventoryOptions {
    * A guest whose policy says `docker: none` by its VMID is never looked at. Absent: the policy's directories only.
    */
   discoverCompose?: 'policy' | 'all' | Set<number>
+  /**
+   * The last read of this cluster. A running guest read less than `maxAgeMs` ago (default 15 minutes) and not in `force`
+   * is taken from it as it is, with no command run inside it. Nodes are always read again: they are cheap, and the gates
+   * need their live facts. The same copy supplies each machine's `listsAt` (when `apt update` last ran there).
+   */
+  reuse?: { inv: UpdatesInventory | null | undefined; maxAgeMs?: number; force?: Set<number> }
+  /** Re-reading guests after their lists were refreshed: their compose projects and apps are carried over, not looked up again. */
+  carryExtras?: boolean
+  /** Read these nodes only (a run re-reading what it just touched). */
+  onlyNodes?: Set<string>
+  /** Guests read at once on one node (default 4) and in all (`guestBatch`, default 16). */
+  perNodeCap?: number
+  /** A machine was read (not one reused): its fresh row, as it is finished. */
+  onRow?: (r: { node?: UpdatesNode; guest?: UpdatesGuest }) => void
 }
 
 /** The Proxmox tag that keeps HyperProx out of a guest: it is never read or updated (lib/guest-guard.ts). */
@@ -193,6 +208,13 @@ async function readNode(exec: UpdatesExecutor, policy: Policy, node: { name: str
   return { node: out, facts }
 }
 
+/** The stamp a row carries: when it was read (now), and when `apt update` last ran there (carried from the earlier copy). */
+function stamp<T extends { checkedAt?: string; listsAt?: string }>(row: T, prev: { listsAt?: string } | undefined, at: string): T {
+  row.checkedAt = at
+  if (prev?.listsAt) row.listsAt = prev.listsAt
+  return row
+}
+
 async function readApps(apps: AppEnv | undefined, exec: UpdatesExecutor, policy: Policy, g: GuestListing, out: UpdatesGuest): Promise<void> {
   if (!apps || !apps.providers.length || !policy.apps.enabled || !guestPolicy(policy, g.vmid).apps) return
   try {
@@ -238,7 +260,8 @@ function composeWanted(policy: Policy, vmid: number, mode: InventoryOptions['dis
 }
 
 async function readGuest(exec: UpdatesExecutor, policy: Policy, g: GuestListing, haSids: Set<string>, apps?: AppEnv,
-                         discover?: InventoryOptions['discoverCompose'], lookInside?: string[] | null): Promise<UpdatesGuest> {
+                         discover?: InventoryOptions['discoverCompose'], lookInside?: string[] | null,
+                         reuse?: { prev: UpdatesGuest; fresh: boolean }, carryExtras = false): Promise<UpdatesGuest> {
   const pol = guestPolicy(policy, g.vmid)
   const out: UpdatesGuest = {
     vmid: g.vmid, type: g.type, name: g.name, node: g.node, running: g.running,
@@ -268,6 +291,8 @@ async function readGuest(exec: UpdatesExecutor, policy: Policy, g: GuestListing,
     return out
   }
 
+  // Read a moment ago by the daily check or an earlier run, and nothing has changed since: it is not asked again.
+  if (reuse?.fresh && reuse.prev.running && reuse.prev.node === g.node && (reuse.prev.managed || reuse.prev.unmanagedReason)) return reuse.prev
   let config: Record<string, any> = {}
   // Without its config there is no telling whether it can be snapshotted or has an agent: leave it alone.
   try { config = await exec.guestConfig(g) } catch (e: any) { out.error = `config could not be read: ${e.message}`; return out }
@@ -296,6 +321,14 @@ async function readGuest(exec: UpdatesExecutor, policy: Policy, g: GuestListing,
     return out
   }
 
+  if (carryExtras && reuse?.prev) {
+    // Lists were refreshed and the packages read again: what Docker and the apps said a moment ago still stands.
+    const p = reuse.prev
+    if (p.compose) out.compose = p.compose
+    if (p.dockerImages) out.dockerImages = p.dockerImages
+    if (p.apps) out.apps = p.apps
+    return out
+  }
   if (discover) { if (composeWanted(policy, g.vmid, discover)) await readCompose(exec, policy, g, out) }
   else if (pol.docker !== 'none' && pol.composeDirs.length) {
     try {
@@ -369,30 +402,46 @@ export async function readInventory(exec: UpdatesExecutor, policy: Policy, opts:
     opts.onItem?.({ key, state: s.error === SKIPPED ? 'skipped' : s.error ? 'failed' : 'done', packages: s.packages, security: s.security, ...(s.error ? { reason: s.error } : {}) })
     return r
   }
-  const nodeRows = await inBatches(scopedNodes ? status.nodes.filter(n => scopedNodes.has(n.name)) : status.nodes, opts.nodeBatch ?? Math.max(1, status.nodes.length), async n => {
+  const prevNodes = new Map((opts.reuse?.inv?.nodes ?? []).map(n => [n.node, n]))
+  const prevGuests = new Map((opts.reuse?.inv?.guests ?? []).map(g => [g.vmid, g]))
+  const stampAt = () => new Date(exec.now()).toISOString()
+  const wantedNodes = opts.onlyNodes ? status.nodes.filter(n => opts.onlyNodes!.has(n.name)) : scopedNodes ? status.nodes.filter(n => scopedNodes.has(n.name)) : status.nodes
+  const nodeRows = await inBatches(wantedNodes, opts.nodeBatch ?? Math.max(1, status.nodes.length), async n => {
     const why = await stop()
     if (why) return { node: unansweredNode(policy, n, self?.node ?? null, pendingSet, `not checked: ${why}`), facts: null }
-    return tracked(`node:${n.name}`, () => withDeadline(
+    const r = await tracked(`node:${n.name}`, () => withDeadline(
       readNode(exec, policy, n, self?.node ?? null, pendingSet, simulate), limit,
       () => ({ node: unansweredNode(policy, n, self?.node ?? null, pendingSet, lateNote), facts: null }),
     ), () => ({ node: unansweredNode(policy, n, self?.node ?? null, pendingSet, SKIPPED), facts: null }),
     r => ({ packages: r.node.pending.length, security: r.node.pending.some(p => p.security), error: r.node.error }))
+    stamp(r.node, prevNodes.get(n.name), stampAt())
+    if (!r.node.error) opts.onRow?.({ node: r.node })
+    return r
   }, opts.gap)
   if (status.standalone) for (const r of nodeRows) r.node.standalone = true
   if (opts.gap && guests.length) await opts.gap()
   const onlineNodes = new Set(status.nodes.filter(n => n.online).map(n => n.name))
   const lookInside = guests.length ? await lookInsideList(exec) : undefined
-  const guestRows = await inBatches(guests.sort((a, b) => a.vmid - b.vmid), opts.guestBatch ?? 6, async g => {
+  const maxAge = opts.reuse?.maxAgeMs ?? FRESH_MS
+  const forced = opts.reuse?.force
+  const guestRows = await runLimited(guests.sort((a, b) => a.vmid - b.vmid), {
+    cap: opts.guestBatch ?? TOTAL_CAP, perKeyCap: opts.perNodeCap ?? PER_NODE_CAP, keyOf: g => g.node, gap: opts.gap,
+  }, async g => {
     const why = await stop()
     if (why) return unansweredGuest(policy, g, haSet, `not checked: ${why}`)
+    const prev = prevGuests.get(g.vmid)
     if (!onlineNodes.has(g.node)) {
       const row = await readGuest(exec, policy, { ...g, running: false }, haSet, opts.apps, opts.discoverCompose, lookInside)
       return { ...row, error: 'its node is offline' }
     }
-    return tracked(`guest:${g.vmid}`, () => withDeadline(readGuest(exec, policy, g, haSet, opts.apps, opts.discoverCompose, lookInside), limit, () => unansweredGuest(policy, g, haSet, lateNote)),
+    const reuse = prev ? { prev, fresh: isFresh(prev.checkedAt, exec.now(), maxAge) && !forced?.has(g.vmid) && !prev.error } : undefined
+    let reused = false
+    const row = await tracked(`guest:${g.vmid}`, () => withDeadline(readGuest(exec, policy, g, haSet, opts.apps, opts.discoverCompose, lookInside, reuse, opts.carryExtras), limit, () => unansweredGuest(policy, g, haSet, lateNote)).then(r => { reused = r === prev; return r }),
       () => unansweredGuest(policy, g, haSet, SKIPPED),
       r => ({ packages: r.pending.length, security: r.pending.some(p => p.security), error: r.error }))
-  }, opts.gap)
+    if (!reused) { stamp(row, prev, stampAt()); if (!row.error) opts.onRow?.({ guest: row }) }
+    return row
+  })
 
   if (opts.noSnapshotAck) {
     for (const g of guestRows) if (g.managed && !g.snapshotCapable) g.noSnapshotAckId = noSnapshotAckId(g.vmid)

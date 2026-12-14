@@ -42,7 +42,8 @@ import { currentClusterId } from '../lib/clusters/context'
 import { listClusters } from '../lib/clusters/registry'
 import { selfVmidOf } from '../lib/updates/inventory'
 import { planHash, PLAN_HASH } from '../lib/updates/plan-hash'
-import { AUTO_INSTALL_TIME, withAutoInstall, type AutoInstallStore } from '../lib/updates/auto-install'
+import { AUTO_INSTALL_TIME, autoOutlook, clearSkippedNotice, withAutoInstall, type AutoInstallStore, type AutoRunStore } from '../lib/updates/auto-install'
+import { unlockOutlook } from '../lib/vault/state'
 import { buildSelectedPlan, parseTargetId, targetId, MAX_SELECTION, type GuardContext } from '../lib/updates/targets'
 import { appOnlyGuests, yieldToCheck } from '../lib/updates/check-yield'
 import { buildAppPlanView, listAppEntries, pickEntry } from '../lib/updates/app-update'
@@ -81,6 +82,8 @@ export interface UpdatesRouteDeps {
   checkGapMs?: number
   /** Where the automatic-install switch is kept (tests). */
   autoInstall?: AutoInstallStore
+  autoRun?: AutoRunStore
+  skippedAlert?: (when: string) => Promise<unknown>
   /** How HyperProx reaches a remote now (tests); default lib/pve-env.ts connectionKey. */
   connection?: (clusterId: string) => string
   hostname?:   string
@@ -183,7 +186,7 @@ function runtimeFromDeps(deps: UpdatesRouteDeps, fastify: { prisma?: unknown; lo
     loadPolicy: deps.loadPolicy, checkState: deps.checkState, inventorySnapshots: deps.inventorySnapshots, checkGapMs: deps.checkGapMs, connection: deps.connection,
     hostname: deps.hostname, timing: deps.timing, apps: deps.apps, publish: deps.publish, emit: broadcast,
     guards: deps.guards, log: jobLog(fastify.log),
-    autoInstall: deps.autoInstall, rebootState: deps.rebootState, isUnlocked: deps.isUnlocked, now: deps.now,
+    autoInstall: deps.autoInstall, autoRun: deps.autoRun, skippedAlert: deps.skippedAlert, rebootState: deps.rebootState, isUnlocked: deps.isUnlocked, now: deps.now,
   })
   rt.installSources()
   return rt
@@ -547,6 +550,8 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
           rt.reboots.queueNext(s.ref.id, req.session?.email ?? 'an admin', jobId, only)
         } : undefined
         const job = await s.runner.start(mode, 'manual', req.session?.email, scope, approve as string[], select, { planHash: hash as string | undefined, onRunning })
+        // Somebody is updating by hand now: the unlock screen no longer needs to say an automatic install was skipped.
+        if (mode === 'run' && !s.remote) { try { clearSkippedNotice(rt.autoRun) } catch { /* a notice that could not be cleared is harmless */ } }
         return reply.status(201).send({ job: jobView(job, await s.store.getSteps(job.id)) })
       } catch (e) { return sendError(reply, e) }
     })
@@ -640,7 +645,19 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not install updates on its own on a remote cluster.')
       const st = rt.autoInstall.load()
       const eff = withAutoInstall(loadPolicy(), st).policy.schedule
-      return { enabled: st.enabled, time: AUTO_INSTALL_TIME, scheduleOn: eff.enabled, cron: eff.cron }
+      // Whether the next install can run: the scheduler needs HyperProx unlocked at that moment (see auto-install.ts).
+      const status = policyStatus(withAutoInstall(s.loadPolicy(), st), new Date(), st.enabled ? rt.reboots.settings(s.ref.id).timezone : undefined)
+      const nextAt = status.schedule.enabled && status.schedule.nextRun ? new Date(status.schedule.nextRun) : null
+      const run = rt.autoRun.load()
+      // How the last scheduled run ended: its job's result when it started one.
+      let result: string | null = null
+      if (run.last?.outcome === 'started' && run.last.jobId) result = (await s.store.getJob(run.last.jobId).catch(() => null))?.status ?? null
+      return {
+        enabled: st.enabled, time: AUTO_INSTALL_TIME, scheduleOn: eff.enabled, cron: eff.cron,
+        nextRun: nextAt ? nextAt.toISOString() : null,
+        outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt), nextWhen: rt.whenLabel(nextAt) } : null,
+        last: run.last ? { at: run.last.at, when: rt.whenLabel(new Date(run.last.at)), outcome: run.last.outcome, result, jobId: run.last.jobId ?? null } : null,
+      }
     })
     fastify.put<{ Body: { enabled?: unknown } }>('/auto-install', async (req, reply) => {
       const s = svc()

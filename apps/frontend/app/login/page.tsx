@@ -317,6 +317,9 @@ function LoginForm() {
       {params.get('locked') && (
         <Notice kind="warn">{lockedNotice(params.get('reason'))}</Notice>
       )}
+      {status?.updatesSkipped && status.updatesSkipped.count > 0 && (
+        <Notice kind="warn">{status.updatesSkipped.count === 1 ? '1 automatic update run was skipped while HyperProx was locked.' : `${status.updatesSkipped.count} automatic update runs were skipped while HyperProx was locked.`}</Notice>
+      )}
       {status && !status.reachable && (
         <Notice kind="error">The vault is unreachable. Sign-in will fail until it is running again.</Notice>
       )}

@@ -35,7 +35,8 @@ import { busyJobs } from '../long-jobs'
 import { productionAptCacheHook, type AptCacheHook } from './apt-cache'
 import type { UpdatesInventory, UpdatesWsPayload } from './types'
 import { AutoReboots } from './auto-reboots'
-import { FileAutoInstall, withAutoInstall, type AutoInstallStore } from './auto-install'
+import { FileAutoInstall, FileAutoRun, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore } from './auto-install'
+import { sendSkippedInstallAlert } from '../vault/lock-alert'
 import { FileRebootState, type RebootStateStore } from './reboots'
 
 export interface UpdatesRuntimeDeps {
@@ -73,6 +74,9 @@ export interface UpdatesRuntimeDeps {
   rebootState?: RebootStateStore
   /** Where the "Install updates automatically" switch is kept. Default data/updates-auto.json. */
   autoInstall?: AutoInstallStore
+  autoRun?: AutoRunStore
+  /** Tells people an automatic install was skipped while locked (tests). Default: the alert channels that work while locked. */
+  skippedAlert?: (when: string) => Promise<unknown>
   /** Whether HyperProx is unlocked (tests). Default the vault's state. */
   isUnlocked?: () => boolean
   /** The clock automatic reboots read their window with (tests). */
@@ -92,6 +96,8 @@ export class UpdatesRuntime {
   readonly hostname: string | undefined
   /** The "Install updates automatically" switch. */
   readonly autoInstall: AutoInstallStore
+  /** What happened to the last automatic install (started, skipped while locked), for the page and the unlock screen. */
+  readonly autoRun: AutoRunStore
   private readonly scheduler: UpdatesScheduler
   /** Automatic reboots: the window timer, the card's status and its actions. */
   readonly reboots: AutoReboots
@@ -102,6 +108,7 @@ export class UpdatesRuntime {
     this.store = d.store
     this.loadPolicy = d.loadPolicy ?? (() => loadPolicyFile())
     this.autoInstall = d.autoInstall ?? new FileAutoInstall()
+    this.autoRun = d.autoRun ?? new FileAutoRun()
     this.apps = d.apps ?? (d.exec ? undefined : productionAppEnv())
     this.appProviders = this.apps?.providers.map(r => r.provider.id)
     this.hostname = d.hostname
@@ -120,7 +127,7 @@ export class UpdatesRuntime {
     this.checker = new UpdatesChecker({
       clusters: () => listClusters().map(c => {
         const s = this.services.get(c.id)
-        return { ref: { id: c.id, name: c.name, kind: c.kind }, exec: s.exec, loadPolicy: s.loadPolicy, remote: s.remote }
+        return { ref: { id: c.id, name: c.name, kind: c.kind }, exec: s.exec, loadPolicy: s.loadPolicy, remote: s.remote, cached: () => s.cached(), merge: inv => s.merge(inv) }
       }),
       loadPolicy: this.loadPolicy, isUnlocked: d.isUnlocked ?? isUnlocked,
       activeJob: () => d.store.activeJob(),
@@ -134,11 +141,23 @@ export class UpdatesRuntime {
     // Scheduled runs are home-only. The daily check covers every cluster, read-only.
     this.scheduler = new UpdatesScheduler({ runner: this.runner, loadPolicy: () => withAutoInstall(this.loadPolicy(), this.autoInstall.load()),
       // The automatic install is read in the cluster's time zone (the reboot window's), so 08:00 is 08:00 there.
-      tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, log: d.log })
+      tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, log: d.log,
+      record: r => { recordAutoRun(this.autoRun, { at: r.at.toISOString(), outcome: r.outcome, ...(r.jobId ? { jobId: r.jobId } : {}) }) },
+      onSkippedLocked: at => { void (d.skippedAlert ?? ((w: string) => sendSkippedInstallAlert(w, { log: d.log ? { info: m => d.log!(m), warn: m => d.log!(m, 'warn') } : undefined })))(this.whenLabel(at)).catch(() => undefined) } })
     this.reboots = new AutoReboots({
       service: id => this.services.get(id), state: d.rebootState ?? new FileRebootState(),
       isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
     })
+  }
+
+  /** A due time as people read it: "Mon 08:00" in the cluster's time zone. */
+  whenLabel(at: Date): string {
+    const tz = this.reboots?.settings(HOME_ID).timezone
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(tz ? { timeZone: tz } : {}) }).formatToParts(at)
+      const g = (t: string) => parts.find(p => p.type === t)?.value ?? ''
+      return `${g('weekday')} ${g('hour')}:${g('minute')}`
+    } catch { return at.toISOString().slice(0, 16).replace('T', ' ') }
   }
 
   /** The service for one cluster. */

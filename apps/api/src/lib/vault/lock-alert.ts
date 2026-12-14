@@ -171,6 +171,30 @@ export async function sendLockAlert(reason: AlertReason, deps: AlertDeps = {}): 
   }
 }
 
+/**
+ * A scheduled install was due while HyperProx was locked, so it did not run. The same path as the lock alert: the channels
+ * marked "usable while locked", whose secrets are in data/notify-locked-channels.json, so it needs neither the vault nor
+ * Postgres. `when` is the due time as people read it ("Mon 08:00"). Never carries a secret.
+ */
+export function skippedInstallEvent(when: string): NotifyEventInput {
+  return {
+    type: 'vault.updates_skipped', severity: 'critical', title: `Automatic updates skipped ${when}`,
+    lines: [`Automatic updates skipped ${when}: HyperProx was locked.`, 'Sign in to unlock HyperProx, then update from the Updates page.'],
+    link: '/login?locked=1', linkLabel: 'Unlock',
+    subject: { kind: 'vault', name: 'updates' }, fingerprint: `vault.updates_skipped:${when}`,
+  }
+}
+
+export async function sendSkippedInstallAlert(when: string, deps: AlertDeps = {}): Promise<'sent' | 'unconfigured' | 'failed'> {
+  const log = deps.log ?? { info: () => undefined, warn: () => undefined }
+  const notify = deps.notify === undefined ? getNotifyService() : deps.notify
+  if (!notify?.lockSeeded()) { log.info('[updates] an automatic install was skipped while locked; no lock alert channel is set up to tell anyone'); return 'unconfigured' }
+  const r = await notify.deliverLocked(skippedInstallEvent(when))
+  for (const f of r.failures) log.warn(`[updates] skipped-install alert (${f}) could not be sent`)
+  if (r.result === 'sent') log.info(`[updates] skipped-install alert sent (${r.kinds.join(', ')})`)
+  return r.result
+}
+
 export function markerPath(): string {
   return path.join(dataDir(), 'vault-lock-state.json')
 }

@@ -12,7 +12,8 @@ import { PkgSummary } from './PkgList'
 import { AppUpdateButton } from './AppUpdateDialog'
 import { rollbackLabel } from '@/lib/app-update'
 
-function GuestRow({ g, targets, disabled, onUpdate, onAppUpdated }: { g: UpdatesGuest; targets: UpdatesTarget[] | null; disabled: boolean; onUpdate: (ids: string[]) => void; onAppUpdated?: () => void }) {
+/** What is behind one guest's row: its packages, apps, compose projects and "Update just this". */
+export function GuestDetails({ g, targets, disabled, onUpdate, onAppUpdated, className = 'space-y-2 px-3 pb-3 pl-7 text-sm' }: { g: UpdatesGuest; targets: UpdatesTarget[] | null; disabled: boolean; onUpdate: (ids: string[]) => void; onAppUpdated?: () => void; className?: string }) {
   const [all, setAll] = useState(false)
   const { head, more } = pkgSummary(g.pending)
   const sel = targets ? guestSelection(targets, g.vmid) : { ids: [], blocked: 'Still reading what can be updated.' }
@@ -21,23 +22,7 @@ function GuestRow({ g, targets, disabled, onUpdate, onAppUpdated }: { g: Updates
   const rollbacks = (g.apps ?? []).filter(a => a.previous && a.mode !== 'off' && !(a.latest !== null && a.latest !== a.installed))
   const compose = g.compose ?? []
   return (
-    <details className="group rounded-md border open:md:col-span-2" style={{ borderColor: 'var(--border-dim)' }}>
-      <summary className="flex min-h-[44px] cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 md:min-h-[32px] [&::-webkit-details-marker]:hidden">
-        <span className="group-open:rotate-90" aria-hidden style={{ transition: 'transform 120ms' }}><Chevron open={false} /></span>
-        <span className="min-w-0 basis-[calc(100%-1.75rem)] break-words text-sm sm:flex-1 sm:basis-0 sm:truncate" title={g.name}>
-          <span className="font-semibold" style={{ color: 'var(--text-bright)' }}>{g.name}</span>{' '}
-          <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{g.type === 'lxc' ? 'ct' : 'vm'} {g.vmid}</span>
-        </span>
-        <span className="font-mono text-xs" style={{ color: g.snapshotCapable ? 'var(--good)' : 'var(--text-dim)' }}
-              title={g.snapshotCapable ? 'A snapshot is taken first' : 'No snapshot possible here: bind mounts or storage block it'}>
-          {g.snapshotCapable ? 'snapshot first' : 'no snapshot'}
-        </span>
-        {g.haManaged && <Badge tone="muted" title="Managed by HA">HA</Badge>}
-        <span className="flex flex-wrap gap-1">
-          {guestChips(g).map(c => <Badge key={c.label} tone={c.tone} title={c.title}>{c.label}</Badge>)}
-        </span>
-      </summary>
-      <div className="space-y-2 px-3 pb-3 pl-7 text-sm" style={{ color: 'var(--text-soft)' }}>
+      <div className={className} style={{ color: 'var(--text-soft)' }}>
         {g.error && <p className="text-xs" style={{ color: 'var(--crit-soft)', overflowWrap: 'anywhere' }}>{isNoLoginText(g.error) ? 'No saved node login' : g.error}</p>}
         {!g.snapshotCapable && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Bind mounts or storage block snapshots, so this guest is updated without one; the run records that.</p>}
         <PkgSummary pkgs={g.pending} head={head} more={more} open={all} onToggle={() => setAll(a => !a)} />
@@ -84,6 +69,28 @@ function GuestRow({ g, targets, disabled, onUpdate, onAppUpdated }: { g: Updates
           </span>
         </div>
       </div>
+  )
+}
+
+function GuestRow({ g, targets, disabled, onUpdate, onAppUpdated }: { g: UpdatesGuest; targets: UpdatesTarget[] | null; disabled: boolean; onUpdate: (ids: string[]) => void; onAppUpdated?: () => void }) {
+  return (
+    <details className="group rounded-md border open:md:col-span-2" style={{ borderColor: 'var(--border-dim)' }}>
+      <summary className="flex min-h-[44px] cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 md:min-h-[32px] [&::-webkit-details-marker]:hidden">
+        <span className="group-open:rotate-90" aria-hidden style={{ transition: 'transform 120ms' }}><Chevron open={false} /></span>
+        <span className="min-w-0 basis-[calc(100%-1.75rem)] break-words text-sm sm:flex-1 sm:basis-0 sm:truncate" title={g.name}>
+          <span className="font-semibold" style={{ color: 'var(--text-bright)' }}>{g.name}</span>{' '}
+          <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{g.type === 'lxc' ? 'ct' : 'vm'} {g.vmid}</span>
+        </span>
+        <span className="font-mono text-xs" style={{ color: g.snapshotCapable ? 'var(--good)' : 'var(--text-dim)' }}
+              title={g.snapshotCapable ? 'A snapshot is taken first' : 'No snapshot possible here: bind mounts or storage block it'}>
+          {g.snapshotCapable ? 'snapshot first' : 'no snapshot'}
+        </span>
+        {g.haManaged && <Badge tone="muted" title="Managed by HA">HA</Badge>}
+        <span className="flex flex-wrap gap-1">
+          {guestChips(g).map(c => <Badge key={c.label} tone={c.tone} title={c.title}>{c.label}</Badge>)}
+        </span>
+      </summary>
+      <GuestDetails g={g} targets={targets} disabled={disabled} onUpdate={onUpdate} onAppUpdated={onAppUpdated} />
     </details>
   )
 }

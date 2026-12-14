@@ -25,6 +25,8 @@ export interface AuthStatus {
   demo?:        boolean
   /** The demo only: where to install HyperProx for real. */
   install?:     string
+  /** Automatic update installs skipped because HyperProx was locked, since the last run that started. Counts only. */
+  updatesSkipped?: { count: number; at?: string }
 }
 
 const ROLE_RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2, owner: 3 }

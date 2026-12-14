@@ -153,16 +153,14 @@ test('the daily check card explains a partial result and offers Check now promin
   assert.match(html, /Check now/)
 })
 
-test('the page never sends an empty selection and keeps everything under Advanced', () => {
+test('the page never sends an empty selection and keeps everything else under Advanced', () => {
   const src = fs.readFileSync(path.join(__dirname, '../app/updates/page.tsx'), 'utf8')
-  assert.match(src, /if \(!ids\.length\) return \{ error: EMPTY_SELECTION_TEXT \}/)
-  assert.match(src, /nothingToUpdate/)
-  assert.ok(CHECKING_NOW_TEXT.startsWith('Nothing to update yet'))
+  assert.match(src, /if \(!ids\.length\) \{ nothingToUpdate\(\); return \}/)
   const at = (x: string) => src.indexOf(x)
-  assert.ok(at('<UpdatesHero') < at('<NodeRows') && at('<NodeRows') < at('<GuestRows') && at('<GuestRows') < at('<ScheduleCard') && at('<ScheduleCard') < at('>Advanced<'), 'hero, nodes, guests, schedule, then Advanced')
+  assert.ok(at('<StatusTop') < at('<MachineList') && at('<MachineList') < at('<ScheduleCard') && at('<ScheduleCard') < at('>Advanced<'), 'status, one list, schedule, then Advanced')
   assert.ok(at('>Advanced<') < at('<PolicyStrip') && at('<PolicyStrip') < at('<RebootsCard') && at('<RebootsCard') < at('<TargetTree'), 'everything else is under Advanced')
   for (const keep of ['<History', '<TargetTree', '<CheckPanel', '<RebootsCard', '<PolicyStrip', '<JobPanel']) assert.ok(src.includes(keep), keep)
-  assert.equal((src.match(/<UpdatesHero/g) ?? []).length, 1)
+  assert.equal((src.match(/<NodeRows|<GuestRows/g) ?? []).length, 0, 'nodes and guests are one list')
   assert.ok(!/localStorage/.test(src), 'Advanced is collapsed on every visit')
 })
 
