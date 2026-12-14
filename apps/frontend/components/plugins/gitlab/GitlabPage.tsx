@@ -63,7 +63,7 @@ function RunnerRow({ r, canFix, actionsAllowed, act }: { r: Runner; canFix: bool
       </div>
       {r.state === 'paused' && <div className={s.fx}><span>{runnerWord(r)}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'resume-runner', runner: r.id })}>Resume</button></div>}
       {r.state === 'offline' && <div className={`${s.fx} ${s.r}`}><span>{runnerWord(r)}</span><span>Restart the runner service on its host</span></div>}
-      {r.state === 'online' && <div className={s.fx} style={{ color: 'var(--text-dimmer)' }}><span>{r.tags.slice(0, 3).join(' · ') || 'no tags'}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'pause-runner', runner: r.id })}>Pause</button></div>}
+      {r.state === 'online' && <div className={s.fx} style={{ color: 'var(--text-dimmer)' }}><span>{[r.machines > 1 ? `${r.machines} machines` : '', ...r.tags.slice(0, 3)].filter(Boolean).join(' · ') || 'no tags'}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'pause-runner', runner: r.id })}>Pause</button></div>}
     </>
   )
 }
@@ -363,8 +363,7 @@ export function GitlabPage() {
     <div className={s.page}>
       <PluginSwitcher current="gitlab" />
       <div className={s.top}>
-        <div><div className={s.lbl}>Plug-in · CI</div><h1 className={s.title}>GitLab &amp; Runners</h1>
-          <p className={s.sub}>Live view of CI work across the cluster. Installed from the <Link href="/catalogue">Catalogue → GitLab</Link></p></div>
+        <p className={s.sub} style={{ margin: 0 }}>Live view of CI work across the cluster. Installed from the <Link href="/catalogue">Catalogue → GitLab</Link></p>
         <div className={s.actions}>
           {o && <span className={`${s.badge} ${actionsOn ? s.on : s.pa}`}>{actionsOn ? 'Read-only: actions on' : 'Read-only: actions off'}</span>}
           <ReadBar readAt={readAt} loading={loading} onRefresh={() => void load()} />

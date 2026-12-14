@@ -9,7 +9,7 @@ import { chipClass, duration, fixState, hot, pct, pipelineFix, runnerWord, slots
 
 const job = (o: Partial<Job> = {}): Job => ({ id: 1, name: 'tests', stage: 'tests', state: 'passed', stuck: false, durationSec: 10, runner: null, runnerId: null, tags: [], ...o })
 const pl = (jobs: Job[], state: Pipeline['state'] = 'passed'): Pipeline => ({ id: 5, ref: 'main', state, ageSec: 10, durationSec: 60, stuck: jobs.some(j => j.stuck), stages: [{ name: 'tests', jobs }] })
-const runner = (o: Partial<Runner> = {}): Runner => ({ id: 1, name: 'runner-a', state: 'online', tags: [], running: 2, slots: 4, offlineMin: null, pausedNote: null, where: null, ...o })
+const runner = (o: Partial<Runner> = {}): Runner => ({ id: 1, name: 'runner-a', state: 'online', tags: [], running: 2, slots: 4, machines: 1, offlineMin: null, pausedNote: null, where: null, ...o })
 
 test('fix buttons: off unless actions are on and the reader may act, and each says why', () => {
   assert.deepEqual(fixState(true, true), { enabled: true, why: null })

@@ -29,6 +29,8 @@ export interface PipelineView { id: number; ref: string; state: 'running' | 'pen
 export interface ProjectView { id: number; name: string; priv: boolean; pipelines: PipelineView[] }
 export interface RunnerView {
   id: number; name: string; state: RunnerState; tags: string[]; running: number; slots: number
+  /** How many machines run under this one runner entry (GitLab shares one runner id across them). */
+  machines: number
   offlineMin: number | null; pausedNote: string | null
   /** Where it runs: cluster id, node and guest, when its address or name matched one. */
   where: { cluster: string; node: string; vmid: number | null } | null
@@ -57,10 +59,10 @@ const str = (v: unknown, max = 120) => (typeof v === 'string' ? v.slice(0, max) 
 export const STUCK_MIN = 15
 
 /** Match a runner to a guest: its address is one the guest holds, else its name or description contains the guest's name. */
-export function joinRunner(r: { name: string; ip: string | null }, readings: ClusterReading[]): RunnerView['where'] {
+export function joinRunner(r: { name: string; ip: string | null; ips?: string[] }, readings: ClusterReading[]): RunnerView['where'] {
   const name = r.name.toLowerCase()
   for (const c of readings) {
-    if (r.ip) { const g = c.guests.find(g => g.addresses.includes(r.ip!)); if (g) return { cluster: c.id, node: g.node, vmid: g.vmid } }
+    for (const ip of [r.ip, ...(r.ips ?? [])]) if (ip) { const g = c.guests.find(g => g.addresses.includes(ip)); if (g) return { cluster: c.id, node: g.node, vmid: g.vmid } }
   }
   for (const c of readings) {
     const g = c.guests.filter(g => g.name.length >= 3 && name.includes(g.name.toLowerCase())).sort((a, b) => b.name.length - a.name.length)[0]
@@ -152,16 +154,17 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
   const runners: RunnerView[] = await mapLimit(runnersRaw, 6, async (r): Promise<RunnerView> => {
     const detail = await c.get(`/api/v4/runners/${int(r.id)}`, 15_000).catch(() => r)
     const jobs = await c.get(`/api/v4/runners/${int(r.id)}/jobs?status=running&per_page=100`, 15_000).catch(() => [] as unknown[])
+    const managers: any[] = await c.get(`/api/v4/runners/${int(r.id)}/managers`, 10_000).catch(() => [])
     const tags: string[] = (Array.isArray(detail?.tag_list) ? detail.tag_list : []).filter((t: unknown) => typeof t === 'string').slice(0, 12)
     const running = Array.isArray(jobs) ? jobs.length : 0
     const state = runnerState(detail)
     const contact = secs(detail?.contacted_at, now)
     const name = str(detail?.description, 80) || str(detail?.name, 80) || `runner-${int(r.id)}`
     return {
-      id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running),
+      id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running), machines: Array.isArray(managers) ? managers.length : 0,
       offlineMin: state === 'offline' && contact !== null ? Math.round(contact / 60) : null,
       pausedNote: state === 'paused' ? 'Paused: running jobs finish, no new ones start' : null,
-      where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null }, readings),
+      where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean) }, readings),
     }
   })
 
@@ -172,9 +175,9 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
   const dayAgo = now - 24 * 3600_000
   await mapLimit(projectsRaw.filter(p => Number.isInteger(p?.id)), 4, async p => {
     const pid = p.id as number
-    const pls: any[] = await c.get(`/api/v4/projects/${pid}/pipelines?per_page=3&order_by=id&sort=desc`, 15_000).catch(() => [])
+    const pls: any[] = await c.get(`/api/v4/projects/${pid}/pipelines?per_page=4&order_by=id&sort=desc`, 15_000).catch(() => [])
     const pipelines: PipelineView[] = []
-    for (const pl of (Array.isArray(pls) ? pls : []).slice(0, 3)) {
+    for (const pl of (Array.isArray(pls) ? pls : []).slice(0, 4)) {
       const jobs: any[] = await c.get(`/api/v4/projects/${pid}/pipelines/${int(pl.id)}/jobs?per_page=100`, 15_000).catch(() => [])
       const js = Array.isArray(jobs) ? jobs : []
       pipelines.push(pipelineOf(pl, js, now))

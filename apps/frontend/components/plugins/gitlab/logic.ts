@@ -4,7 +4,7 @@ export type JobState = 'running' | 'passed' | 'failed' | 'pending' | 'skipped' |
 export interface Job { id: number; name: string; stage: string; state: JobState; stuck: boolean; durationSec: number | null; runner: string | null; runnerId: number | null; tags: string[] }
 export interface Pipeline { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: Job[] }> }
 export interface Project { id: number; name: string; priv: boolean; pipelines: Pipeline[] }
-export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string; vmid: number | null } | null }
+export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string; vmid: number | null } | null }
 export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: Runner[] }
 export interface Group { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
 export interface Hero { running: number; slots: number; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number } | null }
