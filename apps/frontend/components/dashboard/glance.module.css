@@ -56,22 +56,6 @@ a.event:hover { background: var(--hover); }
 .quiet b { color: var(--text-bright); font-weight: 600; }
 .more { margin: 6px 8px 0; font: 500 .72rem var(--font-mono); color: var(--text-muted); }
 
-/* ── plug-in tiles ── */
-.plugs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.6rem), 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
-.plug { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-height: 76px; padding: 12px; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--ground-deep); color: var(--text-bright); text-decoration: none; min-width: 0; }
-.plug:hover { border-color: var(--border-strong); }
-.plug:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.plug svg { color: var(--accent); }
-.plugName { display: flex; align-items: center; gap: 7px; max-width: 100%; font: 600 .86rem var(--font-body); min-width: 0; }
-.plugName span { overflow-wrap: anywhere; min-width: 0; }
-.plugBadge { position: absolute; top: 8px; right: 8px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center;
-  font: 700 .66rem var(--font-mono); background: var(--warn); color: #1b1304; }
-.plugBadge[data-tone="bad"] { background: var(--crit); color: #fff; }
-.add { border-style: dashed; color: var(--text-soft); justify-content: center; }
-.add svg { color: var(--text-muted); }
-.add:hover { color: var(--accent); }
-
 @media (max-width: 760px) {
   .hero { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .verdictText h1 { font-size: 1.55rem; }

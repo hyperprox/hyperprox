@@ -1,7 +1,7 @@
 // The dashboard's at-a-glance logic and the bell's merged list (lib/dashboard-glance.ts, lib/bell-items.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { storageRows, levelOf, clusterHealth, liveEvents, ageWords, pluginTiles } from '../lib/dashboard-glance'
+import { storageRows, levelOf, clusterHealth, liveEvents, ageWords } from '../lib/dashboard-glance'
 import { mergeBellItems, bellSummary, clusterAttentionLink, withoutAcceptedCephAlert } from '../lib/bell-items'
 import { mergeAlerts } from '../lib/shell-alerts'
 import { buildAttention } from '../components/dashboard/attention'
@@ -67,20 +67,6 @@ test('ages are in words, and no start time means now', () => {
   assert.equal(ageWords(t - 5 * 60_000, t), '5 min ago')
   assert.equal(ageWords(t - 3 * 3600_000, t), '3 h ago')
   assert.equal(ageWords(t - 2 * 86_400_000, t), '2 d ago')
-})
-
-test('plug-in tiles: only set-up plug-ins, problem count from flagged rows, unreachable is one', () => {
-  const { tiles, notSetUp } = pluginTiles([
-    { id: 'plex', name: 'Plex', hasDetail: true, tone: 'good', headline: '2 watching', rows: [{ tone: 'warn' }] },
-    { id: 'pbs', name: 'PBS', hasDetail: true, tone: 'bad', headline: '5 not backed up', rows: [{ tone: 'bad' }, { tone: 'bad' }, { tone: 'good' }] },
-    { id: 'qnap', name: 'QNAP', hasDetail: true, error: 'timed out' },
-    { id: 'asus', name: 'ASUS', hasDetail: true, loading: true },
-    { id: 'k3s', name: 'k3s', off: true },
-    { id: 'mikrotik', name: 'MikroTik', hasDetail: true, error: 'Not configured yet: add a router', code: 'not_configured' },
-  ] as any)
-  assert.equal(notSetUp, 2)
-  assert.deepEqual(tiles.map(t => [t.id, t.health, t.problems]), [['pbs', 'bad', 2], ['qnap', 'bad', 1], ['asus', 'unknown', 0], ['plex', 'good', 0]])
-  assert.equal(tiles[0].href, '/plugins/pbs')
 })
 
 const A = (name: string, severity: string, extra: object = {}) => ({ name, severity, state: 'firing', node: null, summary: `${name} summary`, firedAt: '2026-12-14T00:00:00Z', ...extra })

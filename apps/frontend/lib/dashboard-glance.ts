@@ -1,9 +1,8 @@
 // The dashboard's at-a-glance logic, kept free of components so it can be tested on its own: which storages are
 // worth a ring, how full counts as a warning, the cluster's one-word health, the short list of what is happening
-// now, and what a plug-in tile says. Nothing here invents a number: every figure comes from what the page read.
+// now. Nothing here invents a number: every figure comes from what the page read.
 import { countedStorages } from '../components/dashboard/summaries'
 import type { AttnItem } from '../components/dashboard/attention'
-import { pluginKind, type PluginReading } from './plugin-status'
 
 export type Level = 'good' | 'warn' | 'bad'
 
@@ -87,37 +86,4 @@ export function ageWords(at: number | null, now: number): string {
   if (s < 3600) return `${Math.round(s / 60)} min ago`
   if (s < 86_400) return `${Math.round(s / 3600)} h ago`
   return `${Math.round(s / 86_400)} d ago`
-}
-
-// ── plug-ins ─────────────────────────────────────────────────────────────────
-
-export interface PluginReadingFull extends PluginReading {
-  id: string; name: string; hasDetail?: boolean; loading?: boolean
-  rows?: Array<{ tone?: 'good' | 'warn' | 'bad' }>
-}
-export interface PluginTileModel { id: string; name: string; health: 'good' | 'warn' | 'bad' | 'unknown'; problems: number; href: string; words: string }
-
-/**
- * The tiles for plug-ins that are set up; the ones that are not are only counted, for the single "Add a plug-in" tile.
- * The problem count is the plug-in's own rows marked as a problem, when the plug-in as a whole says it has one (at
- * least 1 then), and 1 for a plug-in that cannot be reached. A plug-in still being read is "unknown", not a fault.
- */
-export function pluginTiles(cards: PluginReadingFull[]): { tiles: PluginTileModel[]; notSetUp: number } {
-  const tiles: PluginTileModel[] = []
-  let notSetUp = 0
-  for (const p of cards) {
-    const kind = pluginKind(p)
-    if (kind === 'not-set-up' || kind === 'off') { notSetUp++; continue }
-    const href = p.hasDetail === false ? '/plugins' : `/plugins/${p.id}`
-    if (p.loading) { tiles.push({ id: p.id, name: p.name, health: 'unknown', problems: 0, href, words: 'reading' }); continue }
-    if (kind === 'unreachable') { tiles.push({ id: p.id, name: p.name, health: 'bad', problems: 1, href, words: 'not reachable' }); continue }
-    if (kind === 'attention') {
-      const flagged = (p.rows ?? []).filter(r => r.tone === 'bad' || r.tone === 'warn').length
-      tiles.push({ id: p.id, name: p.name, health: p.tone === 'bad' ? 'bad' : 'warn', problems: Math.max(1, flagged), href, words: p.headline ?? 'needs a look' })
-      continue
-    }
-    tiles.push({ id: p.id, name: p.name, health: 'good', problems: 0, href, words: 'working' })
-  }
-  tiles.sort((a, b) => b.problems - a.problems || a.name.localeCompare(b.name))
-  return { tiles, notSetUp }
 }

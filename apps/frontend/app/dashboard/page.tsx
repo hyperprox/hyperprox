@@ -10,9 +10,8 @@ import { pct } from '@/lib/utils'
 import { wsBase } from '@/lib/ws'
 import { summaryProblem, feedProblem, SERVER_DOWN_TEXT, type DashboardProblem } from '@/lib/dashboard-problem'
 import { ErrorNotice } from '@/components/layout/ErrorNotice'
-import { usePluginReadings } from '@/lib/plugin-readings'
-import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, PluginGrid, useNodeHistory, useNow, glance as gl } from '@/components/dashboard/Glance'
-import { clusterHealth, liveEvents, pluginTiles, storageRows } from '@/lib/dashboard-glance'
+import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, useNodeHistory, useNow, glance as gl } from '@/components/dashboard/Glance'
+import { clusterHealth, liveEvents, storageRows } from '@/lib/dashboard-glance'
 import { DashboardSitesCard } from '@/components/sites/metrics/DashboardSitesCard'
 import { Speedometer, Sparkline, StreamChart, Meter, useHistory, zoneColor, ACCENT, GOOD, WARN, CRIT } from '@/components/dashboard/Viz'
 import { alpha } from '@/lib/theme'
@@ -746,8 +745,6 @@ export default function DashboardView() {
       <RemovedGuestsNotice/>
       <CertificateCard/>
 
-      <PluginsGlance/>
-
       <DashboardSitesCard/>
 
       {/* The dials, GPU, links and Ceph: detail rather than status, so folded away until asked for. */}
@@ -820,13 +817,6 @@ function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown, accept
       </Cols>
     </div>
   )
-}
-
-function PluginsGlance() {
-  const { cards, stale } = usePluginReadings()
-  if (!cards) return null
-  const { tiles, notSetUp } = pluginTiles(cards as any)
-  return <PluginGrid tiles={tiles} notSetUp={notSetUp} stale={stale} />
 }
 
 // ---------------------------------------------------------------------------

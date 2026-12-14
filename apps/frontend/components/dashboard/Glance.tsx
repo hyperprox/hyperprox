@@ -1,17 +1,16 @@
 'use client'
 
 // The dashboard's at-a-glance pieces: the cluster's verdict and its three dials, node tiles with small trend lines,
-// storage rings, the short "what's happening" list and the plug-in tiles. All of it is for the cluster this page is
+// storage rings and the short "what's happening" list. All of it is for the cluster this page is
 // for (the dashboard is the home cluster; a remote cluster has its own pages). The figures are the ones the page
 // already reads; the trend lines come from Prometheus, over a stated window, and are left empty when it has none.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { RingGauge, Panel, Icon } from '@/components/visual/kit'
+import { RingGauge, Panel } from '@/components/visual/kit'
 import { Sparkline } from './Viz'
-import { PLUGIN_ICON } from '@/components/plugins/visual/plugin-kit'
 import { formatBinaryPair } from './summaries'
-import { LEVEL_COLOR, LEVEL_WORD, ageWords, levelOf, type EventRow, type Level, type PluginTileModel, type StorageRow } from '@/lib/dashboard-glance'
+import { LEVEL_COLOR, LEVEL_WORD, ageWords, levelOf, type EventRow, type Level, type StorageRow } from '@/lib/dashboard-glance'
 import g from './glance.module.css'
 
 /** Re-renders now and then so "3 min ago" and "read 2 min ago" do not go stale on a page left open. */
@@ -187,35 +186,3 @@ export function HappeningPanel({ events, now, loading, note, max = 5 }: { events
     </Panel>
   )
 }
-
-// ── plug-ins ─────────────────────────────────────────────────────────────────
-
-const DOT_WORD = { good: 'working', warn: 'needs a look', bad: 'not working', unknown: 'not read yet' } as const
-
-export function PluginGrid({ tiles, notSetUp, stale }: { tiles: PluginTileModel[]; notSetUp: number; stale: boolean }) {
-  const hdot = (t: string) => ({ width: 8, height: 8, borderRadius: '50%', flex: '0 0 auto', background: t === 'good' ? 'var(--good)' : t === 'warn' ? 'var(--warn)' : t === 'bad' ? 'var(--crit)' : 'var(--text-dimmer)' })
-  return (
-    <Panel title="Plug-ins" sub={stale ? 'could not refresh: showing the last reading' : undefined} href="/plugins" linkLabel="All">
-      <ul className={g.plugs} aria-label="Plug-ins that are set up">
-        {tiles.map(t => (
-          <li key={t.id} style={{ minWidth: 0 }}>
-            <Link href={t.href} className={g.plug} title={t.words}>
-              <Icon name={PLUGIN_ICON[t.id] ?? 'plugin'} size={22} />
-              <span className={g.plugName}><i style={hdot(t.health)} aria-hidden /><span>{t.name}</span></span>
-              <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>{DOT_WORD[t.health]}{t.problems ? `, ${t.problems} problem${t.problems === 1 ? '' : 's'}` : ''}</span>
-              {t.problems > 0 && <span className={g.plugBadge} data-tone={t.health === 'bad' ? 'bad' : 'warn'} aria-hidden>{t.problems}</span>}
-            </Link>
-          </li>
-        ))}
-        <li style={{ minWidth: 0 }}>
-          <Link href="/plugins" className={`${g.plug} ${g.add}`} title={notSetUp ? `${notSetUp} more can be set up` : 'Browse the plug-ins'}>
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden><path d="M12 5v14M5 12h14" /></svg>
-            <span className={g.plugName}><span>Add a plug-in</span></span>
-          </Link>
-        </li>
-      </ul>
-    </Panel>
-  )
-}
-
-
