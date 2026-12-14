@@ -27,9 +27,9 @@ const ok = (data: unknown) => ({ success: true, data })
 
 /** A remote cluster's page asks the same paths as the home pages, naming the cluster in a header. */
 const PER_CLUSTER: FixtureRoute[] = [
-  { path: '/api/proxmox/nodes', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteNodes() : pveNodes()) },
-  { path: '/api/proxmox/storage', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteStorage() : pveStorage()) },
-  { path: '/api/infra/guest-config/overview', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteGuestOverview() : guestOverview()) },
+  { path: '/api/proxmox/nodes', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteNodes(ctx.cluster) : pveNodes()) },
+  { path: '/api/proxmox/storage', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteStorage(ctx.cluster) : pveStorage()) },
+  { path: '/api/infra/guest-config/overview', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteGuestOverview(ctx.cluster) : guestOverview()) },
   { path: '/api/ha/badges', get: (_p, _q, ctx) => ok(isRemote(ctx) ? {} : haBadges()) },
 ]
 

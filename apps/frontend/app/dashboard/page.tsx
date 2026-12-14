@@ -691,6 +691,8 @@ export default function DashboardView() {
       if (closed) return
       // Live updates stopped (for example the server restarted): say so, read once over HTTP, then open a new socket
       // after a growing pause (3 s, 6 s ... up to 30 s).
+      // The public demo has no websocket at all: it reads over HTTP and never shows the notice.
+      if (process.env.NEXT_PUBLIC_HYPERPROX_DEMO) return
       setPaused(true)
       setTimeout(fetchInitial, 3000)
       retry = setTimeout(connect, Math.min(30_000, 3000 * 2 ** Math.min(attempt++, 4)))

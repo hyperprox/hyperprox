@@ -103,7 +103,8 @@ function Tour() {
 
   // First visit: start on the dashboard once it has drawn. The banner's "Take the tour" starts it again.
   useEffect(() => {
-    if (read(TOUR_KEY) || pathname !== '/dashboard') return
+    // On a phone the card would sit over the page, so it never opens by itself there; the banner's "Take the tour" still starts it.
+    if (read(TOUR_KEY) || pathname !== '/dashboard' || window.innerWidth < 760) return
     const t = setTimeout(() => setStep(0), 1200)
     return () => clearTimeout(t)
   }, [pathname])

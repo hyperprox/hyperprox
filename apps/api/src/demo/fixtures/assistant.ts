@@ -72,6 +72,9 @@ export const ASSISTANT_ROUTES: FixtureRoute[] = [
       { tier: 'sonnet', enabled: true, model: 'sonnet', cloud: true, configured: false, missing: 'Local only to be turned off (Settings, AI)', ready: false },
       { tier: 'opus', enabled: false, model: 'opus', cloud: true, configured: false, missing: 'Local only to be turned off (Settings, AI)', ready: false } ] }) },
   { path: '/api/ai/operator/spend', get: () => ({ ok: true, month: new Date().toISOString().slice(0, 7), monthUsd: 0, capUsd: 20, localOnly: true }) },
+  { path: '/api/ai/operator/local', get: () => ({ ok: true, local: {
+      state: 'ready', word: 'ready', detail: 'The local model is loaded and answering.', kind: 'llama-server', canStart: false, canStop: false, why: '',
+      mode: 'gpu', loading: null, autoUnloadMin: 10, unloadInMin: null, setup: null, pluginHref: '/plugins/ollama', managedElsewhere: true } }) },
   { path: '/api/ai/operator/demo', get: () => ({ ok: true, demo: true, note: DEMO_NOTE, prompts: CANNED.map(c => ({ id: c.id, text: c.prompt })) }) },
   // Starting a question: the job id names the pre-written answer. The question text arrives in the query and nowhere else.
   { path: '/api/ai/operator/ask', post: (_p, q) => ({ ok: true, demo: true, jobId: `demo-${pick(String(q.q ?? '')).id}` }) },

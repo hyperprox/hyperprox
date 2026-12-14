@@ -1,10 +1,10 @@
 // Demo fixtures: the Command center (home cluster "homelab" plus the remote "Family Server").
 import type { FixtureRoute, FixtureContext } from './types'
-import { NODES, GUESTS, REMOTE, CLUSTER_NAME, GiB, TiB, fingerprint, iso, HOUR, MIN, DAY, seeded, wobble, clusterTotals } from './data'
+import { NODES, GUESTS, REMOTE, CABIN, remoteById, CLUSTER_NAME, GiB, TiB, fingerprint, iso, HOUR, MIN, DAY, seeded, wobble, clusterTotals } from './data'
 import { backupAt } from './core'
 
 const ok = (data: unknown) => ({ success: true, data })
-export const isRemote = (ctx: FixtureContext) => ctx.cluster === REMOTE.id
+export const isRemote = (ctx: FixtureContext) => ctx.cluster === REMOTE.id || ctx.cluster === CABIN.id
 
 const COMMANDS = [
   'pveum user add hyperprox@pve --comment "HyperProx"',
@@ -12,7 +12,7 @@ const COMMANDS = [
   'pveum user token add hyperprox@pve main --privsep 0',
 ]
 
-const CABIN_ID = 'a9b8c7d6e5f'
+const CABIN_ID = CABIN.id
 function clusterList() {
   return [
     { id: 'home', name: CLUSTER_NAME, kind: 'home', address: '', port: 8006, note: '', cert: { fingerprint: null, confirmedAt: null, confirmedBy: null, verified: null },
@@ -70,21 +70,26 @@ function overview() {
   return { panels: [home, remote, cabin], attention: [...remote.attention, ...cabin.attention] }
 }
 
-export function remoteNodes() {
-  const n = REMOTE.node
-  return [{ node: n.node, id: `node/${n.node}`, type: 'node', status: 'online', level: '', cpu: wobble(n.cpu, 0.03, 'rn'), maxcpu: n.cores, mem: Math.round(n.mem * n.memGiB * GiB), maxmem: n.memGiB * GiB, disk: 21 * GiB, maxdisk: 94 * GiB, uptime: 41 * 86400, ssl_fingerprint: fingerprint('family-cert') }]
+export function remoteNodes(cluster: string | null = null) {
+  const R = remoteById(cluster), n = R.node
+  return [{ node: n.node, id: `node/${n.node}`, type: 'node', status: 'online', level: '', cpu: wobble(n.cpu, 0.03, 'rn'), maxcpu: n.cores, mem: Math.round(n.mem * n.memGiB * GiB), maxmem: n.memGiB * GiB, disk: 21 * GiB, maxdisk: 94 * GiB, uptime: 41 * 86400, ssl_fingerprint: fingerprint(R === REMOTE ? 'family-cert' : 'cabin-cert') }]
 }
-export function remoteGuestOverview() {
-  return REMOTE.guests.map(x => {
+export function remoteGuestOverview(cluster: string | null = null) {
+  const R = remoteById(cluster)
+  return R.guests.map(x => {
     const on = x.status === 'running'
-    return { vmid: x.vmid, type: x.type, node: REMOTE.node.node, name: x.name, status: x.status, template: false, lock: null,
+    return { vmid: x.vmid, type: x.type, node: R.node.node, name: x.name, status: x.status, template: false, lock: null,
       cpu: on ? 0.03 + seeded(x.name) * 0.05 : 0, maxcpu: x.cores, mem: on ? Math.round(x.memGiB * GiB * 0.45) : 0, maxmem: x.memGiB * GiB,
-      disk: Math.round(x.diskGiB * GiB * 0.4), maxdisk: x.diskGiB * GiB, uptime: on ? 41 * 86400 : 0, tags: [], ip: `10.0.50.${20 + x.vmid - 100}`,
+      disk: Math.round(x.diskGiB * GiB * 0.4), maxdisk: x.diskGiB * GiB, uptime: on ? 41 * 86400 : 0, tags: [], ip: `${R.node.ip.replace(/\.\d+$/, '')}.${20 + x.vmid - (R === REMOTE ? 100 : 200)}`,
       ha: { managed: false }, gpu: x.name === 'plex' ? { vendors: ['amd'], via: ['lxc cgroup', 'lxc mount'], toggle: 'on' } : { vendors: [], via: [], toggle: 'none' }, pending: false, vpn: { state: 'none' } }
   })
 }
-export function remoteStorage() {
-  const n = REMOTE.node.node
+export function remoteStorage(cluster: string | null = null) {
+  const n = remoteById(cluster).node.node
+  if (cluster === CABIN.id) return [
+    { storage: 'local', type: 'dir', content: 'iso,vztmpl,backup', shared: 0, enabled: 1, active: 1, total: 60 * GiB, used: 19 * GiB, avail: 41 * GiB, used_fraction: 0.32, node: n },
+    { storage: 'cabin-ssd', type: 'lvmthin', content: 'images,rootdir', shared: 0, enabled: 1, active: 1, total: 480 * GiB, used: Math.round(403 * GiB), avail: Math.round(77 * GiB), used_fraction: 0.84, node: n },
+  ]
   return [
     { storage: 'local', type: 'dir', content: 'iso,vztmpl,backup', shared: 0, enabled: 1, active: 1, total: 94 * GiB, used: 21 * GiB, avail: 73 * GiB, used_fraction: 0.22, node: n },
     { storage: 'local-lvm', type: 'lvmthin', content: 'images,rootdir', shared: 0, enabled: 1, active: 1, total: 800 * GiB, used: 214 * GiB, avail: 586 * GiB, used_fraction: 0.27, node: n },
@@ -92,16 +97,20 @@ export function remoteStorage() {
   ]
 }
 
-function remoteTasks() {
-  const n = REMOTE.node.node
+function remoteTasks(cluster: string | null) {
+  const R = remoteById(cluster), n = R.node.node
   return Array.from({ length: 10 }, (_, i) => {
-    const x = REMOTE.guests[i % REMOTE.guests.length], type = i % 3 === 0 ? 'vzdump' : i % 3 === 1 ? 'vzstart' : 'aptupdate'
+    const x = R.guests[i % R.guests.length], type = i % 3 === 0 ? 'vzdump' : i % 3 === 1 ? 'vzstart' : 'aptupdate'
     const st = Math.floor((Date.now() - (i + 1) * 3 * HOUR) / 1000)
     return { upid: `UPID:${n}:0000${(1000 + i).toString(16).toUpperCase()}:00${i}:${st.toString(16).toUpperCase()}:${type}:${x.vmid}:hyperprox@pve!main:`, node: n, type, id: type === 'aptupdate' ? '' : String(x.vmid), user: 'hyperprox@pve!main', starttime: st, endtime: st + 60 + i * 7, status: 'OK' }
   })
 }
 
-function hardware() {
+function hardware(cluster: string | null) {
+  if (cluster === CABIN.id) return {
+    nodes: [{ node: CABIN.node.node, address: CABIN.node.ip, source: 'proxmox-api', nodeExporter: 'running', amdMetrics: 'off', vainfo: 'checked', gpus: [] }],
+    summary: `Found 1 node. ${CABIN.node.node}: no graphics card; health monitoring is running.`, note: null,
+  }
   return {
     nodes: [{ node: REMOTE.node.node, address: REMOTE.node.ip, source: 'proxmox-api', nodeExporter: 'running', amdMetrics: 'on', vainfo: 'checked',
       gpus: [{ name: 'AMD Radeon RX 6400', vendor: 'amd', kind: 'dedicated', capability: 'AMD RDNA 2: H.264 and HEVC decode; this model has no hardware encoder.', capabilityShort: 'HEVC decode: yes', checkedWith: 'vainfo', decode: ['H.264', 'HEVC', 'VP9', 'AV1'], encode: [] }] }],
@@ -125,12 +134,12 @@ export const CLUSTERS: FixtureRoute[] = [
     { id: 'fj1', state: 'done', from: { cluster: 'home', node: 'pve-c', path: '/mnt/media/Movies/Arrival (2016)' }, to: { cluster: REMOTE.id, node: REMOTE.node.node, path: '/mnt/nas/movies' }, bytes: Math.round(14.2 * GiB), total: Math.round(14.2 * GiB), startedAt: iso(2 * DAY), finishedAt: iso(2 * DAY - 31 * MIN), by: 'alex@example.com' },
   ]) },
   { path: '/api/clusters/files/keys', get: () => ok([]) },
-  { path: '/api/clusters/:id/nodes', get: p => ok(p.id === REMOTE.id ? [{ node: REMOTE.node.node, status: 'online', address: REMOTE.node.ip, login: true }] : NODES.map(n => ({ node: n.node, status: 'online', address: n.ip, login: true }))) },
-  { path: '/api/clusters/:id/tasks', get: () => ok(remoteTasks()) },
+  { path: '/api/clusters/:id/nodes', get: p => ok(p.id === REMOTE.id || p.id === CABIN.id ? [{ node: remoteById(p.id).node.node, status: 'online', address: remoteById(p.id).node.ip, login: true }] : NODES.map(n => ({ node: n.node, status: 'online', address: n.ip, login: true }))) },
+  { path: '/api/clusters/:id/tasks', get: p => ok(remoteTasks(p.id)) },
   { path: '/api/clusters/:id/tasks/:node/:upid', get: () => ok({ running: false, ok: true, exitstatus: 'OK' }) },
-  { path: '/api/clusters/:id/hardware', get: () => ok(hardware()) },
-  { path: '/api/clusters/:id/monitoring/scan', get: () => ok({ nodes: [{ node: REMOTE.node.node, nodeExporter: 'running', gpu: 'amd', amdMetrics: 'on' }], questions: [] }) },
-  { path: '/api/clusters/:id/nodes/:node/backup-storages', get: () => ok([{ storage: 'family-nas', type: 'nfs', avail: Math.round(3.9 * TiB) }]) },
+  { path: '/api/clusters/:id/hardware', get: p => ok(hardware(p.id)) },
+  { path: '/api/clusters/:id/monitoring/scan', get: p => ok({ nodes: [p.id === CABIN.id ? { node: CABIN.node.node, nodeExporter: 'running', gpu: 'none', amdMetrics: 'off' } : { node: REMOTE.node.node, nodeExporter: 'running', gpu: 'amd', amdMetrics: 'on' }], questions: [] }) },
+  { path: '/api/clusters/:id/nodes/:node/backup-storages', get: p => ok(p.id === CABIN.id ? [{ storage: 'local', type: 'dir', avail: 41 * GiB }] : [{ storage: 'family-nas', type: 'nfs', avail: Math.round(3.9 * TiB) }]) },
   { path: '/api/clusters/:id/files/browse', get: (_p, q) => ok(filesBrowse(q)) },
   { path: '/api/clusters/:id/send/browse', get: (_p, q) => ok(filesBrowse(q)) },
   { path: '/api/clusters/:id/send/search', get: (_p, q) => ok(['Arrival (2016)', 'Dune (2021)', 'Dune: Part Two (2024)'].filter(t => t.toLowerCase().includes(String(q.q ?? '').toLowerCase())).map(t => ({ name: t, type: 'dir', path: `/mnt/media/Movies/${t}`, size: 0 }))) },

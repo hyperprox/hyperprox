@@ -212,3 +212,18 @@ export const REMOTE = {
     { vmid: 103, name: 'win10-desk', type: 'qemu' as const, status: 'stopped' as const, cores: 4, memGiB: 8, diskGiB: 128 },
   ],
 }
+
+/** The third cluster, "Cabin Lab": one small node, getting full. Shaped like REMOTE so the remote fixtures serve both. */
+export const CABIN = {
+  id: 'a9b8c7d6e5f', name: 'Cabin Lab', address: '10.0.60.10', port: 8006,
+  node: { node: 'cabin-pve', ip: '10.0.60.10', cores: 4, memGiB: 16, cpu: 0.31, mem: 0.68, gpu: null },
+  guests: [
+    { vmid: 200, name: 'cameras',    type: 'lxc' as const,  status: 'running' as const, cores: 2, memGiB: 4, diskGiB: 120 },
+    { vmid: 201, name: 'mqtt',       type: 'lxc' as const,  status: 'running' as const, cores: 1, memGiB: 1, diskGiB: 4 },
+    { vmid: 202, name: 'weather',    type: 'lxc' as const,  status: 'running' as const, cores: 1, memGiB: 1, diskGiB: 8 },
+    { vmid: 203, name: 'wireguard',  type: 'lxc' as const,  status: 'running' as const, cores: 1, memGiB: 1, diskGiB: 4 },
+    { vmid: 204, name: 'grafana',    type: 'lxc' as const,  status: 'running' as const, cores: 2, memGiB: 2, diskGiB: 16 },
+    { vmid: 205, name: 'old-router', type: 'qemu' as const, status: 'stopped' as const, cores: 2, memGiB: 2, diskGiB: 16 },
+  ],
+}
+export const remoteById = (id: string | null) => (id === CABIN.id ? CABIN : REMOTE)
