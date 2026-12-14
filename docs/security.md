@@ -185,17 +185,28 @@ the keyholder's memory, so what the key can do on the nodes is limited on the no
 **What the SSH key can do.** It is authorised on each node as `command="/usr/local/lib/hyperprox/maint-gate",from="<HyperProx's
 address>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. The address is the one the node sees HyperProx
 at, detected when the key is installed. Whatever is asked, the node runs only the gate, which runs a command only if it is,
-character for character, one of those scheduled node maintenance sends: the read-only facts, simulate, service, quorum,
-boot-id and Ceph state reads; `apt-get upgrade` with the held-package and Ceph start guards (never `dist-upgrade` or
-`full-upgrade`); the installed-versions check; the Ceph `noout` flag and OK-to-stop checks; HA node maintenance on or off for
-a node; `ha-manager set <guest> --state started`; and `systemctl reboot`. Anything else is refused (exit 126) and logged to
-the node's syslog as `hyperprox-maint-gate`. The allow-list (`maint-gate.json`) is built from the same code the update
-runner uses and must be root-owned and not writable by others.
+character for character, one of those scheduled maintenance sends:
 
-**What it cannot do.** Open a shell, run any other command, `dist-upgrade`, install or remove packages, change holds or the
-kernel pin, enter a guest (so guests are not updated while locked), forward ports, or connect from any other address. The
-Proxmox token cannot create guests, change users or permissions, roll back, or power anything. A node whose policy says
-`dist-upgrade` therefore is not upgraded by a locked run; sign in and run it from the Updates page. Setting: "Scheduled
+- On the node: the read-only facts, simulate, service, quorum, boot-id and Ceph state reads; `apt-get upgrade` with the
+  held-package and Ceph start guards; the installed-versions check; the Ceph `noout` flag and OK-to-stop checks; HA node
+  maintenance on or off; `ha-manager set <guest> --state started`; and `systemctl reboot`.
+- `apt-get dist-upgrade` (with the same guards), **only on a node whose policy file says so.** Each node has a root-owned
+  file, `/etc/hyperprox/maint-policy`, written by HyperProx at an admin unlock (never over the key), holding that node's
+  upgrade mode from `updates.yaml` (`upgrade` or `dist-upgrade`), the guests the policy excludes and the guests set to
+  `reboot: never`. A node whose file says `upgrade` (a kernel-pinned node, say) refuses `dist-upgrade`, and so does a node
+  with no file. `full-upgrade` is never allowed.
+- In a guest: `pct exec <id> -- bash -s` or `qm guest exec <id> ... -- bash`, but only with one of HyperProx's own fixed
+  guest scripts on stdin (the pending-updates check, `apt-get update`, `apt-get upgrade`, the reboot-required check, the
+  compose project list), compared whole; and `pct reboot <id>` / `qm reboot <id>`. The id must be digits only, must not be
+  on the policy's exclude list, and for a reboot must not be `reboot: never`.
+
+Anything else is refused (exit 126) and logged to the node's syslog as `hyperprox-maint-gate`. The allow-list
+(`maint-gate.json`) is built from the same code the update runner uses and must be root-owned and not writable by others.
+
+**What it cannot do.** Open a shell, run any other command, `full-upgrade`, install or remove packages, change holds or the
+kernel pin, run any other script in a guest or enter an excluded one, forward ports, or connect from any other address.
+Docker and compose image updates in guests, which need per-project scripts, are not covered while locked. The Proxmox
+token cannot create guests, change users or permissions, roll back, or power anything. Setting: "Scheduled
 maintenance runs while HyperProx is locked" (on by default; admin, confirmed, audited). Details in [updates.md](updates.md).
 
 ## The home Proxmox API's certificate

@@ -176,7 +176,7 @@ export interface ProvisionDeps {
   log?: (m: string) => void
 }
 
-const form = (o: Record<string, string | number>) => new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)])).toString()
+const form = (o: Record<string, string | number>) => new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)] as [string, string])).toString()
 
 /**
  * Create (or recreate) the role, the user, the token and its ACL, make the SSH key, seal it all. Idempotent: an existing

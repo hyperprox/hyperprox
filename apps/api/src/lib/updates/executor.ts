@@ -321,8 +321,6 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     },
 
     async guestExec(g, script, onLine, timeoutMs) {
-      // The scheduler key is gated to node maintenance (lib/scheduler-credential/gate.ts): nothing runs inside a guest with it.
-      if (currentScheduler()) throw new Error('Guests are not updated while HyperProx is locked: the scheduler key only does node maintenance. Sign in and update them from the Updates page.')
       // Home: a guest tagged hyperprox-ignore (read live from Proxmox) or on Remote access's "never look inside"
       // list is never entered, whichever feature asked (certificate deploy and plug-in app steps come only here).
       // Either unreadable: none is entered.
@@ -330,6 +328,17 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
         const why = await guestLeftAloneReason(pve, () => pve.fetchStrict<any[]>('/cluster/resources?type=vm'), { kind: g.type, vmid: g.vmid },
           { exclusions: opts.exclusions, guestTags: opts.guestTags })
         if (why) throw new GuestExcludedRefusal(g.name || String(g.vmid), why)
+      }
+      // A locked run: the scheduler key's gate on the node runs only known guest scripts for a guest the policy does not exclude
+      // (lib/scheduler-credential/gate.ts), so the script goes straight to the guest on stdin, not through a staged file.
+      if (currentScheduler() && !remote) {
+        const h = await hostFor(g.node), c = await credFor(g.node)
+        if (g.type === 'lxc') return execOnNode({ host: h, cred: c, command: `pct exec ${g.vmid} -- bash -s`, input: script, timeoutMs, onData: lineSplitter(onLine) })
+        const secs = Math.ceil((timeoutMs ?? 30 * 60_000) / 1000)
+        const r = await execOnNode({ host: h, cred: c, timeoutMs: (secs + 30) * 1000, command: `qm guest exec ${g.vmid} --timeout ${secs} --pass-stdin 1 -- bash`, input: script })
+        if (r.code !== 0) return r
+        try { const j = JSON.parse(r.output); const output = `${j['out-data'] ?? ''}${j['err-data'] ?? ''}`; lineSplitter(onLine)?.(output + '\n'); return { code: j.exited ? Number(j.exitcode ?? 0) : -1, output, timedOut: !j.exited } }
+        catch { return { code: -1, output: r.output, timedOut: false } }
       }
       const host = await hostFor(g.node)
       const cred = await credFor(g.node)

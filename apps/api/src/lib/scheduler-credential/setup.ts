@@ -10,6 +10,9 @@
 import { homePve } from '../pve-env'
 import { productionExecutor } from '../updates/executor'
 import { getSettings } from '../plugin-host'
+import { loadPolicy } from '../updates/policy'
+import { guestPolicy, nodePolicy } from '../updates/policy'
+import type { NodeMaintPolicy } from './gate'
 import { NODE_SERVICES_COMMAND } from '../updates/commands'
 import { authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
@@ -22,12 +25,30 @@ const plexCopy = async () => {
   return s.plex_url && s.plex_token ? { url: s.plex_url, token: s.plex_token } : undefined
 }
 
+/** This node's allowed upgrade mode and the guests to leave alone, from the policy file (updates.yaml). Written at unlock only. */
+export function nodeMaintPolicy(node: string): NodeMaintPolicy {
+  const load = loadPolicy()
+  if (!load.loaded) return { upgrade: 'upgrade', denyGuests: [], noReboot: [] }   // no policy: the strictest
+  const p = load.policy
+  const noReboot = Object.keys(p.guests).filter(k => /^\d+$/.test(k) && guestPolicy(p, Number(k)).reboot === 'never').map(Number)
+  return { upgrade: nodePolicy(p, node).upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', denyGuests: [...p.exclude], noReboot }
+}
+
+/** On an unlock when it is already set up: refresh each node's gate and policy file (never over the key). */
+export async function refreshNodePolicies(log: (m: string) => void = () => undefined): Promise<void> {
+  const exec = productionExecutor()
+  for (const n of (await exec.clusterStatus()).nodes.filter(x => x.online)) {
+    const r = await exec.nodeExec(n.name, installGateCommand(nodeMaintPolicy(n.name)), undefined, 60_000)
+    if (r.code !== 0) log(`[scheduler] could not refresh the maintenance policy on ${n.name}: ${r.output.slice(0, 120)}`)
+  }
+}
+
 export async function authorizeOnNodes(exec: ReturnType<typeof productionExecutor>, pub: string): Promise<void> {
   const st = await exec.clusterStatus()
   const online = st.nodes.filter(x => x.online)
   // Phase 1: the gate and its allow-list on every node, before any key can reach them.
   for (const n of online) {
-    const r = await exec.nodeExec(n.name, installGateCommand(), undefined, 60_000)
+    const r = await exec.nodeExec(n.name, installGateCommand(nodeMaintPolicy(n.name)), undefined, 60_000)
     if (r.code !== 0 || !/hp-gate-installed/.test(r.output)) throw new Error(`could not install the maintenance gate on ${n.name}: ${r.output.slice(0, 200)}`)
   }
   // Phase 2: the key, from the address the node sees HyperProx at (detected now, never configured or hard-coded).
@@ -66,7 +87,7 @@ export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => vo
     migrating = true
     void (async () => {
       try {
-        if (openBundle()) await refreshSealedPlex(plexCopy)
+        if (openBundle()) { await refreshSealedPlex(plexCopy); await refreshNodePolicies(m => log(m, 'warn')) }
         else await setUpSchedulerCredential(m => log(m))
       } catch (e: any) { log(`[scheduler] could not set up the scheduler credential: ${e?.message ?? e}`, 'warn') }
       finally { migrating = false }
