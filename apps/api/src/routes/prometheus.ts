@@ -120,7 +120,9 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
   fastify.get('/api/prometheus/nodes', async (req, reply) => {
     try {
       const queries = {
-        cpu:    '100 - (avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)',
+        // CPU busy leaves out iowait (waiting on a disk), the same as the NodeHighCPU alert; iowait is its own figure.
+        cpu:    '100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])))',
+        iowait: '100 * avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m]))',
         memory: '(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100',
         disk:   '(1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100',
         load:   'node_load1',

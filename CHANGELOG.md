@@ -21,6 +21,16 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — Restarts and disk waits are told straight
+### Fixed
+- **Updates**: a machine that still needs a restart no longer shows a green "Up to date". It shows **Restart waiting · Mon 09:00** when an automatic restart is scheduled, or **Restart needed** when none is, and its details say the same. Each has a **Restart now** button, with a confirmation.
+- The counts and the top line on Updates now say how many machines need a restart, instead of counting them as up to date.
+- **Processor very busy** no longer fires for a server that is only waiting on slow disks. The processor figure leaves out time spent waiting on disks, the same as the dashboard.
+- A typo in the Plex plug-in's description is gone.
+### New
+- A **Waiting on disk** alert for a server that spends most of its time waiting on its disks for 10 minutes, in plain words: programs are slow because storage is busy, not the processor. The node cards on Monitoring show a small "disk wait" figure when it matters.
+  - Technical: `NodeHighIOWait` in `config/prometheus/rules/cluster.yml`; `NodeHighCPU` and `/api/prometheus/nodes` subtract iowait.
+
 ## 2026-12-14 — Install a template or a TurnKey app from start to finish
 ### New
 - **Install** on a template card now walks you through the whole job: where it goes, the container itself, live progress, and a finished app you can open. No more download box that leaves you stranded.

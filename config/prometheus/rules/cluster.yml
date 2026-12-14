@@ -19,16 +19,29 @@ groups:
           title: "Server not reporting"
           plain: "HyperProx cannot read this server. It is off, or its monitoring (node_exporter) has stopped."
 
+      # CPU busy = time spent computing: it leaves out idle AND iowait (waiting on a disk), like the dashboard's node card.
+      # A box stuck on slow storage has a high load and a low CPU figure; that case is NodeHighIOWait below.
       - alert: NodeHighCPU
-        expr: 100 - (avg by(instance, node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
+        expr: 100 * (1 - avg by(instance, node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(instance, node) (rate(node_cpu_seconds_total{mode="iowait"}[5m]))) > 90
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "High CPU on {{ $labels.node }}"
-          description: "CPU on {{ $labels.node }} has been above 90% for 5 minutes (current: {{ $value | printf \"%.1f\" }}%)."
+          description: "CPU on {{ $labels.node }} (not counting time waiting on disks) has been above 90% for 5 minutes (current: {{ $value | printf \"%.1f\" }}%)."
           title: "Processor very busy"
           plain: "The processor has been more than 90% busy for 5 minutes (now {{ $value | printf \"%.0f\" }}%)."
+
+      - alert: NodeHighIOWait
+        expr: 100 * avg by(instance, node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])) > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Waiting on disk on {{ $labels.node }}"
+          description: "{{ $labels.node }} has spent more than 50% of its time waiting on its disks for 10 minutes (iowait: {{ $value | printf \"%.1f\" }}%)."
+          title: "Waiting on disk"
+          plain: "{{ $labels.node }} is waiting on its disks (iowait {{ $value | printf \"%.0f\" }}% for 10 min). Programs are slow because storage is busy, not the processor."
 
       - alert: NodeHighMemory
         expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 90

@@ -1,5 +1,6 @@
 'use client'
 
+import { diskWaitText } from '@/lib/disk-wait'
 import { useEffect, useState, useCallback } from 'react'
 import { PluginCards } from '@/components/plugins/PluginCards'
 import { WebsitesPanel, fetchSiteAlerts, siteAlertAsMonitoringAlert } from '@/components/sites/metrics/WebsitesPanel'
@@ -25,6 +26,8 @@ interface Alert {
 interface NodeStat {
   node: string
   cpu: number
+  /** Share of time waiting on disks (not counted in cpu). */
+  iowait?: number
   memory: number
   disk: number
   load: number
@@ -198,7 +201,7 @@ export default function MonitoringPage() {
       const end   = Math.floor(Date.now() / 1000)
       const start = end - 3600
       const res = await fetch(
-        `/api/prometheus/range?q=${encodeURIComponent('100 - (avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)')}&start=${start}&end=${end}&step=60`
+        `/api/prometheus/range?q=${encodeURIComponent('100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])))')}&start=${start}&end=${end}&step=60`
       )
       const json = await res.json()
       if (!json.success) return
@@ -279,7 +282,7 @@ export default function MonitoringPage() {
             {sortedNodes.length === 0 ? <p className={styles.empty}>{loading ? 'Loading…' : 'No node metrics yet.'}</p> : (
               <NodeTiles label="Node metrics">
                 {sortedNodes.map(n => (
-                  <NodeTile key={n.node} name={n.node} cpu={n.cpu || 0} mem={n.memory || 0} sub={`disk ${(n.disk || 0).toFixed(1)}% · load ${(n.load || 0).toFixed(2)}`}>
+                  <NodeTile key={n.node} name={n.node} cpu={n.cpu || 0} mem={n.memory || 0} sub={`disk ${(n.disk || 0).toFixed(1)}% · load ${(n.load || 0).toFixed(2)}${diskWaitText(n.iowait)}`}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
                       <Spark data={history[n.node] || []} max={100} />
                       <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>CPU, last hour</span>
