@@ -18,7 +18,7 @@ import { auditBy } from '../lib/http/request-actor'
 import { VM_SHRINK_LINE } from '../lib/guest-shrink'
 import { DiskRefusal, diskKeyOk, growDisk, readDisks, type GuestRef } from '../lib/guest-disk'
 import type { GuestPve } from '../lib/guest-config/service'
-import { SHRINK_LINE, acceptShrink, keepLonger, keptJobFor, recoverJobs, sweepKept, activeJobFor, jobById, planShrink, startShrink, undoShrink, type ShrinkJob } from '../lib/guest-shrink'
+import { SHRINK_LINE, acceptShrink, keepLonger, keptJobFor, withGuestLock, recoverJobs, sweepKept, jobById, planShrink, startShrink, undoShrink, type ShrinkJob } from '../lib/guest-shrink'
 import { parseSize } from '../lib/guest-disk'
 import { isUnlocked } from '../lib/vault/state'
 import { publish } from '../lib/notify'
@@ -30,7 +30,7 @@ export interface GuestDiskDeps {
 }
 
 /** A job as the page sees it: the steps, the state, and whether the backup is still there. */
-const view = (j: ShrinkJob) => ({ id: j.id, guest: j.guest, disk: j.disk, fromGiB: j.fromGiB, toGiB: j.toGiB, steps: j.steps, state: j.state, message: j.message, note: j.note, hasBackup: !!j.backup, expiresAt: j.expiresAt })
+const view = (j: ShrinkJob) => ({ id: j.id, guest: j.guest, disk: j.disk, fromGiB: j.fromGiB, toGiB: j.toGiB, steps: j.steps, state: j.state, message: j.message, note: j.note, hasBackup: !!j.backup || !!j.safetyBackup, warning: j.warning, expiresAt: j.expiresAt })
 
 const STATUS = { bad_request: 400, refused: 422, not_found: 404, no_room: 422 } as const
 
@@ -81,7 +81,6 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
         if (!diskKeyOk('lxc', b.disk)) throw new DiskRefusal('Name rootfs or a mount point such as mp0.', 'bad_request')
         const size = parseSize(b.size)
         if (size.add) throw new DiskRefusal('Give the size the disk should become, like 6G.', 'bad_request')
-        if (activeJobFor(ok.g)) throw new DiskRefusal('A change to this container is already running.')
         const plan = await planShrink(d.pve(), ok.g, b.disk, size.gib)
         return { success: true, data: view(startShrink({ pve: d.pve(), audit: d.audit }, ok.g, plan, ok.session.email)), line: SHRINK_LINE }
       } catch (e) { return fail(reply, e) }
@@ -113,7 +112,7 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
       const b = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {}
       try {
         const d = deps()
-        return { success: true, data: await growDisk(d.pve(), ok.g, b, d.audit, auditBy(ok.session.email)) }
+        return { success: true, data: await withGuestLock(ok.g, () => growDisk(d.pve(), ok.g, b, d.audit, auditBy(ok.session.email))) }
       } catch (e) { return fail(reply, e) }
     })
   }
@@ -125,11 +124,11 @@ export const guestDiskRoutes: FastifyPluginAsync = async (fastify) => {
   // A restart mid-shrink must never leave a container down: finish or undo it as soon as Proxmox can be asked (the
   // token is in the vault, so until it is unlocked this retries each minute). The same timer runs the 7-day clean-up.
   const deps = { pve: livePveAdapter(), audit: prismaAudit(db) }
-  let recovered = false
+  let recovered = false, nextTry = 0, tries = 0
   const tick = async () => {
     if (!isUnlocked()) return
     try {
-      if (!recovered) recovered = await recoverJobs(deps)
+      if (!recovered && Date.now() >= nextTry) { recovered = await recoverJobs(deps); if (!recovered) nextTry = Date.now() + Math.min(600_000, 60_000 * 2 ** Math.min(tries++, 4)) }
       if (recovered) await sweepKept(deps, (j, days) => publish({ type: 'jobs.disk.backup-expiring', severity: 'info', title: `The backup kept from shrinking container ${j.guest.vmid} goes in ${days} day`, lines: ['Open the guest’s Resize disk to keep it longer, undo the shrink, or confirm it looks good.'], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.guest.vmid) }, fingerprint: `shrink-expiry:${j.id}:${j.expiresAt}` }))
     } catch (err: any) { fastify.log.warn({ err: err?.message }, '[guest-disk] shrink job check failed') }
   }
