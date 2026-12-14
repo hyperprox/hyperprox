@@ -20,10 +20,10 @@
 .acceptBtn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .acceptBtn:disabled { opacity: .6; cursor: default; }
 .acceptBtn:focus-visible, .acceptLink:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.acceptLink { font: 500 .72rem var(--font-mono); color: var(--accent); text-decoration: none; letter-spacing: .04em; min-height: 32px; display: inline-flex; align-items: center; }
+.acceptLink { background: none; border: 0; padding: 0; cursor: pointer; font: 500 .72rem var(--font-mono); color: var(--accent); text-decoration: none; letter-spacing: .04em; min-height: 32px; display: inline-flex; align-items: center; }
 .acceptLink:hover { text-decoration: underline; text-underline-offset: 3px; }
 .acceptErr { display: block; margin-top: 8px; font: 500 .74rem var(--font-body); color: var(--crit-2); }
-.acceptedMark { grid-row: 4; font: 600 .56rem var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 6px; line-height: 1.1rem; font-style: normal; background: transparent; }
+.acceptedMark { white-space: nowrap; grid-row: 4; font: 600 .56rem var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 6px; line-height: 1.1rem; font-style: normal; background: transparent; }
 button.acceptedMark { cursor: pointer; }
 button.acceptedMark:hover { color: var(--accent); border-color: var(--accent); }
 button.acceptedMark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -64,6 +64,16 @@ a.node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ── what is happening ── */
 .events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.eventRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.rowAccept { min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-soft); font: 600 .7rem var(--font-body); cursor: pointer; white-space: nowrap; }
+.rowAccept:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.rowAccept:disabled { opacity: .6; cursor: default; }
+.rowAccept:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acceptedBox { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: .82rem; color: var(--text-muted); }
+.acceptedBox summary { cursor: pointer; font: 500 .72rem var(--font-mono); letter-spacing: .06em; color: var(--accent); min-height: 30px; display: flex; align-items: center; }
+.acceptedBox ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.acceptedBox li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 8px; }
+.acceptedBox li span { min-width: 0; overflow-wrap: anywhere; }
 .event { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 8px; border-radius: 9px; color: var(--text-soft); text-decoration: none; font-size: .88rem; }
 a.event:hover { background: var(--hover); }
 .event svg { width: 18px; height: 18px; }

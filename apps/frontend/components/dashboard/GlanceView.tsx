@@ -5,10 +5,11 @@
 // remote cluster's (components/clusters/RemoteDashboard.tsx) both draw it.
 
 import { summarizeStorage, serviceState, formatBinaryPair, type ServiceState } from '@/components/dashboard/summaries'
-import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, ReadStamp, useNodeHistory, useNow, useScoped, glance as gl } from '@/components/dashboard/Glance'
+import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, ReadStamp, type AcceptedRow, useNodeHistory, useNow, useScoped, glance as gl } from '@/components/dashboard/Glance'
 import { clusterHealth, liveEvents, storageRows } from '@/lib/dashboard-glance'
 import { storageCode, STORAGE_WARN_PCT } from '@/lib/storage-accept'
 import { buildAttention } from '@/components/dashboard/attention'
+import { useState } from 'react'
 import { Panel as KitPanel } from '@/components/visual/kit'
 import type { Accepted } from '@/lib/accepted-warnings'
 import type { GPUInfoFull } from '@/components/dashboard/GpuCard'
@@ -65,6 +66,12 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
     storages: rows.map(r => ({ name: r.name, pct: r.pct, accepted: r.accepted })), acceptedOther: items.filter(x => x.accepted).length, events })
   // Storages that raise the verdict and can be accepted as full on purpose (the ones already accepted are marked on their rings).
   const acceptable = acceptor ? rows.filter(r => r.pct >= STORAGE_WARN_PCT && !r.accepted).map(r => ({ name: r.name, pct: r.pct })) : []
+  // What the owner accepted and that still applies: accepted rows, and accepted storages that would otherwise be warnings.
+  const acceptedRows: AcceptedRow[] = [
+    ...items.filter(x => x.accepted && x.code).map(x => ({ code: x.code!, label: x.title.replace(/^Ceph: /, '') })),
+    ...rows.filter(r => r.accepted && r.pct >= STORAGE_WARN_PCT).map(r => ({ code: storageCode(r.name), label: `${r.name} ${r.pct}% full` })),
+  ]
+  const [acceptedOpen, setAcceptedOpen] = useState(false)
   const running = fast.vms.filter(v => v.status === 'running').length
   const perNode = [...fast.nodes].sort((a, b) => a.node.localeCompare(b.node)).map(n => {
     const mine = fast.vms.filter(v => v.node === n.node)
@@ -77,7 +84,7 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
         <div className={gl.heroWrap}><div className={gl.hero}>
           <Verdict name={clusterLabel || 'Cluster'} level={health.level} word={health.word} reasons={health.reasons}
             nodes={{ online, total: fast.nodes.length }} guests={{ running, total: fast.vms.length }}
-            accepted={health.accepted} acceptError={acceptor?.error}
+            accepted={acceptedRows.length} onSeeAccepted={() => { setAcceptedOpen(true); document.getElementById('dash-accepted')?.scrollIntoView({ block: 'center' }) }} acceptError={acceptor?.error}
             onAccept={acceptor && acceptable.length ? { items: acceptable, busy: acceptor.busy, run: n => void acceptor.accept(storageCode(n)) } : undefined} />
           <div className={gl.dials}>
             <Dial label="CPU" pct={fast.cluster.cpu_pct} caption={`${(fast.cluster.cpu_used ?? 0).toFixed(1)} of ${fast.cluster.cpu_total} cores`} />
@@ -89,7 +96,8 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
       <NodesPanel nodes={perNode} history={history} now={now} />
       <div className={gl.pair}>
         <StorageRings rows={rows} onUnaccept={acceptor ? n => void acceptor.unaccept(storageCode(n)) : undefined} at={lastSync?.getTime() ?? null} now={now} />
-        <HappeningPanel events={events} now={now} loading={alerts === null && !alertsDown}
+        <HappeningPanel events={events} acceptedRows={acceptedRows} open={acceptedOpen} onOpen={setAcceptedOpen}
+          controls={acceptor ? { accept: c => void acceptor.accept(c), unaccept: c => void acceptor.unaccept(c), busy: acceptor.busy } : undefined} now={now} loading={alerts === null && !alertsDown}
           note={alertsDown ? 'Alerts could not be read: Prometheus is not answering.' : null} />
       </div>
     </div>

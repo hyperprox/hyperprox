@@ -20,3 +20,22 @@ export function isAcceptedFullAlert(a: { name?: string; summary?: string }, acce
   const m = /^(.+?) is \d+% full/.exec(a.summary ?? '')
   return !!m && storageAccepted(m[1], accepted)
 }
+
+/** The accepted-warnings code for a Prometheus alert by name ("NodeHighCPU" is ALERT_NODE_HIGH_CPU); every node's copy of it is accepted together. */
+export function alertCode(name: string): string {
+  return ('ALERT_' + name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toUpperCase().replace(/[^A-Z0-9]+/g, '_')).replace(/_+$/, '').slice(0, 64)
+}
+
+/** The storage an "X is N% full" pool alert is about, as its accepted-warnings code; null for any other alert. */
+export function fullAlertCode(a: { name?: string; summary?: string }): string | null {
+  if (a.name !== 'CephPoolHighUsage') return null
+  const m = /^(.+?) is \d+% full/.exec(a.summary ?? '')
+  return m ? storageCode(m[1]) : null
+}
+
+/** An alert the owner accepted: the pool alert through its storage, any other through its own name. */
+export function isAcceptedAlert(a: { name?: string; summary?: string }, accepted: AcceptedMap): boolean {
+  if (!accepted) return false
+  const full = fullAlertCode(a)
+  return !!accepted[full ?? alertCode(a.name ?? '')]
+}

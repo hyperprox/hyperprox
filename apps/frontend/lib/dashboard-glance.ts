@@ -87,13 +87,13 @@ export function clusterHealth(i: HealthInput): { level: Level; word: string; rea
 
 // ── what is happening ────────────────────────────────────────────────────────
 
-export interface EventRow { key: string; tone: 'warn' | 'bad'; title: string; at: number | null; href?: string }
+export interface EventRow { key: string; tone: 'warn' | 'bad'; title: string; at: number | null; href?: string; /** What accepts this row, when it can be accepted. */ code?: string }
 
 /** Live events only: problems and warnings. Accepted warnings (tone "off") and notes are never listed. */
 export function liveEvents(items: AttnItem[]): EventRow[] {
   return items.filter(x => (x.tone === 'bad' || x.tone === 'warn') && !x.accepted)
     .sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'bad' ? -1 : 1))
-    .map(x => ({ key: x.key, tone: x.tone as 'warn' | 'bad', title: x.title, at: x.at ? Date.parse(x.at) || null : null, href: x.href }))
+    .map(x => ({ key: x.key, tone: x.tone as 'warn' | 'bad', title: x.title, at: x.at ? Date.parse(x.at) || null : null, href: x.href, code: x.code }))
 }
 
 /** "3 min ago". Null (a reading of now, with no start time) is "now". */

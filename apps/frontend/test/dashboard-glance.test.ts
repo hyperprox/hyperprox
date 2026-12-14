@@ -147,3 +147,23 @@ test('an accepted storage does not raise the verdict, and is counted as accepted
   assert.equal(buildAttention({ ...input, accepted: acc }).length, 0)
   assert.equal(storageRows([{ storage: 'media-hdd', node: 'n', total: 100, used: 82, active: 1, enabled: 1, shared: 1, type: 'cephfs' }], acc)[0].accepted, true)
 })
+
+test('every warning row can be accepted by its own code, and an accepted one leaves the list but is counted', async () => {
+  const { alertCode, isAcceptedAlert } = await import('../lib/storage-accept')
+  const { buildAttention } = await import('../components/dashboard/attention')
+  assert.equal(alertCode('NodeHighCPU'), 'ALERT_NODE_HIGH_CPU')
+  assert.equal(alertCode('CephHealthWarning'), 'ALERT_CEPH_HEALTH_WARNING')
+  const ceph = { status: 'HEALTH_WARN', checks: { BLUESTORE_SLOW_OP_ALERT: { summary: { message: 'slow ops' } }, POOL_NO_REDUNDANCY: { summary: { message: 'no replicas' } } } }
+  const cpu = { name: 'NodeHighCPU', severity: 'warning', state: 'firing', node: 'n1', summary: 'High CPU on n1' }
+  const input = { nodes: [], quorate: true, ceph, storagePct: null, ha: [], unreachable: [], alerts: [cpu] }
+  const all = buildAttention(input)
+  const rows = liveEvents(all)
+  assert.deepEqual(rows.map(r => r.code).sort(), ['ALERT_NODE_HIGH_CPU', 'BLUESTORE_SLOW_OP_ALERT', 'POOL_NO_REDUNDANCY'])
+  const acc = { ALERT_NODE_HIGH_CPU: { by: 'o' }, BLUESTORE_SLOW_OP_ALERT: { by: 'o' }, POOL_NO_REDUNDANCY: { by: 'o' } }
+  const after = buildAttention({ ...input, accepted: acc })
+  assert.equal(liveEvents(after).length, 0)
+  assert.equal(after.filter(x => x.accepted).length, 3)
+  assert.equal(clusterHealth({ nodesOnline: 1, nodesTotal: 1, quorate: true, cpuPct: 10, memPct: 10, storagePct: null, events: liveEvents(after) }).level, 'good')
+  assert.equal(isAcceptedAlert(cpu, acc), true)
+  assert.equal(isAcceptedAlert(cpu, {}), false)
+})
