@@ -5,10 +5,10 @@
 // remote cluster's (components/clusters/RemoteDashboard.tsx) both draw it.
 
 import { summarizeStorage, serviceState, formatBinaryPair, type ServiceState } from '@/components/dashboard/summaries'
-import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, useNodeHistory, useNow, useScoped, glance as gl } from '@/components/dashboard/Glance'
+import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, ReadStamp, useNodeHistory, useNow, useScoped, glance as gl } from '@/components/dashboard/Glance'
 import { clusterHealth, liveEvents, storageRows } from '@/lib/dashboard-glance'
 import { buildAttention } from '@/components/dashboard/attention'
-import { Panel as KitPanel, Cols } from '@/components/visual/kit'
+import { Panel as KitPanel } from '@/components/visual/kit'
 import type { Accepted } from '@/lib/accepted-warnings'
 import type { GPUInfoFull } from '@/components/dashboard/GpuCard'
 import type { NodeGPUStatus } from '@/lib/gpu-card'
@@ -56,7 +56,7 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
   // A link in the list stays on the cluster being looked at.
   const events = liveEvents(buildAttention(attentionInputOf(fast, slow, alerts, accepted))).map(e => (e.href ? { ...e, href: to(e.href) } : e))
   const health = clusterHealth({ nodesOnline: online, nodesTotal: fast.nodes.length, quorate: quorum ? !!quorum.quorate : null,
-    cpuPct: fast.cluster.cpu_pct, memPct: fast.cluster.mem_pct, storagePct: stor.total > 0 ? stor.fullest?.pct ?? stor.pct : null, events })
+    cpuPct: fast.cluster.cpu_pct, memPct: fast.cluster.mem_pct, storagePct: stor.total > 0 ? stor.fullest?.pct ?? stor.pct : null, fullest: stor.total > 0 ? stor.fullest : null, events })
   const running = fast.vms.filter(v => v.status === 'running').length
   const perNode = [...fast.nodes].sort((a, b) => a.node.localeCompare(b.node)).map(n => {
     const mine = fast.vms.filter(v => v.node === n.node)
@@ -65,8 +65,8 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
   })
   return (
     <div className={gl.stack}>
-      <KitPanel title={clusterLabel || 'Your cluster'} sub={lastSync ? `read ${lastSync.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : undefined}>
-        <div className={gl.hero}>
+      <KitPanel title={clusterLabel || 'Your cluster'} sub={<ReadStamp at={lastSync?.getTime() ?? null} now={now} />}>
+        <div className={gl.heroWrap}><div className={gl.hero}>
           <Verdict name={clusterLabel || 'Cluster'} level={health.level} word={health.word} reasons={health.reasons}
             nodes={{ online, total: fast.nodes.length }} guests={{ running, total: fast.vms.length }} />
           <div className={gl.dials}>
@@ -74,14 +74,14 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
             <Dial label="Memory" pct={fast.cluster.mem_pct} caption={formatBinaryPair(fast.cluster.mem_used, fast.cluster.mem_total)} />
             <Dial label="Storage" pct={storagePct} caption={stor.total > 0 ? formatBinaryPair(stor.used, stor.total) : formatBinaryPair(fast.cluster.disk_used, fast.cluster.disk_total)} />
           </div>
-        </div>
+        </div></div>
       </KitPanel>
       <NodesPanel nodes={perNode} history={history} now={now} />
-      <Cols>
+      <div className={gl.pair}>
         <StorageRings rows={storageRows(fast.storage)} at={lastSync?.getTime() ?? null} now={now} />
         <HappeningPanel events={events} now={now} loading={alerts === null && !alertsDown}
           note={alertsDown ? 'Alerts could not be read: Prometheus is not answering.' : null} />
-      </Cols>
+      </div>
     </div>
   )
 }

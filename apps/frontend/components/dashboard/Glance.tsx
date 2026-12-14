@@ -47,7 +47,7 @@ export function Dial({ label, pct, caption }: { label: string; pct: number; capt
   const v = Math.max(0, Math.min(100, Math.round(pct)))
   return (
     <div className={g.dial}>
-      <RingGauge value={v / 100} size={96} stroke={9} sweep={0.75} color={LEVEL_COLOR[levelOf(v)]} text={`${v}%`} label={label} compact />
+      <div className={g.dialRing}><RingGauge value={v / 100} size={108} stroke={10} sweep={0.75} color={LEVEL_COLOR[levelOf(v)]} text={`${v}%`} label={label} compact /></div>
       <strong>{label}</strong>
       <span>{caption}</span>
     </div>
@@ -127,8 +127,8 @@ export function NodeGrid({ nodes, history }: { nodes: NodeTileData[]; history: N
               </span>
               {n.online ? (
                 <>
-                  <span className={g.metric} title={`CPU now ${Math.round(n.cpuPct)}%`}>CPU<span className={g.spark} aria-hidden><Sparkline data={cpuH} color={LEVEL_COLOR[levelOf(n.cpuPct)]} width={120} height={22} baseline="zero" /></span><b>{Math.round(n.cpuPct)}%</b></span>
-                  <span className={g.metric} title={`Memory now ${Math.round(n.memPct)}%`}>RAM<span className={g.spark} aria-hidden><Sparkline data={memH} color={LEVEL_COLOR[levelOf(n.memPct)]} width={120} height={22} baseline="zero" /></span><b>{Math.round(n.memPct)}%</b></span>
+                  <span className={g.metric} title={`CPU now ${Math.round(n.cpuPct)}%`}>CPU<span className={g.spark} aria-hidden><Sparkline data={cpuH} color={LEVEL_COLOR[levelOf(n.cpuPct)]} width={160} height={32} range={[0, 100]} guides /></span><b>{Math.round(n.cpuPct)}%</b></span>
+                  <span className={g.metric} title={`Memory now ${Math.round(n.memPct)}%`}>RAM<span className={g.spark} aria-hidden><Sparkline data={memH} color={LEVEL_COLOR[levelOf(n.memPct)]} width={160} height={32} range={[0, 100]} guides /></span><b>{Math.round(n.memPct)}%</b></span>
                 </>
               ) : <span className={g.nodeOff}>Not answering</span>}
               <span className={g.nodeFoot}>{n.running} of {n.total} guest{n.total === 1 ? '' : 's'} running</span>
@@ -161,7 +161,7 @@ export function StorageRings({ rows, at, now }: { rows: StorageRow[]; at: number
           {rows.map(r => (
             <li key={r.key} className={g.ringItem} title={r.note}>
               <RingGauge value={r.pct / 100} size={68} stroke={7} color={LEVEL_COLOR[levelOf(r.pct)]} text={`${r.pct}%`} label={`${r.name} used`} compact />
-              <b>{r.name}</b>
+              <b title={r.name}>{r.name}</b>
               <small>{formatBinaryPair(r.used, r.total)}</small>
             </li>
           ))}
@@ -194,6 +194,7 @@ export function HappeningPanel({ events, now, loading, note, max = 5 }: { events
         </ul>
       )}
       {events.length > max && <p className={g.more}>and {events.length - max} more in Monitoring.</p>}
+      {events.length > 0 && !loading && <p className={g.calm}>{OK_ICON}<span>Nothing else going on.</span></p>}
       {note && <p className={g.more}>{note}</p>}
     </Panel>
   )

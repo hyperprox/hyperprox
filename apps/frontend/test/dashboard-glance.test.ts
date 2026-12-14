@@ -119,3 +119,9 @@ test('bell: Prometheus\'s whole-cluster Ceph alert goes too when every Ceph chec
   assert.equal(withoutAcceptedCephAlert(prom, ceph, { A: {} })!.length, 2)
   assert.equal(withoutAcceptedCephAlert(null, ceph, {}), null)
 })
+
+test('the verdict says which storage is filling up', () => {
+  const base = { nodesOnline: 5, nodesTotal: 5, quorate: true, cpuPct: 20, memPct: 40, storagePct: 82, events: [{ tone: 'warn' as const }] }
+  assert.deepEqual(clusterHealth({ ...base, fullest: { name: 'media-hdd', pct: 82 } }).reasons, ['media-hdd 82% full', '1 warning'])
+  assert.deepEqual(clusterHealth(base).reasons, ['storage filling up', '1 warning'])
+})

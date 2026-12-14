@@ -10,6 +10,8 @@ import { clusterPower }  from '../lib/power'
 import { ProxmoxClient } from '../lib/proxmox-client'
 import { prometheusBase } from '../lib/service-health'
 import { sendFailure } from '../lib/failure'
+import { livePve } from '../lib/pve-env'
+import { withCephMon } from '../lib/ceph'
 
 // Prometheus listens on 127.0.0.1 only; this used to be HOST_IP, which it no longer answers on.
 const PROMETHEUS = prometheusBase()
@@ -23,6 +25,31 @@ export function alertNode(labels: Record<string, string> | undefined): string {
   return labels.node || labels.instance || ''
 }
 
+/**
+ * Ceph's own alert names a pool by number ("CEPH pool 13 is 82.1% full"), which means nothing to a person. With the
+ * pool list in hand the number becomes the name ("media-hdd is 82% full"). Anything that is not a pool alert, or a
+ * pool that is not in the list, is returned unchanged.
+ */
+export function namePoolText(text: string, labels: Record<string, string> | undefined, pools: Array<{ pool?: number; pool_name?: string }>): string {
+  if (!text) return text
+  const nameOf = (id: string | number) => pools.find(p => String(p.pool) === String(id))?.pool_name
+  return text.replace(/\b(?:CEPH|Ceph) pool (\d+) is (\d+(?:\.\d+)?)% full/g, (whole, id, pct) => {
+    const name = nameOf(labels?.pool_id ?? id)
+    return name ? `${name} is ${Math.round(Number(pct))}% full` : whole
+  })
+}
+
+let poolCache: { at: number; pools: Array<{ pool?: number; pool_name?: string }> } | null = null
+async function cephPools(): Promise<Array<{ pool?: number; pool_name?: string }>> {
+  if (poolCache && Date.now() - poolCache.at < 60_000) return poolCache.pools
+  try {
+    const pve = livePve()
+    const pools = await withCephMon(pve, n => pve.getCephPools(n))
+    poolCache = { at: Date.now(), pools: Array.isArray(pools) ? pools : [] }
+  } catch { poolCache = { at: Date.now(), pools: [] } }   // no Ceph, or it did not answer: the number stays
+  return poolCache.pools
+}
+
 export async function prometheusRoutes(fastify: FastifyInstance) {
 
   // -------------------------------------------------------------------------
@@ -33,14 +60,15 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
       const { data } = await axios.get(`${PROMETHEUS}/api/v1/alerts`, { timeout: 5000 })
       const alerts = data?.data?.alerts || []
 
+      const pools = alerts.some((a: any) => /pool \d+/i.test(a.annotations?.summary ?? '')) ? await cephPools() : []
       // Map to clean format
       const mapped = alerts.map((a: any) => ({
         name:        a.labels?.alertname || 'Unknown',
         severity:    a.labels?.severity  || 'info',
         state:       a.state,
         node:        alertNode(a.labels),
-        summary:     a.annotations?.summary     || '',
-        description: a.annotations?.description || '',
+        summary:     namePoolText(a.annotations?.summary || '', a.labels, pools),
+        description: namePoolText(a.annotations?.description || '', a.labels, pools),
         firedAt:     a.activeAt,
       }))
 

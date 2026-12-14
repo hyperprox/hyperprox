@@ -96,7 +96,7 @@
 .panelTitle { margin: 0 0 12px; font: 700 1.05rem var(--font-display); letter-spacing: .12em; text-transform: uppercase; color: var(--text-soft);
   display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .panelTitle small { font: 500 .68rem var(--font-mono); letter-spacing: .08em; color: var(--text-muted); }
-.panelLink { margin-left: auto; font: 500 .7rem var(--font-mono); color: var(--hx-accent); text-decoration: none; letter-spacing: .06em; text-transform: uppercase;
+.panelLink { margin-left: auto; white-space: nowrap; font: 500 .7rem var(--font-mono); color: var(--hx-accent); text-decoration: none; letter-spacing: .06em; text-transform: uppercase;
   min-height: 32px; display: inline-flex; align-items: center; padding: 0 2px; border-radius: 6px; }
 .panelLink:hover { text-decoration: underline; text-underline-offset: 3px; }
 .panelActs { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; letter-spacing: normal; text-transform: none; }

@@ -47,6 +47,8 @@ export interface HealthInput {
   nodesOnline: number; nodesTotal: number
   quorate: boolean | null
   cpuPct: number; memPct: number; storagePct: number | null
+  /** The fullest storage, so the reason can say which one. */
+  fullest?: { name: string; pct: number } | null
   /** The events listed under "What's happening" (accepted warnings are not among them). */
   events: Array<{ tone: 'warn' | 'bad' }>
 }
@@ -56,8 +58,9 @@ export function clusterHealth(i: HealthInput): { level: Level; word: string; rea
   const bad: string[] = [], warn: string[] = []
   if (i.nodesOnline < i.nodesTotal) bad.push(`${i.nodesTotal - i.nodesOnline} node${i.nodesTotal - i.nodesOnline === 1 ? '' : 's'} offline`)
   if (i.quorate === false) bad.push('no quorum')
-  if (i.storagePct !== null && i.storagePct >= 90) bad.push('storage almost full')
-  else if (i.storagePct !== null && i.storagePct >= 80) warn.push('storage filling up')
+  const which = i.fullest ? `${i.fullest.name} ${i.fullest.pct}% full` : null
+  if (i.storagePct !== null && i.storagePct >= 90) bad.push(which ?? 'storage almost full')
+  else if (i.storagePct !== null && i.storagePct >= 80) warn.push(which ?? 'storage filling up')
   if (i.cpuPct >= 90) warn.push('CPU is busy')
   if (i.memPct >= 90) warn.push('memory is nearly used')
   const badEv = i.events.filter(e => e.tone === 'bad').length, warnEv = i.events.length - badEv
