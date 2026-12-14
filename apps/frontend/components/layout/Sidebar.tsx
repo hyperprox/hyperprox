@@ -19,7 +19,7 @@ import { NAV, isActive, type NavItem } from './nav'
 import { useSession } from '@/lib/session'
 import { navHasMoreBelow } from '@/lib/nav-scroll'
 import { useMenuPlugins } from '@/lib/menu-plugins'
-import { parseFolds, isOpen, toggleFold, openSection, sectionOf, foldKey, railKey, drawerKey, trapTab, type Folds } from '@/lib/shell-nav'
+import { parseFolds, isOpen, toggleFold, openSection, sectionOf, foldKey, railKey, drawerKey, trapTab, reachable, drawerOwnsKey, OPEN_SECTION_EVENT, type Folds } from '@/lib/shell-nav'
 import s from './shell.module.css'
 
 const PLUGIN_SECTION = 'plugins'
@@ -53,6 +53,13 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
     setFolds(prev => { const next = openSection(prev, active); if (next !== prev) { try { localStorage.setItem(foldKey(email), JSON.stringify(next)) } catch { /* private mode */ } } return next })
   }, [active, email])
 
+  // The demo tour points at links inside folded sections: it asks for the section to open (not remembered).
+  useEffect(() => {
+    const onOpen = (e: Event) => { const id = String((e as CustomEvent<string>).detail ?? ''); if (id) setFolds(prev => openSection(prev, id)) }
+    window.addEventListener(OPEN_SECTION_EVENT, onOpen)
+    return () => window.removeEventListener(OPEN_SECTION_EVENT, onOpen)
+  }, [])
+
   // A page chosen in the drawer ends the drawer's job.
   useEffect(() => { onClose() }, [pathname]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -60,9 +67,13 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
   useEffect(() => {
     if (!open) return
     const back = menuBtn.current
-    const focusable = () => Array.from(railRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])') ?? []).filter(el => !el.closest('[hidden]'))
+    const rail = railRef.current
+    const focusable = () => reachable(Array.from(rail?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])') ?? []))
     focusable()[0]?.focus()
     const onKey = (e: KeyboardEvent) => {
+      // Another dialog (the palette, a confirmation) has the keyboard: leave its keys alone.
+      const act = document.activeElement
+      if (!drawerOwnsKey(e, !!act && !rail?.contains(act) && !!act.closest('[aria-modal="true"]'))) return
       if (drawerKey(e.key, true) === 'close') { onClose(); return }
       if (e.key !== 'Tab') return
       const els = focusable()

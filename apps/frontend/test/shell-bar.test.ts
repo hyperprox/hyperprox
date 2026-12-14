@@ -2,7 +2,7 @@
 // /api/prometheus/alerts) and which plug-ins the menu and the palette list (lib/menu-plugins-pure.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { alertSummary, type BellAlert } from '../lib/shell-alerts'
+import { alertSummary, mergeAlerts, type BellAlert } from '../lib/shell-alerts'
 import { menuPlugins } from '../lib/menu-plugins-pure'
 
 // The same fields the API's /api/prometheus/alerts route sends (name, severity, state, node, summary, firedAt).
@@ -40,4 +40,25 @@ test('built-in plug-ins come first by name, then local ones; only set-up ones ar
     ['Zeta', '/plugins/zeta', true, false],
     ['Mine', '/plugins/local/mine', true, true],
   ])
+})
+
+test('the bell counts what Monitoring counts: Prometheus, website and Ceph alerts, accepted checks left out', () => {
+  const ceph = { health: { status: 'HEALTH_WARN', checks: { OSD_SLOW_OPS: { severity: 'HEALTH_WARN', summary: { message: 'slow' } }, POOL_NO_REDUNDANCY: { severity: 'HEALTH_WARN' } } } }
+  const prom = [A('NodeDown', 'critical'), A('CephHealthWarning', 'warning'), A('Pending', 'warning', 'pending')]
+  const site = [A('Website: down', 'critical')]
+  const merged = mergeAlerts(prom, site, ceph, { POOL_NO_REDUNDANCY: { by: 'x' } })!
+  // The Monitoring page's own count: alerts.filter(a => a.state === 'firing').length over the same merged list.
+  const monitoringFiring = merged.filter(a => a.state === 'firing').length
+  assert.equal(alertSummary(merged).count, monitoringFiring)
+  assert.equal(monitoringFiring, 3, 'NodeDown + the website + one Ceph check (the whole-cluster Ceph alert is replaced)')
+  assert.equal(alertSummary(merged).tone, 'crit')
+})
+
+test('a Ceph-only problem still rings the bell; nothing read at all is not "none firing"', () => {
+  const ceph = { health: { status: 'HEALTH_ERR', checks: { MON_DOWN: { severity: 'HEALTH_ERR' } } } }
+  const merged = mergeAlerts(null, [], ceph, {})
+  assert.equal(alertSummary(merged).count, 1)
+  assert.equal(alertSummary(merged).tone, 'crit')
+  assert.equal(mergeAlerts(null, [], null, null), null)
+  assert.equal(alertSummary(mergeAlerts(null, [], null, null)).label, 'Alerts')
 })

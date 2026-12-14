@@ -11,6 +11,7 @@
 //  It renders nothing unless the API says it is the demo (AuthStatus.demo).
 // =============================================================================
 
+import { OPEN_SECTION_EVENT } from '@/lib/shell-nav'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { useSession } from '@/lib/session'
@@ -122,11 +123,18 @@ function Tour() {
   useLayoutEffect(() => {
     if (step === null) return
     const el = document.querySelector(STEPS[step].target) as HTMLElement | null
+    // A link in a folded section of the side menu: unfold that section first, then measure once it is drawn.
+    const folded = el?.closest('[hidden]')?.closest('[data-section]')?.getAttribute('data-section')
+    let frame = 0
+    if (folded) {
+      window.dispatchEvent(new CustomEvent(OPEN_SECTION_EVENT, { detail: folded }))
+      frame = requestAnimationFrame(() => { el?.scrollIntoView({ block: 'nearest' }); place() })
+    }
     el?.scrollIntoView({ block: 'nearest' })
     place()
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
   }, [step, place])
 
   const end = useCallback(() => { write(TOUR_KEY, 'done'); setStep(null) }, [])

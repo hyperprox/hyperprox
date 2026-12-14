@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import {
   OPEN_BY_DEFAULT, sectionOf, parseFolds, isOpen, toggleFold, openSection, foldKey, railKey,
   fuzzyScore, searchPalette, moveActive, isPaletteChord, isSlashChord, resourceEntries, actionEntries, infraParams,
-  drawerKey, trapTab, lockState, lockConfirmText, initials, accountItems, type PaletteEntry,
+  drawerKey, trapTab, reachable, drawerOwnsKey, withoutCreate, lockState, lockConfirmText, initials, accountItems, type PaletteEntry,
 } from '../lib/shell-nav'
 
 const SECTIONS = [
@@ -221,4 +221,25 @@ test('initials and the menu contents', () => {
   assert.equal(initials(undefined), '?')
   assert.deepEqual(accountItems().map(i => i.id), ['settings', 'sign-out'])
   assert.equal(accountItems()[0].href, '/settings')
+})
+
+test('the drawer focus trap skips controls that are not drawn (the fold button is display:none on a phone)', () => {
+  const el = (name: string, drawn: boolean, inHidden = false) => ({ name, closest: (sel: string) => (sel === '[hidden]' && inHidden ? {} : null), getClientRects: () => ({ length: drawn ? 1 : 0 }) })
+  const got = reachable([el('fold', false), el('close', true), el('folded-link', true, true), el('dashboard', true)])
+  assert.deepEqual(got.map(e => e.name), ['close', 'dashboard'], 'first focus goes to the visible close button')
+  // Tab from the last reachable control wraps to a control that can take focus.
+  assert.equal(got[trapTab(got.length - 1, got.length, false)!].name, 'close')
+  assert.equal(got[trapTab(0, got.length, true)!].name, 'dashboard')
+})
+
+test('the drawer leaves keys alone when another dialog has them', () => {
+  assert.equal(drawerOwnsKey({ defaultPrevented: false }, false), true)
+  assert.equal(drawerOwnsKey({ defaultPrevented: true }, false), false, 'the palette already handled Tab or Escape')
+  assert.equal(drawerOwnsKey({ defaultPrevented: false }, true), false, 'focus is in another modal dialog')
+})
+
+test('the one-off ?new= is taken out of the Infrastructure address, other filters stay', () => {
+  assert.equal(withoutCreate('/infrastructure', '?new=lxc'), '/infrastructure')
+  assert.equal(withoutCreate('/infrastructure', '?q=101&new=qemu&node=a'), '/infrastructure?q=101&node=a')
+  assert.equal(withoutCreate('/infrastructure', ''), '/infrastructure')
 })

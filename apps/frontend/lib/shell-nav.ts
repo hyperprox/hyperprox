@@ -236,3 +236,31 @@ export function trapTab(at: number, count: number, shift: boolean): number | nul
   if (!shift && at === count - 1) return 0
   return null
 }
+
+/** The part of a control the drawer's focus trap looks at. */
+export interface FocusCandidate { closest(selector: string): unknown; getClientRects(): { length: number } }
+
+/**
+ * The controls Tab can really reach: not inside a folded (hidden) section, and drawn on screen. The fold-to-icons
+ * button is display:none on a phone, so without the second test it was first in the list and focus never got in.
+ */
+export const reachable = <T extends FocusCandidate>(els: T[]): T[] => els.filter(el => !el.closest('[hidden]') && el.getClientRects().length > 0)
+
+/**
+ * Whether the open drawer should handle this key. Not when another dialog already took it (the palette, a
+ * confirmation), and not when focus sits in another modal dialog that is outside the drawer.
+ */
+export function drawerOwnsKey(e: { defaultPrevented: boolean }, focusInOtherModal: boolean): boolean {
+  return !e.defaultPrevented && !focusInOtherModal
+}
+
+/** The window event that asks the side menu to unfold a section (the demo tour points at links inside one). */
+export const OPEN_SECTION_EVENT = 'hyperprox:open-section'
+
+/** The Infrastructure address with the one-off ?new= taken out, so a reload or a shared link does not open the dialog again. */
+export function withoutCreate(pathname: string, search: string): string {
+  const p = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+  p.delete('new')
+  const rest = p.toString()
+  return rest ? `${pathname}?${rest}` : pathname
+}

@@ -1,14 +1,33 @@
 'use client'
 
-// The alerts bell: the number of alerts firing now, and the recent ones when it is opened. It reads the same
-// Prometheus alerts the Monitoring page shows, every minute while someone is signed in.
+// The alerts bell: the number of alerts firing now, and the recent ones when it is opened. It reads the same three
+// sources the Monitoring page merges (Prometheus's alerts, the website alerts, Ceph's health checks less the
+// accepted ones) through the same mergeAlerts, every minute while someone is signed in, so the two counts agree.
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { PopPanel } from '@/components/Popover'
 import { useSession } from '@/lib/session'
-import { alertSummary, type BellAlert } from '@/lib/shell-alerts'
+import { apiJson } from '@/lib/api'
+import { alertSummary, mergeAlerts, type BellAlert } from '@/lib/shell-alerts'
+import type { CephReading } from '@/lib/monitoring-title'
+import { fetchSiteAlerts, siteAlertAsMonitoringAlert } from '@/components/sites/metrics/WebsitesPanel'
 import s from './shell.module.css'
+
+async function readAlerts(): Promise<BellAlert[] | null> {
+  const [prom, site, ceph, accepted] = await Promise.all([
+    apiJson<{ data: BellAlert[] }>('/api/prometheus/alerts'),
+    fetchSiteAlerts().catch(() => []),
+    apiJson<{ data: CephReading }>('/api/proxmox/ceph/status'),
+    apiJson<{ data: Record<string, unknown> }>('/api/accepted-warnings'),
+  ])
+  return mergeAlerts<BellAlert>(
+    prom.ok && Array.isArray(prom.body?.data) ? prom.body!.data : null,
+    site.map(siteAlertAsMonitoringAlert),
+    ceph.ok ? ceph.body?.data : null,
+    accepted.ok ? accepted.body?.data : {},
+  )
+}
 
 export function AlertsBell() {
   const { status } = useSession()
@@ -19,7 +38,7 @@ export function AlertsBell() {
   useEffect(() => {
     if (!signedIn) return
     let alive = true
-    const read = () => fetch('/api/prometheus/alerts').then(r => r.json()).then(j => { if (alive) setAlerts(j?.success && Array.isArray(j.data) ? j.data : null) }).catch(() => { if (alive) setAlerts(null) })
+    const read = () => readAlerts().then(a => { if (alive) setAlerts(a) }).catch(() => { if (alive) setAlerts(null) })
     void read()
     const t = setInterval(read, 60_000)
     return () => { alive = false; clearInterval(t) }

@@ -5,7 +5,8 @@ import { useEffect, useState, useCallback } from 'react'
 import { PluginCards } from '@/components/plugins/PluginCards'
 import { WebsitesPanel, fetchSiteAlerts, siteAlertAsMonitoringAlert } from '@/components/sites/metrics/WebsitesPanel'
 import { apiJson, atLeast } from '@/lib/api'
-import { monitoringTitle, criticalCount, cephAlerts, withCephAlerts, alertLink, type CephReading } from '@/lib/monitoring-title'
+import { monitoringTitle, criticalCount, alertLink, type CephReading } from '@/lib/monitoring-title'
+import { mergeAlerts } from '@/lib/shell-alerts'
 import { useSession } from '@/lib/session'
 import { useAcceptedWarnings } from '@/lib/accepted-warnings'
 import { Page, Panel, HudHeader, Feed, NodeTile, NodeTiles, GlowBars, Pill, Spark, styles, type StatChip, type FeedTone } from '@/components/visual/kit'
@@ -136,11 +137,12 @@ export default function MonitoringPage() {
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     return () => obs.disconnect()
   }, [])
-  const [promAlerts, setAlerts] = useState<Alert[]>([])
+  const [feed, setFeed] = useState<{ prom: Alert[]; site: Alert[] }>({ prom: [], site: [] })
   const [ceph, setCeph] = useState<CephReading | null>(null)
-  // Prometheus's alerts and Ceph's health checks, as one list: Monitoring and the dashboard agree.
+  // Prometheus's alerts, the website alerts and Ceph's health checks, as one list (lib/shell-alerts mergeAlerts):
+  // Monitoring, the dashboard and the top bar's alerts bell agree.
   const acceptedWarnings = useAcceptedWarnings()
-  const alerts = withCephAlerts(promAlerts, cephAlerts(ceph, acceptedWarnings.accepted ?? {})) as Alert[]
+  const alerts = (mergeAlerts(feed.prom, feed.site, ceph, acceptedWarnings.accepted) ?? []) as Alert[]
   const [nodes, setNodes]       = useState<NodeStat[]>([])
   const [history, setHistory]   = useState<Record<string, number[]>>({})
   const [loading, setLoading]   = useState(true)
@@ -169,7 +171,7 @@ export default function MonitoringPage() {
       setPromErr(alertsJson.success || nodesJson.success ? null : (alertsJson.error ?? 'Prometheus did not answer'))
 
       // Website alerts (lib/site-metrics) sit beside Prometheus's in the same feed.
-      if (alertsJson.success || siteAlerts.length) setAlerts([...(alertsJson.success ? alertsJson.data : []), ...siteAlerts.map(siteAlertAsMonitoringAlert)])
+      if (alertsJson.success || siteAlerts.length) setFeed({ prom: alertsJson.success ? alertsJson.data : [], site: siteAlerts.map(siteAlertAsMonitoringAlert) as Alert[] })
       if (nodesJson.success) {
         const nodeStats: NodeStat[] = nodesJson.data
         // Fetch network for each node

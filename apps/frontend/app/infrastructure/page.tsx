@@ -3,10 +3,11 @@
 // Infrastructure: every guest at a glance (status, resources, address, tags, GPU, VPN and HA), fast filters,
 // grouping by node, a drill-down per guest with the config editor, and a Devices view per node.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
-import { infraParams, PALETTE_GO_EVENT } from '@/lib/shell-nav'
+import { infraParams, withoutCreate, PALETTE_GO_EVENT } from '@/lib/shell-nav'
 import { Notice } from '@/components/vault/ui'
 import { GuestTable, type BackupColumn } from '@/components/guest-config/GuestList'
 import { BackupJobDialog, useBackupStatus } from '@/components/plugins/pbs/BackupChip'
@@ -55,13 +56,23 @@ export default function InfrastructurePage() {
   const [selected, setSelected] = useState<{ type: string; vmid: number } | null>(null)
   const [create, setCreate] = useState<null | 'lxc' | 'qemu'>(null)
   // The command palette links here with ?q=<guest number>, ?node=<name> or ?new=lxc|qemu (the create dialog, for an
-  // admin). Read on arrival, and again when the palette goes here while the page is already open.
+  // admin). Read once on arrival, and again when the palette goes here while the page is already open; never on a
+  // later re-render, so a filter changed since stays changed. ?new= is a one-off: it is taken out of the address
+  // straight away (a reload, a shared link or Back does not open the dialog again), and waits here until the role
+  // is known.
+  const router = useRouter()
+  const wantCreate = useRef<'lxc' | 'qemu' | null>(null)
+  const [createAsk, setCreateAsk] = useState(0)
   useEffect(() => {
     const apply = (search: string) => {
       const p = infraParams(search)
       if (p.q) setSearch(p.q)
       if (p.node) setNode(p.node)
-      if (p.create && canAdmin) setCreate(p.create)
+      if (p.create) {
+        wantCreate.current = p.create
+        setCreateAsk(n => n + 1)
+        router.replace(withoutCreate('/infrastructure', search), { scroll: false })
+      }
     }
     apply(window.location.search)
     const onGo = (e: Event) => {
@@ -70,7 +81,10 @@ export default function InfrastructurePage() {
     }
     window.addEventListener(PALETTE_GO_EVENT, onGo)
     return () => window.removeEventListener(PALETTE_GO_EVENT, onGo)
-  }, [canAdmin])
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (canAdmin && wantCreate.current) { setCreate(wantCreate.current); wantCreate.current = null }
+  }, [canAdmin, createAsk])
   const [msg, setMsg] = useState<string | null>(null)
   const haBadges = useHaBadges()
   // The home cluster's id, for the same backup dialog every cluster uses (read back from Proxmox when it ends).
