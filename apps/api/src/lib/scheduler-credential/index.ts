@@ -29,15 +29,13 @@ export const SCHEDULER_TOKEN = 'maintenance'
  * do goes over SSH. Each line names the calls that need it.
  */
 export const SCHEDULER_PRIVS: Record<string, string> = {
-  'Sys.Audit':        'cluster, HA, Ceph and node status; apt lists; task status and lists; HA rules; cluster options',
-  'Sys.Modify':       'POST /nodes/<node>/apt/update (refresh the package lists)',
-  'VM.Audit':         'guest list, guest config, snapshot list',
-  'VM.Snapshot':      'take and delete the snapshot a run makes before updating a guest',
+  'Sys.Audit':        'cluster, HA, Ceph and node status; apt lists (read); task status and lists; HA rules; cluster options',
+  'VM.Audit':         'guest list, guest config, snapshot list (read)',
   'Datastore.Audit':  'GET /storage (which storages every node reaches, for the restart plan)',
 }
 export const SCHEDULER_PRIVS_LIST = Object.keys(SCHEDULER_PRIVS).sort()
 /** What is deliberately absent: rollback, power control, guest creation, user and permission changes, vault anything. */
-export const SCHEDULER_PRIVS_ABSENT = ['VM.Snapshot.Rollback', 'VM.PowerMgmt', 'Sys.PowerMgmt', 'Sys.Console', 'Permissions.Modify', 'User.Modify', 'VM.Allocate', 'Datastore.Allocate']
+export const SCHEDULER_PRIVS_ABSENT = ['Sys.Modify', 'VM.Snapshot', 'VM.Snapshot.Rollback', 'VM.PowerMgmt', 'Sys.PowerMgmt', 'Sys.Console', 'Permissions.Modify', 'User.Modify', 'VM.Allocate', 'Datastore.Allocate']
 
 export interface SchedulerBundle {
   v: 1
@@ -94,15 +92,18 @@ export function openBundle(): SchedulerBundle | null {
 }
 
 export function forgetBundle(): void { try { fs.unlinkSync(sealedPath()) } catch { /* none */ } }
+export function forgetSealKey(): void { try { fs.unlinkSync(path.join(sealDir(), 'seal.key')) } catch { /* none */ } }
 
 // ---- the setting: "Scheduled maintenance runs while HyperProx is locked" (default on) ------------
 
-export function runsWhileLockedSetting(): boolean {
-  try { return JSON.parse(fs.readFileSync(settingPath(), 'utf8')).runsWhileLocked !== false } catch { return true }
-}
+const readSetting = (): { runsWhileLocked?: boolean; revokePending?: boolean } => { try { return JSON.parse(fs.readFileSync(settingPath(), 'utf8')) } catch { return {} } }
+export function runsWhileLockedSetting(): boolean { return readSetting().runsWhileLocked !== false }
+/** Turned off: the credential is to be removed everywhere; `revokePending` stays set until that has fully happened. */
 export function setRunsWhileLocked(on: boolean): void {
-  fs.writeFileSync(settingPath(), JSON.stringify({ runsWhileLocked: on }), { mode: 0o600 })
+  fs.writeFileSync(settingPath(), JSON.stringify({ runsWhileLocked: on, revokePending: !on }), { mode: 0o600 })
 }
+export function revokePending(): boolean { return readSetting().revokePending === true }
+export function setRevokePending(v: boolean): void { fs.writeFileSync(settingPath(), JSON.stringify({ ...readSetting(), revokePending: v }), { mode: 0o600 }) }
 
 /** Whether a scheduled job that fires now, locked, can run: the setting is on and a bundle opens. */
 export function canRunWhileLocked(): boolean { return runsWhileLockedSetting() && openBundle() !== null }

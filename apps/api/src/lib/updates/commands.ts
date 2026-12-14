@@ -322,6 +322,8 @@ export function withCephStartGuard(aptLine: string, sbin = '/usr/sbin'): string 
   ].join('\n')
 }
 
+/** `apt-get update` on a node over SSH (a locked run: the API call would need Sys.Modify). Changes package lists only. */
+export const NODE_APT_REFRESH_COMMAND = `${APT_ENV}; apt-get update -q 2>&1`
 export const NODE_SERVICES_COMMAND = 'systemctl is-active pve-cluster pvedaemon pveproxy pvestatd'
 
 /**

@@ -174,40 +174,57 @@ Three more keys are there only for a while, and then removed:
 ## The scheduler credential (scheduled maintenance while locked)
 
 Scheduled updates and Automatic reboots must run when nobody is signed in, and the vault is locked then, so they carry a
-credential that is not the vault: a Proxmox token (user `hyperprox-scheduler@pve`, role `HyperProxScheduler` with only
-`Sys.Audit`, `Sys.Modify`, `VM.Audit`, `VM.Snapshot` and `Datastore.Audit`), an SSH key made for it, and optionally a copy of
-the Plex address and token. It is sealed with AES-256-GCM in `data/scheduler-credential.sealed`; the key is a random file in
-`/var/lib/hyperprox-scheduler/` (root only, outside the data folder and its backups) and the file is bound to this machine's
-id. It is not stored with or derived from the vault's master key, reads no vault item, and is used only by the scheduler's own
-jobs (a signed-in request, page or plug-in never gets it). Anyone who is root on the HyperProx host can open it, as they can
-the keyholder's memory, so what the key can do on the nodes is limited on the nodes themselves:
+credential that is not the vault: a Proxmox token (user `hyperprox-scheduler@pve`, role `HyperProxScheduler`), an SSH key made
+for it, and optionally a copy of the Plex address and token.
 
-**What the SSH key can do.** It is authorised on each node as `command="/usr/local/lib/hyperprox/maint-gate",from="<HyperProx's
-address>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding`. The address is the one the node sees HyperProx
-at, detected when the key is installed. Whatever is asked, the node runs only the gate, which runs a command only if it is,
-character for character, one of those scheduled maintenance sends:
+**The Proxmox token** is read-only: `Sys.Audit`, `VM.Audit` and `Datastore.Audit` at `/`, and nothing else. It cannot modify a
+node (so `apt update` goes through the node gate below, not the API), cannot snapshot, roll back, power or create anything,
+and cannot touch users or permissions. A run that starts while locked therefore takes **no pre-update snapshots**: each
+guest's snapshot step is skipped and says why ("no snapshot possible: this run started while HyperProx was locked"); runs you
+start while signed in snapshot as before.
 
-- On the node: the read-only facts, simulate, service, quorum, boot-id and Ceph state reads; `apt-get upgrade` with the
-  held-package and Ceph start guards; the installed-versions check; the Ceph `noout` flag and OK-to-stop checks; HA node
-  maintenance on or off; `ha-manager set <guest> --state started`; and `systemctl reboot`.
-- `apt-get dist-upgrade` (with the same guards), **only on a node whose policy file says so.** Each node has a root-owned
-  file, `/etc/hyperprox/maint-policy`, written by HyperProx at an admin unlock (never over the key), holding that node's
-  upgrade mode from `updates.yaml` (`upgrade` or `dist-upgrade`), the guests the policy excludes and the guests set to
-  `reboot: never`. A node whose file says `upgrade` (a kernel-pinned node, say) refuses `dist-upgrade`, and so does a node
-  with no file. `full-upgrade` is never allowed.
-- In a guest: `pct exec <id> -- bash -s` or `qm guest exec <id> ... -- bash`, but only with one of HyperProx's own fixed
-  guest scripts on stdin (the pending-updates check, `apt-get update`, `apt-get upgrade`, the reboot-required check, the
-  compose project list), compared whole; and `pct reboot <id>` / `qm reboot <id>`. The id must be digits only, must not be
-  on the policy's exclude list, and for a reboot must not be `reboot: never`.
+**How it is sealed.** AES-256-GCM, in `data/scheduler-credential.sealed` (mode 0600). The key is a random file,
+`/var/lib/hyperprox-scheduler/seal.key` (root only), and the sealed file is bound to this machine's id. A backup of `data/`
+alone holds the sealed file but not the key, so it opens nothing; a backup of the whole host holds both and does. It is not
+stored with or derived from the vault's master key, reads no vault item, and is used only by the scheduler's own jobs (a
+signed-in request, page or plug-in never gets it). Anyone who is root on the HyperProx host can open it, as they can the
+keyholder's memory, so what the SSH key can do on the nodes is limited on the nodes themselves:
 
-Anything else is refused (exit 126) and logged to the node's syslog as `hyperprox-maint-gate`. The allow-list
-(`maint-gate.json`) is built from the same code the update runner uses and must be root-owned and not writable by others.
+**What the SSH key can do.** It is authorised on each node as `restrict,command="/usr/local/lib/hyperprox/maint-gate",
+from="<HyperProx's address>",no-user-rc`. The address is the one the node sees HyperProx at, detected when the key is
+installed. Whatever is asked, the node runs only the gate, which runs a command only if it is, character for character, one of
+those scheduled maintenance sends, and only if the node's own policy file allows it. That file, `/etc/hyperprox/maint-policy`
+(root-owned, written by HyperProx at an admin unlock, never over the key), holds this node's upgrade mode and reboot mode from
+`updates.yaml`, every guest the app leaves alone (the policy's `exclude` list, guests tagged `hyperprox-ignore`, the
+"never look inside" list), the excluded subnets, and the guests set to `reboot: never`. **A missing or unreadable policy file
+refuses every guest action, `dist-upgrade` and reboots (fail closed).**
+
+- Reads and checks on a node: facts, simulate, services, quorum, boot-id, Ceph state and OK-to-stop; `apt-get update`;
+  `apt-get upgrade` with the held-package and Ceph start guards; the installed-versions check; the Ceph `noout` flag; leaving
+  HA maintenance (any node); `systemctl` nothing else.
+- `apt-get dist-upgrade` (same guards) only if this node's file says `dist-upgrade`. `full-upgrade` is never allowed.
+- Entering HA node maintenance only for the node the gate runs on.
+- `systemctl reboot` only if this node's file says `reboot: auto`, something asks for it (`/var/run/reboot-required`, or the
+  running kernel is not the newest installed), this node was not rebooted by the gate in the last 6 hours (a state file the
+  gate writes), the cluster is quorate and no other node is in HA maintenance.
+- `ha-manager set <guest> --state started`, `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash` and `pct reboot <id>` /
+  `qm reboot <id>`: the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
+  carries `hyperprox-ignore` or a static address on an excluded subnet, and a guest whose config it cannot read. Scripts must be
+  one of HyperProx's own fixed guest scripts on stdin (the pending-updates check, `apt-get update`, `apt-get upgrade`, the
+  reboot-required check, the compose project list), compared whole. A reboot also refuses `reboot: never`.
+
+Anything else is refused (exit 126) and logged to the node's syslog as `hyperprox-maint-gate`. The gate reads no environment
+settings; its allow-list (`maint-gate.json`) is built from the same code the update runner uses and must be root-owned.
 
 **What it cannot do.** Open a shell, run any other command, `full-upgrade`, install or remove packages, change holds or the
-kernel pin, run any other script in a guest or enter an excluded one, forward ports, or connect from any other address.
-Docker and compose image updates in guests, which need per-project scripts, are not covered while locked. The Proxmox
-token cannot create guests, change users or permissions, roll back, or power anything. Setting: "Scheduled
-maintenance runs while HyperProx is locked" (on by default; admin, confirmed, audited). Details in [updates.md](updates.md).
+kernel pin, run any other script in a guest or enter an excluded one, forward ports, or connect from any other address. Docker
+and compose image updates in guests are not covered while locked. A guest on DHCP in an excluded subnet is only caught by the
+exclusion lists and tag, not by address.
+
+**Turning it off revokes it.** Switching off "Scheduled maintenance runs while HyperProx is locked" (admin, confirmed, audited)
+removes the key line, the gate, its allow-list, policy file and state from every node, deletes the Proxmox token, user and role,
+and deletes the sealed file and the seal key. If any step cannot finish, it is retried at the next unlock. On by default.
+Details in [updates.md](updates.md).
 
 ## The home Proxmox API's certificate
 

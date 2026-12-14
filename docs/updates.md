@@ -392,15 +392,12 @@ the vault design forbids. So scheduled jobs get a credential of their own instea
 **What it is** (`lib/scheduler-credential`):
 
 - A Proxmox user `hyperprox-scheduler@pve` (no password, cannot sign in) with a token `maintenance` (privilege-separated),
-  and one custom role, `HyperProxScheduler`, granted at `/` to the user and the token. Its privileges are exactly:
-  `Sys.Audit` (cluster, HA, Ceph, node and task status, apt lists, HA rules, cluster options), `Sys.Modify` (`POST
-  /nodes/<node>/apt/update` only), `VM.Audit` (guest list and config, snapshot list), `VM.Snapshot` (the snapshot before
-  an update, and its deletion) and `Datastore.Audit` (`GET /storage`). Everything else a scheduled run does (apt, guest
-  restarts, HA maintenance, `ceph` flags, reboots) goes over SSH, so there is no `VM.PowerMgmt` or `Sys.PowerMgmt`.
-  Rollback (`VM.Snapshot.Rollback`), guest creation, users, permissions and the vault are not in the role.
+  and one custom role, `HyperProxScheduler`, granted at `/` to the user and the token. It is read-only: `Sys.Audit`,
+  `VM.Audit` and `Datastore.Audit`. `apt update` goes through the node gate, and a locked run takes no pre-update snapshots
+  (the step says so). Everything else (apt, guest restarts, HA maintenance, reboots) goes over SSH.
 - An SSH key made for it, authorised on the nodes through a gate script that runs only the scheduled maintenance commands,
-  only from HyperProx's address, with each node's allowed upgrade mode and excluded guests read from a root-owned file written
-  at unlock (details in [security.md](security.md)). A locked run therefore updates, reboots and restarts nodes and guests
+  only from HyperProx's address, with each node's upgrade and reboot mode and the guests to leave alone read from a root-owned file
+  written at unlock (missing or unreadable means no guest actions) (details in [security.md](security.md)). A locked run therefore updates, reboots and restarts nodes and guests
   within what your policy allows; docker and compose image updates in guests still wait for a run started while signed in.
 - Optionally a copy of the Plex address and token, so the "no viewers" check can still run (refreshed on each unlock).
 

@@ -10,14 +10,16 @@
 import { homePve } from '../pve-env'
 import { productionExecutor } from '../updates/executor'
 import { getSettings } from '../plugin-host'
+import { IGNORE_TAG } from '../guest-guard'
+import { envExcludedSubnets } from '../auto-connect/core'
 import { loadPolicy } from '../updates/policy'
 import { guestPolicy, nodePolicy } from '../updates/policy'
 import type { NodeMaintPolicy } from './gate'
 import { NODE_SERVICES_COMMAND } from '../updates/commands'
-import { authorizedKeyLine, installGateCommand } from './gate'
+import { GATE_PATH, GATE_PATTERNS_PATH, GATE_POLICY_PATH, GATE_STATE_DIR, authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
 import {
-  openBundle, provisionSchedulerCredential, refreshSealedPlex, runAsScheduler, runsWhileLockedSetting, type SchedulerBundle,
+  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealedPlex, runAsScheduler, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
 } from './index'
 
 const plexCopy = async () => {
@@ -25,20 +27,33 @@ const plexCopy = async () => {
   return s.plex_url && s.plex_token ? { url: s.plex_url, token: s.plex_token } : undefined
 }
 
-/** This node's allowed upgrade mode and the guests to leave alone, from the policy file (updates.yaml). Written at unlock only. */
-export function nodeMaintPolicy(node: string): NodeMaintPolicy {
+/**
+ * What a node's gate is told, from the app's own rules: this node's upgrade and reboot mode (updates.yaml), and every guest the
+ * app leaves alone (policy exclude, the hyperprox-ignore tag, the "never look inside" list), plus the excluded subnets and the
+ * guests set to reboot: never. Written at unlock only. The gate also re-reads each guest's tags and addresses live.
+ * Anything unreadable here throws: a node is never given a thinner policy than the app's.
+ */
+export async function nodeMaintPolicies(exec: ReturnType<typeof productionExecutor>, nodes: string[]): Promise<Record<string, NodeMaintPolicy>> {
   const load = loadPolicy()
-  if (!load.loaded) return { upgrade: 'upgrade', denyGuests: [], noReboot: [] }   // no policy: the strictest
-  const p = load.policy
-  const noReboot = Object.keys(p.guests).filter(k => /^\d+$/.test(k) && guestPolicy(p, Number(k)).reboot === 'never').map(Number)
-  return { upgrade: nodePolicy(p, node).upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', denyGuests: [...p.exclude], noReboot }
+  const p = load.loaded ? load.policy : null
+  const ids = new Set<number>(p ? p.exclude : [])
+  for (const m of await (exec.lookInsideExclusions?.() ?? Promise.resolve([] as string[]))) { const n = /(\d+)$/.exec(String(m)); if (n) ids.add(Number(n[1])) }
+  for (const g of await exec.listGuests()) if ((g.tags ?? []).includes(IGNORE_TAG)) ids.add(g.vmid)
+  const noReboot = p ? Object.keys(p.guests).filter(k => /^\d+$/.test(k) && guestPolicy(p, Number(k)).reboot === 'never').map(Number) : []
+  const subnets = envExcludedSubnets()
+  return Object.fromEntries(nodes.map(n => {
+    const np = p ? nodePolicy(p, n) : null   // no policy: the strictest
+    return [n, { upgrade: np?.upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', rebootAuto: np?.reboot === 'auto', denyGuests: [...ids], noReboot, denySubnets: subnets } as NodeMaintPolicy]
+  }))
 }
 
 /** On an unlock when it is already set up: refresh each node's gate and policy file (never over the key). */
 export async function refreshNodePolicies(log: (m: string) => void = () => undefined): Promise<void> {
   const exec = productionExecutor()
-  for (const n of (await exec.clusterStatus()).nodes.filter(x => x.online)) {
-    const r = await exec.nodeExec(n.name, installGateCommand(nodeMaintPolicy(n.name)), undefined, 60_000)
+  const online = (await exec.clusterStatus()).nodes.filter(x => x.online)
+  const pols = await nodeMaintPolicies(exec, online.map(n => n.name))
+  for (const n of online) {
+    const r = await exec.nodeExec(n.name, installGateCommand(pols[n.name]), undefined, 60_000)
     if (r.code !== 0) log(`[scheduler] could not refresh the maintenance policy on ${n.name}: ${r.output.slice(0, 120)}`)
   }
 }
@@ -47,8 +62,9 @@ export async function authorizeOnNodes(exec: ReturnType<typeof productionExecuto
   const st = await exec.clusterStatus()
   const online = st.nodes.filter(x => x.online)
   // Phase 1: the gate and its allow-list on every node, before any key can reach them.
+  const pols = await nodeMaintPolicies(exec, online.map(n => n.name))
   for (const n of online) {
-    const r = await exec.nodeExec(n.name, installGateCommand(nodeMaintPolicy(n.name)), undefined, 60_000)
+    const r = await exec.nodeExec(n.name, installGateCommand(pols[n.name]), undefined, 60_000)
     if (r.code !== 0 || !/hp-gate-installed/.test(r.output)) throw new Error(`could not install the maintenance gate on ${n.name}: ${r.output.slice(0, 200)}`)
   }
   // Phase 2: the key, from the address the node sees HyperProx at (detected now, never configured or hard-coded).
@@ -83,7 +99,8 @@ let migrating = false
 /** Existing installs: on an unlock, set it up once if it is on and nothing is sealed; otherwise keep the Plex copy fresh. */
 export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => void): void {
   onUnlock(() => {
-    if (migrating || !runsWhileLockedSetting()) return
+    if (migrating) return
+    if (!runsWhileLockedSetting()) { if (revokePending()) { migrating = true; void revokeSchedulerCredential(m => log(m)).then(() => setRevokePending(false)).catch((e: any) => log(`[scheduler] revoke is still pending: ${e?.message ?? e}`, 'warn')).finally(() => { migrating = false }) } ; return }
     migrating = true
     void (async () => {
       try {
@@ -93,4 +110,24 @@ export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => vo
       finally { migrating = false }
     })()
   })
+}
+
+/** Remove the scheduler credential everywhere: the nodes (key line, gate, allow-list, policy, state), Proxmox (token, user, role), this host. */
+export async function revokeSchedulerCredential(log: (m: string) => void = () => undefined): Promise<void> {
+  const b = openBundle()
+  const exec = productionExecutor()
+  const pve = homePve()
+  const body = b?.ssh.publicKey.split(' ')[1]
+  const online = (await exec.clusterStatus()).nodes.filter(x => x.online)
+  for (const n of online) {
+    // authorized_keys is a link into the cluster filesystem on Proxmox: rewrite it in place, never replace it.
+    const strip = body ? `t=$(mktemp) && { grep -vF '${body}' /root/.ssh/authorized_keys > "$t" || true; } && cat "$t" > /root/.ssh/authorized_keys; rm -f "$t"; ` : ''
+    const r = await exec.nodeExec(n.name, `${strip}rm -rf ${GATE_PATH} ${GATE_PATTERNS_PATH} ${GATE_POLICY_PATH} ${GATE_STATE_DIR}; echo hp-revoked`, undefined, 60_000)
+    if (r.code !== 0 || !/hp-revoked/.test(r.output)) throw new Error(`could not remove the scheduler key from ${n.name}: ${r.output.slice(0, 160)}`)
+  }
+  for (const [path, method] of [[`/access/users/${encodeURIComponent(SCHEDULER_USER)}/token/${SCHEDULER_TOKEN}`, 'DELETE'], [`/access/users/${encodeURIComponent(SCHEDULER_USER)}`, 'DELETE'], [`/access/roles/${SCHEDULER_ROLE}`, 'DELETE']] as const) {
+    try { await pve.fetchStrict(path, method) } catch (e: any) { if (!/HTTP 404|does not exist|no such/i.test(String(e?.message))) throw e }
+  }
+  forgetBundle(); forgetSealKey()
+  log('[scheduler] the scheduler credential was removed from the nodes, Proxmox and this host')
 }

@@ -15,7 +15,7 @@ import {
   CEPH_LAYOUT_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, CEPH_OSD_DUMP_COMMAND, CEPH_STATE_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND,
   NODE_SERVICES_COMMAND, cephDaemonOkToStopCommand, cephOsdOkToStopCommand, cephUnitsCommand, haMaintenance, haSetState,
   installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT,
-  GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, guestRebootCommand,
+  GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, guestRebootCommand, NODE_APT_REFRESH_COMMAND,
 } from '../updates/commands'
 import { QUORUM_VOTES_COMMAND } from '../updates/reboots'
 import { BOOT_ID } from '../updates/runner'
@@ -25,7 +25,9 @@ export const GATE_PATTERNS_PATH = '/usr/local/lib/hyperprox/maint-gate.json'
 /** Root-only, node-local, written only at an admin unlock (never over the key): this node's allowed upgrade mode and the guests to leave alone. */
 export const GATE_POLICY_PATH = '/etc/hyperprox/maint-policy'
 
-export interface NodeMaintPolicy { upgrade: 'upgrade' | 'dist-upgrade'; denyGuests: number[]; noReboot: number[] }
+/** Written at unlock. `rebootAuto`: this node's policy says reboot: auto (a locked run may reboot it). */
+export interface NodeMaintPolicy { upgrade: 'upgrade' | 'dist-upgrade'; rebootAuto: boolean; denyGuests: number[]; noReboot: number[]; denySubnets: string[] }
+export const GATE_STATE_DIR = '/var/lib/hyperprox-gate'
 
 const SENT = 'ZZSENTINELZZ'
 const PARAM = '[A-Za-z0-9._:@+~-]+'
@@ -37,10 +39,10 @@ const withParams = (s: string, sentinel: string, cls: string) => `^${esc(s).spli
 export function allowedCommandPatterns(): string[] {
   const out: string[] = [
     NODE_FACTS_COMMAND, nodeSimulateCommand('upgrade'), nodeUpgradeCommand('upgrade'), NODE_SERVICES_COMMAND, QUORUM_VOTES_COMMAND, BOOT_ID,
-    CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, NODE_REBOOT_COMMAND,
+    CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, NODE_APT_REFRESH_COMMAND,
     ...(['mon', 'mgr', 'osd', 'mds'] as const).map(d => cephUnitsCommand(d)),
   ].map(exact)
-  out.push(withParams(haMaintenance(SENT, true), SENT, PARAM), withParams(haMaintenance(SENT, false), SENT, PARAM), withParams(haSetState(SENT, 'started'), SENT, PARAM))
+  out.push(withParams(haMaintenance(SENT, false), SENT, PARAM))   // leaving maintenance restores normal: any node
   for (let n = 1; n <= 40; n++) out.push(withParams(installedVersionsCommand(Array(n).fill(SENT.toLowerCase())), SENT.toLowerCase(), '[a-z0-9][a-z0-9+.-]*'))
   for (let n = 1; n <= 40; n++) out.push(`^${esc(cephOsdOkToStopCommand(Array(n).fill(987654321))).split('987654321').join('[0-9]+')}$`)
   for (const d of ['mon', 'mds'] as const) for (let n = 1; n <= 12; n++) out.push(withParams(cephDaemonOkToStopCommand(d, Array(n).fill(SENT)), SENT, PARAM))
@@ -50,6 +52,13 @@ export function allowedCommandPatterns(): string[] {
 /** Allowed only on a node whose maint-policy file says dist-upgrade (the same held-package and Ceph guards as upgrade). */
 export function distUpgradePatterns(): string[] { return [nodeUpgradeCommand('dist-upgrade'), nodeSimulateCommand('dist-upgrade')].map(exact) }
 
+const cap = (src: string) => src.replace(PARAM, `(${PARAM})`)
+/** Group 1 is the node: entering maintenance is allowed only for the node the gate runs on. */
+export const MAINT_ENABLE_PATTERNS = [cap(withParams(haMaintenance(SENT, true), SENT, PARAM))]
+/** Group 1 is the guest's type, group 2 its id. */
+export const HA_START_PATTERNS = [withParams(haSetState(SENT, 'started'), SENT, '(ct|vm):([0-9]{1,9})')]
+export const REBOOT_PATTERNS = [exact(NODE_REBOOT_COMMAND)]
+
 /** The scripts a locked run may put through a guest (read from stdin and compared whole), and the guest command shapes. */
 export const GUEST_SCRIPTS: string[] = [GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, 'true']
 export const GUEST_EXEC_PATTERNS = ['^pct exec ([0-9]{1,9}) -- bash -s$', '^qm guest exec ([0-9]{1,9}) --timeout [0-9]{1,5} --pass-stdin 1 -- bash$']
@@ -57,20 +66,19 @@ export const GUEST_REBOOT_PATTERNS = [`^${esc(guestRebootCommand('lxc', 98765432
 
 /** What the node's gate reads: node commands, dist-upgrade commands, guest scripts, guest command shapes. */
 export function gateDocument() {
-  return { node: allowedCommandPatterns(), dist: distUpgradePatterns(), scripts: GUEST_SCRIPTS, guestExec: GUEST_EXEC_PATTERNS, guestReboot: GUEST_REBOOT_PATTERNS }
+  return { node: allowedCommandPatterns(), dist: distUpgradePatterns(), maintEnable: MAINT_ENABLE_PATTERNS, haStart: HA_START_PATTERNS, reboot: REBOOT_PATTERNS, scripts: GUEST_SCRIPTS, guestExec: GUEST_EXEC_PATTERNS, guestReboot: GUEST_REBOOT_PATTERNS }
 }
 
-export const GATE_SOURCE = String.raw`#!/usr/bin/env python3
+const GATE_TEMPLATE = String.raw`#!/usr/bin/env python3
 # HyperProx maintenance gate: the forced command of the scheduler's SSH key. Runs SSH_ORIGINAL_COMMAND only when it
-# fully matches an allowed pattern (maint-gate.json, root-owned); refuses and logs everything else.
-#  - dist-upgrade only when this node's maint-policy file says dist-upgrade;
-#  - guest scripts only as exact known scripts on stdin, for a guest id that is not excluded;
-#  - guest reboots only for a numeric id that is not excluded and not reboot: never.
-import json, os, re, stat, subprocess, sys, syslog
+# fully matches an allowed pattern (maint-gate.json, root-owned) and the node's own policy file allows it; refuses and
+# logs everything else. Reads no environment settings: its files are fixed.
+import json, os, re, socket, stat, subprocess, sys, syslog, time, ipaddress
 
-DOC = os.environ.get('HP_GATE_PATTERNS', '${GATE_PATTERNS_PATH}')
-POL = os.environ.get('HP_GATE_POLICY', '${GATE_POLICY_PATH}')
-TEST = 'HP_GATE_PATTERNS' in os.environ
+DOC, POL, STATE, RR, COROSYNC = __DOC__, __POL__, __STATE__, __RR__, __COROSYNC__
+HOST = __HOST__ or socket.gethostname().split('.')[0]
+CHECK_OWNER = __CHECK_OWNER__
+os.environ['PATH'] = os.environ.get('PATH', '') + ':/usr/sbin:/sbin'
 
 def refuse(why, cmd=''):
     syslog.openlog('hyperprox-maint-gate')
@@ -80,61 +88,140 @@ def refuse(why, cmd=''):
 
 def root_only(path):
     st = os.stat(path)
-    return TEST or (st.st_uid == 0 and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+    return (not CHECK_OWNER) or (st.st_uid == 0 and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+def load(path):
+    if not root_only(path):
+        raise ValueError('not root-only')
+    return json.load(open(path))
 
 cmd = os.environ.get('SSH_ORIGINAL_COMMAND', '')
 if not cmd:
     refuse('no command: this key has no shell')
 try:
-    if not root_only(DOC):
-        refuse('allow-list is not root-only')
-    doc = json.load(open(DOC))
-except SystemExit:
-    raise
+    doc = load(DOC)
 except Exception:
     refuse('allow-list unreadable', cmd)
 try:
-    if not root_only(POL):
-        refuse('node policy is not root-only')
-    pol = json.load(open(POL))
-except SystemExit:
-    raise
+    pol = load(POL)
+    assert isinstance(pol, dict) and pol.get('upgrade') in ('upgrade', 'dist-upgrade')
+    deny = set(int(x) for x in pol['denyGuests']); noreb = set(int(x) for x in pol['noReboot'])
+    subnets = [ipaddress.ip_network(x, strict=False) for x in pol['denySubnets']]
+    reboot_auto = pol['rebootAuto'] is True
 except Exception:
-    pol = {'upgrade': 'upgrade', 'denyGuests': [], 'noReboot': []}   # no file: the strictest
+    pol = None   # missing or unparsable: fail closed for everything that depends on it
 
 def log_ok():
     syslog.openlog('hyperprox-maint-gate')
     syslog.syslog(syslog.LOG_INFO, 'allowed: %r' % (cmd[:120],))
 
-def run(argv, stdin=None):
+def sh(argv):
+    r = subprocess.run(argv, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+def guest_ok(kind, gid):
+    """kind: pct or qm. The app's rules: excluded id, hyperprox-ignore tag, excluded subnet. Any doubt: refuse."""
+    if pol is None:
+        refuse('node policy missing or unreadable: no guest actions', cmd)
+    if gid in deny:
+        refuse('guest %d is excluded by policy' % gid, cmd)
+    rc, out = sh([kind, 'config', str(gid)])
+    if rc != 0:
+        refuse('guest %d config unreadable' % gid, cmd)
+    for line in out.splitlines():
+        k, _, v = line.partition(':')
+        if k.strip() == 'tags' and 'hyperprox-ignore' in re.split(r'[;,\s]+', v.strip().lower()):
+            refuse('guest %d carries hyperprox-ignore' % gid, cmd)
+        for ip in re.findall(r'ip=([0-9.]+)', v) if k.startswith('net') else []:
+            if any(ipaddress.ip_address(ip) in n for n in subnets):
+                refuse('guest %d is on an excluded subnet' % gid, cmd)
+
+def go(argv=None):
     log_ok()
+    if argv is None:
+        os.execv('/bin/bash', ['bash', '-c', cmd])
     sys.stdout.flush()
-    r = subprocess.run(argv, input=stdin, stdout=sys.stdout, stderr=sys.stderr)
-    sys.exit(r.returncode)
+    sys.exit(subprocess.run(argv[0], input=argv[1], stdout=sys.stdout, stderr=sys.stderr).returncode)
+
+def cluster_safe():
+    if not os.path.exists(COROSYNC):
+        return True   # a single node: no cluster to protect
+    rc, out = sh(['pvecm', 'status'])
+    if rc != 0 or not re.search(r'Quorate:\s+Yes', out):
+        refuse('cluster is not quorate', cmd)
+    rc, out = sh(['ha-manager', 'status'])
+    if rc != 0:
+        refuse('HA status unreadable', cmd)
+    for line in out.splitlines():
+        m = re.match(r'lrm\s+(\S+)\s+\(.*maintenance', line)
+        if m and m.group(1) != HOST:
+            refuse('node %s is already in maintenance' % m.group(1), cmd)
+
+def newest_kernel_differs():
+    rc, out = sh(['bash', '-c', "ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V | tail -1"])
+    return rc == 0 and out.strip() != '' and out.strip() != os.uname().release
 
 if any(re.fullmatch(p, cmd, re.S) for p in doc['node']):
-    log_ok(); os.execv('/bin/bash', ['bash', '-c', cmd])
-if pol.get('upgrade') == 'dist-upgrade' and any(re.fullmatch(p, cmd, re.S) for p in doc['dist']):
-    log_ok(); os.execv('/bin/bash', ['bash', '-c', cmd])
+    go()
+if any(re.fullmatch(p, cmd, re.S) for p in doc['dist']):
+    if pol is None or pol['upgrade'] != 'dist-upgrade':
+        refuse('this node is not set to dist-upgrade', cmd)
+    go()
+for p in doc['maintEnable']:
+    m = re.fullmatch(p, cmd, re.S)
+    if m:
+        if m.group(1).strip("'") != HOST:
+            refuse('maintenance only for this node (%s)' % HOST, cmd)
+        go()
+for p in doc['reboot']:
+    if re.fullmatch(p, cmd):
+        if pol is None or not reboot_auto:
+            refuse('this node is not set to reboot automatically', cmd)
+        if not (os.path.exists(RR) or newest_kernel_differs()):
+            refuse('no reboot is needed (no reboot-required file, running the newest kernel)', cmd)
+        try:
+            if time.time() - os.stat(STATE + '/last-reboot').st_mtime < 6 * 3600:
+                refuse('this node was already rebooted in the last 6 hours', cmd)
+        except FileNotFoundError:
+            pass
+        cluster_safe()
+        os.makedirs(STATE, mode=0o700, exist_ok=True)
+        open(STATE + '/last-reboot', 'w').close()
+        go()
+for p in doc['haStart']:
+    m = re.fullmatch(p, cmd)
+    if m:
+        guest_ok('pct' if m.group(1) == 'ct' else 'qm', int(m.group(2)))
+        go()
 for p in doc['guestReboot']:
     m = re.fullmatch(p, cmd)
     if m:
         gid = int(m.group(1))
-        if gid in pol.get('denyGuests', []) or gid in pol.get('noReboot', []):
-            refuse('guest %d is left alone or never rebooted by policy' % gid, cmd)
-        log_ok(); os.execv('/bin/bash', ['bash', '-c', cmd])
+        if pol is None or gid in noreb:
+            refuse('guest %d is never rebooted by policy, or there is no policy' % gid, cmd)
+        guest_ok(cmd.split()[0], gid)
+        go()
 for p in doc['guestExec']:
     m = re.fullmatch(p, cmd)
     if m:
         gid = int(m.group(1))
-        if gid in pol.get('denyGuests', []):
-            refuse('guest %d is excluded by policy' % gid, cmd)
         script = sys.stdin.read()
         if script not in doc['scripts']:
             refuse('not a known guest maintenance script', cmd)
-        run(['bash', '-c', cmd], script.encode())
+        guest_ok(cmd.split()[0], gid)
+        go((['bash', '-c', cmd], script.encode()))
 refuse('not a scheduled-maintenance command', cmd)
-`.replace('${GATE_PATTERNS_PATH}', GATE_PATTERNS_PATH).replace('${GATE_POLICY_PATH}', GATE_POLICY_PATH)
+`
+
+export interface GateBuild { doc: string; pol: string; state: string; reboot: string; host: string | null; corosync: string; checkOwner: boolean }
+const SHIPPED: GateBuild = { doc: GATE_PATTERNS_PATH, pol: GATE_POLICY_PATH, state: GATE_STATE_DIR, reboot: '/var/run/reboot-required', host: null, corosync: '/etc/pve/corosync.conf', checkOwner: true }
+
+/** The gate's source with its fixed paths filled in. Tests build a copy that points at a temp folder; the shipped one has no overrides. */
+export function gateSource(b: GateBuild = SHIPPED): string {
+  return GATE_TEMPLATE.replace('__DOC__', JSON.stringify(b.doc)).replace('__POL__', JSON.stringify(b.pol)).replace('__STATE__', JSON.stringify(b.state))
+    .replace('__RR__', JSON.stringify(b.reboot)).replace('__COROSYNC__', JSON.stringify(b.corosync)).replace('__HOST__', b.host ? JSON.stringify(b.host) : 'None').replace('__CHECK_OWNER__', b.checkOwner ? 'True' : 'False')
+}
+export const GATE_SOURCE = gateSource()
 
 /** The shell command that installs the gate and its allow-list on a node (root-owned, not writable by others). */
 export function installGateCommand(policy: NodeMaintPolicy): string {
@@ -151,5 +238,5 @@ export function installGateCommand(policy: NodeMaintPolicy): string {
 /** The authorized_keys line: forced command, source address, nothing else granted. */
 export function authorizedKeyLine(publicKey: string, fromAddress: string): string {
   if (!/^[0-9a-fA-F:.]+$/.test(fromAddress)) throw new Error('not an address')
-  return `command="${GATE_PATH}",from="${fromAddress}",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${publicKey}`
+  return `restrict,command="${GATE_PATH}",from="${fromAddress}",no-user-rc ${publicKey}`
 }

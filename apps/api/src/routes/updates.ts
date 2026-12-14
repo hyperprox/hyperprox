@@ -20,8 +20,8 @@
 //  lib/services/bootstrap.ts (lib/updates/runtime.ts); these routes only use them.
 // =============================================================================
 
-import { canRunWhileLocked, SCHEDULER_PRIVS, SCHEDULER_ROLE, openBundle, runsWhileLockedSetting, schedulerStatus, setRunsWhileLocked } from '../lib/scheduler-credential'
-import { setUpSchedulerCredential } from '../lib/scheduler-credential/setup'
+import { canRunWhileLocked, SCHEDULER_PRIVS, SCHEDULER_ROLE, openBundle, runsWhileLockedSetting, schedulerStatus, setRevokePending, setRunsWhileLocked } from '../lib/scheduler-credential'
+import { revokeSchedulerCredential, setUpSchedulerCredential } from '../lib/scheduler-credential/setup'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { actorOf, auditBy, isAdmin } from '../lib/http/request-actor'
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
@@ -693,6 +693,8 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
         await s.store.audit('updates.scheduler-credential', s.ref.id, { before: runsWhileLockedSetting(), after: enabled, ...auditBy(actorOf(req)) })
         setRunsWhileLocked(enabled)
         if (enabled && !openBundle()) void setUpSchedulerCredential().catch(() => undefined)
+        // Off really revokes: nodes, Proxmox and this host. Whatever cannot be done now is done at the next unlock.
+        if (!enabled) void revokeSchedulerCredential().then(() => setRevokePending(false)).catch(() => undefined)
         return schedulerStatus()
       } catch (e) { return sendError(reply, e) }
     })

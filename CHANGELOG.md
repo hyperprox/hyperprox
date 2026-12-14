@@ -45,7 +45,7 @@ know or do before they install. Newest entry at the top.
 ### Improved
 - The unlock screen only says an automatic update was skipped when the setting is off.
 - Why a reboot locks HyperProx: the keyholder keeps the unlock in memory only, so a reboot or its idle timeout always lands locked. That is deliberate, and scheduled jobs no longer depend on it.
-  - Technical: `lib/scheduler-credential` (role `HyperProxScheduler`: Sys.Audit, Sys.Modify, VM.Audit, VM.Snapshot, Datastore.Audit; token `hyperprox-scheduler@pve!maintenance`; SSH key; AES-256-GCM sealed file, host key in `/var/lib/hyperprox-scheduler`); `UpdatesScheduler` and `AutoReboots` enter `runAsScheduler` when locked; `GET`/`PUT /api/updates/scheduler-credential`; existing installs set it up once on the next unlock.
+  - Technical: `lib/scheduler-credential` (role `HyperProxScheduler`: Sys.Audit, VM.Audit, Datastore.Audit; token `hyperprox-scheduler@pve!maintenance`; SSH key; AES-256-GCM sealed file, host key in `/var/lib/hyperprox-scheduler`); `UpdatesScheduler` and `AutoReboots` enter `runAsScheduler` when locked; `GET`/`PUT /api/updates/scheduler-credential`; existing installs set it up once on the next unlock.
 
 ## 2026-12-14 — Install a template or a TurnKey app from start to finish
 ### New

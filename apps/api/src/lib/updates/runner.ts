@@ -1116,6 +1116,7 @@ export class UpdatesRunner {
             // A prefix test, not detailKey(): that takes the first word, and this marker is two words, so the
             // guard never matched and every bind-mounted guest asked Proxmox for a snapshot it refuses.
             if ((step.detail ?? '').startsWith(DETAIL.snapshotNone)) return { status: 'skipped', reason: 'no snapshot possible: bind-mounted storage' }
+            if (this.exec.noSnapshots?.()) return { status: 'skipped', reason: 'no snapshot possible: this run has no snapshot right (it started while HyperProx was locked)' }
             const name = `${SNAPSHOT_PREFIX}${new Date(this.exec.now()).toISOString().replace(/[-:T]/g, '').slice(0, 12)}`
             await this.exec.snapshot(guest, name)
             snapshot = name

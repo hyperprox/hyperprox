@@ -17,7 +17,7 @@ import { runInCluster } from '../clusters/context'
 import { remoteNodeAddress } from '../clusters/nodes'
 import { runPluginMetrics } from '../plugin-host'
 import { plexPlugin } from '../../plugins/plex'
-import { parsePveAptList } from './commands'
+import { NODE_APT_REFRESH_COMMAND, parsePveAptList } from './commands'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, guestExcluded, guestLeftAloneReason, parseTags } from '../guest-guard'
 import { taskRunning, taskVmid } from '../pve/tasks'
 import { parseHaRules, parseHaShutdownPolicy, sharedStorages, type HaRule } from './reboots'
@@ -100,6 +100,8 @@ export interface UpdatesExecutor {
   deleteSnapshot(guest: GuestRef, name: string): Promise<void>
   /** Roll back to a snapshot and start the guest again. Only on a person's request (see runner.rollbackGuest). */
   rollbackSnapshot(guest: GuestRef, name: string): Promise<void>
+  /** True when this executor cannot snapshot (a locked run's token has no VM.Snapshot): the run skips the step, saying why. */
+  noSnapshots?(): boolean
 
   // -- time, so tests do not wait ----------------------------------------------------
   now(): number
@@ -308,6 +310,11 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     },
 
     async nodeAptRefresh(node) {
+      if (currentScheduler()) {   // the scheduler's token cannot modify nodes: the gate runs apt-get update instead
+        const r = await exec.nodeExec(node, NODE_APT_REFRESH_COMMAND, undefined, 10 * 60_000)
+        if (r.code !== 0) throw new Error(`apt update on ${node} failed: ${r.output.slice(-200)}`)
+        return
+      }
       const upid = await pve.fetchStrict<string>(`/nodes/${encodeURIComponent(node)}/apt/update`, 'POST')
       if (typeof upid !== 'string' || !upid.startsWith('UPID:')) throw new Error(`apt update on ${node} was not started`)
       await waitForTask(pve, node, upid, 10 * 60_000)
@@ -364,6 +371,8 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       }
     },
 
+    noSnapshots: () => !!currentScheduler(),
+
     async snapshot(g, name) {
       const upid = await pve.fetchStrict<string>(`/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/snapshot`, 'POST',
         new URLSearchParams({ snapname: name, description: 'Taken by HyperProx before updating' }).toString(), 60_000)
@@ -399,7 +408,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 const EXECUTOR_METHODS: (keyof UpdatesExecutor)[] = [
   'clusterStatus', 'haStatus', 'haResources', 'cephPresent', 'cephHealth', 'listGuests', 'guestConfig', 'nodeAptPending',
   'plexStreams', 'backupTasks', 'nodeAptRefresh', 'nodeExec', 'guestExec', 'snapshot', 'listSnapshots', 'deleteSnapshot',
-  'rollbackSnapshot', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
+  'rollbackSnapshot', 'noSnapshots', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
 ]
 
 /**

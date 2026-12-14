@@ -48,7 +48,7 @@ test('sealed: not stored with or derived from the vault: the module imports noth
 })
 
 test('role: exactly the privileges the jobs need, none of the dangerous ones, nothing that reaches users or permissions', () => {
-  assert.deepEqual(sc.SCHEDULER_PRIVS_LIST, ['Datastore.Audit', 'Sys.Audit', 'Sys.Modify', 'VM.Audit', 'VM.Snapshot'])
+  assert.deepEqual(sc.SCHEDULER_PRIVS_LIST, ['Datastore.Audit', 'Sys.Audit', 'VM.Audit'])
   for (const p of sc.SCHEDULER_PRIVS_ABSENT) assert.ok(!sc.SCHEDULER_PRIVS_LIST.includes(p), p)
   assert.ok(!sc.SCHEDULER_PRIVS_LIST.some(p => /^(Permissions|User|Realm|Pool|SDN)\./.test(p)))
 })

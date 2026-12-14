@@ -1,81 +1,104 @@
-// The node-side gate for the scheduler's SSH key: it runs only scheduled-maintenance commands and refuses the rest.
+// The node-side gate for the scheduler's SSH key: it runs only scheduled-maintenance commands, only as the node's own policy
+// allows, and refuses the rest. The shipped gate has no overrides; tests build a copy pointing at a temp folder.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { GATE_SOURCE, GUEST_SCRIPTS, allowedCommandPatterns, authorizedKeyLine, gateDocument, installGateCommand } from '../src/lib/scheduler-credential/gate'
-import { NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND, NODE_SERVICES_COMMAND, haMaintenance, installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, cephOsdOkToStopCommand } from '../src/lib/updates/commands'
+import { GATE_SOURCE, GUEST_SCRIPTS, allowedCommandPatterns, authorizedKeyLine, gateDocument, gateSource, installGateCommand, type NodeMaintPolicy } from '../src/lib/scheduler-credential/gate'
+import { NODE_APT_REFRESH_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND, NODE_SERVICES_COMMAND, haMaintenance, haSetState, installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, cephOsdOkToStopCommand } from '../src/lib/updates/commands'
 import { BOOT_ID } from '../src/lib/updates/runner'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-gate-'))
-const gate = path.join(dir, 'gate.py'), pats = path.join(dir, 'pats.json')
+const P = { doc: path.join(dir, 'doc.json'), pol: path.join(dir, 'policy.json'), state: path.join(dir, 'state'), reboot: path.join(dir, 'reboot-required'), corosync: path.join(dir, 'corosync.conf') }
+const gate = path.join(dir, 'gate.py')
+fs.writeFileSync(gate, gateSource({ ...P, host: 'node-a', checkOwner: false })); fs.writeFileSync(P.doc, JSON.stringify(gateDocument()))
 const stubs = path.join(dir, 'bin'); fs.mkdirSync(stubs)
-for (const n of ['pct', 'qm', 'systemctl', 'ha-manager', 'apt-get']) { fs.writeFileSync(path.join(stubs, n), '#!/bin/sh\necho stub-$(basename $0)\n'); fs.chmodSync(path.join(stubs, n), 0o755) }
-const pol = path.join(dir, 'policy.json')
-const setPolicy = (p: object) => fs.writeFileSync(pol, JSON.stringify(p))
-fs.writeFileSync(gate, GATE_SOURCE); fs.writeFileSync(pats, JSON.stringify(gateDocument())); setPolicy({ upgrade: 'upgrade', denyGuests: [], noReboot: [] })
-const run = (cmd: string, input?: string) => spawnSync('python3', ['-I', gate], { env: { PATH: `${stubs}:/usr/bin:/bin`, SSH_ORIGINAL_COMMAND: cmd, HP_GATE_PATTERNS: pats, HP_GATE_POLICY: pol }, encoding: 'utf8', input })
+const stub = (n: string, body = 'echo stub-$(basename $0)') => { fs.writeFileSync(path.join(stubs, n), `#!/bin/sh\n${body}\n`); fs.chmodSync(path.join(stubs, n), 0o755) }
+for (const n of ['systemctl', 'ha-manager', 'apt-get']) stub(n)
+const confs: Record<string, string> = {}   // guest id -> config text
+stub('pct', 'if [ "$1" = config ]; then cat ' + dir + '/conf-$2 2>/dev/null || exit 2; else echo stub-pct; fi'); stub('qm', 'if [ "$1" = config ]; then cat ' + dir + '/conf-$2 2>/dev/null || exit 2; else echo stub-qm; fi')
+const conf = (id: number, text = 'hostname: x') => fs.writeFileSync(path.join(dir, `conf-${id}`), text)
+const base: NodeMaintPolicy = { upgrade: 'upgrade', rebootAuto: true, denyGuests: [], noReboot: [], denySubnets: [] }
+const setPolicy = (p: Partial<NodeMaintPolicy> | null) => { try { fs.unlinkSync(P.pol) } catch { /* none */ } if (p) fs.writeFileSync(P.pol, JSON.stringify({ ...base, ...p })) }
+const run = (cmd: string, input?: string) => spawnSync('python3', ['-I', gate], { env: { PATH: `${stubs}:/usr/bin:/bin`, SSH_ORIGINAL_COMMAND: cmd }, encoding: 'utf8', input })
+const refused = (cmd: string, input?: string) => run(cmd, input).status === 126
 const allowed = (cmd: string) => allowedCommandPatterns().some(p => new RegExp(p, 's').test(cmd))
+const pending = GUEST_SCRIPTS[0]
+setPolicy({})
 
-test('gate refuses arbitrary commands, shells, injection and an empty command (exit 126)', () => {
-  for (const c of ['', 'id', 'bash -i', 'cat /etc/shadow', 'rm -rf /', `${NODE_FACTS_COMMAND}; id`, `${NODE_SERVICES_COMMAND}\nid`,
-    haMaintenance('x; id', true), haMaintenance('$(id)', false), 'pct exec 100 -- bash', 'pveum user add x@pve', 'ha-manager set vm:1 --state stopped']) {
-    const r = run(c)
-    assert.equal(r.status, 126, `should refuse: ${JSON.stringify(c).slice(0, 60)}`)
-    assert.match(r.stderr, /refused/)
-  }
+test('shipped gate has no environment overrides and checks file ownership', () => {
+  assert.doesNotMatch(GATE_SOURCE, /HP_GATE|os\.environ\.get\('HP|environ\['HP/)
+  assert.match(GATE_SOURCE, /CHECK_OWNER = True/); assert.match(GATE_SOURCE, /"\/etc\/hyperprox\/maint-policy"/)
 })
 
-test('gate refuses dist-upgrade, full-upgrade and package installs', () => {
-  for (const c of [nodeUpgradeCommand('dist-upgrade'), nodeSimulateCommand('dist-upgrade'), 'apt-get -y dist-upgrade', 'apt-get -y full-upgrade', 'apt-get -y install openssh-server', 'apt-mark unhold proxmox-default-kernel']) {
-    assert.equal(run(c).status, 126, c.slice(0, 50)); assert.equal(allowed(c), false)
-  }
+test('refuses arbitrary commands, shells, injection and an empty command (exit 126)', () => {
+  for (const c of ['', 'id', 'bash -i', 'cat /etc/shadow', 'rm -rf /', `${NODE_FACTS_COMMAND}; id`, `${NODE_SERVICES_COMMAND}\nid`, haMaintenance('x; id', true), haMaintenance('$(id)', false),
+    'pct exec 100 -- bash', 'pveum user add x@pve', 'ha-manager set vm:1 --state stopped']) assert.equal(refused(c), true, JSON.stringify(c).slice(0, 50))
 })
 
-test('gate allows exactly the scheduled commands (matched here; only read-only ones are executed)', () => {
-  for (const c of [NODE_FACTS_COMMAND, nodeSimulateCommand('upgrade'), nodeUpgradeCommand('upgrade'), NODE_REBOOT_COMMAND, BOOT_ID, haMaintenance('node-a', true), haMaintenance('node-a', false),
-    installedVersionsCommand(['pve-manager', 'libc6']), cephOsdOkToStopCommand([1, 2])]) assert.equal(allowed(c), true, c.slice(0, 50))
-  assert.notEqual(run(NODE_SERVICES_COMMAND).status, 126)
-  assert.equal(run(BOOT_ID).status, 0)
-})
-
-test('gate refuses when its allow-list is missing or unreadable', () => {
-  const r = spawnSync('python3', ['-I', gate], { env: { PATH: process.env.PATH, SSH_ORIGINAL_COMMAND: BOOT_ID, HP_GATE_PATTERNS: path.join(dir, 'none.json'), HP_GATE_POLICY: pol }, encoding: 'utf8' })
-  assert.equal(r.status, 126)
-})
-
-test('authorized key line: forced command, source address, no pty or forwarding; a non-address is refused; install fits one command line', () => {
-  const l = authorizedKeyLine('ssh-ed25519 AAAA k', '192.0.2.7')
-  assert.match(l, /^command="\/usr\/local\/lib\/hyperprox\/maint-gate",from="192\.0\.2\.7",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 /)
-  assert.throws(() => authorizedKeyLine('ssh-ed25519 AAAA k', '1.2.3.4" ; id'))
-  assert.ok(installGateCommand({ upgrade: 'upgrade', denyGuests: [], noReboot: [] }).length < 100_000)
-})
-
-test('dist-upgrade: refused when the node policy says upgrade (or there is no policy file), allowed only when it says dist-upgrade', () => {
+test('refuses dist-upgrade (policy upgrade, no policy, garbage policy), full-upgrade, installs', () => {
   const d = nodeUpgradeCommand('dist-upgrade')
-  setPolicy({ upgrade: 'upgrade', denyGuests: [], noReboot: [] }); assert.equal(run(d).status, 126)
-  fs.unlinkSync(pol); assert.equal(run(d).status, 126)
-  // allowed means: not refused by the gate (the apt command itself then fails or not on this test host; it is never run for real here)
-  setPolicy({ upgrade: 'dist-upgrade', denyGuests: [], noReboot: [] })
-  assert.ok(gateDocument().dist.some(p => new RegExp(p, 's').test(d)))
-  assert.equal(run('apt-get -y full-upgrade').status, 126); assert.equal(run('apt-get -y install x').status, 126)
-  setPolicy({ upgrade: 'upgrade', denyGuests: [], noReboot: [] })
+  setPolicy({ upgrade: 'upgrade' }); assert.equal(refused(d), true)
+  setPolicy(null); assert.equal(refused(d), true)
+  fs.writeFileSync(P.pol, '{not json'); assert.equal(refused(d), true)
+  for (const c of ['apt-get -y full-upgrade', 'apt-get -y install x', 'apt-mark unhold proxmox-default-kernel', nodeSimulateCommand('dist-upgrade')]) assert.equal(refused(c), true)
+  setPolicy({ upgrade: 'dist-upgrade' }); assert.equal(run(d).status, 0); assert.equal(refused('apt-get -y full-upgrade'), true)
+  setPolicy({})
 })
 
-test('guests: only known scripts on stdin, never an excluded id, injection in the id refused, reboots honour reboot: never', () => {
-  const pending = GUEST_SCRIPTS[0]
-  assert.equal(run('pct exec 101 -- bash -s', 'id; cat /etc/shadow').status, 126)       // not a known script
-  assert.equal(run('pct exec 101 -- bash -s', pending + '\nid').status, 126)             // a known script with something added
-  for (const c of ['pct exec 101; id -- bash -s', 'pct exec $(id) -- bash -s', 'pct exec 101 -- bash -c id', 'pct exec 101 -- sh', 'pct exec 1 01 -- bash -s',
-    'pct reboot 101; id', 'pct reboot $(id)', 'qm reboot 1x', 'pct reboot 101 --timeout 1', 'pct stop 101', 'qm destroy 101', 'pct exec -101 -- bash -s']) assert.equal(run(c, pending).status, 126, c)
-  setPolicy({ upgrade: 'upgrade', denyGuests: [710], noReboot: [112] })
-  assert.equal(run('pct exec 710 -- bash -s', pending).status, 126)                        // excluded guest: not entered
-  assert.equal(run('pct reboot 710').status, 126); assert.equal(run('qm reboot 710').status, 126)
-  assert.equal(run('pct reboot 112').status, 126); assert.equal(run('qm reboot 112').status, 126)   // reboot: never
-  // a permitted guest passes the gate (pct here is a stub that only echoes)
-  const ok = run('pct exec 101 -- bash -s', GUEST_SCRIPTS[3]); assert.equal(ok.status, 0)
-  assert.equal(run('pct reboot 101').status, 0)
-  assert.ok(!/refused/.test(ok.stderr))
+test('allows the scheduled node commands, including apt update', () => {
+  for (const c of [NODE_FACTS_COMMAND, nodeSimulateCommand('upgrade'), nodeUpgradeCommand('upgrade'), BOOT_ID, NODE_APT_REFRESH_COMMAND, haMaintenance('node-b', false), installedVersionsCommand(['pve-manager', 'libc6']), cephOsdOkToStopCommand([1, 2])]) assert.equal(allowed(c), true, c.slice(0, 50))
+  assert.equal(run(NODE_APT_REFRESH_COMMAND).status, 0); assert.equal(run(BOOT_ID).status, 0)
+})
+
+test('maintenance: entering it only for this node; leaving it for any', () => {
+  assert.equal(run(haMaintenance('node-a', true)).status, 0)
+  assert.equal(refused(haMaintenance('node-b', true)), true)
+  assert.equal(run(haMaintenance('node-b', false)).status, 0)
+})
+
+test('reboot: only when needed, only when the node policy says auto, not twice in 6 h, not when the cluster is unsafe', () => {
+  setPolicy({}); try { fs.unlinkSync(P.reboot) } catch { /* none */ }
+  assert.equal(refused(NODE_REBOOT_COMMAND), true)                       // nothing asks for a reboot (and the host runs its newest kernel or has none listed)
+  fs.writeFileSync(P.reboot, '')
+  setPolicy({ rebootAuto: false }); assert.equal(refused(NODE_REBOOT_COMMAND), true)
+  setPolicy(null); assert.equal(refused(NODE_REBOOT_COMMAND), true)
+  setPolicy({})
+  fs.writeFileSync(P.corosync, '')                                        // clustered: quorum and maintenance are checked
+  stub('pvecm', 'echo "Quorate:         No"'); stub('ha-manager', 'echo "lrm node-a (idle)"')
+  assert.equal(refused(NODE_REBOOT_COMMAND), true)
+  stub('pvecm', 'echo "Quorate:         Yes"'); stub('ha-manager', 'echo "lrm node-b (maintenance mode, ts)"')
+  assert.equal(refused(NODE_REBOOT_COMMAND), true)                        // another node is in maintenance
+  stub('ha-manager', 'echo "lrm node-a (maintenance mode, ts)"; echo "lrm node-b (idle)"')
+  assert.equal(run(NODE_REBOOT_COMMAND).status, 0)                        // this node in maintenance is the normal sequence
+  assert.equal(refused(NODE_REBOOT_COMMAND), true)                        // a second one within 6 h
+  fs.rmSync(P.state, { recursive: true, force: true }); fs.unlinkSync(P.corosync); fs.unlinkSync(P.reboot)
+})
+
+test('guests: known scripts only, injection and excluded/ignored/subnet guests refused, no policy file refuses all, reboot: never', () => {
+  conf(101); setPolicy({})
+  assert.equal(run('pct exec 101 -- bash -s', pending).status, 0)
+  assert.equal(refused('pct exec 101 -- bash -s', 'id; cat /etc/shadow'), true); assert.equal(refused('pct exec 101 -- bash -s', pending + '\nid'), true)
+  for (const c of ['pct exec 101; id -- bash -s', 'pct exec $(id) -- bash -s', 'pct exec 101 -- bash -c id', 'pct exec 1 01 -- bash -s', 'pct reboot 101; id', 'pct reboot $(id)', 'qm reboot 1x', 'pct reboot 101 --timeout 1', 'pct stop 101', 'qm destroy 101', 'pct exec -101 -- bash -s']) assert.equal(refused(c, pending), true, c)
+  setPolicy({ denyGuests: [710], noReboot: [112] }); conf(710); conf(112)
+  assert.equal(refused('pct exec 710 -- bash -s', pending), true); assert.equal(refused('pct reboot 710'), true); assert.equal(refused(haSetState('ct:710', 'started')), true)
+  assert.equal(refused('pct reboot 112'), true); assert.equal(refused('qm reboot 112'), true)
+  conf(120, 'tags: web;HyperProx-Ignore\nhostname: x'); setPolicy({})
+  assert.equal(refused('pct exec 120 -- bash -s', pending), true); assert.equal(refused('pct reboot 120'), true); assert.equal(refused(haSetState('ct:120', 'started')), true)
+  conf(130, 'net0: name=eth0,ip=192.0.2.50/24'); setPolicy({ denySubnets: ['192.0.2.0/24'] })
+  assert.equal(refused('pct exec 130 -- bash -s', pending), true)
+  assert.equal(refused('pct exec 999 -- bash -s', pending), true)         // config unreadable: fail closed
+  setPolicy({}); assert.equal(run(haSetState('ct:101', 'started')).status, 0); assert.equal(run('pct reboot 101').status, 0)
+  for (const f of [null, '{bad']) { if (f) fs.writeFileSync(P.pol, f); else setPolicy(null)
+    for (const c of ['pct exec 101 -- bash -s', 'pct reboot 101', haSetState('ct:101', 'started')]) assert.equal(refused(c, pending), true, `${c} with ${f}`) }
+  setPolicy({})
+})
+
+test('authorized key line: restrict, forced command, source address, no user rc; a non-address is refused; install fits one command line', () => {
+  const l = authorizedKeyLine('ssh-ed25519 AAAA k', '192.0.2.7')
+  assert.match(l, /^restrict,command="\/usr\/local\/lib\/hyperprox\/maint-gate",from="192\.0\.2\.7",no-user-rc ssh-ed25519 /)
+  assert.throws(() => authorizedKeyLine('ssh-ed25519 AAAA k', '1.2.3.4" ; id'))
+  assert.ok(installGateCommand({ ...base }).length < 100_000)
 })
