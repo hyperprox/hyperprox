@@ -11,6 +11,9 @@ import { listSites } from '../sites'
 import { buildSiteMetricsRoutes } from '../../routes/site-metrics'
 import { SiteMetricsCollector, realCollectorDeps } from './collector'
 import { metricsStore, setMetricsStore, PrismaMetricsStore } from './store'
+import { buildSiteSearchRoutes } from '../../routes/site-search'
+import { setSearchStore, PrismaSearchStore } from '../site-search/store'
+import { startSearchSync } from '../site-search'
 import { dayStart } from './aggregate'
 import { summary, exposition } from './view'
 import { emptyAgg } from './aggregate'
@@ -18,6 +21,9 @@ import { emptyAgg } from './aggregate'
 export async function registerSiteMetrics(server: FastifyInstance): Promise<void> {
   setMetricsStore(new PrismaMetricsStore(server.prisma))
   await server.register(buildSiteMetricsRoutes(), { prefix: '/api/site-metrics' })
+  setSearchStore(new PrismaSearchStore(server.prisma))
+  await server.register(buildSiteSearchRoutes(), { prefix: '/api/site-metrics' })
+  if (process.env.SITE_METRICS !== 'off') { const stopSearch = startSearchSync(m => server.log.info(m)); server.addHook('onClose', async () => stopSearch()) }
   if (process.env.SITE_METRICS === 'off') { server.log.info('[site-metrics] collector off (SITE_METRICS=off)'); return }
   const collector = new SiteMetricsCollector(realCollectorDeps(m => server.log.info(m)))
   collector.start()

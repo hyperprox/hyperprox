@@ -180,6 +180,31 @@ site alerts in its feed. Prometheus scrapes `hyperprox_site_*` gauges (up, check
 page views, requests by class, bot requests, scanner probes and probes answered, p95, certificate days), labelled by site name only, through the existing
 `/api/plugins/metrics` endpoint and its token, and Grafana has a **Websites** dashboard.
 
+## Search: Google Search Console numbers
+
+Under a site's visitor numbers, the **Search** section shows what Google says about the site: clicks, impressions, click-through rate and average position over time (28 days, 3 months or 16 months), the top queries (the ones containing "proxmox" are marked), the top pages, countries and devices. It is read-only and needs a site with a public address.
+
+**Connect it (admins, about five minutes, once for all your sites):**
+
+1. [Create a Google Cloud project](https://console.cloud.google.com/projectcreate), or use one you already have. It is free and only holds the service account.
+2. [Enable the Google Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) in that project: press Enable.
+3. [Create a service account](https://console.cloud.google.com/iam-admin/serviceaccounts/create) (it needs no roles), open it, then Keys, Add key, Create new key, JSON. Google downloads the key file.
+4. In [Search Console](https://search.google.com/search-console/users), pick your property, then Settings, Users and permissions, Add user. Add the service account's email (it ends in `.iam.gserviceaccount.com`; HyperProx shows it with a copy button once the key is pasted, and it is the `client_email` in the key file) as **Restricted**.
+5. Open the site in HyperProx, scroll to **Search**, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
+
+How it works. HyperProx signs in as the service account with the one read-only scope, `https://www.googleapis.com/auth/webmasters.readonly`, so it cannot change anything in Search Console. The key file is kept in the vault and is never shown again or written to disk, a log or an answer. A Google service account was chosen over a Google sign-in because it needs no redirect address and no consent screen, and works the same on a server that is not reachable from the internet; the single sign-on setting is for signing in to HyperProx and cannot read Search Console.
+
+The property is matched to the site by its address. A **Domain property** (`sc-domain:example.com`) covers every address on the domain and wins when both kinds exist; a **URL-prefix property** only counts when it names the whole site, such as `https://www.example.com/`. You can pick another one Google lists for the account under Settings in the section. The first read takes the last 16 months and shows its progress; after that HyperProx reads the latest days once a day, and **Refresh now** reads again at once.
+
+What the page tells you when it is not working yet:
+
+- **The API is not turned on**: step 2 was skipped, or done in a different project from the service account. Enable it and press **Check again**.
+- **The email is not added**: Search Console shows no property for the service account. Add it in step 4 as Restricted and press **Check again**.
+- **Wrong property type**: a URL-prefix property only covers the exact address it names. The page says which properties the service account can see and which kind covers the site.
+- **No numbers yet**: Search Console runs two to three days behind, and a new property starts with little or no data, so the first numbers can take several days. Every figure says which day the data runs to.
+
+Viewers see the totals and the chart; operators also see the queries, pages, countries and devices. Connecting, refreshing, choosing a property and disconnecting are admin-only. **Disconnect** removes the key from the vault and deletes the stored search numbers. Stopping or deleting a site deletes its search numbers too.
+
 ## Add an existing site
 
 For a website you built by hand in a container. The **Add existing** tab of Websites (admins only) opens on

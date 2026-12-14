@@ -15,6 +15,7 @@ import { apiJson } from '@/lib/api'
 import { Page, styles } from '@/components/visual/kit'
 import { SiteCards } from '@/components/sites/metrics/SiteCards'
 import { SiteMetrics } from '@/components/sites/metrics/SiteMetrics'
+import { SearchConsole } from '@/components/sites/metrics/SearchConsole'
 import { AlertSettingsPanel, LogFormatDialog } from '@/components/sites/metrics/AdminTools'
 import { DeleteSiteDialog } from '@/components/sites/DeleteSiteDialog'
 import type { Range, SiteDetail, SiteSummary } from '@/components/sites/metrics/types'
@@ -72,6 +73,7 @@ export default function SitePage() {
       {!d && !err && <p className={styles.empty}>loading metrics…</p>}
 
       {d && tab === 'metrics' && <SiteMetrics d={d} range={range} />}
+      {d && tab === 'metrics' && <SearchConsole siteId={d.summary.id} hasDomain={Boolean(d.summary.domain)} />}
 
       {d && tab === 'alerts' && d.canAdmin && (
         <>

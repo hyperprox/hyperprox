@@ -655,6 +655,27 @@ model SiteMetricState {
   updatedAt DateTime @updatedAt
 }
 
+// Search Console numbers for a site (lib/site-search): one row per day, dimension (total, query, page, country,
+// device) and key, and per-site state. The service-account key is in the vault, never here.
+model SiteSearchRow {
+  siteId      String
+  day         DateTime   // 00:00 UTC
+  dim         String
+  key         String
+  clicks      Int      @default(0)
+  impressions Int      @default(0)
+  position    Float    @default(0)
+
+  @@id([siteId, dim, day, key])
+  @@index([day])
+}
+
+model SiteSearchState {
+  siteId    String   @id
+  data      Json     @default("{}")
+  updatedAt DateTime @updatedAt
+}
+
 // --- Placement advisor -------------------------------------------------------
 // Quiet windows and thresholds (lib/placement/store.ts), and every move: HyperProx's own (scheduled ones
 // included, so a restart does not lose them) and Proxmox migrations seen in the cluster task log.

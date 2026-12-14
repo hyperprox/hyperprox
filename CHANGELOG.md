@@ -21,6 +21,12 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — Google search numbers on each website
+### New
+- A website's page can now show how it does in Google search: clicks, impressions, click-through rate and average position over time, plus the top queries (ones containing "proxmox" are marked), top pages, countries and devices. Connect it once with a read-only Google service account; the page lists the five steps with links, shows the email to add in Search Console with a copy button, and says in plain words what is missing if something is not set up yet. The key is kept in the vault.
+- The first read takes your last 16 months and shows its progress; after that HyperProx reads the latest days once a day, and Refresh now reads again at once. Google runs two to three days behind, so every figure says which day its data runs to.
+    - Technical: `/api/site-metrics/sites/:id/search`, `/api/site-metrics/search/key`; tables `SiteSearchRow` and `SiteSearchState`; the key is the vault item `hyperprox:search/google-search-console`.
+
 ## 2026-12-12 — Redirects
 ### New
 - The Proxy page can now make redirects on Nginx Proxy Manager: give a name and the address it should send visitors to, and HyperProx makes the DNS record, the redirect and its HTTPS certificate, showing each step while DNS spreads. Long addresses with a path and query are kept as written.

@@ -20,6 +20,7 @@ import { auditOrThrow } from './audit'
 import { getProviderCredentials, deleteProviderCredentials, itemName } from './credentials'
 import { getSite, forgetSite, realPublishDeps, type PublishLedger, type SiteRecord } from './sites'
 import { metricsStore } from './site-metrics/store'
+import { searchStore } from './site-search/store'
 import type { ProxyHostInfo, SiteDeleteDeps } from './site-delete'
 
 const info = (h: ProxyHostView): ProxyHostInfo => ({
@@ -125,7 +126,7 @@ export function realSiteDeleteDeps(): SiteDeleteDeps {
     vaultName: itemName,
     site: getSite,
     forget: forgetSite,
-    deleteMetrics: id => metricsStore().deleteSite(id),
+    deleteMetrics: async id => { await metricsStore().deleteSite(id); await searchStore().deleteSite(id).catch(() => {}) },
     metricsLeft: async id => (await metricsStore().getState(id)) !== null,
     audit: auditOrThrow,
     now: Date.now,

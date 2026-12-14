@@ -106,6 +106,9 @@ export const CREDENTIAL_DEFS: CredentialDef[] = [
   { category: 'remote', provider: 'routeros-write', key: 'username', label: 'MikroTik WireGuard login (limited group)', masked: false },
   { category: 'remote', provider: 'routeros-write', key: 'password', label: 'Its password', masked: true },
 
+  // Search Console for site metrics (lib/site-search): a Google service-account key, as the JSON file Google gives out.
+  { category: 'search', provider: 'google-search-console', key: 'service_account_json', label: 'Google service-account key (JSON)', masked: true },
+
   // HyperProx system
   { category: 'system', provider: 'hyperprox', key: 'app_url',   label: 'App URL',   masked: false, envKey: 'NEXT_PUBLIC_API_URL' },
   // Grafana's admin password: read by Grafana only when it first sets up its database, and needed after

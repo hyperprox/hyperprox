@@ -36,7 +36,7 @@ More: [hyperprox.dev](https://hyperprox.dev) (tour, comparison, roadmap) · [Doc
 - **Updates**: pending packages everywhere, and a gated update run that respects HA and quorum and refuses a restart that would take data offline.
 - **Catalogue**: guided installs of Nextcloud, Jellyfin, Pi-hole, Proxmox Backup Server, a wired-up Arr stack and many more.
 - **Templates in the Catalogue**: Proxmox base systems, cloud images, TurnKey appliances and your own VM templates are installed from the Catalogue with a checked plan, a suggested node, ID and address, and the login kept in the vault. Templates and ISOs on each storage are managed under Storage; convert and clone are on the guest. A daily sync picks up new TurnKey appliances by itself.
-- **Websites**: from a domain to a live HTTPS site (WordPress, Ghost or static), with privacy-friendly metrics.
+- **Websites**: from a domain to a live HTTPS site (WordPress, Ghost or static), with privacy-friendly metrics and, once you connect Google Search Console, your search clicks, impressions, queries and position beside the visitor numbers.
 - **Monitoring and alerts**: bundled Prometheus and Grafana, with alerts to Discord, Slack, Teams, ntfy, Gotify, Telegram or a webhook.
 - **Storage and backups**: every storage on every node, Ceph health, and Proxmox Backup Server health.
 - **Terminal (the Deck)**: browser SSH with persistent tmux sessions, split panes and saved layouts, for your cluster and for every other server you connect, each under its own heading.
@@ -46,6 +46,18 @@ More: [hyperprox.dev](https://hyperprox.dev) (tour, comparison, roadmap) · [Doc
 - **More than one cluster**: a command center for all of them.
 
 The full list is in [docs/features.md](docs/features.md).
+
+## Connect Google Search Console
+
+A site's page can show its Google search numbers: clicks, impressions, click-through rate, average position, top queries, pages, countries and devices. HyperProx reads them with a read-only Google service account. The key goes in the vault. Admins do this once:
+
+1. [Create a Google Cloud project](https://console.cloud.google.com/projectcreate), or use one you already have. It is free and only holds the service account.
+2. [Enable the Google Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) in that project: press Enable.
+3. [Create a service account](https://console.cloud.google.com/iam-admin/serviceaccounts/create) (it needs no roles), open it, then Keys, Add key, Create new key, JSON. Google downloads the key file.
+4. In [Search Console](https://search.google.com/search-console/users), pick your property, then Settings, Users and permissions, Add user. Add the service account's email (it ends in `.iam.gserviceaccount.com`; HyperProx shows it with a copy button once the key is pasted, and it is the `client_email` in the key file) as **Restricted**.
+5. Open the site in HyperProx, scroll to **Search**, paste or upload the key file and press **Connect**. HyperProx tests it with Google, keeps it in the vault, finds the property and reads your last 16 months.
+
+Search Console runs two to three days behind and a new property starts with little data, so the first numbers can take several days; every figure shows the date the data runs to. More in [docs/features/websites.md](docs/features/websites.md).
 
 ## Quick install
 
