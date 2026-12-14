@@ -30,7 +30,7 @@ export interface PlexSessionVisual {
   user:      string
   player:    string
   quality:   string
-  /** Tautulli's decision: "transcode", "direct play" or "copy" (direct stream). */
+  /** "direct play", "direct stream" or "transcode", the way Plex words it. */
   mode:      string
   /** "playing", "paused", "buffering". */
   state:     string
@@ -40,6 +40,12 @@ export interface PlexSessionVisual {
   art?:      string | null
   /** Plex's session key, to match Tautulli's quality detail to the same stream. */
   sessionKey?: string | null
+  /** Direct stream only: the audio was converted while the video was copied. */
+  audioConverted?: boolean
+  /** Transcode on hardware. */
+  hw?: boolean
+  /** Streams merged into this card (the same user, title and player app twice shows 2). */
+  streams?: number
 }
 
 export interface PlexVisual {

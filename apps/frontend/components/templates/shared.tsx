@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { apiJson, failureText } from '@/lib/api'
 import { ProgressBar, Pill, styles } from '@/components/visual/kit'
-import { logoStyle, sizeText } from '@/lib/templates'
+import { logoStyle } from '@/lib/templates'
+import { downloadedText, type Downloaded } from '@/lib/template-install'
 import s from './templates.module.css'
 
 /** Polls a Proxmox task until it stops; shows the percentage Proxmox's log reports and the last line. */
@@ -39,7 +40,13 @@ export function TaskBar({ node, upid, label, onDone }: { node: string; upid: str
   )
 }
 
-export interface Job { jobId: string; status: 'running' | 'done' | 'failed'; title: string; steps: Array<{ id: string; label: string; status: string }>; log: string[]; error?: string; vmid: number; node: string; kind: 'ct' | 'vm' }
+export interface PublishView { status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; detail?: string }>; url?: string; error?: string }
+export interface Job {
+  jobId: string; status: 'running' | 'done' | 'failed'; title: string; steps: Array<{ id: string; label: string; status: string }>; log: string[]; error?: string; vmid: number; node: string; kind: 'ct' | 'vm'
+  made?: { created: boolean; vault: boolean; ha: boolean; removed?: boolean }
+  result?: { turnkey: boolean; ip?: string; url?: string; scheme?: string; port?: number; vaultItem?: string; root?: string; notes: string[] }
+  publish?: PublishView
+}
 
 /** A tracked job: its steps and the live log, until it ends. */
 export function JobView({ id, onEnd }: { id: string; onEnd?: (j: Job) => void }) {
@@ -87,6 +94,6 @@ export function TileCard({ initials, hue, name, sub, desc, badges, on, children 
   )
 }
 
-export const DownloadedBadges = ({ on }: { on: Array<{ storage: string; node: string; size: number }> }) => (
-  <>{on.length ? on.map(d => <Pill key={d.storage + d.node} tone="good" title={`${d.storage} on ${d.node}`}>Downloaded on {d.storage} · {sizeText(d.size)}</Pill>) : <Pill>Not downloaded</Pill>}</>
+export const DownloadedBadges = ({ on }: { on: Downloaded[] }) => (
+  <>{on.length ? <Pill tone="good" title={on.map(d => `${d.storage} on ${d.node}`).join(', ')}>{downloadedText(on)}</Pill> : <Pill>Not downloaded</Pill>}</>
 )

@@ -31,6 +31,7 @@ import { HAUnreachableError, HttpHAClient, type HAClient, type HAConnection, typ
 import type { InstanceMeta, InstanceStore } from './instances'
 import { hasRole, type Role } from '../roles'
 import { buildHealthDetail } from '../../plugins/home-assistant'
+import { transientMediaIds } from './transient-clients'
 import type { PluginDetail } from '../plugin-host'
 import { auditBy } from '../http/request-actor'
 
@@ -265,8 +266,9 @@ export class HAControlService {
       hit = { at: this.d.now(), states, config, log }
       this.healthCache.set(m.id, hit)
     }
+    const transient = await this.transientIds(id, clusterScope)
     return buildHealthDetail(hit.states, hit.config, hit.log, warn,
-      { ...(opts.viewer ? { viewer: { hide: (s: any) => tierOf(s as HAState, m.policy) === 'security' } } : {}), ignored: m.policy.ignored ?? [] })
+      { transient, ...(opts.viewer ? { viewer: { hide: (s: any) => tierOf(s as HAState, m.policy) === 'security' } } : {}), ignored: m.policy.ignored ?? [] })
   }
 
   /**
@@ -295,6 +297,15 @@ export class HAControlService {
   }
 
   // --- Devices ---------------------------------------------------------------------------------
+
+  /** Media players from integrations whose clients come and go (see transient-clients.ts). Empty when the registry cannot be read. */
+  async transientIds(id: string, clusterScope: string | null = null): Promise<Set<string>> {
+    try {
+      const m = await this.instance(id, clusterScope)
+      const reg = await this.registry(m, await this.client(m))
+      return reg ? transientMediaIds(reg.entities) : new Set()
+    } catch { return new Set() }
+  }
 
   private async registry(m: InstanceMeta, ha: HAClient): Promise<HARegistry | null> {
     const hit = this.registryCache.get(m.id)
@@ -327,11 +338,14 @@ export class HAControlService {
 
     // Indicator-LED companion switches are left out: they are the status light of another switch, not a device.
     const leds = ledCompanions(states)
+    const transient = reg ? transientMediaIds(reg.entities) : new Set<string>()
     const groups = new Map<string, DeviceRow[]>()
     for (const s of states) {
       const domain = domainOf(s.entity_id)
       if (!CONTROLLABLE.has(domain) || !ENTITY_ID.test(s.entity_id)) continue
       if (leds.has(s.entity_id)) continue
+      // A Plex or Cast client that is closed reads unavailable all the time; it is not a device to show.
+      if (transient.has(s.entity_id) && s.state === 'unavailable') continue
       const er = entityReg.get(s.entity_id)
       if (er?.hidden) continue
       const areaId = er?.area_id ?? (er?.device_id ? deviceArea.get(er.device_id) ?? null : null)

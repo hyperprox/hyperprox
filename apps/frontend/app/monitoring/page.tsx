@@ -1,10 +1,12 @@
 'use client'
 
+import { diskWaitText } from '@/lib/disk-wait'
 import { useEffect, useState, useCallback } from 'react'
 import { PluginCards } from '@/components/plugins/PluginCards'
 import { WebsitesPanel, fetchSiteAlerts, siteAlertAsMonitoringAlert } from '@/components/sites/metrics/WebsitesPanel'
 import { apiJson, atLeast } from '@/lib/api'
-import { monitoringTitle, criticalCount, cephAlerts, withCephAlerts, alertLink, type CephReading } from '@/lib/monitoring-title'
+import { monitoringTitle, criticalCount, alertLink, type CephReading } from '@/lib/monitoring-title'
+import { mergeAlerts } from '@/lib/shell-alerts'
 import { useSession } from '@/lib/session'
 import { useAcceptedWarnings } from '@/lib/accepted-warnings'
 import { Page, Panel, HudHeader, Feed, NodeTile, NodeTiles, GlowBars, Pill, Spark, styles, type StatChip, type FeedTone } from '@/components/visual/kit'
@@ -25,6 +27,8 @@ interface Alert {
 interface NodeStat {
   node: string
   cpu: number
+  /** Share of time waiting on disks (not counted in cpu). */
+  iowait?: number
   memory: number
   disk: number
   load: number
@@ -133,11 +137,12 @@ export default function MonitoringPage() {
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     return () => obs.disconnect()
   }, [])
-  const [promAlerts, setAlerts] = useState<Alert[]>([])
+  const [feed, setFeed] = useState<{ prom: Alert[]; site: Alert[] }>({ prom: [], site: [] })
   const [ceph, setCeph] = useState<CephReading | null>(null)
-  // Prometheus's alerts and Ceph's health checks, as one list: Monitoring and the dashboard agree.
+  // Prometheus's alerts, the website alerts and Ceph's health checks, as one list (lib/shell-alerts mergeAlerts):
+  // Monitoring, the dashboard and the top bar's alerts bell agree.
   const acceptedWarnings = useAcceptedWarnings()
-  const alerts = withCephAlerts(promAlerts, cephAlerts(ceph, acceptedWarnings.accepted ?? {})) as Alert[]
+  const alerts = (mergeAlerts(feed.prom, feed.site, ceph, acceptedWarnings.accepted) ?? []) as Alert[]
   const [nodes, setNodes]       = useState<NodeStat[]>([])
   const [history, setHistory]   = useState<Record<string, number[]>>({})
   const [loading, setLoading]   = useState(true)
@@ -166,7 +171,7 @@ export default function MonitoringPage() {
       setPromErr(alertsJson.success || nodesJson.success ? null : (alertsJson.error ?? 'Prometheus did not answer'))
 
       // Website alerts (lib/site-metrics) sit beside Prometheus's in the same feed.
-      if (alertsJson.success || siteAlerts.length) setAlerts([...(alertsJson.success ? alertsJson.data : []), ...siteAlerts.map(siteAlertAsMonitoringAlert)])
+      if (alertsJson.success || siteAlerts.length) setFeed({ prom: alertsJson.success ? alertsJson.data : [], site: siteAlerts.map(siteAlertAsMonitoringAlert) as Alert[] })
       if (nodesJson.success) {
         const nodeStats: NodeStat[] = nodesJson.data
         // Fetch network for each node
@@ -198,7 +203,7 @@ export default function MonitoringPage() {
       const end   = Math.floor(Date.now() / 1000)
       const start = end - 3600
       const res = await fetch(
-        `/api/prometheus/range?q=${encodeURIComponent('100 - (avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)')}&start=${start}&end=${end}&step=60`
+        `/api/prometheus/range?q=${encodeURIComponent('100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])))')}&start=${start}&end=${end}&step=60`
       )
       const json = await res.json()
       if (!json.success) return
@@ -279,7 +284,7 @@ export default function MonitoringPage() {
             {sortedNodes.length === 0 ? <p className={styles.empty}>{loading ? 'Loading…' : 'No node metrics yet.'}</p> : (
               <NodeTiles label="Node metrics">
                 {sortedNodes.map(n => (
-                  <NodeTile key={n.node} name={n.node} cpu={n.cpu || 0} mem={n.memory || 0} sub={`disk ${(n.disk || 0).toFixed(1)}% · load ${(n.load || 0).toFixed(2)}`}>
+                  <NodeTile key={n.node} name={n.node} cpu={n.cpu || 0} mem={n.memory || 0} sub={`disk ${(n.disk || 0).toFixed(1)}% · load ${(n.load || 0).toFixed(2)}${diskWaitText(n.iowait)}`}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
                       <Spark data={history[n.node] || []} max={100} />
                       <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>CPU, last hour</span>

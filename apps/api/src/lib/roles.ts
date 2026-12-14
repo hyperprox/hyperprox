@@ -184,7 +184,7 @@ const SITE_METRICS_RECONFIRM: Array<[string, RegExp]> = [
 // The Catalogue standard (routes/catalogue-standard.ts): admin for every method; a fix changes the cluster, so it is confirmed too.
 const CATALOGUE_STANDARD = /^\/api\/catalogue\/standard(\/|$)/
 const CATALOGUE_STANDARD_FIX = /^\/api\/catalogue\/standard\/guest\/[^/]+\/fix$/
-const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cleanup|finish-seerr))$/
+const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cleanup|cancel|rollback|finish-seerr))$/
 // Guest config editor (routes/guest-config.ts): reads are viewer like any GET, previews admin by the default
 // rule. Applying a preview writes a cluster-replicated guest config, so it is confirmed on the page; showing one
 // secret value of a config needs the master password.
@@ -324,7 +324,7 @@ const FWDPROXY_RECONFIRM = /^\/api\/plugins\/3proxy\/proxies\/[^/]+\/(users(\/[^
 // Templates (routes/templates.ts): admin for every method, reads included (the wizard names addresses and IDs). Every
 // change is confirmed on the page and refused to API tokens. No master password: the login it makes goes to the vault.
 const TEMPLATES = /^\/api\/templates(\/|$)/
-const TEMPLATES_RECONFIRM = /^\/api\/templates\/(ct\/download|download|volumes\/delete|vm\/convert|create\/apply|cloud\/apply|sources|turnkey\/[0-9]+\/(restart|security-updates))$/
+const TEMPLATES_RECONFIRM = /^\/api\/templates\/(ct\/download|download|volumes\/delete|vm\/convert|create\/apply|cloud\/apply|jobs\/[0-9a-f-]+\/(cleanup|login|publish)|sources|turnkey\/[0-9]+\/(restart|security-updates))$/
 const APTCACHE = /^\/api\/plugins\/apt-cacher-ng\/(caches|use|guests)(\/|$)/
 // Immich, Open WebUI, Ollama, LLDAP, Authelia and Authentik (routes/immich.ts, routes/openwebui.ts, routes/ollama-plugin.ts, routes/lldap-plugin.ts, ...): admin for every method, reads included (the overview names
 // Immich's users and what each stores); each gallery card (/api/plugins/<id>/data) stays a viewer read. Every fix is

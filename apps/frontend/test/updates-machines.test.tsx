@@ -7,7 +7,7 @@ import "./css-stub"
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MachineList } from '../components/updates/MachineList'
 import { StatusTop } from '../components/updates/UpdatesTop'
-import { afterRun, applyMachine, autoNextText, checkedText, countsLine, lastAutoText, machinesOf, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
+import { afterRun, applyMachine, autoNextText, checkedText, countsLine, lastAutoText, machinesOf, restartBadge, restartLine, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
 
 const pkg = (name: string, security = false): any => ({ name, from: '1', to: '2', security })
 const node = (name: string, over: object = {}): any => ({ node: name, online: true, pending: [], cephPending: false, kernelPending: false, rebootRequired: false, rebootPending: false, policy: { upgrade: 'upgrade', reboot: 'manual' }, holdsOk: null, pinOk: null, isSelf: false, ...over })
@@ -79,14 +79,16 @@ test('automatic install wording: keyholder certain, restart caveat, idle lock, l
   assert.equal(certain.text, 'next automatic install Mon 08:00')
   assert.equal(certain.caveat, null)
   const noHolder = autoNextText(base({ certain: false, why: 'restart', keyholder: false }), false)!
-  assert.match(noHolder.text, /Mon 08:00, only if HyperProx is still unlocked then/)
-  assert.match(noHolder.caveat!, /A restart or deploy locks it; turn on the keyholder to keep it open/)
+  assert.equal(noHolder.text, 'next automatic install Mon 08:00')
+  assert.match(noHolder.caveat!, /Runs while locked: off.*a restart or deploy locks it; turn on the keyholder to keep it open/)
   assert.equal(noHolder.settingsLink, true)
   const idle = autoNextText(base({ certain: false, why: 'idle', keyholder: true }), false)!
   assert.match(idle.caveat!, /locks itself after 30 minutes/)
   assert.equal(idle.settingsLink, true)
   const locked = autoNextText(base({ certain: false, why: 'locked', keyholder: false }), false)!
-  assert.match(locked.text, /only if HyperProx is still unlocked/)
+  assert.match(locked.caveat!, /Runs while locked: off/)
+  const sealed = autoNextText(base({ certain: true, why: 'ok', runsWhileLocked: true } as any), false)!
+  assert.equal(sealed.caveat, 'Runs while locked: on')
   assert.equal(autoNextText({ enabled: false, time: '08:00' }, false)!.text, 'automatic installs are off')
   assert.equal(autoNextText(base({}), true), null)
 })
@@ -109,4 +111,77 @@ test('the top shows the caveat, a settings link, and no Unlock button', () => {
   assert.match(html, /href="\/settings/)
   assert.match(html, /skipped Mon 08:00, HyperProx was locked/)
   assert.ok(!/Unlock/.test(html))
+})
+
+import { RestartCard, RestartPlanView } from '../components/updates/UpdatesTop'
+
+test('the restart card has one large button, and the plan lists nodes in order with the guests that restart with each', () => {
+  const ms = machinesOf(inv({ nodes: [node('node-a', { rebootRequired: true, checkedAt: T0 })], guests: [guest(1, { rebootRequired: true, checkedAt: T0 })] }))
+  const card = renderToStaticMarkup(<RestartCard machines={ms.filter(m => m.restart)} reboots={null} canAct onRestartNode={() => {}} onRestartGuest={() => {}} onRestartEverything={() => {}} onRestartAllNodes={() => {}} onTurnOn={() => {}} windowText={null} />)
+  assert.match(card, /Restart everything that needs it/)
+  const html = renderToStaticMarkup(<RestartPlanView plan={{
+    nodes: [{ node: 'node-a', self: false, why: 'a new kernel', withGuests: [{ vmid: 1, name: 'g1', ha: false }] }, { node: 'node-z', self: true, why: 'a new kernel', withGuests: [] }],
+    guests: [{ vmid: 5, name: 'g5', node: 'node-b', ha: true, type: 'lxc' }], skipped: [], minutes: 21, selfNote: 'HyperProx runs on the last node. It is offline for a few minutes and starts again on its own.',
+  }} />)
+  assert.ok(html.indexOf('node-a') < html.indexOf('node-z') && html.indexOf('node-z') < html.indexOf('g5'))
+  assert.match(html, /restarted with node-a: g1/)
+  assert.match(html, /g5 on node-b \(through HA\)/)
+  assert.match(html, /HyperProx runs on the last node/)
+  assert.match(html, /about 21 minutes/)
+})
+
+// --- A machine that needs a restart is never "Up to date" ---------------------------------------------
+
+const reb = (over: object = {}): any => ({ available: true, settings: { timezone: 'UTC', window: { start: '09:00', hours: 3, days: [1] } }, waiting: { nodes: [{ node: 'node-b', why: 'kernel' }], guests: [], at: '2026-12-14T09:00:00Z', guestsAt: null }, ...over })
+const restartInv = (): any => inv({ nodes: [node('node-a'), node('node-b', { rebootRequired: true, checkedAt: T0 })], guests: [guest(1, { rebootRequired: true })] })
+
+test('a node that waits for its restart says so in the badge, and is not counted up to date', () => {
+  const ms = machinesOf(restartInv(), reb())
+  const b = ms.find(m => m.name === 'node-b')!
+  assert.equal(b.group, 'needs')
+  assert.equal(restartBadge(b), 'Restart waiting · Mon 09:00')
+  assert.equal(restartLine(b), 'Restart needed, scheduled Mon 09:00')
+  assert.equal(restartBadge(ms.find(m => m.name === 'g1')!), 'Restart needed')
+  const s = summarize(ms)
+  assert.equal(countsLine(s), '2 of 3 machines need a restart')
+})
+
+test('with no restart scheduled the badge and the line read "Restart needed"', () => {
+  const b = machinesOf(restartInv(), reb({ waiting: { nodes: [], guests: [], at: null, guestsAt: null } })).find(m => m.name === 'node-b')!
+  assert.equal(restartBadge(b), 'Restart needed')
+  assert.equal(restartLine(b), 'Restart needed')
+})
+
+test('a row that finished its run but still needs a restart is amber, never a green "Up to date"', () => {
+  const ms = machinesOf(restartInv(), reb())
+  const job: any = { status: 'done', steps: [step(1, 'node-b', 'node-upgrade', 'ok', '4 packages'), step(2, '1', 'apt', 'ok', '3 packages')] }
+  const html = renderToStaticMarkup(<MachineList machines={ms} run={runRows(job)} choose={false} chosen={new Set()} onToggle={() => {}} detailsFor={() => null} />)
+  assert.match(html, /Restart waiting · Mon 09:00/)
+  assert.match(html, /Restart needed/)
+  for (const key of ['node:node-b', 'guest:1']) { const row = html.split('data-machine="').find(x => x.startsWith(key))!.split('</details>')[0]; assert.ok(row && !/Up to date/.test(row), key + ' is not up to date') }
+})
+
+test('restarts plus updates are both counted in the top line', () => {
+  const ms = machinesOf(inv({ guests: [guest(1, { rebootRequired: true })] }), null)
+  assert.match(countsLine(summarize(ms)), /1 of 3 machines needs updates · 1 has security fixes · 1 needs a restart/)
+})
+
+test('a restart still queued behind other work shows Waiting, never "restarting"', () => {
+  const job: any = { status: 'running', steps: [step(1, '301', 'apt', 'ok', '2 packages'), step(2, '301', 'guest-reboot', 'pending'), step(3, '302', 'guest-reboot', 'running')] }
+  const rows = runRows(job)
+  assert.equal(rows.get('guest:301')?.state, 'waiting')
+  assert.equal((rows.get('guest:302') as any)?.step, 'restarting')
+})
+
+test('a running step that is waiting for viewers shows that, not "restarting", in the row and the bar', () => {
+  const step = (over: object) => ({ id: 's', seq: 1, target: '1', action: 'guest-reboot', status: 'running', reason: null, output: null, startedAt: T0, endedAt: null, ...over })
+  const job = (output: string | null) => ({ status: 'running', pauseReason: null, report: null, steps: [step({ output })] }) as any
+  assert.deepEqual(runRows(job(null)).get('guest:1'), { state: 'running', step: 'restarting' })
+  const w = 'Waiting: 1 Plex stream active, next check 01:00'
+  assert.deepEqual(runRows(job(w)).get('guest:1'), { state: 'running', step: w })
+  assert.match(runBar(job(w), k => `CT ${k.split(':')[1]}`)!.text, /CT 1: Waiting: 1 Plex stream active, next check 01:00$/)
+  // Only the waiting line replaces the words; other output (apt logs) never does.
+  assert.deepEqual(runRows(job('Reading package lists...')).get('guest:1'), { state: 'running', step: 'restarting' })
+  // A finished step keeps its words even if its output once said waiting.
+  assert.notEqual((runRows({ ...job(w), steps: [step({ output: w, status: 'ok' })] } as any).get('guest:1') as any).step, w)
 })

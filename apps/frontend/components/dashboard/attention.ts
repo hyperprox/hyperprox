@@ -9,6 +9,8 @@ export interface AttnItem {
   href?: string; hrefLabel?: string
   /** A Ceph warning the person can accept (or stop accepting, when `accepted`). */
   warningCode?: string; accepted?: boolean
+  /** When it started, as an ISO time, for an alert that carries one. */
+  at?: string
 }
 
 export interface AttnInput {
@@ -41,7 +43,7 @@ export function buildAttention(i: AttnInput): AttnItem[] {
     if (cephChecks && /^CephHealth(Warning|Error)$/.test(a.name)) continue
     out.push({
       key: `alert-${a.name}-${a.node ?? ''}-${a.firedAt ?? ''}`, title: a.summary || a.name, detail: a.description || undefined,
-      tone: a.severity === 'critical' ? 'bad' : 'warn',
+      tone: a.severity === 'critical' ? 'bad' : 'warn', at: a.firedAt || undefined,
       href: a.node ? '/infrastructure' : '/monitoring', hrefLabel: a.node ? 'Open Infrastructure' : 'Open Monitoring',
       meta: [a.node, a.severity, a.firedAt && `since ${new Date(a.firedAt).toLocaleString()}`].filter(Boolean).join(' · '),
     })

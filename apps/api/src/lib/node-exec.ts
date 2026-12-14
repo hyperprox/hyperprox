@@ -16,6 +16,7 @@
 //  same credential store the Terminal already uses.
 // =============================================================================
 
+import { schedulerNodeCredential } from './scheduler-credential'
 import { Client } from 'ssh2'
 import type { ConnectConfig } from 'ssh2'
 import {
@@ -47,6 +48,9 @@ export function nodeCredentialId(node: string): string {
  * keeps having to unpick.
  */
 export async function nodeCredential(node: string): Promise<TerminalCredential | null> {
+  // A scheduled job running while HyperProx is locked uses the scheduler's own key, never a login from the vault.
+  const sched = !currentRemote() ? schedulerNodeCredential() : null
+  if (sched) return sched
   // A remote cluster's node logins are its own (hyperprox:cluster-ssh/<id>): a node there may share a name with
   // a home node, and must never be sent the home node's login.
   const remote = currentRemote()

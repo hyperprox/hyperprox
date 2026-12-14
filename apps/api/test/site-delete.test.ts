@@ -160,7 +160,7 @@ const item = (b: { items: any[] }, key: string) => b.items.find(i => i.key === k
 
 // ── Preview content per site kind ────────────────────────────────────────────
 
-test('a recipe site: record, DNS, proxy host and certificate ticked (HyperProx made them), container offered but off', async () => {
+test('a recipe site: record, DNS, proxy host and certificate ticked (HyperProx made them), container offered and ticked (hostname typed to confirm)', async () => {
   const w = world(); published(w)
   const s = recipeSite(); await recordSite(s)
   const b = await buildDeletePreview(s, w.deps)
@@ -169,7 +169,7 @@ test('a recipe site: record, DNS, proxy host and certificate ticked (HyperProx m
     ['dns', 'present', true, true, true],
     ['proxy:npm:41', 'present', true, true, true],
     ['cert:npm:77', 'present', true, true, true],
-    ['container', 'present', true, false, true],
+    ['container', 'present', true, true, true],
   ])
   assert.equal(item(b, 'record').locked, true)
   assert.equal(item(b, 'container').danger, 'Deletes the container and its disk, permanently.')
@@ -324,7 +324,7 @@ test('a failure half-way: the rest still runs, the record is kept, and a fresh p
   // Retry: the host and certificate show as gone; only DNS is left, still ticked.
   w.dnsFail.delete = false
   const b = await buildDeletePreview(s, w.deps)
-  assert.deepEqual(b.items.filter(i => i.offered && i.defaultOn).map(i => i.key), ['record', 'dns'])
+  assert.deepEqual(b.items.filter(i => i.offered && i.defaultOn).map(i => i.key), ['record', 'dns', 'container'])
   assert.equal(item(b, 'proxy').state, 'gone')
   held = p.take(p.put('sid', s, b).id, 'sid', s.id)
   out = await runDelete(s, held, checkChoice(held.preview, { items: ['dns'] }), 'admin@example.com', w.deps)
@@ -549,7 +549,7 @@ test('vault item: offered, follows the container (unticked while it stays), tick
   w.vault.set('apps/ghost-4201', { admin_password: 'x', db_password: 'y', admin_api_key: 'z' })
   let b = await buildDeletePreview(withVault(), w.deps)
   const v = item(b, 'vault')
-  assert.deepEqual([v.offered, v.defaultOn, v.tickWith, v.owned], [true, false, 'container', true])
+  assert.deepEqual([v.offered, v.defaultOn, v.tickWith, v.owned], [true, true, 'container', true])
   assert.equal(v.detail, 'hyperprox/apps/ghost-4201: admin_api_key, admin_password, db_password', 'key names only')
   assert.doesNotMatch(JSON.stringify(b.items), /"x"|"y"|"z"/, 'never a value')
 

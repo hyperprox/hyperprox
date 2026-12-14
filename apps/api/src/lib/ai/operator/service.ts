@@ -15,8 +15,11 @@ export interface ServiceDeps {
   /** The local tier's key, for the health probe only. Never returned or logged. */
   localKey?: () => Promise<string>
   /** Tests swap the probe; production uses the real, cached one. */
-  probe?: (baseUrl: string, model: string, apiKey: string | undefined, fresh: boolean) => Promise<LocalHealth>
+  probe?: (baseUrl: string, model: string, apiKey: string | undefined, fresh: boolean, managed?: boolean) => Promise<LocalHealth>
   anthropicKeyStored: () => Promise<boolean>
+  /** Whether a key is stored for the OpenAI-compatible provider, and its address and model (not secrets). Never the key. */
+  openaiKeyStored?: () => Promise<boolean>
+  openaiHint?: () => Promise<{ baseUrl: string; model: string }>
   /** What starting, stopping and watching the local model needs from the cluster. Absent: the controls are off (tests, a build with no cluster). */
   local?: Omit<LocalDeps, 'settings' | 'health'>
   /** Vault writes, for a signed-in session only (lib/credentials.ts refuses an API token). */
@@ -82,7 +85,7 @@ export class OperatorService {
   /** The local server and model, probed (cached about 45 s). */
   async health(s: OperatorSettings, fresh = false): Promise<LocalHealth> {
     const key = this.d.localKey ? await this.d.localKey().catch(() => '') : ''
-    return (this.d.probe ?? localHealth)(s.localBaseUrl, s.tiers.local.model, key || undefined, fresh)
+    return (this.d.probe ?? localHealth)(s.localBaseUrl, s.tiers.local.model, key || undefined, fresh, s.localManagedElsewhere)
   }
 
   async tiers(fresh = false): Promise<TierStatus[]> {
@@ -104,26 +107,36 @@ export class OperatorService {
       if (!s.tiers.local.model) return { configured: false, missing: 'a model name' }
       return { configured: true, missing: '' }
     }
+    if (s.localOnly) return { configured: false, missing: 'Local only to be turned off (Settings, AI)' }
     return (await this.d.anthropicKeyStored().catch(() => false))
       ? { configured: true, missing: '' }
       : { configured: false, missing: 'an Anthropic key (AI, Providers)' }
   }
 
-  async spend(): Promise<{ month: string; monthUsd: number; capUsd: number; byTier: Record<Tier, { calls: number; usd: number }>; prices: typeof DEFAULT_PRICES }> {
+  async spend(): Promise<{ month: string; monthUsd: number; capUsd: number; localOnly: boolean; byTier: Record<Tier, { calls: number; usd: number }>; prices: typeof DEFAULT_PRICES }> {
     const now = this.now(), s = await this.settings()
     const rows = await this.d.store.usageSince(monthStart(now))
     const byTier = Object.fromEntries(TIERS.map(t => [t, { calls: 0, usd: 0 }])) as Record<Tier, { calls: number; usd: number }>
     for (const r of rows) { byTier[r.tier].calls++; byTier[r.tier].usd = Math.round((byTier[r.tier].usd + r.costUsd) * 1e6) / 1e6 }
     return {
       month: `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`,
-      monthUsd: await monthSpend(this.d.store, now), capUsd: s.monthlyCapUsd, byTier,
+      monthUsd: await monthSpend(this.d.store, now), capUsd: s.monthlyCapUsd, localOnly: s.localOnly, byTier,
       prices: Object.fromEntries(TIERS.map(t => [t, s.priceOverrides[t] ?? DEFAULT_PRICES[t]])) as typeof DEFAULT_PRICES,
     }
   }
 
-  async keyStatus(): Promise<{ localKeyStored: boolean; anthropicKeyStored: boolean; locked: boolean }> {
-    if (!this.d.vaultUnlocked()) return { localKeyStored: false, anthropicKeyStored: false, locked: true }
-    return { localKeyStored: await this.d.localKeyStored().catch(() => false), anthropicKeyStored: await this.d.anthropicKeyStored().catch(() => false), locked: false }
+  async keyStatus(): Promise<{ localKeyStored: boolean; anthropicKeyStored: boolean; openaiKeyStored: boolean; locked: boolean }> {
+    if (!this.d.vaultUnlocked()) return { localKeyStored: false, anthropicKeyStored: false, openaiKeyStored: false, locked: true }
+    return {
+      localKeyStored: await this.d.localKeyStored().catch(() => false), anthropicKeyStored: await this.d.anthropicKeyStored().catch(() => false),
+      openaiKeyStored: await (this.d.openaiKeyStored?.() ?? Promise.resolve(false)).catch(() => false), locked: false,
+    }
+  }
+
+  /** The OpenAI-compatible provider's address and model, to fill in empty local fields. Empty when locked or unset. */
+  async openaiHint(): Promise<{ baseUrl: string; model: string }> {
+    if (!this.d.vaultUnlocked() || !this.d.openaiHint) return { baseUrl: '', model: '' }
+    return this.d.openaiHint().catch(() => ({ baseUrl: '', model: '' }))
   }
 
   async setLocalKey(value: string): Promise<void> {

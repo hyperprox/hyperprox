@@ -13,7 +13,7 @@ import { pickMediaServer, serversFromSettings } from '../lib/arr/media-server'
 import { CATALOGUE, CATEGORY_LABELS, findRecipe } from '../lib/catalogue'
 import { standardRoutes } from './catalogue-standard'
 import {
-  getInstallJob, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates, runningInstalls,
+  getInstallJob, cancelInstall, startRollback, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates, runningInstalls,
   wizardView, identityView, placementFor, spreadNodes, nextIdOf, checkIdentity, readVmidRule, saveVmidRule, WizardRefusal, finishSeerr, seerrWaiting,
   transcodeHardware, homeAssistantUsb, readNamingSettings, saveNamingSettings, detectFromView, proposeFor, readLiveAddresses, notePartial,
   type InstallJob, type WizardDeps, type WizardInput,
@@ -471,7 +471,7 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
   // GET /wizard/running — the caller's installs that are running now (read again after a reload, so a started install is never lost from view)
   fastify.get('/wizard/running', async (req, reply) => {
     const jobs = runningInstalls(deps.whoami(req)).map(j => ({
-      jobId: j.jobId, recipeId: j.recipeId, startedAt: j.startedAt, vmid: j.vmid, node: j.node,
+      jobId: j.jobId, recipeId: j.recipeId, startedAt: j.startedAt, vmid: j.vmid, node: j.node, cancelRequested: j.cancelRequested === true, settling: j.settling === true,
       steps: j.steps.map(s => ({ id: s.id, label: s.label, status: s.status })),
     }))
     return reply.send({ success: true, data: { jobs } })
@@ -483,6 +483,16 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       const detail = await removeFailedInstall(req.params.jobId, deps.whoami(req), deps.wizard)
       return reply.send({ success: true, data: { detail } })
     } catch (e) { return refusal(reply, e) }
+  })
+
+  // POST /wizard/jobs/:jobId/cancel — stop a running install at its next safe point and roll back what it made
+  fastify.post<{ Params: { jobId: string } }>('/wizard/jobs/:jobId/cancel', async (req, reply) => {
+    try { return reply.send({ success: true, data: { detail: await cancelInstall(req.params.jobId, deps.whoami(req)) } }) } catch (e) { return refusal(reply, e) }
+  })
+
+  // POST /wizard/jobs/:jobId/rollback — roll back a failed, cancelled or half-rolled-back install, as steps the job shows
+  fastify.post<{ Params: { jobId: string } }>('/wizard/jobs/:jobId/rollback', async (req, reply) => {
+    try { return reply.send({ success: true, data: { rollback: await startRollback(req.params.jobId, deps.whoami(req), deps.wizard) } }) } catch (e) { return refusal(reply, e) }
   })
 
   // GET /jobs/:jobId — progress, including the live install log

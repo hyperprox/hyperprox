@@ -12,11 +12,12 @@ import type { UpdatesPkgChange } from './types'
 import { livePve } from '../pve-env'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'
+import { currentScheduler, schedulerPlexStreams } from '../scheduler-credential'
 import { runInCluster } from '../clusters/context'
 import { remoteNodeAddress } from '../clusters/nodes'
 import { runPluginMetrics } from '../plugin-host'
 import { plexPlugin } from '../../plugins/plex'
-import { parsePveAptList } from './commands'
+import { NODE_APT_REFRESH_COMMAND, parsePveAptList } from './commands'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, guestExcluded, guestLeftAloneReason, parseTags } from '../guest-guard'
 import { taskRunning, taskVmid } from '../pve/tasks'
 import { parseHaRules, parseHaShutdownPolicy, sharedStorages, type HaRule } from './reboots'
@@ -99,6 +100,8 @@ export interface UpdatesExecutor {
   deleteSnapshot(guest: GuestRef, name: string): Promise<void>
   /** Roll back to a snapshot and start the guest again. Only on a person's request (see runner.rollbackGuest). */
   rollbackSnapshot(guest: GuestRef, name: string): Promise<void>
+  /** True when this executor cannot snapshot (a locked run's token has no VM.Snapshot): the run skips the step, saying why. */
+  noSnapshots?(): boolean
 
   // -- time, so tests do not wait ----------------------------------------------------
   now(): number
@@ -293,6 +296,8 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 
     async plexStreams() {
       if (remote) return null
+      const sealed = await schedulerPlexStreams()   // a scheduled job while locked reads the sealed copy
+      if (sealed !== undefined) return sealed
       try {
         const rows = await runPluginMetrics(plexPlugin)
         const all = rows.find(r => r.name === 'plex_streams' && r.labels?.decision === 'all')
@@ -305,6 +310,11 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     },
 
     async nodeAptRefresh(node) {
+      if (currentScheduler()) {   // the scheduler's token cannot modify nodes: the gate runs apt-get update instead
+        const r = await exec.nodeExec(node, NODE_APT_REFRESH_COMMAND, undefined, 10 * 60_000)
+        if (r.code !== 0) throw new Error(`apt update on ${node} failed: ${r.output.slice(-200)}`)
+        return
+      }
       const upid = await pve.fetchStrict<string>(`/nodes/${encodeURIComponent(node)}/apt/update`, 'POST')
       if (typeof upid !== 'string' || !upid.startsWith('UPID:')) throw new Error(`apt update on ${node} was not started`)
       await waitForTask(pve, node, upid, 10 * 60_000)
@@ -325,6 +335,17 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
         const why = await guestLeftAloneReason(pve, () => pve.fetchStrict<any[]>('/cluster/resources?type=vm'), { kind: g.type, vmid: g.vmid },
           { exclusions: opts.exclusions, guestTags: opts.guestTags })
         if (why) throw new GuestExcludedRefusal(g.name || String(g.vmid), why)
+      }
+      // A locked run: the scheduler key's gate on the node runs only known guest scripts for a guest the policy does not exclude
+      // (lib/scheduler-credential/gate.ts), so the script goes straight to the guest on stdin, not through a staged file.
+      if (currentScheduler() && !remote) {
+        const h = await hostFor(g.node), c = await credFor(g.node)
+        if (g.type === 'lxc') return execOnNode({ host: h, cred: c, command: `pct exec ${g.vmid} -- bash -s`, input: script, timeoutMs, onData: lineSplitter(onLine) })
+        const secs = Math.ceil((timeoutMs ?? 30 * 60_000) / 1000)
+        const r = await execOnNode({ host: h, cred: c, timeoutMs: (secs + 30) * 1000, command: `qm guest exec ${g.vmid} --timeout ${secs} --pass-stdin 1 -- bash`, input: script })
+        if (r.code !== 0) return r
+        try { const j = JSON.parse(r.output); const output = `${j['out-data'] ?? ''}${j['err-data'] ?? ''}`; lineSplitter(onLine)?.(output + '\n'); return { code: j.exited ? Number(j.exitcode ?? 0) : -1, output, timedOut: !j.exited } }
+        catch { return { code: -1, output: r.output, timedOut: false } }
       }
       const host = await hostFor(g.node)
       const cred = await credFor(g.node)
@@ -349,6 +370,8 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
         return { code: -1, output: r.output, timedOut: false }
       }
     },
+
+    noSnapshots: () => !!currentScheduler(),
 
     async snapshot(g, name) {
       const upid = await pve.fetchStrict<string>(`/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/snapshot`, 'POST',
@@ -385,7 +408,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 const EXECUTOR_METHODS: (keyof UpdatesExecutor)[] = [
   'clusterStatus', 'haStatus', 'haResources', 'cephPresent', 'cephHealth', 'listGuests', 'guestConfig', 'nodeAptPending',
   'plexStreams', 'backupTasks', 'nodeAptRefresh', 'nodeExec', 'guestExec', 'snapshot', 'listSnapshots', 'deleteSnapshot',
-  'rollbackSnapshot', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
+  'rollbackSnapshot', 'noSnapshots', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
 ]
 
 /**

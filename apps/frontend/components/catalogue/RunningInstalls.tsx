@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import { apiJson } from '@/lib/api'
 import { Panel, ProgressBar, styles } from '@/components/visual/kit'
 
-export interface RunningInstall { jobId: string; recipeId: string; startedAt: number; vmid?: number; node?: string; steps: Array<{ id: string; label: string; status: string }> }
+export interface RunningInstall { jobId: string; recipeId: string; startedAt: number; vmid?: number; node?: string; cancelRequested?: boolean; settling?: boolean; steps: Array<{ id: string; label: string; status: string }> }
 
 /** How far through the steps a job is, as a percent, and the label of the step it is on. */
 export function installProgress(j: Pick<RunningInstall, 'steps'>): { percent: number | null; current: string } {
@@ -22,6 +22,12 @@ export function installProgress(j: Pick<RunningInstall, 'steps'>): { percent: nu
 export function RunningInstalls({ recipeName, onChange, skipId }: { recipeName?: (id: string) => string; onChange?: () => void; /** A job the page already shows in full (the one it started itself). */ skipId?: string }) {
   const [jobs, setJobs] = useState<RunningInstall[]>([])
   const [readAt, setReadAt] = useState<Date | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const cancel = async (id: string) => {
+    const r = await apiJson<{ data: { detail: string } }>(`/api/catalogue/wizard/jobs/${id}/cancel`, 'POST')
+    setNote(r.ok ? r.body!.data.detail : r.error ?? 'It could not be cancelled.')
+    if (r.ok) setJobs(l => l.map(j => j.jobId === id ? { ...j, cancelRequested: true } : j))
+  }
 
   useEffect(() => {
     let live = true
@@ -54,10 +60,16 @@ export function RunningInstalls({ recipeName, onChange, skipId }: { recipeName?:
                 <span className={styles.empty} style={{ margin: 0 }}>{p.percent !== null ? `${p.percent}%` : ''} {p.current}</span>
               </div>
               <ProgressBar value={p.percent} label={`Installing ${name}`} />
+              {!j.settling && (
+                <button onClick={() => void cancel(j.jobId)} disabled={j.cancelRequested} className={`${styles.btn} ${styles.btnDanger}`} style={{ marginTop: 8 }}>
+                  {j.cancelRequested ? 'Cancelling…' : 'Cancel install'}
+                </button>
+              )}
             </li>
           )
         })}
       </ul>
+      {note && <p className={styles.empty} role="status" style={{ margin: '8px 0 0' }}>{note}</p>}
     </Panel>
   )
 }

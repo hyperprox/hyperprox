@@ -3,7 +3,7 @@
 // safety items (snapshots pruned, HA desired state restored, flags never stranded, stale locks).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { UpdatesRunner, PolicyRequiredError, JobStateError } from '../src/lib/updates/runner'
+import { UpdatesRunner, PolicyRequiredError, JobStateError, torontoClock } from '../src/lib/updates/runner'
 import { MemoryStore, type StepRecord } from '../src/lib/updates/store'
 import { productionExecutor } from '../src/lib/updates/executor'
 import { readInventory } from '../src/lib/updates/inventory'
@@ -188,9 +188,10 @@ test('B3: HA unsettled after waiting for viewers stops the reboot before noout',
   const fake = cluster()
   fake.plex = [2, 0]
   const sleep = fake.sleep.bind(fake)
+  let pushed = false
   fake.sleep = async (ms: number) => {
     await sleep(ms)
-    if (ms === FAST.streamRecheckMs) fake.haServices.push({ sid: 'ct:120', node: 'node-a', state: 'migrate' })
+    if (!pushed && fake.plex.length === 1 && fake.plex[0] === 0) { pushed = true; fake.haServices.push({ sid: 'ct:120', node: 'node-a', state: 'migrate' }) }
   }
   const { runner, store } = setup(fake)
   const job = await runner.start('run', 'schedule'); await settle(runner)
@@ -369,4 +370,37 @@ test('a lock left behind by a finished job does not block the next one', async (
   const fresh = await store.createJob({ trigger: 'manual', status: 'running', plan: { steps: [], warnings: [] } })
   assert.ok(fresh.id)
   assert.equal((await store.transitionJob(fresh.id, ['paused'], { status: 'running' })), null, 'transition refuses a wrong from-state')
+})
+
+// --- the viewer wait: slices, cancel, and what the page sees while it waits -----------------------------
+
+test('B5: a cancel during the viewer wait ends it within one slice, and the wait shows live as the step output', async () => {
+  const fake = cluster()
+  fake.plex = [2]                                   // viewers never leave
+  const sleep = fake.sleep.bind(fake)
+  const slept: number[] = []
+  const seen: string[] = []
+  let jobId = '', cancelledAt = -1
+  const ctx: { store?: MemoryStore; runner?: UpdatesRunner } = {}
+  fake.sleep = async (ms: number) => {
+    slept.push(ms)
+    await sleep(ms)
+    const waiting = (await ctx.store!.getSteps(jobId)).find(s => s.status === 'running' && /^Waiting:/.test(s.output ?? ''))
+    if (waiting && !seen.length) seen.push(waiting.output!)
+    if (slept.length === 3) { cancelledAt = slept.length; await ctx.runner!.cancel(jobId) }
+  }
+  const { runner, store } = setup(fake)
+  ctx.store = store; ctx.runner = runner
+  const job = await runner.start('run', 'schedule'); jobId = job.id
+  await settle(runner)
+  assert.equal((await store.getJob(job.id))!.status, 'cancelled')
+  assert.ok(slept.every(ms => ms <= 5_000), `slices only: ${slept.join(',')}`)
+  assert.ok(slept.length <= cancelledAt + 1, `ended within one slice of the cancel (${slept.length} sleeps)`)
+  assert.equal(seen.length, 1)
+  assert.match(seen[0], /^Waiting: 2 Plex streams active, next check \d\d:\d\d$/)
+})
+
+test('B5: the next-check time is Toronto local time', () => {
+  assert.equal(torontoClock(Date.UTC(2026, 11, 14, 6, 0)), '01:00')   // winter: UTC-5
+  assert.equal(torontoClock(Date.UTC(2026, 6, 14, 5, 0)), '01:00')    // summer: UTC-4
 })

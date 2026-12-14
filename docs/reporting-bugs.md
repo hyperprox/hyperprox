@@ -12,7 +12,7 @@ A security problem is different: do not open a public issue. Use the repository'
 
 ## What to include
 
-1. **HyperProx version.** Settings, or the sidebar footer (for example `v0.9.0-beta (1a2b3c4)`). `/health` shows it too.
+1. **HyperProx version.** Settings, or the account menu at the top right (for example `v0.9.0-beta (1a2b3c4)`). `/health` shows it too.
 2. **Proxmox VE version.** `pveversion` on a node.
 3. **Steps to reproduce**, what you expected and what happened.
 4. **Logs.** On the HyperProx guest: `journalctl -u hyperprox-api -n 100 --no-pager`. The diagnostics script in

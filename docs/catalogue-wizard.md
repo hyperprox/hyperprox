@@ -105,3 +105,47 @@ proof (firewalls drop it).
   is `purge=1` only, never `destroy-unreferenced-disks`, which would also delete older volumes named for the
   same ID. The vault item holding its generated admin login (`apps/<recipe>-<vmid>`) is deleted with it,
   only when this install created that item.
+
+## Templates and TurnKey appliances: the same flow, from the template card
+
+A template card (a base system, or a TurnKey appliance) is installed by the same kind of guided flow, built on the Templates wizard
+(`lib/templates/wizard.ts`), which already shares this wizard's identity checks (`checkIdentity`), naming rule and vault path:
+
+1. **Where.** The node, and the storage the template is downloaded to. The list holds only storages that are active on the node with
+   container templates ticked (`storage-pick.ts`), shared first. A storage whose name suggests media, backups or a backup server is
+   never listed, and Ceph data is listed last with a warning and never chosen for you. The default is the storage that already holds the
+   most templates; the last choice is remembered in the browser. A template already on a storage the node can use is shown as
+   downloaded (where, when) and the download is skipped. **Download only** stops after this step.
+2. **Guest.** ID and address from the naming rule, name, cores, memory and disk (a TurnKey appliance's size comes from a small table,
+   otherwise the standard 1 core / 1 GB / 8 GB), disk storage, bridge, unprivileged, start at boot. For a TurnKey appliance also the
+   admin email, the domain and whether security updates run at first boot.
+3. **Review**, then **Install**. The plan lists every step and is held server-side; the page sends only its id.
+4. **Progress.** Check, download (from Proxmox's own list, checksum checked by Proxmox), vault, create, first-boot answers, start, wait
+   for first boot, health check. The download step is skipped when the file is already there.
+5. **The end screen.** Open the app, show the login (read from the vault on request, for 30 minutes after the install), and "Give it an
+   address", which runs the same proxy host, DNS record and certificate steps as the Websites page (`runPublish`) and undoes them if
+   any step fails.
+
+**TurnKey first boot.** TurnKey asks its questions on the console the first time it boots. HyperProx writes TurnKey's own preseed
+file, `/etc/inithooks.conf`, into the stopped container's disk (`pct mount` on the node, owned by the container's root, mode 0600) with
+`ROOT_PASS`, `DB_PASS`, `APP_PASS`, `APP_EMAIL`, `APP_DOMAIN`, `SEC_UPDATES` and `HUB_APIKEY=SKIP`, then starts it. The passwords are
+generated, saved in the vault before the container exists, and travel only on the stdin of the node's shell, never on a command line or
+in the job log. After the start HyperProx looks inside: first boot is done when the preseed file has been consumed (or the app already
+answers and the root password is the new one), and the check passes when the app answers on 443 or 80 and the root account's hash
+matches the generated password. A key only one appliance reads can be passed as an extra preseed key.
+
+**A failed install.** The container, if it was made, is left in place and named. "Remove what it made" stops and destroys it with its
+disks, but only while its description still carries this job's mark; it also takes out the HA and backup-job entries the job added, the
+vault login it made and any public name it made. A job that made nothing says so.
+
+**Cancel and roll back.** A running install has Cancel (`POST /api/catalogue/wizard/jobs/:id/cancel`). It sets a flag that is read only
+where a step is about to start, so a step is never cut short; the job reads "running" (so a deploy keeps waiting) until the
+roll-back has finished. The roll-back (`rollBackJob`, also `POST .../rollback` for a failed, interrupted or half-rolled-back job)
+works from the job's journal and shows its own steps: check the container is this job's own (mark, node, type, not under HA), remove
+the public names in the ledger, stop and destroy the container, undo the NAS mount, disconnect the plug-in it connected, delete the
+vault login it created. Anything the install reused (a DNS record that existed, a vault item from before) is not in the journal and is
+never touched; the certificate this install requested is removed after its proxy host, only when no other host uses it (otherwise it is kept and the step says so). A step that fails does not stop the others (except that nothing
+is removed when the container cannot be proven to be the job's); the summary says exactly what is still there, and running the roll-back
+again continues from what the journal still lists. Both routes are admin-only and confirmed on the page, which writes the audit entry.
+An install past its last safe point (it is finishing or setting up extras) can no longer be cancelled. When a site this install made is
+deleted from Websites, its container and its backup-job entries are ticked by default (the hostname is still typed).

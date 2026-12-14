@@ -5,9 +5,10 @@
 //  and says `schedule.enabled: true`. The policy is re-read at every tick, so
 //  turning the schedule off in the file takes effect without a restart.
 //
-//  A tick that falls while HyperProx is locked is skipped and logged: the
-//  Proxmox token and node logins live in the vault, so a locked HyperProx has
-//  nothing to run with. Missed runs are not caught up later — an upgrade at an
+//  A tick that falls while HyperProx is locked runs with the scheduler credential (lib/scheduler-credential:
+//  its own scoped Proxmox token and SSH key, sealed on the host) when "Scheduled maintenance runs while
+//  HyperProx is locked" is on. With it off, or before it is set up, the tick is skipped, logged and alerted.
+//  Missed runs are not caught up later — an upgrade at an
 //  hour nobody chose is worse than one a week late.
 // =============================================================================
 
@@ -15,11 +16,14 @@ import { parseCron, cronMatches, cronMatchesIn } from './cron'
 import type { PolicyLoad } from './policy'
 import type { UpdatesRunner } from './runner'
 import { ActiveJobError } from './store'
+import { canRunWhileLocked, openBundle, runAsScheduler, type SchedulerBundle } from '../scheduler-credential'
 
 export interface SchedulerDeps {
   runner:     Pick<UpdatesRunner, 'start'>
   loadPolicy: () => PolicyLoad
   isUnlocked: () => boolean
+  /** The scheduler credential to run with while locked, or null (setting off, or not set up yet). Default: the sealed one. */
+  lockedCredential?: () => SchedulerBundle | null
   /** True while the daily check is reading machines: a scheduled run waits for the next time instead. */
   busy?:      () => boolean
   log?:       (msg: string, level?: 'warn' | 'error') => void
@@ -95,7 +99,9 @@ export class UpdatesScheduler {
     const note = (outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error', jobId?: string) => {
       try { this.deps.record?.({ at: dueAt, outcome, ...(jobId ? { jobId } : {}) }) } catch (e: any) { this.deps.log?.(`[updates] could not record the scheduled run: ${e?.message ?? e}`, 'warn') }
     }
-    if (!this.deps.isUnlocked()) {
+    const unlocked = this.deps.isUnlocked()
+    const cred = unlocked ? null : (this.deps.lockedCredential ?? (() => canRunWhileLocked() ? openBundle() : null))()
+    if (!unlocked && !cred) {
       this.deps.log?.('[updates] scheduled run skipped: HyperProx is locked, so it has no credentials to run with')
       note('skipped-locked')
       try { this.deps.onSkippedLocked?.(dueAt) } catch (e: any) { this.deps.log?.(`[updates] could not raise the skipped-install alert: ${e?.message ?? e}`, 'warn') }
@@ -107,7 +113,8 @@ export class UpdatesScheduler {
       return 'busy'
     }
     try {
-      const job = await this.deps.runner.start('run', 'schedule')
+      if (cred) this.deps.log?.('[updates] HyperProx is locked: the scheduled run starts with the scheduler credential')
+      const job = await (cred ? runAsScheduler(cred, () => this.deps.runner.start('run', 'schedule')) : this.deps.runner.start('run', 'schedule'))
       note('started', (job as { id?: string } | undefined)?.id)
       return 'started'
     } catch (e: any) {

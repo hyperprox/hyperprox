@@ -360,7 +360,7 @@ function InstanceForm({ kinds, onClose, onSaved }: { kinds: KindInfo[]; onClose:
               <button key={m} onClick={() => setMode(m)} className="text-sm px-3 py-1.5 rounded-md" style={{
                 background: mode === m ? 'color-mix(in srgb, var(--accent) 12%, transparent)' : 'transparent',
                 color: mode === m ? 'var(--accent)' : 'var(--text-dim)', border: `1px solid ${mode === m ? 'var(--accent)' : 'var(--border-strong)'}`,
-              }}>{m === 'byo' ? 'Bring your own' : 'Managed by HyperProx'}</button>
+              }}>{m === 'byo' ? 'Bring your own' : 'Installed and run by HyperProx'}</button>
             ))}
           </div>
           <div className="text-xs mt-1" style={{ color: 'var(--text-dim)' }}>

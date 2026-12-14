@@ -25,9 +25,9 @@ export function NodeDetails({ n, canReboot, rebootWhy, onReboot, wait, className
           {n.policy.order ? <>, runs <span className="font-mono">{n.policy.order}</span></> : null}.
           {n.preview && <> apt&apos;s own simulation of <span className="font-mono">apt-get {n.preview.verb}</span>{n.preview.error ? `: ${n.preview.error}` : ''}.</>}
         </p>
-        {(n.rebootRequired || n.rebootPending || n.preview?.rebootAfter) && (
+        {((n.rebootRequired && !wait) || n.rebootPending || n.preview?.rebootAfter) && (
           <p className="text-xs" style={{ color: 'var(--warn-2)' }}>
-            {n.rebootRequired ? 'Reboot needed now.' : n.rebootPending ? 'A run deferred this reboot.' : 'A reboot will be needed after the update (kernel or firmware).'}
+            {n.rebootRequired ? 'Restart needed.' : n.rebootPending ? 'A run deferred this reboot.' : 'A reboot will be needed after the update (kernel or firmware).'}
           </p>
         )}
         <PkgSummary pkgs={n.pending} head={head} more={more} open={all} onToggle={() => setAll(a => !a)} />

@@ -61,6 +61,8 @@ interface PanelCtx {
   force: 'auto' | Tier
   setForce: (f: 'auto' | Tier) => void
   spend: Spend | null
+  /** Local only is on: the tier picker offers just the local model. */
+  localOnly: boolean
   send: (text: string) => Promise<void>
   approve: (m: Msg) => Promise<void>
   retry: (m: Msg, tier: Tier) => Promise<void>
@@ -72,7 +74,7 @@ const Ctx = createContext<PanelCtx | null>(null)
 const NOOP: PanelCtx = {
   prefs: { open: false, width: PANEL_DEFAULT }, setOpen: () => {}, setWidth: () => {}, isPhone: false, sheetOpen: false, setSheetOpen: () => {},
   tab: 'ask', setTab: () => {}, openPanel: () => {}, page: '', item: null, askAbout: () => {}, clearItem: () => {}, focusTick: 0,
-  messages: [], pending: null, canAsk: false, force: 'auto', setForce: () => {}, spend: null,
+  messages: [], pending: null, canAsk: false, force: 'auto', setForce: () => {}, spend: null, localOnly: false,
   send: async () => {}, approve: async () => {}, retry: async () => {}, clear: () => {},
 }
 
@@ -103,6 +105,7 @@ export function AiPanelProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null)
   const [force, setForce] = useState<'auto' | Tier>('auto')
   const [spend, setSpend] = useState<Spend | null>(null)
+  const [localOnly, setLocalOnly] = useState(false)
   const loadedFor = useRef<string | null>(null)
   const page = pageLabel(pathname)
   const canAsk = atLeast(role, 'admin')
@@ -144,7 +147,7 @@ export function AiPanelProvider({ children }: { children: ReactNode }) {
   const loadSpend = useCallback(async () => {
     if (DEMO) return
     const r = await apiJson<Spend>('/api/ai/operator/spend')
-    if (r.ok && r.body) setSpend({ month: r.body.month, monthUsd: r.body.monthUsd, capUsd: r.body.capUsd })
+    if (r.ok && r.body) { setSpend({ month: r.body.month, monthUsd: r.body.monthUsd, capUsd: r.body.capUsd }); setLocalOnly(r.body.localOnly === true) }
   }, [])
   useEffect(() => { if (email) void loadSpend() }, [email, loadSpend])
 
@@ -193,8 +196,8 @@ export function AiPanelProvider({ children }: { children: ReactNode }) {
     if (!t || pending) return
     const full = DEMO ? t : composeQuestion(page, item, t)
     setMessages(m => [...m, { id: newId(), role: 'user', text: t, item, page }])
-    await run({ full, item, page, force: force === 'auto' ? null : force })
-  }, [page, item, force, pending, run])
+    await run({ full, item, page, force: localOnly ? null : force === 'auto' ? null : force })
+  }, [page, item, force, localOnly, pending, run])
 
   const approve = useCallback(async (m: Msg) => {
     if (m.result?.status !== 'needs_approval' || !m.full || pending) return
@@ -212,8 +215,8 @@ export function AiPanelProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<PanelCtx>(() => ({
     prefs, setOpen, setWidth, isPhone, sheetOpen, setSheetOpen, tab, setTab, openPanel, page, item, askAbout,
-    clearItem: () => setItem(null), focusTick, messages, pending, canAsk, force, setForce, spend, send, approve, retry, clear,
-  }), [prefs, setOpen, setWidth, isPhone, sheetOpen, tab, openPanel, page, item, askAbout, focusTick, messages, pending, canAsk, force, spend, send, approve, retry, clear])
+    clearItem: () => setItem(null), focusTick, messages, pending, canAsk, force, setForce, spend, localOnly, send, approve, retry, clear,
+  }), [prefs, setOpen, setWidth, isPhone, sheetOpen, tab, openPanel, page, item, askAbout, focusTick, messages, pending, canAsk, force, spend, localOnly, send, approve, retry, clear])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

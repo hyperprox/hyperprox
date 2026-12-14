@@ -129,10 +129,16 @@ function AskTab() {
         <div className={s.composerRow}>
           {!DEMO && <label className={s.force}>
             <span>Tier</span>
-            <select value={p.force} onChange={e => p.setForce(e.target.value as 'auto' | Tier)} aria-label="Force a tier">
-              <option value="auto">Automatic</option>
-              {TIERS.map(t => <option key={t} value={t}>Always {tierWord(t)}</option>)}
-            </select>
+            {p.localOnly ? (
+              <select value="local" disabled aria-label="Tier (Local only is on)" title="Local only is on, so the cloud AI is never used.">
+                <option value="local">{tierWord('local')} only</option>
+              </select>
+            ) : (
+              <select value={p.force} onChange={e => p.setForce(e.target.value as 'auto' | Tier)} aria-label="Force a tier">
+                <option value="auto">Automatic</option>
+                {TIERS.map(t => <option key={t} value={t}>Always {tierWord(t)}</option>)}
+              </select>
+            )}
           </label>}
           <button type="button" className={s.send} onClick={submit} disabled={!text.trim() || !!p.pending || !p.canAsk}>{p.pending ? 'Working...' : 'Ask'}</button>
         </div>

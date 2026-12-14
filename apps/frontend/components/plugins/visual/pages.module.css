@@ -167,3 +167,16 @@
 @keyframes hxSpin { to { transform: rotate(360deg); } }
 
 @media (max-width: 560px) { .logBody code { display: none; } }
+
+/* Right-hand column of the Now playing row: bandwidth, then who watches most. */
+.rightCol { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.streamCount { display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px; flex-wrap: wrap; }
+.streamCount b { font: 700 3rem/1 var(--font-display); color: var(--hx-accent); }
+.streamCount span { font: 500 .9rem var(--font-mono); letter-spacing: .06em; color: var(--text-soft); }
+
+/* Libraries: a name and a count each, no bars. */
+.libTotal { margin: 0 0 12px; font: 500 .9rem var(--font-mono); letter-spacing: .06em; color: var(--text-soft); }
+.libGrid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 8px; }
+.libGrid li { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 8px 12px; background: var(--hx-panel); border: 1px solid var(--hx-line); border-radius: 10px; min-width: 0; }
+.libGrid span { min-width: 0; overflow-wrap: anywhere; color: var(--text-soft); font-size: .88rem; }
+.libGrid b { font: 700 1rem var(--font-mono); color: var(--hx-accent); white-space: nowrap; }

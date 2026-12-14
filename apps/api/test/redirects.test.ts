@@ -108,6 +108,11 @@ class FakeNpm implements RedirectNpm {
   certFails = 0
   async getRedirectionHosts() { return this.hosts.map(h => ({ ...h })) }
   async getProxyHosts() { return this.proxyHosts }
+  deadHosts: any[] = []
+  streams: any[] = []
+  async getDeadHosts() { return this.deadHosts }
+  async getStreams() { return this.streams }
+  async deleteCertificate(id: number) { this.log.push('deleteCert'); this.certs = this.certs.filter(c => c.id !== id) }
   async getCertificates() { return this.certs.map(c => ({ ...c })) }
   async createRedirectionHost(d: NPMRedirectionHostInput) {
     this.log.push('createHost')
@@ -269,7 +274,7 @@ test('preview refuses what must not be done, in words', async () => {
   await assert.rejects(w.svc.preview({ action: 'create', redirect: { ...REDIRECT, domain: 'example.com' } }, me), /main address/)
   await assert.rejects(w.svc.preview({ action: 'create', redirect: { domain: 'go.example.com', targetUrl: 'nope' } }, me), /http:\/\/ or https:\/\//)
   await assert.rejects(w.svc.preview({ action: 'create', instanceId: 'other', redirect: REDIRECT }, me), /no such instance/)
-  await assert.rejects(w.svc.preview({ action: 'nope' }, me), /create or delete/)
+  await assert.rejects(w.svc.preview({ action: 'nope' }, me), /create, update or delete/)
   w.npm.proxyHosts.push({ id: 5, domain_names: ['go.example.com'] })
   await assert.rejects(w.svc.preview({ action: 'create', redirect: REDIRECT }, me), /already served by a proxy host/)
   const noDns = world({ dns: async () => null })
@@ -293,12 +298,153 @@ test('delete: previewed, removed, read back; DNS and certificate stay; audited',
   await settle(w.svc, ((await w.svc.apply((await w.svc.preview({ action: 'create', redirect: REDIRECT }, me)).id, me)) as any).job.id)
   await assert.rejects(w.svc.preview({ action: 'delete', hostId: '99' }, me), /no redirect/)
   const plan = await w.svc.preview({ action: 'delete', hostId: '1' }, me)
-  assert.match(plan.consequences.join(' '), /DNS record and the certificate are left/)
+  assert.match(plan.consequences.join(' '), /DNS record is left as it is/)
+  assert.equal(plan.certificate!.offered, true)
   assert.equal(w.npm.hosts.length, 1)
   const r: any = await w.svc.apply(plan.id, me)
   assert.equal(r.deleted, true); assert.match(r.message, /read back that it is gone/)
   assert.equal(w.npm.hosts.length, 0); assert.equal(w.npm.certs.length, 1); assert.equal(w.dns.records.length, 1)
   assert.equal(w.audits.at(-1)!.action, 'proxy.redirect.delete'); assert.equal(w.audits.at(-1)!.details.ok, true)
+})
+
+// --- edit --------------------------------------------------------------------------------------------------------
+
+async function made(w: ReturnType<typeof world>) {
+  w.setResolves([['203.0.113.9']])
+  const r: any = await w.svc.apply((await w.svc.preview({ action: 'create', redirect: REDIRECT }, me)).id, me)
+  const j = await settle(w.svc, r.job.id)
+  assert.equal(j.state, 'done', j.message)
+}
+
+test('edit: target, code, keep path and on/off change through one PUT and are read back; the certificate stays', async () => {
+  const w = world(); await made(w)
+  w.npm.log.length = 0
+  const plan = await w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com'], targetUrl: 'https://new.example.net/', httpCode: 301, preservePath: true, enabled: false } }, me)
+  assert.equal(plan.action, 'update')
+  assert.match(plan.changes.join('\n'), /Change the redirect go\.example\.com/)
+  assert.match(plan.changes.join('\n'), /certificate, forced HTTPS and HSTS stay/)
+  assert.match(plan.consequences.join(' '), /switched off/)
+  assert.equal(w.npm.hosts[0].forward_http_code, 307, 'a preview changes nothing')
+  const job = await settle(w.svc, ((await w.svc.apply(plan.id, me)) as any).job.id)
+  assert.equal(job.state, 'done', job.message)
+  assert.match(job.message, /Read back from NPM/)
+  const h = w.npm.hosts[0]
+  assert.equal(h.forward_domain_name, 'new.example.net'); assert.equal(h.forward_http_code, 301); assert.equal(h.preserve_path, true); assert.equal(h.enabled, false)
+  assert.equal(h.certificate_id, 100); assert.equal(h.ssl_forced, true)
+  assert.deepEqual(w.npm.log, ['updateHost'])
+  assert.equal(w.audits.at(-1)!.action, 'proxy.redirect.update'); assert.equal(w.audits.at(-1)!.details.ok, true)
+  assert.equal(JSON.stringify(w.audits.at(-1)).includes('new.example.net/'), false)
+})
+
+test('edit: a new name gets its DNS record checked and made, a certificate for all the names, and the old certificate is replaced', async () => {
+  const w = world(); await made(w)
+  w.npm.log.length = 0; w.dns.created.length = 0
+  const plan = await w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com', 'to.example.com'], targetUrl: REDIRECT.targetUrl, httpCode: 307 } }, me)
+  assert.match(plan.changes.join('\n'), /A record to\.example\.com/)
+  assert.match(plan.changes.join('\n'), /certificate that covers go\.example\.com, to\.example\.com/)
+  const job = await settle(w.svc, ((await w.svc.apply(plan.id, me)) as any).job.id)
+  assert.equal(job.state, 'done', job.message)
+  assert.deepEqual(w.dns.created, [{ type: 'A', name: 'to', data: '203.0.113.9', ttl: 600 }])
+  assert.deepEqual(w.npm.log, ['updateHost', 'requestCert', 'updateHost'])
+  const h = w.npm.hosts[0]
+  assert.deepEqual(h.domain_names, ['go.example.com', 'to.example.com']); assert.equal(h.certificate_id, 101); assert.equal(h.hsts_enabled, true)
+})
+
+test('edit: turning HTTPS off takes the certificate off; a new name in a zone HyperProx does not manage is refused', async () => {
+  const w = world(); await made(w)
+  const off = await settle(w.svc, ((await w.svc.apply((await w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com'], targetUrl: REDIRECT.targetUrl, httpCode: 307, ssl: false } }, me)).id, me)) as any).job.id)
+  assert.equal(off.state, 'done', off.message)
+  assert.equal(w.npm.hosts[0].certificate_id, 0); assert.equal(w.npm.hosts[0].ssl_forced, false)
+  await assert.rejects(w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com', 'x.elsewhere.org'], targetUrl: REDIRECT.targetUrl } }, me), /no DNS zone/)
+})
+
+test('edit: the same checks as a create, and a name another redirect or a proxy host holds is refused', async () => {
+  const w = world(); await made(w)
+  const bad = async (redirect: any, re: RegExp) => assert.rejects(w.svc.preview({ action: 'update', hostId: '1', redirect }, me), re)
+  await bad({ domains: ['go.example.com'], targetUrl: 'ftp://x.example.net' }, /http/)
+  await bad({ domains: ['go.example.com'], targetUrl: 'https://x.example.net/a;b' }, /";"/)
+  await bad({ domains: ['go.example.com'], targetUrl: 'https://x.example.net/p', preservePath: true }, /cannot have a path/)
+  await bad({ domains: ['go.example.com'], targetUrl: 'https://x.example.net', httpCode: 200 }, /301, 302, 307 or 308/)
+  await bad({ domains: ['go.example.com'], targetUrl: 'https://go.example.com/x' }, /itself/)
+  await bad({ domains: [], targetUrl: 'https://x.example.net' }, /one and twenty|one to twenty|between one/)
+  await bad({ domains: ['go.example.com'], targetUrl: 'https://x.example.net', enabled: 'yes' }, /enabled is true or false/)
+  w.npm.proxyHosts.push({ id: 7, domain_names: ['site.example.com'] })
+  await bad({ domains: ['go.example.com', 'site.example.com'], targetUrl: 'https://x.example.net' }, /already served by a proxy host/)
+  await assert.rejects(w.svc.preview({ action: 'update', hostId: '99', redirect: { domains: ['go.example.com'], targetUrl: 'https://x.example.net' } }, me), /no redirect/)
+  const other = (w.npm.hosts.push({ ...w.npm.hosts[0], id: 50, domain_names: ['two.example.com'] } as any), 50)
+  void other
+  await bad({ domains: ['two.example.com'], targetUrl: 'https://x.example.net' }, /already redirected/)
+})
+
+test('edit: NPM answers 500 but saved: it is used and the job reports what NPM holds; a real failure says what NPM holds', async () => {
+  const w = world(); await made(w)
+  const orig = w.npm.updateRedirectionHost.bind(w.npm)
+  w.npm.updateRedirectionHost = async (id: number, d: any) => { await orig(id, d); throw new Error('NPM PUT failed 500: nginx reload') }
+  const ok = await settle(w.svc, ((await w.svc.apply((await w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com'], targetUrl: 'https://again.example.net', httpCode: 302 } }, me)).id, me)) as any).job.id)
+  assert.equal(ok.state, 'done', ok.message)
+  assert.match(ok.steps.find(s => s.id === 'host')!.detail, /saved the change/)
+  w.npm.updateRedirectionHost = async () => { throw new Error('NPM PUT failed 500: no') }
+  const bad = await settle(w.svc, ((await w.svc.apply((await w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com'], targetUrl: 'https://third.example.net', httpCode: 302 } }, me)).id, me)) as any).job.id)
+  assert.equal(bad.state, 'failed')
+  assert.match(bad.message, /NPM holds: go\.example\.com → https:\/\/again\.example\.net/)
+  assert.doesNotMatch(bad.message, /Create the same redirect again/)
+  assert.equal(w.audits.at(-1)!.details.ok, false)
+})
+
+test('edit: a plan is single use and belongs to who previewed it; a redirect gone since the preview changes nothing', async () => {
+  const w = world(); await made(w)
+  const plan = await w.svc.preview({ action: 'update', hostId: '1', redirect: { domains: ['go.example.com'], targetUrl: 'https://z.example.net' } }, me)
+  await assert.rejects(w.svc.apply(plan.id, { email: 'other@example.com' }), /belongs to someone else/)
+  w.npm.hosts = []
+  await assert.rejects(w.svc.apply(plan.id, me), /gone from NPM|expired/)
+})
+
+test('delete: an unknown redirect is refused and the delete asks first (its preview changes nothing)', async () => {
+  const w = world(); await made(w)
+  await assert.rejects(w.svc.preview({ action: 'delete', hostId: '99' }, me), /no redirect/)
+  await w.svc.preview({ action: 'delete', hostId: '1' }, me)
+  assert.equal(w.npm.hosts.length, 1)
+})
+
+test('delete: the certificate is a second tick, on when nothing else uses it and HyperProx requested it; ticking it removes it, read back', async () => {
+  const w = world(); await made(w)
+  const plan = await w.svc.preview({ action: 'delete', hostId: '1' }, me)
+  assert.deepEqual([plan.certificate!.offered, plan.certificate!.defaultOn], [true, true])
+  const r: any = await w.svc.apply(plan.id, me, { deleteCertificate: true })
+  assert.match(r.message, /Certificate 100 was removed too \(read back\)/)
+  assert.equal(w.npm.certs.length, 0); assert.equal(w.dns.records.length, 1)
+  assert.ok(w.audits.some(a => a.action === 'proxy.redirect.delete-certificate' && a.details.ok === true))
+})
+
+test('delete: unticked, the certificate stays', async () => {
+  const w = world(); await made(w)
+  const r: any = await w.svc.apply((await w.svc.preview({ action: 'delete', hostId: '1' }, me)).id, me)
+  assert.equal(w.npm.certs.length, 1); assert.match(r.message, /left in place/)
+})
+
+test('delete: a certificate another host uses (proxy, 404, stream or another redirect) is kept, and the preview says which', async () => {
+  for (const [kind, put] of [['proxy', (w: any) => w.npm.proxyHosts.push({ id: 7, domain_names: ['site.example.com'], certificate_id: 100 })],
+    ['404', (w: any) => w.npm.deadHosts.push({ id: 8, certificate_id: 100 })], ['stream', (w: any) => w.npm.streams.push({ id: 9, certificate_id: 100 })],
+    ['redirection', (w: any) => w.npm.hosts.push({ ...w.npm.hosts[0], id: 50, domain_names: ['two.example.com'] })]] as const) {
+    const w = world(); await made(w); put(w)
+    const plan = await w.svc.preview({ action: 'delete', hostId: '1' }, me)
+    assert.equal(plan.certificate!.offered, false, kind)
+    assert.match(plan.certificate!.notes.join(' '), new RegExp(`${kind} host`), kind)
+    const r: any = await w.svc.apply(plan.id, me, { deleteCertificate: true })
+    assert.equal(w.npm.certs.length, 1, `${kind}: kept even when ticked`)
+    assert.match(r.message, /use it|kept|1 other host/)
+  }
+})
+
+test('delete: a certificate HyperProx did not request is offered but not ticked; one that started being used after the preview is kept', async () => {
+  const w = world(); await made(w)
+  w.npm.certs[0].nice_name = 'something else'
+  const plan = await w.svc.preview({ action: 'delete', hostId: '1' }, me)
+  assert.deepEqual([plan.certificate!.offered, plan.certificate!.defaultOn], [true, false])
+  w.npm.proxyHosts.push({ id: 7, domain_names: ['late.example.com'], certificate_id: 100 })
+  const r: any = await w.svc.apply(plan.id, me, { deleteCertificate: true })
+  assert.match(r.message, /kept: 1 host/)
+  assert.equal(w.npm.certs.length, 1)
 })
 
 // --- routes, behind the real gate --------------------------------------------------------------------------------

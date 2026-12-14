@@ -346,21 +346,73 @@ One copy of the inventory lives on the server (`GET /api/updates/inventory`), ev
 read. The daily check, the preflight of a run and the re-read after a run all write into it, and the page is pushed each
 row over the Updates socket (`machine` and `inventory` events), so nothing on the page is older than the rest.
 
+**Restart everything that needs it.** Whenever anything needs a restart, one large button plans all of it. The plan is
+grouped by node: a node that needs a reboot (a new kernel, or the system says so; a pinned-kernel node is not rebooted
+just because packages changed) is rebooted once, and the guests on it are listed under it as restarted with that
+node instead of being restarted separately (a highly available VM moves live during the reboot, so it is restarted on
+its own afterwards). Guests on nodes that do not reboot are restarted one at a time, highly available ones through
+`ha-manager`, never `pct` or `qm`. Nodes go one at a time through the same engine as Automatic reboots and Reboot now (HA
+maintenance, quorum check, Ceph health between nodes, wait for the node and HA before the next); the node that runs
+HyperProx goes last and is briefly offline, then resumes by itself. The plan (order, what each reboot restarts, a rough
+time) is shown first with one confirmation: **Now** or **At the next quiet window**. Progress shows in the rows, the
+first failure stops the sequence, and the button is still there to continue. `GET /api/updates/reboots/plan`,
+`POST /api/updates/reboots/all` with `{ "when": "now" | "window" }`.
+
+**Restart guests when their update finishes.** The Update now confirmation has **Restart guests that need it when their
+update finishes** (on by default for guests; nodes are never restarted by it). When a guest's upgrade completes and it
+reports that a restart is needed, it is restarted right then, one at a time per node (HA guests through HA), and its row
+is done only when it answers again. HyperProx's own guest and a guest the policy says `reboot: never` for are skipped, the
+row says why, and they stay in the restart plan above. `restartGuests: true` on `POST /api/updates/jobs`.
+
 **Fast reads.** A run begins by reading the cluster and refreshing package lists. Both are now parallel (at most four
 machines at once on one node, sixteen overall), reuse anything read in the last 15 minutes, pass over stopped guests at
 once, and say which machine is being read. A resume or "Continue" therefore goes straight to the machines it is about to
 touch. The unattended daily check keeps its gentle one-at-a-time pace.
 
-**Does the automatic install run?** The scheduler runs only while HyperProx is unlocked, and an automatic install never
-counts as use (it does not hold the idle lock off). The keyholder keeps HyperProx unlocked across restarts and deploys,
-but the idle lock still locks it. The top line therefore promises "next automatic install Mon 08:00" only when it will really be
-unlocked then (keyholder on, and the idle lock ends after the install). Otherwise it says "Mon 08:00, only if HyperProx
-is still unlocked then", with the reason and a link to the setting. When an install comes due while locked it is skipped and
-written down (`data/updates-auto-last.json`: when, what happened, a count; no secrets). The page then says "Last automatic
-install: skipped Mon 08:00, HyperProx was locked" (and, otherwise, when the last one ran and how it ended); an alert goes
-out through the channels that are usable while locked ("Automatic updates skipped Mon 08:00: HyperProx was locked"; it is a
-critical `vault` event); and the unlock screen says "1 automatic update run was skipped while HyperProx was locked"
-(`GET /api/auth/status` adds `updatesSkipped: { count, at }` only while locked). Starting an update by hand clears it.
+**Does the automatic install run?** Yes, locked or not. Scheduled maintenance (the scheduled run, Automatic reboots and the
+guest restarts and HA node maintenance tied to them) carries its own credential, so nobody has to be signed in at 08:00
+(see "Scheduled maintenance while locked" below). The top line says **Runs while locked: on**. An automatic install never
+counts as use (it does not hold the idle lock off). With **Scheduled maintenance runs while HyperProx is locked** turned off,
+or before it has been set up, an install that comes due while locked is skipped and written down
+(`data/updates-auto-last.json`: when, what happened, a count; no secrets), the page says "Last automatic install: skipped
+Mon 08:00, HyperProx was locked", an alert goes out through the channels that are usable while locked (a critical `vault`
+event), and the unlock screen says "1 automatic update run was skipped while HyperProx was locked"
+(`GET /api/auth/status` adds `updatesSkipped: { count, at }` only while locked and only in that case). Starting an update
+by hand clears it.
+
+### Scheduled maintenance while locked
+
+**Why the keyholder does not do this.** The keyholder (`hyperprox-keyholder`) keeps the unlocked state in its own process
+memory, never on disk, so that restarting or deploying the API does not lock HyperProx. By design it locks, and forgets,
+when (1) its idle timeout ends (30 minutes by default) and (2) the host or container reboots or the keyholder stops: memory
+is gone and it starts locked. The 2026-12-09 reboot did exactly that (the journal shows the keyholder starting "locked", and
+the 08:00 run skipped); it was not a fault. Holding the unlock open across a reboot would need the master key on disk, which
+the vault design forbids. So scheduled jobs get a credential of their own instead.
+
+**What it is** (`lib/scheduler-credential`):
+
+- A Proxmox user `hyperprox-scheduler@pve` (no password, cannot sign in) with a token `maintenance` (privilege-separated),
+  and one custom role, `HyperProxScheduler`, granted at `/` to the user and the token. It is read-only: `Sys.Audit`,
+  `VM.Audit` and `Datastore.Audit`. `apt update` goes through the node gate, and a locked run takes no pre-update snapshots
+  (the step says so). Everything else (apt, guest restarts, HA maintenance, reboots) goes over SSH.
+- An SSH key made for it, authorised on the nodes through a gate script that runs only the scheduled maintenance commands,
+  only from HyperProx's address, with each node's upgrade and reboot mode and the guests to leave alone read from a root-owned file
+  written at unlock (missing or unreadable means no guest actions) (details in [security.md](security.md)). A locked run therefore updates, reboots and restarts nodes and guests
+  within what your policy allows; docker and compose image updates in guests still wait for a run started while signed in.
+- Optionally a copy of the Plex address and token, so the "no viewers" check can still run (refreshed on each unlock).
+
+**How it is sealed.** AES-256-GCM, in `data/scheduler-credential.sealed` (mode 0600), with a random key in
+`/var/lib/hyperprox-scheduler/seal.key` (root only, outside the data folder and its backups) and this machine's id as
+authenticated data, so the file does not open on another host. It survives API restarts, deploys and reboots without anyone
+signing in. It is not stored with, or derived from, the vault's master key, and the process uses it only inside
+`runAsScheduler`, which the scheduler and the automatic-reboot timer enter when they fire while locked. While locked
+nothing else changes: the UI shows the unlock screen, and every other action still needs an unlock.
+
+**Setup is automatic.** The setting is on by default. A fresh install creates the role, user, token and key and seals them
+at its first unlock; an existing install does it once, the next time someone unlocks. `GET`/`PUT
+/api/updates/scheduler-credential` shows the status and (admin, confirmed, audited) turns the setting off or on. Every
+scheduled run is audited and alerted as before, and its job record shows it as a scheduled run.
+
 
 **Update now** shows the real plan in one question (how many machines, snapshots first where possible and which guests cannot have one, anything left out, reboots in the reboot window or left for you by hand) and runs it. The question is bound to that plan's hash: when the run re-reads the plan after refreshing and it is the same, it goes ahead on that one confirmation; when a machine or step was added, or something is refused or no longer refused, it stops at "Go ahead" with a plain line. A reboot asked for with the run is queued only once the run starts, so a plan that is cancelled or expires leaves none waiting.
 

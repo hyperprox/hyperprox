@@ -191,7 +191,7 @@ function primaryControl(d: Device): Control | null {
   return null
 }
 
-export function DevicesView({ inst, onHealth }: { inst: Instance; onHealth?: () => void }) {
+export function DevicesView({ inst }: { inst: Instance }) {
   const { role } = useSession()
   const [data, setData] = useState<DevicesData | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -371,14 +371,6 @@ export function DevicesView({ inst, onHealth }: { inst: Instance; onHealth?: () 
               </section>
             )
           })}
-
-          {offline.length > 0 && (
-            <details className={pv.offline}>
-              <summary><span>Offline devices</span><em>{offline.length} NOT ANSWERING</em></summary>
-              <ul>{offline.map(x => <li key={x.d.entityId}>{x.d.name}</li>)}</ul>
-              {onHealth && <button type="button" className={vs.btn} onClick={onHealth}>See them in Health (to ignore the ones you know about)</button>}
-            </details>
-          )}
         </>
       )}
       {open && sheet?.kind === 'light' && (
@@ -693,7 +685,7 @@ export function HomeAssistantPage() {
                   style={{ borderBottom: `2px solid ${tab === t ? colour(inst) : 'transparent'}`, color: tab === t ? 'var(--text-bright)' : 'var(--text-muted)', fontWeight: tab === t ? 600 : 400 }}>{t}</button>
               ))}
             </div>
-            {tab === 'devices' && <DevicesView key={inst.id} inst={inst} onHealth={() => setTab('health')} />}
+            {tab === 'devices' && <DevicesView key={inst.id} inst={inst} />}
             {tab === 'health' && <HealthView key={inst.id} inst={inst} canIgnore={admin} onChanged={() => void reload()} />}
             {tab === 'settings' && admin && <InstanceForm key={inst.id} inst={inst} onSaved={() => void reload()} />}
           </>

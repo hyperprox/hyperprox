@@ -275,13 +275,37 @@ function setEnvFromVault(def: CredentialDef, value: string | undefined): void {
   }
 }
 
+/** True when unlocked and the home Proxmox address and token are in the environment (what pve-env's homePve needs). */
+export function proxmoxEnvReady(): boolean {
+  return isUnlocked() && !!process.env.PROXMOX_HOST && !!process.env.PROXMOX_TOKEN_SECRET
+}
+
+const proxmoxWaiters: Array<(ready: boolean) => void> = []
+function settleProxmoxWaiters(): void {
+  if (!proxmoxWaiters.length) return
+  if (proxmoxEnvReady()) proxmoxWaiters.splice(0).forEach(r => r(true))
+  else if (!isUnlocked()) proxmoxWaiters.splice(0).forEach(r => r(false))
+}
+
+/**
+ * Resolves true once unlocked with the Proxmox client usable (the vault values are in the environment: this is signalled by
+ * the hydration itself, not polled), false if HyperProx locks first. Unlock callbacks run before that hydration on a sign-in,
+ * so anything that needs the Proxmox client after an unlock waits here. Waits indefinitely while unlocked and unconfigured.
+ */
+export function whenProxmoxEnvReady(): Promise<boolean> {
+  if (proxmoxEnvReady()) return Promise.resolve(true)
+  if (!isUnlocked()) return Promise.resolve(false)
+  return new Promise(resolve => proxmoxWaiters.push(resolve))
+}
+
 /** Copy vault values for env-backed settings into process.env (call after unlock). */
 export function hydrateEnvFromVault(): void {
-  if (!isUnlocked()) return
+  if (!isUnlocked()) { settleProxmoxWaiters(); return }
   for (const def of CREDENTIAL_DEFS) {
     const v = cachedSecret(itemName(def.category, def.provider))?.fields[def.key]
     if (v !== undefined && v !== '') setEnvFromVault(def, v)
   }
+  settleProxmoxWaiters()
 }
 
 /** Put process.env back as it was before the unlock (secrets removed). */
@@ -291,6 +315,7 @@ export function restoreEnvAfterLock(): void {
     else process.env[key] = orig
   }
   envOriginals.clear()
+  settleProxmoxWaiters()
 }
 
 let lockListener = false

@@ -41,7 +41,7 @@ export function judgeCeph(h: CephHealth | null, accepted: string[]): GateResult 
  */
 export const TRANSIENT_CEPH_WARNINGS = ['MON_CLOCK_SKEW', 'MON_DOWN', 'OSD_DOWN', 'PG_AVAILABILITY', 'PG_DEGRADED']
 
-export interface CephRetry { now: () => number; sleep: (ms: number) => Promise<void>; log: (line: string) => void; everyMs: number; maxMs: number }
+export interface CephRetry { now: () => number; sleep: (ms: number) => Promise<void>; log: (line: string) => void; everyMs: number; maxMs: number; /** How long one HA status read may take (default 30 s). */ readMs?: number }
 
 /** cephGate, but a failure caused only by transient warnings is re-checked every `everyMs` for up to `maxMs` first. */
 export async function cephGateRetrying(exec: UpdatesExecutor, policy: Policy, present: boolean, retry: CephRetry): Promise<GateResult> {
@@ -146,11 +146,22 @@ export async function haGateRetrying(exec: UpdatesExecutor, own: () => string[],
   const told = new Set<string>()
   for (;;) {
     let s: Awaited<ReturnType<UpdatesExecutor['haStatus']>>
-    try { s = await exec.haStatus() } catch (e: any) { return fail(`could not read HA status: ${e.message}`) }
+    // A read that never answers must not hold the run: it counts as a failed read after readMs.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      s = await Promise.race([
+        exec.haStatus(),
+        new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`no answer in ${Math.round((retry.readMs ?? 30_000) / 1000)} s`)), retry.readMs ?? 30_000) }),
+      ])
+    } catch (e: any) { return fail(`could not read HA status: ${e.message}`) } finally { if (timer) clearTimeout(timer) }
     const res = judgeHa(s)
     const mine = own()
     const waitOn = s.maintenanceNodes.length > 0 && s.maintenanceNodes.every(n => mine.includes(n)) && !s.services.some(x => !SETTLED_HA.has(x.state))
-    if (res.ok || !waitOn || retry.now() >= deadline) return res
+    if (res.ok || !waitOn) return res
+    if (retry.now() >= deadline) {
+      const mins = Math.max(1, Math.round(retry.maxMs / 60_000))
+      return fail(`${s.maintenanceNodes.join(', ')} ${s.maintenanceNodes.length > 1 ? 'are' : 'is'} back but still in HA maintenance after ${mins} min`)
+    }
     for (const n of s.maintenanceNodes) if (!told.has(n)) { told.add(n); retry.log(`waiting for ${n} to leave maintenance`) }
     await retry.sleep(retry.everyMs)
   }

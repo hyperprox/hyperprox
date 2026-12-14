@@ -41,6 +41,11 @@ export interface HAState {
 
 const DEAD = new Set(['unavailable', 'unknown'])
 
+/** Media players from integrations whose clients come and go (Plex, Cast ...): never counted as unavailable. */
+async function transientIds(): Promise<Set<string>> {
+  try { return await (await import('../routes/ha-control')).productionHAControl().transientIds('default') } catch { return new Set() }
+}
+
 const domainOf = (id: string) => id.split('.')[0] ?? '?'
 const nameOf   = (s: HAState) => s.attributes?.friendly_name || s.entity_id
 
@@ -75,6 +80,8 @@ export interface HealthOptions {
   viewer?: { hide: (s: HAState) => boolean }
   /** Entity ids the owner left out of "needs attention": they are not counted, and are listed under Ignored. */
   ignored?: string[]
+  /** Entity ids that are expected to be unavailable at times (transient media players): never counted as unavailable. */
+  transient?: ReadonlySet<string>
 }
 
 export function buildHealthDetail(states: unknown, config: any, log: unknown, warn: number, opts: HealthOptions = {}): PluginDetail {
@@ -83,7 +90,8 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
   if (opts.viewer) log = ''
 
   const skip    = new Set(opts.ignored ?? [])
-  const dead    = list.filter(s => DEAD.has(s.state) && !skip.has(s.entity_id))
+  const quiet   = opts.transient ?? new Set<string>()
+  const dead    = list.filter(s => DEAD.has(s.state) && !skip.has(s.entity_id) && !quiet.has(s.entity_id))
   const lowBatt = list.filter(s => !skip.has(s.entity_id))
     .map(s => ({ s, b: batteryLevel(s) }))
     .filter(x => x.b !== null && x.b < warn)
@@ -97,7 +105,7 @@ export function buildHealthDetail(states: unknown, config: any, log: unknown, wa
     const d = domainOf(s.entity_id)
     const row = byDomain.get(d) ?? { total: 0, dead: 0 }
     row.total += 1
-    if (DEAD.has(s.state)) row.dead += 1
+    if (DEAD.has(s.state) && !quiet.has(s.entity_id)) row.dead += 1
     byDomain.set(d, row)
   }
 
@@ -267,7 +275,8 @@ export const homeAssistantPlugin: Plugin = {
     const skip = new Set(await (async () => {
       try { return (await (await import('../routes/ha-control')).productionHAControl().instances.get('default'))?.policy.ignored ?? [] } catch { return [] as string[] }
     })())
-    const dead    = list.filter(s => DEAD.has(s.state) && !skip.has(s.entity_id))
+    const quiet   = await transientIds()
+    const dead    = list.filter(s => DEAD.has(s.state) && !skip.has(s.entity_id) && !quiet.has(s.entity_id))
     const lowBatt = list.filter(s => !skip.has(s.entity_id) && (() => { const b = batteryLevel(s); return b !== null && b < warn })())
     const updates = list.filter(s => s.entity_id.startsWith('update.') && s.state === 'on' && !skip.has(s.entity_id))
     const on      = list.filter(s => /^(light|switch|fan)\./.test(s.entity_id) && s.state === 'on')
@@ -299,7 +308,7 @@ export const homeAssistantPlugin: Plugin = {
       // The error log is plain text, not JSON, and can be megabytes.
       opt(ctx.get('/api/error_log', { timeoutMs: 15_000 }), '' as any),
     ])
-    return buildHealthDetail(states, config, log, Number(ctx.option('battery_warn') ?? 20) || 20)
+    return buildHealthDetail(states, config, log, Number(ctx.option('battery_warn') ?? 20) || 20, { transient: await transientIds() })
   },
 
   // The AI assistant reads this (first house only) and nothing else of Home Assistant. It is deliberately given
@@ -315,9 +324,10 @@ export const homeAssistantPlugin: Plugin = {
       .filter(s => domainOf(s.entity_id) !== 'binary_sensor' || ['door', 'window', 'garage_door', 'opening', 'motion'].includes(s.attributes?.device_class))
       .sort((a, b) => rank[domainOf(a.entity_id)] - rank[domainOf(b.entity_id)])
     const on = list.filter(s => s.state === 'on' && domainOf(s.entity_id) === 'light').length
+    const quiet = await transientIds()
     return {
       title: 'Home Assistant',
-      lines: [`${list.length} entities, ${list.filter(s => DEAD.has(s.state)).length} unavailable, ${on} lights on`,
+      lines: [`${list.length} entities, ${list.filter(s => DEAD.has(s.state) && !quiet.has(s.entity_id)).length} unavailable, ${on} lights on`,
         ...picked.slice(0, 40).map(s => `${nameOf(s)}: ${s.state}`)],
     }
   },
@@ -327,7 +337,8 @@ export const homeAssistantPlugin: Plugin = {
     const list = Array.isArray(states) ? states : []
     const warn = Number(ctx.option('battery_warn') ?? 20) || 20
 
-    const dead    = list.filter(s => DEAD.has(s.state)).length
+    const quiet   = await transientIds()
+    const dead    = list.filter(s => DEAD.has(s.state) && !quiet.has(s.entity_id)).length
     const lowBatt = list.filter(s => { const b = batteryLevel(s); return b !== null && b < warn }).length
     const updates = list.filter(s => s.entity_id.startsWith('update.') && s.state === 'on').length
     const autos   = list.filter(s => s.entity_id.startsWith('automation.'))

@@ -13,6 +13,7 @@
 
 import { PluginSettingsLink } from '@/components/plugins/PluginSettingsLink'
 import type { ArrVisual, MeshVisual, PlexVisual, RouterVisual, UnmanicVisual } from '@hyperprox/types'
+import { librariesTotalText, streamsRunningText } from '@/lib/plex-streams'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Cols, FlowPipeline, GlowBars, Icon, Panel, ProgressBar, RingGauge, SemiGauge, StatusDots, Tiles, Timeline, Topology,
@@ -87,7 +88,11 @@ export function PlexView({ v }: { v: PlexVisual }) {
                   <span className={s.tag}>{x.user}</span>
                   <span className={s.tag}>{x.player}</span>
                   {x.quality !== '—' && <span className={s.tag}>{x.quality}</span>}
-                  <span className={`${s.tag} ${x.mode === 'transcode' ? s.tagWarn : s.tagGood}`}>{x.mode}</span>
+                  <span className={`${s.tag} ${x.mode === 'transcode' ? s.tagWarn : s.tagGood}`}>{x.mode === 'transcode' && x.hw ? 'transcode · HW' : x.mode}</span>
+                  {x.mode === 'direct stream' && x.audioConverted && <span className={s.tag} title="The video is copied; only the audio was converted">audio converted</span>}
+                  {x.state === 'paused' && <span className={`${s.tag} ${s.tagWarn}`}>⏸ paused</span>}
+                  {x.state === 'buffering' && <span className={`${s.tag} ${s.tagWarn}`}>buffering</span>}
+                  {(x.streams ?? 1) > 1 && <span className={s.tag}>{x.streams} streams</span>}
                 </div>
                 <ProgressBar value={x.progress} label={`${x.title} progress`} />
                 <small className={s.mono} style={{ color: 'var(--text-dimmer)', fontSize: '.7rem' }}>{Math.round(x.progress)}% watched · {x.state}</small>
@@ -95,33 +100,42 @@ export function PlexView({ v }: { v: PlexVisual }) {
             </article>
           ))}
         </Panel>
-        <Panel title="Bandwidth" sub="PLEX STREAMS">
-          <div className={s.gauges}>
-            <SemiGauge value={v.bandwidth.wanMbps} max={niceMax(v.bandwidth.wanMbps, 20)} label="Over the internet" unit="Mbps" />
-            <SemiGauge value={v.bandwidth.lanMbps} max={niceMax(v.bandwidth.lanMbps, 100)} label="On the local network" unit="Mbps" color="var(--hx-violet)" />
-          </div>
-        </Panel>
+        <div className={pg.rightCol}>
+          <Panel title="Bandwidth" sub="PLEX STREAMS">
+            <p className={pg.streamCount} aria-live="polite">
+              <b>{v.sessions.length}</b>
+              <span>{streamsRunningText(v.sessions.length, v.sessions.reduce((n, x) => n + (x.streams ?? 1), 0))}</span>
+            </p>
+            <div className={s.gauges}>
+              <SemiGauge value={v.bandwidth.wanMbps} max={niceMax(v.bandwidth.wanMbps, 20)} label="Over the internet" unit="Mbps" />
+              <SemiGauge value={v.bandwidth.lanMbps} max={niceMax(v.bandwidth.lanMbps, 100)} label="On the local network" unit="Mbps" color="var(--hx-violet)" />
+            </div>
+          </Panel>
+          <Panel title="Who watches most" sub={byPlays ? '30 DAYS · PLAYS' : '30 DAYS · HOURS'}>
+            {watchers.length === 0 ? <p className={s.empty}>Not enough history yet.</p> : byPlays ? (
+              <GlowBars label="Plays per person, last 30 days" items={watchers.map(w => ({ label: w.user, value: w.plays, text: String(w.plays) }))} />
+            ) : (
+              <GlowBars label="Hours watched per person, last 30 days" items={watchers.map(w => ({
+                label: w.user, value: w.minutes, text: w.minutes >= 60 ? `${Math.round(w.minutes / 60)} h` : `${w.minutes} m`,
+              }))} />
+            )}
+            {byPlays && watchers.length > 0 && <p className={s.empty} style={{ marginTop: 8, fontSize: '.8rem' }}>Plex counts plays, not hours. Add Tautulli in settings to see hours watched.</p>}
+          </Panel>
+        </div>
       </Cols>
-      <Cols>
-        <Panel title="Who watches most" sub={byPlays ? '30 DAYS · PLAYS' : '30 DAYS · HOURS'}>
-          {watchers.length === 0 ? <p className={s.empty}>Not enough history yet.</p> : byPlays ? (
-            <GlowBars label="Plays per person, last 30 days" items={watchers.map(w => ({ label: w.user, value: w.plays, text: String(w.plays) }))} />
-          ) : (
-            <GlowBars label="Hours watched per person, last 30 days" items={watchers.map(w => ({
-              label: w.user, value: w.minutes, text: w.minutes >= 60 ? `${Math.round(w.minutes / 60)} h` : `${w.minutes} m`,
-            }))} />
-          )}
-          {byPlays && watchers.length > 0 && <p className={s.empty} style={{ marginTop: 8, fontSize: '.8rem' }}>Plex counts plays, not hours. Add Tautulli in settings to see hours watched.</p>}
-        </Panel>
-        <Panel title="Most watched" sub="30 DAYS · PLAYS">
-          {v.topTitles.length === 0 ? <p className={s.empty}>Not enough history yet.</p> : (
-            <GlowBars warm label="Plays per title, last 30 days" items={v.topTitles.map(t => ({ label: t.title, value: t.plays, text: String(t.plays) }))} />
-          )}
-        </Panel>
-      </Cols>
+      <Panel title="Most watched" sub="30 DAYS · PLAYS">
+        {v.topTitles.length === 0 ? <p className={s.empty}>Not enough history yet.</p> : (
+          <GlowBars warm label="Plays per title, last 30 days" items={v.topTitles.map(t => ({ label: t.title, value: t.plays, text: String(t.plays) }))} />
+        )}
+      </Panel>
       {!!v.libraries?.length && (
         <Panel title="Libraries" sub="ITEMS">
-          <GlowBars label="Items in each library" items={[...v.libraries].sort((a, b) => b.count - a.count).map(l => ({ label: l.title, value: l.count, text: l.count.toLocaleString() }))} />
+          <p className={pg.libTotal}>{librariesTotalText(v.libraries.map(l => l.count))}</p>
+          <ul className={pg.libGrid} aria-label="Items in each library">
+            {[...v.libraries].sort((a, b) => b.count - a.count).map(l => (
+              <li key={l.title}><span>{l.title}</span><b>{l.count.toLocaleString()}</b></li>
+            ))}
+          </ul>
         </Panel>
       )}
       <Panel title="Recently watched">

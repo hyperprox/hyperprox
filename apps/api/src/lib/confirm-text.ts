@@ -273,6 +273,8 @@ const RULES: Rule[] = [
   // ── Catalogue, sites ──
   ['POST', /^\/api\/catalogue\/wizard\/apply$/, () => 'Install this app? HyperProx creates the container and sets it up.'],
   ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/cleanup$/, () => 'Clean up this failed install? The container it created is destroyed.'],
+  ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/cancel$/, () => 'Cancel this install? It stops after the step it is on, then removes only what this install made: its container, public name, proxy host, certificate and generated login. Anything it reused is left alone. This cannot be undone.'],
+  ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/rollback$/, () => 'Roll back this install? Only what this install made is removed: its container (destroyed with its disks), public name, proxy host and generated login. Anything it reused is left alone. This cannot be undone.'],
   ['POST', /^\/api\/catalogue\/wizard\/jobs\/[^/]+\/finish-seerr$/, () => 'Finish setting up Seerr with these choices?'],
   ['POST', /^\/api\/catalogue\/standard\/guest\/(\d+)\/fix$/, (m, _p, body) => {
     const what: Record<string, string> = {
@@ -356,6 +358,9 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/templates\/volumes\/delete$/, (_m, _p, b) => `Delete ${String(b?.volid ?? 'this file').slice(0, 120)} from the storage? It is refused if a guest still uses it. This cannot be undone.`],
   ['POST', /^\/api\/templates\/vm\/convert$/, (_m, _p, b) => `Turn VM ${Number(b?.vmid) || ''} into a template? This is one way: a template can be cloned but never started again, and the VM stops being a normal machine.`],
   ['POST', /^\/api\/templates\/(create|cloud)\/apply$/, (m) => m[1] === 'cloud' ? 'Download the cloud image, build the VM and turn it into a template? The last step is one way.' : 'Create this guest exactly as the plan shows? Its login is saved in the vault first.'],
+  ['POST', /^\/api\/templates\/jobs\/[0-9a-f-]+\/cleanup$/, () => 'Remove what this failed install made? The container is stopped and destroyed with its disks, but only if it still carries this install\'s mark. Its generated login is deleted from the vault, and any public name it made is removed. This cannot be undone.'],
+  ['POST', /^\/api\/templates\/jobs\/[0-9a-f-]+\/login$/, () => 'Show the login this install made? It is read from the vault and shown on this page only; the page forgets it when you close it.'],
+  ['POST', /^\/api\/templates\/jobs\/[0-9a-f-]+\/publish$/, (_m, _p, b) => `Give this app the public address ${String(b?.name ? `${b.name}.` : '').slice(0, 60)}${String(b?.zone ?? 'your domain').slice(0, 80)}? HyperProx makes a proxy host, a DNS record and a certificate, and undoes them again if any step fails.`],
   ['POST', /^\/api\/templates\/sources$/, (_m, _p, b) => `Change which sources the Catalogue's base systems come from (${Object.entries(b ?? {}).filter(([k]) => ['proxmox', 'turnkey', 'own'].includes(k)).map(([k, v]) => `${k} ${v ? 'on' : 'off'}`).join(', ') || 'no change'})? Nothing is installed or removed.`],
   ['POST', /^\/api\/templates\/turnkey\/(\d+)\/restart$/, (m, _p, b) => `Restart the service ${String(b?.unit ?? '').slice(0, 60)} in CT ${m[1]}? Whatever it serves is down for a few seconds.`],
   ['POST', /^\/api\/templates\/turnkey\/(\d+)\/security-updates$/, (m) => `Apply the waiting security updates in CT ${m[1]}? Debian's own security policy decides which; a service may restart.`],

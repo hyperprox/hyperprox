@@ -157,6 +157,14 @@ export interface InstallJob {
   stalled?: boolean
   /** Set once the half-made container was removed on request. */
   removed?: boolean
+  /** Cancel was asked for: the install stops at the next step boundary, then rolls back what it made. */
+  cancelRequested?: boolean
+  /** Set at the last safe point: the install is past cancelling (it is finishing, or setting up extras). */
+  settling?: boolean
+  /** Set when the install ended because it was cancelled (its roll-back may still have left something). */
+  cancelled?: boolean
+  /** The roll-back, step by step, for the page to show. Kept after it ends: its summary says what was removed and what was left. */
+  rollback?: RollbackState
   /** The vault item holding the generated admin login, and whether this job created it (not merged into one). */
   vaultItem?: { category: string; provider: string; createdByJob: boolean }
   /** The public name this install publishes, as planned. */
@@ -178,6 +186,19 @@ export interface InstallJob {
   /** Home Assistant: what happened with the proxy's trust (the lines to add by hand when HyperProx could not), for the finished page. */
   haTrustNote?: string
 }
+
+export interface RollbackStep { id: string; label: string; status: Phase; detail?: string }
+export interface RollbackState {
+  status: 'running' | 'done' | 'failed'
+  steps: RollbackStep[]
+  /** The plain sentence for the page: what was removed, or exactly what was left. */
+  summary?: string
+  /** What is still there, one sentence each, when a step failed. Retrying the roll-back works on these only. */
+  left?: string[]
+}
+
+/** Thrown at a step boundary when the person asked to cancel; never an install failure. */
+export class InstallCancelled extends Error { constructor() { super('Cancelled.') } }
 
 const JOBS = new Map<string, InstallJob>()
 export const getInstallJob = (id: string) => JOBS.get(id)
@@ -435,6 +456,8 @@ export function watchStall(job: InstallJob, stallMs: number | undefined, onSettl
 }
 
 function step(job: InstallJob, id: string): InstallStep {
+  // The safe point: a step is never cut short, so cancel is looked at only before the next one starts.
+  if (job.cancelRequested) throw new InstallCancelled()
   const s = job.steps.find(x => x.id === id)!
   s.status = 'running'
   void persistJob(job).catch(e => persistFailed(job, e))
@@ -1017,6 +1040,9 @@ async function runJob(
         { step: id => step(job, id), save: () => { void persistJob(job).catch(e => persistFailed(job, e)) } }, deps.publish)
     }
 
+    // The last safe point: after this the install is finished and is removed from its own page, not cancelled.
+    if (job.cancelRequested) throw new InstallCancelled()
+    job.settling = true
     if (admin) job.adminCredential = { user: admin.user, vault: { category: 'apps', provider: `${recipe.id}-${job.vmid}`, key: 'admin_password' }, issuedAt: Date.now() }
     if (recipe.category === 'web' && job.vmid && job.node) {
       job.siteId = job.jobId
@@ -1034,10 +1060,13 @@ async function runJob(
     }
     job.status = 'completed'
   } catch (e: any) {
-    job.status = 'failed'
-    job.error  = e.message
-    const running = job.steps.find(s => s.status === 'running')
-    if (running) { running.status = 'failed'; running.detail = e.message }
+    if (e instanceof InstallCancelled) await settleCancelled(job, deps)
+    else {
+      job.status = 'failed'
+      job.error  = e.message
+      const running = job.steps.find(s => s.status === 'running')
+      if (running) { running.status = 'failed'; running.detail = e.message }
+    }
   } finally {
     await standardAfter(job, recipe, ctx.standard, deps, 'lxc')
     job.finishedAt = Date.now()
@@ -2050,6 +2079,12 @@ export async function restoreWizardState(now = Date.now()): Promise<{ interrupte
   const jobs = await store.list('job')
   for (const r of jobs) {
     const job = r.data as InstallJob
+    if (job.rollback?.status === 'running') {
+      job.rollback.status = 'failed'
+      job.rollback.left = [...(job.rollback.left ?? []), 'HyperProx restarted while the roll-back was running.']
+      job.rollback.summary = 'The roll-back was cut off by a restart. Retry to finish it.'
+      for (const st of job.rollback.steps) if (st.status === 'running') st.status = 'failed'
+    }
     if (job.status === 'running') {
       for (const st of job.steps) if (st.status === 'running') { st.status = 'failed'; st.detail = 'interrupted by a restart' }
       job.finishedAt = now
@@ -2081,7 +2116,7 @@ export function cleanupCandidates(owner: string): InstallJob[] {
 
 /** Every install running now, in words (the restart guard asks: a restart here leaves a half-made container). */
 export function runningInstallLabels(): string[] {
-  return [...JOBS.values()].filter(j => j.status === 'running').map(j => `an install of ${j.recipeId}`)
+  return [...JOBS.values()].filter(j => j.status === 'running' || j.rollback?.status === 'running').map(j => `${j.rollback?.status === 'running' ? 'a roll-back of' : 'an install of'} ${j.recipeId}`)
 }
 
 /** The caller's installs that are running now, newest first, so a page opened after a reload can show them again. */
@@ -2098,24 +2133,42 @@ export function runningInstalls(owner: string): InstallJob[] {
  */
 export async function removeFailedInstall(jobId: string, owner: string, over: Partial<WizardDeps> = {}): Promise<string> {
   const deps = wizardDeps(over)
-  const enc = encodeURIComponent
   const job = JOBS.get(jobId)
   if (!job || !owner || job.owner !== owner) throw new WizardRefusal('No such install job.', 'not-found')
   if (job.status !== 'failed' && job.status !== 'interrupted') throw new WizardRefusal('Only a failed or interrupted install can be cleaned up.', 'changed')
   if (job.removed) throw new WizardRefusal('Its container was already removed.', 'used')
   if (!job.created || !job.vmid || !job.node) throw new WizardRefusal('This install did not create a container, so there is nothing of its own to remove.', 'changed')
-  const isVm = job.guest === 'vm'
-  const kind = isVm ? 'VM' : 'CT'
-  const base = `/nodes/${enc(job.node)}/${isVm ? 'qemu' : 'lxc'}/${job.vmid}`
-  // A create whose task failed is usually rolled back by Proxmox itself; then there is nothing to remove.
-  const listed = await deps.client.fetchStrict<any[]>('/cluster/resources?type=vm')
-  const here = (listed ?? []).find((r: any) => Number(r?.vmid) === job.vmid)
+  const kind = job.guest === 'vm' ? 'VM' : 'CT'
+  const here = await checkJobGuest(job, deps)
   if (!here) {
     job.removed = true
     const msg = `${kind} ${job.vmid} no longer exists, so there was nothing to remove.${await removePublished(job, deps)}${await removeHostMount(job, deps)}${await removeConnection(job, deps)}${await removeVaultItem(job, deps)}`
     await persistJob(job).catch(e => persistFailed(job, e))
     return msg
   }
+  // What publishing made goes first, while the container it points at still exists to be named.
+  const published = await removePublished(job, deps)
+  await persistJob(job).catch(e => persistFailed(job, e))
+  await destroyJobGuest(job, deps)
+  job.removed = true
+  const msg = `${kind} ${job.vmid} was removed from ${job.node}.${published}${await removeHostMount(job, deps)}${await removeConnection(job, deps)}${await removeVaultItem(job, deps)}`
+  await persistJob(job).catch(e => persistFailed(job, e))
+  return msg
+}
+
+/**
+ * Whether the guest this job made is still there, and whether it may be removed: true when it is this job's own
+ * (right node and type, carrying this job's mark, not under HA), false when it is already gone. Anything else throws.
+ */
+async function checkJobGuest(job: InstallJob, deps: WizardDeps): Promise<boolean> {
+  const enc = encodeURIComponent
+  const isVm = job.guest === 'vm'
+  const kind = isVm ? 'VM' : 'CT'
+  const base = `/nodes/${enc(job.node!)}/${isVm ? 'qemu' : 'lxc'}/${job.vmid}`
+  // A create whose task failed is usually rolled back by Proxmox itself; then there is nothing to remove.
+  const listed = await deps.client.fetchStrict<any[]>('/cluster/resources?type=vm')
+  const here = (listed ?? []).find((r: any) => Number(r?.vmid) === job.vmid)
+  if (!here) return false
   if (here.node !== job.node || here.type !== (isVm ? 'qemu' : 'lxc')) {
     throw new WizardRefusal(`ID ${job.vmid} is now a ${here.type === 'qemu' ? 'VM' : 'container'} on ${here.node}, not this install's container.`, 'changed')
   }
@@ -2129,23 +2182,155 @@ export async function removeFailedInstall(jobId: string, owner: string, over: Pa
   if (ha.some((h: any) => h?.sid === `${isVm ? 'vm' : 'ct'}:${job.vmid}`)) {
     throw new WizardRefusal(`${kind} ${job.vmid} is managed by HA now; remove it from HA first.`, 'changed')
   }
-  // What publishing made goes first, while the container it points at still exists to be named.
-  const published = await removePublished(job, deps)
-  await persistJob(job).catch(e => persistFailed(job, e))
+  return true
+}
+
+/** Stop and delete the guest checkJobGuest approved, then read the cluster back to see it gone. */
+async function destroyJobGuest(job: InstallJob, deps: WizardDeps): Promise<void> {
+  const enc = encodeURIComponent
+  const isVm = job.guest === 'vm'
+  const kind = isVm ? 'VM' : 'CT'
+  const base = `/nodes/${enc(job.node!)}/${isVm ? 'qemu' : 'lxc'}/${job.vmid}`
   const st = await deps.client.fetchStrict<any>(`${base}/status/current`)
   if (st?.status === 'running') {
-    await deps.client.waitForTask(job.node, await deps.client.fetchStrict<string>(`${base}/status/stop`, 'POST'), { timeoutMs: 2 * 60_000 })
+    await deps.client.waitForTask(job.node!, await deps.client.fetchStrict<string>(`${base}/status/stop`, 'POST'), { timeoutMs: 2 * 60_000 })
   }
   // purge=1 only: it removes the container, its referenced disks and its job/HA entries. Never
   // destroy-unreferenced-disks, which also deletes any older volume named for this ID that this install did not make.
-  await deps.client.waitForTask(job.node,
+  await deps.client.waitForTask(job.node!,
     await deps.client.fetchStrict<string>(`${base}?purge=1`, 'DELETE'), { timeoutMs: 5 * 60_000 })
   const left = await deps.client.fetchStrict<any[]>('/cluster/resources?type=vm')
   if ((left ?? []).some((r: any) => Number(r?.vmid) === job.vmid)) throw new Error(`${kind} ${job.vmid} is still listed after the removal.`)
-  job.removed = true
-  const msg = `${kind} ${job.vmid} was removed from ${job.node}.${published}${await removeHostMount(job, deps)}${await removeConnection(job, deps)}${await removeVaultItem(job, deps)}`
+}
+
+// ---------------------------------------------------------------------------
+//  Cancel and roll back: the same journal, run as steps the page can watch
+// ---------------------------------------------------------------------------
+
+const roll = (job: InstallJob, id: string, label: string): RollbackStep => {
+  const r = job.rollback!
+  const st: RollbackStep = { id, label, status: 'running' }
+  r.steps.push(st)
+  void persistJob(job).catch(e => persistFailed(job, e))
+  return st
+}
+
+/**
+ * Undo what the journal says this job made, step by step, newest first: the public names, the guest, the NAS mount,
+ * the plug-in connection and the generated login. Each step removes only what the job recorded making; anything it
+ * reused is not in the journal and is never touched. A step that fails is reported with what it left, and the
+ * others still run (except that nothing is removed at all if the guest is not provably this job's own).
+ * Safe to run again: it works from what the journal still lists.
+ */
+export async function rollBackJob(job: InstallJob, deps: WizardDeps): Promise<RollbackState> {
+  const rb: RollbackState = { status: 'running', steps: [] }
+  job.rollback = rb
+  const kind = job.guest === 'vm' ? 'VM' : 'CT'
+  const did: string[] = [], left: string[] = []
   await persistJob(job).catch(e => persistFailed(job, e))
-  return msg
+  const run = async (id: string, label: string, fn: () => Promise<{ text?: string; did?: string | string[]; left?: string }>) => {
+    const st = roll(job, id, label)
+    try {
+      const r = await fn()
+      st.detail = r.text?.trim() || undefined
+      st.status = r.left ? 'failed' : 'done'
+      if (r.left) left.push(r.left)
+      if (r.did) did.push(...[r.did].flat())
+    } catch (e: any) {
+      st.status = 'failed'; st.detail = e?.message ?? String(e)
+      left.push(`${label}: ${st.detail}`)
+    }
+    await persistJob(job).catch(e => persistFailed(job, e))
+  }
+  const hasGuest = !!(job.created && job.vmid && job.node)
+  let guestHere = false, blocked = false
+  if (hasGuest) {
+    await run('check', `Check ${kind} ${job.vmid} is the one this install made`, async () => {
+      try { guestHere = await checkJobGuest(job, deps) } catch (e) { blocked = true; throw e }
+      return { text: guestHere ? 'It carries this install\'s mark.' : `${kind} ${job.vmid} no longer exists.` }
+    })
+  }
+  if (blocked) left.push('Nothing else was removed, because the guest could not be proven to be this install\'s own.')
+  else {
+    const publishedLeft = () => !!(job.ledger?.proxyHost || job.ledger?.dnsRecord || job.ledger?.certificate || job.arrHostMount || job.tcLink || job.balancePublishJob || Object.values(job.arrLedgers ?? {}).some(l => l.proxyHost || l.dnsRecord || l.certificate))
+    if (publishedLeft()) {
+      const hadHost = !!job.ledger?.proxyHost, hadDns = !!job.ledger?.dnsRecord, hadCert = !!job.ledger?.certificate
+      await run('published', 'Remove its public name (proxy host, DNS record and certificate)', async () => {
+        const text = await removePublished(job, deps)
+        const bad = publishedLeft() || /failed|could not/i.test(text)
+        const parts = [hadHost && !job.ledger?.proxyHost ? 'its proxy host' : '', hadDns && !job.ledger?.dnsRecord ? 'its DNS record' : '', hadCert && /Removed the certificate/.test(text) ? 'its certificate' : ''].filter(Boolean)
+        return { text, ...(parts.length ? { did: parts } : {}), ...(bad ? { left: `What publishing made: ${text.trim() || 'not all removed'}` } : {}) }
+      })
+    }
+    if (hasGuest && guestHere) {
+      await run('container', `Stop and remove ${kind} ${job.vmid}`, async () => {
+        await destroyJobGuest(job, deps)
+        return { did: `${kind} ${job.vmid}`, text: `${kind} ${job.vmid} was removed from ${job.node}.` }
+      })
+    }
+    if (job.hostMount) await run('mount', 'Undo the NAS mount on its node', async () => {
+      const text = await removeHostMount(job, deps)
+      return job.hostMount ? { text, left: text.trim() } : { text, did: 'its NAS mount' }
+    })
+    if (job.connected) await run('connection', 'Disconnect the plug-in it connected', async () => {
+      const text = await removeConnection(job, deps)
+      return job.connected ? { text, left: text.trim() || 'The plug-in connection is still there.' } : { text, did: 'its plug-in connection' }
+    })
+    // A vault item that existed before the install is not the install's to remove, so it has no step.
+    if (job.vaultItem?.createdByJob) await run('vault', 'Remove its generated login from the vault', async () => {
+      const text = await removeVaultItem(job, deps)
+      return job.vaultItem ? { text, left: text.trim() } : { text, did: 'its generated login' }
+    })
+  }
+  const words = (l: string[]) => l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`
+  if (!left.length) {
+    rb.status = 'done'
+    if (job.created) job.removed = true
+    rb.summary = did.length ? `Rolled back: removed ${words(did)}.` : 'Rolled back: this install had made nothing that needed removing.'
+  } else {
+    rb.status = 'failed'; rb.left = left
+    rb.summary = `${did.length ? `Rolled back part of it: removed ${words(did)}. ` : 'Nothing could be rolled back yet. '}Still there: ${left.join(' ')} Retry to finish the roll-back.`
+  }
+  await persistJob(job).catch(e => persistFailed(job, e))
+  return rb
+}
+
+/** A cancelled install reached its safe point: close its steps, roll back what it made, then end it. The job reads "running" until then, so a deploy waits. */
+async function settleCancelled(job: InstallJob, deps: InstallDeps): Promise<void> {
+  for (const st of job.steps) {
+    if (st.status === 'running') { st.status = 'failed'; st.detail = 'Cancelled before this step finished.' }
+    else if (st.status === 'pending') st.status = 'skipped'
+  }
+  job.cancelled = true
+  job.error = 'Cancelled.'
+  try { await rollBackJob(job, wizardDeps(deps as Partial<WizardDeps>)) }
+  catch (e: any) { job.rollback = { status: 'failed', steps: job.rollback?.steps ?? [], left: [e?.message ?? String(e)], summary: `The roll-back stopped: ${e?.message ?? e}. Retry to finish it.` } }
+  job.status = 'failed'
+}
+
+/** Ask a running install to stop at its next safe point and roll back. Returns what the page should say now. */
+export async function cancelInstall(jobId: string, owner: string): Promise<string> {
+  const job = JOBS.get(jobId)
+  if (!job || !owner || job.owner !== owner) throw new WizardRefusal('No such install job.', 'not-found')
+  if (job.status !== 'running') throw new WizardRefusal('This install is not running, so there is nothing to cancel.', 'changed')
+  if (job.settling) throw new WizardRefusal('This install has finished installing and is only setting up its extras, so it can no longer be cancelled. Remove it from its own page instead.', 'changed')
+  if (job.cancelRequested) return 'Cancel was already asked for. It stops at the next safe point.'
+  job.cancelRequested = true
+  void persistJob(job).catch(e => persistFailed(job, e))
+  return 'Cancelling: it finishes the step it is on, then everything it made is rolled back.'
+}
+
+/** Roll back a failed, interrupted or half-rolled-back install, as steps. Returns at once; the page reads the job. */
+export async function startRollback(jobId: string, owner: string, over: Partial<WizardDeps> = {}): Promise<RollbackState> {
+  const deps = wizardDeps(over)
+  const job = JOBS.get(jobId)
+  if (!job || !owner || job.owner !== owner) throw new WizardRefusal('No such install job.', 'not-found')
+  if (job.status !== 'failed' && job.status !== 'interrupted') throw new WizardRefusal('Only a failed, cancelled or interrupted install can be rolled back.', 'changed')
+  if (job.removed || job.rollback?.status === 'done') throw new WizardRefusal('This install was already rolled back.', 'used')
+  if (job.rollback?.status === 'running') throw new WizardRefusal('A roll-back is already running.', 'used')
+  // rollBackJob puts job.rollback in place before its first await, so the page can read it at once.
+  void rollBackJob(job, deps).catch(e => { job.rollback = { status: 'failed', steps: job.rollback?.steps ?? [], left: [e?.message ?? String(e)], summary: `The roll-back stopped: ${e?.message ?? e}. Retry to finish it.` } })
+  return job.rollback!
 }
 
 /**
@@ -2540,6 +2725,7 @@ async function runVmJob(job: InstallJob, recipe: CatalogueRecipe, deps: WizardDe
           job.url = await runPublish(plan.publish, recipe, res.ip, job.owner, job.ledger,
             { step: id => step(job, id), save: () => { void persistJob(job).catch(e => persistFailed(job, e)) } }, deps.publish)
         } catch (e: any) {
+          if (e instanceof InstallCancelled) throw e
           // The public check goes through the proxy, so it is the proof that Home Assistant accepts it.
           throw new Error(`${e.message} Home Assistant was told to trust ${proxyIp ?? 'the proxy'} only. If the proxy reaches Home Assistant from another address, put that address in trusted_proxies in Home Assistant's configuration.yaml.`)
         }
@@ -2547,13 +2733,18 @@ async function runVmJob(job: InstallJob, recipe: CatalogueRecipe, deps: WizardDe
         for (const st of PUBLISH_STEPS) { const x = job.steps.find(y => y.id === st.id); if (x) { x.status = 'skipped'; x.detail = 'Not made: Home Assistant does not trust the proxy yet.' } }
       }
     }
+    if (job.cancelRequested) throw new InstallCancelled()
+    job.settling = true
     job.adminCredential = { user: owner.username, vault: { category: 'apps', provider, key: 'admin_password' }, issuedAt: Date.now() }
     job.status = 'completed'
   } catch (e: any) {
-    job.status = 'failed'
-    job.error = e.message
-    const running = job.steps.find(x => x.status === 'running')
-    if (running) { running.status = 'failed'; running.detail = e.message }
+    if (e instanceof InstallCancelled) await settleCancelled(job, deps)
+    else {
+      job.status = 'failed'
+      job.error = e.message
+      const running = job.steps.find(x => x.status === 'running')
+      if (running) { running.status = 'failed'; running.detail = e.message }
+    }
   } finally {
     await standardAfter(job, recipe, plan.standard, deps, 'qemu')
     job.finishedAt = Date.now()

@@ -16,7 +16,10 @@ import type { VmidRule } from '../wizard-placement'
 import { scoreNodes, recommend } from '../wizard-placement'
 import { generatePassword, generateSshKey } from './keys'
 import { CI_USER, checksumFromSums, CLOUD_IMAGES, ctNet0, ipConfig0, isPublicKey, parseVolid, rewriteVmNet } from './model'
-import { downloadUrl, formBody as form, guestRows, TemplateRefusal, targets, waitTask, type Pve } from './service'
+import { availableCt, downloadCt, downloadUrl, formBody as form, guestRows, TemplateRefusal, targets, waitTask, type Pve } from './service'
+import { NOT_FOR_TEMPLATES } from './storage-pick'
+import { checkProblem, checkScript, confWritten, inithooksConf, isTurnkeyTemplate, parseCheck, redactedConf, validDomain, validEmail, writeConfScript, type Check } from './turnkey-install'
+import { PUBLISH_STEPS, planPublish, runPublish, cleanupPublish, type PublishDeps, type PublishLedger } from '../sites'
 
 const enc = encodeURIComponent
 const NAME = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
@@ -34,6 +37,12 @@ export interface TplDeps {
   /** Mark work as running so a deploy waits for it; returns the function that ends the mark. */
   busy(id: string, label: string, guest: { kind: 'lxc' | 'qemu'; vmid: number }): () => void
   busyGuests(): number[]
+  /** Run a script on a node over its saved login (the script goes on stdin). Without it a TurnKey appliance cannot be preseeded. */
+  nodeRun?(node: string, script: string, timeoutMs: number): Promise<{ code: number; output: string }>
+  /** Read a vault item back (the end screen's "show the login"). */
+  readSecrets?(category: string, provider: string): Promise<Record<string, string>>
+  /** The proxy, DNS and certificate code the Websites page uses, for "Give it an address". */
+  publish?: PublishDeps
 }
 
 export type Access = 'password' | 'ssh-key' | 'both' | 'none'
@@ -55,6 +64,13 @@ export interface PlanInput {
   ha: boolean
   backupJob?: string
   linked?: boolean
+  /** TurnKey only: the answers to its first-boot questions. The passwords are made by HyperProx and kept in the vault. */
+  turnkey?: { appEmail: string; appDomain: string; securityUpdates: boolean }
+  /** Set by plan(), never taken from the page: the template is not on the storage yet and is downloaded first. */
+  download?: boolean
+  /** A container only: unprivileged (the default) and started when the node boots (off by default). */
+  unprivileged?: boolean
+  onboot?: boolean
 }
 
 export interface StepState { id: string; label: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; output?: string }
@@ -62,6 +78,12 @@ export interface Plan { id: string; owner: string; expires: number; used: boolea
 export interface JobState {
   jobId: string; owner: string; title: string; status: 'running' | 'done' | 'failed'; steps: StepState[]; log: string[]
   vmid: number; node: string; kind: 'ct' | 'vm'; error?: string; startedAt: number; endedAt?: number; vault?: string
+  /** What the run made, so a clean-up undoes exactly that. */
+  made: { created: boolean; vault: boolean; ha: boolean; backupJob?: string; removed?: boolean }
+  /** What the page needs once it is done: where the app answers, and what to open. */
+  result?: { turnkey: boolean; ip?: string; url?: string; scheme?: string; port?: number; vaultItem?: string; root?: string; notes: string[] }
+  /** "Give it an address": the proxy host, DNS record and certificate, made after the install. */
+  publish?: { status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; detail?: string }>; url?: string; error?: string; ledger: PublishLedger }
 }
 
 const PLANS = new Map<string, Plan>()
@@ -78,10 +100,13 @@ const wantsKey = (a: Access) => a === 'ssh-key' || a === 'both'
 
 function stepsFor(i: PlanInput, needsVault: boolean): Plan['steps'] {
   const s: Plan['steps'] = [{ id: 'check', label: 'Check the cluster again' }]
+  if (i.download) s.push({ id: 'download', label: 'Download the template' })
   if (needsVault) s.push({ id: 'vault', label: 'Save the login in the vault' })
   s.push(i.kind === 'ct' ? { id: 'create', label: 'Create the container' } : { id: 'clone', label: `Clone the template (${i.linked ? 'linked' : 'full copy'})` })
   if (i.kind === 'vm') s.push({ id: 'configure', label: 'Set size, network and login' })
+  if (i.turnkey) s.push({ id: 'inithooks', label: 'Answer the first-boot questions in advance' })
   if (i.start) s.push({ id: 'start', label: 'Start it' })
+  if (i.start && i.turnkey) { s.push({ id: 'firstboot', label: 'Wait for the first-boot setup' }); s.push({ id: 'health', label: 'Check the app answers and the login works' }) }
   if (i.ha) s.push({ id: 'ha', label: 'Add to high availability' })
   if (i.backupJob) s.push({ id: 'backup', label: `Add to backup job ${i.backupJob}` })
   return s
@@ -105,6 +130,9 @@ function clean(raw: any): PlanInput {
     ...(s(raw?.namingConfirm) ? { namingConfirm: s(raw.namingConfirm).slice(0, 64) } : {}),
     access, ...(s(raw?.ciUser) ? { ciUser: s(raw.ciUser) } : {}), ...(s(raw?.publicKey) ? { publicKey: s(raw.publicKey).slice(0, 2000) } : {}),
     start: raw?.start !== false, ha: raw?.ha === true, ...(s(raw?.backupJob) ? { backupJob: s(raw.backupJob) } : {}), linked: raw?.linked === true,
+    unprivileged: raw?.unprivileged !== false, onboot: raw?.onboot === true,
+    ...(raw?.kind !== 'vm' && isTurnkeyTemplate(s(raw?.source)) ? { turnkey: {
+      appEmail: s(raw?.turnkey?.appEmail).slice(0, 254) || 'admin@example.com', appDomain: s(raw?.turnkey?.appDomain).slice(0, 253) || 'DEFAULT', securityUpdates: raw?.turnkey?.securityUpdates !== false } } : {}),
   }
 }
 
@@ -150,10 +178,31 @@ export async function plan(d: TplDeps, rawInput: unknown, owner: string, now = D
   if (i.kind === 'ct') {
     const p = parseVolid(i.source)!
     const have = await d.pve.fetchStrict<any[]>(`/nodes/${enc(i.node)}/storage/${enc(p.storage)}/content?content=vztmpl`).catch(() => null)
-    if (!have || !have.some(c => c.volid === i.source)) errors.push(`${p.file} is not on ${p.storage} (or ${i.node} cannot read it). Download it first.`)
+    if (!have) errors.push(`${p.storage} could not be read on ${i.node}.`)
+    else if (!have.some(c => c.volid === i.source)) {
+      // Not there yet: it is downloaded as the first step, but only from Proxmox's own list and only to a storage
+      // that takes templates and is not a media or backup store.
+      const ts = await targets(d.pve, 'vztmpl')
+      if (!ts.some(t => t.storage === p.storage && (t.node === i.node || t.shared))) errors.push(`${p.storage} does not take container templates on ${i.node}.`)
+      else if (NOT_FOR_TEMPLATES.test(p.storage)) errors.push(`${p.storage} looks like a media or backup storage. Pick a template storage.`)
+      else if (!(await availableCt(d.pve, i.node).catch(() => [])).some(t => t.template === p.file)) errors.push(`${p.file} is not on Proxmox's list for ${i.node}, so it cannot be downloaded.`)
+      else { i.download = true; lines.push(`Download ${p.file} to ${p.storage} (Proxmox's own list, checksum checked)`) }
+    } else lines.push(`${p.file} is already on ${p.storage}; it is used as it is.`)
     const rt = await targets(d.pve, 'rootdir')
     if (!rt.some(t => t.storage === i.storage && (t.node === i.node || t.shared))) errors.push(`${i.storage} cannot hold a container disk on ${i.node}.`)
-    lines = [`Create container ${i.vmid} "${i.name}" on ${i.node} from ${p.file}`, `${i.cores} cores, ${i.memoryMb} MB RAM, ${i.diskGb} GB on ${i.storage}`]
+    lines.push(`Create container ${i.vmid} "${i.name}" on ${i.node} from ${p.file}`, `${i.cores} cores, ${i.memoryMb} MB RAM, ${i.diskGb} GB on ${i.storage}`)
+    if (i.turnkey) {
+      if (!validEmail(i.turnkey.appEmail)) errors.push('The admin email is not an email address.')
+      if (i.turnkey.appDomain !== 'DEFAULT' && !validDomain(i.turnkey.appDomain)) errors.push('The domain must be a name like app.example.com (or leave it as DEFAULT).')
+      if (!d.nodeRun) errors.push('HyperProx has no way to reach the node, so it cannot answer the appliance\'s first-boot questions.')
+      else {
+        const probe = await d.nodeRun(i.node, 'true', 20_000).catch((e: any) => ({ code: 1, output: String(e?.message ?? e) }))
+        if (probe.code !== 0) errors.push(`HyperProx cannot reach ${i.node} with its saved login (${probe.output.trim().slice(0, 120) || 'no answer'}), so it cannot answer the appliance's first-boot questions. Save the node's SSH login in Settings.`)
+      }
+      if (i.access === 'none' || i.access === 'ssh-key') { i.access = 'password'; warnings.push('A TurnKey appliance needs a root password at first boot, so one is made for it and kept in the vault.') }
+      lines.push(`First boot, answered in advance: root and admin passwords (new, kept in the vault), admin email ${i.turnkey.appEmail}, domain ${i.turnkey.appDomain}, security updates ${i.turnkey.securityUpdates ? 'installed' : 'left for later'}, TKLBAM Hub skipped`)
+      if (!i.start) warnings.push('It is not started, so its first-boot setup runs the first time you start it (the answers stay in place).')
+    }
   } else {
     const src = rows.find(g => String(g.vmid) === i.source)
     if (!src || src.type !== 'qemu' || src.template !== 1) errors.push(`VM ${i.source} is not a template.`)
@@ -194,6 +243,7 @@ export async function plan(d: TplDeps, rawInput: unknown, owner: string, now = D
   if (errors.length) return { errors, warnings }
 
   const p: Plan = { id: randomUUID(), owner, expires: now + PLAN_TTL_MS, used: false, input: i, lines, warnings, vault, steps: stepsFor(i, i.access !== 'none'), ...(policy.override ? { override: policy.override } : {}) }
+  for (const [k, j] of JOBS) if (j.status !== 'running' && (j.endedAt ?? 0) < now - 7 * 24 * 3600_000) JOBS.delete(k)
   PLANS.set(p.id, p)
   return { plan: p, errors, warnings }
 }
@@ -215,11 +265,29 @@ export async function apply(d: TplDeps, id: string, owner: string, now = Date.no
   p.used = true
   const job: JobState = {
     jobId: randomUUID(), owner, title: `${i.kind === 'ct' ? 'Container' : 'VM'} ${i.vmid} "${i.name}"`, status: 'running', kind: i.kind, vmid: i.vmid, node: i.node,
-    steps: p.steps.map(s => ({ ...s, status: 'pending' as const })), log: [], startedAt: now,
+    steps: p.steps.map(s => ({ ...s, status: 'pending' as const })), log: [], startedAt: now, made: { created: false, vault: false, ha: false },
   }
   JOBS.set(job.jobId, job)
   const done = run(d, p, job).catch(() => undefined)
   return { job, done }
+}
+
+/** Where the finished container answers: its address (static, or read from the running container) and the web port found. */
+async function resultOf(d: TplDeps, i: PlanInput, job: JobState, vaultItem?: string): Promise<NonNullable<JobState['result']>> {
+  const prev = job.result
+  let ip = i.ip !== 'dhcp' ? i.ip.split('/')[0] : undefined
+  if (!ip) {
+    for (let n = 0; n < 12 && !ip; n++) {
+      const ifs = await d.pve.fetchStrict<any[]>(`/nodes/${enc(i.node)}/lxc/${i.vmid}/interfaces`).catch(() => null)
+      ip = (ifs ?? []).find(x => x?.name === 'eth0')?.inet?.split('/')[0]
+      if (!ip && n < 11) await d.sleep(5000)
+    }
+  }
+  const notes: string[] = []
+  if (!ip) notes.push('Its address could not be read yet; look at the guest in Proxmox.')
+  const scheme = prev?.scheme, port = prev?.port
+  const url = ip && scheme && port ? `${scheme}://${ip}${(scheme === 'https' && port === 443) || (scheme === 'http' && port === 80) ? '' : `:${port}`}` : undefined
+  return { turnkey: Boolean(i.turnkey), ...(ip ? { ip } : {}), ...(url ? { url } : {}), ...(scheme ? { scheme } : {}), ...(port ? { port } : {}), ...(vaultItem ? { vaultItem } : {}), ...(prev?.root ? { root: prev.root } : {}), notes }
 }
 
 const say = (job: JobState, line: string) => { job.log.push(line.slice(0, 400)); if (job.log.length > 600) job.log.splice(0, job.log.length - 600) }
@@ -247,8 +315,19 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
       if (ident.ip?.problems.length) throw new Error(ident.ip.problems.join(' '))
       return `ID ${i.vmid}${i.ip === 'dhcp' ? '' : ` and ${i.ip}`} are still free.`
     })
+    await step('download', async () => {
+      const m = parseVolid(i.source)!
+      const have = await d.pve.fetchStrict<any[]>(`/nodes/${enc(i.node)}/storage/${enc(m.storage)}/content?content=vztmpl`)
+      if (have.some(c => c.volid === i.source)) return `${m.file} turned up on ${m.storage} meanwhile; it is used as it is.`
+      const upid = await downloadCt(d.pve, i.node, m.storage, m.file)
+      await waitTask(d.pve, i.node, upid, 20 * 60_000, t => { if (t.percent !== null && t.percent % 10 === 0) say(job, `downloading ${t.percent}%`) }, d.sleep)
+      const back = await d.pve.fetchStrict<any[]>(`/nodes/${enc(i.node)}/storage/${enc(m.storage)}/content?content=vztmpl`)
+      if (!back.some(c => c.volid === i.source)) throw new Error(`The download finished but ${m.file} is not listed on ${m.storage}.`)
+      return `${m.file} is on ${m.storage} (read back).`
+    })
     await step('vault', async () => {
       if (wantsPassword(i.access)) secrets.root_password = generatePassword()
+      if (i.turnkey) { secrets.app_password = generatePassword(); secrets.db_password = generatePassword(); secrets.app_user = 'admin'; secrets.app_email = i.turnkey.appEmail }
       if (wantsKey(i.access)) {
         if (i.publicKey) secrets.ssh_public_key = i.publicKey
         else { const k = generateSshKey(`hyperprox-${i.name}`); secrets.ssh_public_key = k.publicKey; secrets.ssh_private_key = k.privateKey }
@@ -256,7 +335,7 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
       secrets.user = i.kind === 'ct' ? 'root' : i.ciUser || 'user'
       secrets.guest = `${sid} ${i.name}`
       await d.saveSecrets('apps', provider, secrets)
-      vaultMade = true
+      vaultMade = true; job.made.vault = true
       return `Saved apps/${provider} in the vault (${Object.keys(secrets).filter(k => !['user', 'guest'].includes(k)).join(', ')}).`
     })
 
@@ -264,15 +343,23 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
       await step('create', async () => {
         const body: Record<string, string | number | boolean | undefined> = {
           vmid: i.vmid, hostname: i.name, ostemplate: i.source, storage: i.storage, rootfs: `${i.storage}:${i.diskGb}`, memory: i.memoryMb, cores: i.cores, swap: Math.min(i.memoryMb, 512),
-          net0: ctNet0(i), unprivileged: true, start: false, onboot: false, features: 'nesting=1', nameserver: i.dns?.replace(/[ ,]+/g, ' ').trim(),
+          net0: ctNet0(i), unprivileged: i.unprivileged !== false, start: false, onboot: i.onboot === true, features: 'nesting=1', nameserver: i.dns?.replace(/[ ,]+/g, ' ').trim(),
           password: secrets.root_password, 'ssh-public-keys': secrets.ssh_public_key, description: `Created by HyperProx Templates (${job.jobId})`,
           tags: /turnkey/i.test(i.source) ? 'turnkey' : undefined,
         }
         const upid = await d.pve.fetchStrict<string>(`/nodes/${enc(i.node)}/lxc`, 'POST', form(body))
-        created = true
+        created = true; job.made.created = true
         await waitTask(d.pve, i.node, upid, 10 * 60_000, undefined, d.sleep)
         return `Container ${i.vmid} created.`
       })
+      if (i.turnkey) {
+        await step('inithooks', async () => {
+          const conf = inithooksConf({ rootPass: secrets.root_password, appPass: secrets.app_password, dbPass: secrets.db_password, appEmail: i.turnkey!.appEmail, appDomain: i.turnkey!.appDomain, securityUpdates: i.turnkey!.securityUpdates })
+          const r = await d.nodeRun!(i.node, writeConfScript(i.vmid, conf), 90_000)
+          if (!confWritten(r.output, r.code)) throw new Error(`The first-boot answers could not be written into the stopped container (${r.output.replace(/\s+/g, ' ').trim().slice(0, 160) || 'no output'}).`)
+          return `Wrote /etc/inithooks.conf (${redactedConf(conf).split('\n').filter(Boolean).map(l => l.replace(/^export /, '').replace('=…', '')).join(', ')}); the values are in the vault, not here.`
+        })
+      }
     } else {
       await step('clone', async () => {
         const src = (await guestRows(d.pve, false)).find(g => String(g.vmid) === i.source)
@@ -281,7 +368,7 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
           newid: i.vmid, name: i.name, full: !i.linked, target: src.node !== i.node ? i.node : undefined, storage: !i.linked && i.storage ? i.storage : undefined,
           description: `Created by HyperProx Templates (${job.jobId})`,
         }))
-        created = true
+        created = true; job.made.created = true
         await waitTask(d.pve, src.node, upid, 60 * 60_000, t => { if (t.percent !== null) say(job, `copying ${t.percent}%`) }, d.sleep)
         return `VM ${i.vmid} cloned from ${i.source}.`
       })
@@ -310,10 +397,39 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
         return 'Started.'
       })
     }
+    if (i.turnkey && i.start) {
+      let last: Check | null = null
+      const look = async (): Promise<Check> => {
+        const r = await d.nodeRun!(i.node, checkScript(i.vmid, secrets.root_password), 60_000).catch(() => ({ code: 1, output: '' }))
+        return (last = parseCheck(r.output))
+      }
+      await step('firstboot', async () => {
+        for (let n = 0; n < 90; n++) {
+          const c = await look()
+          // Finished when TurnKey has consumed the preseed file; or, if the file is still there, when the outcome
+          // it exists to produce is already true (the app answers and the root password is the one we gave it).
+          if (c.firstBootDone || (c.web && c.root === 'ok')) return c.firstBootDone ? 'The first-boot setup has run (its answers file is consumed).' : 'The app answers and the root password is the new one.'
+          if (n % 6 === 5) say(job, 'still setting itself up…')
+          await d.sleep(10_000)
+        }
+        throw new Error('The appliance did not finish its first-boot setup in 15 minutes.')
+      })
+      await step('health', async () => {
+        for (let n = 0; n < 30; n++) {
+          const c = n === 0 && last ? last : await look()
+          const bad = checkProblem(c)
+          if (!bad) { job.result = { ...(job.result ?? { turnkey: true, notes: [] }), turnkey: true, scheme: c.web!.scheme, port: c.web!.port, root: c.root }; return `${c.web!.scheme}://…:${c.web!.port} answered ${c.web!.status}; root login ${c.root === 'ok' ? 'checked against the account' : 'could not be checked here'}.` }
+          if (c.root === 'bad') throw new Error(bad)
+          await d.sleep(10_000)
+        }
+        throw new Error('The appliance did not answer on its web ports in 5 minutes.')
+      })
+    }
     if (i.ha) {
       await step('ha', async () => {
         await d.pve.fetchStrict('/cluster/ha/resources', 'POST', form({ sid, state: i.start ? 'started' : 'stopped', comment: 'Added by HyperProx Templates' }))
         const back = await d.pve.fetchStrict<any[]>('/cluster/ha/resources')
+        job.made.ha = true
         if (!back.some(r => r.sid === sid)) throw new Error('HA did not list it afterwards.')
         return `${sid} is in HA (read back).`
       })
@@ -323,25 +439,135 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
         const j = (await d.pve.fetchStrict<any[]>('/cluster/backup')).find(x => x.id === i.backupJob)
         if (!j || j.all || j.pool || !j.vmid) throw new Error(`Backup job ${i.backupJob} is no longer a list of guests.`)
         const list = String(j.vmid).split(',').map(x => x.trim()).filter(Boolean)
-        if (!list.includes(String(i.vmid))) list.push(String(i.vmid))
+        const had = list.includes(String(i.vmid))
+        if (!had) list.push(String(i.vmid))
         await d.pve.fetchStrict(`/cluster/backup/${enc(i.backupJob!)}`, 'PUT', form({ vmid: list.join(',') }))
+        if (!had) job.made.backupJob = i.backupJob
         const back = (await d.pve.fetchStrict<any[]>('/cluster/backup')).find(x => x.id === i.backupJob)
         if (!String(back?.vmid ?? '').split(',').map(x => x.trim()).includes(String(i.vmid))) throw new Error('The backup job did not list it afterwards.')
         return `Backup job ${i.backupJob} now lists ${i.vmid} (read back).`
       })
     }
+    if (i.kind === 'ct' && i.start) job.result = await resultOf(d, i, job, p.vault ? `apps/${provider}` : undefined)
     job.status = 'done'
     say(job, `Done. ${sid} "${i.name}" is ready${p.vault ? '; its login is in the vault' : ''}.`)
     await d.audit('templates.create.done', sid, { by: job.owner, node: i.node, name: i.name }).catch(() => undefined)
   } catch (e: any) {
     job.status = 'failed'; job.error = String(e?.message ?? e)
     if (!created && vaultMade) { await d.deleteSecrets('apps', provider).then(() => say(job, 'The vault item made for it was removed (nothing was created).')).catch(() => undefined) }
-    else if (created) say(job, `${sid} was created but a later step failed. It was left as it is for you to look at; nothing was destroyed.${vaultMade ? ` Its login is in the vault as apps/${provider}.` : ''}`)
+    else if (created) say(job, `${sid} was created but a later step failed. It was left as it is for you to look at; nothing was destroyed. Clean-up can remove it (and what was made for it) when you ask.${vaultMade ? ` Its login is in the vault as apps/${provider}.` : ''}`)
     await d.audit('templates.create.failed', sid, { by: job.owner, error: job.error.slice(0, 300), created }).catch(() => undefined)
   } finally {
     for (const s of job.steps) if (s.status === 'pending') s.status = 'skipped'
     job.endedAt = Date.now(); end()
   }
+}
+
+// ── after the install: clean-up, the login, an address ───────────────────────
+
+const LOGIN_WINDOW_MS = 30 * 60_000
+
+/**
+ * Undo a failed install: the guest it made (only if it still carries this job's mark), its HA and backup-job entries,
+ * its vault item and any public name it made. Each thing is undone only if this job made it. Returns what was done.
+ */
+export async function cleanup(d: TplDeps, jobId: string, owner: string): Promise<string[]> {
+  const job = JOBS.get(jobId)
+  if (!job || job.owner !== owner) throw new TemplateRefusal(404, 'not_found', 'No such job.')
+  if (job.status !== 'failed') throw new TemplateRefusal(409, 'not_failed', 'Only an install that stopped with an error can be cleaned up.')
+  if (job.made.removed) throw new TemplateRefusal(409, 'used', 'This install was already cleaned up.')
+  if (d.busyGuests().includes(job.vmid)) throw new TemplateRefusal(409, 'busy', 'Something else is working on that guest.')
+  const out: string[] = []
+  const sid = `${job.kind === 'ct' ? 'ct' : 'vm'}:${job.vmid}`
+  const base = `/nodes/${enc(job.node)}/${job.kind === 'ct' ? 'lxc' : 'qemu'}/${job.vmid}`
+  await d.audit('templates.create.cleanup', sid, { by: owner, created: job.made.created })
+  if (job.made.created) {
+    const cfg = await d.pve.fetchStrict<Record<string, any>>(`${base}/config`).catch(() => null)
+    if (!cfg) out.push(`Proxmox has no ${sid} any more, so there is no guest to remove.`)
+    else if (!String(cfg.description ?? '').includes(`(${job.jobId})`)) throw new TemplateRefusal(409, 'not_ours', `${sid} does not carry this install's mark, so it was not touched. Remove it in Proxmox if it is yours to remove.`)
+    else {
+      if (job.made.ha) {
+        await d.pve.fetchStrict(`/cluster/ha/resources/${enc(sid)}`, 'DELETE')
+        const back = await d.pve.fetchStrict<any[]>('/cluster/ha/resources').catch(() => null)
+        if (!back || back.some(r => r.sid === sid)) throw new TemplateRefusal(502, 'ha_left', `${sid} is still in HA, so it was not stopped or destroyed.`)
+        out.push(`${sid} was taken out of HA.`)
+      }
+      if (job.made.backupJob) {
+        const j = (await d.pve.fetchStrict<any[]>('/cluster/backup').catch(() => [] as any[])).find(x => x.id === job.made.backupJob)
+        if (j && !j.all && !j.pool && j.vmid) {
+          const list = String(j.vmid).split(',').map(x => x.trim()).filter(x => x && x !== String(job.vmid))
+          await d.pve.fetchStrict(`/cluster/backup/${enc(job.made.backupJob)}`, 'PUT', form(list.length ? { vmid: list.join(',') } : { delete: 'vmid' } as any))
+          out.push(`${job.vmid} was taken out of backup job ${job.made.backupJob}.`)
+        }
+      }
+      const st = await d.pve.fetchStrict<any>(`${base}/status/current`).catch(() => null)
+      if (st?.status === 'running') await waitTask(d.pve, job.node, await d.pve.fetchStrict<string>(`${base}/status/stop`, 'POST', ''), 3 * 60_000, undefined, d.sleep)
+      await waitTask(d.pve, job.node, await d.pve.fetchStrict<string>(`${base}?purge=1&destroy-unreferenced-disks=1`, 'DELETE'), 5 * 60_000, undefined, d.sleep)
+      if (await d.pve.fetchStrict(`${base}/config`).then(() => true, () => false)) throw new TemplateRefusal(502, 'still_there', `${sid} is still listed after the removal.`)
+      out.push(`${sid} was stopped and destroyed with its disks (it carried this install's mark).`)
+    }
+  } else out.push('This install created no guest, so none is removed.')
+  if (job.made.vault) {
+    await d.deleteSecrets('apps', vaultProvider(job.kind, job.vmid)).then(() => out.push('Its generated login was removed from the vault.')).catch((e: any) => out.push(`Its generated login could not be removed from the vault: ${e?.message ?? e}`))
+    job.made.vault = false
+  }
+  if (job.publish?.ledger && d.publish) out.push(...await cleanupPublish(job.publish.ledger, owner, d.publish).catch((e: any) => [`The public name could not be fully removed: ${e?.message ?? e}`]))
+  job.made.removed = true
+  for (const l of out) say(job, `clean-up: ${l}`)
+  return out
+}
+
+/** The generated login of a finished install, read from the vault on request, for 30 minutes after it ended. */
+export async function loginOf(d: TplDeps, jobId: string, owner: string, now = Date.now()): Promise<{ items: Array<{ label: string; value: string; secret: boolean }>; note: string }> {
+  const job = JOBS.get(jobId)
+  if (!job || job.owner !== owner) throw new TemplateRefusal(404, 'not_found', 'No such job.')
+  const vault = job.made.vault ? vaultProvider(job.kind, job.vmid) : ''
+  if (job.status !== 'done' || !vault) throw new TemplateRefusal(409, 'no_login', 'This install has no generated login to show.')
+  if (now - (job.endedAt ?? now) > LOGIN_WINDOW_MS) throw new TemplateRefusal(410, 'expired', `The login is no longer shown here. It is in the vault as apps/${vault}.`)
+  if (!d.readSecrets) throw new TemplateRefusal(501, 'unavailable', 'The vault cannot be read here.')
+  await d.audit('templates.login.reveal', `${job.kind === 'ct' ? 'ct' : 'vm'}:${job.vmid}`, { by: owner })
+  const v = await d.readSecrets('apps', vault)
+  const items: Array<{ label: string; value: string; secret: boolean }> = []
+  if (v.app_password) items.push({ label: 'App sign-in', value: `${v.app_user ?? 'admin'}  /  ${v.app_email ?? ''}`.trim(), secret: false }, { label: 'App password', value: v.app_password, secret: true })
+  if (v.root_password) items.push({ label: 'Root (console, SSH)', value: v.user ?? 'root', secret: false }, { label: 'Root password', value: v.root_password, secret: true })
+  if (v.ssh_public_key && !v.root_password) items.push({ label: 'SSH', value: 'Use the key kept in the vault', secret: false })
+  return { items, note: `Kept in the vault as apps/${vault}.` }
+}
+
+/** "Give it an address": the proxy host, DNS record and certificate, through the same code the Websites page uses. */
+export async function startPublish(d: TplDeps, jobId: string, owner: string, raw: unknown): Promise<NonNullable<JobState['publish']>> {
+  const job = JOBS.get(jobId)
+  if (!job || job.owner !== owner) throw new TemplateRefusal(404, 'not_found', 'No such job.')
+  if (job.status !== 'done' || !job.result?.ip || !job.result.port) throw new TemplateRefusal(409, 'not_ready', 'It can be given an address once the install has finished and the app answers.')
+  if (!d.publish) throw new TemplateRefusal(501, 'unavailable', 'Public names are not available here.')
+  if (job.publish && job.publish.status !== 'failed') throw new TemplateRefusal(409, 'used', 'It already has an address.')
+  const pp = await planPublish(raw, d.publish)
+  if (!pp.plan) throw new TemplateRefusal(422, 'plan_refused', pp.errors.join(' '))
+  const pub: NonNullable<JobState['publish']> = { status: 'running', steps: PUBLISH_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' })), ledger: {} }
+  job.publish = pub
+  const sid = `${job.kind === 'ct' ? 'ct' : 'vm'}:${job.vmid}`
+  await d.audit('templates.publish.start', sid, { by: owner, domain: pp.plan.domain, proxy: pp.plan.instanceName })
+  const recipe = { port: job.result.port, healthPath: '/', expectStatus: [200, 204, 301, 302, 303, 307, 308, 401, 403], proxyAdvanced: '', forwardScheme: job.result.scheme ?? 'http' } as any
+  const { ip } = job.result
+  void (async () => {
+    try {
+      pub.url = await runPublish(pp.plan!, recipe, ip, owner, pub.ledger, {
+        step: id => { const x = pub.steps.find(y => y.id === id)!; x.status = 'running'; return x },
+        save: () => undefined,
+      }, d.publish!)
+      pub.status = 'done'
+      say(job, `Public address: ${pub.url}`)
+      await d.audit('templates.publish.done', sid, { by: owner, domain: pp.plan!.domain }).catch(() => undefined)
+    } catch (e: any) {
+      pub.status = 'failed'; pub.error = String(e?.message ?? e)
+      const x = pub.steps.find(y => y.status === 'running'); if (x) x.status = 'failed'
+      const undone = await cleanupPublish(pub.ledger, owner, d.publish!).catch((e2: any) => [`Undoing it failed: ${e2?.message ?? e2}`])
+      pub.error += ` ${undone.join(' ')}`.trimEnd()
+      pub.ledger = {}
+      await d.audit('templates.publish.failed', sid, { by: owner, error: pub.error.slice(0, 300) }).catch(() => undefined)
+    }
+  })()
+  return pub
 }
 
 // ── cloud image quick start ──────────────────────────────────────────────────
@@ -398,7 +624,7 @@ export async function applyCloud(d: TplDeps, id: string, owner: string, now = Da
   if (d.busyGuests().includes(p.cloud.input.vmid)) throw new TemplateRefusal(409, 'busy', 'Something else is working on that ID.')
   p.used = true
   const c = p.cloud
-  const job: JobState = { jobId: randomUUID(), owner, title: `Cloud template ${c.input.vmid} "${c.input.name}"`, status: 'running', kind: 'vm', vmid: c.input.vmid, node: c.input.node, steps: p.steps.map(s => ({ ...s, status: 'pending' as const })), log: [], startedAt: now }
+  const job: JobState = { jobId: randomUUID(), owner, title: `Cloud template ${c.input.vmid} "${c.input.name}"`, status: 'running', kind: 'vm', vmid: c.input.vmid, node: c.input.node, steps: p.steps.map(s => ({ ...s, status: 'pending' as const })), log: [], startedAt: now, made: { created: false, vault: false, ha: false } }
   JOBS.set(job.jobId, job)
   const done = (async () => {
     const end = d.busy(`templates-${job.jobId}`, `Building ${job.title}`, { kind: 'qemu', vmid: c.input.vmid })

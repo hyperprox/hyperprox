@@ -117,3 +117,5 @@ All under `/api/certs`, admin only.
 Errors are `{ error }` with 400 (no policy, never issued, bad input), 404 (unknown
 certificate, endpoint or item), 409 (already issuing or deploying) and 503 (a dependency is
 down).
+
+On the page, the certificates HyperProx gets and renews itself and installs outside the proxy (its own front door, a mail server) are under **Certificates outside the proxy**; the proxy's own list is **Proxy certificates**, renewed by Nginx Proxy Manager.

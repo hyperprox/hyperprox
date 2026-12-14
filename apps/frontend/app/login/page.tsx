@@ -9,7 +9,7 @@ import { SETUP_GONE_NOTE } from '@/lib/setup-gone'
 import { alpha } from '@/lib/theme'
 import { BusyNote, GhostButton, INPUT, LABEL, Notice, PrimaryButton, passwordStrength } from '@/components/vault/ui'
 import { ThemeToggle } from '@/components/layout/ThemeToggle'
-import { DemoBadge } from '@/components/layout/TopBar'
+import { DemoBadge } from '@/components/layout/DemoBadge'
 import { SsoOptions } from './SsoOptions'
 import s from './login.module.css'
 

@@ -9,7 +9,7 @@ import { FIXES_SCHEMA, FIX_NOTE, proposalsFor, type AskItem, type FixProposal } 
 import { createHash } from 'node:crypto'
 import { mintConfirm, takeConfirm } from '../../confirm'
 import {
-  CLOUD_TIERS, TIERS, isCloud, isTier, type AnswerPayload, type ChainStep, type Confidence, type OperatorSettings,
+  CLOUD_TIERS, MANAGED_LOCAL, TIERS, isCloud, isTier, type AnswerPayload, type ChainStep, type Confidence, type OperatorSettings,
   type ProblemClass, type Tier, type UsageRow,
 } from './types'
 import { classify, type ClassifiedBy, type PlaybookMatcher, type PlaybookMatch } from './classify'
@@ -32,6 +32,8 @@ export interface TierCallArgs {
   schema: Record<string, unknown>
   name: string
   timeoutMs?: number
+  /** Longest reply to ask for. Set for a local server managed elsewhere, which caps it. */
+  maxTokens?: number
 }
 export interface TierCallResult { value: unknown; usage: { inputTokens: number; outputTokens: number } | null }
 export type TierCall = (a: TierCallArgs) => Promise<TierCallResult>
@@ -110,7 +112,19 @@ export type OperatorResult =
     })
   | { status: 'refused'; code: RefusalCode; message: string; chain: ChainStep[]; notes: string[]; retryWith?: Tier; fix?: { label: string; href: string } }
 
-export type RefusalCode = 'vault_locked' | 'empty' | 'tier_unavailable' | 'no_tier' | 'approval_invalid' | 'cap' | 'no_answer' | 'tier_error' | 'key_rejected' | 'unreachable' | 'model_off' | 'timeout'
+/** The local server's reply when it is busy with other work. Never a reason to use the cloud. */
+export const LOCAL_BUSY_MESSAGE = 'The local AI is busy with other work, try again in a moment.'
+
+const SHORT_NOTE = ' Keep the answer short: under about 250 words, and no more than six steps.'
+
+/** The handbook and question cut to what a small local server takes: the question is kept whole (up to its limit), the handbook gives way. */
+export function smallPrompt(block: string, question: string): string {
+  const q = question.length > MANAGED_LOCAL.questionChars ? `${question.slice(0, MANAGED_LOCAL.questionChars).trimEnd()}…` : question
+  const b = block.length > MANAGED_LOCAL.contextChars ? `${block.slice(0, MANAGED_LOCAL.contextChars).trimEnd()}…` : block
+  return b ? `${b}\n\nQUESTION:\n${q}` : q
+}
+
+export type RefusalCode = 'busy' | 'vault_locked' | 'empty' | 'tier_unavailable' | 'no_tier' | 'approval_invalid' | 'cap' | 'no_answer' | 'tier_error' | 'key_rejected' | 'unreachable' | 'model_off' | 'timeout'
 
 // ── Prompts and schemas ─────────────────────────────────────────────────────
 
@@ -219,6 +233,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
     return refuse('vault_locked', 'HyperProx is locked, so the operator cannot read its keys. Sign in to unlock it, then ask again. Nothing was sent anywhere.', chain, notes)
   }
   const settings = await deps.store.getSettings()
+  const managed = settings.localManagedElsewhere
 
   const parsed = parseForce(input.text)
   const question = parsed.text.trim()
@@ -237,21 +252,24 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
   const localOnlyTopic = settings.localOnlyTopics.find(t => searched.includes(t.toLowerCase()))
   const ready = new Map<Tier, { ready: boolean; missing?: string }>()
   for (const t of TIERS) ready.set(t, settings.tiers[t].enabled ? await deps.tierReady(t, settings) : { ready: false, missing: 'turned off' })
-  if (settings.tiers.local.enabled && !ready.get('local')!.ready && !force) {
+  if (settings.tiers.local.enabled && !ready.get('local')!.ready && !force && !settings.localOnly) {
     notes.push(`${ready.get('local')!.missing ? ready.get('local')!.missing![0].toUpperCase() + ready.get('local')!.missing!.slice(1) : 'The local model is not ready'}, so it was skipped and the next tier was used.`)
   }
   const spent = await monthSpend(deps.store, now)
   const capReached = settings.monthlyCapUsd > 0 && spent >= settings.monthlyCapUsd
-  const usable = (t: Tier) => ready.get(t)!.ready && !(isCloud(t) && (localOnlyTopic !== undefined || capReached))
+  // Local only (a setting), a keep-it-local topic and a used-up cap all keep a question off the cloud tiers, even on Automatic.
+  const keepLocal = settings.localOnly || localOnlyTopic !== undefined
+  const usable = (t: Tier) => ready.get(t)!.ready && !(isCloud(t) && (keepLocal || capReached))
+  const noCloudWhy = settings.localOnly ? 'Local only is on' : 'this topic is kept local'
   if (localOnlyTopic !== undefined) notes.push(`This question, or the handbook and readings that go with it, mentions "${localOnlyTopic}", which is on your keep-it-local list, so only the local model was used.`)
   if (capReached) notes.push(`The monthly cap of $${settings.monthlyCapUsd.toFixed(2)} is used up, so only the local model was used.`)
 
-  if (force && isCloud(force) && localOnlyTopic !== undefined) {
-    notes.push(`You asked for ${tierName(force)}, but this topic is kept local, so that was not done.`)
+  if (force && isCloud(force) && keepLocal) {
+    notes.push(`You asked for ${tierName(force)}, but ${noCloudWhy}, so that was not done.`)
     force = 'local'
   }
   if (force && !usable(force)) {
-    const why = capReached && isCloud(force) ? 'the monthly cap is used up' : ready.get(force)!.missing ?? 'not set up'
+    const why = capReached && isCloud(force) && !keepLocal ? 'the monthly cap is used up' : ready.get(force)!.missing ?? 'not set up'
     return refuse(capReached && isCloud(force) ? 'cap' : 'tier_unavailable', `${tierName(force)} cannot be used: ${why}.`, chain, notes)
   }
 
@@ -263,15 +281,16 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
     }
     approved = true
     force = 'opus'
-    if (!usable('opus')) return refuse('tier_unavailable', `Opus cannot be used: ${capReached ? 'the monthly cap is used up' : ready.get('opus')!.missing ?? 'not set up'}.`, chain, notes)
+    if (!usable('opus')) return refuse('tier_unavailable', `Opus cannot be used: ${keepLocal ? noCloudWhy : capReached ? 'the monthly cap is used up' : ready.get('opus')!.missing ?? 'not set up'}.`, chain, notes)
   }
 
   // Classify (rules, then the local model if it is usable and the rules are unsure).
   const cls = await classify(question, input.source, {
     matcher: deps.matcher,
     // A forced or approved question does not need the model's opinion on its class: the start is already decided.
-    askModel: usable('local') && !force ? async text => {
-      const r = await deps.call({ tier: 'local', model: settings.tiers.local.model, system: CLASS_SYSTEM, user: text.slice(0, 2000), schema: CLASS_SCHEMA as any, name: 'operator_class', timeoutMs: 8000 })
+    // With only the local model usable the class cannot change where the question goes, so it is not worth a call.
+    askModel: usable('local') && !force && TIERS.some(t => t !== 'local' && usable(t)) ? async text => {
+      const r = await deps.call({ tier: 'local', model: settings.tiers.local.model, system: CLASS_SYSTEM, user: text.slice(0, 2000), schema: CLASS_SCHEMA as any, name: 'operator_class', timeoutMs: 8000, ...(managed ? { maxTokens: 60 } : {}) })
       if (r.usage) await recordUsage(deps, settings, 'local', settings.tiers.local.model, r.usage, now, `${input.source}:classify`)
       const c = (r.value as any)?.class
       return c === 'known' || c === 'new_fault' || c === 'build' ? c : null
@@ -282,6 +301,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
   const fp = input.fingerprint?.trim() || fingerprintOf(question)
   const order = TIERS.filter(usable)
   if (!order.length) {
+    if (settings.localOnly) return refuse('no_tier', `Local only is on and the local model is not ready (${ready.get('local')!.missing ?? 'it is turned off'}). Nothing was sent to the cloud.`, chain, notes)
     return refuse('no_tier', 'No tier is ready. Turn one on and finish its setup under AI, Operator, Tiers.', chain, notes)
   }
   const rank = (t: Tier) => TIERS.indexOf(t)
@@ -292,7 +312,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
   let scoredTier: Tier | undefined
   // The local model's own log-probability scoring picks the start tier when it is available and sure. A playbook hit keeps
   // its known start. Offline, slow, unsure or failing: nothing changes, and the class rules above decide as before.
-  if (!force && deps.scoreTier && cls.by !== 'playbook' && usable('local')) {
+  if (!force && deps.scoreTier && cls.by !== 'playbook' && usable('local') && order.length > 1 && !managed) {
     try {
       const sc = await deps.scoreTier(question)
       if (sc && isTier(sc.tier) && sc.confidence >= settings.scoreMinConfidence) {
@@ -323,6 +343,10 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
   const prompt = (input.attempt?.verified === false ? `Note: a fix suggested earlier was tried and did not work.\n\n` : '') + question
   // What a tier is sent: the question, then the handbook and readings. The cloud copy has all of it hidden together.
   const withContext = handbook?.block ? `${handbook.block}\n\nQUESTION:\n${prompt}` : prompt
+  // A server managed elsewhere caps the answer and has a small window: less of the handbook goes with the question, and a short answer is asked for.
+  const localText = managed ? smallPrompt(handbook?.block ?? '', prompt) : withContext
+  const localSystem = (extra: string) => SYSTEM + extra + (managed ? SHORT_NOTE : '')
+  const localCap = managed ? { maxTokens: MANAGED_LOCAL.maxTokens } : {}
   const red = settings.redactBeforeCloud ? redactForCloud(withContext, hosts) : { text: withContext, map: {} as Record<string, string> }
   const redactedAny = Object.keys(red.map).length > 0
 
@@ -352,7 +376,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
     const tier = order[idx]
     const model = settings.tiers[tier].model
     if (tier === 'opus' && settings.opusNeedsApproval && !approved) return finishApproval()
-    const sendText = isCloud(tier) ? red.text : withContext
+    const sendText = isCloud(tier) ? red.text : localText
     if (isCloud(tier)) {
       const est = estimateCostUsd(tier, settings, roughTokens(sendText + SYSTEM), 1000)
       if (wouldExceedCap(spent + totalCost, est, settings.monthlyCapUsd)) {
@@ -364,7 +388,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
     }
     try {
       const drafting = isCloud(tier) && !!deps.playbooks && cls.problemClass !== 'build'
-      const r = await deps.call({ tier, model, system: SYSTEM + (drafting ? DRAFT_NOTE : '') + (input.item ? FIX_NOTE : ''), user: sendText, schema: answerSchema(drafting, !!input.item) as any, name: 'operator_answer' })
+      const r = await deps.call({ tier, model, system: tier === 'local' ? localSystem(input.item ? FIX_NOTE : '') : SYSTEM + (drafting ? DRAFT_NOTE : '') + (input.item ? FIX_NOTE : ''), user: sendText, schema: answerSchema(drafting, !!input.item) as any, name: 'operator_answer', ...(tier === 'local' ? localCap : {}) })
       const payload = normalizeAnswer(r.value)
       const u = r.usage ?? { inputTokens: roughTokens(sendText + SYSTEM), outputTokens: roughTokens(payload.answer) }
       const cost = await recordUsage(deps, settings, tier, model, u, now, input.source)
@@ -385,7 +409,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
   if (!best && capStopped && usable('local') && !chain.some(c => c.tier === 'local')) {
     const model = settings.tiers.local.model
     try {
-      const r = await deps.call({ tier: 'local', model, system: SYSTEM + (input.item ? FIX_NOTE : ''), user: withContext, schema: answerSchema(false, !!input.item) as any, name: 'operator_answer' })
+      const r = await deps.call({ tier: 'local', model, system: localSystem(input.item ? FIX_NOTE : ''), user: localText, schema: answerSchema(false, !!input.item) as any, name: 'operator_answer', ...localCap })
       const payload = normalizeAnswer(r.value)
       const u = r.usage ?? { inputTokens: roughTokens(prompt + SYSTEM), outputTokens: roughTokens(payload.answer) }
       await recordUsage(deps, settings, 'local', model, u, now, input.source)
@@ -396,7 +420,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
 
   if (failed && !best) {
     const alt = nextUsableAfter(failed)
-    const retryWith = alt === 'haiku' || alt === 'sonnet' ? alt : undefined
+    const retryWith = (alt === 'haiku' || alt === 'sonnet') && !failInfo?.busy ? alt : undefined
     await auditRow(deps, input, 'refused', chain, cls.problemClass, redactedAny, totalCost)
     const info = failInfo ?? classifyTierError(new Error(''), failed, settings.tiers[failed].model)
     return { ...refuse(info.code, `${info.message} Nothing was sent elsewhere.`, chain, notes), ...(retryWith ? { retryWith } : {}), ...(info.fix ? { fix: info.fix } : {}) }
@@ -428,7 +452,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
     ...(input.item ? { proposals: proposalsFor(input.item, best.payload.fixes) } : {}),
     tier: best.tier, model: best.model, confidence: best.payload.confidence, verified: best.payload.verified ?? null,
     chain, problemClass: cls.problemClass, classifiedBy: cls.by, playbook: cls.playbook, notes,
-    costUsd: totalCost, redacted: sentRedacted, localOnly: localOnlyTopic !== undefined,
+    costUsd: totalCost, redacted: sentRedacted, localOnly: keepLocal,
     spend: { monthUsd: Math.round(finalSpend * 1e6) / 1e6, capUsd: settings.monthlyCapUsd, month: monthKey(now) },
   }
 }
@@ -440,7 +464,7 @@ function refuse(code: RefusalCode, message: string, chain: ChainStep[], notes: s
 }
 
 /** A tier's failure in words a person can read. Never the provider's body, which can echo the prompt. */
-export interface TierErrorInfo { code: RefusalCode; message: string; fix?: { label: string; href: string } }
+export interface TierErrorInfo { code: RefusalCode; message: string; fix?: { label: string; href: string }; /** The local server asked to be tried again later. */ busy?: boolean }
 
 /** Which problem it was, in words: a rejected key, no route to Anthropic, a model that is switched off or unknown, or a timeout. */
 export function classifyTierError(e: unknown, tier: Tier, model: string): TierErrorInfo {
@@ -450,6 +474,7 @@ export function classifyTierError(e: unknown, tier: Tier, model: string): TierEr
   const who = tierName(tier).replace(/^the/, 'The')
   const aiPage = { label: 'Open AI settings', href: '/ai/operator' }
   if (tier === 'local') {
+    if (x?.busy === true || status === 429) return { code: 'busy', message: LOCAL_BUSY_MESSAGE, busy: true }
     if (status === 401 || status === 403) return { code: 'key_rejected', message: 'The local model server rejected the local key.', fix: { label: 'Update the local key', href: '/ai/operator' } }
     if (status === 404 || status === 400 && /model/i.test(text)) return { code: 'model_off', message: `The local server does not have ${model} loaded.`, fix: aiPage }
     if (status === 503) return { code: 'model_off', message: 'The local model is still loading.', fix: aiPage }

@@ -1,11 +1,11 @@
 // Templates page: types and the small pure helpers the components share.
 
-export interface Target { node: string; storage: string; content: string[]; shared: boolean; freeGb: number; totalGb: number; active: boolean }
+export interface Target { node: string; storage: string; content: string[]; shared: boolean; freeGb: number; totalGb: number; active: boolean; type?: string }
 export interface Volume { volid: string; storage: string; node: string; name: string; size: number; ctime: number; shared: boolean; usedBy: string[]; usageKnown: boolean }
 export interface Tile {
   template: string; name: string; family: string; version: string; section: 'system' | 'turnkey' | 'mail'; category: string
   headline: string; description: string; arch: string; infopage?: string; initials: string; hue: number
-  downloadedOn: Array<{ storage: string; node: string; size: number }>
+  downloadedOn: Array<{ storage: string; node: string; size: number; ctime?: number }>
   /** TurnKey only: the HyperProx plug-in that fits this appliance, or the generic panel. */
   fit?: { href: string; label: string; status: 'now' | 'later'; generic: boolean }
 }

@@ -21,17 +21,22 @@ import { TIERS, parseTopics, tierWord, type Spend, type Tier, type TierStatus } 
 interface Settings {
   tiers: Record<Tier, { enabled: boolean; model: string }>
   localBaseUrl: string
+  localManagedElsewhere: boolean
+  localUseOpenaiKey: boolean
+  localOnly: boolean
   opusNeedsApproval: boolean
   monthlyCapUsd: number
   redactBeforeCloud: boolean
   localOnlyTopics: string[]
   localAutoUnloadMin: number
 }
-interface Keys { localKeyStored: boolean; anthropicKeyStored: boolean; locked: boolean }
+interface Keys { localKeyStored: boolean; anthropicKeyStored: boolean; openaiKeyStored?: boolean; locked: boolean }
+interface Hint { baseUrl: string; model: string }
 
 export default function OperatorPage() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [keys, setKeys] = useState<Keys | null>(null)
+  const [hint, setHint] = useState<Hint>({ baseUrl: '', model: '' })
   const [tiers, setTiers] = useState<TierStatus[]>([])
   const [spend, setSpend] = useState<Spend | null>(null)
   const [error, setError] = useState('')
@@ -43,13 +48,13 @@ export default function OperatorPage() {
 
   const load = useCallback(async () => {
     const [a, b, c] = await Promise.all([
-      apiJson<{ settings: Settings; keys: Keys }>('/api/ai/operator/settings'),
+      apiJson<{ settings: Settings; keys: Keys; openaiHint?: Hint }>('/api/ai/operator/settings'),
       apiJson<{ tiers: TierStatus[] }>('/api/ai/operator/tiers'),
       apiJson<Spend>('/api/ai/operator/spend'),
     ])
     if (!a.ok) { setError(a.error ?? 'The operator settings could not be read.'); return }
     setError('')
-    setSettings(a.body!.settings); setKeys(a.body!.keys); setTopics(a.body!.settings.localOnlyTopics.join('\n'))
+    setSettings(a.body!.settings); setKeys(a.body!.keys); setHint(a.body!.openaiHint ?? { baseUrl: '', model: '' }); setTopics(a.body!.settings.localOnlyTopics.join('\n'))
     if (b.ok) setTiers(b.body!.tiers)
     if (c.ok) setSpend(c.body!)
   }, [])
@@ -88,14 +93,24 @@ export default function OperatorPage() {
         title="Tiers"
         chips={[
           { label: 'Ready tiers', value: `${tiers.filter(t => t.ready).length} of ${tiers.length || TIERS.length}`, tone: tiers.some(t => t.ready) ? 'good' : 'warn' },
+          { label: 'Cloud AI', value: settings.localOnly ? 'never used' : 'allowed', tone: settings.localOnly ? 'good' : 'warn' },
           { label: 'Opus', value: settings.opusNeedsApproval ? 'asks first' : 'runs freely', tone: settings.opusNeedsApproval ? 'good' : 'warn' },
-          { label: 'Privacy', value: settings.redactBeforeCloud ? 'hidden before cloud' : 'not hidden', tone: settings.redactBeforeCloud ? 'good' : 'warn' },
+          { label: 'Privacy', value: settings.redactBeforeCloud ? 'hidden' : 'not hidden', tone: settings.redactBeforeCloud ? 'good' : 'warn' },
         ]} />
       <p className={f.hint}><Link href="/ai">Back to AI</Link> · <Link href="/ai/handbook">Handbook: playbooks and house rules</Link> · Ask the operator in the AI side panel, on the right of every page.</p>
 
       {locked && <p className={f.notice} role="status">HyperProx is locked, so keys cannot be read or saved. Sign in to unlock it.</p>}
       {error && <p className={f.error} role="alert">{error}</p>}
       {saved && <p className={f.ok} role="status">{saved}</p>}
+
+      <Panel title="Local only" sub="Keep every question on your own network.">
+        <label className={f.check}>
+          <input type="checkbox" checked={settings.localOnly} onChange={e => void save({ localOnly: e.target.checked }, 'Local only')} />
+          <span>Local only: never use cloud AI</span>
+        </label>
+        <Near k="Local only" />
+        <p className={f.hint}>When this is on, Haiku, Sonnet and Opus are never used, not even on Automatic, and the tier picker in the AI panel offers only the local model. The assistant's plans stay off the cloud providers too. If the local model is busy or down, you get a plain message and nothing is sent elsewhere.</p>
+      </Panel>
 
       <Panel title="The ladder" sub="A question starts on the cheapest tier that can handle it and moves up only when it has to.">
         <Ladder tiers={tiers} />
@@ -112,12 +127,18 @@ export default function OperatorPage() {
 
       <Panel title="Local model" sub="Any server that speaks the OpenAI chat format. Nothing you ask it leaves your network.">
         <LocalModelControl />
-        <label className={f.field}>
+        <label className={f.check}>
+          <input type="checkbox" checked={settings.localManagedElsewhere} onChange={e => void save({ localManagedElsewhere: e.target.checked }, 'The managed-elsewhere setting')} />
+          <span>This server is managed elsewhere</span>
+        </label>
+        <Near k="The managed-elsewhere setting" />
+        <p className={f.hint}>Tick this for a shared server that someone else runs. HyperProx then only sends questions to it: it never loads or unloads models, starts or stops services, or looks for the guest that runs it. Questions are kept short, and the answer is capped at 600 tokens. If the server says it is busy, you are asked to try again in a moment.</p>
+        {!settings.localManagedElsewhere && <label className={f.field}>
           <span className={f.label}>Unload after this many idle minutes (0 keeps it loaded)<Near k="The idle time" /></span>
           <input className={f.input} type="number" min={0} max={1440} step="1" defaultValue={settings.localAutoUnloadMin}
             onBlur={e => { const v = Number(e.target.value); if (!Number.isInteger(v) || v < 0 || v > 1440) { invalid('The idle time', 'Enter whole minutes, 0 to 1440.'); return } if (v !== settings.localAutoUnloadMin) void save({ localAutoUnloadMin: v }, 'The idle time') }} />
-        </label>
-        <p className={f.hint}>HyperProx unloads a local model it started once it has sat idle this long, so the GPU goes back to Plex and Tunarr. A model that was already running when you opened this page is left alone.</p>
+        </label>}
+        {!settings.localManagedElsewhere && <p className={f.hint}>HyperProx unloads a local model it started once it has sat idle this long, so the GPU goes back to Plex and Tunarr. A model that was already running when you opened this page is left alone.</p>}
         <label className={f.field}>
           <span className={f.label}>Address<Near k="The address" /></span>
           <input className={f.input} defaultValue={settings.localBaseUrl} placeholder="http://10.0.0.5:8080/v1" inputMode="url"
@@ -129,11 +150,24 @@ export default function OperatorPage() {
             onBlur={e => { const v = e.target.value.trim(); if (!v) { invalid('The model name', 'A model name is needed; the tier is not ready without one.'); return } if (v !== settings.tiers.local.model) void save({ tiers: { local: { model: v } } }, 'The model name') }} />
         </label>
         <label className={f.field}>
-          <span className={f.label}>Key for the local model (optional)</span>
+          <span className={f.label}>Key for the local model (optional, stored in the vault)</span>
           <input className={f.input} type="password" autoComplete="off" value={keyText} onChange={e => setKeyText(e.target.value)}
             placeholder={keys?.localKeyStored ? 'A key is stored. Paste a new one to replace it.' : 'Paste the key if the server needs one'} />
         </label>
-        <p className={f.hint}>Status: <b>{keys?.localKeyStored ? 'a key is stored in the vault' : 'no key stored'}</b>. HyperProx never shows a stored key again.</p>
+        <label className={f.check}>
+          <input type="checkbox" checked={settings.localUseOpenaiKey} disabled={locked || !keys?.openaiKeyStored}
+            onChange={e => {
+              // Choosing it also fills an empty address and model from that provider, so nothing has to be typed or pasted.
+              const patch: Record<string, unknown> = { localUseOpenaiKey: e.target.checked }
+              if (e.target.checked && !settings.localBaseUrl && hint.baseUrl) patch.localBaseUrl = hint.baseUrl
+              if (e.target.checked && (!settings.tiers.local.model || settings.tiers.local.model === 'local-model') && hint.model) patch.tiers = { local: { model: hint.model } }
+              void save(patch, 'The stored-key setting')
+            }} />
+          <span>Use the key stored for the OpenAI-compatible provider</span>
+        </label>
+        <Near k="The stored-key setting" />
+        <p className={f.hint}>{keys?.openaiKeyStored ? 'Used only when no key of its own is stored above. HyperProx reads it from the vault and never shows it. Choosing it also fills an empty address and model from that provider.' : 'No key is stored for the OpenAI-compatible provider, so this cannot be chosen yet.'}</p>
+        <p className={f.hint}>Status: <b>{keys?.localKeyStored ? 'a key is stored in the vault' : settings.localUseOpenaiKey && keys?.openaiKeyStored ? 'the OpenAI-compatible provider key is used' : 'no key stored'}</b>. HyperProx never shows a stored key again.</p>
         <div className={f.row}>
           <button type="button" className={s.primary} disabled={!keyText.trim() || locked} onClick={() => void saveKey()}>Store key</button>
           {keys?.localKeyStored && <button type="button" className={f.secondary} disabled={locked} onClick={() => void saveKey(true)}>Remove key</button>}

@@ -7,6 +7,7 @@
 //  against a fresh read first; the routes have already had them confirmed.
 // =============================================================================
 
+import { NOT_FOR_TEMPLATES } from './storage-pick'
 import { CHECKSUM_LENGTH, ctTiles, guestsUsing, linkedClonesOf, parseVolid, progressOf, validateUrlDownload, type AplInfo, type CtTile, type TemplateKind, type UrlDownloadInput, type Volume } from './model'
 
 export interface Pve {
@@ -24,7 +25,7 @@ export class TemplateRefusal extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message) }
 }
 
-export interface Target { node: string; storage: string; content: string[]; shared: boolean; freeGb: number; totalGb: number; active: boolean }
+export interface Target { node: string; storage: string; content: string[]; shared: boolean; freeGb: number; totalGb: number; active: boolean; type?: string }
 
 const wants = (s: Target, c: string) => s.content.includes(c)
 
@@ -37,7 +38,7 @@ export async function targets(pve: Pve, content: string): Promise<Target[]> {
     const list = await pve.fetchStrict<any[]>(`/nodes/${enc(n.node)}/storage?content=${enc(content)}`).catch(() => [] as any[])
     for (const s of list ?? []) {
       const t: Target = {
-        node: String(n.node), storage: String(s.storage), content: String(s.content ?? '').split(',').filter(Boolean), shared: Boolean(s.shared),
+        node: String(n.node), storage: String(s.storage), type: String(s.type ?? ''), content: String(s.content ?? '').split(',').filter(Boolean), shared: Boolean(s.shared),
         freeGb: Math.floor(Number(s.avail ?? 0) / 1073741824), totalGb: Math.floor(Number(s.total ?? 0) / 1073741824), active: Boolean(s.active) && s.enabled !== 0,
       }
       if (!t.active || !wants(t, content)) continue
@@ -97,6 +98,7 @@ function target(ts: Target[], node: string, storage: string, kind: string): Targ
 
 /** Download a container template from Proxmox's own list. Returns the task id. */
 export async function downloadCt(pve: Pve, node: string, storage: string, template: string): Promise<string> {
+  if (NOT_FOR_TEMPLATES.test(storage)) throw new TemplateRefusal(422, 'bad_target', `${storage} looks like a media or backup storage. Pick a template storage.`)
   const ts = await targets(pve, 'vztmpl')
   target(ts, node, storage, 'container templates')
   const tile = (await availableCt(pve, node)).find(t => t.template === template)

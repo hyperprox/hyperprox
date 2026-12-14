@@ -21,6 +21,56 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — A top bar, and a menu that only navigates
+### New
+- **A top bar on every page.** It holds search (**Ctrl+K**, or **/**), an alerts bell, the vault lock and your account menu, so none of them is at the bottom of a long menu any more.
+- **Ctrl+K finds and does things.** Type to jump to any page, setting, plug-in, node or guest, or to run an action: lock the vault, sign out, a new container or VM, open the AI panel, or see the current alerts.
+- **The alerts bell** shows how many alerts are firing now, coloured by the worst one, and opens a list of the newest with a link to Monitoring.
+- **The lock button** shows whether the vault is locked. An admin locks it with one click, and is asked first if an update, plug-in job or file copy is still running.
+- **The account menu** shows who you are signed in as, your role, Settings, the theme, Sign out and the HyperProx version.
+### Improved
+- **The side menu is navigation only.** Its sections fold, the one you are in opens by itself, and HyperProx remembers which you folded, separately for each person on a shared browser. The old account card at its foot, which forced scrolling and could show the wrong version, is gone.
+- **On a phone** the menu is a drawer opened from the top bar. Focus stays inside it while it is open, and Escape closes it.
+    - Technical: `components/layout/AppBar.tsx`, `Palette.tsx`, `AlertsBell.tsx`, `VaultLock.tsx`, `AccountMenu.tsx`; rules in `lib/shell-nav.ts`; `GET /api/self-update/running-jobs` (admin) for the lock warning; Infrastructure reads `?q=`, `?node=` and `?new=lxc|qemu`.
+
+## 2026-12-14 — Cancel an install, or roll it back
+### New
+- **Catalogue**: a running install has a **Cancel install** button. It finishes the step it is on, then removes only what that install made: its container, public name, proxy host, certificate (unless another host uses it) and generated login. Anything it reused is left alone.
+- A failed install offers the same **Roll back**. You watch each step happen, then get a plain summary such as "Rolled back: removed CT 105 and its generated login." If a step cannot finish, it says exactly what is still there and offers **Retry the roll-back**.
+### Improved
+- Deleting a website that HyperProx installed now ticks its container by default (you still type its hostname), so the container is not left running behind a deleted site.
+    - Technical: `POST /api/catalogue/wizard/jobs/:id/cancel` and `.../rollback`; the job reads "running" until the roll-back ends, so a deploy waits.
+
+## 2026-12-14 — Restarts and disk waits are told straight
+### Fixed
+- **Updates**: a machine that still needs a restart no longer shows a green "Up to date". It shows **Restart waiting · Mon 09:00** when an automatic restart is scheduled, or **Restart needed** when none is, and its details say the same. Each has a **Restart now** button, with a confirmation.
+- The counts and the top line on Updates now say how many machines need a restart, instead of counting them as up to date.
+- **Processor very busy** no longer fires for a server that is only waiting on slow disks. The processor figure leaves out time spent waiting on disks, the same as the dashboard.
+- A typo in the Plex plug-in's description is gone.
+### New
+- A **Waiting on disk** alert for a server that spends most of its time waiting on its disks for 10 minutes, in plain words: programs are slow because storage is busy, not the processor. The node cards on Monitoring show a small "disk wait" figure when it matters.
+  - Technical: `NodeHighIOWait` in `config/prometheus/rules/cluster.yml`; `NodeHighCPU` and `/api/prometheus/nodes` subtract iowait.
+## 2026-12-14 — Scheduled updates and reboots run while HyperProx is locked
+### New
+- Automatic updates and automatic reboots now run at their time even when nobody is signed in and HyperProx is locked. They use a small key of their own that can only do that maintenance, not open your vault or change anything else.
+- A new setting, **Scheduled maintenance runs while HyperProx is locked**, is on by default. The Updates page now says "Runs while locked: on" instead of "only if HyperProx is still unlocked then".
+### Improved
+- The unlock screen only says an automatic update was skipped when the setting is off.
+- Why a reboot locks HyperProx: the keyholder keeps the unlock in memory only, so a reboot or its idle timeout always lands locked. That is deliberate, and scheduled jobs no longer depend on it.
+  - Technical: `lib/scheduler-credential` (role `HyperProxScheduler`: Sys.Audit, VM.Audit, Datastore.Audit; token `hyperprox-scheduler@pve!maintenance`; SSH key; AES-256-GCM sealed file, host key in `/var/lib/hyperprox-scheduler`); `UpdatesScheduler` and `AutoReboots` enter `runAsScheduler` when locked; `GET`/`PUT /api/updates/scheduler-credential`; existing installs set it up once on the next unlock.
+
+## 2026-12-14 — Install a template or a TurnKey app from start to finish
+### New
+- **Install** on a template card now walks you through the whole job: where it goes, the container itself, live progress, and a finished app you can open. No more download box that leaves you stranded.
+- **Where**: you pick the node and the storage the template is downloaded to. Only storages set up for container templates are offered, shared ones first, and the one that already holds your other templates is chosen for you. Storage that looks like media or backups is never offered, and Ceph data is marked as a poor home. Your last choice is remembered.
+- A template that is already downloaded says where and when, and the install skips the download. **Download only** is still there if you just want the file.
+- **Guest**: the next free ID and address from your naming rule, a name, cores, memory and disk (with the default shown beside each), the disk storage, network, unprivileged and start at boot, all editable.
+- **TurnKey apps set themselves up**: HyperProx answers the first-boot questions in advance (root and admin passwords, admin email, domain, security updates, no TKLBAM sign-up), so nothing waits on a console. The passwords are made for you and kept in the vault.
+- Each step shows its progress: download, create, first-boot answers, start, wait for first boot, then a check that the app answers and the root login is the new one.
+- **The end screen**: an Open button for the app, the login shown from the vault on request, and optionally a public address (proxy host, DNS and certificate, undone again if any step fails).
+- If an install stops part-way, one button removes exactly what it made (the container only while it still carries that install's mark, its vault login, any public name) and nothing else.
+  - Technical: `lib/templates/wizard.ts` (download, inithooks, firstboot and health steps, `cleanup`, `loginOf`, `startPublish`), `storage-pick.ts`, `turnkey-install.ts`; `POST /api/templates/jobs/:id/(cleanup|login|publish)`; `GET /api/templates/create/options` now returns `templateStores`, `size` and `turnkey`.
+
 ## 2026-12-14 — Backups and restores, in one page
 ### New
 - A **Backups** page for the whole cluster. It shows every backup job (what it backs up, when, where to, and what it keeps), every backup on every storage, and what needs attention, all readable on a phone.

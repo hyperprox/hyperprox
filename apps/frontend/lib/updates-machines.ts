@@ -6,7 +6,8 @@
 // never disagree. The server replaces a machine's row the moment it has read it again (after a check, after each guest a
 // run finishes, after a cancel), and `applyMachine` / `applyInventory` put that into the page's copy.
 
-import type { UpdatesGuest, UpdatesInventory, UpdatesJob, UpdatesNode, UpdatesStep, UpdatesTarget, UpdatesWsPayload } from '@hyperprox/types'
+import type { UpdatesGuest, UpdatesInventory, UpdatesJob, UpdatesNode, UpdatesRebootStatus, UpdatesStep, UpdatesTarget, UpdatesWsPayload } from '@hyperprox/types'
+import { whenText } from '@/lib/auto-reboots'
 import { skipReason } from '@/lib/skip-reasons'
 import { isNoLoginText } from '@/lib/node-login'
 import { imageNewer } from '@/lib/updates-overview'
@@ -33,6 +34,10 @@ export interface Machine {
   apps: number
   kernel: boolean
   restart: boolean
+  /** When its automatic restart is scheduled, as people say it ("Mon 09:00"); null when none is. */
+  restartWhen?: string | null
+  /** It needs a restart and nothing else: no updates, nothing to install. */
+  restartOnly?: boolean
   /** A policy hold or a pinned kernel, in words, for the row's details. */
   held: string | null
   /** When this machine was last read (ISO). */
@@ -63,7 +68,7 @@ function nodeMachine(n: UpdatesNode): Machine {
       : plural(offered.length || kept, 'update')
     return { ...base, group: 'needs', status }
   }
-  if (restart) return { ...base, group: 'needs', status: 'Needs a restart' }
+  if (restart) return { ...base, group: 'needs', status: 'Restart needed', restartOnly: true }
   return { ...base, group: 'current', status: 'Up to date' }
 }
 
@@ -85,14 +90,35 @@ function guestMachine(g: UpdatesGuest): Machine {
       : plural(apps, 'app update')
     return { ...m, group: 'needs', status }
   }
-  if (restart) return { ...m, group: 'needs', status: 'Needs a restart' }
+  if (restart) return { ...m, group: 'needs', status: 'Restart needed', restartOnly: true }
   return { ...m, group: 'current', status: 'Up to date' }
 }
 
 /** Every machine of the inventory, nodes then guests. */
-export function machinesOf(inv: UpdatesInventory | null): Machine[] {
+export function machinesOf(inv: UpdatesInventory | null, reboots?: UpdatesRebootStatus | null): Machine[] {
   if (!inv) return []
-  return [...inv.nodes.map(nodeMachine), ...inv.guests.map(guestMachine)]
+  const ms = [...inv.nodes.map(nodeMachine), ...inv.guests.map(guestMachine)]
+  if (!reboots?.available) return ms
+  const tz = reboots.settings.timezone
+  return ms.map(m => {
+    if (!m.restart) return m
+    const at = m.kind === 'node'
+      ? (reboots.waiting.nodes.some(n => n.node === m.node) ? reboots.waiting.at : null)
+      : (reboots.waiting.guests.some(g => g.vmid === m.vmid) ? reboots.waiting.guestsAt : null)
+    return at ? { ...m, restartWhen: whenText(at, tz) } : m
+  })
+}
+
+/** The badge of a machine that needs a restart: "Restart waiting · Mon 09:00" when one is scheduled, else "Restart needed". Null when it needs none. */
+export function restartBadge(m: Pick<Machine, 'restart' | 'restartWhen'>): string | null {
+  if (!m.restart) return null
+  return m.restartWhen ? `Restart waiting · ${m.restartWhen}` : 'Restart needed'
+}
+
+/** The details line: "Restart needed, scheduled Mon 09:00" or just "Restart needed". */
+export function restartLine(m: Pick<Machine, 'restart' | 'restartWhen'>): string | null {
+  if (!m.restart) return null
+  return m.restartWhen ? `Restart needed, scheduled ${m.restartWhen}` : 'Restart needed'
 }
 
 /** Security first, then the rest; nodes before guests; by name. */
@@ -110,13 +136,13 @@ export function groupMachines(ms: Machine[]): Groups {
   }
 }
 
-export interface Summary { total: number; behind: number; securityMachines: number; skipped: number; restarts: number }
+export interface Summary { total: number; behind: number; securityMachines: number; skipped: number; restarts: number; restartOnly: number }
 export function summarize(ms: Machine[]): Summary {
   const managed = ms.filter(m => m.group !== 'skipped')
   const needs = managed.filter(m => m.group === 'needs')
   return {
     total: managed.length, behind: needs.length, securityMachines: needs.filter(m => m.security > 0).length,
-    skipped: ms.length - managed.length, restarts: managed.filter(m => m.restart).length,
+    skipped: ms.length - managed.length, restarts: managed.filter(m => m.restart).length, restartOnly: needs.filter(m => m.restartOnly).length,
   }
 }
 
@@ -124,6 +150,13 @@ export function summarize(ms: Machine[]): Summary {
 export function countsLine(s: Summary): string {
   if (!s.total) return 'No machines read yet'
   if (!s.behind) return `All ${plural(s.total, 'machine')} up to date`
+  const updates = s.behind - s.restartOnly
+  const rest = s.restartOnly ? `${s.restartOnly} ${s.restartOnly === 1 ? 'needs' : 'need'} a restart` : ''
+  if (!updates) return `${s.restartOnly} of ${plural(s.total, 'machine')} ${s.restartOnly === 1 ? 'needs' : 'need'} a restart`
+  if (rest) {
+    const sec2 = s.securityMachines ? ` · ${s.securityMachines} ${s.securityMachines === 1 ? 'has' : 'have'} security fixes` : ''
+    return `${updates} of ${plural(s.total, 'machine')} ${updates === 1 ? 'needs' : 'need'} updates${sec2} · ${rest}`
+  }
   const sec = s.securityMachines ? ` · ${s.securityMachines} ${s.securityMachines === 1 ? 'has' : 'have'} security fixes` : ''
   return `${s.behind} of ${plural(s.total, 'machine')} ${s.behind === 1 ? 'needs' : 'need'} updates${sec}`
 }
@@ -163,8 +196,9 @@ export type RowRun =
 
 const keyOfTarget = (t: string) => (/^\d+$/.test(t) ? `guest:${t}` : `node:${t}`)
 
-/** What a step is doing, in a few plain words. */
-export function stepWords(s: Pick<UpdatesStep, 'action' | 'detail'>): string {
+/** What a step is doing, in a few plain words. A running step that is waiting for viewers says so, with the next check time. */
+export function stepWords(s: Pick<UpdatesStep, 'action' | 'detail'> & { status?: string; output?: string | null }): string {
+  if (s.status === 'running' && s.output && /^Waiting: [^\n]{1,200}$/.test(s.output.trim())) return s.output.trim()
   const n = /(\d+)\s+package/.exec(s.detail ?? '')?.[1]
   switch (s.action) {
     case 'snapshot': return 'taking a snapshot'
@@ -194,7 +228,12 @@ export function runRows(job: Pick<UpdatesJob, 'steps' | 'report'> | null): Map<s
     const running = steps.find(s => s.status === 'running')
     if (running) { out.set(key, { state: 'running', step: stepWords(running) }); continue }
     if (steps.every(s => s.status === 'pending')) { out.set(key, { state: 'waiting' }); continue }
-    if (steps.some(s => s.status === 'pending')) { out.set(key, { state: 'running', step: stepWords(steps.find(s => s.status === 'pending')!) }); continue }
+    if (steps.some(s => s.status === 'pending')) {
+      const next = steps.find(s => s.status === 'pending')!
+      // A restart still queued behind other work has not begun: it is waiting, not "restarting".
+      if (next.action === 'node-reboot' || next.action === 'guest-reboot') { out.set(key, { state: 'waiting' }); continue }
+      out.set(key, { state: 'running', step: stepWords(next) }); continue
+    }
     const main = steps.find(s => ['apt', 'node-upgrade', 'apt-packages', 'node-packages'].includes(s.action))
     const n = /(\d+)\s+package/.exec(main?.detail ?? '')?.[1]
     out.set(key, { state: 'done', applied: n ? Number(n) : changed.has(key) ? null : null })
@@ -259,9 +298,9 @@ export function restartList(ms: Machine[]): Machine[] {
 
 // --- The automatic install: when, whether it can run, and how the last one went -----------------------
 
-export interface AutoOutlookView { certain: boolean; why: 'ok' | 'locked' | 'idle' | 'restart'; keyholder: boolean; idleMinutes: number; idleLocksAt: string | null; nextWhen: string }
+export interface AutoOutlookView { certain: boolean; why: 'ok' | 'locked' | 'idle' | 'restart'; keyholder: boolean; idleMinutes: number; idleLocksAt: string | null; nextWhen: string; runsWhileLocked?: boolean }
 export interface AutoLast { at: string; when: string; outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error'; result: string | null; jobId: string | null }
-export interface AutoState { enabled: boolean; time: string; nextRun?: string | null; outlook?: AutoOutlookView | null; last?: AutoLast | null }
+export interface AutoState { runsWhileLocked?: { runsWhileLocked: boolean; ready: boolean; text: string }; enabled: boolean; time: string; nextRun?: string | null; outlook?: AutoOutlookView | null; last?: AutoLast | null }
 
 /**
  * The top line's third part. A time is promised only when the install can really run: it needs HyperProx unlocked then,
@@ -273,12 +312,13 @@ export function autoNextText(auto: AutoState | null, remote: boolean): { text: s
   if (!auto.enabled) return { text: 'automatic installs are off', caveat: null, settingsLink: false }
   const o = auto.outlook
   if (!o) return { text: 'no automatic install is scheduled', caveat: null, settingsLink: false }
+  if (o.runsWhileLocked) return { text: `next automatic install ${o.nextWhen}`, caveat: 'Runs while locked: on', settingsLink: false }
   if (o.certain) return { text: `next automatic install ${o.nextWhen}`, caveat: null, settingsLink: false }
-  const parts: string[] = []
+  const parts: string[] = ['Runs while locked: off, so this install is skipped if HyperProx is locked then']
   if (o.why === 'idle' || o.why === 'locked') parts.push(`HyperProx locks itself after ${o.idleMinutes} minutes without use, so it will be locked by then unless someone is signed in`)
   if (!o.keyholder) parts.push('a restart or deploy locks it; turn on the keyholder to keep it open')
   else if (o.why === 'restart') parts.push('a restart locks it')
-  return { text: `next automatic install ${o.nextWhen}, only if HyperProx is still unlocked then`, caveat: parts.length ? `${parts.join('. ').replace(/^./, c => c.toUpperCase())}.` : null, settingsLink: !o.keyholder || o.why === 'idle' }
+  return { text: `next automatic install ${o.nextWhen}`, caveat: parts.length ? `${parts.join('. ').replace(/^./, c => c.toUpperCase())}.` : null, settingsLink: !o.keyholder || o.why === 'idle' }
 }
 
 /** "Last automatic install: skipped Mon 08:00, HyperProx was locked" / "ran Mon 08:00, finished". Null when none ever came due. */

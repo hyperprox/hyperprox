@@ -7,7 +7,7 @@
 //    record     the site record, its metrics history and collector state (always)
 //    dns        its A record at the provider that serves the zone
 //    proxy      its proxy host, and on NPM its certificate when nothing else uses it
-//    container  the container (only for a site HyperProx installed; off by default)
+//    container  the container (only for a site HyperProx installed; ticked by default, its hostname typed to confirm)
 //    backups    a dead ID left in a backup job after the container went
 //    vault      the site's vault item (its generated logins and keys)
 //
@@ -292,7 +292,7 @@ async function lookContainer(site: SiteRecord, d: SiteDeleteDeps): Promise<
 
 async function containerItems(site: SiteRecord, d: SiteDeleteDeps, items: DeleteItem[], targets: Map<string, Target>) {
   const c = await lookContainer(site, d)
-  const base = { key: 'container', kind: 'container' as const, label: 'Its container', detail: `CT ${site.vmid} on ${site.node}`, defaultOn: false }
+  const base = { key: 'container', kind: 'container' as const, label: 'Its container', detail: `CT ${site.vmid} on ${site.node}`, defaultOn: true }
   if (c.state === 'gone') {
     items.push({ ...base, state: 'gone', offered: false, owned: true, notes: ['Container gone: it no longer exists, so there is nothing to delete.'] })
     let jobs: Awaited<ReturnType<typeof backupJobsWith>> | null = null
@@ -308,7 +308,8 @@ async function containerItems(site: SiteRecord, d: SiteDeleteDeps, items: Delete
   }
   if (c.state === 'unknown') { items.push({ ...base, state: 'unknown', offered: false, owned: null, notes: [c.why] }); return }
   if (c.state === 'mismatch') { items.push({ ...base, state: 'mismatch', offered: false, owned: false, notes: [c.why] }); return }
-  const notes: string[] = []
+  // Ticked because the install made it and it still carries the install's mark (checked above); the hostname is still typed.
+  const notes: string[] = ['HyperProx made this container for the site, so it is ticked. A site left behind would keep it running.']
   if (c.ha) notes.push('It is under HA: it is taken out of HA first.')
   if (c.running) notes.push('It is running: it is stopped first.')
   let jobs: string[] = []
@@ -333,10 +334,10 @@ async function vaultItem(site: SiteRecord, v: { category: string; provider: stri
   if (!keys.length) { items.push({ ...base, state: 'gone', offered: false, defaultOn: false, owned: made, notes: ['Already gone.'] }); return }
   const container = items.find(i => i.key === 'container')
   const gone = container?.state === 'gone'
-  items.push({ ...base, detail: `${name}: ${keys.join(', ')}`, state: 'present', offered: true, owned: made, defaultOn: gone,
+  items.push({ ...base, detail: `${name}: ${keys.join(', ')}`, state: 'present', offered: true, owned: made, defaultOn: gone || container?.defaultOn === true,
     ...(container?.offered ? { tickWith: 'container' } : {}),
     notes: [
-      gone ? 'The container is gone, so these logins open nothing any more.' : 'The logins and keys the install generated for this site. Ticked when its container is deleted too; kept otherwise, so the site can still be signed in to.',
+      gone ? 'The container is gone, so these logins open nothing any more.' : 'The logins and keys the install generated for this site. Ticked with its container; untick the container and they are kept too, so the site can still be signed in to.',
       ...(made === null ? ['HyperProx has no record of whether the install created it.'] : []),
     ] })
   targets.set('vault', { kind: 'vault', category: v.category, provider: v.provider })

@@ -15,7 +15,11 @@ import { ProxmoxClient } from '../lib/proxmox-client'
 import { currentContext } from '../lib/auth'
 import { ownerOf } from './ai'
 import { busyJobs, endLongJob, registerLongJob } from '../lib/long-jobs'
-import { vaultWritable, setCredentials, deleteProviderCredentials } from '../lib/credentials'
+import { vaultWritable, setCredentials, deleteProviderCredentials, getProviderCredentials } from '../lib/credentials'
+import { realPublishDeps } from '../lib/sites'
+import { pbsSetupNodeRunner } from '../lib/pbs/setup-deps'
+import { pickTemplateStores, existingCopies } from '../lib/templates/storage-pick'
+import { isTurnkeyTemplate, turnkeySize } from '../lib/templates/turnkey-install'
 import { proposeFor, readLiveAddresses, notePartial, wizardView, detectFromView } from '../lib/catalogue-installer'
 import { recommend, scoreNodes } from '../lib/wizard-placement'
 import { CLOUD_IMAGES, CATEGORY_LABELS, searchTiles, validateSourcesChange } from '../lib/templates/model'
@@ -52,6 +56,9 @@ export function realDeps(): wiz.TplDeps {
     sleep: ms => new Promise(r => setTimeout(r, ms)),
     busy: (id, label, guest) => { registerLongJob({ id, owner: 'templates', label, detached: false, guest }); return () => endLongJob(id) },
     busyGuests: () => busyJobs().map(j => j.guest?.vmid).filter((v): v is number => typeof v === 'number'),
+    nodeRun: (node, script, timeoutMs) => pbsSetupNodeRunner(node, script, timeoutMs),
+    readSecrets: (c, p) => getProviderCredentials(c, p),
+    publish: realPublishDeps(),
   }
 }
 
@@ -82,8 +89,8 @@ export function buildTemplatesRoutes(over: Partial<{ deps: () => wiz.TplDeps; wh
         const node = req.query.node ? nodeOf(reply, req.query.node) : String(((await d.pve.fetchStrict<any[]>('/nodes')) ?? []).find(n => n.status === 'online')?.node ?? '')
         if (!node) return
         const [tiles, have] = await Promise.all([svc.availableCt(d.pve, node), svc.listVolumes(d.pve, 'vztmpl')])
-        const on = new Map<string, Array<{ storage: string; node: string; size: number }>>()
-        for (const v of have.volumes) { const l = on.get(v.name) ?? []; l.push({ storage: v.storage, node: v.node, size: v.size }); on.set(v.name, l) }
+        const on = new Map<string, Array<{ storage: string; node: string; size: number; ctime: number }>>()
+        for (const v of have.volumes) { const l = on.get(v.name) ?? []; l.push({ storage: v.storage, node: v.node, size: v.size, ctime: v.ctime }); on.set(v.name, l) }
         const shown = searchTiles(tiles, String(req.query.q ?? '')).map(t => ({ ...t, downloadedOn: on.get(t.template) ?? [], ...(t.section === 'turnkey' ? { fit: fitFor(t.template) } : {}) }))
         const cats = [...new Set(shown.map(t => t.category))].map(id => ({ id, label: CATEGORY_LABELS[id] ?? id, count: shown.filter(t => t.category === id).length }))
         return { success: true, data: { node, tiles: shown, categories: cats, targets: have.targets, downloaded: have.volumes } }
@@ -228,11 +235,14 @@ export function buildTemplatesRoutes(over: Partial<{ deps: () => wiz.TplDeps; wh
     })
     // ── the wizard ──
     // What the wizard offers for a source: nodes with the placement advisor's verdict, the proposed ID and address.
-    fastify.get<{ Querystring: { kind?: string; node?: string; cores?: string; memoryMb?: string; diskGb?: string; storage?: string } }>('/create/options', async (req, reply) => {
+    fastify.get<{ Querystring: { kind?: string; node?: string; cores?: string; memoryMb?: string; diskGb?: string; storage?: string; template?: string } }>('/create/options', async (req, reply) => {
       try {
         const d = deps()
         const { view } = await wizardView()
-        const need = { cores: Number(req.query.cores) || 1, memoryMb: Number(req.query.memoryMb) || 512, diskGb: Number(req.query.diskGb) || 8, ...(req.query.storage ? { storage: String(req.query.storage) } : {}) }
+        const tplFile = /^[A-Za-z0-9._+-]{1,160}$/.test(String(req.query.template ?? '')) ? String(req.query.template) : ''
+        const tk = isTurnkeyTemplate(tplFile)
+        const sized = tk ? turnkeySize(tplFile) : { cores: 1, memoryMb: 512, diskGb: 8 }
+        const need = { cores: Number(req.query.cores) || sized.cores, memoryMb: Number(req.query.memoryMb) || sized.memoryMb, diskGb: Number(req.query.diskGb) || sized.diskGb, ...(req.query.storage ? { storage: String(req.query.storage) } : {}) }
         const verdicts = scoreNodes(view.nodes, view.storages, need)
         const recommendation = recommend(verdicts, view.nodes)
         const node = req.query.node && NODE.test(req.query.node) ? req.query.node : recommendation?.node ?? view.nodes.find(n => n.online)?.node ?? ''
@@ -240,7 +250,13 @@ export function buildTemplatesRoutes(over: Partial<{ deps: () => wiz.TplDeps; wh
         const proposal = node ? await proposeFor(node, full.view, full.live, full.naming) : null
         const jobs = await d.pve.fetchStrict<any[]>('/cluster/backup').catch(() => [] as any[])
         const ha = await d.pve.fetchStrict<any[]>('/cluster/ha/status/manager_status').then(() => true, () => false)
+        // Where the template can be downloaded to, and where it already is: only for a container.
+        const ct = req.query.kind === 'vm' || !node ? null : await svc.listVolumes(d.pve, 'vztmpl').then(h => {
+          const pick = pickTemplateStores(h.targets, h.volumes, node)
+          return { stores: pick.stores, default: pick.default, hidden: pick.hidden, existing: tplFile ? existingCopies(tplFile, h.volumes, node) : [] }
+        }).catch(() => null)
         return { success: true, data: {
+          templateStores: ct, size: sized, turnkey: tk,
           node, recommendation,
           nodes: view.nodes.map(n => ({ node: n.node, online: n.online, cores: n.cores, memTotalMb: n.memTotalMb, memUsedMb: n.memUsedMb, bridges: n.bridges, verdict: verdicts.find(v => v.node === n.node) ?? null,
             storages: view.storages.filter(s => s.node === n.node && s.active) })),
@@ -273,7 +289,20 @@ export function buildTemplatesRoutes(over: Partial<{ deps: () => wiz.TplDeps; wh
     fastify.get<{ Params: { id: string } }>('/jobs/:id', async (req, reply) => {
       const j = wiz.getJob(req.params.id)
       if (!j || j.owner !== whoami(req)) return sendRefusal(reply, 404, 'not_found', 'No such job.')
-      return { success: true, data: j }
+      const { owner: _o, ...rest } = j
+      return { success: true, data: rest }
+    })
+    // After a failed install: remove what it made (confirmed on the page, audited in the job).
+    fastify.post<{ Params: { id: string } }>('/jobs/:id/cleanup', async (req, reply) => {
+      try { return { success: true, data: { done: await wiz.cleanup(deps(), req.params.id, whoami(req)) } } } catch (e) { return fail(reply, e, 'The clean-up could not finish.') }
+    })
+    // The generated login, read from the vault on request: not logged, never cached.
+    fastify.post<{ Params: { id: string } }>('/jobs/:id/login', async (req, reply) => {
+      try { reply.header('Cache-Control', 'no-store'); return { success: true, data: await wiz.loginOf(deps(), req.params.id, whoami(req)) } } catch (e) { return fail(reply, e, 'The login could not be read.') }
+    })
+    // "Give it an address": proxy host, DNS and certificate for the finished install.
+    fastify.post<{ Params: { id: string }; Body: unknown }>('/jobs/:id/publish', async (req, reply) => {
+      try { return { success: true, data: await wiz.startPublish(deps(), req.params.id, whoami(req), req.body) } } catch (e) { return fail(reply, e, 'The address could not be made.') }
     })
 
     // ── cloud images ──

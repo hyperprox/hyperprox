@@ -60,7 +60,7 @@ export default function VpnPage() {
     const row = ov.machines.find(m => m.id === q.get('machine'))
     const p = q.get('provider') === 'netbird' ? 'netbird' : 'tailscale'
     if (row && row.cells[p].managed) setDialog({ kind: 'panel', provider: p, row })
-    else if (row) setNotice({ tone: 'info', text: `${row.name} is not managed by HyperProx for ${p === 'netbird' ? 'NetBird' : 'Tailscale'}, so there is no panel to open. Install it from the table below to manage it.` })
+    else if (row) setNotice({ tone: 'info', text: `${row.name} was not installed by HyperProx for ${p === 'netbird' ? 'NetBird' : 'Tailscale'}, so there is no panel to open. Install it from the table below to manage it.` })
     else if (q.get('machine')) setNotice({ tone: 'info', text: 'That machine is not in the list. It may have been removed or renamed.' })
   }, [ov, admin])
 

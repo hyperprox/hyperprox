@@ -20,6 +20,8 @@
 //  lib/services/bootstrap.ts (lib/updates/runtime.ts); these routes only use them.
 // =============================================================================
 
+import { canRunWhileLocked, SCHEDULER_PRIVS, SCHEDULER_ROLE, openBundle, runsWhileLockedSetting, schedulerStatus, setRevokePending, setRunsWhileLocked } from '../lib/scheduler-credential'
+import { revokeSchedulerCredential, setUpSchedulerCredential } from '../lib/scheduler-credential/setup'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { actorOf, auditBy, isAdmin } from '../lib/http/request-actor'
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
@@ -498,7 +500,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       } catch (e) { return e instanceof ReadTimeoutError ? sendRefusal(reply, 504, 'read_timeout', e.message) : sendError(reply, e) }
     })
 
-    fastify.post<{ Body: { mode?: string; scope?: string; approve?: unknown; select?: unknown; autoReboot?: unknown; planHash?: unknown } }>('/jobs', async (req, reply) => {
+    fastify.post<{ Body: { mode?: string; scope?: string; approve?: unknown; select?: unknown; autoReboot?: unknown; restartGuests?: unknown; planHash?: unknown } }>('/jobs', async (req, reply) => {
       const mode = req.body?.mode
       if (mode !== 'run' && mode !== 'dry-run') return sendRefusal(reply, 400, 'invalid_request', "mode must be 'run' or 'dry-run'")
       const scope = req.body?.scope ?? 'all'
@@ -516,6 +518,10 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       const hash = req.body?.planHash
       if (hash !== undefined && (typeof hash !== 'string' || !PLAN_HASH.test(hash) || mode !== 'run' || !select)) return sendRefusal(reply, 400, 'invalid_request', 'planHash is the hash /preview returned, for a run of chosen machines')
       const s = svc()
+      // "Restart guests that need it when their update finishes": a run only, home only.
+      const restartGuests = req.body?.restartGuests
+      if (restartGuests !== undefined && typeof restartGuests !== 'boolean') return sendRefusal(reply, 400, 'invalid_request', 'restartGuests is true or false')
+      if (restartGuests && (mode !== 'run' || s.remote)) return sendRefusal(reply, 400, 'invalid_request', s.remote ? 'HyperProx does not restart the guests of a remote cluster on its own.' : 'Only a real run can restart guests.')
       // Pressing Update twice (or from two tabs) joins the job already running instead of queueing or refusing a second one.
       if (mode === 'run') {
         const active = await s.store.activeJob().catch(() => null)
@@ -549,7 +555,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
             : null
           rt.reboots.queueNext(s.ref.id, req.session?.email ?? 'an admin', jobId, only)
         } : undefined
-        const job = await s.runner.start(mode, 'manual', req.session?.email, scope, approve as string[], select, { planHash: hash as string | undefined, onRunning })
+        const job = await s.runner.start(mode, 'manual', req.session?.email, scope, approve as string[], select, { planHash: hash as string | undefined, onRunning, ...(restartGuests ? { restartGuests: true } : {}) })
         // Somebody is updating by hand now: the unlock screen no longer needs to say an automatic install was skipped.
         if (mode === 'run' && !s.remote) { try { clearSkippedNotice(rt.autoRun) } catch { /* a notice that could not be cleared is harmless */ } }
         return reply.status(201).send({ job: jobView(job, await s.store.getSteps(job.id)) })
@@ -653,9 +659,10 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       let result: string | null = null
       if (run.last?.outcome === 'started' && run.last.jobId) result = (await s.store.getJob(run.last.jobId).catch(() => null))?.status ?? null
       return {
+        runsWhileLocked: schedulerStatus(),
         enabled: st.enabled, time: AUTO_INSTALL_TIME, scheduleOn: eff.enabled, cron: eff.cron,
         nextRun: nextAt ? nextAt.toISOString() : null,
-        outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt), nextWhen: rt.whenLabel(nextAt) } : null,
+        outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt, canRunWhileLocked()), nextWhen: rt.whenLabel(nextAt) } : null,
         last: run.last ? { at: run.last.at, when: rt.whenLabel(new Date(run.last.at)), outcome: run.last.outcome, result, jobId: run.last.jobId ?? null } : null,
       }
     })
@@ -674,6 +681,24 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       } catch (e) { return sendError(reply, e) }
     })
 
+    // "Scheduled maintenance runs while HyperProx is locked": the scheduler credential (lib/scheduler-credential).
+    fastify.get('/scheduler-credential', async () => ({ ...schedulerStatus(), role: SCHEDULER_ROLE, privileges: SCHEDULER_PRIVS }))
+    fastify.put<{ Body: { enabled?: unknown } }>('/scheduler-credential', async (req, reply) => {
+      const s = svc()
+      const enabled = req.body?.enabled
+      if (typeof enabled !== 'boolean') return sendRefusal(reply, 400, 'invalid_request', 'enabled is true or false')
+      if (!isAdmin(req)) return sendRefusal(reply, 403, 'forbidden', 'This setting is for admins.')
+      if (!(await confirmed(req, reply))) return reply
+      try {
+        await s.store.audit('updates.scheduler-credential', s.ref.id, { before: runsWhileLockedSetting(), after: enabled, ...auditBy(actorOf(req)) })
+        setRunsWhileLocked(enabled)
+        if (enabled && !openBundle()) void setUpSchedulerCredential().catch(() => undefined)
+        // Off really revokes: nodes, Proxmox and this host. Whatever cannot be done now is done at the next unlock.
+        if (!enabled) void revokeSchedulerCredential().then(() => setRevokePending(false)).catch(() => undefined)
+        return schedulerStatus()
+      } catch (e) { return sendError(reply, e) }
+    })
+
     // "Reboot now (rolling)": the same engine as the window, now. `all`: every node, not only those that need it.
     // `guest`: only that one guest, when it asks for a reboot (the card's "Reboot this guest").
     fastify.post<{ Body: { all?: unknown; guest?: unknown } }>('/reboots/now', async (req, reply) => {
@@ -688,6 +713,23 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       try {
         const job = await rt.reboots.rebootNow(s.ref.id, { all: all === true, actor: req.session?.email, ...(guest !== undefined ? { guest: guest as number } : {}) })
         return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
+      } catch (e) { return sendError(reply, e) }
+    })
+
+    // "Restart everything that needs it": the plan (read-only), then one confirmed start, now or in the next quiet window.
+    fastify.get('/reboots/plan', async (_req, reply) => {
+      try { return await rt.reboots.plan(svc().ref.id) } catch (e) { return sendError(reply, e) }
+    })
+    fastify.post<{ Body: { when?: unknown } }>('/reboots/all', async (req, reply) => {
+      const when = req.body?.when
+      if (when !== 'now' && when !== 'window') return sendRefusal(reply, 400, 'invalid_request', "when is 'now' or 'window'")
+      const s = svc()
+      if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not reboot the nodes of a remote cluster on its own.')
+      if (!(await confirmed(req, reply))) return reply
+      if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
+      try {
+        const job = await rt.reboots.restartAll(s.ref.id, { when, actor: req.session?.email })
+        return reply.status(job ? 202 : 200).send(job ? { job: jobView(job, await s.store.getSteps(job.id)) } : { queued: true })
       } catch (e) { return sendError(reply, e) }
     })
 
