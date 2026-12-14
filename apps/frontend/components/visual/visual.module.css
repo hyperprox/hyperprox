@@ -91,6 +91,8 @@
 
 /* ── panels ── */
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 14px; }
+/* Every card fits its column whatever it holds: a long name wraps or ellipsises, it never widens the grid. */
+.cols > * { min-width: 0; max-width: 100%; }
 .panel { position: relative; background: var(--hx-panel); border: 1px solid var(--hx-line); border-radius: 14px; padding: 16px; min-width: 0; overflow: hidden; box-shadow: var(--shadow); }
 .panelWide { grid-column: 1 / -1; }
 .panelTitle { margin: 0 0 12px; font: 700 1.05rem var(--font-display); letter-spacing: .12em; text-transform: uppercase; color: var(--text-soft);
@@ -121,7 +123,7 @@
 .two .down { background: var(--hx-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--hx-accent) var(--glow), transparent); }
 .two .up { background: var(--hx-violet); }
 .talk em { font: 500 .7rem var(--font-mono); font-style: normal; color: var(--text-muted); text-align: right; }
-.tag { font: 500 .62rem var(--font-mono); letter-spacing: .08em; text-transform: uppercase; border: 1px solid var(--hx-line-hi); border-radius: 5px; padding: 2px 6px; color: var(--text-soft); }
+.tag { font: 500 .62rem var(--font-mono); letter-spacing: .08em; text-transform: uppercase; border: 1px solid var(--hx-line-hi); border-radius: 5px; padding: 2px 6px; color: var(--text-soft); max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .tagWarn { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) var(--tint), transparent); }
 .tagGood { border-color: var(--good); color: var(--good); }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; }

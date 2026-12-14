@@ -103,7 +103,7 @@ export function PlexView({ v }: { v: PlexVisual }) {
         <div className={pg.rightCol}>
           <Panel title="Bandwidth" sub="PLEX STREAMS">
             <p className={pg.streamCount} aria-live="polite">
-              <b>{v.sessions.length}</b>
+              {v.sessions.length > 0 && <b>{v.sessions.length}</b>}
               <span>{streamsRunningText(v.sessions.length, v.sessions.reduce((n, x) => n + (x.streams ?? 1), 0))}</span>
             </p>
             <div className={s.gauges}>

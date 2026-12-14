@@ -84,7 +84,6 @@ export function PlexIdentityCard({ home = false }: { home?: boolean }) {
     const c = plexCard(d)
     if (c.kind === 'hidden') return null
     if (c.kind === 'ok') return <p className="text-[12px]" style={{ color: 'var(--text-dim)' }} data-testid="plex-identity-ok">Plex.tv identity: {c.text}</p>
-    if (c.kind === 'unknown') return <p className="text-[12px]" style={{ color: 'var(--text-dim)' }}>Plex.tv identity: {c.text}</p>
     return (
       <section role="alert" aria-label="Plex.tv identity" style={box('var(--crit)')} data-testid="plex-identity-problem">
         <h3 className="font-mono text-[11px] uppercase tracking-widest" style={{ color: 'var(--crit)' }}>Plex.tv identity</h3>
