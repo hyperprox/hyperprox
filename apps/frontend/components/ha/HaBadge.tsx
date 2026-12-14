@@ -17,12 +17,13 @@ import { apiJson } from '@/lib/api'
 import { Tag } from './ui'
 import type { HaBadgeInfo } from './types'
 
-export function useHaBadges(refreshMs = 30_000) {
+export function useHaBadges(refreshMs = 30_000, enabled = true) {
   const [map, setMap] = useState<Record<string, HaBadgeInfo>>({})
   const load = useCallback(async () => {
+    if (!enabled) return   // high availability is the home cluster's for now
     const r = await apiJson<{ data: Record<string, HaBadgeInfo> }>('/api/ha/badges')
     if (r.ok && r.body) setMap(r.body.data)
-  }, [])
+  }, [enabled])
   useEffect(() => {
     void load()
     if (!refreshMs) return

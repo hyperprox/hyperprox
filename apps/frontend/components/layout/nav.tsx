@@ -105,7 +105,12 @@ export function isActive(pathname: string, href: string): boolean {
 export function pageMeta(pathname: string): { crumb: string; title: string } {
   const extra = EXTRA_PAGES.find(p => p.href === pathname)
   if (extra) return { crumb: extra.section, title: extra.label }
-  if (/^\/clusters\/[^/]+\/updates$/.test(pathname)) return { crumb: 'Command center', title: 'Updates' }
+  // A remote cluster's version of a Cluster page: named as the home page is, filed under the cluster's own crumb.
+  const scoped = /^\/clusters\/c[0-9a-f]{10}\/(.+)$/.exec(pathname)
+  if (scoped) {
+    const home = '/' + scoped[1].replace(/\/+$/, '')
+    for (const g of NAV) for (const it of g.items) if (it.href === home) return { crumb: 'Command center', title: it.label }
+  }
   if (/^\/clusters\/[^/]+$/.test(pathname)) return { crumb: 'Command center', title: 'Cluster' }
   if (/^\/plugins\/[^/]+$/.test(pathname)) return { crumb: 'Plug-ins', title: 'Plug-in' }
   if (/^\/sites\/[^/]+$/.test(pathname)) return { crumb: 'Websites', title: 'Site metrics' }

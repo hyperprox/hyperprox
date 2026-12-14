@@ -4,7 +4,8 @@
 // grouping by node, a drill-down per guest with the config editor, and a Devices view per node.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, usePathname } from 'next/navigation'
+import { scopeOf } from '@/lib/cluster-scope'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { infraParams, withoutCreate, PALETTE_GO_EVENT } from '@/lib/shell-nav'
@@ -34,6 +35,7 @@ function Chip({ active, onClick, children, title }: { active: boolean; onClick: 
 }
 
 export default function InfrastructurePage() {
+  const scope = scopeOf(usePathname() ?? '')
   const { role } = useSession()
   const canOperate = atLeast(role, 'operator')
   const canAdmin = atLeast(role, 'admin')
@@ -86,14 +88,15 @@ export default function InfrastructurePage() {
     if (canAdmin && wantCreate.current) { setCreate(wantCreate.current); wantCreate.current = null }
   }, [canAdmin, createAsk])
   const [msg, setMsg] = useState<string | null>(null)
-  const haBadges = useHaBadges()
+  const haBadges = useHaBadges(30_000, !scope)
   // The home cluster's id, for the same backup dialog every cluster uses (read back from Proxmox when it ends).
   const { clusters } = useClusters()
-  const home = clusters?.find(c => c.kind === 'home') ?? null
+  // The cluster this page is for: a remote's (the path names it), or home. Its id and name go to the same guest dialogs.
+  const home = (scope ? clusters?.find(c => c.id === scope) : clusters?.find(c => c.kind === 'home')) ?? null
   const [backup, setBackup] = useState<GuestRow | null>(null)
   const [deleting, setDeleting] = useState<GuestRow | null>(null)
   // Backups: each guest's chip, a selection for a bulk add, and the add / remove dialog (the same API and rules as the backup server's page).
-  const bk = useBackupStatus()
+  const bk = useBackupStatus(!scope)
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [bkDlg, setBkDlg] = useState<{ guests: GuestRow[]; mode: 'add' | 'remove' } | null>(null)
   const bkServer = bk.map ? Object.values(bk.map)[0]?.server : undefined
@@ -112,9 +115,11 @@ export default function InfrastructurePage() {
   const backupDone = useCallback(() => { void fetchData() }, [fetchData])
   // Nodes with a detected GPU of any kind (an integrated one too), whether or not a guest uses it yet.
   useEffect(() => {
+    if (scope) return   // the GPU reader and the power figures are the home cluster's
     apiJson<{ data: Array<{ node: string; gpus: unknown[] }> }>('/api/gpu/all/metrics-status').then(r => { if (r.ok && Array.isArray(r.body?.data)) setGpuNodes(new Set(r.body!.data.filter(n => n.gpus?.length).map(n => n.node))) })
   }, [])
   useEffect(() => {
+    if (scope) return
     apiJson<{ data: { nodes: Array<{ node: string; total: number | null }> } }>('/api/prometheus/power')
       .then(r => { if (r.ok) setNodePower(Object.fromEntries(r.body!.data.nodes.map(x => [x.node, x.total]))) })
   }, [lastSync?.getMinutes()])   // eslint-disable-line react-hooks/exhaustive-deps
@@ -168,8 +173,8 @@ export default function InfrastructurePage() {
   return (
     <Page>
       {bkDlg && home && bkServer && <BackupJobDialog clusterId={home.id} server={bkServer} guests={bkDlg.guests.map(g => ({ type: g.type, vmid: g.vmid, name: g.name }))} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { setPicked(new Set()); void bk.reload() }} />}
-      {backup && home && <ActionDialog g={backup} act={{ kind: 'backup' }} clusterId={home.id} clusterName={home.name} kind="home" onClose={() => setBackup(null)} onDone={backupDone} />}
-      {deleting && home && <ActionDialog g={deleting} act={{ kind: 'delete' }} clusterId={home.id} clusterName={home.name} kind="home" onClose={() => setDeleting(null)} onDone={() => { setSelected(null); void fetchData(); void haBadges.reload() }} />}
+      {backup && home && <ActionDialog g={backup} act={{ kind: 'backup' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setBackup(null)} onDone={backupDone} />}
+      {deleting && home && <ActionDialog g={deleting} act={{ kind: 'delete' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setDeleting(null)} onDone={() => { setSelected(null); void fetchData(); void haBadges.reload() }} />}
       {create && <CreateGuestModal type={create} nodes={nodes} viewedNode={node === 'all' ? null : node} onClose={() => { setCreate(null); void fetchData() }} />}
 
       <HudHeader level={2} label="Compute status" eyebrow="Compute" title={title} chips={chips}
@@ -181,11 +186,12 @@ export default function InfrastructurePage() {
                 <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={`${styles.btn} ${view === v ? styles.btnPri : ''}`}>{v === 'guests' ? 'Guests' : 'Devices'}</button>
               ))}
             </div>
-            {canAdmin && <button onClick={() => setCreate('lxc')} className={`${styles.btn} ${styles.btnPri}`}>+ LXC</button>}
-            {canAdmin && <button onClick={() => setCreate('qemu')} className={styles.btn} style={{ borderColor: 'var(--violet)', color: 'var(--violet)' }}>+ VM</button>}
+            {canAdmin && !scope && <button onClick={() => setCreate('lxc')} className={`${styles.btn} ${styles.btnPri}`}>+ LXC</button>}
+            {canAdmin && !scope && <button onClick={() => setCreate('qemu')} className={styles.btn} style={{ borderColor: 'var(--violet)', color: 'var(--violet)' }}>+ VM</button>}
           </>
         }>
         {lastSync && <p style={{ margin: 0, color: 'var(--text-soft)', fontSize: 14 }}>synced {lastSync.toLocaleTimeString()}</p>}
+        {scope && canAdmin && <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>Creating guests, high availability and backup jobs are on the home cluster only for now. Start, stop, restart, snapshots, backup now and delete work here.</p>}
       </HudHeader>
 
       {/* nodes: tap to filter */}

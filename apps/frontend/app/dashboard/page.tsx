@@ -27,17 +27,9 @@ import { CardTitle } from '@/components/dashboard/CardTitle'
 import { GPUPanel, type GPUInfoFull } from '@/components/dashboard/GpuCard'
 import type { NodeGPUStatus } from '@/lib/gpu-card'
 import { useAcceptedWarnings, type Accepted } from '@/lib/accepted-warnings'
-import { buildAttention } from '@/components/dashboard/attention'
+import { Glance, attentionInputOf, type FiringAlert, type FastData, type SlowData, type PVENode, type PVEVM, type CephStatus, type CephOSD, type HAEntry, type GPUInfo, type ClusterTotals, type ServiceInfo } from '@/components/dashboard/GlanceView'
 
 // Types
-interface PVENode { node: string; status: string; cpu: number; maxcpu: number; mem: number; maxmem: number; disk: number; maxdisk: number; uptime: number }
-interface PVEVM   { vmid: number; name: string; status: string; type: 'qemu'|'lxc'; node: string; cpus: number; cpu: number; mem: number; maxmem: number; uptime: number; hastate?: string }
-interface CephStatus { health: { status: string; checks: Record<string,any> }; osdmap: { num_osds: number; num_up_osds: number }; pgmap?: { bytes_total: number; bytes_used: number; bytes_avail: number; data_bytes: number; num_pgs: number } }
-interface CephOSD { id: string; name: string; host: string; status: string; percent_used: number; device_class: string; apply_latency_ms: number }
-interface HAEntry  { id: string; type: string; status: string; node: string; quorate?: number; crm_state?: string; request_state?: string; sid?: string }
-interface GPUInfo  { name: string; vram_total: number; vram_used: number; gpu_util: number; temp: number; power_draw: number; power_limit: number; vram_pct: number; power_pct: number }
-interface ClusterTotals { cpu_used: number; cpu_total: number; cpu_pct: number; mem_used: number; mem_total: number; mem_pct: number; disk_used: number; disk_total: number; disk_pct: number }
-interface ServiceInfo { connected: boolean; state?: ServiceState; url?: string; version?: string; message?: string; total?: number; enabled?: number; disabled?: number; ssl?: number; expiring?: number }
 
 interface NodeNetStats { node: string; netin: number; netout: number; netin_mb: number; netout_mb: number }
 interface BwLink {
@@ -58,8 +50,6 @@ interface ClusterPower {
 interface BandwidthData { links: BwLink[]; unavailable: Array<{ plugin: string; reason: string }>; at: number }
 interface CephIOStats { read_bps: number; write_bps: number; read_ops: number; write_ops: number }
 interface NetworkData { nodes: NodeNetStats[]; ceph_io: CephIOStats|null; total_in: number; total_out: number }
-interface FastData { nodes: PVENode[]; vms: PVEVM[]; gpu: GPUInfoFull|null; cluster: ClusterTotals; network?: NetworkData; gpuStatus?: NodeGPUStatus[]; storage?: any[]; clusterName?: string|null }
-interface SlowData { ceph: CephStatus|null; osds: CephOSD[]; ha: HAEntry[]; services: { npm: ServiceInfo; grafana?: ServiceInfo; prometheus?: ServiceInfo } }
 
 // Panel chrome — every card wears the same frame, so the eye can stop parsing
 // borders and start reading numbers.
@@ -779,69 +769,12 @@ export default function DashboardView() {
 //  it is read from the feed this page already has, for the cluster this page is for.
 // ---------------------------------------------------------------------------
 
-function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown, accepted }: { fast: FastData; slow: SlowData | null; clusterLabel: string; lastSync: Date | null; alerts: FiringAlert[] | null; alertsDown?: boolean; accepted?: Accepted | null }) {
-  const now = useNow()
-  const history = useNodeHistory()
-  const online = fast.nodes.filter(n => n.status === 'online').length
-  const stor = summarizeStorage(fast.storage)
-  const storagePct = stor.total > 0 ? stor.pct : fast.cluster.disk_pct
-  const quorum = (Array.isArray(slow?.ha) ? slow!.ha : []).find(h => h.type === 'quorum')
-  // The accepted warnings are left out here (tone "off"), the same as in the bell.
-  const events = liveEvents(buildAttention(attentionInputOf(fast, slow, alerts, accepted)))
-  const health = clusterHealth({ nodesOnline: online, nodesTotal: fast.nodes.length, quorate: quorum ? !!quorum.quorate : null,
-    cpuPct: fast.cluster.cpu_pct, memPct: fast.cluster.mem_pct, storagePct: stor.total > 0 ? stor.fullest?.pct ?? stor.pct : null, events })
-  const running = fast.vms.filter(v => v.status === 'running').length
-  const perNode = [...fast.nodes].sort((a, b) => a.node.localeCompare(b.node)).map(n => {
-    const mine = fast.vms.filter(v => v.node === n.node)
-    return { node: n.node, online: n.status === 'online', cpuPct: n.cpu * 100, memPct: n.maxmem ? (n.mem / n.maxmem) * 100 : 0,
-      running: mine.filter(v => v.status === 'running').length, total: mine.length }
-  })
-  return (
-    <div className={gl.stack}>
-      <KitPanel title={clusterLabel || 'Your cluster'} sub={lastSync ? `read ${lastSync.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : undefined}>
-        <div className={gl.hero}>
-          <Verdict name={clusterLabel || 'Cluster'} level={health.level} word={health.word} reasons={health.reasons}
-            nodes={{ online, total: fast.nodes.length }} guests={{ running, total: fast.vms.length }} />
-          <div className={gl.dials}>
-            <Dial label="CPU" pct={fast.cluster.cpu_pct} caption={`${(fast.cluster.cpu_used ?? 0).toFixed(1)} of ${fast.cluster.cpu_total} cores`} />
-            <Dial label="Memory" pct={fast.cluster.mem_pct} caption={formatBinaryPair(fast.cluster.mem_used, fast.cluster.mem_total)} />
-            <Dial label="Storage" pct={storagePct} caption={stor.total > 0 ? formatBinaryPair(stor.used, stor.total) : formatBinaryPair(fast.cluster.disk_used, fast.cluster.disk_total)} />
-          </div>
-        </div>
-      </KitPanel>
-      <NodesPanel nodes={perNode} history={history} now={now} />
-      <Cols>
-        <StorageRings rows={storageRows(fast.storage)} at={lastSync?.getTime() ?? null} now={now} />
-        <HappeningPanel events={events} now={now} loading={alerts === null && !alertsDown}
-          note={alertsDown ? 'Alerts could not be read: Prometheus is not answering.' : null} />
-      </Cols>
-    </div>
-  )
-}
 
 // ---------------------------------------------------------------------------
 //  What's happening: firing alerts, then anything the cluster state itself
 //  says is off. It is a reading of now, not a history.
 // ---------------------------------------------------------------------------
 
-interface FiringAlert { name: string; severity: string; state: string; node: string; summary: string; description: string; firedAt?: string }
-
-function attentionInputOf(fast: FastData, slow: SlowData | null, alerts: FiringAlert[] | null, accepted?: Accepted | null) {
-  const ha = Array.isArray(slow?.ha) ? slow!.ha : []
-  const quorum = ha.find(h => h.type === 'quorum')
-  const stor = summarizeStorage(fast.storage)
-  const unreachable: Array<{ key: string; name: string; message?: string }> = []
-  if (slow) {
-    for (const [k, name] of [['npm', 'Nginx Proxy Manager'], ['grafana', 'Grafana'], ['prometheus', 'Prometheus']] as const) {
-      const info = slow.services[k]
-      if (info && serviceState(info) === 'unreachable') unreachable.push({ key: k, name, message: info.message })
-    }
-  }
-  return {
-    nodes: fast.nodes, quorate: quorum ? !!quorum.quorate : null, ceph: slow?.ceph?.health ?? null,
-    storagePct: stor.total > 0 ? stor.pct : null, fullestStorage: stor.fullest, ha: slow?.ha ?? null, unreachable, alerts, accepted,
-  }
-}
 
 /** Firing alerts from Prometheus, read every minute, for the headline and the list alike. */
 function useFiringAlerts(): { alerts: FiringAlert[] | null; down: boolean } {

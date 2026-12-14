@@ -5,12 +5,13 @@
 
 import Link from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
-import { useClusters, bytes, ago, type ClusterPanel } from '@/lib/clusters'
+import { useClusters, bytes, ago } from '@/lib/clusters'
 import { Notice, BusyNote } from '@/components/vault/ui'
-import { Dot, KindPill, PanelView, AttentionFeed } from '@/components/clusters/CommandCenter'
+import { Dot, KindPill } from '@/components/clusters/CommandCenter'
+import { RemoteDashboard } from '@/components/clusters/RemoteDashboard'
 import { GuestsTab } from '@/components/clusters/GuestActions'
 import { ServerSettings } from '@/components/clusters/ServerSettings'
 import { HardwareScan } from '@/components/clusters/HardwareScan'
@@ -21,7 +22,7 @@ import { Page, HudHeader, styles } from '@/components/visual/kit'
 import { ClusterHomeTab, useInstances } from '@/components/plugins/home-assistant/HomeAssistant'
 
 const TABS = [
-  { id: 'overview', label: 'Overview' },
+  { id: 'overview', label: 'Dashboard' },
   { id: 'guests', label: 'Guests' },
   { id: 'storage', label: 'Storage' },
   { id: 'tasks', label: 'Tasks and backups' },
@@ -112,19 +113,10 @@ export default function ClusterPage() {
   const { clusters, error, reload } = useClusters()
   const c = useMemo(() => clusters?.find(x => x.id === id) ?? null, [clusters, id])
   const tab = (TABS.find(t => t.id === search?.get('tab'))?.id ?? 'overview') as TabId
-  const [panel, setPanel] = useState<ClusterPanel | null>(null)
-  const [panelErr, setPanelErr] = useState<string | null>(null)
+  // A remote cluster's address with no ?tab= is its dashboard. Its tools (guests, tasks, hardware, files, settings) keep ?tab=.
+  const isDash = tab === 'overview'
   const houses = useInstances().list
-  const setTab = (t: TabId) => router.replace(`/clusters/${id}${t === 'overview' ? '' : `?tab=${t}`}`)
-
-  const loadPanel = useCallback(async () => {
-    const r = await apiJson<{ data: { panels: ClusterPanel[] } }>('/api/clusters/overview')
-    if (!r.ok) { setPanelErr(r.error ?? 'No answer'); return }
-    const found = r.body!.data.panels.find(p => p.id === id) ?? null
-    setPanel(found)
-    setPanelErr(found ? null : 'It was not in the answer')
-  }, [id])
-  useEffect(() => { if (tab === 'overview') { void loadPanel(); const t = setInterval(loadPanel, 30_000); return () => clearInterval(t) } }, [tab, loadPanel])
+  const setTab = (t: TabId) => router.push(`/clusters/${id}${t === 'overview' ? '' : `?tab=${t}`}`)
 
   if (error) return <Page><Notice kind="error">{error}</Notice></Page>
   if (!clusters) return <Page><BusyNote>Reading clusters…</BusyNote></Page>
@@ -136,6 +128,21 @@ export default function ClusterPage() {
   const hasHouse = (houses ?? []).some(i => i.clusterId === c.id || (!remote && !i.clusterId))
   const tabs = (remote ? TABS : TABS.filter(t => ['hardware', 'files', 'home', 'settings'].includes(t.id))).filter(t => t.id !== 'home' || hasHouse)
   const current = tabs.find(t => t.id === tab) ? tab : tabs[0].id
+
+  if (remote && isDash) {
+    return (
+      <Page remote>
+        <div className="flex items-center gap-2 flex-wrap px-1">
+          <Dot kind={k} /><KindPill kind={k} />
+          <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{c.name}</span>
+          <span className="flex-1" />
+          <Link href={`/clusters/${c.id}?tab=guests`} className={`${styles.btn} ${styles.btnGhost} inline-flex items-center`}>Server tools ›</Link>
+          <SendFilesButton clusterId={c.id} clusterName={c.name} />
+        </div>
+        <RemoteDashboard clusterId={c.id} clusterName={c.name} />
+      </Page>
+    )
+  }
 
   return (
     <Page remote={remote}>
@@ -168,7 +175,6 @@ export default function ClusterPage() {
           ))}
         </nav>
         <main className="p-3 sm:p-4 flex flex-col gap-4 min-w-0">
-          {current === 'overview' && (panel ? <><PanelView p={panel} /><AttentionFeed items={panel.attention} /></> : panelErr ? <Notice kind="error">Could not read {c.name}: {panelErr} <button type="button" onClick={() => { setPanelErr(null); void loadPanel() }} className={styles.btn}>Try again</button></Notice> : <BusyNote>Reading {c.name}…</BusyNote>)}
           {current === 'guests' && <GuestsTab clusterId={c.id} clusterName={c.name} kind={k} />}
           {current === 'storage' && <StorageTab />}
           {current === 'tasks' && <TasksTab clusterId={c.id} />}

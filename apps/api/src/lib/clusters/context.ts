@@ -51,6 +51,9 @@ const T = '(lxc|qemu)'
 const REMOTE_OK: Array<[string, RegExp]> = [
   ['GET',    /^\/api\/proxmox\/(ping|nodes|resources|storage|vms|summary|templates|isos|nextid|ceph\/(status|osds|pools))$/],
   ['GET',    new RegExp(`^/api/proxmox/nodes/${N}(/tasks)?$`)],
+  // Storage (routes/storage.ts): read through livePve() and the per-cluster Ceph monitor, so each cluster answers for itself. The space
+  // report (/space, which reads home's own disks and bins) and the templates and ISO manager stay home-only.
+  ['GET',    new RegExp(`^/api/storage/(overview|vms-breakdown|ceph/(status|osds|pools)|nodes/${N})$`)],
   ['POST',   new RegExp(`^/api/proxmox/vms/${N}/\\d+/${T}/(start|stop|shutdown|reboot)$`)],
   ['POST',   new RegExp(`^/api/infra/vms/${N}/\\d+/${T}/(start|stop|shutdown|reboot)$`)],
   ['GET',    new RegExp(`^/api/infra/vms/${N}/\\d+/${T}/(config|snapshots)$`)],
