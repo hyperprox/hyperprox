@@ -16,7 +16,7 @@ export interface PveJob {
 
 export interface CoverGuest {
   type: GuestKind; vmid: number; name: string; node: string; running: boolean; template: boolean
-  /** Does a container mount a host path (a bind mount)? */
+  /** Does a container mount a host path with backup=1 (the one kind vzdump cannot handle in snapshot mode)? */
   bindMounts: boolean
   /** Is it the backup server itself (its address is the server's)? */
   isPbsServer: boolean
@@ -74,6 +74,15 @@ export function hasBindMounts(config: Record<string, unknown> | null | undefined
   return Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.trim().startsWith('/'))
 }
 
+/**
+ * A container bind mount marked backup=1. That is the real problem: vzdump cannot back a host path up. A plain bind
+ * mount is fine in snapshot mode (vzdump logs "excluding bind mount point", snapshots the root disk and finishes OK).
+ */
+export function hasBackedUpBindMounts(config: Record<string, unknown> | null | undefined): boolean {
+  if (!config) return false
+  return Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.trim().startsWith('/') && /(?:^|,)backup=(1|yes|on|true)(?:,|$)/i.test(v))
+}
+
 /** Every static address a guest's configuration names (container net, VM cloud-init). */
 export function configIps(config: Record<string, unknown> | null | undefined): string[] {
   const out: string[] = []
@@ -86,7 +95,7 @@ export function configIps(config: Record<string, unknown> | null | undefined): s
 
 export type Verdict = { allowed: boolean; refusal?: { code: string; words: string }; warnings: Array<{ code: string; words: string }>; needsMode?: 'suspend-or-stop' }
 
-const MODE_WORDS = 'A container with a bind mount cannot be backed up in snapshot mode (the mounted host path is not part of a snapshot). Use suspend or stop mode in a job of its own, or take the bind mount out of the backup with backup=0.'
+const MODE_WORDS = 'A bind mount marked backup=1 cannot be backed up in snapshot mode (the mounted host path is not part of a snapshot). Set backup=0 on it (a plain bind mount is left out of snapshot backups by design), or use suspend or stop mode in a job of its own.'
 
 /**
  * Whether a guest may go into a job (an existing one, or one about to be made), and what to warn about.
@@ -99,11 +108,11 @@ export function addVerdict(g: CoverGuest, job: { storage: string; mode?: string 
   }
   const mode = job.mode || 'snapshot'
   if (g.type === 'lxc' && g.bindMounts && mode === 'snapshot') {
-    return { allowed: false, needsMode: 'suspend-or-stop', warnings, refusal: { code: 'bind_mount_snapshot', words: `${g.name} (${g.vmid}) has a bind mount. ${MODE_WORDS}` } }
+    return { allowed: false, needsMode: 'suspend-or-stop', warnings, refusal: { code: 'bind_mount_snapshot', words: `${g.name} (${g.vmid}) has a bind mount marked backup=1. ${MODE_WORDS}` } }
   }
   if (g.template) return { allowed: false, warnings, refusal: { code: 'template', words: 'A template is not backed up by a job.' } }
   if (!g.running && o.targetIsPbs) warnings.push({ code: 'stopped', words: `${g.name} (${g.vmid}) is stopped. A stopped guest keeps no dirty bitmap, so every run reads its whole disk again, even when nothing changed. Back it up weekly rather than daily, or leave it out while it stays stopped.` })
-  if (g.type === 'lxc' && g.bindMounts && mode !== 'snapshot') warnings.push({ code: 'bind_mount', words: `${g.name} has a bind mount: the mounted host path is not in the backup, and ${mode} mode ${mode === 'stop' ? 'shuts it down' : 'freezes it'} for the duration.` })
+  if (g.type === 'lxc' && g.bindMounts && mode !== 'snapshot') warnings.push({ code: 'bind_mount', words: `${g.name} has a bind mount marked backup=1: the mounted host path is not in the backup, and ${mode} mode ${mode === 'stop' ? 'shuts it down' : 'freezes it'} for the duration.` })
   if (g.ha && mode === 'stop') warnings.push({ code: 'ha_stop', words: `${g.name} is HA-managed and stop mode shuts it down during the backup; HA may restart it.` })
   return { allowed: true, warnings }
 }

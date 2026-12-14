@@ -125,7 +125,7 @@ function fakeCluster(o: { jobs?: PveJob[]; vzdumpRunning?: boolean; nbuFails?: b
     { type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'running', config: { hostname: 'web', rootfs: 'fast:vm-101-disk-0', net0: 'name=eth0,bridge=vmbr0,ip=192.0.2.101/24', onboot: 1 } },
     { type: 'qemu', vmid: 202, node: 'n2', name: 'db', status: 'stopped', config: { name: 'db', net0: 'virtio=AA:BB:CC:00:00:02,bridge=vmbr0' } },
     { type: 'lxc', vmid: 105, node: 'n1', name: 'whatever', status: 'running', config: { hostname: 'whatever', net0: 'name=eth0,bridge=vmbr0,ip=192.0.2.50/24' } },
-    { type: 'lxc', vmid: 110, node: 'n1', name: 'media', status: 'running', config: { hostname: 'media', mp0: '/srv/m,mp=/m' } },
+    { type: 'lxc', vmid: 110, node: 'n1', name: 'media', status: 'running', config: { hostname: 'media', mp0: '/srv/m,mp=/m,backup=1' } },
   ] as any[]
   const jobs: any[] = o.jobs ?? [
     { id: 'daily', enabled: 1, schedule: '02:00', storage: 'pbs-a', mode: 'snapshot', vmid: '101,999', fleecing: { enabled: 1, storage: 'fast' }, bwlimit: 100 },

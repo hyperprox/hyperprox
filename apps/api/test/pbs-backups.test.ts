@@ -5,7 +5,7 @@
 // role / confirm / token gates. A fake cluster answers; nothing real is contacted and every name is made up.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { coverageOf, deadIds, addVerdict, hasBindMounts, configIps, cleanNewJob, orphanGroups, type CoverGuest, type PveJob } from '../src/lib/pbs/guest-backups/plan'
+import { coverageOf, deadIds, addVerdict, hasBindMounts, hasBackedUpBindMounts, configIps, cleanNewJob, orphanGroups, type CoverGuest, type PveJob } from '../src/lib/pbs/guest-backups/plan'
 import { loadCluster, type Pve } from '../src/lib/pbs/guest-backups/context'
 import { addGuest, removeGuest, createJob, fixDeadIds, previewAdd } from '../src/lib/pbs/guest-backups/jobs'
 import { restoreNew, restoreOver, linkDownNets, allLinkDown, withContainerIp, withTag, volidOf, fileRows, validateOver, TEST_TAG, type Env } from '../src/lib/pbs/guest-backups/restore'
@@ -43,6 +43,12 @@ test('bind mounts and addresses are read from a config', () => {
   assert.equal(hasBindMounts({ mp0: '/srv/media,mp=/media' }), true)
   assert.equal(hasBindMounts({ mp0: 'store:vm-1-disk-1,mp=/data,size=1G' }), false)
   assert.equal(hasBindMounts(null), false)
+  // only a bind mount marked backup=1 is a problem; a plain one is left out of snapshot backups by design
+  assert.equal(hasBackedUpBindMounts({ mp0: '/srv/media,mp=/media' }), false)
+  assert.equal(hasBackedUpBindMounts({ mp0: '/srv/media,mp=/media,backup=0' }), false)
+  assert.equal(hasBackedUpBindMounts({ mp0: '/srv/media,mp=/media,backup=1' }), true)
+  assert.equal(hasBackedUpBindMounts({ mp0: 'store:vm-1-disk-1,mp=/data,backup=1' }), false)
+  assert.equal(hasBackedUpBindMounts(null), false)
   assert.deepEqual(configIps({ net0: 'name=eth0,bridge=vmbr0,ip=192.0.2.10/24,gw=192.0.2.1', ipconfig0: 'ip=192.0.2.11/24', net1: 'name=eth1,ip=dhcp' }), ['192.0.2.10', '192.0.2.11'])
 })
 
@@ -197,7 +203,7 @@ test('dead IDs are taken out of every job, an emptied job is deleted, and it is 
 
 test('create a job: refused for the backup server into itself, a bind-mounted container in snapshot mode; made and read back otherwise', async () => {
   const pve = fakeCluster({ guests: [
-    { type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'running', config: { hostname: 'web', mp0: '/srv/x,mp=/x' }, snaps: [] },
+    { type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'running', config: { hostname: 'web', mp0: '/srv/x,mp=/x,backup=1' }, snaps: [] },
     { type: 'lxc', vmid: 105, node: 'n1', name: 'bk', status: 'running', config: { hostname: 'bk', net0: 'name=eth0,ip=192.0.2.50/24' }, snaps: [] },
   ] })
   const l = await loadCluster(pve, identity)

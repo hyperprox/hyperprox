@@ -7,7 +7,7 @@
 
 import net from 'node:net'
 import { matchingStorages, type PveStorage } from '../coverage'
-import { configIps, hasBindMounts, type CoverGuest, type PveJob } from './plan'
+import { configIps, hasBackedUpBindMounts, type CoverGuest, type PveJob } from './plan'
 
 /** The part of the Proxmox client these modules use (the real one, or a fake in tests). */
 export interface Pve { fetchStrict<T>(path: string, method?: string, body?: string, timeoutMs?: number): Promise<T> }
@@ -92,7 +92,7 @@ export async function loadCluster(pve: Pve, id: PbsIdentity | null): Promise<Loa
   const ha = new Map<string, string>((Array.isArray(haRaw) ? haRaw : []).filter(r => typeof r?.sid === 'string').map(r => [String(r.sid), String(r.state ?? 'started')]))
   const guests: CoverGuest[] = rows.map(r => ({
     type: r.type, vmid: r.vmid, name: r.name, node: r.node, running: r.running, template: r.template,
-    bindMounts: r.type === 'lxc' && hasBindMounts(configs.get(r.vmid)), isPbsServer: r.vmid === pbsServer, ha: ha.has(sidOf(r)),
+    bindMounts: r.type === 'lxc' && hasBackedUpBindMounts(configs.get(r.vmid)), isPbsServer: r.vmid === pbsServer, ha: ha.has(sidOf(r)),
   })).sort((a, b) => a.vmid - b.vmid)
   const jobs = (Array.isArray(jobsRaw) ? jobsRaw : []).filter(j => j && typeof j.id === 'string')
   const pools: Record<string, number[]> = {}
