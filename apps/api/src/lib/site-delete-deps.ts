@@ -7,6 +7,7 @@
 //  the home cluster's guest delete path with the PBS mount clean-up hook.
 // =============================================================================
 
+import { npmCertificateUsers } from './npm-cert-users'
 import { homePve } from './pve-env'
 import type { ProxmoxClient } from './proxmox-client'
 import { pbsMountCleanup, homeNodeRunner } from './pbs/setup-deps'
@@ -65,15 +66,7 @@ export function realSiteDeleteDeps(): SiteDeleteDeps {
         proxyService().invalidate(instanceId)
       },
       async certificateUsers(instanceId) {
-        const npm = await npmOf(instanceId)
-        // All four or nothing: a list that cannot be read must not look like "unused".
-        const [proxy, redirect, dead, streams] = await Promise.all([npm.getProxyHosts(), npm.getRedirectionHosts(), npm.getDeadHosts(), npm.getStreams()])
-        return [
-          ...proxy.map(h => ({ hostKind: 'proxy', id: String(h.id), certificateId: certNum((h as any).certificate_id) })),
-          ...redirect.map(h => ({ hostKind: 'redirection', id: String(h.id), certificateId: certNum(h.certificate_id) })),
-          ...dead.map(h => ({ hostKind: '404', id: String(h.id), certificateId: certNum(h.certificate_id) })),
-          ...streams.map(h => ({ hostKind: 'stream', id: String(h.id), certificateId: certNum(h.certificate_id) })),
-        ]
+        return npmCertificateUsers(await npmOf(instanceId))
       },
       async certificates(instanceId) {
         const npm = await npmOf(instanceId)

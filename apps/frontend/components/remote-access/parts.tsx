@@ -65,7 +65,7 @@ function Cell({ row, provider, cell, admin, busy, configured, checking, onAction
           <Badge tone="warn" title={[...cell.routes, ...(cell.exitNode ? ['exit node'] : [])].join(', ')}>routing</Badge>
         )}
         {found ? (
-          <Badge tone="accent" title="The client is on this machine, but HyperProx did not install it. Manage it here to adopt it.">found, not managed by HyperProx</Badge>
+          <Badge tone="accent" title="The client is on this machine, but HyperProx did not install it. Manage it here to adopt it.">found, installed by someone else</Badge>
         ) : !cell.managed && cell.state !== 'not-installed' && cell.state !== 'unconfigured' && cell.state !== 'manual' && cell.state !== 'unchecked' && (
           <Badge tone="muted" title="Found at the provider by name; not installed by HyperProx">not managed</Badge>
         )}

@@ -110,3 +110,20 @@ test('the top shows the caveat, a settings link, and no Unlock button', () => {
   assert.match(html, /skipped Mon 08:00, HyperProx was locked/)
   assert.ok(!/Unlock/.test(html))
 })
+
+import { RestartCard, RestartPlanView } from '../components/updates/UpdatesTop'
+
+test('the restart card has one large button, and the plan lists nodes in order with the guests that restart with each', () => {
+  const ms = machinesOf(inv({ nodes: [node('node-a', { rebootRequired: true, checkedAt: T0 })], guests: [guest(1, { rebootRequired: true, checkedAt: T0 })] }))
+  const card = renderToStaticMarkup(<RestartCard machines={ms.filter(m => m.restart)} reboots={null} canAct onRestartNode={() => {}} onRestartGuest={() => {}} onRestartEverything={() => {}} onRestartAllNodes={() => {}} onTurnOn={() => {}} windowText={null} />)
+  assert.match(card, /Restart everything that needs it/)
+  const html = renderToStaticMarkup(<RestartPlanView plan={{
+    nodes: [{ node: 'node-a', self: false, why: 'a new kernel', withGuests: [{ vmid: 1, name: 'g1', ha: false }] }, { node: 'node-z', self: true, why: 'a new kernel', withGuests: [] }],
+    guests: [{ vmid: 5, name: 'g5', node: 'node-b', ha: true, type: 'lxc' }], skipped: [], minutes: 21, selfNote: 'HyperProx runs on the last node. It is offline for a few minutes and starts again on its own.',
+  }} />)
+  assert.ok(html.indexOf('node-a') < html.indexOf('node-z') && html.indexOf('node-z') < html.indexOf('g5'))
+  assert.match(html, /restarted with node-a: g1/)
+  assert.match(html, /g5 on node-b \(through HA\)/)
+  assert.match(html, /HyperProx runs on the last node/)
+  assert.match(html, /about 21 minutes/)
+})

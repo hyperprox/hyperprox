@@ -11,7 +11,8 @@
 //  the card says so and nothing here runs for them.
 // =============================================================================
 
-import type { UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus } from './types'
+import type { UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus, UpdatesRestartPlan } from './types'
+import { restartPlan, withoutCovered } from './restart-plan'
 import type { ClusterUpdates } from './service'
 import { HOME_ID } from '../clusters/registry'
 import { orderNodes } from './planner'
@@ -92,7 +93,7 @@ export class AutoReboots {
     const nodes = order(inv.nodes).map(n => n.node).filter(n => base.nodes.includes(n) || q.nodes.includes(n))
     const guests = [...new Set([...base.guests, ...q.guests])].sort((a, b) => a - b)
     const skipped = [...base.skipped, ...q.skipped.filter(x => !base.skipped.some(y => y.target === x.target))]
-    return { nodes, guests, skipped, never: base.never }
+    return withoutCovered(inv, { nodes, guests, skipped, never: base.never })
   }
 
   /** One look at home: carry on a run cut off by a restart, or start the window's run. */
@@ -151,7 +152,7 @@ export class AutoReboots {
     const inv = await svc.inventory(true)
     // One guest asked for by number: only it is considered, and only if the policy lets HyperProx reboot it.
     const only = opts.guest !== undefined ? { nodes: [], guests: [opts.guest] } : null
-    const t = rebootTargets(inv, load.policy, { nodes: true, guests: true, allNodes: !!opts.all && !only }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy, this.deps.hostname), only })
+    const t = withoutCovered(inv, rebootTargets(inv, load.policy, { nodes: true, guests: true, allNodes: !!opts.all && !only }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy, this.deps.hostname), only }))
     if (only && !t.guests.length) throw new JobStateError(`Guest ${opts.guest} is not asking for a reboot, or the policy keeps it from being rebooted by HyperProx.`)
     if (!t.nodes.length && !t.guests.length) {
       throw new JobStateError(t.skipped.length ? `Nothing can be rebooted: ${t.skipped.map(x => `${x.target} (${x.reason})`).join('; ')}` : 'Nothing needs a reboot.')
@@ -160,6 +161,35 @@ export class AutoReboots {
       kind: 'now', windowEnd: this.now() + s.window.hours * 3_600_000, quiet: s.quiet,
       nodes: t.nodes, guests: t.guests, skipped: t.skipped, forceNodes: !!opts.all, actor: opts.actor,
     })
+  }
+
+  /** The plan for "Restart everything that needs it", from what was last read. Reads no machine. */
+  async plan(clusterId: string): Promise<UpdatesRestartPlan> {
+    const svc = this.deps.service(clusterId)
+    if (svc.remote) throw new JobStateError(REMOTE_WHY)
+    const load = svc.loadPolicy()
+    const inv = svc.cached() ?? await svc.inventory(false)
+    return restartPlan(inv, load.policy, nodes => orderNodes(nodes, load.policy), selfVmidOf(inv, load.policy, this.deps.hostname))
+  }
+
+  /**
+   * "Restart everything that needs it": the plan above, run by the existing rolling-reboot engine now, or queued for the
+   * next quiet window (the engine's own queue: the window run restarts exactly these and is used up).
+   */
+  async restartAll(clusterId: string, opts: { when: 'now' | 'window'; actor?: string }) {
+    const svc = this.deps.service(clusterId)
+    const p = await this.plan(clusterId)
+    const nodes = p.nodes.map(n => n.node), guests = p.guests.map(g => g.vmid)
+    if (!nodes.length && !guests.length) {
+      throw new JobStateError(p.skipped.length ? `Nothing can be restarted: ${p.skipped.map(x => `${x.target} (${x.reason})`).join('; ')}` : 'Nothing needs a restart.')
+    }
+    if (opts.when === 'window') {
+      this.queueNext(clusterId, opts.actor ?? 'an admin', undefined, { nodes, guests })
+      await svc.store.audit('updates.reboots.queued', 'restart-all', { nodes, guests, by: opts.actor ?? 'an admin' })
+      return null
+    }
+    const s = settingsOf(this.deps.state.get(clusterId))
+    return svc.runner.startRebootRun({ kind: 'now', windowEnd: this.now() + s.window.hours * 3_600_000, quiet: s.quiet, nodes, guests, skipped: p.skipped, actor: opts.actor })
   }
 
   /** What the Automatic reboots card shows. Reads only what is cached and stored; never a machine. */

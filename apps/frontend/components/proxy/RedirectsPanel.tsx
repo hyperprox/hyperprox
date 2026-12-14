@@ -18,7 +18,8 @@ import { Panel, styles } from '@/components/visual/kit'
 import { Badge } from '@/components/proxy/HostCard'
 import { CODE_CHOICES, certWords, jobHeadline, jobIsOpen, readTarget, shortAddress, type RedirectJob, type RedirectView } from '@/lib/redirects-view'
 
-interface Plan { id: string; action: 'create' | 'delete'; instanceName: string; changes: string[]; consequences: string[]; warnings: string[]; resume: boolean; expiresAt: string }
+interface PlanCertificate { id: string; detail: string; offered: boolean; defaultOn: boolean; notes: string[] }
+interface Plan { id: string; action: 'create' | 'update' | 'delete'; certificate?: PlanCertificate; instanceName: string; changes: string[]; consequences: string[]; warnings: string[]; resume: boolean; expiresAt: string }
 export interface NpmInstance { id: string; name: string; kind: string }
 
 const INPUT = {
@@ -82,11 +83,17 @@ export function JobSteps({ job }: { job: RedirectJob }) {
   )
 }
 
-function RedirectForm({ instances, onClose, onPlan, initial }: {
+type FormInitial = { domain: string; targetUrl: string; httpCode: number; preservePath: boolean }
+/** An edit: the redirect's id, every name it answers for, whether it is on, and whether it has a certificate now. */
+type EditOf = { hostId: string; instanceId: string; enabled: boolean; ssl: boolean }
+
+function RedirectForm({ instances, onClose, onPlan, initial, edit }: {
   instances: NpmInstance[]; onClose: () => void; onPlan: (p: Plan, instanceId: string, body: Record<string, unknown>) => void
-  initial?: { domain: string; targetUrl: string; httpCode: number; preservePath: boolean }
+  initial?: FormInitial; edit?: EditOf
 }) {
-  const [instanceId, setInstanceId] = useState(instances[0]?.id ?? 'npm')
+  const [instanceId, setInstanceId] = useState(edit?.instanceId ?? instances[0]?.id ?? 'npm')
+  const [enabled, setEnabled] = useState(edit?.enabled ?? true)
+  const [ssl, setSsl] = useState(edit?.ssl ?? true)
   const [domain, setDomain] = useState(initial?.domain ?? '')
   const [targetUrl, setTargetUrl] = useState(initial?.targetUrl ?? '')
   const [httpCode, setHttpCode] = useState<number>(initial?.httpCode ?? 302)
@@ -99,22 +106,25 @@ function RedirectForm({ instances, onClose, onPlan, initial }: {
 
   const submit = async () => {
     setBusy(true); setError(null)
-    const redirect = { domain: domain.trim(), targetUrl: targetUrl.trim(), httpCode, preservePath }
+    const names = domain.split(/[\s,]+/).filter(Boolean)
+    const redirect: Record<string, unknown> = edit
+      ? { domains: names, targetUrl: targetUrl.trim(), httpCode, preservePath, enabled, ssl }
+      : { domain: domain.trim(), targetUrl: targetUrl.trim(), httpCode, preservePath }
     try {
-      const plan = await call<Plan>('/api/proxy/redirects/preview', { method: 'POST', body: JSON.stringify({ action: 'create', instanceId, redirect }) })
+      const plan = await call<Plan>('/api/proxy/redirects/preview', { method: 'POST', body: JSON.stringify(edit ? { action: 'update', instanceId, hostId: edit.hostId, redirect } : { action: 'create', instanceId, redirect }) })
       onPlan(plan, instanceId, redirect)
     } catch (e: any) { setError(failureText(e)) } finally { setBusy(false) }
   }
 
   return (
-    <Dialog title="New redirect" eyebrow="Nginx Proxy Manager" onClose={onClose}>
+    <Dialog title={edit ? 'Edit redirect' : 'New redirect'} eyebrow="Nginx Proxy Manager" onClose={onClose}>
       <div className="flex flex-col gap-4">
-        {instances.length > 1 && (
+        {!edit && instances.length > 1 && (
           <div><label style={LABEL} htmlFor="rd-inst">Proxy</label>
             <select id="rd-inst" value={instanceId} onChange={e => setInstanceId(e.target.value)} style={INPUT}>{instances.map(i => <option key={i.id} value={i.id}>{i.name}</option>)}</select></div>
         )}
         <div>
-          <label style={LABEL} htmlFor="rd-domain">Name to redirect</label>
+          <label style={LABEL} htmlFor="rd-domain">{edit ? 'Names to redirect (separate with commas)' : 'Name to redirect'}</label>
           <input id="rd-domain" value={domain} onChange={e => setDomain(e.target.value)} placeholder="go.example.com" style={INPUT} autoComplete="off" spellCheck={false} />
           <div className="text-xs mt-1" style={{ color: 'var(--text-dim)' }}>HyperProx makes its DNS record, so the name must be in a zone connected under Settings → DNS.</div>
         </div>
@@ -140,6 +150,18 @@ function RedirectForm({ instances, onClose, onPlan, initial }: {
             </label>
           </div>
         </div>
+        {edit && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center gap-2 cursor-pointer select-none" style={{ minHeight: 40 }}>
+              <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
+              <span className="text-sm" style={{ color: 'var(--text)' }}>{enabled ? 'On: it redirects' : 'Off: its names stop answering'}</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer select-none" style={{ minHeight: 40 }}>
+              <input type="checkbox" checked={ssl} onChange={e => setSsl(e.target.checked)} />
+              <span className="text-sm" style={{ color: 'var(--text)' }}>{ssl ? 'HTTPS: certificate, forced HTTPS, HSTS' : 'Plain HTTP, no certificate'}</span>
+            </label>
+          </div>
+        )}
         {keepClash && <div className="text-sm" role="alert" style={{ color: 'var(--warn-2)' }}>Keeping the visitor's path adds it after the target, so the target cannot have a path of its own. Turn that off, or remove the path from the target.</div>}
         {error && <div className="text-sm" role="alert" style={{ color: 'var(--crit-2)' }}>{error}</div>}
         <div className="flex justify-end gap-2">
@@ -155,18 +177,28 @@ function PlanDialog({ plan, onClose, onApplied, onBack }: {
   plan: Plan; onClose: () => void; onBack?: () => void
   onApplied: (r: { job?: RedirectJob; deleted?: boolean; message?: string }) => void
 }) {
+  const [withCert, setWithCert] = useState(!!plan.certificate?.defaultOn)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const del = plan.action === 'delete'
   const apply = async () => {
     setBusy(true); setError(null)
-    try { onApplied(await call(`/api/proxy/redirects/plans/${plan.id}/apply`, { method: 'POST' })) }
+    try { onApplied(await call(`/api/proxy/redirects/plans/${plan.id}/apply`, { method: 'POST', body: JSON.stringify(del ? { deleteCertificate: withCert && !!plan.certificate?.offered } : {}) })) }
     catch (e: any) { setError(failureText(e)); setBusy(false) }
   }
   return (
-    <Dialog title={del ? 'Remove this redirect?' : plan.resume ? 'Finish this redirect?' : 'Check before creating'} eyebrow={plan.instanceName} onClose={onClose}>
+    <Dialog title={del ? 'Remove this redirect?' : plan.action === 'update' ? 'Check before saving' : plan.resume ? 'Finish this redirect?' : 'Check before creating'} eyebrow={plan.instanceName} onClose={onClose}>
       <div style={LABEL}>What changes</div><List items={plan.changes} color="var(--accent)" />
       <div style={LABEL}>What that means</div><List items={plan.consequences} color="var(--warn-2)" />
+      {del && plan.certificate && (
+        <div className="mb-4">
+          <div style={LABEL}>Its certificate</div>
+          <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--text)' }}>
+            <input type="checkbox" className="mt-1" checked={withCert && plan.certificate.offered} disabled={!plan.certificate.offered} onChange={e => setWithCert(e.target.checked)} />
+            <span>Also remove {plan.certificate.detail}<span className="block text-xs" style={{ color: 'var(--text-dim)' }}>{plan.certificate.notes.join(' ')}</span></span>
+          </label>
+        </div>
+      )}
       {plan.warnings.length > 0 && <><div style={LABEL}>Worth knowing</div><List items={plan.warnings} color="var(--violet-2)" /></>}
       <div className="text-xs mb-4" style={{ color: 'var(--text-dim)' }}>Held by HyperProx until {new Date(plan.expiresAt).toLocaleTimeString()}. If NPM changes before you confirm, nothing is done.</div>
       {error && <div className="text-sm mb-3" role="alert" style={{ color: 'var(--crit-2)' }}>{error} <span style={{ color: 'var(--text-dim)' }}>Close this and check it again to get a fresh preview.</span></div>}
@@ -174,7 +206,7 @@ function PlanDialog({ plan, onClose, onApplied, onBack }: {
         {onBack && <button onClick={onBack} style={BTN_SECONDARY}>Back</button>}
         <button onClick={onClose} style={BTN_SECONDARY}>Cancel</button>
         <button onClick={apply} disabled={busy} style={{ ...BTN_PRIMARY, background: del ? 'var(--crit-2)' : 'var(--accent)', opacity: busy ? 0.6 : 1 }}>
-          {busy ? 'Working…' : del ? 'Remove redirect' : plan.resume ? 'Finish redirect' : 'Create redirect'}
+          {busy ? 'Working…' : del ? 'Remove redirect' : plan.action === 'update' ? 'Save changes' : plan.resume ? 'Finish redirect' : 'Create redirect'}
         </button>
       </div>
     </Dialog>
@@ -203,8 +235,8 @@ function ProgressDialog({ job, onClose, onRetry }: { job: RedirectJob; onClose: 
 export function RedirectsPanel({ instances, admin }: { instances: NpmInstance[]; admin: boolean }) {
   const [rows, setRows] = useState<RedirectView[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [form, setForm] = useState<{ initial?: { domain: string; targetUrl: string; httpCode: number; preservePath: boolean } } | null>(null)
-  const [plan, setPlan] = useState<{ plan: Plan; redirect?: Record<string, unknown> } | null>(null)
+  const [form, setForm] = useState<{ initial?: FormInitial; edit?: EditOf } | null>(null)
+  const [plan, setPlan] = useState<{ plan: Plan; redirect?: Record<string, unknown>; hostId?: string } | null>(null)
   const [job, setJob] = useState<RedirectJob | null>(null)
   const [showJob, setShowJob] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -244,10 +276,14 @@ export function RedirectsPanel({ instances, admin }: { instances: NpmInstance[];
     try { setPlan({ plan: await call<Plan>('/api/proxy/redirects/preview', { method: 'POST', body: JSON.stringify({ action: 'delete', instanceId: r.instanceId, hostId: r.id }) }) }) }
     catch (e: any) { setNotice(failureText(e)) }
   }
+  const editRow = (r: RedirectView) => {
+    setNotice(null); setDone(null)
+    setForm({ initial: { domain: r.domains.join(', '), targetUrl: r.target, httpCode: r.httpCode, preservePath: r.preservePath }, edit: { hostId: r.id, instanceId: r.instanceId, enabled: r.enabled, ssl: r.tls.kind === 'certificate' } })
+  }
   const retry = () => {
     const r = lastRedirect.current as any
     setShowJob(false)
-    setForm({ initial: r ? { domain: r.domain, targetUrl: r.targetUrl, httpCode: r.httpCode, preservePath: r.preservePath } : undefined })
+    setForm({ initial: r ? { domain: r.domain ?? (r.domains ?? []).join(', '), targetUrl: r.targetUrl, httpCode: r.httpCode, preservePath: r.preservePath } : undefined })
   }
 
   return (
@@ -279,7 +315,8 @@ export function RedirectsPanel({ instances, admin }: { instances: NpmInstance[];
                   <Badge label={c.text.toUpperCase()} color={c.tone === 'good' ? 'var(--good)' : c.tone === 'bad' ? 'var(--crit-2)' : 'var(--warn-2)'} />
                   {!r.enabled && <Badge label="OFF" color="var(--text-dim)" />}
                   {r.online === false && <Badge label="NOT ANSWERING" color="var(--warn-2)" title={r.error ?? undefined} />}
-                  <button onClick={() => remove(r)} className="text-xs px-2 py-1 rounded ml-auto" style={{ color: 'var(--crit-2)', border: '1px solid var(--border-strong)' }} aria-label={`Remove the redirect ${r.domains[0]}`}>Remove</button>
+                  <button onClick={() => editRow(r)} className="text-xs px-2 py-1 rounded ml-auto" style={{ color: 'var(--text-soft)', border: '1px solid var(--border-strong)' }} aria-label={`Edit the redirect ${r.domains[0]}`}>Edit</button>
+                  <button onClick={() => remove(r)} className="text-xs px-2 py-1 rounded" style={{ color: 'var(--crit-2)', border: '1px solid var(--border-strong)' }} aria-label={`Remove the redirect ${r.domains[0]}`}>Remove</button>
                 </div>
                 <div className="font-mono text-xs mt-2 break-all" style={{ color: 'var(--text-soft)' }} title={r.target}>→ {shortAddress(r.target, 160)}</div>
               </li>
@@ -288,10 +325,10 @@ export function RedirectsPanel({ instances, admin }: { instances: NpmInstance[];
         </ul>
       )}
 
-      {form && <RedirectForm instances={instances} initial={form.initial} onClose={() => setForm(null)}
-        onPlan={(p, _i, redirect) => { lastRedirect.current = redirect; setForm(null); setPlan({ plan: p, redirect }) }} />}
+      {form && <RedirectForm instances={instances} initial={form.initial} edit={form.edit} onClose={() => setForm(null)}
+        onPlan={(p, _i, redirect) => { lastRedirect.current = redirect; setForm(null); setPlan({ plan: p, redirect, hostId: form?.edit?.hostId }) }} />}
       {plan && <PlanDialog plan={plan.plan} onClose={() => setPlan(null)}
-        onBack={plan.redirect ? () => { const r = plan.redirect as any; setPlan(null); setForm({ initial: { domain: r.domain, targetUrl: r.targetUrl, httpCode: r.httpCode, preservePath: r.preservePath } }) } : undefined}
+        onBack={plan.redirect ? () => { const r = plan.redirect as any; const edit = plan.plan.action === 'update' ? { hostId: plan.hostId!, instanceId: instanceId!, enabled: r.enabled, ssl: r.ssl } : undefined; setPlan(null); setForm({ initial: { domain: r.domains ? r.domains.join(', ') : r.domain, targetUrl: r.targetUrl, httpCode: r.httpCode, preservePath: r.preservePath }, edit }) } : undefined}
         onApplied={r => {
           const wasDelete = plan.plan.action === 'delete'
           setPlan(null)

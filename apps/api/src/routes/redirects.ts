@@ -64,13 +64,14 @@ export function buildRedirectRoutes(deps: { service?: () => RedirectService } = 
       wrap(r, async () => ({ redirects: await (await svc()).list(q.query.instanceId || LEGACY_NPM_ID) })))
 
     // POST /api/proxy/redirects/preview — { action: 'create', instanceId?, redirect: { domain, targetUrl, httpCode?, preservePath? } }
+    //                                  or { action: 'update', instanceId?, hostId, redirect: { domains[], targetUrl, httpCode?, preservePath?, enabled?, ssl? } }
     //                                  or { action: 'delete', instanceId?, hostId }
     fastify.post<{ Body: any }>('/preview', async (q, r) =>
       wrap(r, async () => (await svc()).preview((q.body ?? {}) as any, contextActor())))
 
-    // POST /api/proxy/redirects/plans/:planId/apply — a create answers with the job to poll; a delete answers when done
-    fastify.post<{ Params: { planId: string } }>('/plans/:planId/apply', async (q, r) =>
-      wrap(r, async () => (await svc()).apply(q.params.planId, contextActor())))
+    // POST /api/proxy/redirects/plans/:planId/apply — a create or an edit answers with the job to poll; a delete answers when done
+    fastify.post<{ Params: { planId: string }; Body: { deleteCertificate?: unknown } }>('/plans/:planId/apply', async (q, r) =>
+      wrap(r, async () => (await svc()).apply(q.params.planId, contextActor(), { deleteCertificate: (q.body as any)?.deleteCertificate === true })))
 
     // GET /api/proxy/redirects/jobs/:jobId — the create's steps so far
     fastify.get<{ Params: { jobId: string } }>('/jobs/:jobId', async (q, r) =>

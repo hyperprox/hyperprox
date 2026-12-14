@@ -498,7 +498,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       } catch (e) { return e instanceof ReadTimeoutError ? sendRefusal(reply, 504, 'read_timeout', e.message) : sendError(reply, e) }
     })
 
-    fastify.post<{ Body: { mode?: string; scope?: string; approve?: unknown; select?: unknown; autoReboot?: unknown; planHash?: unknown } }>('/jobs', async (req, reply) => {
+    fastify.post<{ Body: { mode?: string; scope?: string; approve?: unknown; select?: unknown; autoReboot?: unknown; restartGuests?: unknown; planHash?: unknown } }>('/jobs', async (req, reply) => {
       const mode = req.body?.mode
       if (mode !== 'run' && mode !== 'dry-run') return sendRefusal(reply, 400, 'invalid_request', "mode must be 'run' or 'dry-run'")
       const scope = req.body?.scope ?? 'all'
@@ -516,6 +516,10 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       const hash = req.body?.planHash
       if (hash !== undefined && (typeof hash !== 'string' || !PLAN_HASH.test(hash) || mode !== 'run' || !select)) return sendRefusal(reply, 400, 'invalid_request', 'planHash is the hash /preview returned, for a run of chosen machines')
       const s = svc()
+      // "Restart guests that need it when their update finishes": a run only, home only.
+      const restartGuests = req.body?.restartGuests
+      if (restartGuests !== undefined && typeof restartGuests !== 'boolean') return sendRefusal(reply, 400, 'invalid_request', 'restartGuests is true or false')
+      if (restartGuests && (mode !== 'run' || s.remote)) return sendRefusal(reply, 400, 'invalid_request', s.remote ? 'HyperProx does not restart the guests of a remote cluster on its own.' : 'Only a real run can restart guests.')
       // Pressing Update twice (or from two tabs) joins the job already running instead of queueing or refusing a second one.
       if (mode === 'run') {
         const active = await s.store.activeJob().catch(() => null)
@@ -549,7 +553,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
             : null
           rt.reboots.queueNext(s.ref.id, req.session?.email ?? 'an admin', jobId, only)
         } : undefined
-        const job = await s.runner.start(mode, 'manual', req.session?.email, scope, approve as string[], select, { planHash: hash as string | undefined, onRunning })
+        const job = await s.runner.start(mode, 'manual', req.session?.email, scope, approve as string[], select, { planHash: hash as string | undefined, onRunning, ...(restartGuests ? { restartGuests: true } : {}) })
         // Somebody is updating by hand now: the unlock screen no longer needs to say an automatic install was skipped.
         if (mode === 'run' && !s.remote) { try { clearSkippedNotice(rt.autoRun) } catch { /* a notice that could not be cleared is harmless */ } }
         return reply.status(201).send({ job: jobView(job, await s.store.getSteps(job.id)) })
@@ -688,6 +692,23 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       try {
         const job = await rt.reboots.rebootNow(s.ref.id, { all: all === true, actor: req.session?.email, ...(guest !== undefined ? { guest: guest as number } : {}) })
         return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
+      } catch (e) { return sendError(reply, e) }
+    })
+
+    // "Restart everything that needs it": the plan (read-only), then one confirmed start, now or in the next quiet window.
+    fastify.get('/reboots/plan', async (_req, reply) => {
+      try { return await rt.reboots.plan(svc().ref.id) } catch (e) { return sendError(reply, e) }
+    })
+    fastify.post<{ Body: { when?: unknown } }>('/reboots/all', async (req, reply) => {
+      const when = req.body?.when
+      if (when !== 'now' && when !== 'window') return sendRefusal(reply, 400, 'invalid_request', "when is 'now' or 'window'")
+      const s = svc()
+      if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not reboot the nodes of a remote cluster on its own.')
+      if (!(await confirmed(req, reply))) return reply
+      if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
+      try {
+        const job = await rt.reboots.restartAll(s.ref.id, { when, actor: req.session?.email })
+        return reply.status(job ? 202 : 200).send(job ? { job: jobView(job, await s.store.getSteps(job.id)) } : { queued: true })
       } catch (e) { return sendError(reply, e) }
     })
 

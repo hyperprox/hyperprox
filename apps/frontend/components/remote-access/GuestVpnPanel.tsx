@@ -79,7 +79,7 @@ export function GuestVpnPanel({ type, vmid, name, admin, source = vpnStatusSourc
               <span className="font-semibold" style={{ color: 'var(--text-bright)' }}>{LABEL[p]}</span>
               <Badge tone={c.state === 'connected' ? 'good' : c.state === 'not-installed' || c.state === 'unconfigured' || c.state === 'unchecked' || c.state === 'excluded' ? 'muted' : 'warn'}>{c.state}</Badge>
               {c.expiryWarning && <Badge tone="warn">key expires soon</Badge>}
-              {c.found && !c.installed && <Badge tone="accent" title="On this machine, but not installed by HyperProx">found, not managed by HyperProx</Badge>}
+              {c.found && !c.installed && <Badge tone="accent" title="On this machine, but not installed by HyperProx">found, installed by someone else</Badge>}
               {st.self && <Badge tone="accent" title="HyperProx runs here; shown read-only">this HyperProx</Badge>}
             </div>
             {c.text && c.text !== 'not installed' && <div className="mt-1 text-xs" style={{ color: 'var(--text-soft)' }}>{c.text}</div>}

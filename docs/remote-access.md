@@ -216,7 +216,7 @@ it shows what is already known. Each machine shows its real state, for example *
 connected as web.example.ts.net (100.64.0.5)*, *installed, signed out* or *not installed*. The guest VPN
 tab shows the same.
 
-A client HyperProx did not install shows as **found, not managed by HyperProx**. **Manage it here**
+A client HyperProx did not install shows as **found, installed by someone else**. **Manage it here**
 adopts it with the adopt flow above, node-lock rules included. On a node that does not meet the locks,
 **Manage + apply node locks** applies them first, as a guarded change. Without an API key, the client is
 recorded from the machine, and the job says the provider API does not know it yet.

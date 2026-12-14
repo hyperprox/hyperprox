@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   UpdatesInventory, UpdatesJob, UpdatesNode, UpdatesPlan, UpdatesPolicyStatus, UpdatesWsPayload, UpdatesScope,
-  UpdatesCheckStatus, UpdatesRebootPreview, UpdatesTargetTree, UpdatesRebootStatus, UpdatesRebootSettings } from '@hyperprox/types'
+  UpdatesCheckStatus, UpdatesRebootPreview, UpdatesTargetTree, UpdatesRebootStatus, UpdatesRebootSettings, UpdatesRestartPlan } from '@hyperprox/types'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson, atLeast, type ApiResult } from '@/lib/api'
 import { apiRead, isReading, isTransient } from '@/lib/updates-read'
@@ -14,7 +14,7 @@ import { PolicyStrip } from '@/components/updates/PolicyStrip'
 import { NodeDetails } from '@/components/updates/NodeRows'
 import { GuestDetails } from '@/components/updates/GuestRows'
 import { MachineList } from '@/components/updates/MachineList'
-import { AfterRunCard, RestartCard, RunBar, StatusTop } from '@/components/updates/UpdatesTop'
+import { AfterRunCard, RestartCard, RestartPlanView, RunBar, StatusTop } from '@/components/updates/UpdatesTop'
 import { PolicyEditor } from '@/components/updates/PolicyEditor'
 import { ScheduleCard } from '@/components/updates/ScheduleCard'
 import { PlanList } from '@/components/updates/PlanList'
@@ -92,6 +92,13 @@ export default function UpdatesPage() {
   const [rebootNext, setRebootNext] = useState(false)
   // The simple view: what "Update now" is doing, its one confirmation, the automatic-install switch, and Advanced.
   const [phase, setPhase] = useState<string | null>(null)
+  // The update's own option: restart a guest right after its update when it says it needs one (on for guests by default).
+  const [restartOpt, setRestartOpt] = useState(true)
+  const restartOptRef = useRef(true)
+  restartOptRef.current = restartOpt
+  // "Restart everything that needs it": the plan the server worked out, shown before anything happens.
+  const [restartPlan, setRestartPlan] = useState<UpdatesRestartPlan | null>(null)
+  const [restartWhen, setRestartWhen] = useState<'now' | 'window'>('now')
   const [simpleConfirm, setSimpleConfirm] = useState<{ ids: string[]; plan: UpdatesPlan; planHash: string } | null>(null)
   const freshTree = useRef<UpdatesTargetTree | null>(null)
   const confirmAnswer = useRef<((yes: boolean) => void) | null>(null)
@@ -537,7 +544,7 @@ export default function UpdatesPage() {
     const yes = await new Promise<boolean>(res => { confirmAnswer.current = res; setSimpleConfirm({ ids, plan, planHash: plan.planHash! }) })
     if (!yes) return
     setBusy(true)
-    const r = await apiJson<{ job: UpdatesJob }>('/api/updates/jobs', 'POST', { mode: 'run', select: ids, approve, planHash: plan.planHash, ...(!remote ? { autoReboot: true } : {}) }, IN_PAGE)
+    const r = await apiJson<{ job: UpdatesJob }>('/api/updates/jobs', 'POST', { mode: 'run', select: ids, approve, planHash: plan.planHash, ...(!remote ? { autoReboot: true, ...(restartOptRef.current ? { restartGuests: true } : {}) } : {}) }, IN_PAGE)
     setBusy(false)
     if (!r.ok || !r.body?.job) { if (!adoptConflict(r)) setNotice({ tone: 'crit', text: plainRefusal(r, 'start the update') }); return }
     setChosen(new Set()); setPickedKeys(new Set()); setChoosing(false); setStopping(false); setLogs([]); setActive(r.body.job); loadReboots(); void loadAuto()
@@ -554,6 +561,21 @@ export default function UpdatesPage() {
   const runPicked = () => void confirmAndStart(idsFor(pickedKeys))
   const togglePicked = (key: string) => setPickedKeys(p => { const n = new Set(p); if (n.has(key)) n.delete(key); else n.add(key); return n })
   const stopAfter = async () => { setStopping(true); await jobAction('cancel') }
+  const openRestartAll = async () => {
+    setNotice(null)
+    const r = await apiJson<UpdatesRestartPlan>('/api/updates/reboots/plan')
+    if (!r.ok || !r.body) { setNotice({ tone: 'crit', text: apiError(r, 'the restart plan') }); return }
+    setRestartWhen('now'); setRestartPlan(r.body)
+  }
+  const runRestartAll = async () => {
+    const when = restartWhen
+    setRestartPlan(null); setBusy(true); setNotice(null)
+    const r = await apiJson<{ job?: UpdatesJob; queued?: boolean }>('/api/updates/reboots/all', 'POST', { when }, IN_PAGE)
+    setBusy(false)
+    if (!r.ok) { if (!adoptConflict(r)) setNotice({ tone: 'crit', text: apiError(r, 'the restart') }); return }
+    if (r.body?.job) { setLogs([]); setActive(r.body.job) } else setNotice({ tone: 'info', text: 'Queued: everything that needs it restarts in the next quiet window.' })
+    loadReboots()
+  }
   const answerSimple = (yes: boolean) => { const f = confirmAnswer.current; confirmAnswer.current = null; setSimpleConfirm(null); f?.(yes) }
   const toggleAuto = async (on: boolean) => {
     setBusy(true); setNotice(null)
@@ -695,7 +717,7 @@ export default function UpdatesPage() {
       )}
       <RestartCard machines={restarts} reboots={reboots} canAct={canReboot} windowText={reboots?.available ? windowText(reboots.settings.window) : null}
         onRestartNode={m => m.node_ && void openReboot(m.node_)} onRestartGuest={m => m.vmid !== undefined && void rebootGuest(m.vmid)}
-        onRestartAllNodes={() => void rebootNow(false)} onTurnOn={what => void saveReboots({ [what]: true } as Partial<UpdatesRebootSettings>)} />
+        onRestartEverything={() => void openRestartAll()} onRestartAllNodes={() => void rebootNow(false)} onTurnOn={what => void saveReboots({ [what]: true } as Partial<UpdatesRebootSettings>)} />
 
       <Panel title="Machines" tag={tag} edge={edge}>
         {errs.inv && !inv ? null
@@ -806,12 +828,36 @@ export default function UpdatesPage() {
         </ConfirmDialog>
       )}
 
+      {restartPlan && (
+        <ConfirmDialog title="Restart everything that needs it?" onClose={() => setRestartPlan(null)}>
+          <div>{tag}</div>
+          <RestartPlanView plan={restartPlan} />
+          <fieldset className="space-y-1 text-sm" style={{ color: 'var(--text-soft)' }}>
+            <label className="flex items-center gap-2"><input type="radio" name="restart-when" checked={restartWhen === 'now'} onChange={() => setRestartWhen('now')} /> Now</label>
+            <label className="flex items-center gap-2"><input type="radio" name="restart-when" checked={restartWhen === 'window'} onChange={() => setRestartWhen('window')} /> At the next quiet window{reboots?.available ? ` (${windowText(reboots.settings.window)})` : ''}</label>
+          </fieldset>
+          <div className="flex justify-end gap-2">
+            <Btn kind="primary" onClick={() => void runRestartAll()} disabled={!restartPlan.nodes.length && !restartPlan.guests.length}>{restartWhen === 'now' ? 'Restart now' : 'Restart in the quiet window'}</Btn>
+            <Btn onClick={() => setRestartPlan(null)}>Cancel</Btn>
+          </div>
+        </ConfirmDialog>
+      )}
+
       {simpleConfirm && (
         <ConfirmDialog title="Update now?" onClose={() => answerSimple(false)}>
           <div>{tag}</div>
           <p className="text-sm" style={{ color: 'var(--text-soft)' }}>
             {confirmSentence({ facts: planFacts(simpleConfirm.plan, t => { const g = (freshTree.current ?? tree)?.targets.find(x => String(x.vmid) === t); return g ? g.label : t }), remote, reboots })}
           </p>
+          {!remote && (
+            <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
+              <input type="checkbox" className="mt-1" checked={restartOpt} onChange={e => setRestartOpt(e.target.checked)} />
+              <span>
+                <span style={{ color: 'var(--text-bright)' }}>Restart guests that need it when their update finishes</span>
+                <span className="block text-xs" style={{ color: 'var(--text-muted)' }}>One at a time per node, and the row is done only when the guest answers again. Not HyperProx's own guest, and not one your policy says never to restart; anything left out goes in the restart list. Nodes are not restarted by this: they stay with the planned node restart.</span>
+              </span>
+            </label>
+          )}
           <div className="flex justify-end gap-2">
             <Btn kind="primary" onClick={() => answerSimple(true)}>Update now</Btn>
             <Btn onClick={() => answerSimple(false)}>Cancel</Btn>

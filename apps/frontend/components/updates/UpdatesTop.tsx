@@ -6,7 +6,7 @@
 
 import type { ReactNode } from 'react'
 import Link from 'next/link'
-import type { UpdatesRebootStatus } from '@hyperprox/types'
+import type { UpdatesRebootStatus, UpdatesRestartPlan } from '@hyperprox/types'
 import { Btn, Notice } from './ui'
 import type { AfterRun, Machine, RunBar as RunBarModel } from '@/lib/updates-machines'
 
@@ -102,12 +102,13 @@ export function AfterRunCard({ after, remaining, canContinue, onContinue, lead }
 }
 
 /** Machines that need a restart. "Restart now" uses the same safe path as every reboot; the quiet window is the Automatic reboots feature. */
-export function RestartCard({ machines, reboots, canAct, onRestartNode, onRestartGuest, onRestartAllNodes, onTurnOn, windowText }: {
+export function RestartCard({ machines, reboots, canAct, onRestartNode, onRestartGuest, onRestartEverything, onRestartAllNodes, onTurnOn, windowText }: {
   machines: Machine[]
   reboots: UpdatesRebootStatus | null
   canAct: boolean
   onRestartNode: (m: Machine) => void
   onRestartGuest: (m: Machine) => void
+  onRestartEverything: () => void
   onRestartAllNodes: () => void
   onTurnOn: (what: 'nodes' | 'guests') => void
   windowText: string | null
@@ -120,6 +121,7 @@ export function RestartCard({ machines, reboots, canAct, onRestartNode, onRestar
   return (
     <section aria-label="Restart needed" className="space-y-2 rounded-xl border p-3" style={{ background: 'var(--surface-raised)', borderColor: 'var(--warn)' }}>
       <h3 className="font-display text-base font-semibold" style={{ color: 'var(--text-bright)' }}>{machines.length === 1 ? '1 machine needs a restart' : `${machines.length} machines need a restart`}</h3>
+      <button type="button" disabled={!canAct} onClick={onRestartEverything} className="w-full rounded-lg px-4 py-3 font-display text-lg font-semibold disabled:opacity-50" style={{ background: 'var(--accent)', color: 'var(--accent-ink)' }}>Restart everything that needs it</button>
       <ul className="space-y-1">
         {machines.map(m => (
           <li key={m.key} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
@@ -138,6 +140,34 @@ export function RestartCard({ machines, reboots, canAct, onRestartNode, onRestar
           : <Btn small disabled={!canAct} onClick={() => onTurnOn('guests')}>Restart guests at the next quiet window</Btn>)}
       </div>
     </section>
+  )
+}
+
+/** The plan, per node: what reboots (and which guests that restarts), what is restarted on its own, the order and a rough time. */
+export function RestartPlanView({ plan }: { plan: UpdatesRestartPlan }) {
+  const mins = plan.minutes < 2 ? 'about a minute' : `about ${plan.minutes} minutes`
+  return (
+    <div className="space-y-2 text-sm" style={{ color: 'var(--text-soft)' }}>
+      <ol className="space-y-2" aria-label="Restart order">
+        {plan.nodes.map((n, i) => (
+          <li key={n.node}>
+            <span style={{ color: 'var(--text-bright)' }}>{i + 1}. Reboot node {n.node}</span>{n.self ? ' (runs HyperProx, last)' : ''}
+            <span className="block text-xs" style={{ color: 'var(--text-muted)' }}>{n.why}. Its guests move or stop first, HA keeps them running where it can.</span>
+            {n.withGuests.length > 0 && <span className="block text-xs" style={{ overflowWrap: 'anywhere' }}>restarted with {n.node}: {n.withGuests.map(g => g.name).join(', ')}</span>}
+          </li>
+        ))}
+        {plan.guests.length > 0 && (
+          <li>
+            <span style={{ color: 'var(--text-bright)' }}>{plan.nodes.length + 1}. Restart {plan.guests.length === 1 ? '1 guest' : `${plan.guests.length} guests`}, one at a time</span>
+            <span className="block text-xs" style={{ overflowWrap: 'anywhere' }}>{plan.guests.map(g => `${g.name} on ${g.node}${g.ha ? ' (through HA)' : ''}`).join(', ')}</span>
+          </li>
+        )}
+      </ol>
+      {!plan.nodes.length && !plan.guests.length && <p>Nothing can be restarted on its own.</p>}
+      {plan.selfNote && <p style={{ color: 'var(--warn)' }}>{plan.selfNote}</p>}
+      {plan.skipped.length > 0 && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Left out: {plan.skipped.map(x => `${x.target} (${x.reason})`).join('; ')}</p>}
+      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Nodes go one at a time, each waiting for Ceph and HA to settle before the next. Roughly {mins} in all.</p>
+    </div>
   )
 }
 

@@ -20,6 +20,7 @@ import type { NPMCertificate, NPMClient, NPMRedirectionHost, NPMRedirectionHostI
 import { checkHostname } from './proxy/spec'
 import { ProxyRefusal } from './proxy/types'
 import { zoneFor } from './dns-zones'
+import { npmCertificateUsers } from './npm-cert-users'
 import { auditBy } from './http/request-actor'
 
 export const REDIRECT_CODES = [301, 302, 307, 308] as const
@@ -97,6 +98,28 @@ export function parseRedirectSpec(body: any): RedirectSpec {
   return { domain, ...t, httpCode: code as RedirectCode, preservePath }
 }
 
+/** A change to an existing redirect: every name it answers for, where it goes, whether it is on, and whether it is served over HTTPS. */
+export interface RedirectUpdate extends RedirectSpec {
+  domains: string[]
+  enabled: boolean
+  /** true: a certificate for all the names, HTTPS forced, HSTS. false: plain HTTP, no certificate. undefined: as it is now. */
+  ssl:     boolean | undefined
+}
+
+/** Coerce and check an edit. The same rules as a new redirect, for every name. */
+export function parseRedirectUpdate(body: any): RedirectUpdate {
+  if (!body || typeof body !== 'object') throw new ProxyRefusal('The redirect is missing.', 400)
+  const raw: unknown[] = Array.isArray(body.domains) ? body.domains : [body.domain]
+  if (!raw.length || raw.length > 20) throw new ProxyRefusal('Give between one and twenty names for the redirect.', 400)
+  const domains = [...new Set(raw.map(d => checkHostname(d)))]
+  const first = parseRedirectSpec({ ...body, domain: domains[0] })
+  const self = domains.find(d => first.forwardHost.toLowerCase().replace(/:\d+$/, '') === d)
+  if (self) throw new ProxyRefusal(`${self} would redirect to itself.`, 400)
+  if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new ProxyRefusal('enabled is true or false.', 400)
+  if (body.ssl !== undefined && typeof body.ssl !== 'boolean') throw new ProxyRefusal('ssl is true or false.', 400)
+  return { ...first, domains, enabled: body.enabled !== false, ssl: body.ssl }
+}
+
 /** A stored forward_domain_name back into host and path. */
 export function splitForwardName(name: string): { forwardHost: string; path: string } {
   const i = name.search(/[/?#]/)
@@ -107,7 +130,7 @@ export const targetOf = (s: { forwardScheme: string; forwardDomainName: string }
 
 // --- the pieces a redirect needs, as small interfaces so tests give them fakes -----------------------------------
 
-export type RedirectNpm = Pick<NPMClient, 'getRedirectionHosts' | 'createRedirectionHost' | 'updateRedirectionHost' | 'deleteRedirectionHost' | 'getCertificates' | 'requestCertificate' | 'getProxyHosts'>
+export type RedirectNpm = Pick<NPMClient, 'getRedirectionHosts' | 'createRedirectionHost' | 'updateRedirectionHost' | 'deleteRedirectionHost' | 'getCertificates' | 'requestCertificate' | 'getProxyHosts' | 'getDeadHosts' | 'getStreams' | 'deleteCertificate'>
 export interface RedirectDns {
   getDomains(): Promise<Array<{ domain: string; status?: string }>>
   getRecords(zone: string): Promise<Array<{ type?: string; name?: string; data?: string; proxied?: boolean }>>
@@ -136,17 +159,32 @@ export interface JobStep { id: StepId; label: string; state: StepState; detail: 
 export interface RedirectJob {
   id: string; planId: string; domain: string; target: string
   state: 'running' | 'done' | 'failed'
+  /** An edit of an existing redirect (a failed one leaves what NPM holds, not something to create again). */
+  kind?: 'update'
   steps: JobStep[]
   message: string
   hostId: string | null
   startedAt: string; finishedAt: string | null
 }
 
+export interface DeleteCertificate {
+  id: string; detail: string
+  /** Shown as a tick the person can use. */
+  offered: boolean
+  /** Ticked from the start: nothing else uses it, and HyperProx requested it. */
+  defaultOn: boolean
+  /** Why it is kept, or what ticking it does. */
+  notes: string[]
+}
+
 export interface RedirectPlan {
-  id: string; action: 'create' | 'delete'
+  id: string; action: 'create' | 'delete' | 'update'
   instanceId: string; instanceName: string
   hostId: string | null
+  /** A delete: the redirect's certificate, offered as a second tick when nothing else uses it. */
+  certificate?: DeleteCertificate
   spec: RedirectSpec | null
+  update?: RedirectUpdate
   /** A create that finishes a redirect which already exists (an earlier run stopped part-way). */
   resume: boolean
   changes: string[]; consequences: string[]; warnings: string[]
@@ -217,12 +255,14 @@ export class RedirectService {
   async preview(req: { action?: unknown; instanceId?: unknown; hostId?: unknown; redirect?: unknown }, actor: Actor): Promise<RedirectPlan> {
     this.sweep()
     const action = req.action
-    if (action !== 'create' && action !== 'delete') throw new ProxyRefusal('The action is create or delete.', 400)
+    if (action !== 'create' && action !== 'delete' && action !== 'update') throw new ProxyRefusal('The action is create, update or delete.', 400)
     const inst = await this.d.npm(typeof req.instanceId === 'string' && req.instanceId ? req.instanceId : DEFAULT_INSTANCE)
     const label = `Nginx Proxy Manager "${inst.name}"`
     const changes: string[] = [], consequences: string[] = [], warnings: string[] = []
     const redirects = await inst.client.getRedirectionHosts()
     let spec: RedirectSpec | null = null
+    let update: RedirectUpdate | undefined
+    let certificate: DeleteCertificate | undefined
     let hostId: string | null = null
     let resume = false
 
@@ -231,8 +271,51 @@ export class RedirectService {
       if (!h) throw new ProxyRefusal(`${label} has no redirect "${String(req.hostId ?? '').slice(0, 40)}".`, 404)
       hostId = String(h.id)
       changes.push(`Remove the redirect ${h.domain_names.join(', ')} from ${label}`)
-      consequences.push(`${h.domain_names.join(', ')} stop${h.domain_names.length === 1 ? 's' : ''} redirecting. The DNS record and the certificate are left as they are, so the name keeps pointing here.`)
+      certificate = await this.certificateOffer(inst, h)
+      consequences.push(`${h.domain_names.join(', ')} stop${h.domain_names.length === 1 ? 's' : ''} redirecting. The DNS record ${certificate?.offered ? 'is' : 'and the certificate are'} left as ${certificate?.offered ? 'it is' : 'they are'}, so the name keeps pointing here.`)
       consequences.push('This cannot be undone; the redirect would have to be created again.')
+    } else if (action === 'update') {
+      const h = redirects.find(r => String(r.id) === String(req.hostId))
+      if (!h) throw new ProxyRefusal(`${label} has no redirect "${String(req.hostId ?? '').slice(0, 40)}".`, 404)
+      hostId = String(h.id)
+      update = parseRedirectUpdate(req.redirect)
+      const proxies = await inst.client.getProxyHosts().catch(() => [])
+      for (const d of update.domains) {
+        const other = redirects.find(r => String(r.id) !== hostId && r.domain_names.includes(d))
+        if (other) throw new ProxyRefusal(`${d} is already redirected on ${label} (redirect ${other.id}).`, 409)
+        const proxy = proxies.find(p => p.domain_names.includes(d))
+        if (proxy) throw new ProxyRefusal(`${d} is already served by a proxy host on ${label} (${proxy.id}).`, 409)
+      }
+      const added = update.domains.filter(d => !h.domain_names.includes(d))
+      const removed = h.domain_names.filter(d => !update!.domains.includes(d))
+      const hadCert = typeof h.certificate_id === 'number' && h.certificate_id > 0
+      const wantSsl = update.ssl ?? hadCert
+      if (added.length) {
+        const dns = await this.d.dns()
+        if (!dns) throw new ProxyRefusal('DNS is not set up in HyperProx. Connect a DNS provider under Settings first: a new name needs a DNS record.', 409)
+        const zones = ((await dns.getDomains()) ?? []).map(x => x.domain).filter(Boolean)
+        const wan = await this.d.wanIp()
+        for (const d of added) {
+          const z = zoneFor(d, zones)
+          if (!z) throw new ProxyRefusal(`${d} is in no DNS zone HyperProx manages.`, 400)
+          if (z.name === '@') throw new ProxyRefusal(`${d} is the main address of ${z.zone}; HyperProx will not replace it.`, 400)
+          const rec = ((await dns.getRecords(z.zone)) ?? []).find(r => ['A', 'AAAA', 'CNAME'].includes(String(r?.type)) && String(r?.name ?? '').toLowerCase() === z.name)
+          if (rec && !(rec.type === 'A' && rec.data === wan))
+            throw new ProxyRefusal(`${d} already has a DNS record (${rec.type}) that does not point at this network. HyperProx will not change or add to it.`, 409)
+          changes.push(rec ? `DNS: ${z.name}.${z.zone} already points at this network; the record stays` : `DNS: add an A record ${z.name}.${z.zone} → this network's public address`)
+        }
+      }
+      changes.unshift(`Change the redirect ${h.domain_names.join(', ')} on ${label}: ${update.domains.join(', ')} ${update.httpCode} → ${targetOf(update)}${update.preservePath ? " (the visitor's path is kept)" : ''}, ${update.enabled ? 'on' : 'off'}`)
+      if (wantSsl && (added.length || !hadCert)) changes.push(`Request or reuse a Let's Encrypt certificate that covers ${update.domains.join(', ')} once the names resolve, attach it, force HTTPS and turn on HSTS`)
+      if (wantSsl && !added.length && hadCert) changes.push('The certificate, forced HTTPS and HSTS stay as they are')
+      if (!wantSsl && hadCert) changes.push('Take the certificate off, so the name is served over plain HTTP')
+      if (removed.length) consequences.push(`${removed.join(', ')} stop${removed.length === 1 ? 's' : ''} redirecting. Their DNS records and certificates are left as they are.`)
+      if (!update.enabled) consequences.push('The redirect is switched off: its names stop answering until it is switched on again.')
+      else consequences.push(`${update.domains.join(', ')} answer${update.domains.length === 1 ? 's' : ''} with an HTTP ${update.httpCode} to ${targetOf(update)}.`)
+      if (added.length && wantSsl) consequences.push("Applying starts a job that can take a few minutes: DNS has to spread before Let's Encrypt can check the new names. The page shows each step.")
+      if (update.httpCode === 301 || update.httpCode === 308) warnings.push(`A ${update.httpCode} is permanent: browsers remember it. Use 302 or 307 while you are still testing.`)
+      for (const e of update.encoded) warnings.push(`The target holds ${e}, written as percent codes so NPM's nginx accepts it. The other site reads them as the same characters.`)
+      spec = update
     } else {
       spec = parseRedirectSpec(req.redirect)
       const existing = redirects.find(r => r.domain_names.includes(spec!.domain))
@@ -273,23 +356,45 @@ export class RedirectService {
     }
 
     const plan: RedirectPlan = {
-      id: randomUUID(), action, instanceId: inst.instanceId, instanceName: inst.name, hostId, spec, resume, changes, consequences, warnings,
+      id: randomUUID(), action, instanceId: inst.instanceId, instanceName: inst.name, hostId, spec, ...(update ? { update } : {}), ...(certificate ? { certificate } : {}), resume, changes, consequences, warnings,
       createdBy: actor.email, createdAt: new Date(this.now()).toISOString(), expiresAt: new Date(this.now() + PLAN_TTL_MS).toISOString(),
     }
     this.plans.set(plan.id, plan)
     return plan
   }
 
+  /**
+   * The redirect's certificate, for a delete. The same question site removal asks (lib/npm-cert-users.ts): does any proxy,
+   * redirection or 404 host or stream besides this redirect use it? Ticked only when none does and HyperProx requested it
+   * (it names its certificates after the redirect's first name and covers exactly the redirect's names).
+   */
+  private async certificateOffer(inst: { client: RedirectNpm; name: string }, h: NPMRedirectionHost): Promise<DeleteCertificate | undefined> {
+    if (typeof h.certificate_id !== 'number' || h.certificate_id <= 0) return undefined
+    const id = String(h.certificate_id)
+    const base = { id, detail: `certificate ${id} on ${inst.name}` }
+    const users = await npmCertificateUsers(inst.client).catch(() => null)
+    if (!users) return { ...base, offered: false, defaultOn: false, notes: ['HyperProx could not read every host on the proxy, so it cannot tell whether anything else uses it. It is kept.'] }
+    const elsewhere = users.filter(u => u.certificateId === id && !(u.hostKind === 'redirection' && u.id === String(h.id)))
+    if (elsewhere.length) {
+      const names = elsewhere.map(u => `${u.hostKind} host ${u.id}`).join(', ')
+      return { ...base, offered: false, defaultOn: false, notes: [`${elsewhere.length} other host${elsewhere.length === 1 ? '' : 's'} use it (${names}), so it is kept.`] }
+    }
+    const cert = (await inst.client.getCertificates().catch(() => [] as NPMCertificate[])).find(c => c.id === h.certificate_id)
+    const mine = !!cert && cert.provider === 'letsencrypt' && cert.nice_name === h.domain_names[0] && sameDomains(cert.domain_names ?? [], h.domain_names)
+    return { ...base, offered: true, defaultOn: mine, notes: ['Nothing else on the proxy uses it.', ...(mine ? ['HyperProx requested it for this redirect.'] : ['HyperProx has no record of requesting it, so it is not ticked.'])] }
+  }
+
   // --- apply -----------------------------------------------------------------------------------------------------
 
   /** A delete answers when done; a create answers at once with the job to poll. */
-  async apply(planId: string, actor: Actor): Promise<{ job: RedirectJob } | { deleted: true; message: string }> {
+  async apply(planId: string, actor: Actor, opts: { deleteCertificate?: boolean } = {}): Promise<{ job: RedirectJob } | { deleted: true; message: string }> {
     this.sweep()
     const plan = this.plans.get(planId)
     if (!plan) throw new ProxyRefusal('That preview has expired or was already used; preview the change again.', 410)
     if (plan.createdBy !== actor.email) throw new ProxyRefusal('That preview belongs to someone else.', 403)
     this.plans.delete(planId)   // single use, whatever happens next
-    if (plan.action === 'delete') return this.applyDelete(plan, actor)
+    if (plan.action === 'delete') return this.applyDelete(plan, actor, opts.deleteCertificate === true)
+    if (plan.action === 'update') return this.applyUpdate(plan, actor)
 
     const spec = plan.spec!
     const inst = await this.d.npm(plan.instanceId)
@@ -311,9 +416,29 @@ export class RedirectService {
     return { job }
   }
 
+  private async applyUpdate(plan: RedirectPlan, actor: Actor): Promise<{ job: RedirectJob }> {
+    const u = plan.update!
+    const inst = await this.d.npm(plan.instanceId)
+    if ([...this.jobs.values()].some(j => j.state === 'running' && u.domains.includes(j.domain))) throw new ProxyRefusal(`${u.domain} is already being changed.`, 409)
+    const hosts = await inst.client.getRedirectionHosts()
+    const host = hosts.find(r => String(r.id) === plan.hostId)
+    if (!host) throw new ProxyRefusal('That redirect is gone from NPM since the preview; nothing was changed. Preview again.', 410)
+    const clash = hosts.find(r => String(r.id) !== plan.hostId && u.domains.some(d => r.domain_names.includes(d)))
+    if (clash) throw new ProxyRefusal(`A name of this redirect appeared on redirect ${clash.id} after the preview; nothing was changed.`, 409)
+    const job: RedirectJob = {
+      id: randomUUID(), planId: plan.id, domain: u.domains[0], target: targetOf(u), state: 'running', kind: 'update',
+      steps: STEPS.map(([id, label]) => ({ id, label, state: 'pending' as StepState, detail: '' })),
+      message: `Changing ${u.domains.join(', ')}…`, hostId: plan.hostId, startedAt: new Date(this.now()).toISOString(), finishedAt: null,
+    }
+    this.jobs.set(job.id, job)
+    try { this.d.busy?.start(`redirect-${job.id}`, `Changing the redirect ${u.domains[0]}`) } catch { /* a marker that cannot be written must not stop the job */ }
+    void this.runUpdate(job, plan, inst, host, actor).catch(e => this.fail(job, null, e))
+    return { job }
+  }
+
   job(id: string): RedirectJob | null { this.sweep(); return this.jobs.get(id) ?? null }
 
-  private async applyDelete(plan: RedirectPlan, actor: Actor) {
+  private async applyDelete(plan: RedirectPlan, actor: Actor, withCertificate = false) {
     const inst = await this.d.npm(plan.instanceId)
     const h = (await inst.client.getRedirectionHosts()).find(r => String(r.id) === plan.hostId)
     if (!h) throw new ProxyRefusal('That redirect is already gone; nothing was changed.', 410)
@@ -326,7 +451,23 @@ export class RedirectService {
     const still = (await inst.client.getRedirectionHosts()).some(r => r.id === h.id)
     await this.d.audit('proxy.redirect.delete', `proxy:${inst.instanceId}/redirect/${h.id}`, { ...auditBy(actor), ok: !still, names })
     if (still) throw new ProxyRefusal(`The delete was sent, but ${inst.name} still lists the redirect ${names.join(', ')}.`, 502)
-    return { deleted: true as const, message: `Removed the redirect ${names.join(', ')} from ${inst.name}, and read back that it is gone. Its DNS record and certificate were left in place.` }
+    let certNote = 'Its DNS record and certificate were left in place.'
+    if (withCertificate && plan.certificate?.offered) {
+      // Asked again now, after the redirect is gone: something may have started using it since the preview.
+      const id = Number(plan.certificate.id)
+      try {
+        const users = await npmCertificateUsers(inst.client)
+        const using = users.filter(u => u.certificateId === plan.certificate!.id)
+        if (using.length) certNote = `The certificate was kept: ${using.length} host${using.length === 1 ? '' : 's'} use it now. Its DNS record was left in place.`
+        else {
+          await inst.client.deleteCertificate(id)
+          const left = (await inst.client.getCertificates()).some(c => c.id === id)
+          certNote = left ? `The certificate delete was sent, but ${inst.name} still lists certificate ${id}. Its DNS record was left in place.` : `Certificate ${id} was removed too (read back). Its DNS record was left in place.`
+          await this.d.audit('proxy.redirect.delete-certificate', `proxy:${inst.instanceId}/certificate/${id}`, { ...auditBy(actor), ok: !left })
+        }
+      } catch (e: any) { certNote = `The redirect is gone, but the certificate could not be removed (${String(e?.message ?? e).slice(0, 120)}). It was kept. Its DNS record was left in place.` }
+    } else if (plan.certificate && !plan.certificate.offered) certNote = `${plan.certificate.notes[0]} Its DNS record was left in place.`
+    return { deleted: true as const, message: `Removed the redirect ${names.join(', ')} from ${inst.name}, and read back that it is gone. ${certNote}` }
   }
 
   // --- the job ---------------------------------------------------------------------------------------------------
@@ -339,10 +480,10 @@ export class RedirectService {
   private fail(job: RedirectJob, id: StepId | null, e: any) {
     const at = id ?? job.steps.find(s => s.state === 'running')?.id ?? null
     if (at) this.step(job, at, 'failed', String(e?.message ?? e).slice(0, 400))
-    const made = [job.steps.find(s => s.id === 'dns')?.state === 'done' ? 'the DNS record' : '', job.hostId ? 'the redirect' : ''].filter(Boolean).join(' and ')
+    const made = job.kind === 'update' ? '' : [job.steps.find(s => s.id === 'dns')?.state === 'done' ? 'the DNS record' : '', job.hostId ? 'the redirect' : ''].filter(Boolean).join(' and ')
     job.state = 'failed'
     job.message = `${at ? `Stopped at "${job.steps.find(s => s.id === at)!.label}": ` : ''}${String(e?.message ?? e).slice(0, 400)}` +
-      (made ? ` ${made.charAt(0).toUpperCase()}${made.slice(1)} ${made.includes(' and ') ? 'were' : 'was'} made and ${made.includes(' and ') ? 'are' : 'is'} still there. Create the same redirect again to finish it; nothing is duplicated.` : ' Nothing was made.')
+      (made ? ` ${made.charAt(0).toUpperCase()}${made.slice(1)} ${made.includes(' and ') ? 'were' : 'was'} made and ${made.includes(' and ') ? 'are' : 'is'} still there. Create the same redirect again to finish it; nothing is duplicated.` : job.kind === 'update' ? ' Changes already saved in NPM stay saved; what NPM holds is below. Edit it again to finish.' : ' Nothing was made.')
     job.finishedAt = new Date(this.now()).toISOString()
     try { this.d.busy?.end(`redirect-${job.id}`) } catch { /* nothing to clear */ }
   }
@@ -455,4 +596,116 @@ export class RedirectService {
       await this.d.audit('proxy.redirect.create', `proxy:${inst.instanceId}/redirect/${job.hostId ?? 'new'}`, { ...auditBy(actor), ok: false, error: String(e?.message ?? e), names: [spec.domain], step })
     }
   }
+
+  /** An edit: DNS for new names, the PUT, wait, certificate, attach, then what NPM actually holds. */
+  private async runUpdate(job: RedirectJob, plan: RedirectPlan, inst: { instanceId: string; name: string; client: RedirectNpm }, before: NPMRedirectionHost, actor: Actor) {
+    const u = plan.update!
+    const c = inst.client
+    const hostId = before.id
+    const hadCert = typeof before.certificate_id === 'number' && before.certificate_id > 0
+    const wantSsl = u.ssl ?? hadCert
+    const added = u.domains.filter(d => !before.domain_names.includes(d))
+    let step: StepId = 'dns'
+    const go = (id: StepId) => { step = id; this.step(job, id, 'running') }
+    try {
+      go('dns')
+      const wan = added.length ? await this.d.wanIp() : ''
+      if (!added.length) this.step(job, 'dns', 'skipped', 'no new name')
+      else {
+        const dns = await this.d.dns()
+        if (!dns) throw new Error('DNS is not set up in HyperProx.')
+        const zones = ((await dns.getDomains()) ?? []).map(x => x.domain)
+        const made: string[] = []
+        for (const d of added) {
+          const z = zoneFor(d, zones)
+          if (!z || z.name === '@') throw new Error(`${d} is in no zone HyperProx manages, or is a zone's main address.`)
+          const rec = ((await dns.getRecords(z.zone)) ?? []).find(r => ['A', 'AAAA', 'CNAME'].includes(String(r?.type)) && String(r?.name ?? '').toLowerCase() === z.name)
+          if (rec && !(rec.type === 'A' && rec.data === wan)) throw new Error(`${d} now has a DNS record (${rec.type}) that does not point at this network; HyperProx will not change it.`)
+          if (!rec) { await dns.createRecord(z.zone, { type: 'A', name: z.name, data: wan, ttl: 600 }); made.push(d) }
+        }
+        this.step(job, 'dns', made.length ? 'done' : 'skipped', made.length ? `A records added for ${made.join(', ')}` : 'the new names already point at this network')
+      }
+
+      go('host')
+      const body: Partial<NPMRedirectionHostInput> & { enabled: boolean } = {
+        domain_names: u.domains, forward_scheme: u.forwardScheme, forward_domain_name: u.forwardDomainName,
+        forward_http_code: u.httpCode, preserve_path: u.preservePath, enabled: u.enabled,
+        ...(!wantSsl ? { certificate_id: 0, ssl_forced: false, hsts_enabled: false } : {}),
+      }
+      const matches = (h: NPMRedirectionHost | undefined) => !!h && sameDomains(h.domain_names, u.domains) && h.forward_scheme === u.forwardScheme && h.forward_domain_name === u.forwardDomainName
+        && h.forward_http_code === u.httpCode && !!h.preserve_path === u.preservePath && !!h.enabled === u.enabled
+      try { await c.updateRedirectionHost(hostId, body as any); this.step(job, 'host', 'done', `redirect ${hostId} saved`) }
+      catch (e: any) {
+        // NPM can answer an error and still have saved: look at what it holds before calling it failed.
+        const now = (await c.getRedirectionHosts().catch(() => [] as NPMRedirectionHost[])).find(r => r.id === hostId)
+        if (!matches(now)) throw e
+        this.step(job, 'host', 'done', `NPM answered an error (${String(e.message).slice(0, 80)}) but saved the change`)
+      }
+
+      let cert: NPMCertificate | undefined
+      const needCert = wantSsl && (added.length > 0 || !hadCert)
+      if (!needCert) { this.step(job, 'propagation', 'skipped'); this.step(job, 'certificate', 'skipped', wantSsl ? 'the certificate stays' : 'no certificate wanted') }
+      else {
+        go('propagation')
+        let seen = false
+        for (let i = 0; i < PROPAGATION_TRIES; i++) {
+          const ok = (await Promise.all(u.domains.map(d => this.d.resolve4(d).then(r => r.includes(wan || r[0]), () => false)))).every(Boolean)
+          if (ok) { seen = true; this.step(job, 'propagation', 'done', `${u.domains.join(', ')} resolve${u.domains.length === 1 ? 's' : ''} here${i ? ` (${i * PROPAGATION_STEP_MS / 1000}s)` : ''}`); break }
+          this.step(job, 'propagation', 'running', `waiting for the names to resolve (${i * PROPAGATION_STEP_MS / 1000}s so far)`)
+          await this.d.wait(PROPAGATION_STEP_MS)
+        }
+        if (!seen) throw new Error(`${u.domains.join(', ')} still do not resolve to this network after ${PROPAGATION_TRIES * PROPAGATION_STEP_MS / 60_000} minutes. Stopped before the certificate: asking Let's Encrypt now would fail and count against its limit.`)
+        go('certificate')
+        const findCert = async () => (await c.getCertificates().catch(() => [] as NPMCertificate[]))
+          .filter(x => sameDomains(x.domain_names ?? [], u.domains) && certValid(x, this.now())).sort((a, b) => b.id - a.id)[0]
+        cert = await findCert()
+        if (cert) this.step(job, 'certificate', 'skipped', `certificate ${cert.id} already covers these names; reused`)
+        else {
+          const email = this.d.letsEncryptEmail()
+          if (!email) throw new Error("The Let's Encrypt email is not set. Set LETSENCRYPT_EMAIL in HyperProx settings.")
+          let last: any
+          for (let t = 1; t <= CERT_TRIES && !cert; t++) {
+            try { cert = await c.requestCertificate({ domain_names: u.domains, provider: 'letsencrypt', nice_name: u.domains[0], letsencrypt_email: email }) }
+            catch (e: any) { last = e; cert = await findCert(); if (cert) break; if (t < CERT_TRIES) await this.d.wait(CERT_RETRY_MS) }
+          }
+          if (!cert) throw last ?? new Error('The certificate was not issued.')
+          this.step(job, 'certificate', 'done', `certificate ${cert.id} issued`)
+        }
+      }
+
+      go('secure')
+      if (!wantSsl) this.step(job, 'secure', 'skipped', 'served over plain HTTP')
+      else if (cert) { await c.updateRedirectionHost(hostId, { certificate_id: cert.id, ssl_forced: true, hsts_enabled: true, http2_support: true }); this.step(job, 'secure', 'done', 'certificate attached, HTTPS forced, HSTS on') }
+      else this.step(job, 'secure', 'skipped', 'certificate, HTTPS and HSTS unchanged')
+
+      go('verify')
+      const after = (await c.getRedirectionHosts()).find(r => r.id === hostId)
+      const problems: string[] = []
+      if (!after) problems.push('NPM no longer lists the redirect')
+      else {
+        if (!sameDomains(after.domain_names, u.domains)) problems.push(`names are ${after.domain_names.join(', ')}`)
+        if (after.forward_domain_name !== u.forwardDomainName || after.forward_scheme !== u.forwardScheme) problems.push('the stored target differs from the one asked for')
+        if (after.forward_http_code !== u.httpCode) problems.push(`code is ${after.forward_http_code}`)
+        if (!!after.preserve_path !== u.preservePath) problems.push('"keep the visitor\'s path" differs')
+        if (!!after.enabled !== u.enabled) problems.push(`it is ${after.enabled ? 'on' : 'off'}`)
+        if (wantSsl && cert && after.certificate_id !== cert.id) problems.push('the certificate is not attached')
+        if (wantSsl && (!after.ssl_forced || !after.hsts_enabled)) problems.push('HTTPS is not forced or HSTS is off')
+        if (!wantSsl && after.certificate_id) problems.push('a certificate is still attached')
+        if (after.meta?.nginx_err) problems.push(`nginx reports: ${String(after.meta.nginx_err).slice(0, 120)}`)
+      }
+      if (problems.length) throw new Error(`NPM does not hold what was asked for: ${problems.join('; ')}.`)
+      this.step(job, 'verify', 'done', `redirect ${hostId} read back from NPM, field by field`)
+      job.state = 'done'
+      job.message = `${u.domains.join(', ')} ${u.enabled ? `now redirects (${u.httpCode}) to ${targetOf(u)}` : 'saved, and is switched off'}${wantSsl ? ', over HTTPS' : ''}. Read back from NPM.`
+      job.finishedAt = new Date(this.now()).toISOString()
+      await this.d.audit('proxy.redirect.update', `proxy:${inst.instanceId}/redirect/${hostId}`, { ...auditBy(actor), ok: true, before: before.domain_names, names: u.domains, code: u.httpCode, preservePath: u.preservePath, enabled: u.enabled, ssl: wantSsl, targetHost: u.forwardHost })
+      try { this.d.busy?.end(`redirect-${job.id}`) } catch { /* nothing to clear */ }
+    } catch (e: any) {
+      const held = (await c.getRedirectionHosts().catch(() => [] as NPMRedirectionHost[])).find(r => r.id === hostId)
+      this.fail(job, step, e)
+      if (held) job.message += ` NPM holds: ${held.domain_names.join(', ')} → ${held.forward_scheme}://${held.forward_domain_name} (${held.forward_http_code}), ${held.enabled ? 'on' : 'off'}.`
+      await this.d.audit('proxy.redirect.update', `proxy:${inst.instanceId}/redirect/${hostId}`, { ...auditBy(actor), ok: false, error: String(e?.message ?? e), names: u.domains, step })
+    }
+  }
+
 }

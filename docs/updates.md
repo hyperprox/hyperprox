@@ -346,6 +346,24 @@ One copy of the inventory lives on the server (`GET /api/updates/inventory`), ev
 read. The daily check, the preflight of a run and the re-read after a run all write into it, and the page is pushed each
 row over the Updates socket (`machine` and `inventory` events), so nothing on the page is older than the rest.
 
+**Restart everything that needs it.** Whenever anything needs a restart, one large button plans all of it. The plan is
+grouped by node: a node that needs a reboot (a new kernel, or the system says so; a pinned-kernel node is not rebooted
+just because packages changed) is rebooted once, and the guests on it are listed under it as restarted with that
+node instead of being restarted separately (a highly available VM moves live during the reboot, so it is restarted on
+its own afterwards). Guests on nodes that do not reboot are restarted one at a time, highly available ones through
+`ha-manager`, never `pct` or `qm`. Nodes go one at a time through the same engine as Automatic reboots and Reboot now (HA
+maintenance, quorum check, Ceph health between nodes, wait for the node and HA before the next); the node that runs
+HyperProx goes last and is briefly offline, then resumes by itself. The plan (order, what each reboot restarts, a rough
+time) is shown first with one confirmation: **Now** or **At the next quiet window**. Progress shows in the rows, the
+first failure stops the sequence, and the button is still there to continue. `GET /api/updates/reboots/plan`,
+`POST /api/updates/reboots/all` with `{ "when": "now" | "window" }`.
+
+**Restart guests when their update finishes.** The Update now confirmation has **Restart guests that need it when their
+update finishes** (on by default for guests; nodes are never restarted by it). When a guest's upgrade completes and it
+reports that a restart is needed, it is restarted right then, one at a time per node (HA guests through HA), and its row
+is done only when it answers again. HyperProx's own guest and a guest the policy says `reboot: never` for are skipped, the
+row says why, and they stay in the restart plan above. `restartGuests: true` on `POST /api/updates/jobs`.
+
 **Fast reads.** A run begins by reading the cluster and refreshing package lists. Both are now parallel (at most four
 machines at once on one node, sixteen overall), reuse anything read in the last 15 minutes, pass over stopped guests at
 once, and say which machine is being read. A resume or "Continue" therefore goes straight to the machines it is about to

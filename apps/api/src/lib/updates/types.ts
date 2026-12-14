@@ -646,3 +646,16 @@ export type UpdatesAllPlan = {
   canStart: boolean
   blocked:  string | null
 }
+
+/** What "Restart everything that needs it" would do, before it does anything. */
+export type UpdatesRestartPlan = {
+  /** Node reboots, one at a time in this order (HyperProx's own node last), each with the guests it restarts along the way. */
+  nodes:    { node: string; self: boolean; why: string; withGuests: { vmid: number; name: string; ha: boolean }[] }[]
+  /** Guests on nodes that do not reboot, restarted one at a time after the nodes (HA ones through ha-manager). */
+  guests:   { vmid: number; name: string; node: string; ha: boolean; type: 'lxc' | 'qemu' }[]
+  /** Needed a restart but are left out, with the reason (policy says by hand, HyperProx's own guest...). */
+  skipped:  { target: string; reason: string }[]
+  /** A rough total, in minutes. */
+  minutes:  number
+  selfNote: string | null
+}

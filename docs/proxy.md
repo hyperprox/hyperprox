@@ -71,10 +71,15 @@ curl -s -X POST "$HPX/api/proxy/redirects/preview" -H "Authorization: Bearer $TO
 curl -s -X POST "$HPX/api/proxy/redirects/plans/<planId>/apply" -H "Authorization: Bearer $TOKEN"
 # Poll the job until state is done or failed
 curl -s "$HPX/api/proxy/redirects/jobs/<jobId>" -H "Authorization: Bearer $TOKEN"
-# List, and delete (preview, then apply; the DNS record and certificate stay)
+# Edit (preview, then apply; a job answers). Names, target, code, keep path, on/off and HTTPS can all change
+curl -s -X POST "$HPX/api/proxy/redirects/preview" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action":"update","hostId":"3","redirect":{"domains":["go.example.com"],"targetUrl":"https://new.example.net/","httpCode":301,"enabled":true,"ssl":true}}'
+# List, and delete (preview, then apply; the DNS record stays, and the certificate goes only if you send deleteCertificate)
 curl -s "$HPX/api/proxy/redirects" -H "Authorization: Bearer $TOKEN"
 curl -s -X POST "$HPX/api/proxy/redirects/preview" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"action":"delete","hostId":"3"}'
 ```
+
+**Editing** a redirect (Edit on its row) uses the same form, pre-filled, and the same checks as a new one, for every name: a name another redirect or a proxy host already holds is refused, and a name added to it gets its DNS record checked (and made) and, with HTTPS on, a certificate that covers all the names once they resolve. It saves through NPM's own update and then reads the redirect back: NPM can answer an error and still have saved, so the job reports what NPM actually holds, field by field, whichever way it ended. **Deleting** asks first. Its certificate is a second tick, ticked only when no proxy, redirection or 404 host and no stream uses it and HyperProx requested it (it is the same check site removal uses); if another host uses it, the certificate is kept and the preview says which. The DNS record is always left in place.
 
 `httpCode` is 302 unless given (301, 307 and 308 are the others); `preservePath` is false unless given; `instanceId` defaults to the Settings NPM. If a step fails, the job says which and what already exists; creating the same redirect again finishes it without making a second host, record or certificate. NPM sometimes answers an error after making the host or certificate; HyperProx looks before it retries and uses what was made. Every route is admin-only and every write leaves a `proxy.redirect.*` audit row that names the redirect and its target host, not the path or query.
 

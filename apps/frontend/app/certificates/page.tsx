@@ -151,7 +151,7 @@ export default function CertificatesPage() {
   if (role && !allowed) {
     return (
       <Page>
-        <Panel title="Certificates">
+        <Panel title="Proxy certificates" sub="renewed by Nginx Proxy Manager">
           <p className={styles.empty} style={{ margin: 0, color: 'var(--text)' }}>Your role can&apos;t view certificates. Ask an owner or admin.</p>
         </Panel>
       </Page>
@@ -229,7 +229,7 @@ export default function CertificatesPage() {
           : <GlowBars items={expiry} max={100} hiAt={90} label="Share of each certificate lifetime already used" />}
       </Panel>
 
-      <Panel title="Managed by HyperProx" id="managed">
+      <Panel title="Certificates outside the proxy" sub="HyperProx gets and renews these itself, then installs them where they're used: on HyperProx itself and on servers the proxy doesn't cover, such as mail." id="managed">
         {!ov ? <p className={styles.empty}>{ovErr ? 'Unavailable.' : 'Reading...'}</p>
           : <ManagedList items={ov.managed} busy={busy} onIssue={onIssue} onDeploy={m => managedAction(m, 'deploy')} />}
       </Panel>
