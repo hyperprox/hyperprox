@@ -11,6 +11,7 @@
 //  the card says so and nothing here runs for them.
 // =============================================================================
 
+import { canRunWhileLocked, openBundle, runAsScheduler, type SchedulerBundle } from '../scheduler-credential'
 import type { UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus, UpdatesRestartPlan } from './types'
 import { restartPlan, withoutCovered } from './restart-plan'
 import type { ClusterUpdates } from './service'
@@ -30,6 +31,8 @@ export interface AutoRebootsDeps {
   service:    (clusterId: string) => ClusterUpdates
   state:      RebootStateStore
   isUnlocked: () => boolean
+  /** The scheduler credential to run with while locked (tests); default the sealed one. */
+  lockedCredential?: () => SchedulerBundle | null
   /** True while the daily check reads machines: a window waits a tick. */
   busy?:      () => boolean
   now?:       () => number
@@ -104,8 +107,17 @@ export class AutoReboots {
   }
 
   private async tickOnce(): Promise<TickResult> {
+    // Locked: a window still runs, with the scheduler credential, when that is on and set up (lib/scheduler-credential).
+    if (!this.deps.isUnlocked()) {
+      const cred = (this.deps.lockedCredential ?? (() => canRunWhileLocked() ? openBundle() : null))()
+      if (cred) return runAsScheduler(cred, () => this.tickWith(true))
+    }
+    return this.tickWith(this.deps.isUnlocked())
+  }
+
+  private async tickWith(unlocked: boolean): Promise<TickResult> {
     const svc = this.deps.service(HOME_ID)
-    if (this.deps.isUnlocked()) {
+    if (unlocked) {
       try { if (await svc.runner.continueRebootRun()) return 'continued' } catch (e: any) { this.deps.log?.(`[updates] could not continue the reboot run: ${e?.message ?? e}`, 'error') }
     } else {
       // Locked: a run waiting to finish its checks does not hold the lock for ever.
@@ -119,7 +131,7 @@ export class AutoReboots {
     if (!w.current) return 'outside'
     const key = windowKey(w.current.start, s.timezone, HOME_ID)
     if (st.lastWindow === key) return 'done'
-    if (!this.deps.isUnlocked()) return 'locked'
+    if (!unlocked) return 'locked'
     if (this.deps.busy?.()) return 'busy'
     if (await svc.store.activeJob()) return 'busy'
     const load = svc.loadPolicy()

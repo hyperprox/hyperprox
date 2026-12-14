@@ -297,9 +297,9 @@ export function restartList(ms: Machine[]): Machine[] {
 
 // --- The automatic install: when, whether it can run, and how the last one went -----------------------
 
-export interface AutoOutlookView { certain: boolean; why: 'ok' | 'locked' | 'idle' | 'restart'; keyholder: boolean; idleMinutes: number; idleLocksAt: string | null; nextWhen: string }
+export interface AutoOutlookView { certain: boolean; why: 'ok' | 'locked' | 'idle' | 'restart'; keyholder: boolean; idleMinutes: number; idleLocksAt: string | null; nextWhen: string; runsWhileLocked?: boolean }
 export interface AutoLast { at: string; when: string; outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error'; result: string | null; jobId: string | null }
-export interface AutoState { enabled: boolean; time: string; nextRun?: string | null; outlook?: AutoOutlookView | null; last?: AutoLast | null }
+export interface AutoState { runsWhileLocked?: { runsWhileLocked: boolean; ready: boolean; text: string }; enabled: boolean; time: string; nextRun?: string | null; outlook?: AutoOutlookView | null; last?: AutoLast | null }
 
 /**
  * The top line's third part. A time is promised only when the install can really run: it needs HyperProx unlocked then,
@@ -311,12 +311,13 @@ export function autoNextText(auto: AutoState | null, remote: boolean): { text: s
   if (!auto.enabled) return { text: 'automatic installs are off', caveat: null, settingsLink: false }
   const o = auto.outlook
   if (!o) return { text: 'no automatic install is scheduled', caveat: null, settingsLink: false }
+  if (o.runsWhileLocked) return { text: `next automatic install ${o.nextWhen}`, caveat: 'Runs while locked: on', settingsLink: false }
   if (o.certain) return { text: `next automatic install ${o.nextWhen}`, caveat: null, settingsLink: false }
-  const parts: string[] = []
+  const parts: string[] = ['Runs while locked: off, so this install is skipped if HyperProx is locked then']
   if (o.why === 'idle' || o.why === 'locked') parts.push(`HyperProx locks itself after ${o.idleMinutes} minutes without use, so it will be locked by then unless someone is signed in`)
   if (!o.keyholder) parts.push('a restart or deploy locks it; turn on the keyholder to keep it open')
   else if (o.why === 'restart') parts.push('a restart locks it')
-  return { text: `next automatic install ${o.nextWhen}, only if HyperProx is still unlocked then`, caveat: parts.length ? `${parts.join('. ').replace(/^./, c => c.toUpperCase())}.` : null, settingsLink: !o.keyholder || o.why === 'idle' }
+  return { text: `next automatic install ${o.nextWhen}`, caveat: parts.length ? `${parts.join('. ').replace(/^./, c => c.toUpperCase())}.` : null, settingsLink: !o.keyholder || o.why === 'idle' }
 }
 
 /** "Last automatic install: skipped Mon 08:00, HyperProx was locked" / "ran Mon 08:00, finished". Null when none ever came due. */

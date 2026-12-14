@@ -171,6 +171,19 @@ Three more keys are there only for a while, and then removed:
 | `GRAFANA_ADMIN_PASSWORD` | Grafana reads it only when it first sets up its database. The first owner sign-in moves it to the vault item `hyperprox:system/grafana` and blanks it; `bin/hyperprox-config` then removes the empty line. Grafana recreated without it keeps its admin password (`scripts/test-grafana-admin-absent.sh` proves it against the pinned image). A Grafana that starts on a new database without it would otherwise keep its default admin/admin, so on every owner or admin sign-in, and after the charts are started, HyperProx sets Grafana's admin password to the vault's (making and storing one first if the vault has none). Its login form and basic auth are off, so the password is only for `grafana cli` work: reveal it on the Secrets page, or press reset (`POST /api/monitoring/grafana-admin/reset`), which writes a new one to the vault, reads it back, then sets it in Grafana over stdin; if Grafana refuses it, the vault is put back. |
 | `PROXMOX_TOKEN_SECRET` (and the rest of the Proxmox connection) | Until the first owner sign-in. Setup runs before the vault exists, so the access key HyperProx makes for itself waits here; the first sign-in writes it to the vault, reads it back, and only then blanks it. No copy is kept. |
 
+## The scheduler credential (scheduled maintenance while locked)
+
+Scheduled updates and Automatic reboots must run when nobody is signed in, and the vault is locked then, so they carry a
+credential that is not the vault: a Proxmox token (user `hyperprox-scheduler@pve`, role `HyperProxScheduler` with only
+`Sys.Audit`, `Sys.Modify`, `VM.Audit`, `VM.Snapshot` and `Datastore.Audit`), an SSH key made for it, and optionally a copy of
+the Plex address and token. It is sealed with AES-256-GCM in `data/scheduler-credential.sealed`; the key is a random file in
+`/var/lib/hyperprox-scheduler/` (root only, outside the data folder and its backups) and the file is bound to this machine's
+id. It is not stored with or derived from the vault's master key, reads no vault item, and is used only by the scheduler's own
+jobs (a signed-in request, page or plug-in never gets it). Anyone who is root on the HyperProx host can open it, as they can
+the keyholder's memory. The SSH key is an ordinary root login on the nodes (there is no per-command allowlist on the nodes);
+the Proxmox token cannot create guests, change users or permissions, roll back, or power anything. Setting: "Scheduled
+maintenance runs while HyperProx is locked" (on by default; admin, confirmed, audited). Details in [updates.md](updates.md).
+
 ## The home Proxmox API's certificate
 
 HyperProx never talks to your Proxmox API without checking its certificate (lib/home-tls.ts). A certificate that

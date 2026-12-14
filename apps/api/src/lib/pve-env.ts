@@ -17,6 +17,7 @@ import { currentRemote } from './clusters/context'
 import { createHash } from 'node:crypto'
 import { remoteToken, clusterRow, HOME_ID } from './clusters/registry'
 import { PinnedAgent } from './clusters/tls-pin'
+import { schedulerPve } from './scheduler-credential'
 
 let cached: { key: string; client: ProxmoxClient } | null = null
 const remoteCache = new Map<string, { key: string; client: ProxmoxClient }>()
@@ -31,6 +32,9 @@ export class CertificateNotConfirmedError extends Error {
 
 /** The home cluster's client, from PROXMOX_*, whatever context this runs in. */
 export function homePve(): ProxmoxClient {
+  // A scheduled job running while HyperProx is locked: the scheduler's own token (lib/scheduler-credential).
+  const sched = schedulerPve()
+  if (sched) return sched
   const host   = process.env.PROXMOX_HOST ?? ''
   const port   = Number(process.env.PROXMOX_PORT ?? 8006)
   const token  = `${process.env.PROXMOX_USER}!${process.env.PROXMOX_TOKEN_ID}`

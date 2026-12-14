@@ -20,6 +20,8 @@
 //  lib/services/bootstrap.ts (lib/updates/runtime.ts); these routes only use them.
 // =============================================================================
 
+import { canRunWhileLocked, SCHEDULER_PRIVS, SCHEDULER_ROLE, openBundle, runsWhileLockedSetting, schedulerStatus, setRunsWhileLocked } from '../lib/scheduler-credential'
+import { setUpSchedulerCredential } from '../lib/scheduler-credential/setup'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { actorOf, auditBy, isAdmin } from '../lib/http/request-actor'
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
@@ -657,9 +659,10 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       let result: string | null = null
       if (run.last?.outcome === 'started' && run.last.jobId) result = (await s.store.getJob(run.last.jobId).catch(() => null))?.status ?? null
       return {
+        runsWhileLocked: schedulerStatus(),
         enabled: st.enabled, time: AUTO_INSTALL_TIME, scheduleOn: eff.enabled, cron: eff.cron,
         nextRun: nextAt ? nextAt.toISOString() : null,
-        outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt), nextWhen: rt.whenLabel(nextAt) } : null,
+        outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt, canRunWhileLocked()), nextWhen: rt.whenLabel(nextAt) } : null,
         last: run.last ? { at: run.last.at, when: rt.whenLabel(new Date(run.last.at)), outcome: run.last.outcome, result, jobId: run.last.jobId ?? null } : null,
       }
     })
@@ -675,6 +678,22 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
         await s.store.audit('updates.auto-install', s.ref.id, { before: before.enabled, after: enabled, ...auditBy(actorOf(req)) })
         rt.autoInstall.save(after)
         return { enabled, time: AUTO_INSTALL_TIME }
+      } catch (e) { return sendError(reply, e) }
+    })
+
+    // "Scheduled maintenance runs while HyperProx is locked": the scheduler credential (lib/scheduler-credential).
+    fastify.get('/scheduler-credential', async () => ({ ...schedulerStatus(), role: SCHEDULER_ROLE, privileges: SCHEDULER_PRIVS }))
+    fastify.put<{ Body: { enabled?: unknown } }>('/scheduler-credential', async (req, reply) => {
+      const s = svc()
+      const enabled = req.body?.enabled
+      if (typeof enabled !== 'boolean') return sendRefusal(reply, 400, 'invalid_request', 'enabled is true or false')
+      if (!isAdmin(req)) return sendRefusal(reply, 403, 'forbidden', 'This setting is for admins.')
+      if (!(await confirmed(req, reply))) return reply
+      try {
+        await s.store.audit('updates.scheduler-credential', s.ref.id, { before: runsWhileLockedSetting(), after: enabled, ...auditBy(actorOf(req)) })
+        setRunsWhileLocked(enabled)
+        if (enabled && !openBundle()) void setUpSchedulerCredential().catch(() => undefined)
+        return schedulerStatus()
       } catch (e) { return sendError(reply, e) }
     })
 

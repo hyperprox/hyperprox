@@ -5,6 +5,7 @@
 //  start or a lock unlocks HyperProx.
 // =============================================================================
 
+import { canRunWhileLocked } from '../lib/scheduler-credential'
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { getBroker, setVaultLogger, isVaultConnectionError, VaultAuthError, VaultSessionError, BootstrapNotPendingError, type VaultSession } from '../lib/vault/broker'
 import { isUnlocked, unlock, lock, touch } from '../lib/vault/state'
@@ -186,7 +187,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/status', async (req) => {
     const s = await vaultStatus()
     // Said on the unlock screen: automatic installs that did not run because HyperProx was locked. A time and a count, no secrets.
-    const skipped = isUnlocked() ? null : (() => { try { const r = new FileAutoRun().load(); return r.skippedLocked > 0 && r.last ? { count: r.skippedLocked, at: r.last.at } : null } catch { return null } })()
+    const skipped = isUnlocked() || canRunWhileLocked() ? null : (() => { try { const r = new FileAutoRun().load(); return r.skippedLocked > 0 && r.last ? { count: r.skippedLocked, at: r.last.at } : null } catch { return null } })()
     return {
       ...(skipped ? { updatesSkipped: skipped } : {}),
       ok: true,

@@ -79,14 +79,16 @@ test('automatic install wording: keyholder certain, restart caveat, idle lock, l
   assert.equal(certain.text, 'next automatic install Mon 08:00')
   assert.equal(certain.caveat, null)
   const noHolder = autoNextText(base({ certain: false, why: 'restart', keyholder: false }), false)!
-  assert.match(noHolder.text, /Mon 08:00, only if HyperProx is still unlocked then/)
-  assert.match(noHolder.caveat!, /A restart or deploy locks it; turn on the keyholder to keep it open/)
+  assert.equal(noHolder.text, 'next automatic install Mon 08:00')
+  assert.match(noHolder.caveat!, /Runs while locked: off.*a restart or deploy locks it; turn on the keyholder to keep it open/)
   assert.equal(noHolder.settingsLink, true)
   const idle = autoNextText(base({ certain: false, why: 'idle', keyholder: true }), false)!
   assert.match(idle.caveat!, /locks itself after 30 minutes/)
   assert.equal(idle.settingsLink, true)
   const locked = autoNextText(base({ certain: false, why: 'locked', keyholder: false }), false)!
-  assert.match(locked.text, /only if HyperProx is still unlocked/)
+  assert.match(locked.caveat!, /Runs while locked: off/)
+  const sealed = autoNextText(base({ certain: true, why: 'ok', runsWhileLocked: true } as any), false)!
+  assert.equal(sealed.caveat, 'Runs while locked: on')
   assert.equal(autoNextText({ enabled: false, time: '08:00' }, false)!.text, 'automatic installs are off')
   assert.equal(autoNextText(base({}), true), null)
 })

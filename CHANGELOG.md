@@ -30,6 +30,14 @@ know or do before they install. Newest entry at the top.
 ### New
 - A **Waiting on disk** alert for a server that spends most of its time waiting on its disks for 10 minutes, in plain words: programs are slow because storage is busy, not the processor. The node cards on Monitoring show a small "disk wait" figure when it matters.
   - Technical: `NodeHighIOWait` in `config/prometheus/rules/cluster.yml`; `NodeHighCPU` and `/api/prometheus/nodes` subtract iowait.
+## 2026-12-14 — Scheduled updates and reboots run while HyperProx is locked
+### New
+- Automatic updates and automatic reboots now run at their time even when nobody is signed in and HyperProx is locked. They use a small key of their own that can only do that maintenance, not open your vault or change anything else.
+- A new setting, **Scheduled maintenance runs while HyperProx is locked**, is on by default. The Updates page now says "Runs while locked: on" instead of "only if HyperProx is still unlocked then".
+### Improved
+- The unlock screen only says an automatic update was skipped when the setting is off.
+- Why a reboot locks HyperProx: the keyholder keeps the unlock in memory only, so a reboot or its idle timeout always lands locked. That is deliberate, and scheduled jobs no longer depend on it.
+  - Technical: `lib/scheduler-credential` (role `HyperProxScheduler`: Sys.Audit, Sys.Modify, VM.Audit, VM.Snapshot, Datastore.Audit; token `hyperprox-scheduler@pve!maintenance`; SSH key; AES-256-GCM sealed file, host key in `/var/lib/hyperprox-scheduler`); `UpdatesScheduler` and `AutoReboots` enter `runAsScheduler` when locked; `GET`/`PUT /api/updates/scheduler-credential`; existing installs set it up once on the next unlock.
 
 ## 2026-12-14 — Install a template or a TurnKey app from start to finish
 ### New

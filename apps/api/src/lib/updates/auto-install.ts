@@ -118,6 +118,8 @@ export interface AutoOutlook {
   keyholder: boolean
   idleMinutes: number
   idleLocksAt: string | null
+  /** "Scheduled maintenance runs while HyperProx is locked" is on and set up. */
+  runsWhileLocked: boolean
 }
 
 /**
@@ -125,8 +127,10 @@ export interface AutoOutlook {
  * in between. Without the keyholder, a restart or deploy before then locks it. Only unlocked, held by the keyholder and
  * idle-safe is "certain".
  */
-export function autoOutlook(o: UnlockOutlook, nextRun: Date | null): AutoOutlook {
-  const base = { keyholder: o.keyholder, idleMinutes: o.idleMinutes, idleLocksAt: o.idleLocksAt }
+export function autoOutlook(o: UnlockOutlook, nextRun: Date | null, runsWhileLocked = false): AutoOutlook {
+  const base = { keyholder: o.keyholder, idleMinutes: o.idleMinutes, idleLocksAt: o.idleLocksAt, runsWhileLocked }
+  // Scheduled maintenance carries its own sealed credential (lib/scheduler-credential): locked, restarted or idle makes no difference.
+  if (runsWhileLocked) return { ...base, certain: true, why: 'ok' }
   if (!o.unlocked) return { ...base, certain: false, why: 'locked' }
   if (nextRun && o.idleLocksAt && Date.parse(o.idleLocksAt) < nextRun.getTime()) return { ...base, certain: false, why: 'idle' }
   if (!o.idleLocksAt && nextRun) return { ...base, certain: false, why: 'idle' }

@@ -79,6 +79,8 @@ export interface UpdatesRuntimeDeps {
   skippedAlert?: (when: string) => Promise<unknown>
   /** Whether HyperProx is unlocked (tests). Default the vault's state. */
   isUnlocked?: () => boolean
+  /** The scheduler credential while locked (tests). Default the sealed one. */
+  lockedCredential?: () => import('../scheduler-credential').SchedulerBundle | null
   /** The clock automatic reboots read their window with (tests). */
   now?:        () => number
 }
@@ -141,12 +143,12 @@ export class UpdatesRuntime {
     // Scheduled runs are home-only. The daily check covers every cluster, read-only.
     this.scheduler = new UpdatesScheduler({ runner: this.runner, loadPolicy: () => withAutoInstall(this.loadPolicy(), this.autoInstall.load()),
       // The automatic install is read in the cluster's time zone (the reboot window's), so 08:00 is 08:00 there.
-      tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, log: d.log,
+      tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, log: d.log,
       record: r => { recordAutoRun(this.autoRun, { at: r.at.toISOString(), outcome: r.outcome, ...(r.jobId ? { jobId: r.jobId } : {}) }) },
       onSkippedLocked: at => { void (d.skippedAlert ?? ((w: string) => sendSkippedInstallAlert(w, { log: d.log ? { info: m => d.log!(m), warn: m => d.log!(m, 'warn') } : undefined })))(this.whenLabel(at)).catch(() => undefined) } })
     this.reboots = new AutoReboots({
       service: id => this.services.get(id), state: d.rebootState ?? new FileRebootState(),
-      isUnlocked: d.isUnlocked ?? isUnlocked, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
+      isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
     })
   }
 

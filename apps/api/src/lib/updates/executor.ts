@@ -12,6 +12,7 @@ import type { UpdatesPkgChange } from './types'
 import { livePve } from '../pve-env'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'
+import { schedulerPlexStreams } from '../scheduler-credential'
 import { runInCluster } from '../clusters/context'
 import { remoteNodeAddress } from '../clusters/nodes'
 import { runPluginMetrics } from '../plugin-host'
@@ -293,6 +294,8 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 
     async plexStreams() {
       if (remote) return null
+      const sealed = await schedulerPlexStreams()   // a scheduled job while locked reads the sealed copy
+      if (sealed !== undefined) return sealed
       try {
         const rows = await runPluginMetrics(plexPlugin)
         const all = rows.find(r => r.name === 'plex_streams' && r.labels?.decision === 'all')
