@@ -1,6 +1,7 @@
 // What needs attention on the dashboard, built once: the headline counts exactly what the "What's happening"
 // list shows. No imports of components (the tests load this file directly).
 import { isDeliberatelyStopped, cephHealthWord } from './summaries'
+import { alertCode, fullAlertCode, storageCode, storageAccepted } from '../../lib/storage-accept'
 
 export type AttnTone = 'ok' | 'warn' | 'bad' | 'off'
 export interface AttnItem {
@@ -9,6 +10,8 @@ export interface AttnItem {
   href?: string; hrefLabel?: string
   /** A Ceph warning the person can accept (or stop accepting, when `accepted`). */
   warningCode?: string; accepted?: boolean
+  /** The accepted-warnings code that accepts this row (a storage, a Ceph check or an alert); none for a row that cannot be accepted. */
+  code?: string
   /** When it started, as an ISO time, for an alert that carries one. */
   at?: string
 }
@@ -21,6 +24,8 @@ export interface AttnInput {
   storagePct: number | null
   /** The single fullest storage; when given, the 85% rule tests it instead of the sum. */
   fullestStorage?: { name: string; pct: number } | null
+  /** Every storage in use; the 85% rule tests each one that has not been accepted as full on purpose. */
+  storages?: Array<{ name: string; pct: number }>
   ha: unknown
   /** Services that answered "unreachable" (not "not configured"). */
   unreachable: Array<{ key: string; name: string; message?: string }>
@@ -33,17 +38,24 @@ export function buildAttention(i: AttnInput): AttnItem[] {
   const out: AttnItem[] = []
   for (const n of i.nodes) if (n.status !== 'online') out.push({ key: `node-${n.node}`, title: `${n.node} is offline`, tone: 'bad', meta: 'node', href: '/infrastructure', hrefLabel: 'Open Infrastructure' })
   if (i.quorate === false) out.push({ key: 'quorum', title: 'The cluster has no quorum', tone: 'bad', meta: 'cluster', href: '/ha', hrefLabel: 'Open High availability' })
-  if (i.fullestStorage && i.fullestStorage.pct >= 85) out.push({ key: 'storage', title: `${i.fullestStorage.name} is ${i.fullestStorage.pct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
+  if (i.storages) {
+    for (const st of i.storages) if (st.pct >= 85 && !storageAccepted(st.name, i.accepted)) out.push({ key: `storage-${st.name}`, title: `${st.name} is ${st.pct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage', code: storageCode(st.name) })
+  } else if (i.fullestStorage && i.fullestStorage.pct >= 85) out.push({ key: 'storage', title: `${i.fullestStorage.name} is ${i.fullestStorage.pct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
   else if (!i.fullestStorage && i.storagePct !== null && i.storagePct >= 85) out.push({ key: 'storage', title: `Storage is ${i.storagePct}% full`, tone: 'warn', meta: 'storage', href: '/storage', hrefLabel: 'Open Storage' })
   // With Ceph's own checks listed below, its whole-cluster alert would count the same warning again (Monitoring
   // drops it the same way: lib/monitoring-title.ts withCephAlerts), so both pages give the same number.
   const cephChecks = Object.keys(i.ceph?.checks ?? {}).length > 0
   for (const a of i.alerts ?? []) {
     if (a.state !== 'firing') continue
+    const full = fullAlertCode(a)
+    const code = full ?? alertCode(a.name)
+    // The pool alert of an accepted storage is the storage's own acceptance (counted by its ring); any other accepted alert stays listed as accepted.
+    if (full && i.accepted?.[full]) continue
+    const acc = !full && i.accepted?.[code]
     if (cephChecks && /^CephHealth(Warning|Error)$/.test(a.name)) continue
     out.push({
       key: `alert-${a.name}-${a.node ?? ''}-${a.firedAt ?? ''}`, title: a.summary || a.name, detail: a.description || undefined,
-      tone: a.severity === 'critical' ? 'bad' : 'warn', at: a.firedAt || undefined,
+      tone: acc ? 'off' : a.severity === 'critical' ? 'bad' : 'warn', at: a.firedAt || undefined, code, accepted: !!acc,
       href: a.node ? '/infrastructure' : '/monitoring', hrefLabel: a.node ? 'Open Infrastructure' : 'Open Monitoring',
       meta: [a.node, a.severity, a.firedAt && `since ${new Date(a.firedAt).toLocaleString()}`].filter(Boolean).join(' · '),
     })
@@ -57,7 +69,7 @@ export function buildAttention(i: AttnInput): AttnItem[] {
       out.push({ key: `ceph-${key}`, title: message ? `Ceph: ${message}` : `Ceph: ${key}`,
         detail: acc ? `(accepted by ${acc.by})` : [message ? key : '', more].filter(Boolean).join(' · ') || undefined,
         tone: acc ? 'off' : i.ceph.status === 'HEALTH_ERR' ? 'bad' : 'warn', meta: 'storage',
-        href: '/storage', hrefLabel: 'Open Storage', warningCode: key, accepted: !!acc })
+        href: '/storage', hrefLabel: 'Open Storage', warningCode: key, code: key, accepted: !!acc })
     }
   }
   for (const h of Array.isArray(i.ha) ? i.ha : []) {

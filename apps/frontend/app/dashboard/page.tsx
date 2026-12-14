@@ -26,6 +26,7 @@ import {
 import { CardTitle } from '@/components/dashboard/CardTitle'
 import { GPUPanel, type GPUInfoFull } from '@/components/dashboard/GpuCard'
 import type { NodeGPUStatus } from '@/lib/gpu-card'
+import { useSession } from '@/lib/session'
 import { useAcceptedWarnings, type Accepted } from '@/lib/accepted-warnings'
 import { Glance, attentionInputOf, type FiringAlert, type FastData, type SlowData, type PVENode, type PVEVM, type CephStatus, type CephOSD, type HAEntry, type GPUInfo, type ClusterTotals, type ServiceInfo } from '@/components/dashboard/GlanceView'
 
@@ -526,6 +527,9 @@ export default function DashboardView() {
   const [problem, setProblem] = useState<DashboardProblem | null>(null)
   const { alerts, down: alertsDown } = useFiringAlerts()
   const accepted = useAcceptedWarnings()
+  // Accepting a warning is an admin's call (the API refuses anyone else), so the buttons are only shown to one.
+  const { role } = useSession()
+  const canAccept = role === 'admin' || role === 'owner'
   const [slowAt, setSlowAt] = useState<Date | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
 
@@ -731,7 +735,7 @@ export default function DashboardView() {
             : <>Live numbers paused. HyperProx can&apos;t reach Proxmox right now. Retrying.</>}
         </div>
       )}
-      <Glance fast={fast} slow={slow} clusterLabel={clusterLabel} lastSync={lastSync} alerts={alerts} alertsDown={alertsDown} accepted={accepted.accepted}/>
+      <Glance fast={fast} slow={slow} clusterLabel={clusterLabel} lastSync={lastSync} alerts={alerts} alertsDown={alertsDown} accepted={accepted.accepted} acceptor={canAccept ? { accept: accepted.accept, unaccept: accepted.unaccept, busy: accepted.busy, error: accepted.error } : undefined}/>
 
       {/* Guests removed from Proxmox that HyperProx still holds records for (admins; nothing shows with none). */}
       <RemovedGuestsNotice/>

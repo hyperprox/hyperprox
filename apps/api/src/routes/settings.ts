@@ -3,6 +3,7 @@
 // =============================================================================
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify'
+import { resetLocalHealthCache } from '../lib/ai/operator/local-health'
 import { sendFailure } from '../lib/failure'
 import { answerData } from '../lib/http/answer'
 import {
@@ -117,6 +118,7 @@ export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
       })
     )
 
+    if (category === 'ai' && provider === 'openai') resetLocalHealthCache()   // the local tier may be using this key
     return { success: true, data: { updated: Object.keys(updates).length } }
   })
 

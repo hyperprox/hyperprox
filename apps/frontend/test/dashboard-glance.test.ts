@@ -125,3 +125,45 @@ test('the verdict says which storage is filling up', () => {
   assert.deepEqual(clusterHealth({ ...base, fullest: { name: 'media-hdd', pct: 82 } }).reasons, ['media-hdd 82% full', '1 warning'])
   assert.deepEqual(clusterHealth(base).reasons, ['storage filling up', '1 warning'])
 })
+
+test('an accepted storage does not raise the verdict, and is counted as accepted', async () => {
+  const { storageCode, isAcceptedFullAlert } = await import('../lib/storage-accept')
+  const { buildAttention } = await import('../components/dashboard/attention')
+  assert.equal(storageCode('media-hdd'), 'STORAGE_FULL_MEDIA_HDD')
+  const base = { nodesOnline: 5, nodesTotal: 5, quorate: true, cpuPct: 20, memPct: 40, storagePct: 82, events: [] as Array<{ tone: 'warn' | 'bad' }> }
+  const open = clusterHealth({ ...base, storages: [{ name: 'media-hdd', pct: 82 }, { name: 'local', pct: 40 }] })
+  assert.equal(open.level, 'warn'); assert.deepEqual(open.reasons, ['media-hdd 82% full'])
+  const done = clusterHealth({ ...base, storages: [{ name: 'media-hdd', pct: 82, accepted: true }, { name: 'local', pct: 40 }] })
+  assert.equal(done.level, 'good'); assert.equal(done.word, 'Healthy'); assert.equal(done.accepted, 1); assert.deepEqual(done.reasons, [])
+  // another full storage still counts
+  assert.equal(clusterHealth({ ...base, storages: [{ name: 'media-hdd', pct: 82, accepted: true }, { name: 'tank', pct: 91 }] }).level, 'bad')
+  // the pool alert and the 85% rule are both silenced for the accepted storage only
+  const acc = { STORAGE_FULL_MEDIA_HDD: { by: 'owner' } }
+  const alert = { name: 'CephPoolHighUsage', severity: 'warning', state: 'firing', summary: 'media-hdd is 86% full' }
+  assert.equal(isAcceptedFullAlert(alert, acc), true)
+  assert.equal(isAcceptedFullAlert({ ...alert, summary: 'tank is 86% full' }, acc), false)
+  const input = { nodes: [], quorate: true, ceph: null, storagePct: 86, ha: [], unreachable: [], alerts: [alert], storages: [{ name: 'media-hdd', pct: 86 }] }
+  assert.equal(buildAttention(input).length, 2)
+  assert.equal(buildAttention({ ...input, accepted: acc }).length, 0)
+  assert.equal(storageRows([{ storage: 'media-hdd', node: 'n', total: 100, used: 82, active: 1, enabled: 1, shared: 1, type: 'cephfs' }], acc)[0].accepted, true)
+})
+
+test('every warning row can be accepted by its own code, and an accepted one leaves the list but is counted', async () => {
+  const { alertCode, isAcceptedAlert } = await import('../lib/storage-accept')
+  const { buildAttention } = await import('../components/dashboard/attention')
+  assert.equal(alertCode('NodeHighCPU'), 'ALERT_NODE_HIGH_CPU')
+  assert.equal(alertCode('CephHealthWarning'), 'ALERT_CEPH_HEALTH_WARNING')
+  const ceph = { status: 'HEALTH_WARN', checks: { BLUESTORE_SLOW_OP_ALERT: { summary: { message: 'slow ops' } }, POOL_NO_REDUNDANCY: { summary: { message: 'no replicas' } } } }
+  const cpu = { name: 'NodeHighCPU', severity: 'warning', state: 'firing', node: 'n1', summary: 'High CPU on n1' }
+  const input = { nodes: [], quorate: true, ceph, storagePct: null, ha: [], unreachable: [], alerts: [cpu] }
+  const all = buildAttention(input)
+  const rows = liveEvents(all)
+  assert.deepEqual(rows.map(r => r.code).sort(), ['ALERT_NODE_HIGH_CPU', 'BLUESTORE_SLOW_OP_ALERT', 'POOL_NO_REDUNDANCY'])
+  const acc = { ALERT_NODE_HIGH_CPU: { by: 'o' }, BLUESTORE_SLOW_OP_ALERT: { by: 'o' }, POOL_NO_REDUNDANCY: { by: 'o' } }
+  const after = buildAttention({ ...input, accepted: acc })
+  assert.equal(liveEvents(after).length, 0)
+  assert.equal(after.filter(x => x.accepted).length, 3)
+  assert.equal(clusterHealth({ nodesOnline: 1, nodesTotal: 1, quorate: true, cpuPct: 10, memPct: 10, storagePct: null, events: liveEvents(after) }).level, 'good')
+  assert.equal(isAcceptedAlert(cpu, acc), true)
+  assert.equal(isAcceptedAlert(cpu, {}), false)
+})

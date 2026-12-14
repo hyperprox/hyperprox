@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { apiJson } from '@/lib/api'
-import { localChip, startRefusal, type LocalStatus, type StartRefusal } from '@/lib/operator-view'
+import { hostOfUrl, localChip, localFix, startRefusal, type FixInput, type LocalFix, type LocalStatus, type StartRefusal } from '@/lib/operator-view'
 import s from './local-model.module.css'
 
 export function useLocalModel() {
@@ -30,11 +30,39 @@ export function useLocalModel() {
   return { local, err, reload: load }
 }
 
-export function LocalModelView({ local, err, busy, refusal, onStart, onStop, onCancel }: {
+/** The settings the one-click fix needs. Admins only: for anyone else the read is refused and no fix is offered. */
+export function useFixInput() {
+  const [input, setInput] = useState<FixInput | null>(null)
+  const load = useCallback(async () => {
+    const r = await apiJson<any>('/api/ai/operator/settings')
+    if (r.ok && r.body?.openaiHint) setInput({ settings: r.body.settings, keys: r.body.keys, hint: r.body.openaiHint })
+  }, [])
+  useEffect(() => { void load() }, [load])
+  return { input, reload: load }
+}
+
+/** The fix: a primary button and the "Never use cloud AI" box. Saves through the settings PUT, so the role check, confirm and audit apply. */
+function FixAction({ fix, busy, onApply, banner }: { fix: LocalFix; busy?: boolean; onApply: (neverCloud: boolean) => void; banner?: boolean }) {
+  const [never, setNever] = useState(fix.neverCloudDefault)
+  return (
+    <div className={banner ? `${s.fix} ${s.banner}` : s.fix}>
+      <button type="button" className={s.primary} disabled={busy} onClick={() => onApply(never)}>Use the local AI server at {fix.host}</button>
+      <label className={s.never}><input type="checkbox" checked={never} onChange={e => setNever(e.target.checked)} /> <span>Never use cloud AI</span></label>
+      {fix.oldKeyNote && <small className={s.warn}>{fix.oldKeyNote}</small>}
+    </div>
+  )
+}
+
+export function LocalModelView({ local, err, busy, refusal, address, fix, banner, onFix, onStart, onStop, onCancel }: {
   local: LocalStatus | null; err?: string; busy?: boolean; refusal?: StartRefusal | null
+  /** The address the local tier points at, so an unreachable server is named. */
+  address?: string; fix?: LocalFix | null; banner?: boolean; onFix?: (neverCloud: boolean) => void
   onStart?: (mode: 'auto' | 'cpu' | 'anyway') => void; onStop?: () => void; onCancel?: () => void
 }) {
   const c = localChip(local)
+  const unreachable = !!fix && !!local && (local.state === 'offline' || local.state === 'not_running')
+  if (unreachable && address && local.state === 'offline') c.text = `The local AI server at ${hostOfUrl(address)} did not answer.`
+  if (unreachable) c.action = 'none'
   if (!local) return err ? <p className={`${s.box} ${s.err}`} role="alert">{err}</p> : null
   const pct = local.loading?.expectedS ? Math.min(95, Math.round((local.loading.elapsedS / local.loading.expectedS) * 100)) : null
   return (
@@ -46,6 +74,7 @@ export function LocalModelView({ local, err, busy, refusal, onStart, onStop, onC
         {c.action === 'plugin' && <a className={s.plain} href={local.pluginHref}>Open plug-in</a>}
         {c.action === 'setup' && <a className={s.btn} href={local.setup?.href ?? local.pluginHref}>Set up a local model</a>}
       </div>
+      {unreachable && fix && <FixAction fix={fix} busy={busy} banner={banner} onApply={n => onFix?.(n)} />}
       {c.busy && pct !== null && <span className={s.bar} aria-hidden><i style={{ width: `${pct}%` }} /></span>}
       {local.managedElsewhere && local.state !== 'ready' && local.state !== 'unconfigured' && <span className={s.warn}>{local.detail}</span>}
       {c.action === 'plugin' && local.why && <span className={s.warn}>{local.why}</span>}
@@ -65,8 +94,16 @@ export function LocalModelView({ local, err, busy, refusal, onStart, onStop, onC
   )
 }
 
-export function LocalModelControl() {
+export const LOCAL_CHANGED = 'hpx:local-changed'
+
+export function LocalModelControl({ banner }: { banner?: boolean } = {}) {
   const { local, err, reload } = useLocalModel()
+  // The settings page announces a key or settings change, so the verdict is read again at once.
+  useEffect(() => {
+    const again = () => void reload(true)
+    window.addEventListener(LOCAL_CHANGED, again)
+    return () => window.removeEventListener(LOCAL_CHANGED, again)
+  }, [reload])
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<StartRefusal | null>(null)
   const [actErr, setActErr] = useState('')
@@ -87,5 +124,15 @@ export function LocalModelControl() {
     if (!r.ok && r.code !== 'confirm_cancelled') setActErr(r.error ?? 'That did not stop.')
     await reload(true)
   }
-  return <LocalModelView local={local} err={actErr || err} busy={busy} refusal={refusal} onStart={m => void start(m)} onStop={() => void stop()} onCancel={() => setRefusal(null)} />
+  const { input, reload: reloadInput } = useFixInput()
+  const fix = localFix(local, input)
+  const apply = async (neverCloud: boolean) => {
+    if (!fix) return
+    setBusy(true); setActErr('')
+    const r = await apiJson<any>('/api/ai/operator/settings', 'PUT', fix.patch(neverCloud))
+    setBusy(false)
+    if (!r.ok && r.code !== 'confirm_cancelled') setActErr(r.error ?? 'That did not save.')
+    await reload(true); await reloadInput()
+  }
+  return <LocalModelView local={local} err={actErr || err} busy={busy} refusal={refusal} address={input?.settings.localBaseUrl} fix={fix} banner={banner} onFix={n => void apply(n)} onStart={m => void start(m)} onStop={() => void stop()} onCancel={() => setRefusal(null)} />
 }

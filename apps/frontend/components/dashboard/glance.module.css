@@ -14,6 +14,19 @@
 .verdictText h1 { margin: 0; font: 700 2.1rem/1.02 var(--font-display); letter-spacing: .04em; text-transform: uppercase; color: var(--text-bright); overflow-wrap: anywhere; }
 .verdictText p { margin: 8px 0 0; font: 500 .95rem var(--font-body); color: var(--text-soft); overflow-wrap: anywhere; }
 .verdictText small { display: block; margin-top: 6px; font: 500 .72rem var(--font-mono); color: var(--text-muted); }
+.acceptedCount { color: var(--text-muted); font-size: .6em; letter-spacing: .06em; white-space: nowrap; }
+.verdictActs { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 10px; }
+.acceptBtn { min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-bright); font: 600 .74rem var(--font-body); cursor: pointer; }
+.acceptBtn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.acceptBtn:disabled { opacity: .6; cursor: default; }
+.acceptBtn:focus-visible, .acceptLink:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acceptLink { background: none; border: 0; padding: 0; cursor: pointer; font: 500 .72rem var(--font-mono); color: var(--accent); text-decoration: none; letter-spacing: .04em; min-height: 32px; display: inline-flex; align-items: center; }
+.acceptLink:hover { text-decoration: underline; text-underline-offset: 3px; }
+.acceptErr { display: block; margin-top: 8px; font: 500 .74rem var(--font-body); color: var(--crit-2); }
+.acceptedMark { white-space: nowrap; grid-row: 4; font: 600 .56rem var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 6px; line-height: 1.1rem; font-style: normal; background: transparent; }
+button.acceptedMark { cursor: pointer; }
+button.acceptedMark:hover { color: var(--accent); border-color: var(--accent); }
+button.acceptedMark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .glyph { width: 46%; height: 46%; }
 .dials { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; justify-items: center; align-items: center; padding: 6px 6px 6px 16px; }
 .dial { display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0; text-align: center; }
@@ -45,12 +58,22 @@ a.node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* ── storage rings ── */
 /* Every ring is the same box: ring, then the name on one line, then "x of y" on one line, so they line up across the row. */
 .rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.6rem, 1fr)); gap: 16px 8px; margin: 0; padding: 0; list-style: none; }
-.ringItem { display: grid; grid-template-rows: auto 1.3rem 1rem; justify-items: center; align-content: start; row-gap: 6px; text-align: center; min-width: 0; }
+.ringItem { display: grid; grid-template-rows: auto 1.3rem 1rem auto; justify-items: center; align-content: start; row-gap: 6px; text-align: center; min-width: 0; }
 .ringItem b { max-width: 100%; font: 600 .78rem/1.3rem var(--font-body); color: var(--text-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ringItem small { max-width: 100%; font: 500 .64rem/1rem var(--font-mono); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* ── what is happening ── */
 .events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.eventRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.rowAccept { min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-soft); font: 600 .7rem var(--font-body); cursor: pointer; white-space: nowrap; }
+.rowAccept:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.rowAccept:disabled { opacity: .6; cursor: default; }
+.rowAccept:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acceptedBox { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: .82rem; color: var(--text-muted); }
+.acceptedBox summary { cursor: pointer; font: 500 .72rem var(--font-mono); letter-spacing: .06em; color: var(--accent); min-height: 30px; display: flex; align-items: center; }
+.acceptedBox ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.acceptedBox li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 8px; }
+.acceptedBox li span { min-width: 0; overflow-wrap: anywhere; }
 .event { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 8px; border-radius: 9px; color: var(--text-soft); text-decoration: none; font-size: .88rem; }
 a.event:hover { background: var(--hover); }
 .event svg { width: 18px; height: 18px; }

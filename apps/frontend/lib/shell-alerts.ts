@@ -1,6 +1,7 @@
 // What the alerts bell shows. Pure, so it can be tested. The list is the same one the Monitoring page counts:
 // Prometheus's alerts, the website alerts and Ceph's health checks (mergeAlerts), so the two never disagree.
 import { cephAlerts, withCephAlerts, type CephAlert, type CephReading } from './monitoring-title'
+import { isAcceptedAlert } from './storage-accept'
 
 export interface BellAlert { name: string; severity: string; state: string; node?: string | null; summary?: string; firedAt?: string }
 export type BellTone = 'none' | 'info' | 'warn' | 'crit'
@@ -22,5 +23,7 @@ export function alertSummary(alerts: BellAlert[] | null | undefined, show = 8): 
 export function mergeAlerts<A extends { name: string }>(prom: A[] | null, site: A[], ceph: CephReading | null | undefined, accepted: Record<string, unknown> | null | undefined): Array<A | CephAlert> | null {
   const checks = cephAlerts(ceph, accepted ?? {})
   if (prom === null && !site.length && !checks.length) return null
-  return withCephAlerts([...(prom ?? []), ...site], checks)
+  // A storage the owner accepted as full on purpose (lib/storage-accept.ts) is left out too.
+  const live = (prom ?? []).filter(a => !isAcceptedAlert(a as { name?: string; summary?: string }, accepted))
+  return withCephAlerts([...live, ...site], checks)
 }

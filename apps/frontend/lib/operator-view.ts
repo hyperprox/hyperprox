@@ -106,6 +106,41 @@ export function localChip(l: LocalStatus | null): { text: string; action: 'start
   }
 }
 
+/** The host:port of an address, for plain sentences. */
+export function hostOfUrl(url: string): string { try { return new URL(url).host || url } catch { return url } }
+
+/** Is this address a public cloud AI service? Anything else (a gateway on the owner's network, a named box) counts as their own local server. */
+export function isCloudAddress(url: string): boolean {
+  let h: string
+  try { h = new URL(url).hostname } catch { return false }
+  return /(^|\.)(openai\.com|anthropic\.com|openrouter\.ai|groq\.com|together\.(ai|xyz)|mistral\.ai|googleapis\.com|deepseek\.com|x\.ai)$/.test(h)
+}
+
+/** What the one-click fix needs from the settings, the key status and the stored provider's hint. */
+export interface FixInput {
+  settings: { localBaseUrl: string; localManagedElsewhere: boolean; localUseOpenaiKey: boolean; localOnly: boolean; tiers: { local: { model: string } } }
+  keys: { openaiKeyStored?: boolean; localKeyStored?: boolean; locked?: boolean } | null
+  hint: { baseUrl: string; model: string }
+}
+export interface LocalFix { host: string; oldKeyNote?: string; neverCloudDefault: boolean; patch: (neverCloud: boolean) => Record<string, unknown> }
+
+export const OLD_KEY_NOTE = 'An older local key is saved; it will no longer be used.'
+
+/** The "Use the local AI server" action: offered when the local tier cannot be reached, a provider key plus address is stored, and it is not already applied. */
+export function localFix(l: LocalStatus | null, i: FixInput | null): LocalFix | null {
+  if (!l || !i || (l.state !== 'offline' && l.state !== 'not_running')) return null
+  const { settings: st, keys, hint } = i
+  if (!keys?.openaiKeyStored || keys.locked || !hint.baseUrl) return null
+  const model = hint.model || st.tiers.local.model
+  if (st.localBaseUrl === hint.baseUrl && st.tiers.local.model === model && st.localUseOpenaiKey && st.localManagedElsewhere) return null
+  return {
+    host: hostOfUrl(hint.baseUrl),
+    ...(keys.localKeyStored ? { oldKeyNote: OLD_KEY_NOTE } : {}),
+    neverCloudDefault: st.localOnly || !isCloudAddress(hint.baseUrl),
+    patch: neverCloud => ({ localBaseUrl: hint.baseUrl, tiers: { local: { model } }, localUseOpenaiKey: true, localManagedElsewhere: true, localOnly: neverCloud }),
+  }
+}
+
 /** " (42 s of about 90 s)" or " (42 s)" or "". */
 export function loadingProgress(p: LocalStatus['loading']): string {
   if (!p) return ''
