@@ -395,7 +395,7 @@ test('BASELINE: a download stuck at 0% with zero seeders is "queued, not dead", 
   // What the model was sent: the rules, the playbook, the reading, then the question last; and room is left in 16K tokens.
   const sent = r.calls.find(c => c.name === 'operator_answer')!
   assert.match(sent.user, /QUESTION:\nA download is stuck at 0%/)
-  assert.match(sent.user, /HOUSE RULES[\s\S]*PLAYBOOKS[\s\S]*LIVE READINGS/)
+  assert.match(sent.user, /LIVE READINGS[\s\S]*HOUSE RULES[\s\S]*PLAYBOOKS/)
   assert.ok((sent.user.length + sent.system.length) / 3.5 < 6000, 'under 6,000 tokens of 16,000')
   assert.doesNotMatch(sent.user, /Office printer|Backup disk/, 'unrelated playbooks stay out')
 })
@@ -483,7 +483,7 @@ test('Opus asks first, shows everything it would send (handbook and readings inc
   const res = await ask(r, BASELINE, { force: 'opus' })
   assert.equal(res.status, 'needs_approval')
   assert.equal(r.calls.filter(c => c.tier === 'opus').length, 0, 'nothing is sent before approval')
-  if (res.status === 'needs_approval') assert.match(res.promptPreview, /HOUSE RULES[\s\S]*PLAYBOOKS[\s\S]*LIVE READINGS/)
+  if (res.status === 'needs_approval') assert.match(res.promptPreview, /LIVE READINGS[\s\S]*HOUSE RULES[\s\S]*PLAYBOOKS/)
 })
 
 test('a keep-it-local topic in the readings or rules keeps the question on the local model', async () => {

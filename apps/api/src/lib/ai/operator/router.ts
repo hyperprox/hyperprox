@@ -19,6 +19,7 @@ import { estimateCostUsd, monthStart, roughTokens, wouldExceedCap } from './pric
 import type { OperatorStore } from './store'
 import type { OperatorContext } from './context'
 import type { PlaybookStore } from './playbook-store'
+import { liveAnswer } from './live-answer'
 import { normalizePlaybook, type Playbook } from './playbook'
 import type { TierScorer } from './tierscore'
 
@@ -337,6 +338,22 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
   if (approved) start = 'opus'
   const first = usable(start) ? start : atOrAbove(start)!
   if (first !== start && !force) notes.push(`${tierName(start)} is not available, so it started at ${tierName(first)}.`)
+
+  // A simple live fact ("who is watching Plex?") is answered from the readings by code: no model, so nothing can be trimmed or garbled.
+  if (!force && !approved) {
+    const exact = liveAnswer(question, handbook?.readings ?? [])
+    if (exact) {
+      chain.push({ tier: 'local', model: 'live readings', outcome: 'answered', confidence: 'high', note: 'Answered from the live readings, no model called.' })
+      await auditRow(deps, input, 'answered', chain, cls.problemClass, false, 0)
+      return {
+        status: 'answered', answer: exact, used: { playbooks: [], live: handbook?.live ?? [], rules: 0 },
+        tier: 'local', model: 'live readings', confidence: 'high', verified: null,
+        chain, problemClass: cls.problemClass, classifiedBy: cls.by, playbook: cls.playbook, notes,
+        costUsd: 0, redacted: false, localOnly: keepLocal,
+        spend: { monthUsd: Math.round(spent * 1e6) / 1e6, capUsd: settings.monthlyCapUsd, month: monthKey(now) },
+      }
+    }
+  }
 
   // Run up the ladder.
   const hosts = settings.redactBeforeCloud && deps.knownHosts ? await deps.knownHosts().catch(() => []) : []

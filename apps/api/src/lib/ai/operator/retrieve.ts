@@ -92,8 +92,8 @@ export function rankPlaybooks(question: string, playbooks: Playbook[]): Ranked[]
 }
 
 /** The best few that are close enough to the best one. Only approved playbooks are ever offered. */
-export function pickPlaybooks(question: string, playbooks: Playbook[], max = 3): Ranked[] {
-  const ranked = rankPlaybooks(question, playbooks.filter(p => p.approved))
+export function pickPlaybooks(question: string, playbooks: Playbook[], max = 3, minScore = MIN_SCORE): Ranked[] {
+  const ranked = rankPlaybooks(question, playbooks.filter(p => p.approved)).filter(r => r.score >= minScore)
   if (!ranked.length) return []
   const top = ranked[0].score
   return ranked.filter(r => r.score >= top * KEEP_FRACTION).slice(0, max)
