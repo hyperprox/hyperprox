@@ -12,6 +12,7 @@ const COMMANDS = [
   'pveum user token add hyperprox@pve main --privsep 0',
 ]
 
+const CABIN_ID = 'a9b8c7d6e5f'
 function clusterList() {
   return [
     { id: 'home', name: CLUSTER_NAME, kind: 'home', address: '', port: 8006, note: '', cert: { fingerprint: null, confirmedAt: null, confirmedBy: null, verified: null },
@@ -21,6 +22,9 @@ function clusterList() {
       nodeAddresses: { [REMOTE.node.node]: REMOTE.node.ip }, allowedRoots: ['/mnt/nas/movies'],
       monitoring: { [REMOTE.node.node]: { nodeExporter: { listen: REMOTE.node.ip }, amdGpu: { at: iso(9 * DAY) } } },
       plexUrl: 'http://10.0.50.20:32400', ignoredGuests: [], token: { saved: true, id: 'hyperprox@pve!main' } },
+    { id: CABIN_ID, name: 'Cabin Lab', kind: 'remote', address: '10.0.60.10', port: 8006, note: 'Weekend cabin, over WireGuard',
+      cert: { fingerprint: fingerprint('cabin-cert'), confirmedAt: iso(30 * DAY), confirmedBy: 'alex@example.com', verified: iso(3 * HOUR) },
+      nodeAddresses: {}, allowedRoots: [], monitoring: {}, plexUrl: null, ignoredGuests: [], token: { saved: true, id: 'hyperprox@pve!main' } },
   ]
 }
 
@@ -55,7 +59,15 @@ function overview() {
     attention: [{ clusterId: REMOTE.id, clusterName: REMOTE.name, kind: 'remote', severity: 'warn', title: 'win10-desk has not been backed up in 12 days', detail: 'It is stopped, so nothing has changed, but its last backup is older than the 7-day rule.' }],
     monitoring: true, updates: { available: 6, packages: 9, security: 1, checkedAt: iso(8 * HOUR), result: 'ok' },
   }
-  return { panels: [home, remote], attention: remote.attention }
+  // A third, smaller cluster so the Command Center has a full row of cards: one node, getting full.
+  const cabin = {
+    id: CABIN_ID, name: 'Cabin Lab', kind: 'remote', reachable: true, latencyMs: 41, nodes: { online: 1, total: 1 }, quorum: 'standalone',
+    guests: { running: 5, total: 6 }, cpuPct: 31, memPct: 68, storagePct: 84,
+    networkStorage: [], gpus: [], gpuNote: null, lastBackup: { at: Date.now() - 5 * HOUR, ok: true, node: 'cabin-pve' },
+    attention: [{ clusterId: CABIN_ID, clusterName: 'Cabin Lab', kind: 'remote', severity: 'warn', title: 'Storage "cabin-ssd" is 84% full', detail: 'Free some space or add a disk before it fills.' }],
+    monitoring: true, updates: { available: 2, packages: 3, security: 0, checkedAt: iso(8 * HOUR), result: 'ok' },
+  }
+  return { panels: [home, remote, cabin], attention: [...remote.attention, ...cabin.attention] }
 }
 
 export function remoteNodes() {
