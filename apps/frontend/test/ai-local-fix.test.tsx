@@ -59,3 +59,12 @@ test('the view names the address it tried, draws the button and the checked box,
   const none = renderToStaticMarkup(<LocalModelView local={L({ state: 'not_running', canStart: true })} fix={null} />)
   assert.match(none, />Start</); assert.doesNotMatch(none, /Use the local AI server/)
 })
+
+test('the fix notes a saved older local key, and says nothing when there is none', () => {
+  const withOld = localFix(L({}), input({ keys: { openaiKeyStored: true, localKeyStored: true, locked: false } }))
+  assert.equal(withOld?.oldKeyNote, 'An older local key is saved; it will no longer be used.')
+  assert.match(renderToStaticMarkup(<LocalModelView local={L({})} fix={withOld} />), /An older local key is saved/)
+  const without = localFix(L({}), input())
+  assert.equal(without?.oldKeyNote, undefined)
+  assert.doesNotMatch(renderToStaticMarkup(<LocalModelView local={L({})} fix={without} />), /older local key/)
+})

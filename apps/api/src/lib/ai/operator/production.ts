@@ -3,6 +3,7 @@ import { getCredential, setCredential, deleteCredential } from '../../credential
 import { callStructured, setCloudGuard, type CallUsage } from '../providers'
 import { isUnlocked } from '../../vault/state'
 import { auditOrThrow } from '../../audit'
+import { pickLocalKey } from './local-health'
 import { PrismaOperatorStore } from './store'
 import { liveLocalDeps } from './local-control-live'
 import { OperatorService } from './service'
@@ -54,11 +55,11 @@ export function operatorService(prisma?: unknown, wiring: OperatorWiring = {}): 
   const live = wiring.sources
     ? async (q: string, role?: string): Promise<LiveReading[]> => readLive(q, wiring.sources!(), { cacheKey: `operator:${role ?? ''}` })
     : undefined
-  // The local tier's own key; failing that, when the setting says so, the key stored for the OpenAI-compatible provider.
+  // When the setting says so, the key stored for the OpenAI-compatible provider (the own key only if none is stored); otherwise the local tier's own key.
   const localKeyValue = async (): Promise<string> => {
     const own = (await getCredential(...LOCAL_KEY)) ?? ''
-    if (own || !(await store.getSettings()).localUseOpenaiKey) return own
-    return (await getCredential(...OPENAI_KEY)) ?? ''
+    const useOpenai = (await store.getSettings()).localUseOpenaiKey
+    return pickLocalKey(own, useOpenai ? (await getCredential(...OPENAI_KEY)) ?? '' : '', useOpenai)
   }
   shared = new OperatorService({
     store,

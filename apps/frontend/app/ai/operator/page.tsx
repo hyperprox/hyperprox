@@ -13,7 +13,7 @@ import Link from 'next/link'
 import { apiJson } from '@/lib/api'
 import { Page, HudHeader, Panel } from '@/components/visual/kit'
 import { Ladder, SpendMeter } from '@/components/ai/operator/OperatorView'
-import { LocalModelControl } from '@/components/ai/operator/LocalModel'
+import { LocalModelControl, LOCAL_CHANGED } from '@/components/ai/operator/LocalModel'
 import s from '@/components/ai/operator/operator.module.css'
 import f from './form.module.css'
 import { TIERS, parseTopics, tierWord, type Spend, type Tier, type TierStatus } from '@/lib/operator-view'
@@ -64,6 +64,7 @@ export default function OperatorPage() {
     setSaved(''); setError(''); setNear(null)
     const r = await apiJson<{ settings: Settings }>('/api/ai/operator/settings', 'PUT', patch)
     if (!r.ok) { setNear({ key, ok: false, text: r.error ?? 'That did not save.' }); setError(r.error ?? 'That did not save.'); return }
+    window.dispatchEvent(new Event(LOCAL_CHANGED))
     setSaved(`${what} saved.`)
     setNear({ key, ok: true, text: `Saved at ${new Date().toLocaleTimeString()}` })
     await load()
@@ -77,6 +78,7 @@ export default function OperatorPage() {
     const r = await apiJson<{ stored: boolean }>('/api/ai/operator/key', 'PUT', { key: clear ? '' : keyText })
     setKeyText('')                       // never keep a pasted key on the page
     if (!r.ok) { setError(r.error ?? 'The key was not saved.'); return }
+    window.dispatchEvent(new Event(LOCAL_CHANGED))
     setSaved(r.body!.stored ? 'Key stored in the vault.' : 'Key removed from the vault.')
     await load()
   }

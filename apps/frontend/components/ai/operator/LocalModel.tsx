@@ -48,6 +48,7 @@ function FixAction({ fix, busy, onApply, banner }: { fix: LocalFix; busy?: boole
     <div className={banner ? `${s.fix} ${s.banner}` : s.fix}>
       <button type="button" className={s.primary} disabled={busy} onClick={() => onApply(never)}>Use the local AI server at {fix.host}</button>
       <label className={s.never}><input type="checkbox" checked={never} onChange={e => setNever(e.target.checked)} /> <span>Never use cloud AI</span></label>
+      {fix.oldKeyNote && <small className={s.warn}>{fix.oldKeyNote}</small>}
     </div>
   )
 }
@@ -93,8 +94,16 @@ export function LocalModelView({ local, err, busy, refusal, address, fix, banner
   )
 }
 
+export const LOCAL_CHANGED = 'hpx:local-changed'
+
 export function LocalModelControl({ banner }: { banner?: boolean } = {}) {
   const { local, err, reload } = useLocalModel()
+  // The settings page announces a key or settings change, so the verdict is read again at once.
+  useEffect(() => {
+    const again = () => void reload(true)
+    window.addEventListener(LOCAL_CHANGED, again)
+    return () => window.removeEventListener(LOCAL_CHANGED, again)
+  }, [reload])
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<StartRefusal | null>(null)
   const [actErr, setActErr] = useState('')

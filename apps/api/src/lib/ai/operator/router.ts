@@ -397,7 +397,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
       best = { payload, tier, model }
       if (payload.confidence !== 'low') break
     } catch (e) {
-      failInfo = classifyTierError(e, tier, model)
+      failInfo = classifyTierError(e, tier, model, tier === 'local' && settings.localUseOpenaiKey)
       chain.push({ tier, model, outcome: 'error', note: failInfo.message })
       failed = tier
       break
@@ -422,7 +422,7 @@ export async function askOperator(input: AskInput, deps: OperatorDeps | null = d
     const alt = nextUsableAfter(failed)
     const retryWith = (alt === 'haiku' || alt === 'sonnet') && !failInfo?.busy ? alt : undefined
     await auditRow(deps, input, 'refused', chain, cls.problemClass, redactedAny, totalCost)
-    const info = failInfo ?? classifyTierError(new Error(''), failed, settings.tiers[failed].model)
+    const info = failInfo ?? classifyTierError(new Error(''), failed, settings.tiers[failed].model, failed === 'local' && settings.localUseOpenaiKey)
     return { ...refuse(info.code, `${info.message} Nothing was sent elsewhere.`, chain, notes), ...(retryWith ? { retryWith } : {}), ...(info.fix ? { fix: info.fix } : {}) }
   }
   if (failed && best) notes.push(`${tierName(failed)} could not be reached, so this is the answer from ${tierName(best.tier)}. Nothing further was tried.`)
@@ -467,7 +467,7 @@ function refuse(code: RefusalCode, message: string, chain: ChainStep[], notes: s
 export interface TierErrorInfo { code: RefusalCode; message: string; fix?: { label: string; href: string }; /** The local server asked to be tried again later. */ busy?: boolean }
 
 /** Which problem it was, in words: a rejected key, no route to Anthropic, a model that is switched off or unknown, or a timeout. */
-export function classifyTierError(e: unknown, tier: Tier, model: string): TierErrorInfo {
+export function classifyTierError(e: unknown, tier: Tier, model: string, useOpenaiKey = false): TierErrorInfo {
   const x = e as any
   const status = typeof x?.status === 'number' ? x.status : undefined
   const text = `${x?.name ?? ''} ${x?.message ?? ''} ${x?.cause?.code ?? ''} ${x?.cause?.message ?? ''}`
@@ -475,7 +475,7 @@ export function classifyTierError(e: unknown, tier: Tier, model: string): TierEr
   const aiPage = { label: 'Open AI settings', href: '/ai/operator' }
   if (tier === 'local') {
     if (x?.busy === true || status === 429) return { code: 'busy', message: LOCAL_BUSY_MESSAGE, busy: true }
-    if (status === 401 || status === 403) return { code: 'key_rejected', message: 'The local model server rejected the local key.', fix: { label: 'Update the local key', href: '/ai/operator' } }
+    if (status === 401 || status === 403) return { code: 'key_rejected', message: useOpenaiKey ? 'The shared server rejected the stored OpenAI-compatible key.' : 'The local model server rejected the local key.', fix: { label: 'Update the local key', href: '/ai/operator' } }
     if (status === 404 || status === 400 && /model/i.test(text)) return { code: 'model_off', message: `The local server does not have ${model} loaded.`, fix: aiPage }
     if (status === 503) return { code: 'model_off', message: 'The local model is still loading.', fix: aiPage }
     if (/timeout|timed out|abort/i.test(text)) return { code: 'timeout', message: 'The local model took too long to answer. It may be busy or still loading.', fix: aiPage }

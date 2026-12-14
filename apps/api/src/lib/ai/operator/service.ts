@@ -2,7 +2,7 @@
 import type { OperatorStore } from './store'
 import { askOperator, monthSpend, type AskInput, type OperatorDeps, type OperatorResult, type TierCall } from './router'
 import { DEFAULT_PRICES, monthStart } from './pricing'
-import { localHealth, LOCAL_STATE_WORD, type LocalHealth } from './local-health'
+import { localHealth, resetLocalHealthCache, LOCAL_STATE_WORD, type LocalHealth } from './local-health'
 import { LocalControl, type LocalDeps } from './local-control'
 import { TIERS, isCloud, normalizeSettings, type OperatorSettings, type Tier } from './types'
 
@@ -15,7 +15,7 @@ export interface ServiceDeps {
   /** The local tier's key, for the health probe only. Never returned or logged. */
   localKey?: () => Promise<string>
   /** Tests swap the probe; production uses the real, cached one. */
-  probe?: (baseUrl: string, model: string, apiKey: string | undefined, fresh: boolean, managed?: boolean) => Promise<LocalHealth>
+  probe?: (baseUrl: string, model: string, apiKey: string | undefined, fresh: boolean, managed?: boolean, useOpenaiKey?: boolean) => Promise<LocalHealth>
   anthropicKeyStored: () => Promise<boolean>
   /** Whether a key is stored for the OpenAI-compatible provider, and its address and model (not secrets). Never the key. */
   openaiKeyStored?: () => Promise<boolean>
@@ -82,13 +82,14 @@ export class OperatorService {
   async saveSettings(patch: unknown, by: string): Promise<OperatorSettings> {
     const { next } = await this.preview(patch)
     await this.d.store.saveSettings(next, by)
+    resetLocalHealthCache()               // the address, model or key choice may have changed: do not show the old verdict
     return next
   }
 
   /** The local server and model, probed (cached about 45 s). */
   async health(s: OperatorSettings, fresh = false): Promise<LocalHealth> {
     const key = this.d.localKey ? await this.d.localKey().catch(() => '') : ''
-    return (this.d.probe ?? localHealth)(s.localBaseUrl, s.tiers.local.model, key || undefined, fresh, s.localManagedElsewhere)
+    return (this.d.probe ?? localHealth)(s.localBaseUrl, s.tiers.local.model, key || undefined, fresh, s.localManagedElsewhere, s.localUseOpenaiKey)
   }
 
   async tiers(fresh = false): Promise<TierStatus[]> {
@@ -145,6 +146,7 @@ export class OperatorService {
   async setLocalKey(value: string): Promise<void> {
     if (value === '') await this.d.clearLocalKey()
     else await this.d.saveLocalKey(value)
+    resetLocalHealthCache()
   }
 
   /** What the router needs, built from this service. Also what a chat connector's askOperator() call uses. */

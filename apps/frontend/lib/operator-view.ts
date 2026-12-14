@@ -119,10 +119,12 @@ export function isCloudAddress(url: string): boolean {
 /** What the one-click fix needs from the settings, the key status and the stored provider's hint. */
 export interface FixInput {
   settings: { localBaseUrl: string; localManagedElsewhere: boolean; localUseOpenaiKey: boolean; localOnly: boolean; tiers: { local: { model: string } } }
-  keys: { openaiKeyStored?: boolean; locked?: boolean } | null
+  keys: { openaiKeyStored?: boolean; localKeyStored?: boolean; locked?: boolean } | null
   hint: { baseUrl: string; model: string }
 }
-export interface LocalFix { host: string; neverCloudDefault: boolean; patch: (neverCloud: boolean) => Record<string, unknown> }
+export interface LocalFix { host: string; oldKeyNote?: string; neverCloudDefault: boolean; patch: (neverCloud: boolean) => Record<string, unknown> }
+
+export const OLD_KEY_NOTE = 'An older local key is saved; it will no longer be used.'
 
 /** The "Use the local AI server" action: offered when the local tier cannot be reached, a provider key plus address is stored, and it is not already applied. */
 export function localFix(l: LocalStatus | null, i: FixInput | null): LocalFix | null {
@@ -133,6 +135,7 @@ export function localFix(l: LocalStatus | null, i: FixInput | null): LocalFix | 
   if (st.localBaseUrl === hint.baseUrl && st.tiers.local.model === model && st.localUseOpenaiKey && st.localManagedElsewhere) return null
   return {
     host: hostOfUrl(hint.baseUrl),
+    ...(keys.localKeyStored ? { oldKeyNote: OLD_KEY_NOTE } : {}),
     neverCloudDefault: st.localOnly || !isCloudAddress(hint.baseUrl),
     patch: neverCloud => ({ localBaseUrl: hint.baseUrl, tiers: { local: { model } }, localUseOpenaiKey: true, localManagedElsewhere: true, localOnly: neverCloud }),
   }

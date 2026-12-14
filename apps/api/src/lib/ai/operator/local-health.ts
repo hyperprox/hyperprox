@@ -8,8 +8,13 @@ const TTL_MS = 45_000
 const PROBE_MS = 2_500
 let cache: { key: string; at: number; value: LocalHealth } | null = null
 
+/** Which key the local tier sends: with the OpenAI-compatible setting on, that provider's key (the own key only if none is stored); otherwise the own key. */
+export function pickLocalKey(own: string, openai: string, useOpenaiKey: boolean): string {
+  return useOpenaiKey ? openai || own : own
+}
+
 /** One look at the server: GET {base}/models. Never throws. */
-export async function probeLocal(baseUrl: string, model: string, apiKey?: string, fetchFn: typeof fetch = fetch, managed = false): Promise<LocalHealth> {
+export async function probeLocal(baseUrl: string, model: string, apiKey?: string, fetchFn: typeof fetch = fetch, managed = false, useOpenaiKey = false): Promise<LocalHealth> {
   const at = Date.now()
   if (!baseUrl) return { state: 'unconfigured', detail: 'No address is set for the local server.', checkedAt: at }
   try {
@@ -22,7 +27,7 @@ export async function probeLocal(baseUrl: string, model: string, apiKey?: string
       return { state: 'ready', detail: 'The server answers. It is managed elsewhere, so HyperProx does not check its model.', checkedAt: at }
     }
     if (res.status === 503) return { state: 'loading', detail: 'The server is up and still loading the model.', checkedAt: at }
-    if (res.status === 401 || res.status === 403) return { state: 'offline', detail: 'The local server rejected the local key.', checkedAt: at }
+    if (res.status === 401 || res.status === 403) return { state: 'offline', detail: useOpenaiKey ? 'The shared server rejected the stored OpenAI-compatible key.' : 'The local server rejected the local key.', checkedAt: at }
     if (!res.ok) return { state: 'offline', detail: `The local server answered HTTP ${res.status}.`, checkedAt: at }
     const body: any = await res.json().catch(() => null)
     if (managed) return { state: 'ready', detail: 'The server answers. It is managed elsewhere, so HyperProx does not check its model.', checkedAt: at }
@@ -39,10 +44,10 @@ export async function probeLocal(baseUrl: string, model: string, apiKey?: string
 }
 
 /** The same, remembered for about 45 seconds per address and model. `fresh` skips the memory. */
-export async function localHealth(baseUrl: string, model: string, apiKey?: string, fresh = false, managed = false): Promise<LocalHealth> {
-  const key = `${baseUrl}|${model}|${managed ? 'managed' : ''}`
+export async function localHealth(baseUrl: string, model: string, apiKey?: string, fresh = false, managed = false, useOpenaiKey = false): Promise<LocalHealth> {
+  const key = `${baseUrl}|${model}|${managed ? 'managed' : ''}|${useOpenaiKey ? 'openai' : ''}`
   if (!fresh && cache && cache.key === key && Date.now() - cache.at < TTL_MS) return cache.value
-  const value = await probeLocal(baseUrl, model, apiKey, fetch, managed)
+  const value = await probeLocal(baseUrl, model, apiKey, fetch, managed, useOpenaiKey)
   cache = { key, at: Date.now(), value }
   return value
 }
