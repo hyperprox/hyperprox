@@ -116,7 +116,7 @@ export function haBadges() {
   return out
 }
 
-function summary() {
+export function summary() {
   return {
     nodes: pveNodes(), vms: pveGuests(), ceph: cephStatus(), osds: cephOsds(), ha: pveHa(), storage: pveStorage('pve-a'),
     gpu: gpuFull(), clusterName: CLUSTER_NAME, cluster: clusterTotals(),

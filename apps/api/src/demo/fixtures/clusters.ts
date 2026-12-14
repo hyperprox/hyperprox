@@ -97,6 +97,23 @@ export function remoteStorage(cluster: string | null = null) {
   ]
 }
 
+/** What a remote cluster's own dashboard reads: that cluster's nodes, guests and storage, never home's. */
+export function remoteSummary(cluster: string | null) {
+  const R = remoteById(cluster)
+  const nodes = remoteNodes(cluster), n = nodes[0]
+  const vms = R.guests.map(x => {
+    const on = x.status === 'running'
+    return { vmid: x.vmid, name: x.name, type: x.type, node: R.node.node, status: x.status, cpus: x.cores, maxcpu: x.cores, cpu: on ? 0.03 + seeded(x.name) * 0.05 : 0,
+      mem: on ? Math.round(x.memGiB * GiB * 0.45) : 0, maxmem: x.memGiB * GiB, disk: Math.round(x.diskGiB * GiB * 0.4), maxdisk: x.diskGiB * GiB,
+      uptime: on ? 41 * 86400 : 0, netin: on ? Math.round(seeded(x.name + 'in') * 9 * GiB) : 0, netout: on ? Math.round(seeded(x.name + 'out') * 5 * GiB) : 0, template: 0, tags: '' }
+  })
+  const cpuUsed = n.cpu * n.maxcpu
+  return { nodes, vms, ceph: null, osds: [], ha: [], storage: remoteStorage(cluster), gpu: null, clusterName: R.name,
+    cluster: { cpu_used: cpuUsed, cpu_total: n.maxcpu, mem_used: n.mem, mem_total: n.maxmem, disk_used: n.disk, disk_total: n.maxdisk,
+      cpu_pct: Math.round(cpuUsed / n.maxcpu * 100), mem_pct: Math.round(n.mem / n.maxmem * 100), disk_pct: Math.round(n.disk / n.maxdisk * 100) },
+    services: { npm: { connected: false, state: 'not-configured' } } }
+}
+
 function remoteTasks(cluster: string | null) {
   const R = remoteById(cluster), n = R.node.node
   return Array.from({ length: 10 }, (_, i) => {

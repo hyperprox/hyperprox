@@ -1,7 +1,7 @@
 // Every GET the demo answers. Order matters only where two paths could match the same URL: the first wins.
 import type { FixtureRoute, FixtureContext } from './types'
-import { CORE, guestOverview, haBadges } from './core'
-import { CLUSTERS, isRemote, remoteNodes, remoteGuestOverview, remoteStorage } from './clusters'
+import { CORE, guestOverview, haBadges, summary } from './core'
+import { CLUSTERS, isRemote, remoteSummary, remoteNodes, remoteGuestOverview, remoteStorage } from './clusters'
 import { PLUGIN_ROUTES } from './plugins'
 import { NETWORK } from './network'
 import { APPS } from './apps'
@@ -27,6 +27,7 @@ const ok = (data: unknown) => ({ success: true, data })
 
 /** A remote cluster's page asks the same paths as the home pages, naming the cluster in a header. */
 const PER_CLUSTER: FixtureRoute[] = [
+  { path: '/api/proxmox/summary', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteSummary(ctx.cluster) : summary()) },
   { path: '/api/proxmox/nodes', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteNodes(ctx.cluster) : pveNodes()) },
   { path: '/api/proxmox/storage', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteStorage(ctx.cluster) : pveStorage()) },
   { path: '/api/infra/guest-config/overview', get: (_p, _q, ctx) => ok(isRemote(ctx) ? remoteGuestOverview(ctx.cluster) : guestOverview()) },
