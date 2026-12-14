@@ -45,6 +45,9 @@ export interface TierStatus {
   health?: LocalHealth & { word: string }
 }
 
+/** The host:port of a server address, for plain-words messages. */
+function hostOf(url: string): string { try { return new URL(url).host || url } catch { return url } }
+
 export class OperatorService {
   constructor(private d: ServiceDeps) {}
 
@@ -153,7 +156,7 @@ export class OperatorService {
         const r = await this.readiness(t, s)
         if (t === 'local' && r.configured) {
           const h = await this.health(s)
-          if (h.state !== 'ready') return { ready: false, missing: `the local model is ${LOCAL_STATE_WORD[h.state]}` }
+          if (h.state !== 'ready') return { ready: false, missing: h.state === 'offline' ? `the local AI server at ${hostOf(s.localBaseUrl)} cannot be reached` : `the local model is ${LOCAL_STATE_WORD[h.state]}` }
         }
         return { ready: r.configured, missing: r.missing ? `it still needs ${r.missing}` : undefined }
       },

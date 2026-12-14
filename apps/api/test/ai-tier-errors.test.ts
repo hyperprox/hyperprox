@@ -63,7 +63,7 @@ test('local offline: Automatic skips it at once, never calls it, says so, and an
   await svc.saveSettings({ localBaseUrl: 'http://local.invalid:8090/v1' }, 'test')
   const out: any = await svc.ask({ text: 'Why is this download stuck', source: 'ui' } as any)
   assert.equal(out.status, 'answered'); assert.equal(out.tier, 'haiku'); assert.ok(!calls.includes('local'))
-  assert.ok(out.notes.some((n: string) => /local model is server offline.*skipped/i.test(n)), out.notes.join('|'))
+  assert.ok(out.notes.some((n: string) => /local AI server at local\.invalid:8090 cannot be reached.*skipped/i.test(n)), out.notes.join('|'))
   const t = (await svc.tiers()).find(x => x.tier === 'local')!
   assert.equal(t.ready, false); assert.equal(t.health?.state, 'offline')
 })

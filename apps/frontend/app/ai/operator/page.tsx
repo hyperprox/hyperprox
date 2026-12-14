@@ -126,7 +126,7 @@ export default function OperatorPage() {
       </Panel>
 
       <Panel title="Local model" sub="Any server that speaks the OpenAI chat format. Nothing you ask it leaves your network.">
-        <LocalModelControl />
+        <LocalModelControl banner />
         <label className={f.check}>
           <input type="checkbox" checked={settings.localManagedElsewhere} onChange={e => void save({ localManagedElsewhere: e.target.checked }, 'The managed-elsewhere setting')} />
           <span>This server is managed elsewhere</span>

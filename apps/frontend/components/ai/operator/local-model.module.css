@@ -10,3 +10,9 @@
 .ask { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .err { color: var(--bad, #e5484d); }
+
+.fix { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.banner { padding: 10px 12px; border: 1px solid var(--accent, currentColor); border-radius: 8px; }
+.primary { font: inherit; font-weight: 600; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent, currentColor); background: var(--accent, #2fd6e8); color: var(--accent-ink, #0a111c); cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.primary:disabled { opacity: .5; cursor: default; }
+.never { display: inline-flex; align-items: center; gap: 6px; }
