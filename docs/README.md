@@ -10,11 +10,11 @@ Start with the [README](../README.md) for the pitch and the one-line install.
 - [The demo](demo.md) and [screenshots](screenshots.md)
 
 ## Features
-- [Features at a glance](features.md)
+- [Features at a glance](features.md) · [Replacing the Proxmox web interface: what is covered and what is next](roadmap/replace-proxmox-ui.md)
 - [Using HyperProx](features/navigation.md) · [Dashboard](features/dashboard.md) · [Command center (several clusters)](features/command-center.md)
 - [Infrastructure and high availability](features/infrastructure.md) · [Load balancing](features/load-balancing.md) · [Terminal](features/terminal.md)
 - [Proxy and DNS](features/proxy-and-dns.md) (more in [Proxies](proxy.md)) · [Certificates](features/certificates.md) (more in [Certificates](certificates.md)) · [VPN](features/vpn.md) (more in [remote access](remote-access.md))
-- [Storage and monitoring](features/storage-and-monitoring.md) · [Monitoring, power and GPUs](features/monitoring.md) · [Notifications](notifications.md)
+- [Backups and restores](features/backups.md) · [Storage and monitoring](features/storage-and-monitoring.md) · [Monitoring, power and GPUs](features/monitoring.md) · [Notifications](notifications.md)
 - [Updates](features/updates.md) (more in [Updates, in depth](updates.md))
 - [Catalogue: base systems, TurnKey and your templates](features/catalogue-templates.md) (installing from templates, plug-in requests, the daily sync); templates and ISOs on Storage are in [Storage](features/storage-and-monitoring.md)
 - [AI assistant](features/ai-assistant.md)

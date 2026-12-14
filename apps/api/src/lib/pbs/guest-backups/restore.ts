@@ -85,12 +85,15 @@ async function waitStatus(env: Env, node: string, type: string, vmid: number, wa
 
 // ── the snapshot to restore ─────────────────────────────────────────────────
 
-export interface Source { storage: string; type: 'vm' | 'ct'; id: number; time: number }
+export interface Source { storage: string; type: 'vm' | 'ct'; id: number; time: number
+  /** The volume ID exactly as the storage lists it. A backup server's is built from the time; a file storage's is not, so the cluster-wide Backups page names it. */
+  volid?: string }
+export const volidFor = (s: Source): string => s.volid ?? volidOf(s.storage, s.type, s.id, s.time)
 
 /** The snapshot must be listed on the cluster's storage right now (a read-back before anything is touched). */
 export async function checkSource(env: Env, l: Loaded, s: Source, node: string): Promise<string> {
   if (!l.mine.some(m => m.storage === s.storage)) throw new BackupRefusal('bad_storage', `${s.storage} is not a storage of this backup server.`)
-  const volid = volidOf(s.storage, s.type, s.id, s.time)
+  const volid = volidFor(s)
   const rows = await env.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/storage/${seg(s.storage)}/content?content=backup&vmid=${s.id}`)
   if (!(Array.isArray(rows) ? rows : []).some(r => r?.volid === volid)) throw new BackupRefusal('no_snapshot', `That backup (${volid}) is not listed on ${s.storage}. It may have been pruned; reload the timeline.`, 404)
   return volid
@@ -169,6 +172,12 @@ export interface OverParams {
   /** What to keep of the current state: a Proxmox snapshot, a backup to this server, or nothing (acknowledged). */
   safety: 'snapshot' | 'backup' | 'none'
   startAfter: boolean
+  /** The cluster-wide page asks for the number typed, not the name. */
+  confirmId?: string
+  /** Where the disks go; without it a container goes back to its own root storage and a VM to where its disks were. */
+  storage?: string
+  /** Where the safety backup is written (default: the first storage of this backup server). */
+  safetyStorage?: string
 }
 
 export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'lxc' | 'qemu' } {
@@ -178,7 +187,9 @@ export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'l
   if (kindOf(g.type) !== p.source.type || p.source.id !== p.vmid) throw new BackupRefusal('mismatch', `That backup is of ${p.source.type}/${p.source.id}, not of ${kindOf(g.type)}/${p.vmid}.`)
   if (g.isPbsServer) throw new BackupRefusal('self_restore', `${g.name} is the backup server itself: restoring over it would delete the very server the backup is being read from. Restore it as a new guest, or from the backup server's own console.`, 409)
   const name = nameOf(l.configs.get(p.vmid) ?? null, p.vmid)
-  if (String(p.confirmName ?? '') !== name) throw new BackupRefusal('confirm', `Type the guest's name exactly (${name}) to restore over it.`, 428)
+  if (p.confirmId !== undefined) {
+    if (String(p.confirmId).trim() !== String(p.vmid)) throw new BackupRefusal('confirm', `Type the guest's number exactly (${p.vmid}) to restore over it.`, 428)
+  } else if (String(p.confirmName ?? '') !== name) throw new BackupRefusal('confirm', `Type the guest's name exactly (${name}) to restore over it.`, 428)
   if (p.node !== g.node) throw new BackupRefusal('bad_node', `${name} is on ${g.node}, not ${p.node}.`)
   return { name, type: g.type }
 }
@@ -223,7 +234,7 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
     await c.done('Keep the current state', kept)
   } else if (p.safety === 'backup') {
     await c.step('Keep the current state')
-    const target = l.mine[0]?.storage
+    const target = p.safetyStorage ?? l.mine[0]?.storage
     if (!target) throw new Error('No storage of this backup server to write the safety backup to.')
     const up = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/vzdump`, 'POST', form({ vmid: p.vmid, storage: target, mode: 'stop', 'notes-template': 'Before a restore by HyperProx ({{guestname}})' }))
     await waitTask(env, c, p.node, up, { what: 'The safety backup' })
@@ -232,9 +243,9 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
   } else await c.done('Keep the current state', 'Nothing of the current state is kept (acknowledged).', 'skipped')
 
   await c.step('Restore')
-  const storage = type === 'lxc' ? rootStorage(conf0) ?? l.mine[0]?.storage : undefined
+  const storage = p.storage ?? (type === 'lxc' ? rootStorage(conf0) ?? l.mine[0]?.storage : undefined)
   const upid = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/${type}`, 'POST',
-    type === 'lxc' ? form({ vmid: p.vmid, ostemplate: volid, restore: true, force: true, storage, start: false }) : form({ vmid: p.vmid, archive: volid, force: true, start: false }))
+    type === 'lxc' ? form({ vmid: p.vmid, ostemplate: volid, restore: true, force: true, storage, start: false }) : form({ vmid: p.vmid, archive: volid, force: true, start: false, storage }))
   await waitTask(env, c, p.node, upid, { what: 'The restore' })
   await c.done('Restore', `${name} was restored from ${iso(p.source.time)}.`)
 
@@ -279,7 +290,7 @@ export const cleanFilePath = (p: unknown): string => {
 
 export async function listFiles(env: Env, l: Loaded, s: Source, node: string, path: string): Promise<FileRow[]> {
   if (!NODE_OK.test(node)) throw new BackupRefusal('bad_node', 'Choose a node.')
-  const volid = volidOf(s.storage, s.type, s.id, s.time)
+  const volid = volidFor(s)
   if (!l.mine.some(m => m.storage === s.storage)) throw new BackupRefusal('bad_storage', `${s.storage} is not a storage of this backup server.`)
   const raw = await env.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/storage/${seg(s.storage)}/file-restore/list?volume=${seg(volid)}&filepath=${seg(b64(cleanFilePath(path)))}`, 'GET', undefined, 120_000)
   return fileRows(raw)
@@ -287,5 +298,5 @@ export async function listFiles(env: Env, l: Loaded, s: Source, node: string, pa
 
 /** The path Proxmox's download takes for a file: the Proxmox path of the volume and the base64 file path. */
 export function downloadPath(s: Source, node: string, path: string, asTar: boolean): string {
-  return `/nodes/${seg(node)}/storage/${seg(s.storage)}/file-restore/download?volume=${seg(volidOf(s.storage, s.type, s.id, s.time))}&filepath=${seg(b64(cleanFilePath(path)))}${asTar ? '&tar=1' : ''}`
+  return `/nodes/${seg(node)}/storage/${seg(s.storage)}/file-restore/download?volume=${seg(volidFor(s))}&filepath=${seg(b64(cleanFilePath(path)))}${asTar ? '&tar=1' : ''}`
 }

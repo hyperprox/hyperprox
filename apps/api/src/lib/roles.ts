@@ -267,6 +267,12 @@ const PBS_MANAGE_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage(\/(
 // output are admin reads, as they name paths and carry restore output.
 const PBS_BACKUPS_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/backups\/(jobs\/(add|remove|create|fix-dead)|restore\/(new|over)|test|test\/schedule|files\/download)$/
 const PBS_BACKUPS_ADMIN_READ = /^\/api\/plugins\/pbs\/(instances\/[^/]+\/backups\/(files|jobs-run(\/[^/]+)?|test\/schedule)|backups\/download\/[0-9a-f]+)$/
+// Backups and restores for the whole cluster (routes/backups.ts, lib/backups): the overview, a storage's backups and
+// the restore options name guests (operator); a backup's files and the tracked runs are admin. Every change is admin and
+// re-confirmed; only the job preview (it reads) is not.
+const BACKUPS_ADMIN_READ = /^\/api\/backups\/(files|runs(\/[^/]+)?|download\/[0-9a-f]+)$/
+const BACKUPS_OPERATOR_READ = /^\/api\/backups\/(overview|restore\/options|storages\/[^/]+\/contents)$/
+const BACKUPS_RECONFIRM = /^\/api\/backups\/(jobs(\/(?!preview$)[^/]+(\/(enable|disable|run))?)?|backup-now|contents\/(notes|protect|delete)|restore\/(new|over)|files\/download)$/
 const PBS_BACKUPS_OPERATOR_READ = /^\/api\/plugins\/pbs\/(backup-status|instances\/[^/]+\/backups(\/restore\/options)?)$/
 // Nextcloud (routes/nextcloud.ts). The instance list and a reading are viewer (trimmed by the route below admin). The
 // guest list, the 2FA user list and a job's progress are admin, though reads (they name guests, users and paths). Every
@@ -537,6 +543,8 @@ export function requiredRole(method: string, path: string): Role | null {
   if ((m === 'GET' || m === 'HEAD') && NEXTCLOUD_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_OPERATOR_READ.test(p)) return 'operator'
+  if ((m === 'GET' || m === 'HEAD') && BACKUPS_ADMIN_READ.test(p)) return 'admin'
+  if ((m === 'GET' || m === 'HEAD') && BACKUPS_OPERATOR_READ.test(p)) return 'operator'
   if ((m === 'GET' || m === 'HEAD') && DNS_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && K3S_ADMIN_READ.test(p)) return 'admin'
   if (HA.test(p)) return (m === 'GET' || m === 'HEAD') && HA_READ.test(p) ? 'viewer' : 'admin'
@@ -664,6 +672,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (PBS_RECONFIRM.test(p)) return true
   if (PBS_MANAGE_RECONFIRM.test(p)) return true
   if ((m === 'POST' || m === 'PUT') && PBS_BACKUPS_RECONFIRM.test(p)) return true
+  if (BACKUPS_RECONFIRM.test(p)) return true
   if (NEXTCLOUD_RECONFIRM.test(p)) return true
   if (K3S_RECONFIRM.test(p)) return true
   if (HOMEPAGE_RECONFIRM.test(p)) return true

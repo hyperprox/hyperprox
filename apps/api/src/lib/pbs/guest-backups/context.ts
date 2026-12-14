@@ -71,7 +71,8 @@ export async function findPbsGuest(pve: Pve, id: PbsIdentity, rows: Array<{ type
   return hits.find(h => h !== null) ?? null
 }
 
-export async function loadCluster(pve: Pve, id: PbsIdentity): Promise<Loaded> {
+/** `id` null: no one backup server is meant (the cluster-wide Backups page); `mine` is then empty and no guest is marked as the server. */
+export async function loadCluster(pve: Pve, id: PbsIdentity | null): Promise<Loaded> {
   const [res, jobsRaw, storagesRaw, haRaw] = await Promise.all([
     pve.fetchStrict<any[]>('/cluster/resources?type=vm'),
     pve.fetchStrict<PveJob[]>('/cluster/backup'),
@@ -85,9 +86,9 @@ export async function loadCluster(pve: Pve, id: PbsIdentity): Promise<Loaded> {
     try { configs.set(r.vmid, await pve.fetchStrict<Record<string, unknown>>(`/nodes/${seg(r.node)}/${r.type}/${r.vmid}/config`, 'GET', undefined, 8000)) } catch { configs.set(r.vmid, null) }
   })
   const storages: PveStorage[] = Array.isArray(storagesRaw) ? storagesRaw : []
-  const mine = matchingStorages(storages, id.url, id.fingerprint)
+  const mine = id ? matchingStorages(storages, id.url, id.fingerprint) : []
   const mineIds = new Set(mine.map(s => s.storage))
-  const pbsServer = await findPbsGuest(pve, id, rows, configs)
+  const pbsServer = id ? await findPbsGuest(pve, id, rows, configs) : null
   const ha = new Map<string, string>((Array.isArray(haRaw) ? haRaw : []).filter(r => typeof r?.sid === 'string').map(r => [String(r.sid), String(r.state ?? 'started')]))
   const guests: CoverGuest[] = rows.map(r => ({
     type: r.type, vmid: r.vmid, name: r.name, node: r.node, running: r.running, template: r.template,

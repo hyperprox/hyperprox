@@ -48,6 +48,8 @@ export function backupsService(prisma?: unknown): BackupsService {
   })
   return svc
 }
+/** The job store the backups services share (restores and the like are tracked here). */
+export const backupJobStore = (): JobStore => store
 export function setBackupsService(s: BackupsService | null, j?: JobStore): void { svc = s; if (j) store = j }
 
 // ── scheduled restore tests ─────────────────────────────────────────────────

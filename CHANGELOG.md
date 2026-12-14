@@ -21,6 +21,18 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-14 — Backups and restores, in one page
+### New
+- A **Backups** page for the whole cluster. It shows every backup job (what it backs up, when, where to, and what it keeps), every backup on every storage, and what needs attention, all readable on a phone.
+- Make, change, turn on or off, run now and delete a backup job, with the schedule, the guests (chosen ones, all but some, or a pool), the storage, the mode, the compression, the notifications and how many backups to keep. The form tells you what each guest would do before you save, so a mistake shows up as you choose, not after.
+- **Back up now** for one guest, to a storage you choose.
+- Every backup on a storage, grouped by guest, with its size, date, whether the backup server verified it, its note and whether it is protected. Add a note, protect or unprotect it, or remove it (you type the guest's number to confirm).
+- **Restore** to a new number or over the original, onto the storage you choose. A new guest starts with its network disconnected unless you say otherwise; replacing a guest asks you to type its number, keeps its current state first, and says what it will do. For a backup server's snapshots you can also browse and download single files (beta).
+- A **Not backed up** list with a button that adds each guest to a job it may join. A guest that hosts a backup server is never offered a job that writes to itself: backing a server up into itself stalls its own backup and every guest queued behind it, so HyperProx refuses it when you make a job, change one, turn one on, run one now or back up a guest.
+- **Stale numbers** (a guest that no longer exists but is still listed in a job make Proxmox fail that whole job on every node) are shown with one button that takes them out, and are left out automatically when you save a job.
+- A map of what the Proxmox web interface does that HyperProx does not yet cover, in the order it will be built: Firewall, SDN, then Ceph. It is in the docs under roadmap.
+    - Technical: `GET/POST/PUT/DELETE /api/backups/...` (`routes/backups.ts`, `lib/backups/`), the cluster-wide counterpart of the Proxmox Backup Server plug-in's backups routes; reads are operator (files and runs admin), every change is admin and confirmed and refused to API tokens, audited as `backups`. Restore reuses `lib/pbs/guest-backups/restore.ts`, which now takes an exact volume and a typed number. Run now sends one `vzdump` per node for the guests the job covers, with the job's own settings. The backup server's guest is found from the address of the cluster's `pbs` storage, never from a name or number.
+
 ## 2026-12-14 — Google numbers sit with the other metrics
 ### Changed
 - A website's Google search numbers are no longer a separate block at the bottom of its page. Clicks, impressions, click-through rate and average position are four tiles right under the visitor tiles, marked Google, and the Google chart sits in the Traffic card under the visitor chart. Google's top pages, queries and countries are tabs on the Top pages and "Where visitors came from" cards.

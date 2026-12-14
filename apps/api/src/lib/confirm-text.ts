@@ -19,6 +19,19 @@ const CIDR = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/
 const named = (v: unknown, fallback: string) => (str(v) ? `"${str(v)}"` : fallback)
 const guest = (type: string, vmid: string) => `${type === 'qemu' || type === 'vm' ? 'VM' : 'container'} ${vmid}`
 
+
+// Backups: the numbers and words a confirmation shows, taken from the request and cleaned (never trusted as markup).
+const backupNum = (v: unknown): string => (Number.isInteger(Number(v)) && Number(v) > 0 ? String(Number(v)) : '?')
+/** The guest number inside a backup's volume ID ("…/ct/112/…" on a backup server, "vzdump-lxc-112-…" on a file storage). */
+const volGuest = (v: unknown): string => { const x = String(v ?? ''); const m = /\/(?:ct|vm)\/(\d+)\//.exec(x) ?? /vzdump-(?:lxc|qemu)-(\d+)-/.exec(x); return m ? m[1] : '?' }
+const volWhen = (v: unknown): string => {
+  const x = String(v ?? '')
+  const m = /\/(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(x) ?? /-(\d{4})_(\d{2})_(\d{2})-(\d{2})_(\d{2})/.exec(x)
+  if (!m) return 'that time'
+  return m.length === 3 ? `${m[1]} ${m[2]}` : `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`
+}
+const backupWhen = (j: any): string => `${str(j?.schedule, 40) || 'its schedule'}, ${str(j?.mode, 12) || 'snapshot'} mode, to ${str(j?.storage) || 'the storage you chose'}${j?.enabled === false ? ', turned off' : ''}`
+
 const PLUGIN: Record<string, string> = {
   'home-assistant': 'Home Assistant', qnap: 'QNAP NAS', pihole: 'Pi-hole', adguard: 'AdGuard Home', asus: 'ASUS router',
   pbs: 'Proxmox Backup Server', nextcloud: 'Nextcloud', k3s: 'K3s cluster', homepage: 'Homepage', '3proxy': '3proxy',
@@ -291,6 +304,23 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/identify-settings$/, (_m, _p, b) => b?.probing ? 'Let HyperProx probe the devices on this network? About once a day, one device at a time, it asks each new device for its name (mDNS, SSDP, NetBIOS and the title of its web page). It logs in to nothing and changes nothing.' : 'Stop probing the devices on this network? Names already found are kept.'],
   ['POST', /^\/api\/plugins\/asus\/instances\/[^/]+\/actions$/, () => 'Run this action on the router? Your network may drop for a few minutes.'],
   ['POST', /^\/api\/plugins\/(pihole|adguard)\/instances\/[^/]+\/secure-actions$/, m => `Make this change to ${pluginName(m[1])}? It affects DNS for everything that uses it.`],
+  // Backups and restores for the whole cluster (routes/backups.ts). Every sentence names the guest number or job it acts on.
+  ['POST', /^\/api\/backups\/jobs$/, (_m, _p, b) => `Create a backup job: ${backupWhen(b?.job)}? It runs on its own from now on.`],
+  ['PUT', /^\/api\/backups\/jobs\/([^/]+)$/, (m, _p, b) => `Save changes to backup job ${str(m[1])}: ${backupWhen(b?.job)}? The next run uses them.`],
+  ['DELETE', /^\/api\/backups\/jobs\/([^/]+)$/, m => `Delete backup job ${str(m[1])}? Backups it already made stay where they are until they are pruned.`],
+  ['POST', /^\/api\/backups\/jobs\/([^/]+)\/enable$/, m => `Turn backup job ${str(m[1])} on? It runs at its next scheduled time.`],
+  ['POST', /^\/api\/backups\/jobs\/([^/]+)\/disable$/, m => `Turn backup job ${str(m[1])} off? Nothing is backed up by it until you turn it on again.`],
+  ['POST', /^\/api\/backups\/jobs\/([^/]+)\/run$/, m => `Run backup job ${str(m[1])} now? It backs up every guest the job covers, with the job's own settings, and can take a while.`],
+  ['POST', /^\/api\/backups\/jobs\/add-guest$/, (_m, _p, b) => `Add guest ${backupNum(b?.vmid)} to backup job ${str(b?.job)}? It is backed up the next time that job runs.`],
+  ['POST', /^\/api\/backups\/jobs\/remove-guest$/, (_m, _p, b) => `Take guest ${backupNum(b?.vmid)} out of backup job ${str(b?.job)}?${b?.deleteIfEmpty === true ? ' It is the only guest in that job, so the job is deleted too.' : ''} Its existing backups stay until pruned.`],
+  ['POST', /^\/api\/backups\/jobs\/fix-dead$/, () => 'Take every guest number that no longer exists out of the backup jobs? A job left with no guest is deleted. Nothing that exists is touched.'],
+  ['POST', /^\/api\/backups\/backup-now$/, (_m, _p, b) => `Back up guest ${backupNum(b?.vmid)} now to ${str(b?.storage) || 'the storage you chose'}, in ${str(b?.mode, 12) || 'snapshot'} mode?${b?.mode === 'stop' ? ' It is shut down while it is backed up.' : b?.mode === 'suspend' ? ' It is paused while it is backed up.' : ''}`],
+  ['POST', /^\/api\/backups\/contents\/notes$/, (_m, _p, b) => `Save this note on the backup of guest ${volGuest(b?.volid)}?`],
+  ['POST', /^\/api\/backups\/contents\/protect$/, (_m, _p, b) => b?.protected === true ? `Protect the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)}? Pruning and removal skip it.` : `Stop protecting the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)}? The next prune may remove it.`],
+  ['POST', /^\/api\/backups\/contents\/delete$/, (_m, _p, b) => `Remove the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} for good? It cannot be brought back.`],
+  ['POST', /^\/api\/backups\/restore\/new$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} as a NEW guest ${backupNum(b?.newId)} on ${str(b?.node, 40)}, disks on ${str(b?.targetStorage)}? ${b?.disconnected === false ? 'Its network is connected, so it can clash with the original.' : 'Its network starts disconnected.'} The original is not touched.`],
+  ['POST', /^\/api\/backups\/restore\/over$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} OVER the existing guest ${volGuest(b?.volid)}? The guest is stopped and its current disks are replaced by the backup. ${b?.safety === 'none' ? 'Nothing of the current state is kept.' : b?.safety === 'snapshot' ? 'A snapshot of the current state is kept first.' : 'A backup of the current state is made first.'}`],
+  ['POST', /^\/api\/backups\/files\/download$/, (_m, _p, b) => `Download ${str(b?.path, 120) || 'this file'} from the backup of guest ${volGuest(b?.volid)}?`],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/actions\/verify$/, () => 'Start a verify on this backup server now? It reads every backup and can take hours.'],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage\/apply$/, () => 'Apply these backup changes on the backup server?'],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage\/gc$/, () => 'Start garbage collection on this datastore now?'],
