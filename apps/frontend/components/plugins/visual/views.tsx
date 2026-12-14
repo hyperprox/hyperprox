@@ -87,10 +87,14 @@ export function PlexView({ v }: { v: PlexVisual }) {
                   <span className={s.tag}>{x.user}</span>
                   <span className={s.tag}>{x.player}</span>
                   {x.quality !== '—' && <span className={s.tag}>{x.quality}</span>}
-                  <span className={`${s.tag} ${x.mode === 'transcode' ? s.tagWarn : s.tagGood}`}>{x.mode}</span>
+                  <span className={`${s.tag} ${x.mode === 'transcode' ? s.tagWarn : s.tagGood}`}>{x.mode === 'transcode' && x.hw ? 'transcode · HW' : x.mode}</span>
+                  {x.mode === 'direct stream' && x.audioConverted && <span className={s.tag} title="The video is copied; only the audio was converted">audio converted</span>}
+                  {x.state === 'paused' && <span className={`${s.tag} ${s.tagWarn}`}>⏸ paused</span>}
+                  {x.state === 'buffering' && <span className={`${s.tag} ${s.tagWarn}`}>buffering</span>}
+                  {(x.streams ?? 1) > 1 && <span className={s.tag}>{x.streams} streams</span>}
                 </div>
                 <ProgressBar value={x.progress} label={`${x.title} progress`} />
-                <small className={s.mono} style={{ color: 'var(--text-dimmer)', fontSize: '.7rem' }}>{Math.round(x.progress)}% watched · {x.state}</small>
+                <small className={s.mono} style={{ color: 'var(--text-dimmer)', fontSize: '.7rem' }}>{Math.round(x.progress)}% watched{x.streams && x.streams > 1 ? ' (furthest)' : ''} · {x.state}</small>
               </div>
             </article>
           ))}

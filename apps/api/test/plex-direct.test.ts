@@ -3,7 +3,7 @@
 // keeping every reading while it is asked for the Plex server.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountNames, historyStats, isLocal, librarySections, plexSessions, sectionCount, streamMode, withTautulliQuality } from '../src/lib/plex-direct'
+import { accountNames, historyStats, isLocal, librarySections, plexSessions, sectionCount, playMode, streamMode, withTautulliQuality } from '../src/lib/plex-direct'
 import { emptyNewState, newMessage, newPass, pickNew, recentItems, type NewState } from '../src/lib/plex-new'
 import { plexPlugin, liveFromPlex } from '../src/plugins/plex'
 import { endpointReady, missingSettings, type PluginContext } from '../src/lib/plugin-host'
@@ -23,7 +23,7 @@ const SESSIONS = { MediaContainer: { size: 3, Metadata: [
 
 test('sessions: direct play, direct stream and transcode; local and remote bandwidth; progress; posters', () => {
   const m = SESSIONS.MediaContainer.Metadata
-  assert.deepEqual(m.map(streamMode), ['direct play', 'transcode', 'copy'])
+  assert.deepEqual(m.map(streamMode), ['direct play', 'transcode', 'direct stream'])
   assert.deepEqual(m.map(isLocal), [true, false, true], 'Session.location first, then Player.local')
   const v = plexSessions(SESSIONS)
   assert.deepEqual(v.counts, { streams: 3, transcodes: 1, direct: 1 })
@@ -33,7 +33,7 @@ test('sessions: direct play, direct stream and transcode; local and remote bandw
   assert.equal(ep.progress, 25); assert.equal(ep.quality, '1080p'); assert.equal(ep.user, 'alex'); assert.equal(ep.player, 'Living room TV')
   assert.equal(ep.art, '/api/plugins/plex/art/77/thumb/8', "an episode shows its show's poster")
   assert.equal(film.player, 'Plex for Phones'); assert.equal(film.state, 'paused'); assert.equal(film.quality, '4K'); assert.equal(film.progress, 0)
-  assert.equal(third.mode, 'copy')
+  assert.equal(third.mode, 'direct stream')
   assert.deepEqual(plexSessions(null), { sessions: [], counts: { streams: 0, transcodes: 0, direct: 0 }, bandwidth: { totalMbps: 0, lanMbps: 0, wanMbps: 0 } })
 })
 
@@ -187,4 +187,26 @@ test('a half-entered Plex (address, no token) is not "set": the Tautulli-only pa
   assert.equal(endpointReady(m, { url: 'http://tautulli.local:8181', apikey: 'k' }, 'tautulli'), true)
   assert.equal(endpointReady(m, { url: 'http://tautulli.local:8181' }, 'tautulli'), false)
   assert.equal(endpointReady(m, {}, 'nope'), false)
+})
+
+test('Plex wording: paused state, direct stream vs transcode, audio hint, HW, merged duplicate streams', () => {
+  assert.deepEqual(playMode('copy', 'transcode'), { mode: 'direct stream', audioConverted: true, hw: false })
+  assert.deepEqual(playMode('copy', 'copy'), { mode: 'direct stream', audioConverted: false, hw: false })
+  assert.deepEqual(playMode('directplay', 'directplay'), { mode: 'direct play', audioConverted: false, hw: false })
+  assert.equal(playMode('transcode', 'copy', true).hw, true)
+  const base = { type: 'episode', title: 'Ep', grandparentTitle: 'MobLand', ratingKey: '9', duration: 1000, User: { title: 'alex' } }
+  const body = { MediaContainer: { Metadata: [
+    { ...base, sessionKey: '1', viewOffset: 50, Player: { product: 'Plex Web', state: 'paused' }, TranscodeSession: { videoDecision: 'copy', audioDecision: 'transcode' } },
+    { ...base, sessionKey: '2', viewOffset: 10, Player: { product: 'Plex Web', state: 'paused' }, TranscodeSession: { videoDecision: 'copy', audioDecision: 'transcode' } },
+    { ...base, sessionKey: '3', ratingKey: '10', viewOffset: 10, Player: { product: 'Plex Web', state: 'playing' }, TranscodeSession: { videoDecision: 'transcode', audioDecision: 'transcode', transcodeHwRequested: true } },
+    { ...base, sessionKey: '4', ratingKey: '11', viewOffset: 10, Player: { product: 'Plex Web', state: 'playing' } },
+  ] } }
+  const v = plexSessions(body)
+  assert.equal(v.sessions.length, 3, 'same user + ratingKey + product merges')
+  const [a, b, c] = v.sessions
+  assert.equal(a.state, 'paused'); assert.equal(a.mode, 'direct stream'); assert.equal(a.audioConverted, true)
+  assert.equal(a.streams, 2); assert.equal(a.progress, 5, 'furthest progress')
+  assert.equal(b.mode, 'transcode'); assert.equal(b.hw, true); assert.equal(b.streams, 1)
+  assert.equal(c.mode, 'direct play')
+  assert.deepEqual(v.counts, { streams: 4, transcodes: 1, direct: 1 })
 })

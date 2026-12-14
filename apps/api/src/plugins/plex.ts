@@ -11,7 +11,7 @@
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric } from '../lib/plugin-host'
 import type { PlexVisual } from '../lib/plugin-visual-types'
 import { artRef } from '../lib/plex-art'
-import { accountNames, historyStats, librarySections, plexSessions, sectionCount, withTautulliQuality } from '../lib/plex-direct'
+import { accountNames, historyStats, mergeSessions, playMode, playerState, librarySections, plexSessions, sectionCount, withTautulliQuality } from '../lib/plex-direct'
 import { plexProvider } from '../lib/app-updates/plex-app'
 
 function mbps(kbps: number): string {
@@ -47,23 +47,28 @@ export function buildPlexVisual(activity: any, history: unknown, home: unknown):
   const stats: any[] = Array.isArray(home) ? home : []
   const rowsOf = (id: string): any[] => stats.find(x => x?.stat_id === id)?.rows ?? []
   const episode = (s: any) => s.media_type === 'episode'
+  const tautulliMode = (s: any) => s.video_decision || s.audio_decision
+    ? playMode(s.video_decision, s.audio_decision, s.transcode_hw_decoding === 1 || s.transcode_hw_encoding === 1 || s.transcode_hw_full_pipeline === 1)
+    : playMode(s.transcode_decision === 'transcode' ? 'transcode' : s.transcode_decision === 'copy' ? 'copy' : '', '')
   return {
     kind: 'plex',
-    sessions: sessions.slice(0, 12).map(s => ({
+    sessions: mergeSessions(sessions.slice(0, 12).map(s => { const m = tautulliMode(s); const user = str(s.friendly_name || s.user, 'someone', 60); const player = str(s.player || s.product, '—', 60); return { key: [user, s.rating_key ?? str(s.full_title), s.product ?? player].join('\u0001'), s: {
       title:     str(episode(s) ? (s.grandparent_title || s.full_title) : (s.title || s.full_title), 'Something'),
       episode:   episode(s) && s.title ? str(s.title) : null,
       number:    episode(s) && n0(s.media_index) ? `S${n0(s.parent_media_index)} · E${n0(s.media_index)}` : null,
       year:      n0(s.year) || null,
       mediaType: str(s.media_type, 'unknown', 20),
-      user:      str(s.friendly_name || s.user, 'someone', 60),
-      player:    str(s.player || s.product, '—', 60),
+      user,
+      player,
       quality:   str(s.quality_profile, '—', 40),
-      mode:      str(s.transcode_decision, 'direct play', 20),
-      state:     str(s.state, 'playing', 20),
+      mode:      m.mode,
+      state:     playerState(s.state),
+      ...(m.audioConverted ? { audioConverted: true } : {}),
+      ...(m.hw ? { hw: true } : {}),
       progress:  Math.max(0, Math.min(100, n0(s.progress_percent))),
       // An episode shows its show's poster. Only a HyperProx path goes to the page, never Plex's address or token.
       art:       artRef(episode(s) ? (s.grandparent_thumb || s.thumb) : s.thumb),
-    })),
+    } } })),
     counts: {
       streams:    n0(a.stream_count ?? sessions.length),
       transcodes: n0(a.stream_count_transcode),
