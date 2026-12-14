@@ -95,7 +95,7 @@ export default function OperatorPage() {
           { label: 'Ready tiers', value: `${tiers.filter(t => t.ready).length} of ${tiers.length || TIERS.length}`, tone: tiers.some(t => t.ready) ? 'good' : 'warn' },
           { label: 'Cloud AI', value: settings.localOnly ? 'never used' : 'allowed', tone: settings.localOnly ? 'good' : 'warn' },
           { label: 'Opus', value: settings.opusNeedsApproval ? 'asks first' : 'runs freely', tone: settings.opusNeedsApproval ? 'good' : 'warn' },
-          { label: 'Privacy', value: settings.redactBeforeCloud ? 'hidden before cloud' : 'not hidden', tone: settings.redactBeforeCloud ? 'good' : 'warn' },
+          { label: 'Privacy', value: settings.redactBeforeCloud ? 'hidden' : 'not hidden', tone: settings.redactBeforeCloud ? 'good' : 'warn' },
         ]} />
       <p className={f.hint}><Link href="/ai">Back to AI</Link> · <Link href="/ai/handbook">Handbook: playbooks and house rules</Link> · Ask the operator in the AI side panel, on the right of every page.</p>
 
