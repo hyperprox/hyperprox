@@ -1,0 +1,46 @@
+# Publish a GitHub Release for every signed v* tag, using the notes in RELEASE_NOTES/<version>.md.
+# Runs when a tag is pushed, and on every push to main it publishes any release tag still missing a Release,
+# so cutting a release is: bash scripts/release.sh <version> --sign, then push main and the tag.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --force --tags
+          # Newest few release tags; publish each that has no Release yet.
+          for tag in $(git tag --list 'v[0-9]*' --sort=-v:refname | head -5); do
+            if gh release view "$tag" >/dev/null 2>&1; then echo "= $tag already published"; continue; fi
+            if [ "$(git cat-file -t "$tag")" != tag ]; then echo "! $tag is not an annotated tag, skipped"; continue; fi
+            version="${tag#v}"
+            notes="RELEASE_NOTES/${version}.md"
+            if git cat-file -e "$tag:$notes" 2>/dev/null; then
+              git show "$tag:$notes" > /tmp/notes.md
+            else
+              git tag -l --format='%(contents:body)' "$tag" > /tmp/notes.md
+            fi
+            pre=""; case "$version" in *-*) pre="--prerelease";; esac
+            gh release create "$tag" --title "$tag" --notes-file /tmp/notes.md $pre --verify-tag
+            echo "+ published $tag"
+          done
