@@ -1,12 +1,17 @@
 // Pure helpers for the CrowdSec page: words, countdowns, the shield's state and where each recent attacker sits on it.
 
-export interface Attack { id: number; machine: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
+export interface Attack { id: number; machine: string; host: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
 export interface Block { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number; simulated: boolean }
 export interface Count { key: string; label: string; count: number }
+export interface HostRow { host: string; name: string; attacks24h: number; bans: number; top: Count | null; lastAttack: string | null; countries: Count[] }
 export interface Site {
   machine: string; short: string; name: string; named: boolean; guest: string | null; method: string | null; local: boolean
   status: 'protected' | 'watching' | 'quiet'
   lastSeen: string | null; attacks24h: number; bans: number; wouldBan: number; scenarios: Count[]
+  /** What the alerts this machine sent were aimed at, per website (a reverse proxy reports every site behind it). */
+  hosts: HostRow[]; hostsMore: number
+  /** The hostnames saved for this site, and how many attacks the proxy saw aimed at them. */
+  labelHosts: string[]; seenAtProxy: number | null
 }
 export interface Overview {
   generatedAt: string
@@ -88,3 +93,8 @@ export function siteNote(s: Site): string {
 }
 /** The attacks to show: all of them, or one site's. */
 export const forSite = <T extends { machine: string }>(rows: T[], machine: string | null): T[] => machine ? rows.filter(r => r.machine === machine) : rows
+/** The attacks to show for one website behind a proxy; '' is the alerts that carry no website. */
+export const forHost = <T extends { host: string }>(rows: T[], host: string | null): T[] => host === null ? rows : rows.filter(r => r.host === host)
+/** "a.example.com, b.example.com" to the list the server wants. */
+export const hostsText = (hosts: string[]): string => hosts.join(', ')
+export const UNKNOWN_HOST = 'unknown host'

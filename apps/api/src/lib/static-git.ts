@@ -1,0 +1,432 @@
+// =============================================================================
+//  HyperProx — a static site served from a GitLab repository
+//
+//  HyperProx makes a read-only deploy key for the project, registers it and a push webhook through the GitLab API, and
+//  puts the private key in the vault and in the site's container (0600). The GitLab token itself never enters the
+//  container. In the container, `site-deploy` pulls the branch into a new folder under /var/lib/site/releases and
+//  switches a symlink onto it (an atomic rename), so a failed pull leaves the old site serving; the last three
+//  releases are kept. The webhook secret is in the vault and compared in constant time. When GitLab cannot reach
+//  HyperProx, a timer in the container polls every five minutes. "Move this site into GitLab" pushes the site's
+//  current folder as the first commit (with a short-lived write key), switches to git mode, and compares a hash of the
+//  served tree before and after; a mismatch puts the old folder back.
+// =============================================================================
+
+import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto'
+import type { GitlabClient } from './gitlab/service'
+import type { SiteRecord, GitSite } from './sites'
+
+export class GitSiteRefusal extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message) }
+}
+
+export interface StaticGitDeps {
+  gitlab(): Promise<{ client: GitlabClient } | null>
+  run(site: SiteRecord, script: string): Promise<{ code: number | null; output: string }>
+  vaultGet(siteId: string): Promise<{ deploy_key?: string; webhook_secret?: string }>
+  vaultSet(siteId: string, v: Record<string, string>): Promise<void>
+  vaultClear(siteId: string): Promise<void>
+  save(site: SiteRecord): Promise<void>
+  load(siteId: string): Promise<SiteRecord | undefined>
+  publicUrl(): string | undefined
+  now(): number
+  audit(action: string, resource: string, details: Record<string, unknown>): Promise<void>
+  /** Wait for GitLab's test delivery to arrive; true when the hook was received. */
+  hookArrived(siteId: string, since: number): Promise<boolean>
+  /** Run the deploy a webhook asked for after the answer has gone. */
+  spawn(p: Promise<unknown>): void
+}
+
+// ── input checks ─────────────────────────────────────────────────────────────
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
+const WEB_ROOT = /^\/[A-Za-z0-9._/-]{1,150}$/
+export function cleanBranch(v: unknown): string {
+  const b = typeof v === 'string' ? v.trim() : ''
+  if (!BRANCH.test(b) || b.includes('..') || b.endsWith('/') || b.endsWith('.lock')) throw new GitSiteRefusal(400, 'bad_branch', 'Name a branch, such as main.')
+  return b
+}
+/** The folder in the repository to serve: '' (the whole repository) or a relative path. */
+export function cleanDir(v: unknown): string {
+  const d = (typeof v === 'string' ? v : '').trim().replace(/^\/+|\/+$/g, '')
+  if (!d) return ''
+  if (!/^[A-Za-z0-9._/-]{1,150}$/.test(d) || d.split('/').some(p => p === '..' || p === '.' || p === '' || p === '.git')) throw new GitSiteRefusal(400, 'bad_dir', 'The folder to serve is a path inside the repository, such as public.')
+  return d
+}
+/** The folder a site is served from: only under /var/www/, normalised, never /var/www itself. */
+export function cleanWebRoot(v: unknown, fallback = '/var/www/site'): string {
+  const r = typeof v === 'string' && v.trim() ? v.trim() : fallback
+  if (!/^\/var\/www\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(r) || r.split('/').some(p => p === '.' || p === '..')) throw new GitSiteRefusal(400, 'bad_web_root', 'The web folder must be a folder under /var/www/, such as /var/www/site.')
+  return r
+}
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+
+// ── keys ─────────────────────────────────────────────────────────────────────
+const sshString = (b: Buffer) => { const l = Buffer.alloc(4); l.writeUInt32BE(b.length); return Buffer.concat([l, b]) }
+const u32 = (n: number) => { const l = Buffer.alloc(4); l.writeUInt32BE(n); return l }
+
+/** An ed25519 key pair in the OpenSSH formats `git` reads: the private key armoured, the public key one line. */
+export function generateDeployKey(comment: string): { privateKey: string; publicKey: string } {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const pub = Buffer.from(publicKey.export({ format: 'jwk' }).x as string, 'base64url')
+  const seed = Buffer.from(privateKey.export({ format: 'jwk' }).d as string, 'base64url')
+  const type = Buffer.from('ssh-ed25519')
+  const pubBlob = Buffer.concat([sshString(type), sshString(pub)])
+  const check = randomBytes(4)
+  let priv = Buffer.concat([check, check, sshString(type), sshString(pub), sshString(Buffer.concat([seed, pub])), sshString(Buffer.from(comment))])
+  const pad = (8 - (priv.length % 8)) % 8
+  priv = Buffer.concat([priv, Buffer.from(Array.from({ length: pad }, (_, i) => i + 1))])
+  const body = Buffer.concat([Buffer.from('openssh-key-v1\0'), sshString(Buffer.from('none')), sshString(Buffer.from('none')), sshString(Buffer.alloc(0)), u32(1), sshString(pubBlob), sshString(priv)])
+  const b64 = body.toString('base64').replace(/(.{70})/g, '$1\n').trimEnd()
+  return { privateKey: `-----BEGIN OPENSSH PRIVATE KEY-----\n${b64}\n-----END OPENSSH PRIVATE KEY-----\n`, publicKey: `ssh-ed25519 ${pubBlob.toString('base64')} ${comment}` }
+}
+
+/** The webhook's secret check: both sides hashed, then compared in constant time. */
+export function secretMatches(given: unknown, expected: string | undefined): boolean {
+  if (typeof given !== 'string' || !expected) return false
+  return timingSafeEqual(createHash('sha256').update(given).digest(), createHash('sha256').update(expected).digest())
+}
+
+// ── what runs in the container ───────────────────────────────────────────────
+/** /usr/local/bin/site-deploy. No ${...} here: this is a template literal. */
+export const SITE_DEPLOY_SCRIPT = String.raw`#!/bin/bash
+# site-deploy deploy|poll|rollback|hash DIR|revert|timer on|off
+umask 022
+STATE=/var/lib/site; REL=$STATE/releases; SRC=$STATE/src; META=$STATE/meta
+cmd="$1"
+if [ "$cmd" = hash ]; then
+  cd -P "$2" || exit 1
+  find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1
+  exit 0
+fi
+. /etc/hyperprox/site-git.env
+case "$WEB_ROOT" in /var/www/?*) ;; *) echo "HPX_ERROR The web folder $WEB_ROOT is not under /var/www/, so nothing was changed."; exit 1 ;; esac
+case "$WEB_ROOT" in *..*|*//*|*/) echo "HPX_ERROR The web folder $WEB_ROOT is not a plain path, so nothing was changed."; exit 1 ;; esac
+mkdir -p "$REL" "$SRC" "$META"; chmod 755 "$STATE" "$REL"
+exec 9>"$STATE/deploy.lock"
+flock -n 9 || { echo "HPX_BUSY"; exit 0; }
+fail() { printf '%s\n' "$1" > "$STATE/last-error"; echo "HPX_ERROR $1"; exit 1; }
+switch() { ln -sfn "$1" "$WEB_ROOT.new" && mv -T "$WEB_ROOT.new" "$WEB_ROOT" || fail "Could not switch the site to the new release."; }
+firstswitch() { if [ -e "$WEB_ROOT" ] && [ ! -L "$WEB_ROOT" ]; then rm -rf "$WEB_ROOT.pre-git"; mv "$WEB_ROOT" "$WEB_ROOT.pre-git"; fi; }
+report() {
+  echo "HPX_OK $(cat "$STATE/commit") $(basename "$(readlink "$WEB_ROOT")") $(cat "$STATE/deployed-at")"
+  ls -1 "$REL" | sort -r | while read -r r; do echo "HPX_REL $r $(cat "$META/$r" 2>/dev/null)"; done
+}
+case "$cmd" in
+  deploy|poll)
+    export GIT_TERMINAL_PROMPT=0
+    export GIT_SSH_COMMAND="ssh -i /etc/hyperprox/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/hyperprox/known_hosts -o BatchMode=yes -o ConnectTimeout=15"
+    [ -d "$SRC/.git" ] || git -C "$SRC" init -q
+    git -C "$SRC" remote remove origin 2>/dev/null
+    git -C "$SRC" remote add origin "$GIT_URL"
+    out=$(git -C "$SRC" fetch -q --depth 1 origin "$GIT_BRANCH" 2>&1) || fail "The pull failed, so the old site is still being served: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+    sha=$(git -C "$SRC" rev-parse FETCH_HEAD)
+    if [ "$cmd" = poll ] && [ "$sha" = "$(cat "$STATE/commit" 2>/dev/null)" ] && [ -L "$WEB_ROOT" ]; then echo HPX_UNCHANGED; exit 0; fi
+    git -C "$SRC" checkout -q -f -B site FETCH_HEAD || fail "Could not check out $sha."
+    git -C "$SRC" clean -q -fdx
+    FROM="$SRC"; [ -n "$GIT_DIR_SERVED" ] && FROM="$SRC/$GIT_DIR_SERVED"
+    [ -d "$FROM" ] || fail "The repository has no folder called $GIT_DIR_SERVED on $GIT_BRANCH, so the old site is still being served."
+    # A folder that is a symlink out of the checkout is refused: it could publish files from the container itself.
+    realsrc=$(realpath "$SRC"); realfrom=$(realpath "$FROM")
+    case "$realfrom" in "$realsrc"|"$realsrc"/*) ;; *) fail "The folder $GIT_DIR_SERVED points outside the repository, so the old site is still being served." ;; esac
+    id="$(date -u +%Y%m%d%H%M%S)-$(printf '%s' "$sha" | cut -c1-7)"
+    rm -rf "$REL/$id"; mkdir -p "$REL/$id"
+    rsync -a --no-links --exclude .git --chmod=D755,F644 "$FROM/" "$REL/$id/" || { rm -rf "$REL/$id"; fail "Copying the new release failed, so the old site is still being served."; }
+    firstswitch; switch "$REL/$id"
+    printf '%s\n' "$sha" > "$META/$id"; printf '%s\n' "$sha" > "$STATE/commit"; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error"
+    ls -1 "$REL" | sort -r | tail -n +4 | while read -r r; do rm -rf "$REL/$r" "$META/$r"; done
+    report ;;
+  rollback)
+    cur=$(basename "$(readlink "$WEB_ROOT")")
+    prev=$(ls -1 "$REL" | sort -r | awk -v c="$cur" 'f{print; exit} $0==c{f=1}')
+    [ -n "$prev" ] || fail "There is no earlier release to go back to."
+    switch "$REL/$prev"
+    cat "$META/$prev" > "$STATE/commit" 2>/dev/null; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error"
+    report ;;
+  status)
+    [ -L "$WEB_ROOT" ] && report
+    [ -s "$STATE/last-error" ] && echo "HPX_LASTERR $(head -c 300 "$STATE/last-error" | tr '\n' ' ')"
+    exit 0 ;;
+  revert)
+    systemctl disable --now site-deploy-poll.timer 2>/dev/null; rm -f /etc/systemd/system/site-deploy-poll.timer
+    if [ -d "$WEB_ROOT.pre-git" ]; then rm -f "$WEB_ROOT.new"; rm -f "$WEB_ROOT"; mv "$WEB_ROOT.pre-git" "$WEB_ROOT" || fail "Could not put the old folder back."; fi
+    echo HPX_REVERTED ;;
+  timer)
+    if [ "$2" = on ]; then
+      cat > /etc/systemd/system/site-deploy-poll.timer <<'UNIT'
+[Unit]
+Description=Poll the site's git repository every 5 minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=20
+[Install]
+WantedBy=timers.target
+UNIT
+      systemctl daemon-reload; systemctl enable --now site-deploy-poll.timer >/dev/null 2>&1
+    else
+      systemctl disable --now site-deploy-poll.timer >/dev/null 2>&1; rm -f /etc/systemd/system/site-deploy-poll.timer; systemctl daemon-reload
+    fi
+    echo HPX_TIMER "$2" ;;
+  *) echo "usage: site-deploy deploy|poll|rollback|revert|timer on|off|hash DIR"; exit 2 ;;
+esac
+`
+
+/** Installs site-deploy and its settings and key. The key is written 0600 before anything uses it. */
+export function installScript(o: { url: string; branch: string; dir: string; webRoot: string; privateKey: string }): string {
+  return `set -e
+umask 077
+export DEBIAN_FRONTEND=noninteractive
+command -v git >/dev/null && command -v rsync >/dev/null && command -v ssh >/dev/null || { apt-get update -qq; apt-get install -y -qq git rsync openssh-client ca-certificates; }
+mkdir -p /etc/hyperprox /var/lib/site
+cat > /etc/hyperprox/deploy_key <<'HPXKEY'
+${o.privateKey.trimEnd()}
+HPXKEY
+chmod 600 /etc/hyperprox/deploy_key
+{
+  printf 'GIT_URL=%q\\n' ${shq(o.url)}
+  printf 'GIT_BRANCH=%q\\n' ${shq(o.branch)}
+  printf 'GIT_DIR_SERVED=%q\\n' ${shq(o.dir)}
+  printf 'WEB_ROOT=%q\\n' ${shq(o.webRoot)}
+} > /etc/hyperprox/site-git.env
+${siteDeployInstall()}
+# The older pull command now runs the same deploy, so nothing can overwrite the symlink.
+printf '#!/bin/sh\\nexec /usr/local/bin/site-deploy deploy\\n' > /usr/local/bin/site-pull
+chmod 755 /usr/local/bin/site-pull
+systemctl disable --now site-pull.timer >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/site-pull.timer
+/usr/local/bin/site-deploy timer on
+`
+}
+export function siteDeployInstall(): string {
+  return `cat > /usr/local/bin/site-deploy <<'HPXDEPLOY'\n${SITE_DEPLOY_SCRIPT}HPXDEPLOY\nchmod 755 /usr/local/bin/site-deploy`
+}
+
+interface Reading { ok: boolean; commit?: string; release?: string; at?: number; error?: string; unchanged?: boolean; releases: Array<{ id: string; commit: string }> }
+export function readOutput(code: number | null, output: string): Reading {
+  const lines = output.split('\n')
+  const ok = lines.find(l => l.startsWith('HPX_OK '))?.split(' ')
+  const err = lines.find(l => l.startsWith('HPX_ERROR '))
+  const releases = lines.filter(l => l.startsWith('HPX_REL ')).map(l => { const [, id, commit] = l.split(' '); return { id, commit: commit ?? '' } }).slice(0, 3)
+  if (ok && code === 0) return { ok: true, commit: ok[1], release: ok[2], at: Number(ok[3]) * 1000, releases }
+  if (lines.includes('HPX_UNCHANGED')) return { ok: true, unchanged: true, releases }
+  if (lines.includes('HPX_BUSY')) return { ok: false, error: 'A deploy is already running. Try again in a minute.', releases }
+  const text = err ? err.slice('HPX_ERROR '.length) : output.trim().split('\n').slice(-3).join(' ').slice(0, 300) || `The site's container answered with exit code ${code}.`
+  return { ok: false, error: text.slice(0, 400), releases }
+}
+
+// ── the service ──────────────────────────────────────────────────────────────
+const STATIC_KINDS = new Set(['static-site', 'adopted-static'])
+const hex = (n = 24) => randomBytes(n).toString('hex')
+
+function glError(e: unknown): Error {
+  const m = String((e as any)?.message ?? e)
+  if (/HTTP 40[13]/.test(m)) return new GitSiteRefusal(502, 'gitlab_refused', 'GitLab refused this. The saved token needs the api scope and Maintainer access to the project.')
+  if (/HTTP 404/.test(m)) return new GitSiteRefusal(404, 'gitlab_not_found', 'GitLab has no such project, or the token cannot see it.')
+  if (/HTTP 409|HTTP 400|HTTP 422/.test(m)) return new GitSiteRefusal(409, 'gitlab_conflict', `GitLab did not accept the request (${m.replace(/^.*(HTTP \d+).*$/, '$1')}). A project with that name may already exist.`)
+  return e as Error
+}
+
+export class StaticGit {
+  constructor(private d: StaticGitDeps) {}
+
+  private async site(id: string, needGit: boolean | null): Promise<SiteRecord> {
+    const s = await this.d.load(id)
+    if (!s) throw new GitSiteRefusal(404, 'no_site', 'No such site')
+    if (!STATIC_KINDS.has(s.recipeId)) throw new GitSiteRefusal(400, 'not_static', 'Only a static site can be served from GitLab.')
+    if (needGit === true && !s.git) throw new GitSiteRefusal(409, 'not_git', 'This site is not served from GitLab yet.')
+    if (needGit === false && s.git) throw new GitSiteRefusal(409, 'already_git', 'This site is already served from GitLab.')
+    return s
+  }
+  private async conn() {
+    const c = await this.d.gitlab()
+    if (!c) throw new GitSiteRefusal(409, 'not_connected', 'GitLab is not connected yet. Add its address and a token in the GitLab plug-in\'s settings.')
+    return c.client
+  }
+  /** Run a site-deploy command in the container and read what it reported; a container that cannot be reached is a failed deploy, not an exception. */
+  private async reading(site: SiteRecord, script: string): Promise<Reading> {
+    try { const r = await this.d.run(site, script); return readOutput(r.code, r.output) }
+    catch (e: any) { return { ok: false, error: `The site's container could not be reached: ${String(e?.message ?? e).slice(0, 150)}`, releases: [] } }
+  }
+  private async mutate(id: string, f: (g: GitSite) => void): Promise<SiteRecord> {
+    const s = (await this.d.load(id))!
+    if (s.git) { f(s.git); await this.d.save(s) }
+    return s
+  }
+
+  /** The projects the saved token can see, matching a search; the list the wizard offers. */
+  async projects(q: string): Promise<Array<{ id: number; path: string; defaultBranch: string | null }>> {
+    const c = await this.conn()
+    const term = q.trim().slice(0, 80)
+    const raw = await c.get(`/api/v4/projects?membership=true&simple=true&per_page=30&order_by=last_activity_at${term ? `&search=${encodeURIComponent(term)}` : ''}`).catch(e => { throw glError(e) })
+    return (Array.isArray(raw) ? raw : []).filter((p: any) => Number.isInteger(p?.id)).map((p: any) => ({ id: p.id, path: String(p.path_with_namespace ?? p.name ?? p.id), defaultBranch: p.default_branch ?? null }))
+  }
+
+  /** Serve the site from a project: key, container, first deploy, then the webhook (or polling). Old content serves until the first deploy succeeds. */
+  async connect(siteId: string, o: { projectId?: unknown; branch?: unknown; dir?: unknown; webRoot?: unknown }, who: string): Promise<SiteRecord> {
+    const site = await this.site(siteId, false)
+    const projectId = Number(o.projectId)
+    if (!Number.isInteger(projectId) || projectId < 1) throw new GitSiteRefusal(400, 'bad_project', 'Choose a GitLab project.')
+    const branch = cleanBranch(o.branch), dir = cleanDir(o.dir), webRoot = cleanWebRoot(o.webRoot)
+    const c = await this.conn()
+    const project = await c.get(`/api/v4/projects/${projectId}`).catch(e => { throw glError(e) })
+    const sshUrl = String(project?.ssh_url_to_repo ?? '')
+    if (!sshUrl || /\s|'/.test(sshUrl)) throw new GitSiteRefusal(502, 'no_ssh_url', 'GitLab did not give an SSH address for that project.')
+    const path = String(project.path_with_namespace ?? projectId)
+    const key = generateDeployKey(`hyperprox-site-${site.id}`)
+    const added = await c.post(`/api/v4/projects/${projectId}/deploy_keys`, { title: `HyperProx site ${site.name}`.slice(0, 100), key: key.publicKey, can_push: false }).catch(e => { throw glError(e) })
+    const keyId = Number(added?.id)
+    const secret = hex()
+    const undo = async () => { await c.del(`/api/v4/projects/${projectId}/deploy_keys/${keyId}`).catch(() => {}); await this.d.vaultClear(site.id).catch(() => {}) }
+    try { await this.d.vaultSet(site.id, { deploy_key: key.privateKey, webhook_secret: secret }) } catch (e) { await undo(); throw e }
+    let first: Reading
+    try {
+      const inst = await this.d.run(site, installScript({ url: sshUrl, branch, dir, webRoot, privateKey: key.privateKey }))
+      if (inst.code !== 0) throw new GitSiteRefusal(502, 'install_failed', `The container could not be set up: ${inst.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
+      first = await this.reading(site, 'set -e\n/usr/local/bin/site-deploy deploy')
+    } catch (e) { await undo(); throw e }
+    if (!first.ok) { await undo(); throw new GitSiteRefusal(502, 'first_pull_failed', first.error ?? 'The first pull failed.') }
+    site.git = { repoPath: path, projectId, sshUrl, branch, dir, webRoot, keyId, hookId: null, mode: 'polling', modeReason: 'Not checked yet.',
+      lastCommit: first.commit, lastDeployedAt: first.at, lastError: null, releases: first.releases }
+    await this.d.save(site)
+    await this.d.audit('site.git.connect', `site:${site.id}`, { by: who, project: path, branch, dir: dir || '/' })
+    await this.checkMode(site.id)
+    return (await this.d.load(site.id))!
+  }
+
+  /** Register (or re-test) the webhook, and set the container's timer to match what GitLab can reach. */
+  async checkMode(siteId: string): Promise<SiteRecord> {
+    const site = await this.site(siteId, true)
+    const g = site.git!
+    const c = await this.conn()
+    const base = this.d.publicUrl()
+    let mode: GitSite['mode'] = 'polling', reason = ''
+    if (!base) reason = 'HyperProx has no public address saved, so GitLab has nowhere to send a push.'
+    else {
+      try {
+        const v = await this.d.vaultGet(site.id)
+        const url = `${base}/api/sites/${encodeURIComponent(site.id)}/git/hook`
+        if (!g.hookId) {
+          const h = await c.post(`/api/v4/projects/${g.projectId}/hooks`, { url, token: v.webhook_secret, push_events: true, push_events_branch_filter: g.branch, enable_ssl_verification: true })
+          g.hookId = Number(h?.id) || null
+        }
+        const since = this.d.now()
+        if (g.hookId) await c.post(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}/test/push_events`, null).catch(() => {})
+        if (g.hookId && await this.d.hookArrived(site.id, since)) mode = 'webhook'
+        else reason = 'GitLab could not deliver a push to HyperProx\'s public address.'
+      } catch (e) { reason = `The webhook could not be set up (${glError(e).message.slice(0, 120)}).` }
+    }
+    g.mode = mode; g.modeReason = mode === 'webhook' ? 'GitLab tells HyperProx on every push.' : `${reason} Checking every 5 minutes instead.`
+    const t = await this.d.run(site, `/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}`).catch(() => ({ code: 1, output: '' }))
+    if (t.code !== 0) g.modeReason += ' (The container timer could not be changed.)'
+    await this.d.save(site)
+    return site
+  }
+
+  /** Pull the branch and switch the site. A failed pull keeps the old site and records why. */
+  async deploy(siteId: string, why: 'manual' | 'webhook' | 'poll', who: string): Promise<Reading> {
+    const site = await this.site(siteId, true)
+    const r = await this.reading(site, `set -e\n/usr/local/bin/site-deploy ${why === 'poll' ? 'poll' : 'deploy'}`)
+    await this.mutate(siteId, g => {
+      if (r.ok && !r.unchanged) { g.lastCommit = r.commit; g.lastDeployedAt = r.at; g.releases = r.releases }
+      if (r.ok) g.lastError = null
+      else g.lastError = r.error ?? 'The pull failed.'
+    })
+    await this.d.audit('site.git.deploy', `site:${site.id}`, { by: who, trigger: why, ok: r.ok, commit: r.commit, ...(r.ok ? {} : { error: r.error }) })
+    return r
+  }
+
+  async rollback(siteId: string, who: string): Promise<Reading> {
+    const site = await this.site(siteId, true)
+    const r = await this.reading(site, 'set -e\n/usr/local/bin/site-deploy rollback')
+    if (r.ok) await this.mutate(siteId, g => { g.lastCommit = r.commit; g.lastDeployedAt = r.at; g.lastError = null; g.releases = r.releases })
+    await this.d.audit('site.git.rollback', `site:${site.id}`, { by: who, ok: r.ok, commit: r.commit, ...(r.ok ? {} : { error: r.error }) })
+    return r
+  }
+
+  /** What the container is serving now (timer-driven polls change it without HyperProx being asked). */
+  async refresh(siteId: string): Promise<SiteRecord> {
+    const site = await this.site(siteId, true)
+    const r = await this.d.run(site, '/usr/local/bin/site-deploy status').catch(() => null)
+    if (!r || r.code !== 0) return site
+    const ok = r.output.split('\n').find(l => l.startsWith('HPX_OK '))?.split(' ')
+    const err = r.output.split('\n').find(l => l.startsWith('HPX_LASTERR '))
+    const rd = readOutput(0, r.output)
+    return this.mutate(siteId, g => {
+      if (ok) { g.lastCommit = ok[1]; g.lastDeployedAt = Number(ok[3]) * 1000; g.releases = rd.releases }
+      g.lastError = err ? err.slice('HPX_LASTERR '.length) : null
+    })
+  }
+
+  /** GitLab's push webhook. Returns what to answer; the deploy runs after the answer. */
+  async hook(siteId: string, token: unknown, event: unknown, body: any): Promise<{ status: number; body: Record<string, unknown> }> {
+    const site = await this.d.load(siteId)
+    // A locked or unreadable vault answers like a wrong secret, so the reply says nothing about the site or the vault.
+    const v = site?.git ? await this.d.vaultGet(siteId).catch(() => ({} as { webhook_secret?: string })) : {}
+    // One answer for an unknown site and a wrong secret, so the route does not say which sites exist.
+    if (!site?.git || !secretMatches(token, v.webhook_secret)) return { status: 401, body: { success: false, error: 'Not accepted.' } }
+    await this.mutate(siteId, g => { g.lastHookAt = this.d.now() })
+    if (event !== 'Push Hook' && event !== 'System Hook') return { status: 200, body: { success: true, ignored: 'not a push' } }
+    if (body?.ref !== `refs/heads/${site.git.branch}`) return { status: 200, body: { success: true, ignored: 'another branch' } }
+    this.d.spawn(this.deploy(siteId, 'webhook', 'GitLab webhook').catch(() => {}))
+    return { status: 202, body: { success: true, accepted: true } }
+  }
+
+  /** Stop serving from git: the key and hook are removed from GitLab, the secrets from the vault, the old folder put back if it exists. */
+  private async unlink(site: SiteRecord, restore: boolean): Promise<void> {
+    const g = site.git!
+    const c = await this.d.gitlab().catch(() => null)
+    if (c && g.keyId) await c.client.del(`/api/v4/projects/${g.projectId}/deploy_keys/${g.keyId}`).catch(() => {})
+    if (c && g.hookId) await c.client.del(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}`).catch(() => {})
+    if (restore) await this.d.run(site, `/usr/local/bin/site-deploy revert`)
+    await this.d.vaultClear(site.id).catch(() => {})
+    delete site.git
+    await this.d.save(site)
+  }
+
+  /** Move a site's current folder into a new private GitLab project and serve it from there, proving the served files are identical. */
+  async adopt(siteId: string, o: { name?: unknown; visibility?: unknown; webRoot?: unknown }, who: string): Promise<{ site: SiteRecord; hash: string; projectPath: string }> {
+    const site = await this.site(siteId, false)
+    const name = typeof o.name === 'string' ? o.name.trim() : ''
+    if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}$/.test(name)) throw new GitSiteRefusal(400, 'bad_name', 'Give the project a name of letters, numbers, spaces, dots, dashes or underscores.')
+    const visibility = o.visibility === 'internal' || o.visibility === 'public' ? o.visibility : 'private'
+    const webRoot = cleanWebRoot(o.webRoot)
+    const c = await this.conn()
+    // Hash the folder as it is now, and install site-deploy to do it (the same tool hashes it afterwards).
+    const pre = await this.d.run(site, `set -e\n${siteDeployInstall()}\n[ -d ${shq(webRoot)} ] && [ ! -L ${shq(webRoot)} ] || { echo "HPX_ERROR ${webRoot} is not a plain folder on this site."; exit 1; }\n[ -z "$(find ${shq(webRoot)} -type l | head -1)" ] || { echo "HPX_ERROR This folder contains symlinks, which a Git-served site does not keep, so nothing was changed."; exit 1; }\necho "HPX_HASH $(/usr/local/bin/site-deploy hash ${shq(webRoot)})"`)
+    const before = pre.output.match(/HPX_HASH ([0-9a-f]{64})/)?.[1]
+    if (pre.code !== 0 || !before) throw new GitSiteRefusal(409, 'cannot_read', readOutput(pre.code, pre.output).error ?? 'The site\'s files could not be read.')
+    const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'site'
+    const project = await c.post('/api/v4/projects', { name, path: slug, visibility, initialize_with_readme: false }).catch(e => { throw glError(e) })
+    const projectId = Number(project?.id), sshUrl = String(project?.ssh_url_to_repo ?? '')
+    if (!projectId || !sshUrl) throw new GitSiteRefusal(502, 'no_project', 'GitLab did not return the new project.')
+    // A write key, for the first push only: made now, gone before this returns.
+    const tmp = generateDeployKey(`hyperprox-first-push-${site.id}`)
+    const k = await c.post(`/api/v4/projects/${projectId}/deploy_keys`, { title: 'HyperProx first push (temporary)', key: tmp.publicKey, can_push: true }).catch(e => { throw glError(e) })
+    let pushed: { code: number | null; output: string }
+    try {
+      pushed = await this.d.run(site, `set -e
+umask 077
+W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+cat > "$W/key" <<'HPXKEY'
+${tmp.privateKey.trimEnd()}
+HPXKEY
+chmod 600 "$W/key"
+mkdir "$W/repo"; cp -a ${shq(webRoot)}/. "$W/repo/"
+cd "$W/repo"; git init -q -b main
+git -c user.name=HyperProx -c user.email=hyperprox@localhost add -Af
+git -c user.name=HyperProx -c user.email=hyperprox@localhost commit -q -m "Initial site files, moved in by HyperProx"
+GIT_SSH_COMMAND="ssh -i $W/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$W/kh -o BatchMode=yes" git push -q ${shq(sshUrl)} HEAD:refs/heads/main
+echo HPX_PUSHED`)
+    } finally { await c.del(`/api/v4/projects/${projectId}/deploy_keys/${Number(k?.id)}`).catch(() => {}) }
+    if (pushed.code !== 0 || !pushed.output.includes('HPX_PUSHED')) throw new GitSiteRefusal(502, 'push_failed', `The first push to GitLab failed, and the site was not changed: ${pushed.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
+    const connected = await this.connect(siteId, { projectId, branch: 'main', dir: '', webRoot }, who)
+    const post = await this.d.run(connected, `/usr/local/bin/site-deploy hash ${shq(webRoot)}`)
+    const after = post.output.trim().match(/[0-9a-f]{64}$/)?.[0]
+    if (post.code !== 0 || after !== before) {
+      await this.unlink(connected, true)
+      await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: false, reverted: true, before, after: after ?? null })
+      throw new GitSiteRefusal(409, 'hash_mismatch', 'The files served from GitLab were not identical to the old folder, so the old folder is back and the site is unchanged. The new GitLab project was left in place.')
+    }
+    await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: true, project: connected.git!.repoPath, hash: before })
+    return { site: connected, hash: before, projectPath: connected.git!.repoPath }
+  }
+}

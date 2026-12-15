@@ -5,7 +5,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { makeClient } from "../src/lib/crowdsec/client"
-import { CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, parseSiteLabels, deriveSites, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
+import { alertHost, hostStats, parseHosts, CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, parseSiteLabels, deriveSites, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
 import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 import { tokenForbidden } from "../src/lib/api-tokens"
@@ -455,7 +455,59 @@ test("routes: naming a site is admin only, confirmed, audited before it is saved
   assert.deepEqual(order, [])
   const r = await a.f.inject({ method: 'POST', url: `${P}/sites`, payload: { machine: 'machine-a', name: 'Site A', guest: 'node-a:101', method: 'nginx bouncer' } })
   assert.equal(r.statusCode, 200, r.body); assert.deepEqual(order, ['crowdsec.site.name', 'save'])
-  assert.deepEqual(parseSiteLabels(stored.sites).get('machine-a'), { name: 'Site A', guest: 'node-a:101', method: 'nginx bouncer' })
+  assert.deepEqual(parseSiteLabels(stored.sites).get('machine-a'), { name: 'Site A', guest: 'node-a:101', method: 'nginx bouncer', hosts: [] })
   await a.f.inject({ method: 'POST', url: `${P}/sites`, payload: { machine: 'machine-b', name: 'Site B' } })
   assert.equal(parseSiteLabels(stored.sites).size, 2, 'a second name keeps the first')
+  await a.f.inject({ method: 'POST', url: `${P}/sites`, payload: { machine: 'machine-a', name: 'Site A', hosts: 'Shop.example.com, bad host!, shop.example.com' } })
+  assert.deepEqual(parseSiteLabels(stored.sites).get('machine-a')?.hosts, ['shop.example.com', 'bad'])
+})
+
+// ── per website, and the look inside a bare container ────────────────────────
+const alertAt = (id: number, host: string | null, opts: Record<string, unknown> = {}) => ({
+  id, machine_id: 'proxy1', scenario: 'crowdsecurity/http-probing', start_at: iso(60 * id), source: { ip: '203.0.113.9', cn: 'RU' },
+  events: host === null ? [{ meta: [{ key: 'http_path', value: '/x' }] }] : [{ meta: [{ key: 'http_path', value: '/x' }, { key: 'target_fqdn', value: host }] }],
+  decisions: [{ duration: '4h', origin: 'crowdsec' }], ...opts,
+})
+
+test("hosts: alerts are grouped by target_fqdn, busiest first; no meta goes under 'unknown host'", () => {
+  assert.equal(alertHost(alertAt(1, 'WWW.Example.com:443')), 'www.example.com')
+  assert.equal(alertHost(alertAt(1, null)), ''); assert.equal(alertHost({}), ''); assert.equal(alertHost({ events: [{ meta: 'bad' }, null] }), '')
+  assert.equal(alertHost({ events: [{ meta: [{ key: 'http_host', value: 'b.example.com' }] }] }), 'b.example.com')
+  const r = hostStats([alertAt(1, 'a.example.com'), alertAt(2, 'b.example.com'), alertAt(3, 'b.example.com', { decisions: [] }), alertAt(4, null)], NOW)
+  assert.deepEqual(r.hosts.map(h => [h.name, h.attacks24h, h.bans]), [['b.example.com', 2, 1], ['a.example.com', 1, 1], ['unknown host', 1, 1]])
+  assert.equal(r.hosts[0].top?.count, 2); assert.equal(r.hosts[0].lastAttack, iso(120)); assert.equal(r.more, 0)
+  assert.deepEqual(parseHosts('A.example.com, b.example.com  a.example.com;rm -rf'), ['a.example.com', 'b.example.com'])
+})
+
+test("hosts: a site's saved names pick up what the proxy saw aimed at them", () => {
+  const labels = new Map([['site1', { name: 'Shop', guest: '', method: '', hosts: ['shop.example.com'] }]])
+  const week = [alertAt(1, 'shop.example.com'), alertAt(2, 'shop.example.com'), alertAt(3, 'www.example.com'), { ...alertAt(4, null), machine_id: 'site1' }]
+  const v = deriveSites({ week, blocks: [], now: NOW, labels })
+  const proxy = v.find(x => x.machine === 'proxy1')!, shop = v.find(x => x.machine === 'site1')!
+  assert.deepEqual(proxy.hosts.map(h => h.host), ['shop.example.com', 'www.example.com']); assert.equal(shop.seenAtProxy, 2); assert.equal(proxy.seenAtProxy, null)
+})
+
+test("inspection without awk: POSIX sh only, and a missing tool cannot hide the end line", () => {
+  const sc = inspectScript()
+  assert.doesNotMatch(sc, /\bawk\b|\bgawk\b|\bmawk\b/)
+  const out = ['CSX1 os debian 13', 'CSX1 mem 0', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip ', 'CSX1 end'].join('\n')
+  const r = parseInspect(out); assert.equal(r.ip, null); assert.equal(r.memoryMb, 0); assert.equal(r.nginx, true)
+  assert.equal(planInstall(r, { hyperproxAddress: '192.0.2.20', proxyAddress: '192.0.2.30' }).refusal, 'The container has no address HyperProx can reach it on.')
+})
+
+test("inspection errors say what was seen, never a bare 'did not answer'", () => {
+  assert.throws(() => parseInspect(''), /did not finish\. The container printed nothing/)
+  assert.throws(() => parseInspect('CSX1 os debian 13\nCSX1 nginx yes'), /stopped after "nginx yes"/)
+  assert.throws(() => parseInspect('sh: 1: awk: not found'), /said: sh: 1: awk: not found/)
+})
+
+test("preview route: a container that does not finish gets its reason and exit code; a thrown error carries its text", async () => {
+  const P = '/api/plugins/crowdsec'
+  const a = await app('admin', { run: async () => ({ code: 127, output: 'CSX1 os debian 13\nsh: awk: not found' }) })
+  const r1 = await a.f.inject({ method: 'POST', url: `${P}/install/preview`, payload: { site: 's1' } })
+  assert.equal(r1.statusCode, 502); assert.match(r1.body, /said: sh: awk: not found/); assert.match(r1.body, /exited with code 127/)
+  const b = await app('admin', { run: async () => { throw new Error('ssh to the node timed out') } })
+  const r2 = await b.f.inject({ method: 'POST', url: `${P}/install/preview`, payload: { site: 's1' } })
+  assert.match(r2.body, /CrowdSec did not answer: ssh to the node timed out/)
+  const o = await a.f.inject({ method: 'GET', url: `${P}/install/options` }); assert.match(o.body, /"hyperproxAddress":"192\.0\.2\.51"/)
 })

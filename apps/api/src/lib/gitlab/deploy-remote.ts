@@ -66,7 +66,7 @@ export async function remoteOption(id: string, name: string, actor: RequestActor
 }
 
 /** The deploy's parts for one remote node. `gitlabUrl` is checked from the remote before anything is made. */
-export function realRemoteDeployDeps(id: string, gitlab: GitlabClient, gitlabUrl: string, actor: RequestActor, deps: { pve?: CreateDeps['pve'] } = {}): DeployDeps {
+export function realRemoteDeployDeps(id: string, gitlab: GitlabClient, gitlabUrl: string, actor: RequestActor, deps: { pve?: CreateDeps['pve']; allowDocker?: (node: string, vmid: number) => Promise<{ code: number | null; output: string }> } = {}): DeployDeps {
   const url = gitlabUrl.trim().replace(/\/+$/, '')
   const reach = (node: string) => runInCluster(id, async (): Promise<string | null> => {
     if (!SAFE_URL.test(url)) return 'The GitLab address cannot be checked from a remote.'
@@ -84,7 +84,8 @@ export function realRemoteDeployDeps(id: string, gitlab: GitlabClient, gitlabUrl
     audit: (a, d) => auditOrThrow(a, 'plugin:gitlab', { ...d, cluster: id }),
     sleep: ms => new Promise(r => setTimeout(r, ms)),
     reach,
-    async createGuest(node, name, size) {
+    async createGuest(node, name, size, onStage) {
+      onStage?.('Creating the container')
       const o = await containerOptionsForCluster(id, actor, { pve: deps.pve })
       const n = o.nodes.find(x => x.node === node)
       const template = n?.templates.find(t => DEBIAN13.test(t.volid))?.volid
@@ -94,21 +95,36 @@ export function realRemoteDeployDeps(id: string, gitlab: GitlabClient, gitlabUrl
       const nonce = randomBytes(6).toString('hex')
       const r = await createContainerOnCluster(id, {
         node, hostname: name, template, storage, diskGb: size.diskGb, memoryMb: size.memoryMb, cores: size.cores,
-        bridge: n.bridges.includes('vmbr0') ? 'vmbr0' : n.bridges[0], ip: 'dhcp', unprivileged: true, nesting: true, start: true, note: 'GitLab runner',
+        bridge: n.bridges.includes('vmbr0') ? 'vmbr0' : n.bridges[0], ip: 'dhcp', unprivileged: true, nesting: true, nestingOnly: true, start: false, note: 'GitLab runner',
       }, actor, { pve: deps.pve, nonce: () => nonce })
       if (!r.ok || r.vmid == null) throw new Error(r.words)
       const vmid = r.vmid
-      return { vmid, steps: r.steps, remove: async () => {
+      const remove = async () => {
         const rb = await runInCluster(id, () => rollback({ pve: deps.pve ?? pveFromEnv() }, node, vmid, nonce))
         if (!rb.done) throw new Error(rb.words)
-      } }
+      }
+      // Docker needs keyctl, and Proxmox lets only root@pam set it, so a token creates with nesting alone. The saved node login adds keyctl, then starts it.
+      onStage?.('Allowing Docker in the container, then starting it')
+      try {
+        const x = deps.allowDocker ? await deps.allowDocker(node, vmid) : await runInCluster(id, async () => {
+          const host = remoteNodeAddress(node)
+          const cred = await nodeCredential(node)
+          if (!host || !cred) throw new Error(`No address and login are saved for ${node}, so Docker cannot be allowed in the container.`)
+          return execOnNode({ host, cred, command: `pct set ${Number(vmid)} --features nesting=1,keyctl=1 && pct start ${Number(vmid)}`, timeoutMs: 120_000, port: Number(cred.port) || 22 })
+        })
+        if (x.code !== 0) throw new Error(`pct set/start exited ${x.code}. ${logTail(String(x.output ?? ''), 3, 300)}`)
+      } catch (e) {
+        await remove().catch(() => undefined)
+        throw new Error(`The container was made but Docker could not be allowed in it (keyctl), so it was removed. ${first(e)}`)
+      }
+      return { vmid, steps: r.steps, remove }
     },
-    async runInGuest(node, vmid, script, timeoutMs) {
+    async runInGuest(node, vmid, script, timeoutMs, onData) {
       return runInCluster(id, async () => {
         const host = remoteNodeAddress(node)
         const cred = await nodeCredential(node)
         if (!host || !cred) throw new Error(`No address and login are saved for ${node}, so nothing can be installed in the container.`)
-        const r = await execOnNode({ host, cred, command: containerScriptCommand(vmid), input: script, timeoutMs, port: Number(cred.port) || 22 })
+        const r = await execOnNode({ host, cred, command: containerScriptCommand(vmid), input: script, timeoutMs, onData, port: Number(cred.port) || 22 })
         return { code: r.code ?? 1, output: String(r.output ?? '') }
       })
     },

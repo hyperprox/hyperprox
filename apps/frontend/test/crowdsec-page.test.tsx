@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { ago, angleOf, compact, countdown, drain, looksLikeAddress, share, siteNote, forSite, SITE_WORD, type Site } from '../components/plugins/crowdsec/logic'
+import { ago, angleOf, compact, countdown, drain, looksLikeAddress, share, siteNote, forSite, forHost, hostsText, SITE_WORD, type Site } from '../components/plugins/crowdsec/logic'
 
 test('ages and countdowns', () => {
   const now = Date.parse('2026-01-10T12:00:00Z')
@@ -34,7 +34,7 @@ test('the page is registered, asks the server for every change and holds no secr
 })
 
 test('site cards: quiet says no attacks seen, never offline; the feed narrows to one site', () => {
-  const site = (o: Partial<Site>): Site => ({ machine: 'm1', short: 'm1', name: 'Site A', named: true, guest: null, method: null, local: false, status: 'quiet', lastSeen: null, attacks24h: 0, bans: 0, wouldBan: 0, scenarios: [], ...o })
+  const site = (o: Partial<Site>): Site => ({ machine: 'm1', short: 'm1', name: 'Site A', named: true, guest: null, method: null, local: false, status: 'quiet', lastSeen: null, attacks24h: 0, bans: 0, wouldBan: 0, scenarios: [], hosts: [], hostsMore: 0, labelHosts: [], seenAtProxy: null, ...o })
   assert.match(siteNote(site({ status: 'quiet', method: 'nginx bouncer' })), /No attacks seen in 7 days/)
   assert.doesNotMatch(siteNote(site({})) + SITE_WORD.quiet, /offline|down/i)
   assert.match(siteNote(site({ status: 'watching' })), /no blocking method is set/); assert.match(siteNote(site({ status: 'protected', method: 'Apache blocklist' })), /Blocking with Apache blocklist/)
@@ -42,4 +42,12 @@ test('site cards: quiet says no attacks seen, never offline; the feed narrows to
   assert.deepEqual(forSite(rows, 'a').map(r => r.n), [1, 3]); assert.equal(forSite(rows, null).length, 3)
   const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
   assert.match(cards, /\/api\/plugins\/crowdsec/); assert.match(cards, /Name this site/)
+})
+
+test('per website: the feed narrows to one host, "" is the alerts with no host, null is everything', () => {
+  const rows = [{ host: 'a.example.com', n: 1 }, { host: '', n: 2 }, { host: 'a.example.com', n: 3 }, { host: 'b.example.com', n: 4 }]
+  assert.deepEqual(forHost(rows, 'a.example.com').map(r => r.n), [1, 3]); assert.deepEqual(forHost(rows, '').map(r => r.n), [2]); assert.equal(forHost(rows, null).length, 4)
+  assert.equal(hostsText(['a.example.com', 'b.example.com']), 'a.example.com, b.example.com')
+  const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
+  assert.match(cards, /Sites behind the proxy/); assert.match(cards, /Show quiet sites/); assert.match(cards, /Seen at the proxy/); assert.match(cards, /hosts: hosts\.trim\(\)/)
 })

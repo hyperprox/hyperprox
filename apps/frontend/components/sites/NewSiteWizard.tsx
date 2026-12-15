@@ -13,13 +13,14 @@
 //  earlier step filled in from it; Install is confirmed on its review step.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson } from '@/lib/api'
 import { ModalFrame } from '@/components/layout/ModalFrame'
 import { ConfirmOverride, NamingCallout, confirmNeeded, useProposal, type NamingSettingsView, type Proposal } from '@/components/catalogue/NamingProposal'
 import { FlowPipeline, Pill, Tiles, styles } from '@/components/visual/kit'
 import { RunSteps, HORIZONTAL_MAX } from '@/components/visual/RunSteps'
+import { GitPicker, emptyGitSel, type GitSel } from './GitSource'
 import type { RecipeOption, WizardRecipe } from '@/components/catalogue/InstallWizard'
 
 export interface SiteRecipe extends WizardRecipe {
@@ -118,6 +119,8 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
 
   // Basics
   const [opts, setOpts] = useState<Record<string, string>>({})
+  const [gitSel, setGitSel] = useState<GitSel>(emptyGitSel), [gitMsg, setGitMsg] = useState('')
+  const gitDone = useRef('')
   // Ghost's SMTP password: sent once with the preview, which puts it in the vault; never kept in the plan.
   const [smtpPassword, setSmtpPassword] = useState('')
 
@@ -270,6 +273,15 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
     }, 2500)
     return () => clearInterval(t)
   }, [job])
+
+  // A site chosen from GitLab: once the container is up, HyperProx adds the key and webhook and does the first pull.
+  useEffect(() => {
+    if (!job || job.status !== 'completed' || !job.siteId || !gitSel.project || gitDone.current === job.jobId) return
+    gitDone.current = job.jobId
+    setGitMsg('Connecting the site to GitLab…')
+    void apiJson(`/api/sites/${encodeURIComponent(job.siteId)}/git/connect`, 'POST', { projectId: gitSel.project.id, branch: gitSel.branch, dir: gitSel.dir })
+      .then(r => setGitMsg(r.ok ? `Serving ${gitSel.project!.path} (${gitSel.branch}).` : `The site is up with its starter page, but GitLab could not be connected: ${r.error ?? 'unknown error'} Use "Serve from GitLab" on its card to try again.`))
+  }, [job, gitSel])
 
   const retry = async () => {
     if (!job) return
@@ -504,6 +516,11 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
                   </Field>
                 ))}
               </div>
+              {recipe.id === 'static-site' && (
+                <Field label="Serve from a GitLab project (optional)" hint="HyperProx adds a read-only deploy key and a push webhook to the project, and the site updates when the branch does. Leave unchosen for a starter page.">
+                  <GitPicker value={gitSel} onChange={setGitSel} />
+                </Field>
+              )}
               {needsSmtpPassword && (
                 <Field label="SMTP password *" hint="Put straight into the vault when you go on to Review; it is never kept in the plan or shown in a log.">
                   <input className={field} type="password" autoComplete="new-password" value={smtpPassword} maxLength={300}
@@ -579,6 +596,7 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
               {job.status === 'completed' && (
                 <div className={styles.card} style={{ borderColor: 'var(--good)' }}>
                   <Pill tone="good">live</Pill>
+                  {gitMsg && <p style={{ margin: '8px 0', fontSize: 13, color: 'var(--text-muted)' }}>{gitMsg}</p>}
                   {job.url && <p style={{ margin: '8px 0' }}><a href={job.url} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>{job.url}</a></p>}
                   {job.url && isGhost && <p style={{ margin: '8px 0' }}><a className={styles.btn} href={`${job.url.replace(/\/+$/, '')}/ghost/`} target="_blank" rel="noreferrer">Open Ghost admin</a></p>}
                   {job.adminCredential && (

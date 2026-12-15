@@ -36,7 +36,7 @@ function fakeRemote(o: { privs?: string[]; templates?: string[]; offline?: boole
       if (/\/storage\?content=rootdir/.test(path)) return [{ storage: 'ssd', type: 'rbd', active: 1, avail: 100 * GB, shared: 1 }]
       if (/\/network\?type=any_bridge/.test(path)) return [{ iface: 'vmbr0' }]
       const m = /\/lxc\/(\d+)/.exec(path); const id = m ? Number(m[1]) : 0
-      if (path.endsWith('/lxc') && method === 'POST') { made.set(Number(q.get('vmid')), { hostname: q.get('hostname')!, description: q.get('description')!, status: 'stopped' }); return 'UPID:ok' }
+      if (path.endsWith('/lxc') && method === 'POST') { made.set(Number(q.get('vmid')), { hostname: q.get('hostname')!, description: q.get('description')!, features: q.get('features'), status: 'stopped' }); return 'UPID:ok' }
       if (m && path.endsWith('/config')) { const c = made.get(id); if (c) return { hostname: c.hostname, description: c.description }; throw new Error('HTTP 500 — no such container') }
       if (m && path.endsWith('/status/current')) return made.has(id) ? { status: made.get(id)!.status } : null
       if (m && path.endsWith('/status/start')) { made.get(id)!.status = 'running'; return 'UPID:start' }
@@ -136,13 +136,24 @@ test('the install script checks GitLab from inside the container only when asked
 test('the real remote create goes through Command Center, reads back, and removes only what it made', async () => {
   await seed()
   const pve = fakeRemote()
-  const d = realRemoteDeployDeps('c0123456789', {} as any, 'http://gitlab.example.lan', actor(), { pve })
+  const keyctl: string[] = []
+  const d = realRemoteDeployDeps('c0123456789', {} as any, 'http://gitlab.example.lan', actor(), { pve, allowDocker: async (n, v) => { keyctl.push(`${n}:${v}`); pve.made.get(v).status = 'running'; return { code: 0, output: '' } } })
   const g = await d.createGuest('a', 'runner-a', SIZE)
+  assert.deepEqual(keyctl, ['a:200'])
+  assert.equal(pve.made.get(200).features, 'nesting=1')
   assert.equal(g.vmid, 200); assert.ok(g.steps!.some(s => /read back/.test(s)))
   assert.ok(pve.calls.some((c: string) => c === 'POST /nodes/a/lxc'))
   assert.equal(pve.made.get(200).status, 'running')
   assert.match(pve.made.get(200).description, /GitLab runner/)
   await g.remove()
+  assert.equal(pve.made.has(200), false)
+})
+
+test('when keyctl cannot be set over the node login, the container is removed and the reason says so', async () => {
+  await seed()
+  const pve = fakeRemote()
+  const d = realRemoteDeployDeps('c0123456789', {} as any, 'http://gitlab.example.lan', actor(), { pve, allowDocker: async () => ({ code: 1, output: 'boom' }) })
+  await assert.rejects(d.createGuest('a', 'runner-a', SIZE), /Docker could not be allowed.*removed/)
   assert.equal(pve.made.has(200), false)
 })
 

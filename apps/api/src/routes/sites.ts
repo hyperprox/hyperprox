@@ -35,6 +35,7 @@ import { getProviderCredentials } from '../lib/credentials'
 import { ghostStats, type GhostStatsDeps } from '../lib/ghost/stats'
 import { sendFailure } from '../lib/failure'
 import { auditBy } from '../lib/http/request-actor'
+import { StaticGit, GitSiteRefusal } from '../lib/static-git'
 
 export interface SiteRouteDeps {
   whoami(): string
@@ -52,6 +53,8 @@ export interface SiteRouteDeps {
   deletion(): SiteDeleteDeps
   /** The Ghost card's reads: the site's vault item and its own address. */
   ghost: GhostStatsDeps
+  /** Serving a static site from GitLab. Made on first use. */
+  staticGit(): StaticGit
 }
 
 async function realGuestNames(): Promise<Map<number, string> | null> {
@@ -120,6 +123,8 @@ function view(s: SiteRecord, ids: Set<number> | null = null) {
     domain: s.domain ?? null, url: s.url ?? null, localUrl: s.localUrl ?? null, adminUser: s.adminUser ?? null,
     vaultItem: s.vault ? itemName(s.vault.category, s.vault.provider) : null,
     adminUrl: adminUrlOf(s),
+    jobId: s.jobId,
+    git: s.git ? { ...s.git, sshUrl: undefined, keyId: undefined, hookId: undefined } : null,
     createdAt: s.createdAt,
   }
 }
@@ -135,10 +140,13 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     guestIds: realGuestIds,
     guestNames: realGuestNames,
     deletion: () => { throw new Error('not loaded') },
+    staticGit: () => { throw new Error('not loaded') },
     ghost: { readSecrets: getProviderCredentials, get: ghostGet, now: Date.now },
     ...over,
   }
   const deletion = async () => (over.deletion ? over.deletion() : loadDeletion())
+  let sg: StaticGit | null = null
+  const staticGit = async (): Promise<StaticGit> => over.staticGit ? over.staticGit() : (sg ??= new StaticGit((await import('../lib/static-git-deps')).realStaticGitDeps()))
   const previews = new DeletePreviewStore(() => d.now())
   const roleOf = (q: FastifyRequest): Role => (q.session?.role ?? 'viewer') as Role
   /** Deleting is a person's decision: an API token is refused by name, and the role is checked here too. */
@@ -151,7 +159,63 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     ? reply.status(e.status).send({ success: false, code: e.code, error: e.message })
     : sendFailure(reply.request, reply, e, 'The website could not be changed. The details are in the log.', { status: 502 })
 
+  const gitFail = (reply: FastifyReply, e: any) => e instanceof GitSiteRefusal
+    ? reply.status(e.status).send({ success: false, code: e.code, error: e.message })
+    : (e?.name === 'VaultLockedError' ? reply.status(503).send({ success: false, code: 'vault_locked', error: 'The vault is locked.' })
+      : sendFailure(reply.request, reply, e, 'The site could not be updated from GitLab. The details are in the log.', { status: 502 }))
+  const who = (q: FastifyRequest) => auditBy(d.whoami()).by ?? 'unknown'
+
   return async (fastify) => {
+    // POST /:id/git/hook — GitLab's push webhook. No session: it carries the site's secret, checked in constant time.
+    fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/hook', async (q, reply) => {
+      try {
+        const h = q.headers
+        const r = await (await staticGit()).hook(q.params.id, h['x-gitlab-token'], h['x-gitlab-event'], q.body)
+        return reply.status(r.status).send(r.body)
+      } catch { return reply.status(401).send({ success: false, error: 'Not accepted.' }) }
+    })
+
+    // GET /git/projects?q= — GitLab projects the saved token can see, for the wizard's list
+    fastify.get<{ Querystring: { q?: string } }>('/git/projects', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try { return reply.send({ success: true, data: { projects: await (await staticGit()).projects(String(q.query.q ?? '')) } }) } catch (e) { return gitFail(reply, e) }
+    })
+
+    // POST /:id/git/connect | deploy | rollback | recheck | adopt — admin, a person's decision (tokens refused)
+    fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/connect', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try { return reply.send({ success: true, data: view(await (await staticGit()).connect(q.params.id, q.body ?? {}, who(q))) }) } catch (e) { return gitFail(reply, e) }
+    })
+    fastify.post<{ Params: { id: string } }>('/:id/git/deploy', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try {
+        const g = await staticGit(), r = await g.deploy(q.params.id, 'manual', who(q))
+        return reply.status(r.ok ? 200 : 502).send({ success: r.ok, data: { commit: r.commit ?? null, unchanged: r.unchanged ?? false }, ...(r.ok ? {} : { error: r.error }) })
+      } catch (e) { return gitFail(reply, e) }
+    })
+    fastify.post<{ Params: { id: string } }>('/:id/git/rollback', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try {
+        const r = await (await staticGit()).rollback(q.params.id, who(q))
+        return reply.status(r.ok ? 200 : 409).send({ success: r.ok, data: { commit: r.commit ?? null }, ...(r.ok ? {} : { error: r.error }) })
+      } catch (e) { return gitFail(reply, e) }
+    })
+    fastify.get<{ Params: { id: string } }>('/:id/git', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try { reply.header('Cache-Control', 'no-store'); return reply.send({ success: true, data: view(await (await staticGit()).refresh(q.params.id)) }) } catch (e) { return gitFail(reply, e) }
+    })
+    fastify.post<{ Params: { id: string } }>('/:id/git/recheck', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try { return reply.send({ success: true, data: view(await (await staticGit()).checkMode(q.params.id)) }) } catch (e) { return gitFail(reply, e) }
+    })
+    fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/adopt', async (q, reply) => {
+      if (!deleteGuard(q, reply)) return
+      try {
+        const r = await (await staticGit()).adopt(q.params.id, q.body ?? {}, who(q))
+        return reply.send({ success: true, data: { site: view(r.site), hash: r.hash, project: r.projectPath } })
+      } catch (e) { return gitFail(reply, e) }
+    })
+
     // GET / — the websites HyperProx made or adopted, each with whether its container is still there
     fastify.get('/', async (_q, reply) => {
       const [listed, ids, names] = await Promise.all([listSites(), d.guestIds().catch(() => null), d.guestNames().catch(() => null)])

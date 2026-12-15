@@ -988,7 +988,7 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     firstLogin: 'There is no login. The site is files: put them in /var/www/site, or set a git repository and they are pulled for you.',
     notes: [
       'Pull now: run site-pull in the container (from the Deck). With an interval set, a timer runs it for you.',
-      'Only public https:// repositories: there is no deploy key yet, and an address with a password in it is refused.',
+      'A private GitLab project is chosen on the Basics step or from the site\'s card ("Serve from GitLab"): HyperProx adds a read-only deploy key and a push webhook, and the site updates on every push. The address above is only for a public https:// repository; one with a password in it is refused.',
       'Static files only. A site that needs a build step must have its built folder committed, then pick that folder.',
       'Assets (CSS, JavaScript, images, fonts) are cached for 30 days; give a changed file a new name or ?v=2. HTML is never cached.',
       'Security headers and gzip are on. HSTS belongs on the HTTPS proxy in front of it, not here.',

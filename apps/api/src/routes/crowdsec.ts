@@ -26,7 +26,7 @@ import { listSites, type SiteRecord } from '../lib/sites'
 import { realCollectorDeps, type CollectorDeps } from '../lib/site-metrics/collector'
 import { localAddresses } from '../lib/site-metrics/own-addresses'
 import { realConnection, makeClient, type Connection } from '../lib/crowdsec/client'
-import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, readOverview, runAction, isLocalAddress, serializeSiteLabels } from '../lib/crowdsec/service'
+import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, parseHosts, readOverview, runAction, isLocalAddress, serializeSiteLabels } from '../lib/crowdsec/service'
 import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
 
 export interface CrowdsecRouteDeps {
@@ -65,7 +65,8 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
   const fail = (reply: any, e: unknown) => {
     if (e instanceof CrowdsecRefusal) return sendRefusal(reply, e.status, e.code, e.message)
     if ((e as any)?.name === 'VaultLockedError') throw e
-    return sendFailure(reply.request, reply, e, 'CrowdSec did not answer. The details are in the log.', { status: 502 })
+    const why = e instanceof Error ? e.message.replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, 240) : ''
+    return sendFailure(reply.request, reply, e, why ? `CrowdSec did not answer: ${why} The details are in the log.` : 'CrowdSec did not answer, and gave no reason. The details are in the log.', { status: 502 })
   }
   return async (fastify) => {
     const who = (req: any, reply: any, role: 'operator' | 'admin') => {
@@ -86,7 +87,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       try { return { success: true, data: await readOverview(c.client, { allowlist: !!c.guest, now, localGuest: c.guest ? `${c.guest.node}:${c.guest.vmid}` : null, sites: c.sites }) } } catch (e) { return fail(reply, e) }
     })
 
-    fastify.post<{ Body: { machine?: unknown; name?: unknown; guest?: unknown; method?: unknown } }>('/sites', async (req, reply) => {
+    fastify.post<{ Body: { machine?: unknown; name?: unknown; guest?: unknown; method?: unknown; hosts?: unknown } }>('/sites', async (req, reply) => {
       const s = who(req, reply, 'admin'); if (!s) return
       const b = req.body ?? {}
       const text = (v: unknown, max: number) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : ''
@@ -99,8 +100,10 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       try {
         const labels = parseSiteLabels((await settings()).sites)
         if (!labels.has(machine) && labels.size >= 100) return sendRefusal(reply, 409, 'too_many', 'That is more site names than this page keeps.')
-        labels.set(machine, { name, guest, method })
-        await audit('crowdsec.site.name', { by: s.email, machine, name, guest, method })
+        // hosts left out keeps what was saved; given (even empty) replaces it
+        const hosts = b.hosts === undefined ? labels.get(machine)?.hosts ?? [] : parseHosts(b.hosts)
+        labels.set(machine, { name, guest, method, hosts })
+        await audit('crowdsec.site.name', { by: s.email, machine, name, guest, method, hosts })
         const value = serializeSiteLabels(labels)
         await save({ sites: value })
         if (parseSiteLabels((await settings()).sites).get(machine)?.name !== name) throw new CrowdsecRefusal('not_applied', 'The name was not kept.', 502)
@@ -120,7 +123,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       if (!who(req, reply, 'admin')) return
       try {
         const all = await sites()
-        return { success: true, data: { sites: all.filter(s => Number.isSafeInteger(Number(s.vmid))).map(s => ({ id: s.id, name: s.name, vmid: s.vmid, node: s.node, url: s.url ?? null })), connected: !!(await connection()) } }
+        return { success: true, data: { sites: all.filter(s => Number.isSafeInteger(Number(s.vmid))).map(s => ({ id: s.id, name: s.name, vmid: s.vmid, node: s.node, url: s.url ?? null })), connected: !!(await connection()), hyperproxAddress: ownAddress() } }
       } catch (e) { return fail(reply, e) }
     })
 
@@ -135,7 +138,12 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       if (mine && !IPV4.test(mine)) return sendRefusal(reply, 400, 'bad_request', 'HyperProx\'s address must be an IPv4 address such as 192.168.1.20.')
       try {
         const r = await run(site, inspectScript(), 64 * 1024)
-        const plan = planInstall(parseInspect(r.output), { proxyAddress: proxy, hyperproxAddress: mine ?? ownAddress() })
+        if (r.code === -2) return sendRefusal(reply, 502, 'inspect_too_long', 'The container printed far more than expected while HyperProx looked inside it, so the look was stopped.')
+        let seen: ReturnType<typeof parseInspect>
+        try { seen = parseInspect(r.output) } catch (e) {
+          return sendRefusal(reply, 502, 'inspect_failed', `${(e as Error).message}${r.code ? ` (the shell exited with code ${r.code})` : ''}`)
+        }
+        const plan = planInstall(seen, { proxyAddress: proxy, hyperproxAddress: mine ?? ownAddress() })
         const id = randomBytes(12).toString('hex')
         if (!plan.refusal) plans.set(id, { siteId: site.id, plan, expires: now() + PLAN_TTL_MS })
         return { success: true, data: { planId: plan.refusal ? null : id, refusal: plan.refusal ?? null, reconnect: plan.reconnect, hyperproxAddress: plan.hyperproxAddress || null, steps: plan.steps, site: { id: site.id, name: site.name, vmid: site.vmid, node: site.node } } }

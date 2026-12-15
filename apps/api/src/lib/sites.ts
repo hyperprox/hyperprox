@@ -431,6 +431,19 @@ export async function cleanupPublish(ledger: PublishLedger, owner: string, d: Pu
 
 // ── The sites it made ────────────────────────────────────────────────────────
 
+/** A static site served from a GitLab project (lib/static-git.ts). No secret is kept here: the keys are in the vault. */
+export interface GitSite {
+  repoPath: string; projectId: number; sshUrl: string; branch: string
+  /** Folder in the repository that is served; '' is the whole repository. */
+  dir: string
+  /** Where the container's web server reads: a symlink to the current release. */
+  webRoot: string
+  keyId: number | null; hookId: number | null
+  mode: 'webhook' | 'polling'; modeReason: string
+  lastCommit?: string; lastDeployedAt?: number; lastHookAt?: number; lastError?: string | null
+  releases: Array<{ id: string; commit: string }>
+}
+
 export interface SiteRecord {
   id: string; recipeId: string; name: string
   vmid: number; node: string; ip?: string
@@ -448,6 +461,8 @@ export interface SiteRecord {
   /** What publishing made (DNS record, proxy host, certificate), copied from the install's ledger when the site was
    *  recorded. Deleting the site ticks these by default; anything not in here is not known to be HyperProx's. */
   published?: PublishLedger
+  /** Set when the site is served from a GitLab project. */
+  git?: GitSite
 }
 
 export async function recordSite(s: SiteRecord): Promise<void> {

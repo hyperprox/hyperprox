@@ -322,6 +322,9 @@ const RULES: Rule[] = [
   ['PUT', /^\/api\/catalogue\/wizard\/naming$/, () => 'Save the naming and address settings? Every new guest follows them.'],
   ['POST', /^\/api\/sites\/[^/]+\/updates\/run$/, (_m, _p, b) => `Update this website (${b?.mode === 'all' ? 'every available update' : 'minor and security updates only'})? A snapshot of its container is taken first. If the site no longer answers afterwards, or a new PHP fatal error appears, it is rolled back automatically.`],
   ['POST', /^\/api\/sites\/[^/]+\/updates\/rollback$/, () => "Roll this website's container back to the snapshot taken before its last update? Anything changed on the site since then is lost."],
+  ['POST', /^\/api\/sites\/[^/]+\/git\/connect$/, () => 'Serve this site from the GitLab project? HyperProx adds a read-only deploy key and a webhook to the project and puts the key in this site\'s container. The old content keeps serving until the first pull works.'],
+  ['POST', /^\/api\/sites\/[^/]+\/git\/rollback$/, () => 'Roll this site back to the previous release? The site switches to the earlier copy straight away.'],
+  ['POST', /^\/api\/sites\/[^/]+\/git\/adopt$/, (_m, _p, b) => `Create the GitLab project "${String(b?.name ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 60) || 'this site'}", push this site's current files into it, and serve the site from it? The served files are compared before and after, and the old folder is put back if they differ.`],
   ['POST', /^\/api\/sites\/[^/]+\/delete$/, () => 'Delete this website? Its DNS, proxy hosts and anything else you chose go with it.'],
   // ── Plug-ins ──
   ['POST', /^\/api\/plugins\/home-assistant\/instances\/[^/]+\/secure-actions$/, (_m, _p, b) =>

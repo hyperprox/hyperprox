@@ -11,7 +11,9 @@ PIP_VERSION="26.3.1"
 PIP_SHA256="5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"
 PIP_URL="https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-$PIP_VERSION-py3-none-any.whl"
 
-if [ ! -x "$VENV/bin/semgrep" ]; then
+# The venv is cached and restored into whichever build slot runs the job, but its scripts keep absolute shebang
+# paths, so test that it actually runs, not just that the file exists (a moved venv exits 127).
+if ! "$VENV/bin/semgrep" --version >/dev/null 2>&1; then
   rm -rf "$VENV"
   # The runners have python3 but no ensurepip, so make the venv without pip and bootstrap it from the pinned pip wheel.
   python3 -m venv --without-pip "$VENV"
