@@ -3,6 +3,7 @@
 // Guests on any cluster: each action is shown first (naming the cluster), then applied, then read back from
 // Proxmox, and the answer says what Proxmox reported. Delete asks for the guest's name, typed exactly.
 
+import { CreateContainerButton } from '@/components/clusters/CreateContainer'
 import { Tiles, styles } from '@/components/visual/kit'
 import { useCallback, useEffect, useState } from 'react'
 import { IN_PAGE } from '@/lib/confirm-bus'
@@ -125,7 +126,7 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
   // The drawer follows the guest by type and ID through each re-read, so after a migration it asks the node the
   // guest is on now, not the one it was opened on.
   const openRow = open ? (rows ?? []).find(r => r.type === open.type && r.vmid === open.vmid) ?? open : null
-  const [q, setQ] = useState('')
+  const [q, setQ] = useState(() => (typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('q') ?? ''))
   // Backups: the same chip and add / remove entry as the Infrastructure list and the backup server's page.
   const bk = useBackupStatus()
   const bkServer = bk.map ? Object.values(bk.map)[0]?.server : undefined
@@ -142,6 +143,7 @@ export function GuestsTab({ clusterId, clusterName, kind }: { clusterId: string;
     <div className="flex flex-col gap-3">
       {bkDlg && bkServer && <BackupJobDialog clusterId={clusterId} server={bkServer} guests={[{ type: bkDlg.g.type, vmid: bkDlg.g.vmid, name: bkDlg.g.name }]} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { void bk.reload() }} />}
       {act && <ActionDialog g={act.g} act={act.a} clusterId={clusterId} clusterName={clusterName} kind={kind} onClose={() => setAct(null)} onDone={() => { if (act.a.kind === 'delete') setOpen(null); void load() }} />}
+      {kind === 'remote' && <div><CreateContainerButton clusterId={clusterId} clusterName={clusterName} onDone={() => { void load() }} /></div>}
       <input type="search" placeholder="Search name or ID" value={q} onChange={e => setQ(e.target.value)} className="text-sm px-3 rounded-md outline-none w-full sm:w-64" style={{ height: 36, background: 'var(--ground-deep)', border: '1px solid var(--border-strong)', color: 'var(--text-bright)' }} />
       {err && <Notice kind="error">{err}</Notice>}
       {rows === null && !err ? <BusyNote>Reading guests…</BusyNote> : (

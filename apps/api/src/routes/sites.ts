@@ -23,7 +23,7 @@ import { auditCredentialUse } from '../lib/audit'
 import { execInGuest, nodeCredential } from '../lib/node-exec'
 import { ProxmoxClient } from '../lib/proxmox-client'
 import {
-  listSites, getSite, planPublish, makeAdminLogin, siteHealth, realPublishDeps,
+  listSites, getSite, recordSite, checkSiteName, followHostname, planPublish, makeAdminLogin, isWordPressSite, listAdminsScript, parseAdminList, installLoginPluginScript, siteHealth, realPublishDeps,
   type PublishDeps, type SiteRecord,
 } from '../lib/sites'
 import { hasRole, type Role } from '../lib/roles'
@@ -46,10 +46,18 @@ export interface SiteRouteDeps {
   now(): number
   /** The home cluster's guest IDs, or null when Proxmox cannot be read (a site's container is then "unknown"). */
   guestIds(): Promise<Set<number> | null>
+  /** The home cluster's guest names (their hostnames) by ID, or null when Proxmox cannot be read. */
+  guestNames(): Promise<Map<number, string> | null>
   /** Deleting a site: everything it reaches. Made on first use. */
   deletion(): SiteDeleteDeps
   /** The Ghost card's reads: the site's vault item and its own address. */
   ghost: GhostStatsDeps
+}
+
+async function realGuestNames(): Promise<Map<number, string> | null> {
+  let rows: any[] | null
+  try { rows = await homePve().fetchStrict<any[]>('/cluster/resources?type=vm') } catch { rows = null }
+  return Array.isArray(rows) ? new Map(rows.filter(r => r?.name).map(r => [Number(r.vmid), String(r.name)])) : null
 }
 
 async function realGuestIds(): Promise<Set<number> | null> {
@@ -97,7 +105,7 @@ export function ghostGet(url: string, headers: Record<string, string>): Promise<
 export function adminUrlOf(s: Pick<SiteRecord, 'recipeId' | 'url' | 'localUrl'>): string | null {
   const base = (s.url ?? s.localUrl)?.replace(/\/+$/, '')
   if (!base) return null
-  if (s.recipeId === 'wordpress') return `${base}/wp-admin/`
+  if (isWordPressSite(s)) return `${base}/wp-admin/`
   if (s.recipeId === 'ghost' || s.recipeId === 'adopted-ghost') return `${base}/ghost/`
   return null
 }
@@ -125,6 +133,7 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     audit: auditCredentialUse,
     now: Date.now,
     guestIds: realGuestIds,
+    guestNames: realGuestNames,
     deletion: () => { throw new Error('not loaded') },
     ghost: { readSecrets: getProviderCredentials, get: ghostGet, now: Date.now },
     ...over,
@@ -145,8 +154,70 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
   return async (fastify) => {
     // GET / — the websites HyperProx made or adopted, each with whether its container is still there
     fastify.get('/', async (_q, reply) => {
-      const [sites, ids] = await Promise.all([listSites(), d.guestIds().catch(() => null)])
+      const [listed, ids, names] = await Promise.all([listSites(), d.guestIds().catch(() => null), d.guestNames().catch(() => null)])
+      // A card named from its container's hostname shows the hostname as it is now. A read never writes.
+      const sites = listed.map(s => followHostname(s, names?.get(s.vmid)) ?? s)
       return reply.send({ success: true, data: { sites: sites.map(s => view(s, ids)) } })
+    })
+
+    // POST /:id/rename — name the website by hand (the page confirms first); the card then keeps the name
+    fastify.post<{ Params: { id: string }; Body: { name?: unknown } }>('/:id/rename', async (q, reply) => {
+      if (q.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot rename a website.' })
+      if (!q.session || !hasRole(roleOf(q), 'admin')) return reply.status(403).send({ success: false, code: 'forbidden', error: 'This needs the admin role' })
+      const site = await getSite(q.params.id)
+      if (!site) return reply.status(404).send({ success: false, error: 'No such site' })
+      let name: string
+      try { name = checkSiteName(q.body?.name) } catch (e: any) { return reply.status(400).send({ success: false, error: e.message }) }
+      const from = site.name
+      await recordSite({ ...site, name, renamed: true })
+      await d.audit('site.rename', `site:${site.id}`, { ...auditBy(d.whoami() || q.session!.email), from, to: name })
+      return reply.send({ success: true, data: { id: site.id, name } })
+    })
+
+    // GET /:id/wp-admins — the site's WordPress administrators and whether the one-time sign-in plug-in is there. Reads only.
+    fastify.get<{ Params: { id: string } }>('/:id/wp-admins', async (q, reply) => {
+      const site = await getSite(q.params.id)
+      if (!site) return reply.status(404).send({ success: false, error: 'No such site' })
+      if (!isWordPressSite(site)) return reply.status(400).send({ success: false, error: 'Only a WordPress site has administrators to pick from.' })
+      try {
+        const r = await d.run(site, listAdminsScript())
+        if (r.code !== 0) return reply.status(502).send({ success: false, error: r.code === 3 ? 'No WordPress install was found in that container.' : `Reading the administrators exited ${r.code}.` })
+        return reply.send({ success: true, data: { ...parseAdminList(r.output), adminUser: site.adminUser ?? null } })
+      } catch (e: any) { return sendFailure(reply.request, reply, e) }
+    })
+
+    // POST /:id/wp-admin-user — choose which administrator the card signs in as (one the site really has)
+    fastify.post<{ Params: { id: string }; Body: { user?: unknown } }>('/:id/wp-admin-user', async (q, reply) => {
+      if (q.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot choose the admin user.' })
+      const site = await getSite(q.params.id)
+      if (!site) return reply.status(404).send({ success: false, error: 'No such site' })
+      if (!isWordPressSite(site)) return reply.status(400).send({ success: false, error: 'Only a WordPress site has an admin user.' })
+      const user = typeof q.body?.user === 'string' ? q.body.user : ''
+      try {
+        const r = await d.run(site, listAdminsScript())
+        if (r.code !== 0) throw new Error(`Reading the administrators exited ${r.code}.`)
+        if (!parseAdminList(r.output).admins.some(a => a.login === user)) return reply.status(400).send({ success: false, error: 'That is not an administrator of this WordPress site.' })
+      } catch (e: any) { return sendFailure(reply.request, reply, e) }
+      await recordSite({ ...site, adminUser: user })
+      await d.audit('site.admin-user', `site:${site.id}`, { ...auditBy(d.whoami() || q.session!.email), from: site.adminUser ?? null, to: user })
+      return reply.send({ success: true, data: { id: site.id, adminUser: user } })
+    })
+
+    // POST /:id/wp-login-plugin — put the one-time sign-in plug-in on the site (the page confirms first); never replaces one already there
+    fastify.post<{ Params: { id: string } }>('/:id/wp-login-plugin', async (q, reply) => {
+      if (q.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot install a plug-in.' })
+      const site = await getSite(q.params.id)
+      if (!site) return reply.status(404).send({ success: false, error: 'No such site' })
+      if (!isWordPressSite(site)) return reply.status(400).send({ success: false, error: 'Only a WordPress site can have it.' })
+      try {
+        const r = await d.run(site, installLoginPluginScript())
+        if (r.code !== 0) throw new Error(`installing the plug-in exited ${r.code}`)
+        await d.audit('site.login-plugin', `site:${site.id}`, { ...auditBy(d.whoami() || q.session!.email), ok: true, result: /present/.test(r.output) ? 'already there' : 'installed' })
+        return reply.send({ success: true, data: { installed: !/present/.test(r.output) } })
+      } catch (e: any) {
+        await d.audit('site.login-plugin', `site:${site.id}`, { ...auditBy(d.whoami() || q.session!.email), ok: false, error: e.message })
+        return sendFailure(reply.request, reply, e)
+      }
     })
 
     // POST /:id/delete/preview — exactly what deleting the site would remove. Changes nothing.
@@ -229,6 +300,7 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
       try { made = makeAdminLogin(site, d.now()) } catch (e: any) { return reply.status(400).send({ success: false, error: e.message }) }
       try {
         const r = await d.run(site, made.script)
+        if (r.code === 4) return reply.status(409).send({ success: false, code: 'plugin_missing', error: 'This site does not have the HyperProx one-time sign-in plug-in yet. Install it from the card first.' })
         if (r.code !== 0) throw new Error(`storing the sign-in in WordPress exited ${r.code}`)
       } catch (e: any) {
         await d.audit('site.admin-login', `site:${site.id}`, { ...auditBy(d.whoami()), ok: false, error: e.message })

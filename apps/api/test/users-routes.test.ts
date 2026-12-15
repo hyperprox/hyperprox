@@ -1,7 +1,7 @@
 // Settings → Users: listing the vault organisation's members, inviting with a one-time link (no mail needed),
 // confirming after the key fingerprint was compared, and role changes. The gate's matrix, the role checks in
 // the routes, the audit-before-change rule, and the join page's three public calls. The vault is a fake.
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -13,6 +13,11 @@ import { keyFingerprint, memberTypeFor, memberStatus, needsVaultOwner, VaultOwne
 import { requiredRole, needsReconfirm } from '../src/lib/roles'
 import { VaultAuthError, type Role, type VaultBroker } from '../src/lib/vault/broker'
 import type { VaultMember, GrantableRole } from '../src/lib/vault/members'
+
+/** Every temp folder this file makes; removed when the file's tests are done. */
+const madeDirs: string[] = []
+function tmpDir(prefix: string): string { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); madeDirs.push(d); return d }
+after(() => { for (const d of madeDirs) fs.rmSync(d, { recursive: true, force: true }) })
 
 const M1 = '11111111-1111-4111-8111-111111111111'
 const M2 = '22222222-2222-4222-8222-222222222222'
@@ -48,7 +53,7 @@ function fakeBroker(faults: Faults = {}) {
 }
 
 function rig(role: Role, opts: { token?: boolean; auditFails?: boolean; faults?: Faults; now?: () => number } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-users-'))
+  const dir = tmpDir('hpx-users-')
   const invitations = new InvitationStore(path.join(dir, 'invitations.json'), opts.now)
   const { broker, calls } = fakeBroker(opts.faults)
   const audits: Array<[string, string, Record<string, unknown> | undefined]> = []
@@ -166,7 +171,7 @@ test('join: check, register, two-step login, and the link is used up', async () 
 
 test('invitations expire after 72 hours and can be withdrawn', async () => {
   let t = Date.now()
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-users-'))
+  const dir = tmpDir('hpx-users-')
   const store = new InvitationStore(path.join(dir, 'i.json'), () => t)
   const { token, invitation } = store.create('a@example.com', 'viewer', 'admin@example.com')
   assert.ok(store.find(token))
@@ -312,7 +317,7 @@ test('expiry: the next admin listing takes expired invitations out of the vault 
 })
 
 test('the store skips a malformed stored hash instead of throwing', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-users-'))
+  const dir = tmpDir('hpx-users-')
   const file = path.join(dir, 'i.json')
   const store = new InvitationStore(file)
   const { token } = store.create('ok@example.com', 'viewer', 'admin@example.com')

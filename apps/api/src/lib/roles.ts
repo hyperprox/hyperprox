@@ -171,7 +171,7 @@ const SETUP_CHECKLIST = /^\/api\/setup-checklist(\/|$)/
 // The one-time WordPress admin sign-in is a login, so it also needs the master password re-entered.
 const SITES = /^\/api\/sites(\/|$)/
 // Deleting a site removes DNS, proxy hosts and possibly its container: re-confirmed too (the preview is not).
-const SITES_RECONFIRM = /^\/api\/sites\/[^/]+\/(admin-login|delete)$/
+const SITES_RECONFIRM = /^\/api\/sites\/[^/]+\/(admin-login|delete|updates\/(run|rollback))$/
 // Site metrics (routes/site-metrics.ts). Reads are viewer here and trimmed by the route (totals only below
 // operator); the adopt reads map containers, so they are admin. Adopting or forgetting a site and changing its
 // nginx log format are also confirmed on the page.
@@ -340,6 +340,12 @@ const GITLAB_READ = /^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\
 const GITLAB_ADMIN_READ = /^\/api\/plugins\/gitlab\/deploy\/(options|jobs\/[A-Za-z0-9-]+)$/
 const GITLAB_ACT = /^\/api\/plugins\/gitlab\/actions$/
 const GITLAB_FIX = /^\/api\/plugins\/gitlab\/(actions|deploy)$/
+// CrowdSec (routes/crowdsec.ts): the page's reads (attackers' addresses and what they tried) are operator; every change
+// (block, unblock, allow-list, protect a website) is admin, confirmed on the page, audited by the route, and refused to
+// API tokens. The gallery card (/api/plugins/crowdsec/data) stays a viewer read.
+const CROWDSEC_READ = /^\/api\/plugins\/crowdsec\/(overview|detail)$/
+const CROWDSEC_ADMIN = /^\/api\/plugins\/crowdsec\/(install\/(options|preview|apply)|actions|sites)$/
+const CROWDSEC_FIX = /^\/api\/plugins\/crowdsec\/(install\/apply|actions|sites)$/
 const PLUGIN_GUEST = /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/
 const APP_PLUGINS_FIX = /^\/api\/plugins\/(immich|openwebui|ollama|lldap|authelia|authentik)\/actions$/
 const APTCACHE_RECONFIRM = /^\/api\/plugins\/apt-cacher-ng\/(caches\/[^/]+\/settings|use|guests\/(repair|remove))$/
@@ -545,6 +551,8 @@ export function requiredRole(method: string, path: string): Role | null {
   if (APP_PLUGINS.test(p)) return 'admin'
   if (GITLAB_READ.test(p) && (m === 'GET' || m === 'HEAD')) return 'operator'
   if (GITLAB_ADMIN_READ.test(p)) return 'admin'
+  if (CROWDSEC_READ.test(p) && (m === 'GET' || m === 'HEAD')) return 'operator'
+  if (CROWDSEC_ADMIN.test(p)) return 'admin'
   if (PLUGIN_GUEST.test(p)) return 'admin'
   if (AUTO_CONNECT.test(p)) return 'admin'
   if (REMOVED_GUESTS.test(p)) return 'admin'
@@ -699,6 +707,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (m === 'POST' && TEMPLATES_RECONFIRM.test(p)) return true
   if (APP_PLUGINS_FIX.test(p)) return true
   if (m === 'POST' && GITLAB_FIX.test(p)) return true
+  if (m === 'POST' && CROWDSEC_FIX.test(p)) return true
   if (m === 'PUT' && PLUGIN_GUEST.test(p)) return true
   if (m === 'PUT' && PLUGIN_SETTINGS.test(p)) return true
   // Disconnecting a plug-in deletes its vault item (every key it had).

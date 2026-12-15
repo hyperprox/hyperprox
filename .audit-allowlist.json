@@ -1,0 +1,9 @@
+{
+  "_about": "Advisories that cannot apply here. Every entry needs a reason and an expiry date (YYYY-MM-DD); after that date it stops counting and the job fails again. Reviewed by hand, never added to make a build pass.",
+  "advisories": [
+    {"id": "GHSA-ph9p-34f9-6g65", "package": "tmp", "expires": "2027-03-15", "reason": "Reached only through the Bitwarden CLI's interactive editor prompt, which this app never starts; no prefix or postfix is ever passed from outside."},
+    {"id": "GHSA-6g55-p6wh-862q", "package": "postcss", "expires": "2027-03-15", "reason": "Build-time CSS tooling inside Next.js (its own bundled copy), run only over this repo's own stylesheets; no untrusted CSS or source-map comment is ever processed."},
+    {"id": "GHSA-r28c-9q8g-f849", "package": "postcss", "expires": "2027-03-15", "reason": "Same as above: source-map auto-loading only happens at build time over our own CSS."},
+    {"id": "GHSA-mrhx-c7xc-m3w5", "package": "zod", "expires": "2027-01-31", "reason": "The advisory range names zod below 4.6.6; the API uses zod 3.25.x, which has no patched release. API bodies are size-capped by the web framework and sit behind sign-in. Short expiry: revisit when moving to zod 4."}
+  ]
+}

@@ -561,8 +561,8 @@ test("wizard: the plan holds no SMTP password; the run sets url to the public ht
 
   const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
   assert.equal(job.status, "completed", job.error)
-  assert.deepEqual(job.steps.map(s => s.id), ["container", "network", "install", "ghost-start", "ghost-owner", "ghost-open", "ghost-key", "ghost-mail",
-    "verify", "wire", "proxy", "dns", "propagate", "cert", "public"])
+  assert.deepEqual(job.steps.map(s => s.id), ["container", "network", "dns", "install", "ghost-start", "ghost-owner", "ghost-open", "ghost-key", "ghost-mail",
+    "propagate", "proxy", "cert", "verify", "public", "wire"])
   assert.equal(job.url, "https://blog.example.com")
   assert.equal(logged, "https://blog.example.com", "Ghost's requests carry the public name")
   const install = scripts[0]

@@ -12,7 +12,7 @@ import { ProxmoxClient } from './proxmox-client'
 import { ownHeaders } from './own-user-agent'
 import { execInGuest, nodeCredential } from './node-exec'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { findRecipe, checkOptions, healthProblem, type CatalogueRecipe } from './catalogue'
+import { findRecipe, checkOptions, healthProblem, answerProblem, type CatalogueRecipe } from './catalogue'
 import { installScript, distroOf, hostEnv, type Distro } from './install-script'
 import {
   pickTemplate, pickDownloadable, scoreNodes, recommend, rootStorages, excludedRootStorages, configGpuKind, pciGpus, ROOTFS_EXCLUDED,
@@ -85,7 +85,7 @@ import { checkChoices, planStandard, type PlanItem, type StandardChoices } from 
 import { runStandardSteps, standardSteps, type StepLike } from './catalogue-standard/steps'
 import type { FixDeps as StandardFixDeps } from './catalogue-standard/fix'
 import {
-  planPublish, runPublish, cleanupPublish, recordSite, realPublishDeps, PUBLISH_STEPS,
+  planPublish, runPublish, cleanupPublish, recordSite, listSites, realPublishDeps, PUBLISH_STEPS, publishDns, publishAfterInstall, publishCheck,
   type PublishDeps, type PublishPlan, type PublishLedger, type PublishInput,
 } from './sites'
 
@@ -177,6 +177,10 @@ export interface InstallJob {
   siteId?: string
   /** The container's hostname, as planned. */
   hostname?: string
+  /** Set when the run was dismissed because its container is now a website: the record is hidden, nothing else is touched. */
+  dismissed?: boolean
+  /** The Catalogue standard's optional steps as the plan showed them, kept so a retry runs them too. */
+  standard?: StandardChoices
   /** A NAS datastore this job mounted on the container's node (Proxmox Backup Server); clean-up unmounts it. */
   hostMount?: { node: string; vmid: number }
   /** 'vm': what this job made is a virtual machine (Home Assistant OS), so clean-up uses the machine's API, not the container's. */
@@ -326,7 +330,7 @@ const realDeps = (): InstallDeps => ({
   client:     pve(),
   credential: node => nodeCredential(node),
   exec:       o => execInGuest(o),
-  probe:      url => fetch(url, { headers: ownHeaders('install-check'), signal: AbortSignal.timeout(4000) })
+  probe:      url => fetch(url, { headers: ownHeaders('install-check'), redirect: 'manual', signal: AbortSignal.timeout(4000) })
     .then(async r => ({ status: r.status, body: (await r.text().catch(() => '')).slice(0, 200_000) })).catch(() => null),
   wait:       sleep,
   arr:        realArrDeps,
@@ -615,6 +619,14 @@ async function preflight(d: InstallDeps, intoVmid: number): Promise<{ node: stri
   return { node: g.node, vmid: Number(g.vmid) }
 }
 
+/**
+ * A website with a public name is made in the order the name needs: its DNS record right after the container has an
+ * address (so it spreads while the app installs), then the app, then the name resolving, the proxy host and the
+ * certificate, and only then the checks (on its own address and the public one).
+ */
+const isEarlyPublish = (recipe: CatalogueRecipe, publish?: PublishPlan): boolean => !!publish && recipe.category === 'web' && recipe.install.kind !== 'vm'
+const pubStep = (id: string): InstallStep => ({ id, label: PUBLISH_STEPS.find(x => x.id === id)!.label, status: 'pending' })
+
 const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, balance?: boolean): InstallStep[] => recipe.install.kind === 'vm' ? [
   { id: 'container', label: first, status: 'pending' },
   ...HA_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase })),
@@ -622,13 +634,16 @@ const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, ba
 ] : [
   { id: 'container', label: first, status: 'pending' },
   { id: 'network',   label: 'Wait for an address',   status: 'pending' },
+  ...(isEarlyPublish(recipe, publish) ? [pubStep('dns')] : []),
   { id: 'install',   label: `Install ${recipe.name}`, status: 'pending' },
   ...(recipe.setup === 'pbs' ? PBS_SETUP_STEPS.map(x => ({ ...x, status: 'pending' as Phase }))
     : recipe.setup === 'fwdproxy' ? FWDPROXY_SETUP_STEPS.map(x => ({ ...x, status: 'pending' as Phase }))
     : isK3s(recipe) ? k3sSteps(recipe.id).map(x => ({ ...x, status: 'pending' as Phase }))
     : recipe.setup === 'aptcache' ? APTCACHE_SETUP_STEPS.map(x => ({ ...x, status: 'pending' as Phase })) : [
     ...(recipe.setup === 'ghost' ? GHOST_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase })) : []),
+    ...(isEarlyPublish(recipe, publish) ? ['propagate', 'proxy', 'cert'].map(pubStep) : []),
     { id: 'verify',    label: 'Check it answers',       status: 'pending' as Phase },
+    ...(isEarlyPublish(recipe, publish) ? [pubStep('public')] : []),
     // HAProxy's own setup takes the place of the generic wiring.
     ...(recipe.setup === 'haproxy' ? HAPROXY_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : recipe.setup === 'immich' ? IMMICH_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
@@ -639,7 +654,7 @@ const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, ba
     ...(recipe.registersProxy ? [{ id: 'proxy', label: 'Add it to the Proxy page', status: 'pending' as Phase }] : []),
     ...(balance && recipe.setup === 'haproxy' ? [{ ...BALANCE_STEP, status: 'pending' as Phase }] : []),
   ]),
-  ...(publish ? PUBLISH_STEPS.map(s => ({ id: s.id, label: s.label, status: 'pending' as Phase })) : []),
+  ...(publish && !isEarlyPublish(recipe, publish) ? PUBLISH_STEPS.map(s => ({ id: s.id, label: s.label, status: 'pending' as Phase })) : []),
 ]
 
 /** Install a recipe into a container that already exists. */
@@ -702,11 +717,15 @@ async function runJob(
   job: InstallJob, recipe: CatalogueRecipe, deps: InstallDeps,
   container: () => Promise<{ distro: Distro; ip?: string }>,
   onSettled: () => Promise<void> | void = () => {},
-  ctx: { options?: Record<string, string>; publish?: PublishPlan; arrPublish?: ArrPublishPlan[]; balance?: InstallBalance; standard?: StandardChoices } = {},
+  ctx: { options?: Record<string, string>; publish?: PublishPlan; arrPublish?: ArrPublishPlan[]; balance?: InstallBalance; standard?: StandardChoices; resume?: boolean } = {},
 ): Promise<void> {
   const options = ctx.options ?? {}
   const tc = isTranscode(recipe) ? kindOf(recipe.id) : null
+  const early = isEarlyPublish(recipe, ctx.publish)
+  const pubHooks = { step: (id: string) => step(job, id), save: () => { void persistJob(job).catch(e => persistFailed(job, e)) } }
   try {
+    // A retry carries on at the first step that is not done; everything made before it is kept (see retryInstall).
+    if (ctx.resume) { await resumeRun(job, recipe, deps, ctx.publish); return }
     // 1. A container to put it in.
     const s1 = step(job, 'container')
     const { distro, ip: fixedIp } = await container()
@@ -721,6 +740,9 @@ async function runJob(
     }
     s2.status = job.ip ? 'done' : 'skipped'
     s2.detail = job.ip ?? 'no address yet — DHCP may still be running'
+
+    // 2b. A website's DNS record, now, so it spreads while the app installs.
+    if (early) { job.ledger ??= {}; await publishDns(ctx.publish!, job.ledger, pubHooks, deps.publish) }
 
     // 3. The recipe itself, run from the node.
     const s3 = step(job, 'install')
@@ -936,21 +958,18 @@ async function runJob(
       })
     }
 
+    // A website's name, once the app is installed: it resolves, then the proxy host and the certificate.
+    if (early) {
+      if (!job.ip) throw new Error(`${recipe.name} has no address, so it cannot be published.`)
+      job.ledger ??= {}
+      await publishAfterInstall(ctx.publish!, recipe, job.ip, job.owner, job.ledger, pubHooks, deps.publish)
+    }
     const s4 = step(job, 'verify')
     const url = job.ip ? `http://${job.ip}:${recipe.port}` : ''
     if (url) {
-      let ok = false, why = 'did not answer'
-      for (let i = 0; i < 10 && !ok; i++) {
-        await deps.wait(3000)
-        const r = await deps.probe(url + recipe.healthPath)
-        const problem = r === null ? healthProblem(recipe, null)
-          : typeof r === 'number' ? healthProblem(recipe, r) : healthProblem(recipe, r.status, r.body)
-        ok = problem === null
-        if (problem) why = problem
-      }
-      s4.status = ok ? 'done' : 'failed'
-      s4.detail = ok ? `${url}${recipe.healthPath} is answering` : `${url}${recipe.healthPath} ${why} — it may still be starting`
+      await verifyAnswers(recipe, deps, s4, url)
       job.url = url
+      if (early && s4.status !== 'done') throw new Error(s4.detail ?? `${url} did not answer.`)
     } else {
       s4.status = 'skipped'
       s4.detail = 'no address to check'
@@ -985,6 +1004,9 @@ async function runJob(
       if (s4.status !== 'done') { s4.status = 'done'; s4.detail = `${url}${recipe.healthPath} is answering` }
       await persistJob(job).catch(e => persistFailed(job, e))
     }
+
+    // The public address too, now that the proxy host and certificate exist.
+    if (early) job.url = await publishCheck(ctx.publish!, recipe, pubHooks, deps.publish)
 
     // 5. Hand it to whatever was waiting for it. HAProxy: the Proxy page, its plug-in and Prometheus.
     if (recipe.setup === 'haproxy') {
@@ -1033,31 +1055,14 @@ async function runJob(
     }
 
     // 6. Publishing: only a service that answers on its own address gets a public name.
-    if (ctx.publish) {
+    if (ctx.publish && !early) {
       if (s4.status !== 'done' || !job.ip) throw new Error(`${recipe.name} did not answer on its own address, so it was not published.`)
       job.ledger ??= {}
       job.url = await runPublish(ctx.publish, recipe, job.ip, job.owner, job.ledger,
         { step: id => step(job, id), save: () => { void persistJob(job).catch(e => persistFailed(job, e)) } }, deps.publish)
     }
 
-    // The last safe point: after this the install is finished and is removed from its own page, not cancelled.
-    if (job.cancelRequested) throw new InstallCancelled()
-    job.settling = true
-    if (admin) job.adminCredential = { user: admin.user, vault: { category: 'apps', provider: `${recipe.id}-${job.vmid}`, key: 'admin_password' }, issuedAt: Date.now() }
-    if (recipe.category === 'web' && job.vmid && job.node) {
-      job.siteId = job.jobId
-      await recordSite({
-        id: job.jobId, recipeId: recipe.id, name: ctx.publish?.domain ?? `${recipe.name} on CT ${job.vmid}`,
-        vmid: job.vmid, node: job.node, ip: job.ip,
-        ...(ctx.publish ? { domain: ctx.publish.domain, url: `https://${ctx.publish.domain}` } : {}),
-        ...(url ? { localUrl: url } : {}),
-        ...(job.vaultItem ? { vault: { category: job.vaultItem.category, provider: job.vaultItem.provider } } : {}),
-        ...(admin ? { adminUser: admin.user } : {}),
-        jobId: job.jobId, owner: job.owner, createdAt: Date.now(),
-        ...(job.hostname ? { hostname: job.hostname } : {}),
-        ...(job.ledger && ctx.publish ? { published: structuredClone(job.ledger) } : {}),
-      }).catch(e => { job.storeError = `The site was installed but could not be listed under Sites: ${e.message}` })
-    }
+    await settleSite(job, recipe, ctx.publish, admin, url)
     job.status = 'completed'
   } catch (e: any) {
     if (e instanceof InstallCancelled) await settleCancelled(job, deps)
@@ -1078,6 +1083,77 @@ async function runJob(
     await Promise.resolve(onSettled()).catch(() => {})
     if (job.status === 'completed') for (const fn of INSTALL_LISTENERS) { try { fn(job) } catch { /* a listener never fails an install */ } }
   }
+}
+
+/** The check on the app's own address: polled for up to three minutes, never following a redirect, and a 3xx counts. */
+async function verifyAnswers(recipe: CatalogueRecipe, deps: InstallDeps, s4: InstallStep, url: string): Promise<void> {
+  let ok = false, why = 'did not answer'
+  for (let i = 0; i < 60 && !ok; i++) {
+    await deps.wait(3000)
+    const r = await deps.probe(url + recipe.healthPath)
+    const problem = r === null ? answerProblem(recipe, null)
+      : typeof r === 'number' ? answerProblem(recipe, r) : answerProblem(recipe, r.status, r.body)
+    ok = problem === null
+    if (problem) why = problem
+  }
+  s4.status = ok ? 'done' : 'failed'
+  s4.detail = ok ? `${url}${recipe.healthPath} is answering` : `${url}${recipe.healthPath} ${why} — it may still be starting`
+}
+
+/** The last safe point, then the Sites entry of a finished web install. */
+async function settleSite(job: InstallJob, recipe: CatalogueRecipe, publish: PublishPlan | undefined, admin: { user: string } | undefined, url: string): Promise<void> {
+  // The last safe point: after this the install is finished and is removed from its own page, not cancelled.
+  if (job.cancelRequested) throw new InstallCancelled()
+  job.settling = true
+  if (admin) job.adminCredential = { user: admin.user, vault: { category: 'apps', provider: `${recipe.id}-${job.vmid}`, key: 'admin_password' }, issuedAt: Date.now() }
+  if (recipe.category === 'web' && job.vmid && job.node) {
+    job.siteId = job.jobId
+    await recordSite({
+      id: job.jobId, recipeId: recipe.id, name: publish?.domain ?? `${recipe.name} on CT ${job.vmid}`,
+      vmid: job.vmid, node: job.node, ip: job.ip,
+      ...(publish ? { domain: publish.domain, url: `https://${publish.domain}` } : {}),
+      ...(url ? { localUrl: url } : {}),
+      ...(job.vaultItem ? { vault: { category: job.vaultItem.category, provider: job.vaultItem.provider } } : {}),
+      ...(admin ? { adminUser: admin.user } : {}),
+      jobId: job.jobId, owner: job.owner, createdAt: Date.now(),
+      ...(job.hostname ? { hostname: job.hostname } : {}),
+      ...(job.ledger && publish ? { published: structuredClone(job.ledger) } : {}),
+    }).catch(e => { job.storeError = `The site was installed but could not be listed under Sites: ${e.message}` })
+  }
+}
+
+/**
+ * A retry: the install's first steps are done and kept, so this carries on at the first one that is not, for a website
+ * whose own steps are the generic ones. Its login is already in the vault; nothing is generated again.
+ */
+async function resumeRun(job: InstallJob, recipe: CatalogueRecipe, deps: InstallDeps, publish: PublishPlan | undefined): Promise<void> {
+  const early = isEarlyPublish(recipe, publish)
+  const hooks = { step: (id: string) => step(job, id), save: () => { void persistJob(job).catch(e => persistFailed(job, e)) } }
+  const done = (id: string) => job.steps.find(x => x.id === id)?.status === 'done'
+  if (!job.ip) throw new Error(`${recipe.name} has no address, so it cannot be checked.`)
+  if (early) {
+    job.ledger ??= {}
+    if (!job.ledger.dnsRecord && !done('dns')) await publishDns(publish!, job.ledger, hooks, deps.publish)
+    await publishAfterInstall(publish!, recipe, job.ip, job.owner, job.ledger, hooks, deps.publish)
+  }
+  const url = `http://${job.ip}:${recipe.port}`
+  const s4 = step(job, 'verify')
+  await verifyAnswers(recipe, deps, s4, url)
+  job.url = url
+  if (s4.status !== 'done') throw new Error(s4.detail)
+  if (early) job.url = await publishCheck(publish!, recipe, hooks, deps.publish)
+  const sw = step(job, 'wire')
+  sw.detail = await wireUp(recipe, url)
+  sw.status = 'done'
+  if (publish && !early) {
+    job.ledger ??= {}
+    job.url = await runPublish(publish, recipe, job.ip, job.owner, job.ledger, hooks, deps.publish)
+  }
+  const fr = recipe.firstRun
+  const saved = fr.kind === 'env-admin' && job.vaultItem ? await deps.readSecrets(job.vaultItem.category, job.vaultItem.provider).catch(() => null) : null
+  const admin = fr.kind === 'env-admin' ? { user: saved?.admin_user || fr.user } : undefined
+  await settleSite(job, recipe, publish, admin, url)
+  job.status = 'completed'
 }
 
 /** Told about every install that finished (the Homepage plug-in's auto-sync listens). Read-only use only. */
@@ -1982,6 +2058,7 @@ export async function applyPreview(id: string, owner: string, over: Partial<Wiza
     const isVm = recipe.install.kind === 'vm'
     const job = newJob(recipe, owner, `Create ${isVm ? 'VM' : 'CT'} ${plan.vmid} (${plan.hostname}) on ${plan.node}`, plan.publish, !!plan.balance)
     job.vmid = plan.vmid; job.node = plan.node; job.hostname = plan.hostname
+    if (plan.standard) job.standard = plan.standard
     if (isVm) job.guest = 'vm'
     if (recipe.stack === 'arr') job.steps = arrJobSteps(job.steps, plan.options ?? {}, plan.arrPublish)
     if (isTranscode(recipe)) job.steps = tcJobSteps(job.steps, kindOf(recipe.id))
@@ -2110,7 +2187,7 @@ export async function restoreWizardState(now = Date.now()): Promise<{ interrupte
 /** The caller's installs that left a container behind and can be cleaned up: failed or interrupted, not removed. */
 export function cleanupCandidates(owner: string): InstallJob[] {
   if (!owner) return []
-  return [...JOBS.values()].filter(j => j.owner === owner && (j.status === 'failed' || j.status === 'interrupted') && j.created && !j.removed)
+  return [...JOBS.values()].filter(j => j.owner === owner && (j.status === 'failed' || j.status === 'interrupted') && j.created && !j.removed && !j.dismissed)
     .sort((a, b) => b.startedAt - a.startedAt)
 }
 
@@ -2160,10 +2237,20 @@ export async function removeFailedInstall(jobId: string, owner: string, over: Pa
  * Whether the guest this job made is still there, and whether it may be removed: true when it is this job's own
  * (right node and type, carrying this job's mark, not under HA), false when it is already gone. Anything else throws.
  */
+/** The website this run's container is now tracked as (added or installed), if any. */
+export async function siteOfJob(job: Pick<InstallJob, 'vmid' | 'node'>): Promise<{ id: string; name: string } | null> {
+  if (!job.vmid || !job.node) return null
+  const s = (await listSites()).find(x => x.vmid === job.vmid && x.node === job.node)
+  return s ? { id: s.id, name: s.name } : null
+}
+
 async function checkJobGuest(job: InstallJob, deps: WizardDeps): Promise<boolean> {
   const enc = encodeURIComponent
   const isVm = job.guest === 'vm'
   const kind = isVm ? 'VM' : 'CT'
+  // Before anything else, and whatever the mark says: a container that is a website now is never rolled back or carried on.
+  const site = await siteOfJob(job)
+  if (site) throw new WizardRefusal(`${kind} ${job.vmid} is now the website "${site.name}", so this run can no longer remove or continue it. Dismiss the run instead; that touches nothing else.`, 'changed')
   const base = `/nodes/${enc(job.node!)}/${isVm ? 'qemu' : 'lxc'}/${job.vmid}`
   // A create whose task failed is usually rolled back by Proxmox itself; then there is nothing to remove.
   const listed = await deps.client.fetchStrict<any[]>('/cluster/resources?type=vm')
@@ -2308,6 +2395,70 @@ async function settleCancelled(job: InstallJob, deps: InstallDeps): Promise<void
   job.status = 'failed'
 }
 
+/** What a retry can carry on: a website's own generic steps. Anything with set-up of its own is removed and made again. */
+function retryProblem(job: InstallJob, recipe: CatalogueRecipe): string | null {
+  if (recipe.install.kind === 'vm' || isTranscode(recipe) || isK3s(recipe) || recipe.stack || recipe.registersProxy || recipe.setup) {
+    return `${recipe.name} has set-up steps of its own that cannot be picked up part-way. Remove what this run made and install it again.`
+  }
+  if (job.steps.find(x => x.id === 'install')?.status !== 'done') return 'The install itself did not finish, so there is nothing to carry on from. Remove what this run made and start again.'
+  if (!isEarlyPublish(recipe, job.publish) && job.publish && (job.ledger?.proxyHost || job.ledger?.dnsRecord || job.ledger?.certificate)) {
+    return 'Part of its public name was already made, which this install cannot pick up. Remove what this run made and start again.'
+  }
+  return null
+}
+
+/** Whether a retry is on offer for this job, and the step it would carry on from. */
+export function retryOffer(job: InstallJob): { step: string } | null {
+  const recipe = findRecipe(job.recipeId)
+  if (!recipe || job.status !== 'failed' || job.removed || job.rollback || !job.created || retryProblem(job, recipe)) return null
+  const first = job.steps.find(x => x.status !== 'done')
+  return first ? { step: first.label } : null
+}
+
+/**
+ * Carry a failed install on from the step that failed: steps that are done stay done, what the run made is kept,
+ * and nothing is generated again. Returns at once; the page reads the job.
+ */
+export async function retryInstall(jobId: string, owner: string, over: Partial<WizardDeps> = {}): Promise<string> {
+  const deps = wizardDeps(over)
+  const job = JOBS.get(jobId)
+  if (!job || !owner || job.owner !== owner) throw new WizardRefusal('No such install job.', 'not-found')
+  if (job.status !== 'failed') throw new WizardRefusal('Only a failed install can be retried.', 'changed')
+  if (job.removed || job.rollback) throw new WizardRefusal('This install was removed or is being rolled back, so it cannot be retried.', 'used')
+  const recipe = findRecipe(job.recipeId)
+  if (!recipe) throw new WizardRefusal(`No recipe called ${job.recipeId}`, 'changed')
+  const why = retryProblem(job, recipe)
+  if (why) throw new WizardRefusal(why, 'changed')
+  // Claimed before any await: a second click finds it running and is refused, so only one run starts.
+  job.status = 'running'
+  try {
+    if (!job.vmid || !job.node || !await checkJobGuest(job, deps)) throw new WizardRefusal(`Its container no longer exists, so there is nothing to carry on.`, 'changed')
+  } catch (e) { job.status = 'failed'; throw e }
+  const first = job.steps.find(x => x.status !== 'done')
+  for (const st of job.steps) if (st.status !== 'done') { st.status = 'pending'; st.detail = undefined }
+  job.error = undefined; job.finishedAt = undefined; job.stalled = undefined; job.cancelRequested = undefined; job.settling = undefined
+  void persistJob(job).catch(e => persistFailed(job, e))
+  const watch = watchStall(job, deps.stallMs, () => {})
+  void runJob(job, recipe, deps, async () => { throw new Error('A retry does not make the container again.') }, watch.settle, { publish: job.publish, standard: job.standard, resume: true })
+  return `Carrying on from "${first?.label ?? 'the failed step'}". What was already made is kept.`
+}
+
+/**
+ * Clear a run whose container is now a website from the half-installed list. Only the run's record is hidden: no
+ * container, DNS record, proxy host, certificate or vault item is touched. Refused for a run whose container is not a website
+ * (that one is rolled back instead).
+ */
+export async function dismissInstall(jobId: string, owner: string): Promise<string> {
+  const job = JOBS.get(jobId)
+  if (!job || !owner || job.owner !== owner) throw new WizardRefusal('No such install job.', 'not-found')
+  if (job.status === 'running') throw new WizardRefusal('This install is still running.', 'changed')
+  const site = await siteOfJob(job)
+  if (!site) throw new WizardRefusal('Its container is not a website, so the run is rolled back instead of dismissed.', 'changed')
+  job.dismissed = true
+  await persistJob(job).catch(e => persistFailed(job, e))
+  return `Dismissed. "${site.name}" and everything it uses were left as they are.`
+}
+
 /** Ask a running install to stop at its next safe point and roll back. Returns what the page should say now. */
 export async function cancelInstall(jobId: string, owner: string): Promise<string> {
   const job = JOBS.get(jobId)
@@ -2328,6 +2479,8 @@ export async function startRollback(jobId: string, owner: string, over: Partial<
   if (job.status !== 'failed' && job.status !== 'interrupted') throw new WizardRefusal('Only a failed, cancelled or interrupted install can be rolled back.', 'changed')
   if (job.removed || job.rollback?.status === 'done') throw new WizardRefusal('This install was already rolled back.', 'used')
   if (job.rollback?.status === 'running') throw new WizardRefusal('A roll-back is already running.', 'used')
+  const tracked = await siteOfJob(job)
+  if (tracked) throw new WizardRefusal(`${job.guest === 'vm' ? 'VM' : 'CT'} ${job.vmid} is now the website "${tracked.name}", so this run cannot be rolled back. Dismiss the run instead; that touches nothing else.`, 'changed')
   // rollBackJob puts job.rollback in place before its first await, so the page can read it at once.
   void rollBackJob(job, deps).catch(e => { job.rollback = { status: 'failed', steps: job.rollback?.steps ?? [], left: [e?.message ?? String(e)], summary: `The roll-back stopped: ${e?.message ?? e}. Retry to finish it.` } })
   return job.rollback!

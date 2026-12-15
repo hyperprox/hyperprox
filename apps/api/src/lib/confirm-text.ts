@@ -35,7 +35,7 @@ const backupWhen = (j: any): string => `${str(j?.schedule, 40) || 'its schedule'
 const PLUGIN: Record<string, string> = {
   'home-assistant': 'Home Assistant', qnap: 'QNAP NAS', pihole: 'Pi-hole', adguard: 'AdGuard Home', asus: 'ASUS router',
   pbs: 'Proxmox Backup Server', nextcloud: 'Nextcloud', k3s: 'K3s cluster', homepage: 'Homepage', '3proxy': '3proxy',
-  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab',
+  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab', crowdsec: 'CrowdSec',
 }
 const pluginName = (id: string) => PLUGIN[id] ?? id
 
@@ -97,6 +97,17 @@ function vpnSwitchSentence(b: any, provider: boolean): string {
 }
 
 const GL_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/
+const CS_IP = /^[0-9a-fA-F:.]{2,45}$/
+const CS_FOR: Record<string, string> = { '1h': '1 hour', '4h': '4 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' }
+/** What a CrowdSec button will do, in the page's words. Only a plain address and a duration from the fixed list are shown. */
+function crowdsecSentence(b: any): string {
+  const ip = typeof b?.ip === 'string' && CS_IP.test(b.ip) ? b.ip : 'this address'
+  if (b?.action === 'block') return `Block ${ip} for ${CS_FOR[String(b?.duration)] ?? 'the time you chose'}? It cannot reach the website until the time is up or you unblock it. Nothing else on your network is affected.`
+  if (b?.action === 'unblock') return `Lift the block on ${ip}? It can reach the website again, and CrowdSec may block it again if it keeps attacking.`
+  if (b?.action === 'allow') return `Allow-list ${ip}? CrowdSec will never block it again, whatever it does. Any block on it is lifted now.`
+  return 'Run this CrowdSec action?'
+}
+
 /** What a GitLab fix will do, in the page's words. Only numbers and a plain branch name are shown. */
 function gitlabSentence(b: any): string {
   const n = (v: unknown) => (Number.isInteger(v) ? `#${v}` : '')
@@ -309,6 +320,8 @@ const RULES: Rule[] = [
     return `Set up guest ${m[1]}: ${what[str(body?.point, 20)] ?? 'bring it up to the Catalogue standard'}?`
   }],
   ['PUT', /^\/api\/catalogue\/wizard\/naming$/, () => 'Save the naming and address settings? Every new guest follows them.'],
+  ['POST', /^\/api\/sites\/[^/]+\/updates\/run$/, (_m, _p, b) => `Update this website (${b?.mode === 'all' ? 'every available update' : 'minor and security updates only'})? A snapshot of its container is taken first. If the site no longer answers afterwards, or a new PHP fatal error appears, it is rolled back automatically.`],
+  ['POST', /^\/api\/sites\/[^/]+\/updates\/rollback$/, () => "Roll this website's container back to the snapshot taken before its last update? Anything changed on the site since then is lost."],
   ['POST', /^\/api\/sites\/[^/]+\/delete$/, () => 'Delete this website? Its DNS, proxy hosts and anything else you chose go with it.'],
   // ── Plug-ins ──
   ['POST', /^\/api\/plugins\/home-assistant\/instances\/[^/]+\/secure-actions$/, (_m, _p, b) =>
@@ -396,8 +409,11 @@ const RULES: Rule[] = [
   ['PUT', /^\/api\/plugins\/apt-cacher-ng\/use$/, (_m, _p, b) => b?.mode === 'off'
     ? 'Stop Updates using the package cache?' : 'Save how Updates uses the package cache for the guests it looks after?'],
   ['POST', /^\/api\/plugins\/immich\/actions$/, (_m, _p, b) => immichSentence(b)],
+  ['POST', /^\/api\/plugins\/crowdsec\/actions$/, (_m, _p, b) => crowdsecSentence(b)],
+  ['POST', /^\/api\/plugins\/crowdsec\/sites$/, (_m, _p, b) => `Save the name "${String(b?.name ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 60) || 'this site'}" for this CrowdSec machine${String(b?.method ?? '').trim() ? ', and record what protects it' : ''}? This only changes how the page labels the site. It does not change what CrowdSec blocks.`],
+  ['POST', /^\/api\/plugins\/crowdsec\/install\/apply$/, () => 'Install CrowdSec in this website\'s container, or make HyperProx\'s login for an existing install again? An install adds CrowdSec\'s package repository (its key is checked against a fixed fingerprint), installs the engine and the nginx bouncer, opens its Local API to HyperProx\'s address only, and reloads nginx once it passes its test. If a step fails, every file it changed is put back and nginx is left as it was, but the packages stay installed. Only this container changes: nothing on the proxy, the router or any other guest. Take a container snapshot first; the new login is kept in the container until HyperProx has stored it.'],
   ['POST', /^\/api\/plugins\/gitlab\/actions$/, (_m, _p, b) => gitlabSentence(b)],
-  ['POST', /^\/api\/plugins\/gitlab\/deploy$/, (_m, _p, b) => `Deploy a GitLab runner${/^[a-z0-9-]{1,41}$/.test(String(b?.name ?? '')) ? ` named ${b.name}` : ''} on ${/^[A-Za-z0-9.-]{1,63}$/.test(String(b?.node ?? '')) ? `node ${b.node}` : 'a node'}? HyperProx creates a container, installs the runner and registers it with GitLab using a one-time token. If any step fails the container and the new runner are removed.`],
+  ['POST', /^\/api\/plugins\/gitlab\/deploy$/, (_m, _p, b) => `Deploy a GitLab runner${/^[a-z0-9-]{1,41}$/.test(String(b?.name ?? '')) ? ` named ${b.name}` : ''} on ${/^[A-Za-z0-9.-]{1,63}$/.test(String(b?.node ?? '')) ? `node ${b.node}` : 'a node'}${b?.cluster && b.cluster !== 'home' ? ' of a remote cluster' : ''}? HyperProx ${b?.cluster && b.cluster !== 'home' ? 'first checks the remote can reach GitLab, then ' : ''}creates a container, installs the runner and registers it with GitLab using a one-time token. If any step fails the container and the new runner are removed.`],
   ['PUT', /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/, (m, _p, b) => b?.vmid === null
     ? `Forget the container you picked for ${pluginName(m[1])} and find it by its address again?`
     : `Use this container as the one ${pluginName(m[1])} runs in? HyperProx enters it to update or restart ${pluginName(m[1])}, so pick the one it really runs in.`],

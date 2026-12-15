@@ -1,6 +1,6 @@
 # HyperProx CI. Shell-executor runners with Node 22 and git; pnpm comes from corepack.
 #
-# Shape:  install -> check (typecheck x2) -> test (api in shards, frontend, setup, hardware) -> build (app, demo)
+# Shape:  install -> check (typecheck x2, secrets, deps, sast, private-names) -> test (api in shards, frontend, setup, hardware) -> build (app, demo)
 #         -> screens (Playwright against the built demo, PNGs kept as artifacts).
 # Runs on merge requests and on pushes to any branch. Heavy jobs prefer runners tagged "big".
 #
@@ -10,6 +10,8 @@
 #          PVE_TOKEN_ID, PVE_TOKEN_SECRET that job is skipped.
 #   HYPERPROX_INSTALL_URL / HYPERPROX_REPO_URL -> installer and repo to install from (default: the public GitHub ones)
 #   CI_HEAVY_TAG -> runner tag for the heavy jobs (default "big"; set to "cpu" if no runner carries it)
+#   PRIVATE_NAME_PATTERNS -> base64 list of private identifiers for the private-names job. Masked + protected; see
+#       scripts/ci-private-names.sh. On a protected branch the job fails if it is missing.
 
 stages: [install, check, test, build, screens, e2e]
 
@@ -70,6 +72,53 @@ workflow:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - when: manual
       allow_failure: true
+
+# Security checks, all blocking, in the check stage. They need no install, so they start at once. Tool binaries
+# (gitleaks, semgrep) are downloaded once at a pinned, checksummed version into .ci-tools/ and cached like the pnpm store.
+# The scripts hold the details; see "Security checks" in docs/deploy.md.
+.security:
+  stage: check
+  needs: []
+  timeout: 10m
+  variables:
+    GIT_DEPTH: "0"   # these compare against main, so they need the history
+  before_script:
+    - renice -n 10 -p $BASHPID >/dev/null 2>&1 || true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - when: on_success
+
+secrets:
+  extends: .security
+  cache:
+    key:
+      files: [scripts/ci-secrets.sh]
+    paths: [.ci-tools/]
+  script: bash scripts/ci-secrets.sh
+
+deps:
+  extends: .security
+  before_script:
+    - renice -n 10 -p $BASHPID >/dev/null 2>&1 || true
+    - corepack enable
+    - corepack prepare "pnpm@${PNPM_VERSION}" --activate
+  script: bash scripts/ci-deps.sh
+
+sast:
+  extends: .security
+  cache:
+    key:
+      files: [scripts/ci-sast.sh]
+    paths: [.ci-tools/]
+  script: bash scripts/ci-sast.sh
+
+# Needs the masked, protected variable PRIVATE_NAME_PATTERNS; fails closed on protected branches without it.
+private-names:
+  extends: .security
+  script:
+    - bash scripts/test-ci-private-names.sh
+    - bash scripts/ci-private-names.sh
 
 # Warms the pnpm store once per lockfile; every other job pulls it and installs from it in seconds.
 install:

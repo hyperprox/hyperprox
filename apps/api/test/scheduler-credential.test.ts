@@ -135,3 +135,14 @@ test('outlook: with it on, the next install is certain whatever the lock does', 
   assert.equal(autoOutlook(o, new Date(), true).certain, true)
   assert.equal(autoOutlook(o, new Date(), false).certain, false)
 })
+
+test('a bundle with an empty or unreadable key is never sealed or opened', () => {
+  const { bundleProblem } = sc
+  const good = bundle()
+  assert.equal(bundleProblem(good), null)
+  assert.match(bundleProblem({ ...good, ssh: { ...good.ssh, privateKey: '' } })!, /private key is empty/)
+  assert.match(bundleProblem({ ...good, ssh: { ...good.ssh, privateKey: 'not a key' } })!, /cannot be parsed/)
+  assert.match(bundleProblem({ ...good, ssh: { ...good.ssh, publicKey: '' } })!, /public key/)
+  assert.match(bundleProblem({ ...good, proxmox: { ...good.proxmox, secret: ' ' } })!, /token secret/)
+  assert.throws(() => sc.sealBundle({ ...good, ssh: { ...good.ssh, privateKey: '' } }), /not sealed/)
+})

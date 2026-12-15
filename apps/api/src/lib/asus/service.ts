@@ -33,6 +33,7 @@ import { FIRMWARE_KEYS, NAME_KEYS, unitNameOf, modelIdsOf, ownMacsOf, parseMesh,
 import { DIAGNOSTIC_HOOKS, MAX_TOTAL_CHARS, MacMasker, redactAnswer } from './diagnostics'
 import { DirectTransport, AsusUnreachableError, type AsusTransport } from './transport'
 import { portOf, resolveAsusTarget } from './target'
+import { macsFromMeshes, probeUnit, readRouterTables, type MacTable } from './addresses'
 import type { NotifyEventInput } from '../notify/types'
 import { auditBy } from '../http/request-actor'
 
@@ -80,7 +81,16 @@ export interface ServiceDeps {
   meshNodeUrl?: (ip: string, mainUrl: string) => string
   /** The host's neighbour (ARP) table: MAC (upper case) -> address. Used to find a router whose address changed. Tests replace it. */
   neighbours?: () => Promise<Map<string, string>>
+  /** The Router plug-in's DHCP leases and ARP table: MAC (upper case) -> address. Tests replace it. */
+  routerTables?: () => Promise<MacTable>
+  /** An unauthenticated look at a candidate address: is there an ASUS web page, and what model? Tests replace it. */
+  probeUnit?: (url: string) => Promise<{ model: string | null } | null>
+  /** Longest a search for a moved unit may take (default FOLLOW_DEADLINE_MS). */
+  followDeadlineMs?: number
 }
+
+/** A poll must stay quick: a unit that cannot be found within this is simply not answering. */
+export const FOLLOW_DEADLINE_MS = 8_000
 
 /** The kernel's neighbour table, from /proc/net/arp: completed entries only. */
 export async function readNeighbours(): Promise<Map<string, string>> {
@@ -355,7 +365,7 @@ export class AsusService {
       return reading
     } catch (e) {
       // Not answering at the saved address: if the unit's MAC is now at another one, follow it and ask once more.
-      if (!followed && e instanceof AsusUnreachableError && await this.followByNeighbour(id, meta).catch(() => false)) return this.readNow(id, true)
+      if (!followed && e instanceof AsusUnreachableError && await this.followByMac(id, meta).catch(() => false)) return this.readNow(id, true)
       return this.hold(id, e)
     }
   }
@@ -463,13 +473,52 @@ export class AsusService {
     return true
   }
 
-  /** The main router (or any unit) did not answer: if its MAC is in the neighbour table at another address, follow it. */
-  private async followByNeighbour(id: string, meta: AsusMeta): Promise<boolean> {
+  /**
+   * A unit did not answer: look its MAC up and follow it to where it is now. Sources: the AiMesh lists of the units
+   * already read (this covers the main router moving), the Router plug-in's DHCP leases and ARP table, this host's
+   * neighbour table; read in parallel. A MAC found at more than one address is skipped.
+   *
+   * Nothing found is trusted. A candidate must first show an ASUS login page to a request with no login at all; only
+   * then is the stored login sent, and only to read the unit's own MACs: the address is saved only if they include
+   * the MAC it was found by. A wrong device therefore never sees the password and never reaches the vault.
+   */
+  private async followByMac(id: string, meta: AsusMeta): Promise<boolean> {
     if (!meta.macs.length) return false
-    const table = await (this.d.neighbours ?? readNeighbours)().catch(() => new Map<string, string>())
-    for (const mac of meta.macs) {
-      const host = table.get(mac)
-      if (host && await this.followAddress(id, meta.name, host)) return true
+    const state = { dead: false }
+    return withDeadline(this.followByMacNow(id, meta, state), this.d.followDeadlineMs ?? FOLLOW_DEADLINE_MS, () => { state.dead = true; return false })
+  }
+
+  private async followByMacNow(id: string, meta: AsusMeta, state: { dead: boolean }): Promise<boolean> {
+    const empty = () => new Map<string, string>()
+    const tables = await Promise.all([
+      Promise.resolve(macsFromMeshes([...this.cache.entries()].filter(([k]) => k !== id).map(([, c]) => c.reading))),
+      (this.d.routerTables ?? readRouterTables)().catch(empty),
+      (this.d.neighbours ?? readNeighbours)().catch(empty),
+    ])
+    const seen = new Map<string, Set<string>>()
+    for (const t of tables) for (const mac of meta.macs) { const h = t.get(mac); if (h) seen.set(mac, (seen.get(mac) ?? new Set()).add(h)) }
+    const candidates: Array<{ mac: string; host: string }> = []
+    for (const [mac, hosts] of seen) if (hosts.size === 1) { const host = [...hosts][0]; if (!candidates.some(c => c.host === host)) candidates.push({ mac, host }) }
+    const conn = candidates.length ? await this.d.store.connection(id) : null
+    if (!conn) return false
+    const flat = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '')
+    for (const { mac, host } of candidates) {
+      if (state.dead) return false
+      let url: string
+      try { const u = new URL(conn.url); u.hostname = host; url = `${u.protocol}//${u.host}` } catch { continue }
+      if (!await this.d.store.addressAllowed(url)) continue
+      if (new URL(conn.url).hostname === host) continue
+      const page = await (this.d.probeUnit ?? probeUnit)(url).catch(() => null)
+      if (!page) continue
+      if (page.model && conn.meta.model && !flat(page.model).includes(flat(conn.meta.model)) && !flat(conn.meta.model).includes(flat(page.model))) continue
+      if (state.dead) return false
+      const client = new AsusClient(this.transport(url, conn.meta), { username: conn.username, password: conn.password }, { now: this.d.now })
+      let proven = false
+      try { proven = ownMacsOf((await readHooks(client, ['lan_hwaddr', 'et0macaddr', 'wl0_hwaddr'].map(nv), undefined)).values).includes(mac) }
+      catch (e) { if (e instanceof AsusLoginError) return false /* a refused login is never retried at another address */ }
+      finally { await client.logout().catch(() => {}) }
+      if (!proven || state.dead) continue
+      return this.followAddress(id, meta.name, host)
     }
     return false
   }

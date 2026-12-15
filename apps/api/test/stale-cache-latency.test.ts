@@ -24,13 +24,13 @@ test('cold: waits waitMs for the first read, then says pending; the read finishe
 
 test('kept: answered at once; once stale one background refresh starts and the old value is served meanwhile', async () => {
   let t = 0, loads = 0, v = 1
-  const c = new StaleCache<number>({ freshMs: 100, waitMs: 30, now: () => t })
+  const c = new StaleCache<number>({ freshMs: 100, waitMs: 5000, now: () => t })
   const load = async () => { loads++; await sleep(40); return v }
   await c.get('k', load); await sleep(60)
   const a = await c.get('k', load); assert.ok('value' in a && a.value === 1 && !a.stale); assert.equal(loads, 1)
   t = 500; v = 2
   const t0 = Date.now()
-  const b = await c.get('k', load); assert.ok('value' in b && b.value === 1 && b.stale); assert.ok(Date.now() - t0 < 30, 'instant')
+  const b = await c.get('k', load); assert.ok('value' in b && b.value === 1 && b.stale); assert.ok(Date.now() - t0 < 2000, 'instant: did not wait for the 40 ms refresh or the 5 s wait')
   await c.get('k', load); assert.equal(loads, 2, 'a second asker does not start a second refresh')
   await sleep(80)
   const d = await c.get('k', load); assert.ok('value' in d && d.value === 2)

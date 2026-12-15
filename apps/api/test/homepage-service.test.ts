@@ -4,7 +4,7 @@
 // compose. Covered: finding the config folder from the mount, quoting, backup, refusing a file that changed since
 // the preview, the diff, verifying on Homepage's own list, the audit-before-acting rule, one write at a time, keys
 // into a 0600 .env, the Proxmox token, auto-sync's rate limit, fixes, and the role and re-confirm rules.
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -22,6 +22,11 @@ import { requiredRole, needsReconfirm } from '../src/lib/roles'
 import type { Inventory } from '../src/lib/homepage/types'
 import type { Machine } from '../src/lib/remote/types'
 
+/** Every temp folder this file makes; removed when the file's tests are done. */
+const madeDirs: string[] = []
+function tmpDir(prefix: string): string { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); madeDirs.push(d); return d }
+after(() => { for (const d of madeDirs) fs.rmSync(d, { recursive: true, force: true }) })
+
 const SAMPLE = `---\n# For configuration options and examples, please see:\n# https://gethomepage.dev/configs/services/\n\n- My First Group:\n    - My First Service:\n        href: http://localhost/\n        description: Homepage is awesome\n\n- My Second Group:\n    - My Second Service:\n        href: http://localhost/\n        description: Homepage is the best\n\n- My Third Group:\n    - My Third Service:\n        href: http://localhost/\n        description: Homepage is cool\n`
 const WIDGETS = `---\n- resources:\n    cpu: true\n- search:\n    provider: duckduckgo\n`
 const COMPOSE = `services:\n  homepage:\n    image: ghcr.io/gethomepage/homepage:latest\n    volumes: ["./config:/app/config"]\n    env_file:\n      - path: ./homepage.env\n        required: false\n`
@@ -30,7 +35,7 @@ interface Guest { root: string; config: string; compose: string; calls: string[]
 
 /** A pretend guest: a folder tree, and a docker that answers from it. */
 function makeGuest(o: { compose?: string; withEnvFile?: boolean } = {}): Guest {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-homepage-'))
+  const root = tmpDir('hpx-homepage-')
   const config = path.join(root, 'app', 'config'), compose = path.join(root, 'app')
   fs.mkdirSync(config, { recursive: true })
   fs.writeFileSync(path.join(config, 'services.yaml'), SAMPLE)
@@ -740,7 +745,7 @@ test('the Catalogue recipe: plain env_file (any Compose version), the key file c
   assert.ok(!/required:/.test((r.install as any).compose))
   const sc = installScript(r, 'debian', { HOMEPAGE_ALLOWED_HOSTS: '10.0.0.30:3000' } as any)
   assert.ok(sc.indexOf('[ -e homepage.env ] || ( umask 077 && : > homepage.env )') < sc.indexOf('docker compose up -d'))
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-pf-'))
+  const d = tmpDir('hpx-pf-')
   spawnSync('bash', ['-c', '[ -e homepage.env ] || ( umask 077 && : > homepage.env )'], { cwd: d })
   assert.equal(fs.statSync(path.join(d, 'homepage.env')).mode & 0o777, 0o600)
   assert.equal(fs.statSync(path.join(d, 'homepage.env')).size, 0)

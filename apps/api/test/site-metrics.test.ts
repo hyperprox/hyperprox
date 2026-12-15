@@ -228,7 +228,7 @@ test('visitors: the hash depends on salt, site, address and UA; salts are random
   assert.notEqual(h, visitorHash(s2, 'site', '198.51.100.1', CHROME), 'a new day\'s salt makes a different visitor')
   assert.notEqual(h, visitorHash(s1, 'other', '198.51.100.1', CHROME), 'two sites cannot be linked')
   assert.notEqual(h, visitorHash(s1, 'site', '198.51.100.2', CHROME))
-  assert.ok(!h.includes('198'))
+  assert.ok(!h.includes('198.51.100.1'), 'the address is not in the hash') // a 3-digit check failed ~3% of runs by chance
   const now = new Date('2026-11-11T08:00:00Z')
   assert.ok(saltDayAllowed('2026-11-11', now)); assert.ok(saltDayAllowed('2026-11-10', now))
   assert.ok(!saltDayAllowed('2026-11-09', now)); assert.ok(!saltDayAllowed('2026-11-12', now)); assert.ok(!saltDayAllowed('nope', now))

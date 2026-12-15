@@ -4,7 +4,7 @@
 // exporter its own read-only token. These drive the real page, the real server and setupExporter.
 import { test, after } from "node:test"
 import assert from "node:assert/strict"
-import { spawn, type ChildProcess } from "node:child_process"
+import type { ChildProcess } from "node:child_process"
 import { mkdtempSync, writeFileSync, readFileSync, statSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,6 +14,8 @@ import vm from "node:vm"
 const setup = require("../../setup/setup.js")
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const shared = require("../../setup/pve-exporter.js")
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { startSetup } = require("../../setup/test/start-setup.cjs")
 
 test("the install step offers Prometheus and Grafana, not Nginx Proxy Manager", () => {
   const html: string = setup.WIZARD_HTML
@@ -48,15 +50,8 @@ async function serve(env: string) {
   const dir = mkdtempSync(join(tmpdir(), "hpx-setup-installs-"))
   const envFile = join(dir, ".env")
   writeFileSync(envFile, `SETUP_SECRET=${KEY}\nENCRYPTION_KEY=${"b".repeat(64)}\n${env}`)
-  const port = 40000 + Math.floor(Math.random() * 1000)
-  procs.push(spawn(process.execPath, [join(__dirname, "..", "..", "setup", "setup.js")], {
-    env: { ...process.env, SETUP_PORT: String(port), SETUP_BIND: "127.0.0.1", ENV_FILE_PATH: envFile, SETUP_COMPLETE: "false" },
-    stdio: "ignore",
-  }))
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break } catch {}
-    await new Promise((r) => setTimeout(r, 100))
-  }
+  const { proc, port } = await startSetup({ ENV_FILE_PATH: envFile })
+  procs.push(proc)
   const call = async (method: string, route: string, body?: unknown) => {
     const r = await fetch(`http://127.0.0.1:${port}/api/setup/${route}`, {
       method, headers: { "x-setup-key": KEY, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined,

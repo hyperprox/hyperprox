@@ -13,6 +13,7 @@ import { SendFilesButton } from './SendFiles'
 import { useLinkedHouses, type Instance } from '@/components/plugins/home-assistant/HomeAssistant'
 import { styles as vs } from '@/components/visual/kit'
 import { ClusterCard } from './ClusterCard'
+import { CreateContainerButton } from './CreateContainer'
 import { orderedPanels } from '@/lib/cluster-card'
 import cc from './cards.module.css'
 
@@ -205,7 +206,9 @@ export function CommandCenter() {
   if (!data) return <p className="text-sm animate-pulse" style={{ color: 'var(--text-muted)' }}>Reading every cluster…</p>
   return (
     <div className={cc.grid} aria-label="Clusters">
-      {orderedPanels(data.panels).map(p => <ClusterCard key={p.id} p={p} />)}
+      {orderedPanels(data.panels).map(p => p.kind === 'remote'
+        ? <div key={p.id} className={cc.cardWrap}><ClusterCard p={p} /><div className={cc.cardTools}><CreateContainerButton clusterId={p.id} clusterName={p.name} compact /></div></div>
+        : <ClusterCard key={p.id} p={p} />)}
     </div>
   )
 }

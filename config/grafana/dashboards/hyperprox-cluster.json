@@ -21,7 +21,7 @@
       "targets": [
         {
           "datasource": "Prometheus",
-          "expr": "100 - (avg by(node) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)",
+          "expr": "100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode=\"iowait\"}[5m])))",
           "legendFormat": "{{node}}"
         }
       ],

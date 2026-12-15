@@ -2,6 +2,7 @@
 // Shapes follow apps/frontend/components/plugins/<id>/. Invented guests, addresses and people only.
 import type { FixtureRoute } from './types'
 import { iso, HOUR, MIN, DAY, wobble, GiB, TiB, DOMAIN, PEOPLE, seeded } from './data'
+import { CROWDSEC_PLUGIN, CROWDSEC_TILE } from './crowdsec'
 
 const ok = (data: unknown) => ({ success: true, data })
 
@@ -9,6 +10,7 @@ const base = (id: string, name: string, icon: string, description: string) =>
   ({ id, name, icon, kind: 'device', coreTransport: true, baseUrlSetting: 'url', auth: { kind: 'none' }, settings: [] as unknown[], description })
 
 export const EXTRA_PLUGINS = [
+  CROWDSEC_PLUGIN,
   base('homepage', 'Homepage', '🧭', 'Fills your Homepage dashboard from what HyperProx knows: guests, proxy hosts, plug-ins and websites, grouped and kept in sync, without touching what you wrote yourself.'),
   base('nextcloud', 'Nextcloud', '☁️', 'Nextcloud’s own setup checks with a fix behind each, version and app updates with a database dump first, Talk and its signalling server, and who has two-factor on.'),
   { ...base('pbs', 'Proxmox Backup Server', '🛡️', 'Whether last night actually ran: datastore fullness, every backup group’s newest snapshot, verify and prune jobs, and guests with no backup at all.'), refreshSeconds: 0 },
@@ -173,7 +175,7 @@ function pbsSnapshots(q: Record<string, string>) {
 
 // =============================================================================== ASUS
 const AS = { id: 'asus-1', name: 'Office router', insecureTLS: false, fingerprint: null, model: 'RT-AX86U Pro', firmware: '3.0.0.6_102', url: 'http://10.0.10.2', username: 'hyperprox', hasPassword: true,
-  held: null, phrase: 'restart Office router', lastAction: null, nameSource: 'user' as const, deviceName: 'RT-AX86U-Pro' }
+  held: null, followsMac: true, phrase: 'restart Office router', lastAction: null, nameSource: 'user' as const, deviceName: 'RT-AX86U-Pro' }
 
 function asusReading() {
   const devs: Array<[string, string, string, 'wired' | 'wifi', string | null, number | null, number | null, string]> = [
@@ -263,12 +265,14 @@ export const PLUGIN_EXTRA_ROUTES: FixtureRoute[] = [
 
 // -- tiles for /plugins and the switcher ----------------------------------------------------------
 export const EXTRA_DATA: Record<string, unknown> = {
+  crowdsec: CROWDSEC_TILE,
   get homepage() { return { ok: true, headline: 'In sync', tone: 'good', rows: [{ label: 'Entries', value: '21 in 6 groups' }, { label: 'Last write', value: '47 min ago' }, { label: 'Problems', value: '1', tone: 'warn' }] } },
   get nextcloud() { return { ok: true, headline: '2 warnings · update 30.0.4', tone: 'warn', rows: [{ label: 'Version', value: '30.0.2 (30.0.4 available)', tone: 'warn' }, { label: 'People online', value: String(Math.round(wobble(2, 2, 'nc5'))) }, { label: 'Talk calls', value: String(Math.round(wobble(0.6, 0.6, 'nccall'))) }] } },
   get pbs() { return { ok: true, headline: 'Needs attention', tone: 'warn', rows: [{ label: 'main', value: '33% used · 19 groups' }, { label: 'Stale', value: '1 group', tone: 'warn' }, { label: 'Offsite sync', value: 'failed last night', tone: 'bad' }] } },
   get asus() { const bps = Math.round(wobble(46e6, 18e6, 'asd')); return { ok: true, headline: `↓ ${(bps / 1e6).toFixed(0)} Mbps · 14 devices`, tone: 'good', rows: [{ label: 'Internet', value: 'connected', tone: 'good' }, { label: 'Devices', value: '14 awake' }, { label: 'Mesh', value: '2 nodes online' }] } },
 }
 export const EXTRA_DETAIL: Record<string, () => unknown> = {
+  crowdsec: () => ({ ok: true, stats: CROWDSEC_TILE.rows, tables: [] }),
   homepage: () => ({ ok: true, stats: (EXTRA_DATA.homepage as any).rows, tables: [] }),
   nextcloud: () => ({ ok: true, stats: (EXTRA_DATA.nextcloud as any).rows, tables: [] }),
   pbs: () => ({ ok: true, stats: (EXTRA_DATA.pbs as any).rows, tables: [] }),

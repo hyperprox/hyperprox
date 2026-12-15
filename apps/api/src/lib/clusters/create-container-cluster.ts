@@ -39,7 +39,7 @@ function withHelp(e: unknown, clusterId: string): unknown {
  * Throws CreateRefusal before anything is sent (role, permission, headroom, limit, invalid input); once the create has
  * been sent it returns { ok:false, rolledBack, words } instead. The caller owns the in-page confirmation.
  */
-export async function createContainerOnCluster(clusterId: string, spec: CreateContainerSpec, actor: RequestActor, deps: { pve?: CreateDeps['pve']; sleep?: CreateDeps['sleep']; pollMs?: number } = {}): Promise<CreateContainerResult> {
+export async function createContainerOnCluster(clusterId: string, spec: CreateContainerSpec, actor: RequestActor, deps: { pve?: CreateDeps['pve']; sleep?: CreateDeps['sleep']; pollMs?: number; nonce?: CreateDeps['nonce'] } = {}): Promise<CreateContainerResult> {
   let out: CreateContainerResult | null = null
   let refusal: CreateRefusal | null = null
   const what = { ...auditBy(actor), node: spec?.node ?? null, hostname: String(spec?.hostname ?? '') }
@@ -47,7 +47,7 @@ export async function createContainerOnCluster(clusterId: string, spec: CreateCo
   await auditCredentialUse('cluster.container.create.attempt', `cluster:${clusterId}`, what)
   try {
     const row = target(clusterId, actor)
-    out = await runInCluster(row.id, () => createContainer({ pve: deps.pve ?? pveFromEnv(), sleep: deps.sleep, pollMs: deps.pollMs, slot: () => takeCreateSlot(row.id) }, spec, row.name))
+    out = await runInCluster(row.id, () => createContainer({ pve: deps.pve ?? pveFromEnv(), sleep: deps.sleep, pollMs: deps.pollMs, nonce: deps.nonce, slot: () => takeCreateSlot(row.id) }, spec, row.name))
     return out
   } catch (e) {
     const w = withHelp(e, clusterId)

@@ -13,7 +13,7 @@ import { pickMediaServer, serversFromSettings } from '../lib/arr/media-server'
 import { CATALOGUE, CATEGORY_LABELS, findRecipe } from '../lib/catalogue'
 import { standardRoutes } from './catalogue-standard'
 import {
-  getInstallJob, cancelInstall, startRollback, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates, runningInstalls,
+  getInstallJob, cancelInstall, startRollback, retryInstall, retryOffer, siteOfJob, dismissInstall, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates, runningInstalls,
   wizardView, identityView, placementFor, spreadNodes, nextIdOf, checkIdentity, readVmidRule, saveVmidRule, WizardRefusal, finishSeerr, seerrWaiting,
   transcodeHardware, homeAssistantUsb, readNamingSettings, saveNamingSettings, detectFromView, proposeFor, readLiveAddresses, notePartial,
   type InstallJob, type WizardDeps, type WizardInput,
@@ -462,8 +462,10 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
 
   // GET /wizard/jobs — the caller's failed or interrupted installs that left a container to clean up
   fastify.get('/wizard/jobs', async (req, reply) => {
-    const jobs = cleanupCandidates(deps.whoami(req)).map(j => ({
-      jobId: j.jobId, recipeId: j.recipeId, status: j.status, vmid: j.vmid, node: j.node, error: j.error, startedAt: j.startedAt,
+    const jobs = await Promise.all(cleanupCandidates(deps.whoami(req)).map(async j => {
+      // A run whose container is a website now is shown as such, with no roll-back and no retry.
+      const site = await siteOfJob(j).catch(() => null)
+      return { jobId: j.jobId, recipeId: j.recipeId, status: j.status, vmid: j.vmid, node: j.node, error: j.error, startedAt: j.startedAt, retry: site ? null : retryOffer(j), site }
     }))
     return reply.send({ success: true, data: { jobs } })
   })
@@ -495,6 +497,16 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
     try { return reply.send({ success: true, data: { rollback: await startRollback(req.params.jobId, deps.whoami(req), deps.wizard) } }) } catch (e) { return refusal(reply, e) }
   })
 
+  // POST /wizard/jobs/:jobId/dismiss — clear a run whose container is now a website; the run's record only, nothing else is touched
+  fastify.post<{ Params: { jobId: string } }>('/wizard/jobs/:jobId/dismiss', async (req, reply) => {
+    try { return reply.send({ success: true, data: { detail: await dismissInstall(req.params.jobId, deps.whoami(req)) } }) } catch (e) { return refusal(reply, e) }
+  })
+
+  // POST /wizard/jobs/:jobId/retry — carry a failed install on from the step that failed, keeping everything it made
+  fastify.post<{ Params: { jobId: string } }>('/wizard/jobs/:jobId/retry', async (req, reply) => {
+    try { return reply.send({ success: true, data: { detail: await retryInstall(req.params.jobId, deps.whoami(req), deps.wizard) } }) } catch (e) { return refusal(reply, e) }
+  })
+
   // GET /jobs/:jobId — progress, including the live install log
   fastify.get<{ Params: { jobId: string } }>('/jobs/:jobId', async (req, reply) => {
     // Another user's job reads as no job at all, as the wizard's do.
@@ -505,7 +517,8 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
     // is unlocked. The job itself holds a reference, never the value.
     const { adminCredential: _ref, owner: _owner, ...rest } = job
     const admin = await readAdminCredential(job)
-    return reply.send({ success: true, data: { ...rest, ...(admin ? { adminCredential: { ...admin, savedInVault: true } } : {}) } })
+    const site = await siteOfJob(job).catch(() => null)
+    return reply.send({ success: true, data: { ...rest, site, retry: site ? null : retryOffer(job), ...(admin ? { adminCredential: { ...admin, savedInVault: true } } : {}) } })
   })
 
   // ── Node logins ──────────────────────────────────────────────────────────

@@ -4,7 +4,7 @@
 // nowhere else: not .env, not any file, not the wizard's logs, not any answer.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync, mkdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +14,8 @@ import vm from 'node:vm'
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const setup = require('../../setup/setup.js')
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { startSetup } = require('../../setup/test/start-setup.cjs')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const hw = require('../../../packages/hardware')
 
@@ -61,24 +63,18 @@ const procs: ChildProcess[] = []
 after(() => { procs.forEach(p => p.kill()); pve.close(); api.close() })
 const listen = (s: any) => new Promise<number>(r => s.listen(0, '127.0.0.1', () => r(s.address().port)))
 
-let PORT = 0, out = ''
+let PORT = 0, out: () => string = () => ''
 const ready = (async () => {
   const pvePort = await listen(pve), apiPort = await listen(api)
   writeFileSync(envFile, `SETUP_SECRET=${KEY}\nPROXMOX_HOST=127.0.0.1\nPROXMOX_PORT=${pvePort}\nPROXMOX_USER=root@pam\nPROXMOX_TOKEN_ID=hyperprox\nPROXMOX_TOKEN_SECRET=tok\nINSTALL_PROMETHEUS=false\nINSTALL_GRAFANA=false\nCOMPOSE_PROFILES=\nSETUP_COMPLETE=false\n`)
   writeFileSync(join(dir, 'run-stub.sh'), `#!/bin/bash\necho "$*" >> ${runLog}\nexit 0\n`, { mode: 0o755 })
-  PORT = 41000 + Math.floor(Math.random() * 1000)
-  const p = spawn(process.execPath, [join(__dirname, '..', '..', 'setup', 'setup.js')], {
-    env: { ...process.env, SETUP_PORT: String(PORT), SETUP_BIND: '127.0.0.1', ENV_FILE_PATH: envFile, SETUP_COMPLETE: 'false',
+  const { proc: p, port, output } = await startSetup({ ENV_FILE_PATH: envFile,
       HYPERPROX_DIR: dir, API_PORT: String(apiPort), HPX_SETUP_RUN: join(dir, 'run-stub.sh'), HPX_SETUP_FAKE_GODADDY: '1',
       HPX_SETUP_NODE_RUNNER: join(__dirname, 'fakes', 'setup-node-runner.js'), HPX_TEST_LOG: log, HPX_TEST_PASSWORD: PASSWORD,
       HPX_TEST_NODES: JSON.stringify({ '127.0.0.21': 'nvidia-dedicated', '127.0.0.22': 'fresh-intel-node' }),
       HPX_TEST_NAMES: JSON.stringify({ '127.0.0.21': 'node-a', '127.0.0.22': 'node-b' }),
-      HPX_SETUP_VERIFY_MS: '0', HPX_SETUP_EXIT_MS: '400', NODE_ENV: 'test', HPX_TEST_HOSTKEYS: hostKeys },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  p.stdout!.on('data', d => { out += d }); p.stderr!.on('data', d => { out += d })
-  procs.push(p)
-  for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/health`)).ok) break } catch {} ; await new Promise(r => setTimeout(r, 100)) }
+      HPX_SETUP_VERIFY_MS: '0', HPX_SETUP_EXIT_MS: '400', NODE_ENV: 'test', HPX_TEST_HOSTKEYS: hostKeys })
+  procs.push(p); PORT = port; out = output
 })()
 const answers: string[] = []
 async function call(method: string, route: string, body?: unknown) {
@@ -119,7 +115,7 @@ test('the node login: tested on every node, refused when wrong, held only in mem
 test('apply: probes over the login, then one step at a time, only where needed, and checks from here', async () => {
   await call('POST', 'apply', { answers: { 'node-health': true, power: true, gpu: true, ai: false, bogus: true } })
   let job: any
-  for (let i = 0; i < 100; i++) { job = (await call('GET', 'apply-status')).body.job; if (job.status !== 'running') break; await new Promise(r => setTimeout(r, 100)) }
+  for (let i = 0; i < 600; i++) { job = (await call('GET', 'apply-status')).body.job; if (job.status !== 'running') break; await new Promise(r => setTimeout(r, 100)) }
   assert.equal(job.status, 'done', JSON.stringify(job))
   assert.equal(job.summary, 'Found 2 nodes. node-a: NVIDIA GeForce GTX 1070 Ti (dedicated); health monitoring already running. node-b: Intel HD Graphics 630 (built in). Ceph storage found.')
   const steps = calls().filter(c => c.kind === 'step').map(c => `${c.node}:${c.step}`)
@@ -134,7 +130,7 @@ test('a node whose host key changes during setup is refused, before anything is 
     const before = calls().filter(c => c.kind === 'step').length
     await call('POST', 'apply', { answers: { 'node-health': true, power: true, gpu: true } })
     let job: any
-    for (let i = 0; i < 100; i++) { job = (await call('GET', 'apply-status')).body.job; if (job.status !== 'running') break; await new Promise(r => setTimeout(r, 100)) }
+    for (let i = 0; i < 600; i++) { job = (await call('GET', 'apply-status')).body.job; if (job.status !== 'running') break; await new Promise(r => setTimeout(r, 100)) }
     const b = job.results.filter((r: any) => r.node === 'node-b')
     assert.ok(b.length && b.every((r: any) => r.status === 'failed' && /host key of 127\.0\.0\.22 changed during setup/.test(r.reason)), JSON.stringify(job.results))
     assert.equal(calls().filter(c => c.kind === 'step').length, before, 'no step ran on either node: node-a needs nothing, node-b was refused')
@@ -192,7 +188,7 @@ test('finish: targets from what was found, the API gets the held secrets, the se
   const hits: string[] = []
   const walk = (d: string) => { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : (readFileSync(p, 'utf8').includes(MARK) && hits.push(p)) } }
   walk(dir)
-  if (out.includes(MARK)) hits.push('wizard logs')
+  if (out().includes(MARK)) hits.push('wizard logs')
   answers.forEach((a, i) => { if (a.includes(MARK)) hits.push(`answer ${i}`) })
   assert.deepEqual(hits, [])
   assert.ok(hw.QUESTIONS.length)

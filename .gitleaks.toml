@@ -1,0 +1,42 @@
+title = "HyperProx secret scan"
+
+[extend]
+useDefault = true
+
+# The CI tool cache is downloaded binaries, not repository content.
+[[allowlists]]
+description = "CI tool cache directory"
+paths = ['''^\.ci-tools/''']
+
+# Allow-lists are narrow on purpose: each one names the rule, the path, and, where it helps, the pattern.
+# Never add a global allow-list or a bare path for repository files.
+
+# Published key fingerprints and checksums in the installer recipes (public data, pinned so downloads can be verified).
+[[allowlists]]
+description = "pinned public key checksums and fingerprints in recipe constants"
+condition = "AND"
+regexTarget = "line"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/api/src/lib/(haproxy/recipe|pbs/catalogue|transcode/compose|webproxy/recipes|crowdsec/install)\.ts$''']
+regexes = ['''[A-Z]+_KEY_(SHA256|FPR)\b''']
+
+# Fake values the tests use to prove that real ones get masked or rejected.
+[[allowlists]]
+description = "invented credentials in API tests and shell test scripts"
+targetRules = ["generic-api-key", "curl-auth-user"]
+paths = ['''^apps/api/test/.*\.test\.ts$''', '''^scripts/test-[a-z-]+\.sh$''']
+
+[[allowlists]]
+description = "made-up AWS key id used to test secret masking in guest configs"
+targetRules = ["aws-access-token"]
+paths = ['''^apps/api/test/guest-config-secrets\.test\.ts$''']
+
+[[allowlists]]
+description = "made-up GitLab token used by the GitLab plug-in test"
+targetRules = ["gitlab-pat"]
+paths = ['''^apps/api/test/gitlab-plugin\.test\.ts$''']
+
+[[allowlists]]
+description = "throwaway kubeconfig fixture for the K3s plug-in tests"
+targetRules = ["private-key"]
+paths = ['''^apps/api/test/fixtures/k3s/kubeconfig\.yaml$''']

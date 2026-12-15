@@ -394,6 +394,7 @@ export class FakeCluster implements UpdatesExecutor {
       const gv = this.guests.find(x => x.vmid === Number(m![1].split(':')[1])); if (gv && s) gv.running = m[2] === 'started'
       return ok()
     }
+    if (cmd.includes('hyperprox-reboot.lock')) return ok('hp-reboot-lock-free')   // the read-only cluster reboot lock check
     m = /systemd-run --unit=(\S+)/.exec(cmd)
     if (m) return ok()
     m = /cat (\S+hyperprox-handoff-[^ ;]+\.json)/.exec(cmd)
@@ -407,6 +408,7 @@ export class FakeCluster implements UpdatesExecutor {
 
   async guestExec(g: GuestRef, script: string, onLine?: LineSink): Promise<ExecResult> {
     const fg = this.guests.find(x => x.vmid === g.vmid)!
+    if (g.node !== fg.node) return { code: 1, output: `${g.vmid} is not on ${g.node}`, timedOut: false }
     const tag = script === GUEST_PENDING_SCRIPT ? 'pending' : script === GUEST_UPGRADE_SCRIPT ? 'apt' : script === GUEST_REFRESH_SCRIPT ? 'refresh'
       : script === COMPOSE_LS_SCRIPT ? 'compose-ls' : /HP_IMAGES_END/.test(script) ? 'compose-images'
       : /--only-upgrade install/.test(script) ? 'apt-packages'

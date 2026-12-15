@@ -1729,14 +1729,14 @@ if (require.main === module) {
   // left it on every interface, which is still the default for a unit that does not say.
   const BIND = process.env.SETUP_BIND || '0.0.0.0'
   server.listen(PORT, BIND, () => {
-    if (BIND === '127.0.0.1') { console.log(`[hyperprox-setup] listening on 127.0.0.1:${PORT} - open https://<host>/setup#k=<SETUP_SECRET>`); return }
+    if (BIND === '127.0.0.1') { console.log(`[hyperprox-setup] listening on 127.0.0.1:${server.address().port} - open https://<host>/setup#k=<SETUP_SECRET>`); return }
     const ip = Object.values(require('os').networkInterfaces())
       .flat()
       .find(i => i && i.family === 'IPv4' && !i.internal)
     console.log('\n  ┌──────────────────────────────────────────────┐')
     console.log('  │        HyperProx Setup Wizard                │')
     console.log('  │                                              │')
-    console.log(`  │  Open → http://${(ip ? ip.address : 'localhost').padEnd(15)} :${PORT}         │`)
+    console.log(`  │  Open → http://${(ip ? ip.address : 'localhost').padEnd(15)} :${server.address().port}         │`)
     console.log('  └──────────────────────────────────────────────┘\n')
   })
 }

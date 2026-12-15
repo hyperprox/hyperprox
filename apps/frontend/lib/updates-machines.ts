@@ -242,7 +242,7 @@ export function runRows(job: Pick<UpdatesJob, 'steps' | 'report'> | null): Map<s
 }
 
 export interface RunBar {
-  /** "Updating 5 of 13 · titancore-peer3: upgrading 87 packages", or what it is doing before the machines. */
+  /** "Updating 5 of 13 · pve-node3: upgrading 87 packages", or what it is doing before the machines. */
   text: string
   done: number
   total: number

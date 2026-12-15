@@ -14,6 +14,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import Link from 'next/link'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
+import { IN_PAGE } from '@/lib/confirm-bus'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './gitlab.module.css'
@@ -305,7 +306,9 @@ function RunDialog({ project, onClose, act }: { project: Project; onClose: () =>
 }
 
 interface Suggest { fits: boolean; reason: string | null; cores: number; memoryMb: number; diskGb: number; concurrency: number; freeCores: number; freeMemMb: number; usableMemMb: number }
-interface DeployOptions { actionsAllowed: boolean; home: Array<{ node: string; online: boolean; suggestion: Suggest; deployable: boolean; reason: string | null }>; remote: Array<{ id: string; name: string; deployable: boolean; reason: string }> }
+interface NodeOpt { node: string; online: boolean; suggestion: Suggest; deployable: boolean; reason: string | null }
+interface RemoteOpt { id: string; name: string; deployable: boolean; reason: string | null; help: { commands: string[]; note: string } | null; nodes: NodeOpt[] }
+interface DeployOptions { actionsAllowed: boolean; home: NodeOpt[]; remote: RemoteOpt[] }
 interface DeployJob { id: string; status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; note?: string }>; error?: string; rolledBack?: boolean }
 
 export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
@@ -330,10 +333,18 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
     }, 3000)
     return () => clearInterval(t)
   }, [job, onDone])
-  const chosen = opts?.home.find(h => h.node === node)
+  const remoteSel = opts?.remote.find(r => r.id === cluster)
+  const nodeList = remoteSel ? remoteSel.nodes : opts?.home ?? []
+  const chosen = nodeList.find(h => h.node === node)
+  const pickCluster = (id: string) => {
+    setCluster(id); setNode(''); setName('')
+    const list = id === 'home' ? opts?.home : opts?.remote.find(r => r.id === id)?.nodes
+    const f = list?.find(h => h.deployable)
+    if (f) { setNode(f.node); setName(`runner-${f.node.toLowerCase().replace(/[^a-z0-9-]/g, '')}`.slice(0, 40)) }
+  }
   const start = async () => {
     setErr(null)
-    const r = await apiJson<{ data: { jobId: string; steps: DeployJob['steps'] } }>(`${API}/deploy`, 'POST', { node, name })
+    const r = await apiJson<{ data: { jobId: string; steps: DeployJob['steps'] } }>(`${API}/deploy`, 'POST', { node, name, ...(remoteSel ? { cluster: remoteSel.id } : {}) }, IN_PAGE)
     if (!r.ok) { setErr(r.error ?? 'Nothing was started.'); return }
     jobId.current = r.body!.data.jobId
     setJob({ id: r.body!.data.jobId, status: 'running', steps: r.body!.data.steps })
@@ -348,26 +359,29 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
       {!opts && !err && <BusyNote>Reading the nodes…</BusyNote>}
       {opts && step === 1 && <>
         <div className={s.opt}>
-          <button type="button" className={`${s.o} ${cluster === 'home' ? s.sel : ''}`} onClick={() => setCluster('home')}><b>Home</b>{opts.home.length} nodes · local</button>
-          {opts.remote.map(r => <button type="button" key={r.id} className={s.o} disabled title={r.reason}><b>{r.name}</b>remote · not available</button>)}
+          <button type="button" className={`${s.o} ${cluster === 'home' ? s.sel : ''}`} onClick={() => pickCluster('home')}><b>Home</b>{opts.home.length} nodes · local</button>
+          {opts.remote.map(r => <button type="button" key={r.id} className={`${s.o} ${cluster === r.id ? s.sel : ''}`} disabled={!r.deployable} title={r.reason ?? undefined} onClick={() => pickCluster(r.id)}><b>{r.name}</b>{r.deployable ? `remote · ${r.nodes.filter(n => n.deployable).length} of ${r.nodes.length} nodes can take a runner` : 'remote · not available'}</button>)}
         </div>
-        {opts.remote.length > 0 && <div className={s.note}>{opts.remote[0].reason}</div>}
-        <div className={s.row}><button type="button" className={`${s.btn} ${s.fill}`} onClick={() => setStep(2)}>Next</button></div>
+        {opts.remote.filter(r => !r.deployable).map(r => <div className={s.note} key={r.id}><b>{r.name}:</b> {r.reason ?? 'No node can take a runner.'}
+          {r.help && <><br />{r.help.note}{r.help.commands.map(c => <span key={c} className={s.mono} style={{ display: 'block', fontSize: 11 }}>{c}</span>)}</>}</div>)}
+        {opts.remote.some(r => r.deployable) && <div className={s.note}>A remote runner is made on that cluster through Command Center, then installed over its saved node login. Before anything is made, HyperProx checks that the remote can reach GitLab; a GitLab that only answers on your home network cannot be used there.</div>}
+        <div className={s.row}><button type="button" className={`${s.btn} ${s.fill}`} disabled={!nodeList.some(h => h.deployable)} onClick={() => setStep(2)}>Next</button></div>
       </>}
       {opts && step === 2 && <>
-        <div className={s.opt}>{opts.home.map(h => (
+        <div className={s.opt}>{nodeList.map(h => (
           <button type="button" key={h.node} disabled={!h.deployable} className={`${s.o} ${node === h.node ? s.sel : ''}`} onClick={() => { setNode(h.node); setName(`runner-${h.node.toLowerCase().replace(/[^a-z0-9-]/g, '')}`.slice(0, 40)) }}>
-            <b>{h.node}</b>{h.deployable ? `${h.suggestion.freeCores} cores · ${(h.suggestion.freeMemMb / 1024).toFixed(1)} GB free` : h.reason}
+            <b>{h.node}</b>{h.deployable ? `${remoteSel ? `${h.suggestion.cores} cores suggested` : `${h.suggestion.freeCores} cores`} · ${(h.suggestion.freeMemMb / 1024).toFixed(1)} GB free` : h.reason}
           </button>))}</div>
         <div className={s.row}><button type="button" className={s.btn} onClick={() => setStep(1)}>Back</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!chosen?.deployable} onClick={() => setStep(3)}>Next</button></div>
       </>}
       {opts && step === 3 && chosen && <>
         <div className={`${s.note} ${s.t}`}><b>Suggested size:</b> <span className={s.mono}>{chosen.suggestion.cores} cores · {Math.round(chosen.suggestion.memoryMb / 1024 * 10) / 10} GB RAM · {chosen.suggestion.diskGb} GB disk</span><br />
-          <span className={s.mono} style={{ fontSize: 11, color: 'var(--text-dim)' }}>Free on {chosen.node}: {chosen.suggestion.freeCores} cores, {(chosen.suggestion.freeMemMb / 1024).toFixed(1)} GB. 25% of its RAM stays free for HA failover.</span></div>
+          <span className={s.mono} style={{ fontSize: 11, color: 'var(--text-dim)' }}>Free on {chosen.node}: {remoteSel ? '' : `${chosen.suggestion.freeCores} cores, `}{(chosen.suggestion.freeMemMb / 1024).toFixed(1)} GB. 25% of its RAM stays free for HA failover.</span></div>
         <label className={s.lbl} htmlFor="gl-runner-name">Runner name</label>
         <input id="gl-runner-name" className={s.input} value={name} maxLength={41} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} />
         <ol className={s.pv}>
-          <li data-n="1">Create a container on <b>{chosen.node}</b></li>
+          {remoteSel && <li data-n="•">Check that <b>{remoteSel.name}</b> can reach GitLab (nothing is made if it cannot)</li>}
+          <li data-n="1">Create a container on <b>{chosen.node}</b>{remoteSel ? <> of <b>{remoteSel.name}</b>, each step read back</> : null}</li>
           <li data-n="2">Install the toolchain (Docker and the GitLab runner)</li>
           <li data-n="3">Register it with GitLab using a one-time token made just now. The token is never shown or saved.</li>
         </ol>
@@ -378,7 +392,7 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
       {step === 4 && job && <>
         <ol className={s.pv}>{job.steps.map((st, i) => <li key={st.id} data-n={i + 1}><span>{st.label}{' '}<span className={s.lbl}>{st.status}</span>{st.note && <span className={s.sub} style={{ display: 'block', fontSize: 12 }}>{st.note}</span>}</span></li>)}</ol>
         {job.status === 'done' && <Notice kind="info">The runner is online. It appears on the map within a few seconds.</Notice>}
-        {job.status === 'failed' && <Notice kind="error">{job.error ?? 'The deploy failed.'} {job.rolledBack ? 'What it made was removed.' : ''}</Notice>}
+        {job.status === 'failed' && <Notice kind="error">{job.error ?? 'The deploy failed.'} {job.rolledBack ? 'What it made was removed.' : 'Nothing was made.'}</Notice>}
         {job.status === 'running' && <BusyNote>Deploying… this takes a few minutes.</BusyNote>}
         <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>{job.status === 'running' ? 'Hide' : 'Close'}</button></div>
       </>}

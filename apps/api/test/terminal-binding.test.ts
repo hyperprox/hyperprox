@@ -19,6 +19,7 @@ import { resolveTerminalTarget, setTerminalTargetDeps, terminalIdProblem, type T
 import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
 import { createRequire } from 'node:module'
+import { readableKeyPair } from './ssh-test-keys'
 
 // A real client on a real port: injectWS resolves after the server's first frames, which would be lost.
 const WebSocket: any = createRequire(require.resolve('@fastify/websocket'))('ws')
@@ -61,7 +62,7 @@ before(async () => {
   setTerminalTargetDeps(deps)
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
-  const kp = utils.generateKeyPairSync('ed25519')
+  const kp = readableKeyPair(utils)
   hostFp = fingerprintOf(utils.parseKey(kp.public).getPublicSSH())
   server = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => { authTried++; ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })

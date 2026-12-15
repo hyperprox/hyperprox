@@ -44,6 +44,8 @@ import {
   nodePackagesCommand, nodePackagesSimulateCommand, guestPackagesScript, isGuardedKernelPackage, PKG_NAME,
   COMPOSE_LS_SCRIPT, parseComposeLs, composeProjectScript, GUEST_REBOOT_REQUIRED_SCRIPT,
 } from './commands'
+import { REBOOT_LOCK_CHECK_COMMAND } from '../scheduler-credential/gate'
+import { currentScheduler } from '../scheduler-credential'
 import { hasIgnoreTag } from '../guest-guard'
 import { homeGuards } from './guards'
 import { LOOK_INSIDE_WORDS, lookInsideList, lookInsideReason } from './look-inside'
@@ -1489,6 +1491,21 @@ export class UpdatesRunner {
     return { status: 'ok', output: `${base}\nrestarted: ${res.reason}` }
   }
 
+  /**
+   * A reboot a locked run started less than 30 minutes ago holds the cluster reboot lock: this one waits (a locked run's own gate takes it).
+   * Fails closed: a check that errors, times out or answers anything but "free" means no reboot.
+   */
+  private async rebootLockCheck(node: string, log: LineSink): Promise<{ held: string } | { unchecked: string } | null> {
+    if (this.remote || currentScheduler()) return null   // a remote server has no cluster filesystem
+    try {
+      const r = await this.exec.nodeExec(node, REBOOT_LOCK_CHECK_COMMAND, log, 30_000)
+      if (r.code === 0 && /hp-reboot-lock-free/.test(r.output)) return null
+      if (r.code === 1 && /hp-reboot-lock-held/.test(r.output)) return { held: tail(r.output, 120).trim() }
+      log(`the cluster reboot lock check on ${node} gave an unexpected answer (exit ${r.code}): ${tail(r.output, 200).trim()}`)
+    } catch (e: any) { log(`the cluster reboot lock check on ${node} failed: ${e?.message ?? e}`) }
+    return { unchecked: 'Could not check the cluster reboot lock, so no reboot was done.' }
+  }
+
   /** HA-managed guests go through ha-manager, never qm/pct: the HA stack owns their state. */
   private async rebootGuest(guest: GuestListing, log: LineSink): Promise<GateResult> {
     const sid = `${guest.type === 'lxc' ? 'ct' : 'vm'}:${guest.vmid}`
@@ -1504,7 +1521,11 @@ export class UpdatesRunner {
     } else {
       await this.mustExec(guest.node, guestRebootCommand(guest.type, guest.vmid), log)
     }
-    const back = await this.waitFor(async () => (await this.exec.guestExec(guest, 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0, this.timing.guestBootMs)
+    // HA may start the guest on another node than the one it stopped on, so ask where it is each time (guest.node goes stale).
+    const back = await this.waitFor(async () => {
+      const now = (await this.exec.listGuests()).find(g => g.vmid === guest.vmid && g.type === guest.type)
+      return !!now && (await this.exec.guestExec(now, 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0
+    }, this.timing.guestBootMs)
     return back ? { ok: true, reason: ha ? 'through ha-manager' : 'guest agent answering again' } : { ok: false, reason: 'the guest agent did not answer after the reboot' }
   }
 
@@ -1946,6 +1967,13 @@ export class UpdatesRunner {
       await this.clearFlags(peer, node, ceph, log, maintenance)
       return { status: 'failed', reason: `${lastQ.reason}; ${flagWords} cleared, ${node} not rebooted` }
     }
+    const lock = await this.rebootLockCheck(node, log)
+    if (lock) {
+      await this.clearFlags(peer, node, ceph, log, maintenance)
+      return 'held' in lock
+        ? { status: 'failed', reason: `another reboot holds the cluster reboot lock (${lock.held}); ${flagWords} cleared, ${node} not rebooted` }
+        : { status: 'skipped', reason: `${lock.unchecked} ${flagWords} cleared.` }
+    }
     log(`rebooting ${node}`)
     const sentAt = this.exec.now()
     let sent: { code: number; output: string; timedOut: boolean } | null = null
@@ -2021,6 +2049,8 @@ export class UpdatesRunner {
     // Read again right before the reboot (reading the guests and the boot id took time).
     const fresh = await this.rebootGate(node, policy)
     if ('stop' in fresh) return fresh.stop
+    const lock = await this.rebootLockCheck(node, log)
+    if (lock) return 'held' in lock ? { status: 'failed', reason: `another reboot holds the cluster reboot lock (${lock.held}); ${node} not rebooted` } : { status: 'skipped', reason: lock.unchecked }
     log(`rebooting ${node}`)
     let sent: { code: number; output: string; timedOut: boolean } | null = null
     try { sent = await this.exec.nodeExec(node, NODE_REBOOT_COMMAND, log, 30_000) }

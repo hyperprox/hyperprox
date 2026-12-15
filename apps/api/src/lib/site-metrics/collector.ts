@@ -42,7 +42,7 @@ const HOUR = 3_600_000
 export interface CollectorDeps {
   sites(): Promise<SiteRecord[]>
   /** Run a fixed script inside the site's container; output capped at `maxBytes`. */
-  run(site: SiteRecord, script: string, maxBytes: number): Promise<{ code: number | null; output: string }>
+  run(site: SiteRecord, script: string, maxBytes: number, timeoutMs?: number): Promise<{ code: number | null; output: string }>
   health: HealthDeps
   publish(e: NotifyEventInput): Promise<void>
   store: MetricsStore
@@ -87,7 +87,7 @@ async function realLeftAlone(site: SiteRecord): Promise<string | null> {
   return guestLeftAloneReason(guardScope, () => pve.fetchStrict<any[]>('/cluster/resources?type=vm'), { kind: 'lxc', vmid })
 }
 
-async function realRun(site: SiteRecord, script: string, maxBytes: number) {
+async function realRun(site: SiteRecord, script: string, maxBytes: number, timeoutMs = 2 * 60_000) {
   const why = await realLeftAlone(site)
   if (why) throw new GuestExcludedRefusal(String(site.vmid), why)
   const cred = await nodeCredential(site.node).catch(() => null)
@@ -96,7 +96,7 @@ async function realRun(site: SiteRecord, script: string, maxBytes: number) {
   if (!row?.ip) throw new Error(`Could not find an address for node ${site.node}.`)
   const vmid = Number(site.vmid)
   if (!Number.isSafeInteger(vmid) || vmid < 100) throw new Error('This site has no valid container id.')
-  const r = await execOnNode({ host: row.ip, cred, command: containerScriptCommand(vmid), input: script, timeoutMs: 2 * 60_000, maxOutputBytes: maxBytes })
+  const r = await execOnNode({ host: row.ip, cred, command: containerScriptCommand(vmid), input: script, timeoutMs, maxOutputBytes: maxBytes })
   return { code: r.truncated ? -2 : r.code, output: r.output }
 }
 
