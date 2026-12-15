@@ -46,6 +46,8 @@ export interface GuestPve {
   get<T = any>(path: string): Promise<T>
   put<T = any>(path: string, params: Record<string, string>): Promise<T>
   post<T = any>(path: string, params?: Record<string, string>): Promise<T>
+  /** DELETE (only the disk-shrink job's backup clean-up uses it). */
+  del?<T = any>(path: string): Promise<T>
 }
 
 /** Read-only commands on a node over its login. null: no login for that node. */

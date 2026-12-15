@@ -189,6 +189,8 @@ const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cle
 // rule. Applying a preview writes a cluster-replicated guest config, so it is confirmed on the page; showing one
 // secret value of a config needs the master password.
 const GUEST_CONFIG_APPLY = /^\/api\/infra\/guest-config\/apply$/
+// Growing a guest's disk (routes/guest-disk.ts): admin (the default), confirmed on the page, never an API token, no master password.
+const GUEST_DISK_RESIZE = /^\/api\/infra\/guest-disk(\/[^/]+\/(lxc|qemu)\/\d+\/(resize|shrink)|\/jobs\/[0-9a-f-]+\/(undo|accept|keep|restore-original|start))$/
 const GUEST_CONFIG_REVEAL = /^\/api\/infra\/guest-config\/guests\/[^/]+\/[^/]+\/[^/]+\/reveal$/
 // HA management (routes/ha.ts). Reads (the HA page, a guest's panel, the migration grid, list badges) are
 // viewer: they are status. Every write is admin: previews, the live rule check, and applying a preview,
@@ -672,6 +674,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (m === 'POST' && SITES_RECONFIRM.test(p)) return true
   for (const [sm, re] of SITE_METRICS_RECONFIRM) if (m === sm && re.test(p)) return true
   if (m === 'POST' && GUEST_CONFIG_APPLY.test(p)) return true
+  if (m === 'POST' && GUEST_DISK_RESIZE.test(p)) return true
   if (m === 'POST' && HA_RECONFIRM.test(p)) return true
   if (m === 'POST' && PLACEMENT_RECONFIRM.test(p)) return true
   if (m === 'PUT' && p === '/api/placement/settings') return true
