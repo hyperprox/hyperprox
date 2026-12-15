@@ -26,7 +26,7 @@ import { realCollectorDeps, type CollectorDeps } from '../lib/site-metrics/colle
 import { localAddresses } from '../lib/site-metrics/own-addresses'
 import { realConnection, makeClient, type Connection } from '../lib/crowdsec/client'
 import { CrowdsecRefusal, readOverview, runAction, isLocalAddress } from '../lib/crowdsec/service'
-import { allowlistScript, cleanupScript, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
+import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
 
 export interface CrowdsecRouteDeps {
   connection?: () => Promise<Connection | null>
@@ -127,7 +127,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       const mine = !p.plan.reconnect
       try {
         await audit(mine ? 'crowdsec.install' : 'crowdsec.reconnect', { by: s.email, site: site.id, vmid: site.vmid, node: site.node })
-        const r = await run(site, mine ? installScript({ addRealIp: p.plan.addRealIp, hyperproxAddress: p.plan.hyperproxAddress }) : reconnectScript(), 256 * 1024, 15 * 60_000)
+        const r = await run(site, mine ? installScript({ addRealIp: p.plan.addRealIp, hyperproxAddress: p.plan.hyperproxAddress }) : reconnectScript({ hyperproxAddress: p.plan.hyperproxAddress }), 256 * 1024, 15 * 60_000)
         const res = parseInstall(r.output, r.code)
         if (!res.ok) return reply.status(502).send({ success: false, error: res.message, data: { ...res, login: null, password: null } })
         const url = `http://${p.plan.guestIp}:${LAPI_PORT}`
@@ -139,9 +139,12 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
           return reply.status(502).send({ success: false, error: `CrowdSec is installed, but HyperProx could not sign in to it at ${p.plan.guestIp}:${LAPI_PORT}${mine ? ` (its firewall rule lets in only ${p.plan.hyperproxAddress}; if the container sees HyperProx at another address, preview again with that address)` : ''}. Nothing was stored. Press "Reconnect" (preview this website again) to make a fresh login.`, code: 'proof_failed' })
         }
         await save({ url, machine: res.login!, password: res.password!, guest: `${site.node}:${site.vmid}` })
-        await run(site, cleanupScript(), 16 * 1024).catch(() => null)
-        await audit(mine ? 'crowdsec.install.done' : 'crowdsec.reconnect.done', { by: s.email, site: site.id, backup: res.backup })
-        return { success: true, data: { ok: true, step: res.step, backup: res.backup, message: `${mine ? res.message : 'HyperProx\'s login was made again.'} The plug-in is connected, with its login in the vault.` } }
+        // A leftover password file must be seen, not hidden: log it, audit it and tell the admin.
+        const cleaned = await run(site, cleanupScript(), 16 * 1024).then(c => parseCleanup(c.output)).catch(() => false)
+        const warning = cleaned ? null : 'The login is stored, but the temporary file it was printed from (/root/.hyperprox-lapi.yaml in the container) could not be removed. Delete it by hand.'
+        if (warning) req.log.warn({ site: site.id }, '[crowdsec] the login file could not be removed from the container')
+        await audit(mine ? 'crowdsec.install.done' : 'crowdsec.reconnect.done', { by: s.email, site: site.id, backup: res.backup, loginFileLeft: !cleaned })
+        return { success: true, data: { ok: true, step: res.step, backup: res.backup, warning, message: `${mine ? res.message : 'HyperProx\'s login was made again.'} The plug-in is connected, with its login in the vault.` } }
       } catch (e) { return fail(reply, e) }
     })
   }

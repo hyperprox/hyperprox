@@ -6,7 +6,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { makeClient } from "../src/lib/crowdsec/client"
 import { CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
-import { allowlistScript, cleanupScript, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
+import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 import { tokenForbidden } from "../src/lib/api-tokens"
 import { describeAction } from "../src/lib/confirm-text"
@@ -256,7 +256,7 @@ test("install script order and rollback: firewall rule before the Local API open
   assert.doesNotMatch(afterRestore, /rm -f \/root\/\.hyperprox-lapi\.yaml/, 'the login file is removed only by the cleanup, after HyperProx stored it')
   assert.match(cleanupScript(), /rm -f \/root\/\.hyperprox-lapi\.yaml/)
   assert.match(s, new RegExp(REPO_KEY_FPR)); assert.doesNotMatch(s, /\| *bash/); assert.doesNotMatch(s, /install\.crowdsec\.net/); assert.match(s, /signed-by=\/etc\/apt\/keyrings\/crowdsec\.gpg/)
-  assert.match(reconnectScript(), /cscli machines delete hyperprox/); assert.match(reconnectScript(), /cscli machines add hyperprox/); assert.doesNotMatch(reconnectScript(), /apt-get|nft /)
+  assert.match(reconnectScript({ hyperproxAddress: '192.0.2.77' }), /cscli machines delete hyperprox/); assert.match(reconnectScript({ hyperproxAddress: '192.0.2.77' }), /cscli machines add hyperprox/); assert.doesNotMatch(reconnectScript({ hyperproxAddress: '192.0.2.77' }), /apt-get/)
 })
 
 test("plan: an install HyperProx made earlier is a Reconnect, someone else's CrowdSec is still refused", () => {
@@ -301,4 +301,42 @@ test("routes: Reconnect for an existing install, and the caller can give HyperPr
 test("the detail read is operator, never a token's, and the card stays a viewer read", () => {
   const P = '/api/plugins/crowdsec'
   assert.equal(requiredRole('GET', `${P}/detail`), 'operator'); assert.equal(tokenForbidden('GET', `${P}/detail`), true); assert.equal(requiredRole('GET', `${P}/data`), 'viewer')
+})
+
+// ── second review ────────────────────────────────────────────────────────────
+test("rollback removes only what this run created: an existing real-address file is never deleted; made files and a created nftables.conf are", () => {
+  const s = installScript({ addRealIp: '192.0.2.30', hyperproxAddress: '192.0.2.51' })
+  const restore = s.slice(s.indexOf('restore() {'), s.indexOf('fail() {'))
+  assert.doesNotMatch(restore, /00-hyperprox-realip\.conf/, 'restore never names a file it may not have made')
+  assert.doesNotMatch(restore, /rm -f[^\n]*nftables-crowdsec-lapi\.nft/)
+  assert.match(restore, /for F in \$MADE; do rm -f -- "\$F"; done/)
+  const i = (t: string) => { const k = s.indexOf(t); assert.ok(k >= 0, t); return k }
+  assert.ok(i('[ -e /etc/nginx/conf.d/00-hyperprox-realip.conf ] && fail "exists realip"') < i('made /etc/nginx/conf.d/00-hyperprox-realip.conf'), 'tracked only after the exists check')
+  assert.ok(i('made /etc/nftables-crowdsec-lapi.nft') > i('fail "exists firewall rule file"'))
+  assert.match(s, /\[ -f \/etc\/nftables\.conf \] \|\| \{ made \/etc\/nftables\.conf;/)
+  assert.match(s, /made \/root\/\.hyperprox-lapi\.yaml/)
+  assert.match(restore, /\[ -e "\$BK\/nginx\/conf\.d\/crowdsec_nginx\.conf" \] \|\| rm -f/, 'the bouncer conf is removed only if it was not there before')
+})
+
+test("reconnect rewrites the Local API rule it installed for the new address, loads it, and only then makes the login", () => {
+  const s = reconnectScript({ hyperproxAddress: '192.0.2.77' })
+  assert.match(s, /grep -q 'table inet crowdsec_lapi'/); assert.match(s, /saddr \{ 127\.0\.0\.1, 192\.0\.2\.77 \}/)
+  assert.ok(s.indexOf('nft -f /etc/nftables-crowdsec-lapi.nft.new') < s.indexOf('machines add'), 'rule first, login after (the proof is the retry)')
+  assert.match(s, /fail "firewall rule"/); assert.doesNotMatch(s, /apt-get/)
+  assert.throws(() => reconnectScript({ hyperproxAddress: '1.2.3.4; reboot' }), /not an IPv4/)
+})
+
+test("a leftover login file is logged, audited and shown as a warning", async () => {
+  const audits: Array<[string, any]> = []
+  const run = async (_s: any, sc: string) => ({ code: 0, output: sc.includes('cleanupfailed') ? 'CSX1 cleanupfailed' : sc.includes('machines add') ? INSTALL_OK : INSPECT_OK })
+  const a = await app('admin', { run, prove: async () => {}, audit: async (x: string, d: any) => { audits.push([x, d]) } })
+  const pid = (await a.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1' } })).json().data.planId
+  const r = await a.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: pid } })
+  assert.equal(r.statusCode, 200); assert.match(r.json().data.warning, /could not be removed/)
+  assert.equal(audits.find(x => x[0] === 'crowdsec.install.done')![1].loginFileLeft, true)
+  assert.equal(parseCleanup('CSX1 cleaned\n'), true); assert.equal(parseCleanup('CSX1 cleanupfailed'), false)
+  assert.match(cleanupScript(), /cleanupfailed/)
+  const ok = await app('admin', { run: async (_s: any, sc: string) => ({ code: 0, output: sc.includes('cleanupfailed') ? 'CSX1 cleaned' : sc.includes('machines add') ? INSTALL_OK : INSPECT_OK }), prove: async () => {} })
+  const p2 = (await ok.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1' } })).json().data.planId
+  assert.equal((await ok.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: p2 } })).json().data.warning, null)
 })

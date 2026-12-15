@@ -160,9 +160,9 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
   const install = async () => {
     if (!plan?.planId) return
     setBusy(true); setMsg(null)
-    const r = await apiJson<{ data: { message: string } }>(`${API}/install/apply`, 'POST', { planId: plan.planId })
+    const r = await apiJson<{ data: { message: string; warning?: string | null } }>(`${API}/install/apply`, 'POST', { planId: plan.planId })
     setBusy(false)
-    setMsg(r.ok ? { text: r.body!.data.message, ok: true } : { text: r.error ?? 'The install did not finish.', ok: false })
+    setMsg(r.ok ? { text: `${r.body!.data.message}${r.body!.data.warning ? ` Warning: ${r.body!.data.warning}` : ''}`, ok: true } : { text: r.error ?? 'The install did not finish.', ok: false })
     if (r.ok) { setPlan(null); onDone() }
   }
   return (

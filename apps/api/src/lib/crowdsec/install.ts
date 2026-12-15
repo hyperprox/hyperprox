@@ -129,6 +129,7 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
 /** The signing key CrowdSec's package repository is checked against (the primary key's fingerprint). */
 export const REPO_KEY_FPR = '6A89E3C2303A901A889971D3376ED5326E93CD0C'
 const CREDS = '/root/.hyperprox-lapi.yaml'
+const NFT_MARK = '# hyperprox-lapi-rule'
 
 /** The shell that makes HyperProx's login and prints it; the file stays until HyperProx has proved it and kept it (cleanupScript). */
 const MACHINE_STEPS = [
@@ -154,13 +155,16 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'export LC_ALL=C DEBIAN_FRONTEND=noninteractive',
     'BK=/root/crowdsec-backup-$(date +%Y%m%d%H%M%S)',
     'MADE=""',
+    'made() { MADE="$MADE $1"; }',
     'restore() {',
     '  [ -f "$BK/config.yaml" ] && cp -p "$BK/config.yaml" /etc/crowdsec/config.yaml',
     '  [ -f "$BK/nftables.conf" ] && cp -p "$BK/nftables.conf" /etc/nftables.conf',
     '  [ -f "$BK/crowdsec-nginx-bouncer.conf" ] && cp -p "$BK/crowdsec-nginx-bouncer.conf" /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf',
     '  [ -d "$BK/acquis.d" ] && { rm -f /etc/crowdsec/acquis.d/*; cp -a "$BK/acquis.d/." /etc/crowdsec/acquis.d/; }',
-    `  nft delete table inet crowdsec_lapi >/dev/null 2>&1; rm -f ${nftFile} /etc/nginx/conf.d/00-hyperprox-realip.conf ${CREDS}`,
-    '  if ! nginx -t >/dev/null 2>&1; then rm -f /etc/nginx/conf.d/crowdsec_nginx.conf; fi',
+    // Only what this run CREATED is removed (MADE); a file that already existed is put back from its backup, never deleted.
+    '  nft delete table inet crowdsec_lapi >/dev/null 2>&1',
+    '  for F in $MADE; do rm -f -- "$F"; done',
+    '  if ! nginx -t >/dev/null 2>&1; then [ -e "$BK/nginx/conf.d/crowdsec_nginx.conf" ] || rm -f /etc/nginx/conf.d/crowdsec_nginx.conf; fi',
     '  if ! nginx -t >/dev/null 2>&1; then rm -rf /etc/nginx; cp -a "$BK/nginx" /etc/nginx; fi',
     '  nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1',
     '  systemctl restart crowdsec >/dev/null 2>&1',
@@ -199,6 +203,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
   if (p.addRealIp) {
     out.push('step realip',
       `[ -e /etc/nginx/conf.d/00-hyperprox-realip.conf ] && fail "exists realip"`,
+      'made /etc/nginx/conf.d/00-hyperprox-realip.conf',
       `printf 'set_real_ip_from ${p.addRealIp};\\nreal_ip_header X-Forwarded-For;\\n' > /etc/nginx/conf.d/00-hyperprox-realip.conf`,
       'nginx -t >/dev/null 2>&1 || fail "nginx test after real address"')
   }
@@ -210,10 +215,12 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'nginx -t >/dev/null 2>&1 || fail "nginx test after bouncer"',
     'step localapi',
     // The firewall rule first: the port is never open, even for a moment, to anyone but HyperProx.
-    `printf 'table inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
+    `[ -e ${nftFile} ] && fail "exists firewall rule file"`,
+    `made ${nftFile}`,
+    `printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
     `command -v nft >/dev/null 2>&1 || apt-get install -y -qq nftables >/dev/null 2>&1`,
     `nft -f ${nftFile} || fail "firewall rule"`,
-    '[ -f /etc/nftables.conf ] || printf "#!/usr/sbin/nft -f\\nflush ruleset\\n" > /etc/nftables.conf',
+    '[ -f /etc/nftables.conf ] || { made /etc/nftables.conf; printf "#!/usr/sbin/nft -f\\nflush ruleset\\n" > /etc/nftables.conf; }',
     `grep -q "nftables-crowdsec-lapi" /etc/nftables.conf || echo 'include "${nftFile}"' >> /etc/nftables.conf`,
     'systemctl enable nftables >/dev/null 2>&1',
     `sed -i 's|listen_uri: 127.0.0.1:${LAPI_PORT}|listen_uri: 0.0.0.0:${LAPI_PORT}|' /etc/crowdsec/config.yaml`,
@@ -222,6 +229,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'sleep 8',
     'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"',
     'step machine',
+    `made ${CREDS}`,
     ...MACHINE_STEPS,
     'nginx -t >/dev/null 2>&1 || fail "nginx test"',
     'systemctl reload nginx >/dev/null 2>&1 || fail "nginx reload"',
@@ -231,13 +239,29 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
   return out.join('\n')
 }
 
-/** Delete and make HyperProx's login again (CrowdSec already installed by HyperProx). Prints it; the file stays until cleanupScript. */
-export function reconnectScript(): string {
-  return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }', 'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"', ...MACHINE_STEPS, 'echo "CSX1 ok"'].join('\n')
+/**
+ * Delete and make HyperProx's login again (CrowdSec already installed by HyperProx). When the Local API rule HyperProx
+ * installed names another address than the one given, the rule file is rewritten for the new address and loaded first,
+ * so the proof that follows can reach it. Prints the login; the file stays until cleanupScript.
+ */
+export function reconnectScript(p: { hyperproxAddress: string }): string {
+  if (!isIPv4(p.hyperproxAddress)) throw new Error('Refused: an address in the plan is not an IPv4 address.')
+  const nftFile = '/etc/nftables-crowdsec-lapi.nft'
+  return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }', 'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"',
+    `if [ -f ${nftFile} ] && grep -q 'table inet crowdsec_lapi' ${nftFile}; then`,
+    `  if ! grep -q 'saddr { 127.0.0.1, ${p.hyperproxAddress} }' ${nftFile}; then`,
+    `    cp -p ${nftFile} ${nftFile}.hyperprox-bak`,
+    `    printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}.new || fail "firewall rule"`,
+    `    nft delete table inet crowdsec_lapi >/dev/null 2>&1`,
+    `    if nft -f ${nftFile}.new; then cat ${nftFile}.new > ${nftFile}; rm -f ${nftFile}.new; echo "CSX1 rule updated"; else nft -f ${nftFile} >/dev/null 2>&1; rm -f ${nftFile}.new; fail "firewall rule"; fi`,
+    '  fi',
+    'fi',
+    ...MACHINE_STEPS, 'echo "CSX1 ok"'].join('\n')
 }
 
-/** Once HyperProx holds the login in the vault: remove the file it was printed from. */
-export function cleanupScript(): string { return ['set -u', `rm -f ${CREDS}`, 'echo "CSX1 cleaned"'].join('\n') }
+/** Once HyperProx holds the login in the vault: remove the file it was printed from, and say whether it is gone. */
+export function cleanupScript(): string { return ['set -u', `rm -f ${CREDS}`, `if [ -e ${CREDS} ]; then echo "CSX1 cleanupfailed"; else echo "CSX1 cleaned"; fi`].join('\n') }
+export const parseCleanup = (out: string) => /^CSX1 cleaned$/m.test(out)
 
 export interface InstallResult { ok: boolean; step: string | null; backup: string | null; login: string | null; password: string | null; message: string }
 
