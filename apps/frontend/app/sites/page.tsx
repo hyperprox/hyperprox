@@ -22,6 +22,7 @@ import { apiJson } from '@/lib/api'
 import { ReconfirmModal } from '@/components/vault/ReconfirmModal'
 import { Page, HudHeader, Panel, Pill, Tiles, styles } from '@/components/visual/kit'
 import { NewSiteWizard, type SiteRecipe } from '@/components/sites/NewSiteWizard'
+import { GitCard, type GitInfo } from '@/components/sites/GitSource'
 import { DeleteSiteDialog } from '@/components/sites/DeleteSiteDialog'
 import { RunningInstalls } from '@/components/catalogue/RunningInstalls'
 import { GhostCard } from '@/components/sites/GhostCard'
@@ -39,6 +40,7 @@ interface Site {
   domain: string | null; url: string | null; localUrl: string | null; adminUser: string | null
   vaultItem: string | null; adminUrl: string | null; createdAt: number
   adopted?: boolean
+  git?: GitInfo | null
   /** Whether its container is still on the cluster ('gone': it was deleted outside HyperProx). */
   container?: 'present' | 'gone' | 'unknown'
 }
@@ -254,6 +256,7 @@ export default function SitesPage() {
               <Tiles label={`${s.name} facts`} items={[{ label: 'Container', value: s.vmid }, { label: 'node', value: s.node }, { label: 'address', value: s.ip ?? '—' }]} />
               {s.recipeId === 'ghost' && <GhostCard siteId={s.id} name={s.name} />}
               {s.container !== 'gone' && <SiteUpdatesCard siteId={s.id} name={s.name} />}
+              {(s.recipeId === 'static-site' || s.recipeId === 'adopted-static') && s.container !== 'gone' && <GitCard siteId={s.id} siteName={s.name} git={s.git ?? null} adoptable onChange={() => void load()} />}
               <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
                 {(s.url ?? s.localUrl) && <a className={`${styles.btn} ${styles.btnPri}`} href={s.url ?? s.localUrl!} target="_blank" rel="noreferrer">Open site</a>}
                 {(s.recipeId === 'wordpress' || s.recipeId === 'adopted-wordpress') && s.adminUser && <button type="button" className={styles.btn} onClick={() => void openAdmin(s)}>Open WordPress admin</button>}
