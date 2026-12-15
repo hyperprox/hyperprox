@@ -21,6 +21,21 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-15 — Disk resize, History timeline, GitLab, and a clearer guest list
+### New
+- **Resize a disk from the guest.** A wizard grows a disk, and for a container it can also shrink one. It checks what is on the disk first, takes a safety copy, and offers **Restore original** if something goes wrong. Every step is recorded and you are told through each notification route you use.
+- **History is a real timeline.** A guest's History tab now shows what happened to it, in order: changes, backups, starts and stops.
+- **A GitLab plug-in.** See your GitLab projects, pipelines and runners alongside the rest of your homelab.
+- **Create a container on a remote cluster** from the Command center, the same way you do on your own.
+- **A NET column in the guest list** shows each guest's network address and bridge at a glance.
+### Improved
+- **Every column in the guest list sorts.** Click a heading to sort, click again to reverse, click a third time to clear. HyperProx remembers your choice, and on a phone there is a **Sort by** menu.
+- **Text on the Infrastructure page is a notch brighter**, so it reads more easily.
+- **ASUS plug-in layout.** AiMesh nodes now have a single button and larger type, with no instruction text.
+- **AiMesh nodes are tracked by their MAC address**, so a node that gets a new IP address is found again by itself.
+### Fixed
+- **A vault command that stopped early no longer crashes HyperProx.** If the helper that talks to the vault quit before it had read everything, the whole service could go down; it now reports an ordinary error instead.
+
 ## 2026-12-14 — A top bar, and a menu that only navigates
 ### New
 - **A top bar on every page.** It holds search (**Ctrl+K**, or **/**), an alerts bell, the vault lock and your account menu, so none of them is at the bottom of a long menu any more.
