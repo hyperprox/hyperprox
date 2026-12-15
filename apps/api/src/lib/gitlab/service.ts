@@ -46,13 +46,18 @@ export interface RunnerView {
   where: { cluster: string; node: string | null; vmid: number | null } | null
   /** The remote cluster a `remote-<id>` tag names (id and display name), else null. Never set for a home runner. */
   remote: { id: string; name: string } | null
+  /** The runner's own guest CPU use (0..1), when its guest was found; null when not known. */
+  cpu: number | null
 }
 /** `node` is the cluster's own name when `nodeKnown` is false (a remote runner whose node could not be found). */
-export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: RunnerView[]; remote: boolean; clusterName: string; nodeKnown: boolean }
+export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; cores: number | null; memMb: number | null; runners: RunnerView[]; remote: boolean; clusterName: string; nodeKnown: boolean }
 export interface ClusterGroup { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
 export interface Hero { running: number; slots: number | null; queueByProject: Array<{ project: string; count: number }>; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number | null } | null }
+/** A job waiting in GitLab's queue, with the labels (tags) a runner must carry to take it. */
+export interface QueuedJob { id: number; name: string; project: string; tags: string[]; ageSec: number }
 export interface Overview {
   hero: Hero
+  queued: QueuedJob[]
   clusters: ClusterGroup[]
   unplaced: RunnerView[]
   projects: ProjectView[]
@@ -63,8 +68,8 @@ export interface Overview {
 // ── Where a runner runs: one cluster's nodes and guests, read by the caller ─
 export interface ClusterReading {
   id: string; name: string; remote: boolean; readable: boolean
-  nodes: Array<{ node: string; online: boolean; cpu: number | null; ram: number | null }>
-  guests: Array<{ vmid: number; node: string; name: string; addresses: string[] }>
+  nodes: Array<{ node: string; online: boolean; cpu: number | null; ram: number | null; cores?: number | null; memMb?: number | null }>
+  guests: Array<{ vmid: number; node: string; name: string; addresses: string[]; cpu?: number | null }>
 }
 
 const int = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : d)
@@ -213,11 +218,14 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
       pausedNote: state === 'paused' ? 'Paused: running jobs finish, no new ones start' : null,
       where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean), tags }, readings),
       remote: remoteOf(tags, readings),
+      cpu: null,
     }
   })
+  // The runner's own CPU: the guest it was matched to, read from the cluster it was matched in (a remote's guest from that remote's reading only).
+  for (const r of runners) if (r.where?.vmid != null) r.cpu = readings.find(x => x.id === r.where!.cluster)?.guests.find(g => g.vmid === r.where!.vmid)?.cpu ?? null
 
   const projects: ProjectView[] = []
-  const pendingAll: Array<{ tags: string[]; ageSec: number; project: string }> = []
+  const pendingAll: Array<{ id: number; name: string; tags: string[]; ageSec: number; project: string }> = []
   const queued: number[] = []
   let failed24 = 0, jobs24 = 0
   const dayAgo = now - 24 * 3600_000
@@ -232,7 +240,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
       for (const j of js) {
         const created = Date.parse(j?.created_at)
         if (Number.isFinite(created) && created >= dayAgo) { if (jobStateOf(j.status) !== 'skipped' && jobStateOf(j.status) !== 'manual') jobs24++; if (j.status === 'failed') failed24++ }
-        if (jobStateOf(j.status) === 'pending') pendingAll.push({ tags: Array.isArray(j.tag_list) ? j.tag_list : [], ageSec: secs(j.created_at, now) ?? 0, project: str(p.path ?? p.name, 80) })
+        if (jobStateOf(j.status) === 'pending') pendingAll.push({ id: int(j.id), name: str(j.name, 60), tags: (Array.isArray(j.tag_list) ? j.tag_list : []).filter((t: unknown) => typeof t === 'string').slice(0, 12), ageSec: secs(j.created_at, now) ?? 0, project: str(p.path ?? p.name, 80) })
         else if (Number.isFinite(j?.queued_duration) && created >= dayAgo) queued.push(Math.round(j.queued_duration))
       }
     }
@@ -262,7 +270,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
     let tile = g.nodes.find(n => n.node === key && n.nodeKnown === nodeKnown)
     if (!tile) {
       const rd = nodeKnown ? readings.find(x => x.id === g.id)!.nodes.find(n => n.node === key) : undefined
-      tile = { cluster: g.id, node: key, online: nodeKnown ? rd?.online ?? false : g.readable, cpu: rd?.cpu ?? null, ram: rd?.ram ?? null, runners: [], remote: g.remote, clusterName: g.name, nodeKnown }
+      tile = { cluster: g.id, node: key, online: nodeKnown ? rd?.online ?? false : g.readable, cpu: rd?.cpu ?? null, ram: rd?.ram ?? null, cores: rd?.cores ?? null, memMb: rd?.memMb ?? null, runners: [], remote: g.remote, clusterName: g.name, nodeKnown }
       g.nodes.push(tile)
     }
     tile.runners.push(r)
@@ -272,6 +280,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
   const busiest = tiles.length ? [...tiles].sort((a, b) => (b.cpu ?? -1) - (a.cpu ?? -1))[0] : null
 
   return {
+    queued: pendingAll.slice().sort((a, b) => b.ageSec - a.ageSec).slice(0, 40).map(j => ({ id: j.id, name: j.name, project: j.project, tags: j.tags, ageSec: j.ageSec })),
     hero: {
       running: runners.reduce((n, r) => n + r.running, 0), slots: live.some(r => r.slots === null) ? null : live.reduce((n, r) => n + (r.slots ?? 0), 0), queueByProject: queueByProject(pendingAll), runners: runners.length,
       queue: pendingAll.length, waitingForTag, medianWaitSec: median(waits),

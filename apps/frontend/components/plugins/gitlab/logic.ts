@@ -5,11 +5,12 @@ export interface Job { id: number; name: string; stage: string; state: JobState;
 export interface Pipeline { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: Job[] }> }
 export interface Project { id: number; name: string; priv: boolean; pipelines: Pipeline[] }
 export interface RunnerJob { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null; typicalSec: number | null }
-export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string | null; vmid: number | null } | null; remote: { id: string; name: string } | null }
-export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: Runner[]; remote: boolean; clusterName: string; nodeKnown: boolean }
+export interface QueuedJob { id: number; name: string; project: string; tags: string[]; ageSec: number }
+export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string | null; vmid: number | null } | null; remote: { id: string; name: string } | null; cpu?: number | null }
+export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; cores?: number | null; memMb?: number | null; runners: Runner[]; remote: boolean; clusterName: string; nodeKnown: boolean }
 export interface Group { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
 export interface Hero { running: number; slots: number | null; queueByProject: Array<{ project: string; count: number }>; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number | null } | null }
-export interface Overview { hero: Hero; clusters: Group[]; unplaced: Runner[]; projects: Project[]; actionsAllowed: boolean; readAt: number }
+export interface Overview { hero: Hero; queued?: QueuedJob[]; clusters: Group[]; unplaced: Runner[]; projects: Project[]; actionsAllowed: boolean; readAt: number }
 
 export function duration(sec: number | null): string {
   if (sec === null || !Number.isFinite(sec)) return '--'

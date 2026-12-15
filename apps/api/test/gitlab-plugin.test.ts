@@ -452,3 +452,19 @@ test("readClusters: each remote is read inside its own context, and a runner tag
   assert.deepEqual(joinRunner({ name: 'runner on proxy', ip: '198.51.100.9', tags: ['remote-cabin'] }, two), { cluster: 'cabin', node: 'cabin-1', vmid: 102 })
   assert.deepEqual(joinRunner({ name: 'runner on proxy', ip: '192.0.2.30', tags: ['remote-cabin'] }, two), { cluster: 'cabin', node: null, vmid: null })
 })
+
+// ── the network map's small extra fields ─────────────────────────────────────
+test("overview: the map gets each node's cores and memory, the runner's own CPU from its own guest, and the queued jobs with their labels", async () => {
+  const rd: ClusterReading[] = [
+    { ...READINGS[0], nodes: READINGS[0].nodes.map(n => ({ ...n, cores: 8, memMb: 16384 })), guests: READINGS[0].guests.map(g => ({ ...g, cpu: g.vmid === 101 ? 0.62 : 0.1 })) },
+    { ...READINGS[1], nodes: [{ ...READINGS[1].nodes[0], cores: 4, memMb: 8192 }], guests: [{ ...READINGS[1].guests[0], vmid: 101, name: 'cabin-runner', cpu: 0.9 }] },
+  ]
+  const o = await readOverview(fakeGitlab(), rd, { actionsAllowed: true, now: NOW })
+  const a = o.clusters.find(c => c.id === 'home')!.nodes[0]
+  assert.equal(a.cores, 8); assert.equal(a.memMb, 16384); assert.equal(a.runners[0].cpu, 0.62)
+  const cab = o.clusters.find(c => c.id === 'cabin')!.nodes[0]
+  assert.equal(cab.cores, 4)
+  assert.equal(cab.runners[0].cpu, 0.9, "a remote runner's CPU comes from the remote's guest 101, not the home cluster's guest 101")
+  assert.equal(o.queued.length, o.hero.queue); assert.ok(o.queued.every(j => Array.isArray(j.tags) && typeof j.name === 'string'))
+  assert.ok(o.queued.length >= 1)
+})

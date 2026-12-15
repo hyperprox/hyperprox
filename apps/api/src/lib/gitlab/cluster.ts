@@ -19,8 +19,8 @@ export async function readOne(client: ReturnType<typeof pveFromEnv> = pveFromEnv
   const { view, deps } = await wizardView({ client })
   const live = await readLiveAddresses(deps.client, view.guests)
   return {
-    nodes: view.nodes.map(n => ({ node: n.node, online: n.online, cpu: frac(n.cpuLoad), ram: n.memTotalMb ? frac(n.memUsedMb / n.memTotalMb) : null })),
-    guests: view.guests.map(g => ({ vmid: g.vmid, node: g.node, name: g.name, addresses: live.seen.find(s => s.vmid === g.vmid)?.addresses ?? [] })),
+    nodes: view.nodes.map(n => ({ node: n.node, online: n.online, cpu: frac(n.cpuLoad), ram: n.memTotalMb ? frac(n.memUsedMb / n.memTotalMb) : null, cores: n.cores > 0 ? n.cores : null, memMb: n.memTotalMb > 0 ? n.memTotalMb : null })),
+    guests: view.guests.map(g => ({ vmid: g.vmid, node: g.node, name: g.name, cpu: frac(g.cpu), addresses: live.seen.find(s => s.vmid === g.vmid)?.addresses ?? [] })),
   }
 }
 

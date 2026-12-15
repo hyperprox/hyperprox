@@ -64,7 +64,7 @@ test('timers: the server reading plus the time since it arrived, never negative'
 
 test('the page draws the runner map and legend pieces', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../components/plugins/gitlab/GitlabPage.tsx', import.meta.url), 'utf8')
-  assert.match(src, /waiting<\/div>/); assert.match(src, /manual: click to run/); assert.match(src, /play-job/)
+  assert.match(src, /<NetMap /); assert.match(src, /manual: click to run/); assert.match(src, /play-job/)
 })
 
 test('progress is elapsed over the last passing time, capped at 95%; no history means no number', () => {
@@ -96,8 +96,8 @@ test('the remote cluster is drawn once, inside its own section with the live run
   const src = (await import('node:fs')).readFileSync(new URL('../components/plugins/gitlab/GitlabPage.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(src, /only jobs marked safe/)
   assert.doesNotMatch(src, /\[\.\.\.home, \.\.\.remote\]/)
-  assert.match(src, /data-remote-section/)
-  assert.match(src, /\+ Add runner<\/button>/)
+  const map = (await import('node:fs')).readFileSync(new URL('../components/plugins/gitlab/NetMap.tsx', import.meta.url), 'utf8')
+  assert.match(map, /\+ Add runner<\/button>/)
   const unknown: NodeTile = { cluster: 'cabin', node: 'Cabin Lab', online: true, cpu: null, ram: null, runners: [runner({ where: { cluster: 'cabin', node: null, vmid: null } })], remote: true, clusterName: 'Cabin Lab', nodeKnown: false }
   assert.deepEqual(cardWords(unknown), { title: 'Cabin Lab', sub: 'node not known' })
 })

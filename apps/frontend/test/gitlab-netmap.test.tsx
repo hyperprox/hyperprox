@@ -1,0 +1,115 @@
+// The live runner network map: where runners are placed, which queued jobs nobody can take, and which packets a change
+// between two polls produces. Invented names only.
+//   cd apps/frontend && node ../api/node_modules/tsx/dist/cli.mjs --tsconfig test/tsconfig.json --test test/gitlab-netmap.test.tsx
+import "./css-stub"
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { assignPorts, diffRuns, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import type { Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
+import { NetMap } from '../components/plugins/gitlab/NetMap'
+
+const rj = (id: number, o: Partial<RunnerJob> = {}): RunnerJob => ({ id, name: `job-${id}`, project: { id: 3, name: 'demo-app' }, pipeline: 40 + id, ref: 'main', elapsedSec: 30, typicalSec: 90, ...o })
+const runner = (id: number, o: Partial<Runner> = {}): Runner => ({ id, name: `runner-${id}`, state: 'online', tags: ['cpu', 'slots-2'], running: 0, slots: 2, jobs: [], machines: 1, offlineMin: null, pausedNote: null, where: null, remote: null, cpu: null, ...o })
+const tile = (node: string, runners: Runner[], o: Partial<NodeTile> = {}): NodeTile => ({ cluster: 'home', node, online: true, cpu: 0.3, ram: 0.4, cores: 8, memMb: 16384, runners, remote: false, clusterName: 'Home', nodeKnown: true, ...o })
+const jobOf = (id: number, state: Job['state']): Job => ({ id, name: `job-${id}`, stage: 't', state, stuck: false, durationSec: 20, runner: null, runnerId: null, tags: [], elapsedSec: null })
+const mk = (clusters: Group[], unplaced: Runner[] = [], extra: Partial<Overview> = {}): Overview => ({
+  hero: { running: 0, slots: null, queueByProject: [], runners: 0, queue: 0, waitingForTag: 0, medianWaitSec: null, failures24h: 0, jobs24h: 0, stuck: 0, busiest: null },
+  queued: [], clusters, unplaced, projects: [], actionsAllowed: true, readAt: 1000, ...extra })
+const home = (nodes: NodeTile[]): Group => ({ id: 'home', name: 'Home', remote: false, readable: true, nodes })
+const cabin = (nodes: NodeTile[]): Group => ({ id: 'cabin', name: 'Cabin Lab', remote: true, readable: true, nodes })
+
+test('placement: home tiles, one dot per remote, and runners with no known place under "Elsewhere"', () => {
+  const a = runner(1, { running: 1, jobs: [rj(11)], cpu: 0.5 }), b = runner(2), c = runner(3), d = runner(4), loose = runner(5, { state: 'offline' })
+  const o = mk([home([tile('node-a', [a]), tile('node-b', [b])]),
+    cabin([tile('cabin-1', [c], { cluster: 'cabin', remote: true, clusterName: 'Cabin Lab' }), tile('cabin-2', [d], { cluster: 'cabin', remote: true, clusterName: 'Cabin Lab', cores: 4, memMb: 8192 })])], [loose])
+  const n = placeNodes(o)
+  assert.deepEqual(n.map(x => [x.key, x.zone]), [['home/node-a', 'home'], ['home/node-b', 'home'], ['remote:cabin', 'remote'], ['elsewhere', 'elsewhere']])
+  assert.equal(n[2].runners.length, 2); assert.equal(n[2].cores, 12); assert.equal(n[2].label, 'Cabin Lab')
+  assert.equal(n[0].cpu, 0.5); assert.equal(n[0].nodeCpu, 0.3); assert.equal(n[1].cpu, null)
+  assert.equal(n[3].label, 'Elsewhere'); assert.equal(n[3].online, false); assert.equal(n[3].cores, null)
+  assert.equal(n[0].ports, 2)
+  assert.deepEqual(placeNodes(mk([home([])])), [])
+})
+
+test('a remote whose node is not known is still one dot, and an unreadable remote is said so', () => {
+  const r = runner(7, { remote: { id: 'cabin', name: 'Cabin Lab' } })
+  const g = cabin([tile('Cabin Lab', [r], { cluster: 'cabin', remote: true, nodeKnown: false, cpu: null, ram: null, cores: null, memMb: null })])
+  const [n] = placeNodes(mk([g]))
+  assert.equal(n.sub, 'node not known'); assert.equal(n.nodeCpu, null)
+  assert.equal(placeNodes(mk([{ ...g, readable: false, nodes: [] }]))[0].sub, 'cluster not readable now')
+})
+
+test('a queued job no online runner can take is flagged with the missing label', () => {
+  const rs = [runner(1, { tags: ['cpu'] }), runner(2, { tags: ['gpu', 'big'], state: 'paused' }), runner(3, { tags: ['big', 'cpu'], state: 'offline' })]
+  assert.equal(labelMismatch({ tags: ['cpu'] }, rs), null)
+  assert.equal(labelMismatch({ tags: [] }, rs), null)
+  assert.equal(labelMismatch({ tags: ['gpu'] }, rs), 'no runner has label gpu')
+  assert.equal(labelMismatch({ tags: ['cpu', 'big'] }, rs), 'no runner has label big')
+  assert.equal(labelMismatch({ tags: ['cpu', 'big'] }, [runner(1, { tags: ['cpu'] }), runner(2, { tags: ['big'] })]), 'no single runner has all of cpu + big')
+  const o = mk([home([tile('node-a', [rs[0]])])], [], { queued: [{ id: 1, name: 'deploy-gpu', project: 'demo-app', tags: ['gpu'], ageSec: 90 }, { id: 2, name: 'lint', project: 'demo-app', tags: ['cpu'], ageSec: 10 }] })
+  assert.deepEqual(queueView(o).map(j => j.problem), ['no runner has label gpu', null])
+})
+
+test('packets come only from a real change between polls: starts out, finishes back with a tick or a cross', () => {
+  const a = runner(1, { running: 2, jobs: [rj(11, { elapsedSec: 40 }), rj(12, { elapsedSec: 5 })] })
+  const mkO = (r: Runner, t: number, projects: Overview['projects'] = []) => mk([home([tile('node-a', [r])])], [], { readAt: t, projects })
+  const s1 = snapshotOf(mkO(a, 1000))
+  assert.deepEqual(diffRuns(null, s1), [])                       // first poll: nothing flies
+  assert.deepEqual(diffRuns(s1, snapshotOf(mkO(a, 6000))), [])    // nothing changed: calm
+  const after = runner(1, { running: 2, jobs: [rj(12, { elapsedSec: 10 }), rj(13)] })
+  const proj = [{ id: 3, name: 'demo-app', priv: false, pipelines: [{ id: 50, ref: 'main', state: 'failed' as const, ageSec: 5, durationSec: 20, stuck: false, stages: [{ name: 't', jobs: [jobOf(11, 'failed')] }] }] }]
+  const ev = diffRuns(s1, snapshotOf(mkO(after, 6000, proj)))
+  assert.deepEqual(ev.map(e => [e.kind, e.jobId]), [['start', 13], ['finish', 11]])
+  const fin = ev.find(e => e.kind === 'finish')!
+  assert.equal(fin.kind === 'finish' && fin.ok, false); assert.equal(fin.kind === 'finish' && fin.tookSec, 45)
+  const ok = diffRuns(snapshotOf(mkO(after, 6000)), snapshotOf(mkO(runner(1), 11000, [{ ...proj[0], pipelines: [{ ...proj[0].pipelines[0], stages: [{ name: 't', jobs: [jobOf(12, 'passed')] }] }] }])))
+  assert.deepEqual(ok.map(e => [e.kind, e.kind === 'finish' && e.ok]), [['finish', true], ['finish', true]])
+  assert.equal(ok[0].nodeKey, 'home/node-a')
+})
+
+test('a job keeps its port while it runs; a new one takes the lowest free port', () => {
+  const first = assignPorts(new Map(), [11, 12], 3)
+  assert.deepEqual([...first], [[11, 0], [12, 1]])
+  assert.deepEqual([...assignPorts(first, [12, 14], 3)], [[12, 1], [14, 0]])
+  assert.equal(assignPorts(new Map(), [1, 2, 3], 2).has(3), false)
+})
+
+test('label chips explain themselves in plain words', () => {
+  assert.deepEqual(labelWords('cpu'), { chip: 'cpu', says: 'builds on the processor' })
+  assert.match(labelWords('big').says, /8 GB\+/); assert.deepEqual(labelWords('slots-4'), { chip: 'slots-4', says: '4 jobs at once' })
+  assert.equal(labelWords('slots-1').says, '1 job at once')
+  assert.equal(labelWords('remote-cabin', { remote: { id: 'cabin', name: 'Cabin Lab' } }).chip, 'Cabin Lab')
+  assert.equal(labelWords('arm64').says, 'a label jobs can ask for')
+})
+
+test('layout fits both widths: every node placed, none off the map, and a remote zone only when there is a remote', () => {
+  const rs = (n: number) => Array.from({ length: n }, (_, i) => tile(`node-${i}`, [runner(i + 1)]))
+  for (const cnt of [1, 2, 3, 5, 6]) {
+    const o = mk([home(rs(cnt)), cabin([tile('c1', [runner(90)], { remote: true, cluster: 'cabin' })])], [runner(99)])
+    for (const narrow of [false, true]) {
+      const nodes = placeNodes(o), L = layout(nodes, narrow)
+      assert.equal(L.pos.size, nodes.length)
+      for (const p of L.pos.values()) { assert.ok(p.x > 40 && p.x < L.vb[0] - 40, `x ${p.x}`); assert.ok(p.y > 20 && p.y < L.vb[1] - 20, `y ${p.y}`) }
+      assert.ok(L.remote)
+    }
+  }
+  assert.equal(layout(placeNodes(mk([home(rs(2))])), false).remote, null)
+  assert.equal(layout(placeNodes(mk([home(rs(2))])), true).vb[0], 400)
+})
+
+test('the ticker starts from the latest finished jobs GitLab lists, newest first', () => {
+  const r = runner(1)
+  const o = mk([home([tile('node-a', [r])])], [], { projects: [{ id: 3, name: 'demo-app', priv: false, pipelines: [{ id: 1, ref: 'main', state: 'passed', ageSec: 1, durationSec: 5, stuck: false, stages: [{ name: 't', jobs: [{ ...jobOf(5, 'passed'), runnerId: 1 }, jobOf(9, 'failed'), jobOf(7, 'running')] }] }] }] })
+  assert.deepEqual(recentFinished(o).map(t => [t.id, t.ok, t.where]), [[9, false, null], [5, true, 'node-a']])
+})
+
+test('the map renders without a browser: core count, nodes, a flagged job, no secret', () => {
+  const a = runner(1, { running: 1, jobs: [rj(11)], cpu: 0.42 })
+  const o = mk([home([tile('node-a', [a])]), cabin([tile('cabin-1', [runner(2)], { cluster: 'cabin', remote: true })])], [runner(3)],
+    { hero: { ...mk([]).hero, queue: 2 }, queued: [{ id: 1, name: 'deploy-gpu', project: 'demo-app', tags: ['gpu'], ageSec: 5 }, { id: 2, name: 'lint', project: 'demo-app', tags: [], ageSec: 1 }] })
+  const html = renderToStaticMarkup(<NetMap o={o} clock={{ recvAt: 1000, now: 1000 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  assert.match(html, /data-node="home\/node-a"/); assert.match(html, /data-node="remote:cabin"/); assert.match(html, /data-node="elsewhere"/)
+  assert.match(html, /no runner has label gpu/); assert.match(html, /HOME CLUSTER/); assert.match(html, /\+ Add runner<\/button>/); assert.match(html, /nothing has finished yet/)
+  assert.doesNotMatch(html, /glpat|PRIVATE-TOKEN/)
+})
