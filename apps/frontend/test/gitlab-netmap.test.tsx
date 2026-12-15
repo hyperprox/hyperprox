@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import { crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
 import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
 import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
 
@@ -161,4 +161,46 @@ test('ports sit evenly round the node and keep clear of the link to the core', (
   const r = 50, spots = Array.from({ length: 4 }, (_, i) => portSpot(r, { dx: 100, dy: 0 }, i, 4))
   for (const s of spots) assert.ok(Math.abs(Math.atan2(s.sa, s.ca)) < (140 * Math.PI) / 180 + 1e-6 && s.ca > -0.78)
   assert.equal(new Set(spots.map(s => s.y.toFixed(1))).size === 4, true)
+})
+
+test('job names: short ones stay whole, long ones shrink but shards stay distinguishable', () => {
+  assert.equal(abbrevJob('typecheck-api'), 'typecheck-api'); assert.equal(abbrevJob('test-api 1/4'), 'test-api 1/4'); assert.equal(abbrevJob('screens'), 'screens')
+  const a = abbrevJob('test-api-integration 1/4'), b = abbrevJob('test-api-integration 2/4')
+  assert.ok(a.length <= 16 && b.length <= 16); assert.notEqual(a, b); assert.ok(a.endsWith(' 1/4') && b.endsWith(' 2/4'))
+  assert.equal(abbrevJob('typecheck-frontend-strict'), 'tc-fe-strict'); assert.ok(abbrevJob('a-really-long-single-word-job-name-here #3').endsWith('#3'))
+})
+
+test('missing jobs or tags never crash the map', () => {
+  const bare = { id: 9, name: 'bare', state: 'online', running: 0, slots: 1, machines: 1, offlineMin: null, pausedNote: null, where: null, remote: null } as unknown as Runner
+  const o = mk([home([tile('node-a', [bare])])], [bare], { queued: [{ id: 1, name: 'x', project: 'p', ageSec: 1 } as never] })
+  assert.equal(placeNodes(o).length, 2); assert.equal(placeNodes(o)[0].ports, 1); assert.equal(labelMismatch({ tags: ['cpu'] }, [bare]), 'no runner has label cpu')
+  assert.deepEqual(queueView(o).map(j => j.problem), [null]); assert.equal(snapshotOf(o).held.size, 0)
+  const html = renderToStaticMarkup(<NetMap o={o} clock={{ recvAt: 0, now: 0 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  assert.match(html, /data-netmap/)
+  const w = renderToStaticMarkup(<NodePanel n={placeNodes(o)[0]} clock={{ recvAt: 0, now: 0 }} canFix actionsAllowed act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  assert.match(w, /Nothing running|No runner here/)
+})
+
+test('labels flip to the left near the right edge, and are hidden when there is no room', () => {
+  const zone = { x: 0, y: 0, w: 240, h: 200 }, w = labelWidth('test-api 1/4')
+  const near = placeLabels([{ id: 'a', w, h: 15, ax: 200, ay: 100, cands: portLabelCands(w, 15, 0.9, 0), bounds: zone }], [])
+  assert.ok(near.get('a')!.x + w <= 240, 'stays inside the zone'); assert.ok(near.get('a')!.x < 200, 'flipped to the left of its port')
+  const far = placeLabels([{ id: 'a', w, h: 15, ax: 40, ay: 100, cands: portLabelCands(w, 15, 0.9, 0), bounds: zone }], [])
+  assert.ok(far.get('a')!.x > 40, 'room on the right: stays on the right')
+  // a reserved shape (the core's caption) is never overlapped, and two labels never overlap each other
+  const two = placeLabels([{ id: 'a', w, h: 15, ax: 100, ay: 100, cands: portLabelCands(w, 15, 0, 1), bounds: zone }, { id: 'b', w, h: 15, ax: 100, ay: 100, cands: portLabelCands(w, 15, 0, 1), bounds: zone }], [{ x: 90, y: 60, w: 40, h: 30 }])
+  const A = two.get('a')!, B = two.get('b')!
+  assert.ok(A && B && (A.x + A.w <= B.x || B.x + B.w <= A.x || A.y + A.h <= B.y || B.y + B.h <= A.y)); assert.ok(A.y >= 90 || A.y + A.h <= 60)
+  assert.equal(placeLabels([{ id: 'z', w, h: 15, ax: 100, ay: 100, cands: portLabelCands(w, 15, 1, 0), bounds: zone }], [{ x: 0, y: 0, w: 240, h: 200 }]).get('z'), null)
+})
+
+test('no link to the core passes over a node it does not belong to, wide or narrow, with one or two remotes', () => {
+  const names = ['node-a', 'node-b', 'node-c', 'node-d', 'node-e', 'node-f', 'node-g']
+  for (const homes of [1, 2, 3, 4, 5, 6, 7]) for (const remotes of [0, 1, 2]) for (const narrow of [false, true]) {
+    if (!remotes || (narrow && homes > 5)) continue // (a narrow map holds up to 5 home nodes clear of the remote link) // without a remote the links fan out evenly from the core; the corridor is only needed for the remote link
+    const hs = names.slice(0, homes).map((n, i) => tile(n, [runner(i + 1)]))
+    const rs = ['Cabin Lab', 'Annex Server'].slice(0, remotes).map((n, i) => ({ ...cabin([tile(`r${i}`, [runner(50 + i)], { cluster: `c${i}`, remote: true })]), id: `c${i}`, name: n }))
+    const nodes = placeNodes(mk([home(hs), ...rs])), l = layout(nodes, narrow)
+    assert.deepEqual(crossings(nodes, l), [], `${homes} home + ${remotes} remote, ${narrow ? 'narrow' : 'wide'}`)
+  }
 })

@@ -23,17 +23,20 @@ export interface NetNode {
 }
 
 const avg = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null)
-const portsOf = (rs: Runner[]) => Math.max(1, rs.reduce((n, r) => n + Math.max(r.slots ?? 0, r.running, r.jobs.length), 0))
+/** A runner as the map reads it: a payload with no `jobs` or `tags` must never crash the page. */
+export const safeRunner = (r: Runner): Runner => (Array.isArray(r.jobs) && Array.isArray(r.tags) ? r : { ...r, jobs: r.jobs ?? [], tags: r.tags ?? [] })
+const portsOf = (rs: Runner[]) => Math.max(1, rs.reduce((n, r) => n + Math.max(r.slots ?? 0, r.running ?? 0, (r.jobs ?? []).length), 0))
 /** The guests the runners were matched to, once each. Their own figures; a node's totals are never stood in for them. */
 export function guestsOf(rs: Runner[]): GuestFacts[] { const m = new Map<number, GuestFacts>(); for (const r of rs) if (r.guest) m.set(r.guest.vmid, r.guest); return [...m.values()] }
 const sum = (xs: Array<number | null | undefined>): number | null => { const k = xs.filter((x): x is number => typeof x === 'number'); return k.length ? k.reduce((a, b) => a + b, 0) : null }
 
-function homeNode(t: NodeTile): NetNode {
+function homeNode(t0: NodeTile): NetNode {
+  const t = { ...t0, runners: (t0.runners ?? []).map(safeRunner) }
   return { key: `${t.cluster}/${t.node}`, zone: 'home', label: t.node, sub: null, cores: sum(guestsOf(t.runners).map(g => g.cores)), memMb: sum(guestsOf(t.runners).map(g => g.memMb)), guests: guestsOf(t.runners), nodeCores: t.cores ?? null, nodeMemMb: t.memMb ?? null, cpu: avg(t.runners.map(r => r.cpu).filter((x): x is number => typeof x === 'number')), nodeCpu: t.online ? t.cpu : null, online: t.online, runners: t.runners, ports: portsOf(t.runners) }
 }
 /** A remote is one dot on the map however many of its nodes carry a runner: it is read, and drawn, once. */
 function remoteNode(g: Group): NetNode {
-  const rs = g.nodes.flatMap(n => n.runners)
+  const rs = g.nodes.flatMap(n => (n.runners ?? []).map(safeRunner))
   const known = g.nodes.filter(n => n.nodeKnown)
   return {
     key: `remote:${g.id}`, zone: 'remote', label: g.name, sub: known.length ? `node ${known.map(n => n.node).join(', ')}` : g.readable ? 'node not known' : 'cluster not readable now',
@@ -43,8 +46,8 @@ function remoteNode(g: Group): NetNode {
 }
 
 /** Home nodes, then remotes (one each), then "Elsewhere" for runners HyperProx could not place. A remote with no runners yet is still drawn. */
-export function placeNodes(o: Pick<Overview, 'clusters' | 'unplaced'>): NetNode[] {
-  const out: NetNode[] = []
+export function placeNodes(o0: Pick<Overview, 'clusters' | 'unplaced'>): NetNode[] {
+  const out: NetNode[] = [], o = { clusters: o0.clusters ?? [], unplaced: (o0.unplaced ?? []).map(safeRunner) }
   for (const g of o.clusters) if (!g.remote) for (const t of g.nodes) out.push(homeNode(t))
   for (const g of o.clusters) if (g.remote) out.push(remoteNode(g))
   if (o.unplaced.length) out.push({ key: 'elsewhere', zone: 'elsewhere', label: 'Elsewhere', sub: 'location not known', cores: sum(guestsOf(o.unplaced).map(g => g.cores)), memMb: sum(guestsOf(o.unplaced).map(g => g.memMb)), guests: guestsOf(o.unplaced), nodeCores: null, nodeMemMb: null, cpu: avg(o.unplaced.map(r => r.cpu).filter((x): x is number => typeof x === 'number')), nodeCpu: null, online: o.unplaced.some(r => r.state === 'online'), runners: o.unplaced, ports: portsOf(o.unplaced) })
@@ -54,15 +57,16 @@ export function placeNodes(o: Pick<Overview, 'clusters' | 'unplaced'>): NetNode[
 /** Why no runner can take a queued job, in words, or null when one can. Only online runners count. */
 export function labelMismatch(job: Pick<QueuedJob, 'tags'>, runners: Pick<Runner, 'state' | 'tags'>[]): string | null {
   const live = runners.filter(r => r.state === 'online')
-  if (!job.tags.length) return null
-  if (live.some(r => job.tags.every(t => r.tags.includes(t)))) return null
-  const missing = job.tags.filter(t => !live.some(r => r.tags.includes(t)))
+  const want = job.tags ?? [], has = (r: Pick<Runner, 'tags'>, t: string) => (r.tags ?? []).includes(t)
+  if (!want.length) return null
+  if (live.some(r => want.every(t => has(r, t)))) return null
+  const missing = want.filter(t => !live.some(r => has(r, t)))
   if (missing.length) return `no runner has label ${missing.join(', ')}`
-  return `no single runner has all of ${job.tags.join(' + ')}`
+  return `no single runner has all of ${want.join(' + ')}`
 }
 export function queueView(o: Pick<Overview, 'queued' | 'clusters' | 'unplaced'>): Array<QueuedJob & { problem: string | null }> {
-  const rs = [...o.clusters.flatMap(g => g.nodes.flatMap(n => n.runners)), ...o.unplaced]
-  return (o.queued ?? []).map(j => ({ ...j, problem: labelMismatch(j, rs) }))
+  const rs = [...(o.clusters ?? []).flatMap(g => (g.nodes ?? []).flatMap(n => n.runners ?? [])), ...(o.unplaced ?? [])]
+  return (o.queued ?? []).map(j => ({ ...j, tags: j.tags ?? [], problem: labelMismatch(j, rs) }))
 }
 
 // ── Packets: only what really changed between two polls ───────────────────────
@@ -74,7 +78,7 @@ export type PacketEvent =
 
 export function snapshotOf(o: Overview): Snapshot {
   const held = new Map<number, Held>()
-  for (const n of placeNodes(o)) for (const r of n.runners) for (const j of r.jobs) held.set(j.id, { id: j.id, name: j.name, project: j.project.name, nodeKey: n.key, elapsedSec: j.elapsedSec })
+  for (const n of placeNodes(o)) for (const r of n.runners) for (const j of r.jobs ?? []) held.set(j.id, { id: j.id, name: j.name, project: j.project.name, nodeKey: n.key, elapsedSec: j.elapsedSec })
   const outcome = new Map<number, 'passed' | 'failed'>()
   for (const p of o.projects) for (const pl of p.pipelines) for (const st of pl.stages) for (const j of st.jobs) if (j.state === 'passed' || j.state === 'failed') outcome.set(j.id, j.state)
   return { readAt: o.readAt, held, outcome }
@@ -145,7 +149,7 @@ function splitTwo(name: string): string[] {
   return best
 }
 /** The room inside a circle of radius r for one text line of a block centred on it: the chord at the line's farthest edge. */
-const chord = (r: number, blockH: number, lineH: number, row: number): number => {
+export const chord = (r: number, blockH: number, lineH: number, row: number): number => {
   const top = -blockH / 2 + row * lineH, far = Math.max(Math.abs(top), Math.abs(top + lineH))
   return 2 * Math.sqrt(Math.max(0, r * r - far * far)) - 8
 }
@@ -178,6 +182,23 @@ export function nodeStats(n: Pick<NetNode, 'cpu' | 'nodeCpu'>): [string, string]
   return [`runner ${f(n.cpu)}`, `node ${f(n.nodeCpu)}`]
 }
 
+/** Names of nodes a core link passes too close to (within the node's ring and a little more). Empty means every link is clear. */
+export function crossings(nodes: NetNode[], l: Layout): Array<{ link: string; node: string; gap: number }> {
+  const out: Array<{ link: string; node: string; gap: number }> = [], h = l.hub
+  for (const a of nodes) {
+    const A = l.pos.get(a.key); if (!A) continue
+    const vx = A.x - h.x, vy = A.y - h.y, len2 = vx * vx + vy * vy || 1
+    for (const b of nodes) {
+      if (b === a) continue
+      const B = l.pos.get(b.key); if (!B) continue
+      const t = Math.max(0, Math.min(1, ((B.x - h.x) * vx + (B.y - h.y) * vy) / len2))
+      const d = Math.hypot(h.x + t * vx - B.x, h.y + t * vy - B.y), room = nodeRadius(b.cores, b.label) * B.k + 8
+      if (d < room) out.push({ link: a.key, node: b.key, gap: Math.round(d - room) })
+    }
+  }
+  return out
+}
+
 export function layout(nodes: NetNode[], narrow: boolean): Layout {
   const homeish = nodes.filter(n => n.zone !== 'remote'), rem = nodes.filter(n => n.zone === 'remote')
   const pos = new Map<string, Pos>()
@@ -186,8 +207,10 @@ export function layout(nodes: NetNode[], narrow: boolean): Layout {
     const W = rem.length ? 1200 : 880, H = 600, hub = { x: 440, y: 300, k: 1 }
     const n = homeish.length
     // Spread evenly round the whole core, so no quarter of the map is left empty.
+    // With a remote, a clear corridor (+-36 degrees) is left on the core's right so its link never crosses a home node.
     homeish.forEach((nd, i) => {
-      const a = ((n === 1 ? -20 : -110 - 180 / n + (i * 360) / n) * Math.PI) / 180
+      const deg = rem.length ? 36 + ((i + 0.5) * 288) / n : n === 1 ? -20 : -110 - 180 / n + (i * 360) / n
+      const a = (deg * Math.PI) / 180
       pos.set(nd.key, { x: Math.round(hub.x + 250 * Math.cos(a)), y: Math.round(hub.y + 185 * Math.sin(a)), k: 1 })
     })
     // The remote zone is only as tall as its nodes need, centred on the core.
@@ -200,10 +223,12 @@ export function layout(nodes: NetNode[], narrow: boolean): Layout {
     return { vb: [W, H], hub, orbit: 114, amber: { x: hub.x - 215, y: hub.y + 70 }, pos, home: [30, 40, 835, 520], remote, bound: rem.length ? { vert: true, x: 892 } : null }
   }
   const K = 0.9, ROW = 200
-  const above = homeish.filter((_, i) => i % 2 === 0), below = homeish.filter((_, i) => i % 2 === 1)
+  // With a remote, every home node sits above the core, so the link down to the remote row crosses none of them.
+  const above = homeish.filter((_, i) => rem.length || i % 2 === 0), below = rem.length ? [] : homeish.filter((_, i) => i % 2 === 1)
+  // With a remote the odd one out goes in the row farthest from the core, so no link to a nearer row passes it.
   const row = (list: NetNode[], y0: number) => list.forEach((nd, i) => {
-    const r = Math.floor(i / 2), inRow = Math.min(2, list.length - r * 2)
-    pos.set(nd.key, { x: inRow === 1 ? 200 : i % 2 === 0 ? 100 : 300, y: y0 + r * ROW, k: K })
+    const off = rem.length && list.length % 2 ? 1 : 0, j = i + off, r = Math.floor(j / 2), inRow = off ? (r === 0 ? 1 : 2) : Math.min(2, list.length - r * 2)
+    pos.set(nd.key, { x: inRow === 1 ? 200 : j % 2 === 0 ? 100 : 300, y: y0 + r * ROW, k: K })
   })
   const ar = Math.ceil(above.length / 2), br = Math.ceil(below.length / 2)
   const y0 = 160, hubY = ar ? y0 + (ar - 1) * ROW + 160 : 120
@@ -226,3 +251,60 @@ export function portSpot(r: number, towardHub: { dx: number; dy: number }, i: nu
   const a = base + ((-arc / 2 + ((i + 0.5) * arc) / Math.max(1, count)) * Math.PI) / 180
   return { x: (r + 25) * Math.cos(a), y: (r + 25) * Math.sin(a), ca: Math.cos(a), sa: Math.sin(a) }
 }
+
+
+// ── Labels: short names, and a place for each that touches nothing ────────────
+const JOB_WORDS: Record<string, string> = { typecheck: 'tc', integration: 'int', frontend: 'fe', backend: 'be', deploy: 'dep', package: 'pkg', release: 'rel', coverage: 'cov', screenshots: 'shots', e2e: 'e2e' }
+/** A job's name short enough for a map label. The tail that tells shards apart ("1/4", "#2") is never cut; "typecheck-api" is only shortened when it must be. */
+export function abbrevJob(name: string, max = 16): string {
+  const n = name.trim()
+  if (n.length <= max) return n
+  const m = /^(.*?)(\s+\d+(?:\/\d+)?|\s*#\d+)$/.exec(n)
+  const tail = m ? m[2] : '', parts = (m ? m[1] : n).split(/([-_./ ])/)
+  const len = () => parts.join('').length + tail.length
+  for (let i = 0; i < parts.length && len() > max; i += 2) { const w = JOB_WORDS[parts[i].toLowerCase()]; if (w) parts[i] = w }
+  while (len() > max) {
+    let k = -1
+    for (let i = 0; i < parts.length; i += 2) if (parts[i].length > 3 && (k < 0 || parts[i].length > parts[k].length)) k = i
+    if (k < 0) break
+    parts[k] = parts[k].slice(0, -1)
+  }
+  if (len() <= max) return parts.join('') + tail
+  const base = parts.join('')
+  return `${base.slice(0, Math.max(2, max - tail.length - 1))}…${tail}`
+}
+
+export interface Box { x: number; y: number; w: number; h: number }
+export type Shape = (Box & { r?: undefined }) | { x: number; y: number; r: number; w?: undefined; h?: undefined }
+const boxHit = (a: Box, b: Box, pad = 2) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad
+const shapeHit = (b: Box, s: Shape): boolean => {
+  if (s.r === undefined) return boxHit(b, s as Box)
+  const cx = Math.max(b.x, Math.min(s.x, b.x + b.w)), cy = Math.max(b.y, Math.min(s.y, b.y + b.h))
+  return (cx - s.x) ** 2 + (cy - s.y) ** 2 < s.r * s.r
+}
+const inside = (b: Box, w: Box) => b.x >= w.x && b.y >= w.y && b.x + b.w <= w.x + w.w && b.y + b.h <= w.y + w.h
+export interface LabelReq { id: string; w: number; h: number; ax: number; ay: number; cands: Array<{ dx: number; dy: number }>; bounds?: Box }
+/** Greedy: each label in turn takes its first candidate that stays inside its zone and touches no reserved shape or earlier label. null = no room, so hide it (a tooltip still names it). */
+export function placeLabels(reqs: LabelReq[], reserved: Shape[]): Map<string, Box | null> {
+  const out = new Map<string, Box | null>(), taken: Box[] = []
+  for (const q of reqs) {
+    let pick: Box | null = null
+    for (const c of q.cands) {
+      const b: Box = { x: q.ax + c.dx, y: q.ay + c.dy, w: q.w, h: q.h }
+      if (q.bounds && !inside(b, q.bounds)) continue
+      if (reserved.some(s => shapeHit(b, s)) || taken.some(t => boxHit(b, t))) continue
+      pick = b; break
+    }
+    out.set(q.id, pick); if (pick) taken.push(pick)
+  }
+  return out
+}
+/** Where a port's label may go, best first: out along the port's own direction, then the other side (the edge flip), then above or below. */
+export function portLabelCands(w: number, h: number, ca: number, sa: number): Array<{ dx: number; dy: number }> {
+  const R = { dx: 14, dy: -h / 2 }, Lf = { dx: -14 - w, dy: -h / 2 }, D = { dx: -w / 2, dy: 13 }, U = { dx: -w / 2, dy: -13 - h }
+  const side = ca >= 0 ? [R, Lf] : [Lf, R], vert = sa >= 0 ? [D, U] : [U, D]
+  const nudged = side.flatMap(c => [{ dx: c.dx, dy: c.dy - h }, { dx: c.dx, dy: c.dy + h }])
+  return Math.abs(ca) > 0.5 ? [...side, ...vert, ...nudged] : [...vert, ...side, ...nudged]
+}
+/** A label's width in map units: the mono face is about 6.1 per character at 10px, plus the pill's padding. */
+export const labelWidth = (text: string): number => Math.ceil(text.length * 6.1 + 10)
