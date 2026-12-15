@@ -9,7 +9,8 @@
 //  own, so it works on a short laptop screen. It folds to icons on a wide
 //  screen; under 900 px it is a drawer opened from the top bar's hamburger.
 //  Plug-ins register at run time (and local ones at build time) and are listed
-//  under Plug-ins.
+//  under Plug-ins. Any page can be pinned (the star, or right-click) into Favourites at the very top:
+//  kept per person on the server, reordered by drag or from the menu.
 // =============================================================================
 
 import { useEffect, useRef, useState, type RefObject } from 'react'
@@ -22,6 +23,8 @@ import { useSession } from '@/lib/session'
 import { navHasMoreBelow } from '@/lib/nav-scroll'
 import { useMenuPlugins } from '@/lib/menu-plugins'
 import { parseFolds, isOpen, toggleFold, openSection, sectionOf, foldKey, railKey, drawerKey, trapTab, reachable, drawerOwnsKey, OPEN_SECTION_EVENT, type Folds } from '@/lib/shell-nav'
+import { useFavourites } from '@/lib/use-favourites'
+import { togglePin, moveFav, dropFav, visibleFavs, reorderVisible, isPinned } from '@/lib/favourites'
 import s from './shell.module.css'
 
 const PLUGIN_SECTION = 'plugins'
@@ -46,6 +49,10 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
   const [folds, setFolds] = useState<Folds>({})
   const railRef = useRef<HTMLElement>(null)
   const plugins = useMenuPlugins(true)
+  const { favs, set: setFavs } = useFavourites(email)
+  const [ctx, setCtx] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
 
   // What this person chose last time. Before it is read, the defaults stand.
   useEffect(() => {
@@ -115,12 +122,68 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
     return () => { el.removeEventListener('scroll', check); window.removeEventListener('resize', check); ro?.disconnect() }
   }, [collapsed, folds, plugins.length])
 
-  const link = (item: Pick<NavItem, 'href' | 'label'> & { icon?: React.ReactNode }, on: boolean, extra?: string) => (
-    <Link key={item.href} href={scopedHref(item.href, scope)} className={`${s.navLink} ${extra ?? ''}`} aria-current={on ? 'page' : undefined} title={collapsed ? item.label : undefined}>
-      {item.icon}<span>{item.label}</span>
-    </Link>
-  )
   const menuPlugins = plugins.filter(p => p.inMenu)
+  const pluginIcon = NAV.find(g => g.id === PLUGIN_SECTION)?.items[0]?.icon
+  // Every page that can be pinned: the menu's own pages (not Settings, which is pinned already) and the plug-ins in it.
+  const pinnable = new Map<string, { href: string; label: string; icon?: React.ReactNode; plugin: boolean }>()
+  for (const g of main) for (const i of g.items) pinnable.set(i.href, { href: i.href, label: i.label, icon: i.icon, plugin: g.id === PLUGIN_SECTION })
+  for (const p of menuPlugins) pinnable.set(p.href, { href: p.href, label: p.label, icon: pluginIcon, plugin: true })
+  const shown = visibleFavs(favs, pinnable)
+  const onFor = (href: string, plugin: boolean) => plugin
+    ? pathname === href || (pathname.startsWith('/plugins/') && !menuPlugins.some(p => p.href === pathname) && href === '/plugins')
+    : scope ? href !== '/clusters' && navActive(pathname, href, scope) : isActive(pathname, href)
+  const reorder = (id: string, by: -1 | 1) => {
+    const vis = shown.map(f => f.id)
+    const moved = moveFav(vis, id, by)
+    if (moved !== vis) setFavs(reorderVisible(favs, moved))
+  }
+
+  const pinStar = (id: string, label: string) => {
+    const on = isPinned(favs, id)
+    return (
+      <button type="button" className={s.pinBtn} data-on={on ? 'true' : undefined} aria-pressed={on}
+        aria-label={on ? `Unpin ${label} from favourites` : `Pin ${label} to favourites`} title={on ? 'Unpin from favourites' : 'Pin to favourites'}
+        onClick={() => setFavs(togglePin(favs, id))}>
+        <svg viewBox="0 0 24 24" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={2} strokeLinejoin="round" aria-hidden><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" /></svg>
+      </button>
+    )
+  }
+
+  // One page in the menu. A page that can be pinned has its star at the right and a right-click menu; a favourite also drags.
+  const link = (item: Pick<NavItem, 'href' | 'label'> & { icon?: React.ReactNode }, on: boolean, extra?: string, fav = false) => {
+    const can = pinnable.has(item.href)
+    return (
+      <div key={(fav ? 'fav:' : '') + item.href} className={s.navRow} data-fav={fav ? 'true' : undefined} data-over={fav && overId === item.href && dragId !== item.href ? 'true' : undefined}
+        draggable={fav && !collapsed ? true : undefined}
+        onDragStart={fav ? e => { setDragId(item.href); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', item.href) } : undefined}
+        onDragOver={fav && dragId ? e => { e.preventDefault(); setOverId(item.href) } : undefined}
+        onDrop={fav ? e => { e.preventDefault(); if (dragId) { const vis = shown.map(f => f.id); const next = dropFav(vis, dragId, item.href); if (next !== vis) setFavs(reorderVisible(favs, next)) } setDragId(null); setOverId(null) } : undefined}
+        onDragEnd={fav ? () => { setDragId(null); setOverId(null) } : undefined}
+        onContextMenu={can ? e => {
+          e.preventDefault()
+          const r = e.currentTarget.getBoundingClientRect()
+          setCtx({ id: item.href, x: e.clientX || r.left + 24, y: e.clientY || r.bottom })
+        } : undefined}
+        onKeyDown={fav ? e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); reorder(item.href, e.key === 'ArrowUp' ? -1 : 1); requestAnimationFrame(() => (e.currentTarget.querySelector('a') as HTMLElement | null)?.focus()) } } : undefined}>
+        <Link href={scopedHref(item.href, scope)} className={`${s.navLink} ${extra ?? ''}`} aria-current={on ? 'page' : undefined} title={collapsed ? item.label : undefined}>
+          {item.icon}<span>{item.label}</span>
+        </Link>
+        {can && pinStar(item.href, item.label)}
+      </div>
+    )
+  }
+
+  // The right-click menu: closes on Escape, a click anywhere, a scroll or a resize.
+  useEffect(() => {
+    if (!ctx) return
+    const close = () => setCtx(null)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+    window.addEventListener('click', close); window.addEventListener('resize', close); window.addEventListener('scroll', close, true); window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('click', close); window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); window.removeEventListener('keydown', onKey, true) }
+  }, [ctx])
+  const ctxRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { ctxRef.current?.querySelector<HTMLElement>('button')?.focus() }, [ctx])
+  const ctxPos = shown.findIndex(f => f.id === ctx?.id)
 
   return (
     <>
@@ -140,6 +203,16 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
 
         {scope && <ScopeBadge id={scope} collapsed={collapsed} />}
         <nav ref={navRef} className={`${s.nav} ${s.navScroll}`} data-more={more ? 'true' : undefined} aria-label="Main">
+          {shown.length > 0 && (
+            <div className={s.section} data-section="favourites">
+              {collapsed
+                ? <div className={s.navRule} aria-hidden />
+                : <div className={`${s.navHead} ${s.navHeadStatic}`}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" /></svg><span>Favourites</span></div>}
+              <div role="group" aria-label="Favourites" className={s.sectionBody}>
+                {shown.map(({ id, item }) => link(item, onFor(id, item.plugin), undefined, true))}
+              </div>
+            </div>
+          )}
           {main.map(g => {
             const isPlug = g.id === PLUGIN_SECTION
             const expanded = collapsed || isOpen(folds, g.id)
@@ -171,6 +244,13 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
           {pinned.items.map(item => link(item, isActive(pathname, item.href)))}
         </nav>
       </aside>
+      {ctx && (
+        <div ref={ctxRef} className={s.ctxMenu} role="menu" aria-label="Favourites" style={{ left: Math.min(ctx.x, (typeof window === 'undefined' ? 9999 : window.innerWidth) - 200), top: Math.min(ctx.y, (typeof window === 'undefined' ? 9999 : window.innerHeight) - 130) }} onClick={e => e.stopPropagation()}>
+          <button type="button" role="menuitem" onClick={() => { setFavs(togglePin(favs, ctx.id)); setCtx(null) }}>{isPinned(favs, ctx.id) ? 'Unpin' : 'Pin to favourites'}</button>
+          {ctxPos >= 0 && <button type="button" role="menuitem" disabled={ctxPos === 0} onClick={() => { reorder(ctx.id, -1); setCtx(null) }}>Move up</button>}
+          {ctxPos >= 0 && <button type="button" role="menuitem" disabled={ctxPos === shown.length - 1} onClick={() => { reorder(ctx.id, 1); setCtx(null) }}>Move down</button>}
+        </div>
+      )}
     </>
   )
 }

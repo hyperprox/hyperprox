@@ -525,6 +525,8 @@ export function requiredRole(method: string, path: string): Role | null {
   // Sign-out only clears the caller's own cookie, so it must work with a stale one.
   if (p === '/api/auth/sign-out') return null
   if (p === '/api/auth/reconfirm') return 'viewer'
+  // A person's own preferences (routes/prefs.ts): any signed-in role may keep its own; tokens are refused (tokenForbidden).
+  if (p === '/api/auth/prefs') return 'viewer'
   if (p === SESSION_CHECK) return 'viewer'
   if (p === '/api/auth/lock') return 'admin'
   // Letting a token save plug-in settings without the master password: an owner's call.
