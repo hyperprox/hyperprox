@@ -6,6 +6,7 @@ import { EXTRA_PLUGINS, EXTRA_DATA, EXTRA_DETAIL } from './plugins-extra'
 import { OLLAMA_PLUGIN, OLLAMA_DATA, OLLAMA_ROUTES, ABOUT } from './ollama'
 import { GITLAB_PLUGIN } from './gitlab'
 import { plexSessions, PLEX_LIBRARIES } from './media'
+import { INSTALLABLE_PLUGINS, INSTALLABLE_ABOUT, INSTALLABLE_DATA, INSTALLABLE_DETAIL } from './plugins-installable'
 
 const ok = (data: unknown) => ({ success: true, data })
 const mbps = (bps: number) => `${(bps / 1e6).toFixed(1)} Mbps`
@@ -40,7 +41,8 @@ const PLUGINS = [
   ...EXTRA_PLUGINS,
   OLLAMA_PLUGIN,
   GITLAB_PLUGIN,
-].map(p => ({ ...p, about: ABOUT[p.id], hasDetail: true, configured: true, missing: [] as string[] }))
+  ...INSTALLABLE_PLUGINS,
+].map(p => ({ ...p, about: ABOUT[p.id] ?? INSTALLABLE_ABOUT[p.id], hasDetail: true, configured: true, missing: [] as string[] }))
 
 // -- Home Assistant -------------------------------------------------------------------------------
 const btn = (action: string, label: string, confirm?: string) => ({ action, kind: 'button', label, ...(confirm ? { confirm } : {}) })
@@ -214,8 +216,8 @@ export const PLUGIN_ROUTES: FixtureRoute[] = [
       { slug: 'adguard-home', name: 'AdGuard Home', category: 'network', would: 'Queries blocked today, the noisiest clients, and whether filtering is on.', api: 'AdGuard Home REST API' },
     ] }) },
   { path: '/api/plugins/metrics', refuse: true },
-  { path: '/api/plugins/:id/data', get: p => ok(p.id === 'ollama' ? OLLAMA_DATA() : EXTRA_DATA[p.id] ?? DATA[p.id] ?? { ok: false, error: 'Not part of the demo.' }) },
-  { path: '/api/plugins/:id/detail', get: p => ok(EXTRA_DETAIL[p.id]?.() ?? DETAIL[p.id]?.() ?? { ok: false, error: 'Not part of the demo.' }) },
+  { path: '/api/plugins/:id/data', get: p => ok(p.id === 'ollama' ? OLLAMA_DATA() : EXTRA_DATA[p.id] ?? INSTALLABLE_DATA[p.id] ?? DATA[p.id] ?? { ok: false, error: 'Not part of the demo.' }) },
+  { path: '/api/plugins/:id/detail', get: p => ok(EXTRA_DETAIL[p.id]?.() ?? INSTALLABLE_DETAIL[p.id]?.() ?? DETAIL[p.id]?.() ?? { ok: false, error: 'Not part of the demo.' }) },
   { path: '/api/plugins/:id/stuck', get: () => ok([]) },
   ...OLLAMA_ROUTES,
   { path: '/api/plugins/home-assistant/instances', get: () => ok(haInstances()) },
