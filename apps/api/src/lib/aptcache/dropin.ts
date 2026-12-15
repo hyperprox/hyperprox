@@ -169,7 +169,7 @@ rm -f "$T" "$U"
 src=$(ip -4 route get ${host} 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p' | head -n1 || true)
 [ -z "$src" ] || echo "src=$src"
 # Check as apt will run it: as _apt when that user exists, so a permission problem shows up here, not in apt.
-if id _apt >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then got=$(runuser -u _apt -- "$S" http://deb.debian.org/debian/ 2>/dev/null) || got=FAILED; else got=$("$S" http://deb.debian.org/debian/ 2>/dev/null) || got=FAILED; fi
+if [ "$(id -u)" = 0 ] && id _apt >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then got=$(runuser -u _apt -- "$S" http://deb.debian.org/debian/ 2>/dev/null) || got=FAILED; else got=$("$S" http://deb.debian.org/debian/ 2>/dev/null) || got=FAILED; fi
 if [ "$got" = FAILED ]; then
   # apt could not run the detect script: take the setting back out so apt goes direct, never fails.
   rm -f "$D" "$S"

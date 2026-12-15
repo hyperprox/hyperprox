@@ -2,6 +2,7 @@
 // Terminal, or the Setup checklist's confirm step), never one HyperProx or the setup wizard learned on
 // first use. Against a real SSH server on loopback.
 import { test, before, after } from 'node:test'
+import { generateKeyPairSync } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,9 +39,10 @@ before(async () => {
   await signIn(app, 'owner@example.com', 'owner master password')
   sid = [...broker.sessions.values()].at(-1)!.sid
   const mod: any = await import('ssh2')
-  const { Server, utils } = mod.default ?? mod
-  const kp = utils.generateKeyPairSync('ed25519')
-  server = new Server({ hostKeys: [kp.private] }, (client: any) => {
+  const { Server } = mod.default ?? mod
+  // node's own generator, as PKCS#8: ssh2's generateKeyPairSync now and then writes an OpenSSH key it cannot read back
+  const hostKey = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' })
+  server = new Server({ hostKeys: [hostKey] }, (client: any) => {
     client.on('authentication', (ctx: any) => { authTried++; ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })
     client.on('ready', () => client.on('session', (accept: any) => accept().on('exec', (acc: any) => { const s = acc(); s.write('ran\n'); s.exit(0); s.end() })))
     client.on('error', () => undefined)
@@ -82,7 +84,7 @@ test('a pin learned on first use (the wizard\'s, the API\'s) is refused before a
 
 test('a node the evidence-based check verifies is used without anyone confirming it by hand', async () => {
   const mod: any = await import('ssh2')
-  const { Server, utils } = mod.default ?? mod
+  const { Server } = mod.default ?? mod
   const kp = utils.generateKeyPairSync('ed25519')
   const srv = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject())
@@ -174,7 +176,7 @@ test('the hand-over flag is created exclusively: one written by someone else is 
 test('a first Terminal connection to an unknown host pins its key, but that does not satisfy requirePin', async () => {
   const { connect } = await import('../src/lib/ssh-broker')
   const mod: any = await import('ssh2')
-  const { Server, utils } = mod.default ?? mod
+  const { Server } = mod.default ?? mod
   const kp = utils.generateKeyPairSync('ed25519')
   const srv = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject())
@@ -207,7 +209,7 @@ test('pinHostKey has no default source: the type requires one', () => {
 
 test('a pin HyperProx verified (with its evidence) satisfies requirePin; a different pin is never replaced by it', async () => {
   const mod: any = await import('ssh2')
-  const { Server, utils } = mod.default ?? mod
+  const { Server } = mod.default ?? mod
   const kp = utils.generateKeyPairSync('ed25519')
   const srv = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => { ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })
