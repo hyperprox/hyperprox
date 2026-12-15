@@ -23,7 +23,7 @@ import { imageType } from '../lib/plugin-host'
 import { realConnection, type Connection } from '../lib/gitlab/client'
 import { readClusters } from '../lib/gitlab/cluster'
 import { GitlabRefusal, MAX_ARCHIVE, readJobDetail, readOverview, runAction, safeArtifactPath, type ClusterReading } from '../lib/gitlab/service'
-import { getDeployJob, startDeploy, suggestSize, type DeployDeps, type DeployNode } from '../lib/gitlab/deploy'
+import { getDeployJob, startDeploy, suggestSize, viewJob, type DeployDeps, type DeployNode } from '../lib/gitlab/deploy'
 import { homeDeployNodes, realDeployDeps } from '../lib/gitlab/deploy-real'
 import { realRemoteDeployDeps, remoteOption, type RemoteOption } from '../lib/gitlab/deploy-remote'
 import { actorOf, type RequestActor } from '../lib/http/request-actor'
@@ -166,8 +166,7 @@ export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsyn
       const s = who(req, reply, 'admin'); if (!s) return
       const j = getDeployJob(req.params.id)
       if (!j || j.owner !== s.email) return sendRefusal(reply, 404, 'not_found', 'No such deploy.')
-      const { owner: _o, ...rest } = j
-      return { success: true, data: rest }
+      return { success: true, data: viewJob(j) }
     })
   }
 }

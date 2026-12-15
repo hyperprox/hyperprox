@@ -38,6 +38,8 @@ export interface CreateContainerSpec {
   unprivileged?: boolean
   /** Docker inside the container: nesting (and keyctl). */
   nesting?: boolean
+  /** With nesting: leave keyctl off. Only root@pam may set keyctl, so a token creates with nesting alone and the caller adds keyctl another way. */
+  nestingOnly?: boolean
   start?: boolean
   sshPublicKey?: string
   /** Leave out to take the cluster's next free ID. */
@@ -132,7 +134,7 @@ export function validateSpec(raw: unknown): CleanSpec {
   if (key && !KEY_RE.test(key)) bad('That does not look like an SSH public key (one line, starting ssh-ed25519, ssh-rsa or ecdsa-).')
   if (s.vmid !== undefined && !(Number.isInteger(s.vmid) && s.vmid >= 100 && s.vmid <= 999_999_999)) bad('That is not a valid container ID.')
   const note = String(s.note ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 100)
-  const features = [s.nesting ? 'nesting=1' : '', s.nesting ? 'keyctl=1' : ''].filter(Boolean).join(',')
+  const features = [s.nesting ? 'nesting=1' : '', s.nesting && !s.nestingOnly ? 'keyctl=1' : ''].filter(Boolean).join(',')
   return {
     node: s.node ? String(s.node) : undefined, hostname, template, storage, diskGb: s.diskGb!, memoryMb: s.memoryMb!, cores: s.cores!, swapMb,
     bridge, net0: `name=eth0,bridge=${bridge},${ip}`, unprivileged: s.unprivileged !== false, features, start: s.start !== false,

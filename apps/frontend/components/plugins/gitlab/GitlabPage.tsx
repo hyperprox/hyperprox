@@ -17,6 +17,7 @@ import { useSession } from '@/lib/session'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
+import { StepProgress } from '@/components/progress/StepProgress'
 import s from './gitlab.module.css'
 import {
   busyWord, chipClass, jobProgress, duration, fixState, hot, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows,
@@ -309,7 +310,7 @@ interface Suggest { fits: boolean; reason: string | null; cores: number; memoryM
 interface NodeOpt { node: string; online: boolean; suggestion: Suggest; deployable: boolean; reason: string | null }
 interface RemoteOpt { id: string; name: string; deployable: boolean; reason: string | null; help: { commands: string[]; note: string } | null; nodes: NodeOpt[] }
 interface DeployOptions { actionsAllowed: boolean; home: NodeOpt[]; remote: RemoteOpt[] }
-interface DeployJob { id: string; status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; note?: string }>; error?: string; rolledBack?: boolean }
+interface DeployJob { id: string; status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; note?: string; elapsedSec?: number; stage?: string; sub?: { done: number; total: number } }>; error?: string; rolledBack?: boolean; percent: number; stage?: string | null; log?: string[]; elapsedSec?: number }
 
 export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [opts, setOpts] = useState<DeployOptions | null>(null)
@@ -325,14 +326,23 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
     return () => { off = true }
   }, [])
   const jobId = useRef<string | null>(null)
+  const running = job?.status === 'running'
+  const [pollErr, setPollErr] = useState<string | null>(null)
   useEffect(() => {
-    if (!job || job.status !== 'running') return
-    const t = setInterval(async () => {
+    if (!running) return
+    let off = false
+    const poll = async () => {
       const r = await apiJson<{ data: DeployJob }>(`${API}/deploy/jobs/${jobId.current}`)
-      if (r.ok) { setJob(r.body!.data); if (r.body!.data.status === 'done') onDone() }
-    }, 3000)
-    return () => clearInterval(t)
-  }, [job, onDone])
+      if (off) return
+      if (!r.ok) { setPollErr(r.error ?? 'The deploy status could not be read. HyperProx may have restarted, which ends a running deploy.'); return }
+      setPollErr(null); setJob(r.body!.data); if (r.body!.data.status === 'done') onDone()
+    }
+    void poll()
+    const t = setInterval(() => void poll(), 2000)
+    const vis = () => { if (document.visibilityState === 'visible') void poll() }
+    document.addEventListener('visibilitychange', vis)
+    return () => { off = true; clearInterval(t); document.removeEventListener('visibilitychange', vis) }
+  }, [running, onDone])
   const remoteSel = opts?.remote.find(r => r.id === cluster)
   const nodeList = remoteSel ? remoteSel.nodes : opts?.home ?? []
   const chosen = nodeList.find(h => h.node === node)
@@ -347,7 +357,7 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
     const r = await apiJson<{ data: { jobId: string; steps: DeployJob['steps'] } }>(`${API}/deploy`, 'POST', { node, name, ...(remoteSel ? { cluster: remoteSel.id } : {}) }, IN_PAGE)
     if (!r.ok) { setErr(r.error ?? 'Nothing was started.'); return }
     jobId.current = r.body!.data.jobId
-    setJob({ id: r.body!.data.jobId, status: 'running', steps: r.body!.data.steps })
+    setJob({ id: r.body!.data.jobId, status: 'running', steps: r.body!.data.steps, percent: 0, stage: null, log: [] })
     setStep(4)
   }
   const titles = ['', '1. Pick a cluster', '2. Pick a node', '3. Review and confirm', '4. Deploying']
@@ -390,7 +400,8 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
         <div className={s.row}><button type="button" className={s.btn} onClick={() => setStep(2)}>Back</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!name || !opts.actionsAllowed} onClick={() => void start()}>Confirm</button></div>
       </>}
       {step === 4 && job && <>
-        <ol className={s.pv}>{job.steps.map((st, i) => <li key={st.id} data-n={i + 1}><span>{st.label}{' '}<span className={s.lbl}>{st.status}</span>{st.note && <span className={s.sub} style={{ display: 'block', fontSize: 12 }}>{st.note}</span>}</span></li>)}</ol>
+        <StepProgress data={job} />
+        {pollErr && <Notice kind="error">{pollErr}</Notice>}
         {job.status === 'done' && <Notice kind="info">The runner is online. It appears on the map within a few seconds.</Notice>}
         {job.status === 'failed' && <Notice kind="error">{job.error ?? 'The deploy failed.'} {job.rolledBack ? 'What it made was removed.' : 'Nothing was made.'}</Notice>}
         {job.status === 'running' && <BusyNote>Deploying… this takes a few minutes.</BusyNote>}

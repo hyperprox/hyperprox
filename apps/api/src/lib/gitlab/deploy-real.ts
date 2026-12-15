@@ -34,7 +34,8 @@ export function realDeployDeps(gitlab: GitlabClient, gitlabUrl: string, owner: s
     gitlab, gitlabUrl,
     audit: (a, d) => auditOrThrow(a, 'plugin:gitlab', d),
     sleep: ms => new Promise(r => setTimeout(r, ms)),
-    async createGuest(node: string, name: string, size: Suggestion) {
+    async createGuest(node: string, name: string, size: Suggestion, onStage?: (text: string) => void) {
+      onStage?.('Planning the container')
       const full = await tpl.cluster()
       const template = (await homeDeployNodes()).find(n => n.node === node)?.template
       if (!template) throw new Error('No Debian 13 container template is downloaded on this node yet. Download one in Templates first.')
@@ -46,19 +47,20 @@ export function realDeployDeps(gitlab: GitlabClient, gitlabUrl: string, owner: s
         bridge: p.bridge, ip: p.ip, ...(p.gateway ? { gateway: p.gateway } : {}), ...(p.dns.length ? { dns: p.dns.join(' ') } : {}), access: 'none', start: true, ha: false, unprivileged: true, onboot: true,
       }, owner)
       if (!planned.plan) throw new Error(planned.errors.join(' ') || 'The container plan was refused.')
+      onStage?.('Creating and starting the container')
       const { job, done } = await wiz.apply(tpl, planned.plan.id, owner)
       await done
       const j = wiz.getJob(job.jobId)
       if (!j || j.status !== 'done') { await wiz.cleanup(tpl, job.jobId, owner).catch(() => undefined); throw new Error(j?.error ?? 'The container could not be created.') }
       return { vmid: j.vmid, remove: async () => { await wiz.cleanup(tpl, job.jobId, owner) } }
     },
-    async runInGuest(node, vmid, script, timeoutMs) {
+    async runInGuest(node, vmid, script, timeoutMs, onData) {
       const cred = await nodeCredential(node)
       if (!cred) throw new Error(`No SSH login is stored for node ${node}, so nothing can be installed in the container.`)
       const status = await (tpl.pve as any).fetchStrict('/cluster/status') as any[]
       const host = status.find(r => r.type === 'node' && r.name === node)?.ip
       if (!host) throw new Error(`No address found for node ${node}.`)
-      const r = await execInGuest({ host, cred, vmid, script, timeoutMs })
+      const r = await execInGuest({ host, cred, vmid, script, timeoutMs, onData })
       return { code: r.code ?? 1, output: String(r.output ?? '') }
     },
   }
