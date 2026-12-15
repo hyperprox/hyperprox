@@ -249,6 +249,8 @@ export interface PublishLedger {
   proxyHost?: { instanceId: string; hostId: string }
   dnsRecord?: { zone: string; type: 'A'; name: string; data: string }
   certificate?: { instanceId: string; id: string }
+  /** The certificate is attached to the host and HTTPS is forced (set after the attach, not when the certificate is requested). */
+  certificateAttached?: boolean
 }
 
 export const PUBLISH_STEPS = [
@@ -317,17 +319,25 @@ async function publishCert(plan: PublishPlan, owner: string, ledger: PublishLedg
   const actor = { email: owner || 'hyperprox' }
   const s = hooks.step('cert')
   if (plan.certificate === 'request') {
-    const dns = await d.dns()
-    // Someone may have turned the orange cloud on since the record was made; the request would then fail.
-    if (dns && await isProxied(dns, plan)) throw new Error(proxiedProblem(plan.domain, plan.record.data))
-    const email = d.letsEncryptEmail()
-    if (!email) throw new Error('No Let\'s Encrypt email is set.')
-    const c = await d.proxy.requestCertificate(plan.instanceId, [plan.domain], email, actor)
-    ledger.certificate = { instanceId: plan.instanceId, id: String(c.id) }
-    hooks.save()
-    await d.proxy.attachCertificate(plan.instanceId, ledger.proxyHost!.hostId, String(c.id), actor)
+    // The certificate is in the ledger the moment it exists; that it is attached (and HTTPS forced) is recorded apart,
+    // so a retry after a failed attach goes straight to the attach and never requests a second certificate.
+    let id = ledger.certificate?.id
+    if (!id) {
+      const dns = await d.dns()
+      // Someone may have turned the orange cloud on since the record was made; the request would then fail.
+      if (dns && await isProxied(dns, plan)) throw new Error(proxiedProblem(plan.domain, plan.record.data))
+      const email = d.letsEncryptEmail()
+      if (!email) throw new Error('No Let\'s Encrypt email is set.')
+      const c = await d.proxy.requestCertificate(plan.instanceId, [plan.domain], email, actor)
+      ledger.certificate = { instanceId: plan.instanceId, id: String(c.id) }
+      id = String(c.id)
+      hooks.save()
+    }
+    await d.proxy.attachCertificate(plan.instanceId, ledger.proxyHost!.hostId, id, actor)
     s.detail = `issued and attached; HTTPS is forced`
   } else s.detail = `${plan.instanceName} gets its own certificate`
+  ledger.certificateAttached = true
+  hooks.save()
   s.status = 'done'
 }
 
@@ -368,7 +378,7 @@ export async function runPublish(
 export async function publishAfterInstall(plan: PublishPlan, recipe: CatalogueRecipe, ip: string, owner: string, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps): Promise<void> {
   await publishPropagate(plan, hooks, d)
   if (!ledger.proxyHost) await publishHost(plan, recipe, ip, owner, ledger, hooks, d)
-  if (!ledger.certificate) await publishCert(plan, owner, ledger, hooks, d)
+  if (!ledger.certificateAttached) await publishCert(plan, owner, ledger, hooks, d)
 }
 
 /**
@@ -433,6 +443,8 @@ export interface SiteRecord {
   hostname?: string
   /** Set once a person named the site by hand: the card then keeps that name whatever the container's hostname becomes. */
   renamed?: boolean
+  /** 'hostname': the name was taken from the container's hostname (not typed), so the card follows the hostname. Anything typed never changes by itself. */
+  nameFrom?: 'hostname'
   /** What publishing made (DNS record, proxy host, certificate), copied from the install's ledger when the site was
    *  recorded. Deleting the site ticks these by default; anything not in here is not known to be HyperProx's. */
   published?: PublishLedger
@@ -458,15 +470,13 @@ export function checkSiteName(raw: unknown): string {
 }
 
 /**
- * The card follows the container's hostname while no one has named the site by hand. Returns the changed record, or null
- * when the name stands: renamed by hand, the hostname is unknown or unchanged. A site with no hostname on record (one
- * that was added, not installed) follows only when its name differs from the container's.
+ * The card follows the container's hostname only when its name was itself taken from the hostname (nameFrom) and no one has
+ * renamed it. Returns the record as it should be shown, or null when the name stands. Never written back by a read.
  */
 export function followHostname(site: SiteRecord, live: string | undefined): SiteRecord | null {
   const h = (live ?? '').trim()
-  if (site.renamed || !h) return null
-  const changed = site.hostname ? h !== site.hostname : site.recipeId.startsWith('adopted-') && h !== site.name
-  return changed ? { ...site, hostname: h, name: h } : null
+  if (site.renamed || site.nameFrom !== 'hostname' || !h || h === site.name) return null
+  return { ...site, hostname: h, name: h }
 }
 export async function forgetSite(id: string): Promise<void> { await wizardStore().delete(`site:${id}`) }
 
@@ -513,7 +523,21 @@ export function parseAdminList(output: string): { admins: WpAdmin[]; plugin: boo
 }
 /** Writes the one-time sign-in plug-in, only when it is not already there. */
 export function installLoginPluginScript(): string {
-  return [WP_PRELUDE, 'if [ -f "$MU" ]; then echo present; exit 0; fi', 'mkdir -p "$P/wp-content/mu-plugins"', "cat > \"$MU\" <<'HP_MU_PLUGIN'", WP_LOGIN_MU_PLUGIN, 'HP_MU_PLUGIN', 'chown "$U":"$U" "$P/wp-content/mu-plugins" "$MU"', 'echo installed'].join('\n')
+  return [
+    WP_PRELUDE,
+    'if [ -f "$MU" ]; then echo present; exit 0; fi',
+    // Checked before anything is written. The files take the owner and group of wp-content, and only what is made here is changed.
+    'D="$P/wp-content"; MD="$D/mu-plugins"',
+    '[ -d "$D" ] && [ -w "$D" -o "$(id -u)" = 0 ] || { echo "wp-content is missing or not writable" >&2; exit 5; }',
+    '[ ! -e "$MD" ] || [ -d "$MD" ] || { echo "mu-plugins exists and is not a folder" >&2; exit 5; }',
+    'O=$(stat -c %U "$D"); G=$(stat -c %G "$D")',
+    'if [ ! -d "$MD" ]; then mkdir "$MD"; chown "$O":"$G" "$MD"; fi',
+    "cat > \"$MU\" <<'HP_MU_PLUGIN'",
+    WP_LOGIN_MU_PLUGIN,
+    'HP_MU_PLUGIN',
+    'chown "$O":"$G" "$MU"',
+    'echo installed',
+  ].join('\n')
 }
 
 export function makeAdminLogin(site: SiteRecord, now = Date.now()): { token: string; expiresAt: number; script: string; postUrl: string } {

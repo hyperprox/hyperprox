@@ -393,6 +393,7 @@ export function buildSiteMetricsRoutes(over: Partial<SiteMetricsRouteDeps> = {})
         id: `a${randomBytes(6).toString('hex')}`, recipeId: i.app === 'ghost' ? 'adopted-ghost' : `adopted-${i.kind}`, name: i.name || g.name || u.hostname,
         vmid: g.vmid, node: g.node, ip: (await d.guestIp(g.node, g.vmid)) ?? undefined,
         domain: isPublic ? u.hostname : undefined, url: isPublic ? i.url : undefined, localUrl: isPublic ? undefined : i.url,
+        ...(!i.name && g.name ? { nameFrom: 'hostname' as const } : {}),
         jobId: 'adopted', owner: actorOf(req).email, createdAt: d.now().getTime(),
       }
       await d.record(site)

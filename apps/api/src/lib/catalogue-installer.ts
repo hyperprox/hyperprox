@@ -2429,10 +2429,14 @@ export async function retryInstall(jobId: string, owner: string, over: Partial<W
   if (!recipe) throw new WizardRefusal(`No recipe called ${job.recipeId}`, 'changed')
   const why = retryProblem(job, recipe)
   if (why) throw new WizardRefusal(why, 'changed')
-  if (!job.vmid || !job.node || !await checkJobGuest(job, deps)) throw new WizardRefusal(`Its container no longer exists, so there is nothing to carry on.`, 'changed')
+  // Claimed before any await: a second click finds it running and is refused, so only one run starts.
+  job.status = 'running'
+  try {
+    if (!job.vmid || !job.node || !await checkJobGuest(job, deps)) throw new WizardRefusal(`Its container no longer exists, so there is nothing to carry on.`, 'changed')
+  } catch (e) { job.status = 'failed'; throw e }
   const first = job.steps.find(x => x.status !== 'done')
   for (const st of job.steps) if (st.status !== 'done') { st.status = 'pending'; st.detail = undefined }
-  job.status = 'running'; job.error = undefined; job.finishedAt = undefined; job.stalled = undefined; job.cancelRequested = undefined; job.settling = undefined
+  job.error = undefined; job.finishedAt = undefined; job.stalled = undefined; job.cancelRequested = undefined; job.settling = undefined
   void persistJob(job).catch(e => persistFailed(job, e))
   const watch = watchStall(job, deps.stallMs, () => {})
   void runJob(job, recipe, deps, async () => { throw new Error('A retry does not make the container again.') }, watch.settle, { publish: job.publish, standard: job.standard, resume: true })

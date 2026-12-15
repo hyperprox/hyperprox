@@ -15,7 +15,7 @@ import { setAuditSink } from '../src/lib/audit'
 import { MemoryApiTokenStore, setApiTokenStore, createApiToken } from '../src/lib/api-tokens'
 import { requiredRole, needsReconfirm } from '../src/lib/roles'
 import { setWizardStore, MemoryWizardStore } from '../src/lib/catalogue-store'
-import { recordSite, getSite, forgetSite, makeAdminLogin, parseAdminList, type SiteRecord, type PublishLedger } from '../src/lib/sites'
+import { recordSite, getSite, forgetSite, listSites, makeAdminLogin, parseAdminList, type SiteRecord, type PublishLedger } from '../src/lib/sites'
 import { MemoryMetricsStore } from '../src/lib/site-metrics/store'
 import { defaultState } from '../src/lib/site-metrics/collector'
 import {
@@ -632,24 +632,19 @@ test('rename: an admin names the card, it is audited, an operator and an empty n
   await forgetSite('a1')
 })
 
-test('hostname: a card never named by hand follows its container\'s hostname; one named by hand does not', async () => {
-  W = world(); NAMES = new Map([[4201, 'renamed-ct'], [4300, 'my-blog']]); AUDITS.length = 0
-  await recordSite(recipeSite({ hostname: 'tester' }))
-  await recordSite(adoptedSite({ name: 'new' }))
-  await recordSite(adoptedSite({ id: 'a2', vmid: 4301, name: 'mine', renamed: true }))
-  NAMES.set(4301, 'whatever')
+test('hostname: only a card whose name was taken from the hostname follows it; a typed name never changes; a read writes nothing', async () => {
+  W = world(); NAMES = new Map([[4201, 'renamed-ct'], [4300, 'site-ct'], [4301, 'whatever'], [4302, 'moved']]); AUDITS.length = 0
+  await recordSite(recipeSite({ hostname: 'tester' }))                                  // installed: named by its domain
+  await recordSite(adoptedSite({ name: 'my typed name' }))                              // adopted, name typed
+  await recordSite(adoptedSite({ id: 'a2', vmid: 4301, name: 'old-host', nameFrom: 'hostname', renamed: true }))
+  await recordSite(adoptedSite({ id: 'a3', vmid: 4302, name: 'old-host', nameFrom: 'hostname' }))
+  const before = JSON.stringify((await listSites()).sort((x, y) => x.id.localeCompare(y.id)))
   const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
   const list = await app.inject({ method: 'GET', url: '/api/sites', headers: { cookie } })
   const byId = Object.fromEntries(list.json().data.sites.map((x: any) => [x.id, x.name]))
-  assert.deepEqual(byId, { 'job-1': 'renamed-ct', a1: 'my-blog', a2: 'mine' })
-  assert.equal((await getSite('a1'))!.name, 'my-blog', 'saved, so the next read agrees')
-  assert.equal((await getSite('job-1'))!.hostname, 'renamed-ct')
-  // An unchanged hostname leaves a published site's domain name alone.
-  NAMES = new Map([[4201, 'renamed-ct']])
-  await recordSite(recipeSite({ id: 'job-3', jobId: 'job-3', vmid: 4210, hostname: 'same' })); NAMES.set(4210, 'same')
-  const again = await app.inject({ method: 'GET', url: '/api/sites', headers: { cookie } })
-  assert.equal(again.json().data.sites.find((x: any) => x.id === 'job-3').name, 'tester.example.net')
-  for (const id of ['job-1', 'job-3', 'a1', 'a2']) await forgetSite(id)
+  assert.deepEqual(byId, { 'job-1': 'tester.example.net', a1: 'my typed name', a2: 'old-host', a3: 'moved' })
+  assert.equal(JSON.stringify((await listSites()).sort((x, y) => x.id.localeCompare(y.id))), before, 'the read wrote nothing back')
+  for (const id of ['job-1', 'a1', 'a2', 'a3']) await forgetSite(id)
   NAMES = null
 })
 

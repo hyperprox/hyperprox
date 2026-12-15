@@ -155,13 +155,8 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     // GET / — the websites HyperProx made or adopted, each with whether its container is still there
     fastify.get('/', async (_q, reply) => {
       const [listed, ids, names] = await Promise.all([listSites(), d.guestIds().catch(() => null), d.guestNames().catch(() => null)])
-      // A card that was never named by hand follows its container's hostname.
-      const sites: SiteRecord[] = []
-      for (const s of listed) {
-        const moved = followHostname(s, names?.get(s.vmid))
-        if (moved) await recordSite(moved).then(() => sites.push(moved), () => sites.push(s))
-        else sites.push(s)
-      }
+      // A card named from its container's hostname shows the hostname as it is now. A read never writes.
+      const sites = listed.map(s => followHostname(s, names?.get(s.vmid)) ?? s)
       return reply.send({ success: true, data: { sites: sites.map(s => view(s, ids)) } })
     })
 

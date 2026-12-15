@@ -17,6 +17,7 @@ import {
 import { previewInstall, applyPreview, removeFailedInstall, retryInstall, startRollback, dismissInstall, cleanupCandidates, siteOfJob } from "../src/lib/catalogue-installer"
 import { answerProblem, findRecipe } from "../src/lib/catalogue"
 import { createServer } from "node:http"
+import { publishAfterInstall, installLoginPluginScript } from "../src/lib/sites"
 import { requiredRole, needsReconfirm } from "../src/lib/roles"
 import { FakePve, deps, INPUT, settled } from "./fakes/catalogue-pve"
 
@@ -268,7 +269,7 @@ test("publish run: host, record, propagation, certificate, then the PUBLIC addre
   assert.deepEqual(dns.created, [["example.com", { type: "A", name: "blog", data: "203.0.113.7", ttl: 600 }]])
   assert.deepEqual(fetched, ["https://blog.example.com/wp-login.php"])
   assert.deepEqual(ledger, { proxyHost: { instanceId: "npm-1", hostId: "77" },
-    dnsRecord: { zone: "example.com", type: "A", name: "blog", data: "203.0.113.7", ttl: 600 }, certificate: { instanceId: "npm-1", id: "9" } })
+    dnsRecord: { zone: "example.com", type: "A", name: "blog", data: "203.0.113.7", ttl: 600 }, certificate: { instanceId: "npm-1", id: "9" }, certificateAttached: true })
   assert.deepEqual(Object.values(steps).map(s => s.status), ["done", "done", "done", "done", "done"])
 })
 
@@ -555,4 +556,47 @@ test("before a rollback the container's mark is re-checked: a container without 
   ;(f as any).configs[job.vmid!] = { ...(f as any).configs[job.vmid!], description: "someone else's guest" }
   await assert.rejects(removeFailedInstall(job.jobId, "a@example.com", d), (e: any) => /does not carry this install's mark/.test(e.message))
   assert.deepEqual(f.deletes, []); assert.deepEqual(p.dns.deleted, [])
+})
+
+// ── Review fixes ────────────────────────────────────────────────────────────
+
+test("a failed certificate attach is redone on retry: the certificate is not requested twice and the flag is set only after the attach", async () => {
+  let attaches = 0, requests = 0
+  const p = publishDeps()
+  const d = { ...p.d, proxy: { ...p.d.proxy,
+    requestCertificate: async (i: any, n: any) => { requests++; return p.d.proxy.requestCertificate(i, n) },
+    attachCertificate: async (i: any, h: any, c: any) => { if (++attaches === 1) throw new Error("npm down"); return p.d.proxy.attachCertificate(i, h, c) } } }
+  const plan = (await planPublish({ zone: "example.com", name: "blog", instanceId: "npm-1" }, d)).plan!
+  const ledger: PublishLedger = {}
+  const hooks = { step: () => ({ status: "", detail: "" }) as any, save: () => {} }
+  await assert.rejects(publishAfterInstall(plan, findRecipe("wordpress")!, "192.0.2.50", "a", ledger, hooks, d), /npm down/)
+  assert.equal(ledger.certificate?.id, "9"); assert.notEqual(ledger.certificateAttached, true)
+  await publishAfterInstall(plan, findRecipe("wordpress")!, "192.0.2.50", "a", ledger, hooks, d)
+  assert.equal(requests, 1, "no second certificate"); assert.equal(attaches, 2); assert.equal(ledger.certificateAttached, true)
+  assert.equal(p.calls.filter(c => c.startsWith("host")).length, 1, "the host is not made twice either")
+})
+
+test("two clicks on Retry start one run", async () => {
+  const f = new FakePve(), p = publishDeps()
+  let installs = 0, answering = false
+  const d = deps(f, { publish: p.d, exec: async () => { installs++; return { code: 0, output: "", timedOut: false } as any }, probe: async () => answering ? { status: 302, body: "" } : null })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  assert.equal(job.status, "failed")
+  answering = true
+  const both = await Promise.allSettled([retryInstall(job.jobId, "a@example.com", d), retryInstall(job.jobId, "a@example.com", d)])
+  assert.deepEqual(both.map(x => x.status).sort(), ["fulfilled", "rejected"])
+  const done = await settled(job.jobId)
+  assert.equal(done.status, "completed", done.error)
+  assert.equal(installs, 1); assert.equal(p.calls.filter(c => c.startsWith("host")).length, 1)
+})
+
+test("the login plug-in script checks before it writes, changes only what it makes, and uses wp-content's owner and group", () => {
+  const s = installLoginPluginScript()
+  assert.ok(!/chown -R/.test(s))
+  assert.match(s, /O=\$\(stat -c %U "\$D"\); G=\$\(stat -c %G "\$D"\)/)
+  assert.ok(s.indexOf("exit 5") < s.indexOf("cat >"), "the checks come before any write")
+  assert.match(s, /if \[ ! -d "\$MD" \]; then mkdir "\$MD"; chown "\$O":"\$G" "\$MD"; fi/)
+  assert.ok(!/www-data:www-data|"\$U":"\$U"/.test(s))
+  assert.ok(s.split("chown").length === 3, "one chown for the folder it makes, one for its own file")
 })
