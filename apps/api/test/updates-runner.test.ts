@@ -549,3 +549,12 @@ test('a node-facts command that exits non-zero is unknown, and a node outside th
   assert.equal(byAction(steps, 'node-x', 'node-upgrade'), undefined, 'node-x is not named in the policy, and its facts are unknown: no upgrade')
   assert.equal(fake.cmds('node-x').some(c => /apt-get -y .*upgrade/.test(c)), false)
 })
+
+test('an admin-signed-in reboot waits while a locked run holds the cluster reboot lock', async () => {
+  const fake = cluster()
+  fake.inject = (_w, c) => (c.includes('hyperprox-reboot.lock') ? { code: 1, output: 'hp-reboot-lock-held node-x 1', timedOut: false } : undefined)
+  const { runner, store } = setup(fake)
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  assert.equal(fake.ran(/^systemctl reboot$/), false)
+  assert.match((await store.getJob(job.id))!.pauseReason ?? '', /cluster reboot lock/)
+})

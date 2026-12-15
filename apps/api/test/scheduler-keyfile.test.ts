@@ -83,3 +83,20 @@ test('a failed write is restored from the backup', () => {
   assert.equal(r.status, 11); assert.match(r.stdout, /write-failed-restored/)
   assert.equal(fs.readFileSync(f, 'utf8'), original)
 })
+
+test('installing a blank line, or one that lacks the key, is refused and nothing is written', () => {
+  const f = mk('blank', 'ssh-rsa AAAA one\n')
+  for (const bad of ['', '   ', 'ssh-ed25519 AAAAsomeotherkey x']) {
+    const r = run(f, bad); assert.equal(r.status, 12); assert.match(r.stdout, /empty-key-line/)
+  }
+  assert.equal(fs.readFileSync(f, 'utf8'), 'ssh-rsa AAAA one\n')
+})
+
+test('a rewrite that reads back wrong is put back from the backup', () => {
+  const f = mk('verify', `ssh-rsa AAAA one\n${OLD}\n`)
+  // A cat that writes nothing makes the read-back fail, standing in for a short or lost write.
+  const script = keyFileScript({ body: KEY, line: NEW, file: f, backups: bk })
+  const r = spawnSync('bash', ['-c', `cat() { if [ "$#" -eq 1 ] && [[ "$1" == /tmp/tmp.* || "$1" == */tmp.* ]]; then return 0; fi; command cat "$@"; }; ${script}`], { encoding: 'utf8' })
+  assert.equal(r.status, 13); assert.match(r.stdout, /verify-failed-restored/)
+  assert.equal(fs.readFileSync(f, 'utf8'), `ssh-rsa AAAA one\n${OLD}\n`)
+})

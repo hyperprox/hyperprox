@@ -13,7 +13,7 @@
 // =============================================================================
 
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { dataDir } from '../vault/config'
@@ -65,7 +65,22 @@ function hostKey(create: boolean): Buffer | null {
   return k
 }
 
+/**
+ * Why a bundle must not be used or sealed: an empty or unreadable SSH key (or token secret) only fails later, in the middle of a
+ * scheduled run, as "Cannot parse privateKey". Null when it is sound.
+ */
+export function bundleProblem(b: SchedulerBundle | null | undefined): string | null {
+  if (!b) return 'there is no bundle'
+  if (!b.proxmox?.secret?.trim()) return 'the Proxmox token secret is empty'
+  if (!/^ssh-ed25519 \S+/.test(b.ssh?.publicKey ?? '')) return 'the SSH public key is empty or not an ed25519 key'
+  if (!b.ssh?.privateKey?.trim()) return 'the SSH private key is empty'
+  try { createPrivateKey(b.ssh.privateKey) } catch { return 'the SSH private key cannot be parsed' }
+  return null
+}
+
 export function sealBundle(b: SchedulerBundle): void {
+  const bad = bundleProblem(b)
+  if (bad) throw new Error(`the scheduler credential was not sealed: ${bad}`)
   const key = hostKey(true)!
   const iv = randomBytes(12)
   const c = createCipheriv('aes-256-gcm', key, iv)
@@ -87,7 +102,7 @@ export function openBundle(): SchedulerBundle | null {
     d.setAAD(machineId())
     d.setAuthTag(Buffer.from(j.tag, 'base64'))
     const b = JSON.parse(Buffer.concat([d.update(Buffer.from(j.ct, 'base64')), d.final()]).toString('utf8'))
-    return b?.v === 1 ? b as SchedulerBundle : null
+    return b?.v === 1 && !bundleProblem(b) ? b as SchedulerBundle : null
   } catch { return null }
 }
 

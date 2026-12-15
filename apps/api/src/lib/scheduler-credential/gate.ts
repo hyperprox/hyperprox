@@ -29,6 +29,11 @@ export const GATE_POLICY_PATH = '/etc/hyperprox/maint-policy'
 export interface NodeMaintPolicy { upgrade: 'upgrade' | 'dist-upgrade'; rebootAuto: boolean; denyGuests: number[]; noReboot: number[]; denySubnets: string[] }
 /** The cluster-wide reboot lock (a directory holding a stamp). The one place the gate writes under /etc/pve. */
 export const CLUSTER_REBOOT_LOCK = '/etc/pve/priv/hyperprox-reboot.lock'
+/**
+ * An admin-signed-in run does not go through the gate, so it only looks at the cluster reboot lock: held by a reboot started in
+ * the last 30 minutes (a locked run's, taken by the gate), it waits. Read-only: it never creates or removes anything under /etc/pve.
+ */
+export const REBOOT_LOCK_CHECK_COMMAND = `L=${CLUSTER_REBOOT_LOCK}; if [ -d "$L" ]; then a=$(( $(date +%s) - $(stat -c %Y "$L") )); if [ "$a" -lt 1800 ]; then echo "hp-reboot-lock-held $(cat "$L/stamp" 2>/dev/null)"; exit 1; fi; fi; echo hp-reboot-lock-free`
 export const GATE_STATE_DIR = '/var/lib/hyperprox-gate'
 
 const SENT = 'ZZSENTINELZZ'
