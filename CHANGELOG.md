@@ -27,12 +27,22 @@ know or do before they install. Newest entry at the top.
 - **History is a real timeline.** A guest's History tab now shows what happened to it, in order: changes, backups, starts and stops.
 - **A GitLab plug-in.** See your GitLab projects, pipelines and runners alongside the rest of your homelab. The runner map shows real progress for each job, measured from its last passing run, and a hint of how much capacity each runner has left.
 - **Create a container on a remote cluster** from the Command center, the same way you do on your own.
-- **A NET column in the guest list** shows each guest's network address and bridge at a glance.
+- **A NET column in the guest list** shows each guest's network address and bridge at a glance, with a small chart of traffic and the busiest guests first.
+- **Favourites in the side menu.** Pin the pages you use most to the top of the menu. Each person has their own.
+- **A top bar on every page**, with search (**Ctrl+K**), an alerts bell, the vault lock and your account menu. The side menu is now only for getting around.
+- **A dashboard you can read at a glance.** One verdict ring, dials for each server, trends, and storage rings. Anything that needs you moves to the alerts bell.
+- **Scheduled updates and reboots run while HyperProx is locked**, using a small key that can only do that maintenance.
+- **Install a template or a TurnKey app from start to finish**, and **cancel or roll back** an install that is running or has failed.
+- **Command center shows one card per cluster**, and you can open a remote cluster's own pages from it.
 ### Improved
 - **Every column in the guest list sorts.** Click a heading to sort, click again to reverse, click a third time to clear. HyperProx remembers your choice, and on a phone there is a **Sort by** menu.
 - **Text on the Infrastructure page is a notch brighter**, so it reads more easily.
 - **ASUS plug-in layout.** AiMesh nodes now have a single button and larger type, with no instruction text.
 - **AiMesh nodes are tracked by their MAC address**, so a node that gets a new IP address is found again by itself.
+- **Plex now playing** matches Plex's own wording, counts streams once, and shows who watches most.
+- **The local AI server** can use the key you already stored, and has a **Local only** switch.
+- **A machine that needs a restart is never shown as "Up to date"**, and a server that is only waiting on slow disks no longer raises a processor alert. A new **Waiting on disk** alert says so in plain words.
+- **Every change is now tested by a clean pipeline that blocks it from merging if a test fails**, so a broken build does not reach a release.
 ### Fixed
 - **A vault command that stopped early no longer crashes HyperProx.** If the helper that talks to the vault quit before it had read everything, the whole service could go down; it now reports an ordinary error instead.
 
