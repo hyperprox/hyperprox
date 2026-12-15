@@ -116,7 +116,9 @@ sast:
 # Needs the masked, protected variable PRIVATE_NAME_PATTERNS; fails closed on protected branches without it.
 private-names:
   extends: .security
-  script: bash scripts/ci-private-names.sh
+  script:
+    - bash scripts/test-ci-private-names.sh
+    - bash scripts/ci-private-names.sh
 
 # Warms the pnpm store once per lockfile; every other job pulls it and installs from it in seconds.
 install:

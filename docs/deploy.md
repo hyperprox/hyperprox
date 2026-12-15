@@ -89,3 +89,6 @@ Four checks run on every pipeline, next to the type checks. Each one blocks the 
 
 The scripts live in `scripts/ci-*.sh` and run the same way on a laptop: `bash scripts/ci-secrets.sh`, and so on.
 Tool downloads (gitleaks, semgrep) are pinned, checksummed where the source publishes one, and cached in `.ci-tools/`.
+
+A merge request from an unprotected branch does not receive the protected variable, so private-names is skipped there and
+runs when the change lands on a protected branch.

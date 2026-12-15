@@ -11,6 +11,8 @@
 #
 # .private-names-allow lists hits that are legitimately generic, one per line: <path-glob> <TAB> <reason>.
 # A path listed there is skipped for file contents only; its reason is required.
+# A merge request from an unprotected branch does not receive the variable, so it is skipped there and checked
+# when the change lands on a protected branch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -39,53 +41,52 @@ done < "$work/patterns"
 
 fail=0
 
-# Files: everything tracked, binary files skipped. Allow-listed paths are removed from the list.
-git ls-files -z > "$work/files0"
+# Allow-listed paths become git pathspec excludes, for file contents only.
+excludes=()
 if [ -f .private-names-allow ]; then
   while IFS=$'\t' read -r glob reason; do
     case "$glob" in ''|'#'*) continue ;; esac
     [ -n "${reason:-}" ] || { echo "private-names: .private-names-allow entry '$glob' has no reason."; exit 1; }
-    printf '%s\n' "$glob" >> "$work/allow"
+    excludes+=(":(exclude,glob)$glob")
   done < .private-names-allow
 fi
-: > "$work/files"
-while IFS= read -r -d '' f; do
-  [ -f "$f" ] || continue
-  skip=0
-  if [ -s "$work/allow" ]; then
-    while IFS= read -r g; do
-      # shellcheck disable=SC2254
-      case "$f" in $g) skip=1; break ;; esac
-    done < "$work/allow"
-  fi
-  [ "$skip" = 1 ] || printf '%s\0' "$f" >> "$work/files"
-done < "$work/files0"
 
-if [ -s "$work/files" ]; then
-  if xargs -0 grep -I -i -n -E -f "$work/patterns" -- < "$work/files" > "$work/hits" 2>/dev/null; then
-    echo "private-names: private identifiers found in files (path:line, first 120 characters):"
-    cut -c1-120 "$work/hits" | head -50
-    echo "($(wc -l < "$work/hits") matching lines in total)"
-    fail=1
-  fi
-fi
+# Only paths and line numbers are printed, never the matched text. grep exit codes: 0 = found, 1 = none, else an error.
 
-# Path names themselves.
-if git ls-files | grep -i -E -f "$work/patterns" > "$work/pathhits"; then
-  echo "private-names: private identifiers found in file names:"
-  head -20 "$work/pathhits"
-  fail=1
-fi
+# File contents (tracked files, binary skipped). One git grep, so no batching can hide a hit.
+rc=0
+git grep -I -i -n -E -f "$work/patterns" -- . "${excludes[@]}" > "$work/hits" 2>/dev/null || rc=$?
+case "$rc" in
+  0) echo "private-names: private identifiers found in files (path:line):"
+     sed 's/^\([^:]*:[0-9]*\):.*/\1/' "$work/hits" | head -50
+     echo "($(wc -l < "$work/hits") matching lines in total)"
+     fail=1 ;;
+  1) ;;
+  *) echo "private-names: the file search failed (exit $rc); failing closed."; fail=1 ;;
+esac
 
-# Commit messages the branch adds.
+# File names.
+rc=0
+git ls-files | grep -i -E -f "$work/patterns" > "$work/pathhits" || rc=$?
+case "$rc" in
+  0) echo "private-names: private identifiers found in file names:"; head -20 "$work/pathhits"; fail=1 ;;
+  1) ;;
+  *) echo "private-names: the file-name search failed (exit $rc); failing closed."; fail=1 ;;
+esac
+
+# Commit messages the branch adds: only the short SHA is printed.
 . scripts/ci-range.sh
 if [ -n "$CI_BASE" ]; then
-  git log --format='commit %h%n%B' "$CI_BASE..HEAD" > "$work/msgs"
-  if grep -i -n -E -f "$work/patterns" "$work/msgs" > "$work/msghits"; then
-    echo "private-names: private identifiers found in commit messages (message-log line, first 120 characters):"
-    cut -c1-120 "$work/msghits" | head -20
-    fail=1
-  fi
+  git rev-list "$CI_BASE..HEAD" > "$work/shas"
+  while read -r sha; do
+    rc=0
+    git log -1 --format=%B "$sha" | grep -q -i -E -f "$work/patterns" || rc=$?
+    case "$rc" in
+      0) echo "private-names: private identifier in the message of commit $(git rev-parse --short "$sha")"; fail=1 ;;
+      1) ;;
+      *) echo "private-names: the commit-message search failed (exit $rc); failing closed."; fail=1 ;;
+    esac
+  done < "$work/shas"
 else
   echo "private-names: no earlier commit to compare against; commit-message check skipped"
 fi
