@@ -511,3 +511,17 @@ test("preview route: a container that does not finish gets its reason and exit c
   assert.match(r2.body, /CrowdSec did not answer: ssh to the node timed out/)
   const o = await a.f.inject({ method: 'GET', url: `${P}/install/options` }); assert.match(o.body, /"hyperproxAddress":"192\.0\.2\.51"/)
 })
+
+test("inspection: a failed push is reported plainly, not as missing tools", () => {
+  assert.throws(() => parseInspect("can only push files to a running CT", 255), (e: Error) => /could not run the look inside the container: can only push files to a running CT/.test(e.message) && !/POSIX/.test(e.message))
+  assert.throws(() => parseInspect("", 255), /it gave no reason/)
+  assert.throws(() => parseInspect("CSX1 os debian 13\nCSX1 nginx yes", 1), /stopped after/)
+})
+
+test("liveNodeOf: the node the container is on now wins over the recorded one", async () => {
+  const { liveNodeOf } = await import("../src/lib/site-metrics/collector")
+  const res = [{ type: "lxc", vmid: 426, node: "nodeb" }, { type: "qemu", vmid: 500, node: "nodec" }]
+  assert.equal(liveNodeOf(res, 426, "nodea"), "nodeb")
+  assert.equal(liveNodeOf(res, 500, "nodea"), "nodea")
+  assert.equal(liveNodeOf(null, 426, "nodea"), "nodea")
+})

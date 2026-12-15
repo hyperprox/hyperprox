@@ -105,6 +105,7 @@ import { haRoutes }               from './routes/ha'
 import { placementRoutes }        from './routes/placement'
 import { notifyRoutes }           from './routes/notify'
 import { vaultSettingsRoutes }   from './routes/vault-settings'
+import { monitoringHistoryRoutes } from './routes/monitoring-history'
 import { loadIdleLock }          from './lib/vault/idle-setting'
 import { remoteRoutes }           from './routes/remote'
 import { vpnRoutes }              from './routes/vpn'
@@ -328,6 +329,7 @@ async function main() {
   await server.register(placementRoutes,      { prefix: '/api/placement' })
   await server.register(notifyRoutes,         { prefix: '/api/settings/notifications' })
   await server.register(vaultSettingsRoutes,  { prefix: '/api/settings/vault' })
+  await server.register(monitoringHistoryRoutes, { prefix: '/api/settings/monitoring-history' })
   await server.register(remoteRoutes,         { prefix: '/api/remote' })
   await server.register(vpnRoutes,            { prefix: '/api/vpn' })
   await server.register(wsRoutes,             { prefix: '/ws' })

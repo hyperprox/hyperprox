@@ -1199,6 +1199,8 @@ export interface GuestView {
   vmid: number; node: string; type: 'lxc' | 'qemu'; name: string; status: string
   /** The RAM the guest may use, as configured. */
   maxmemMb?: number
+  /** Its own CPU use, 0..1 of its own cores, as PVE reports it (a stopped guest has none). */
+  cpu?: number
   config: Record<string, unknown> | null
 }
 
@@ -1397,6 +1399,7 @@ export async function readCluster(
   const guests: GuestView[] = await mapLimit(guestRows, 8, async (r: any) => ({
     vmid: Number(r.vmid), node: String(r.node), type: r.type, name: String(r.name ?? ''), status: String(r.status ?? ''),
     maxmemMb: Math.round(Number(r.maxmem ?? 0) / 1048576),
+    cpu: typeof r.cpu === 'number' ? r.cpu : undefined,
     config: await soft(`config:${Number(r.vmid)}`, client.fetchStrict<Record<string, unknown>>(`/nodes/${enc(r.node)}/${r.type}/${Number(r.vmid)}/config`)),
   }))
 

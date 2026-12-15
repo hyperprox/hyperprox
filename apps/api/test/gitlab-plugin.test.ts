@@ -58,6 +58,28 @@ test("join: by the address a guest holds first, then by name; otherwise unplaced
   assert.equal(joinRunner({ name: 'laptop', ip: '203.0.113.9' }, READINGS), null)
 })
 
+test("join: a remote tag pins the runner to that remote, so a name that matches a home guest never places it at home", () => {
+  assert.deepEqual(joinRunner({ name: 'build-b-remote', ip: null, tags: ['hyperprox', 'remote-cabin'] }, READINGS), { cluster: 'cabin', node: null, vmid: null }, 'home guest build-b is in the name, but the tag says Cabin Lab')
+  assert.deepEqual(joinRunner({ name: 'x', ip: '192.0.2.22', tags: ['remote-cabin'] }, READINGS), { cluster: 'cabin', node: null, vmid: null }, 'a home address is not matched either')
+  assert.deepEqual(joinRunner({ name: 'x', ip: '198.51.100.7', tags: ['remote-cabin'] }, READINGS), { cluster: 'cabin', node: 'cabin-1', vmid: 201 })
+  assert.equal(joinRunner({ name: 'build-b', ip: null, tags: ['remote-gone'] }, READINGS), null, 'a remote that is no longer known is elsewhere, not home')
+  assert.equal(joinRunner({ name: 'cabin-runner', ip: null, tags: ['home'] }, READINGS), null, 'a home tag never matches a remote guest')
+})
+
+test("overview: a remote runner whose node is unknown gets its own remote card with no node load; an unknown runner is unplaced", async () => {
+  const g = fakeGitlab()
+  const get = g.get.bind(g)
+  g.get = async p => (p === '/api/v4/runners/all?per_page=40' ? [{ id: 5 }, { id: 4 }] : p === '/api/v4/runners/5' ? { id: 5, description: 'runner-build-b', ip_address: '203.0.113.50', online: true, tag_list: ['hyperprox', 'remote-cabin', 'slots-2'] } : p.startsWith('/api/v4/runners/5/') ? [] : get(p))
+  const o = await readOverview(g, READINGS, { actionsAllowed: true, now: NOW })
+  assert.deepEqual(o.clusters.find(c => c.id === 'home')!.nodes, [], 'nothing lands on a home node')
+  const cabin = o.clusters.find(c => c.id === 'cabin')!
+  assert.deepEqual(cabin.nodes.map(n => [n.node, n.remote, n.clusterName, n.nodeKnown, n.cpu, n.ram]), [['Cabin Lab', true, 'Cabin Lab', false, null, null]])
+  assert.deepEqual(cabin.nodes[0].runners[0].remote, { id: 'cabin', name: 'Cabin Lab' })
+  assert.deepEqual(o.unplaced.map(r => r.name), ['lonely'])
+  assert.equal(o.hero.busiest, null, 'a card with no known node is never the busiest node')
+})
+
+
 function fakeGitlab(): GitlabClient & { calls: string[] } {
   const calls: string[] = []
   const runners = [
@@ -386,4 +408,63 @@ test("a manual job is started by play-job: audited first, then POSTed; asks in w
   assert.deepEqual(events, ['audit gitlab.play-job', 'POST /api/v4/projects/7/jobs/12/play']); assert.match(r.message, /deploy was started/)
   await assert.rejects(() => runAction({ action: 'play-job', project: 7, job: 12 }, 'a@example.com', { client: c, audit, actionsAllowed: false }), (e: any) => e.code === 'actions_off')
   assert.throws(() => parseAction({ action: 'play-job', project: 'x', job: 1 }))
+})
+
+test('installScript accepts the routable runner token GitLab 18+ returns (dots)', () => {
+  const tok = ['glrt', 'FAKE_FOR_TEST.01.NOT_REAL'].join('-')
+  assert.match(installScript({ url: 'http://gitlab.example.lan', token: tok, concurrency: 2, name: 'runner-x' }), /--token 'glrt-FAKE_FOR_TEST\.01\.NOT_REAL'/)
+  assert.throws(() => installScript({ url: 'http://gitlab.example.lan', token: "glrt-abc';id;'.01", concurrency: 2, name: 'runner-x' }))
+})
+
+// ── a remote runner is read only through its own cluster's client ───────────
+test("readOne reads the client it is given, so a remote's node and guest never come from the home cluster", async () => {
+  const { readOne } = await import("../src/lib/gitlab/cluster")
+  const asked: string[] = []
+  const client: any = {
+    fetchStrict: async (path: string) => {
+      asked.push(path)
+      if (path === '/nodes') return [{ node: 'cabin-1', status: 'online', maxcpu: 4, cpu: 0.25, maxmem: 8e9, mem: 2e9, maxdisk: 1e11, disk: 1e10 }]
+      if (path.startsWith('/cluster/resources')) return [{ type: 'lxc', vmid: 102, node: 'cabin-1', name: 'cabin-ci', status: 'running' }]
+      if (path.endsWith('/interfaces')) return [{ name: 'eth0', inet: '198.51.100.9/24' }]
+      return []
+    },
+  }
+  const r = await readOne(client)
+  assert.deepEqual(r.nodes.map(n => n.node), ['cabin-1'])
+  assert.deepEqual(r.guests.map(g => [g.vmid, g.node, g.name]), [[102, 'cabin-1', 'cabin-ci']])
+  assert.ok(asked.includes('/nodes'))
+})
+
+test("readClusters: each remote is read inside its own context, and a runner tagged remote lands on that remote's guest only", async () => {
+  const { readClusters } = await import("../src/lib/gitlab/cluster")
+  const ran: string[] = []
+  const rs = await readClusters({
+    list: (() => [{ id: 'home', name: 'Home', kind: 'home' }, { id: 'cabin', name: 'Cabin Lab', kind: 'remote' }]) as any,
+    run: ((id: string, fn: () => unknown) => { ran.push(id); return fn() }) as any,
+    read: (async () => ({ nodes: [], guests: [] })) as any,
+  })
+  assert.deepEqual(ran, ['cabin'])
+  assert.deepEqual(rs.map(x => [x.id, x.remote, x.readable]), [['home', false, true], ['cabin', true, true]])
+  const two: ClusterReading[] = [
+    { id: 'home', name: 'Home', remote: false, readable: true, nodes: [{ node: 'node-a', online: true, cpu: 0.4, ram: 0.5 }], guests: [{ vmid: 130, node: 'node-a', name: 'proxy', addresses: ['192.0.2.30'] }] },
+    { id: 'cabin', name: 'Cabin Lab', remote: true, readable: true, nodes: [{ node: 'cabin-1', online: true, cpu: 0.2, ram: 0.4 }], guests: [{ vmid: 102, node: 'cabin-1', name: 'cabin-ci', addresses: ['198.51.100.9'] }] },
+  ]
+  assert.deepEqual(joinRunner({ name: 'runner on proxy', ip: '198.51.100.9', tags: ['remote-cabin'] }, two), { cluster: 'cabin', node: 'cabin-1', vmid: 102 })
+  assert.deepEqual(joinRunner({ name: 'runner on proxy', ip: '192.0.2.30', tags: ['remote-cabin'] }, two), { cluster: 'cabin', node: null, vmid: null })
+})
+
+// ── the network map's small extra fields ─────────────────────────────────────
+test("overview: the map gets each node's cores and memory, the runner's own CPU from its own guest, and the queued jobs with their labels", async () => {
+  const rd: ClusterReading[] = [
+    { ...READINGS[0], nodes: READINGS[0].nodes.map(n => ({ ...n, cores: 8, memMb: 16384 })), guests: READINGS[0].guests.map(g => ({ ...g, cpu: g.vmid === 101 ? 0.62 : 0.1 })) },
+    { ...READINGS[1], nodes: [{ ...READINGS[1].nodes[0], cores: 4, memMb: 8192 }], guests: [{ ...READINGS[1].guests[0], vmid: 101, name: 'cabin-runner', cpu: 0.9 }] },
+  ]
+  const o = await readOverview(fakeGitlab(), rd, { actionsAllowed: true, now: NOW })
+  const a = o.clusters.find(c => c.id === 'home')!.nodes[0]
+  assert.equal(a.cores, 8); assert.equal(a.memMb, 16384); assert.equal(a.runners[0].cpu, 0.62)
+  const cab = o.clusters.find(c => c.id === 'cabin')!.nodes[0]
+  assert.equal(cab.cores, 4)
+  assert.equal(cab.runners[0].cpu, 0.9, "a remote runner's CPU comes from the remote's guest 101, not the home cluster's guest 101")
+  assert.equal(o.queued.length, o.hero.queue); assert.ok(o.queued.every(j => Array.isArray(j.tags) && typeof j.name === 'string'))
+  assert.ok(o.queued.length >= 1)
 })

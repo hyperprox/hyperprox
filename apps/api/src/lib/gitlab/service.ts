@@ -43,13 +43,21 @@ export interface RunnerView {
   machines: number
   offlineMin: number | null; pausedNote: string | null
   /** Where it runs: cluster id, node and guest, when its address or name matched one. */
-  where: { cluster: string; node: string; vmid: number | null } | null
+  where: { cluster: string; node: string | null; vmid: number | null } | null
+  /** The remote cluster a `remote-<id>` tag names (id and display name), else null. Never set for a home runner. */
+  remote: { id: string; name: string } | null
+  /** The runner's own guest CPU use (0..1), when its guest was found; null when not known. */
+  cpu: number | null
 }
-export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: RunnerView[] }
+/** `node` is the cluster's own name when `nodeKnown` is false (a remote runner whose node could not be found). */
+export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; cores: number | null; memMb: number | null; runners: RunnerView[]; remote: boolean; clusterName: string; nodeKnown: boolean }
 export interface ClusterGroup { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
 export interface Hero { running: number; slots: number | null; queueByProject: Array<{ project: string; count: number }>; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number | null } | null }
+/** A job waiting in GitLab's queue, with the labels (tags) a runner must carry to take it. */
+export interface QueuedJob { id: number; name: string; project: string; tags: string[]; ageSec: number }
 export interface Overview {
   hero: Hero
+  queued: QueuedJob[]
   clusters: ClusterGroup[]
   unplaced: RunnerView[]
   projects: ProjectView[]
@@ -60,17 +68,28 @@ export interface Overview {
 // ── Where a runner runs: one cluster's nodes and guests, read by the caller ─
 export interface ClusterReading {
   id: string; name: string; remote: boolean; readable: boolean
-  nodes: Array<{ node: string; online: boolean; cpu: number | null; ram: number | null }>
-  guests: Array<{ vmid: number; node: string; name: string; addresses: string[] }>
+  nodes: Array<{ node: string; online: boolean; cpu: number | null; ram: number | null; cores?: number | null; memMb?: number | null }>
+  guests: Array<{ vmid: number; node: string; name: string; addresses: string[]; cpu?: number | null }>
 }
 
 const int = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : d)
 const str = (v: unknown, max = 120) => (typeof v === 'string' ? v.slice(0, max) : '')
 export const STUCK_MIN = 15
 
-/** Match a runner to a guest: its address is one the guest holds, else its name or description contains the guest's name. */
-export function joinRunner(r: { name: string; ip: string | null; ips?: string[] }, readings: ClusterReading[]): RunnerView['where'] {
+/** The cluster id a `remote-<id>` tag names (HyperProx puts it on a runner it deploys to a remote cluster), else null. */
+export function remoteIdOf(tags: string[] | undefined): string | null {
+  for (const t of tags ?? []) { const m = /^remote-([a-z0-9_-]{1,40})$/.exec(t.toLowerCase()); if (m) return m[1] }
+  return null
+}
+
+/** Match a runner to a guest: its address is one the guest holds, else its name or description contains the guest's name.
+ *  A `remote-<id>` tag pins the runner to that cluster only: it is never matched against another cluster's guests, and if
+ *  the guest is not found it still belongs to that remote, node unknown. A `home` tag pins it to the home cluster. */
+export function joinRunner(r: { name: string; ip: string | null; ips?: string[]; tags?: string[] }, all: ClusterReading[]): RunnerView['where'] {
   const name = r.name.toLowerCase()
+  const rid = remoteIdOf(r.tags)
+  const readings = rid ? all.filter(c => c.remote && c.id.toLowerCase() === rid) : (r.tags ?? []).includes('home') ? all.filter(c => !c.remote) : all
+  if (rid && !readings.length) return null
   for (const c of readings) {
     for (const ip of [r.ip, ...(r.ips ?? [])]) if (ip) { const g = c.guests.find(g => g.addresses.includes(ip)); if (g) return { cluster: c.id, node: g.node, vmid: g.vmid } }
   }
@@ -78,7 +97,14 @@ export function joinRunner(r: { name: string; ip: string | null; ips?: string[] 
     const g = c.guests.filter(g => g.name.length >= 3 && name.includes(g.name.toLowerCase())).sort((a, b) => b.name.length - a.name.length)[0]
     if (g) return { cluster: c.id, node: g.node, vmid: g.vmid }
   }
-  return null
+  return rid ? { cluster: readings[0].id, node: null, vmid: null } : null
+}
+
+function remoteOf(tags: string[], readings: ClusterReading[]): RunnerView['remote'] {
+  const rid = remoteIdOf(tags)
+  if (!rid) return null
+  const c = readings.find(x => x.remote && x.id.toLowerCase() === rid)
+  return { id: c?.id ?? rid, name: c?.name ?? 'a remote cluster' }
 }
 
 export function runnerState(raw: any): RunnerState {
@@ -190,12 +216,16 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
       id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running), jobs: (Array.isArray(jobs) ? jobs : []).slice(0, 20).map(j => runnerJobOf(j, now)), machines: Array.isArray(managers) ? managers.length : 0,
       offlineMin: state === 'offline' && contact !== null ? Math.round(contact / 60) : null,
       pausedNote: state === 'paused' ? 'Paused: running jobs finish, no new ones start' : null,
-      where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean) }, readings),
+      where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean), tags }, readings),
+      remote: remoteOf(tags, readings),
+      cpu: null,
     }
   })
+  // The runner's own CPU: the guest it was matched to, read from the cluster it was matched in (a remote's guest from that remote's reading only).
+  for (const r of runners) if (r.where?.vmid != null) r.cpu = readings.find(x => x.id === r.where!.cluster)?.guests.find(g => g.vmid === r.where!.vmid)?.cpu ?? null
 
   const projects: ProjectView[] = []
-  const pendingAll: Array<{ tags: string[]; ageSec: number; project: string }> = []
+  const pendingAll: Array<{ id: number; name: string; tags: string[]; ageSec: number; project: string }> = []
   const queued: number[] = []
   let failed24 = 0, jobs24 = 0
   const dayAgo = now - 24 * 3600_000
@@ -210,7 +240,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
       for (const j of js) {
         const created = Date.parse(j?.created_at)
         if (Number.isFinite(created) && created >= dayAgo) { if (jobStateOf(j.status) !== 'skipped' && jobStateOf(j.status) !== 'manual') jobs24++; if (j.status === 'failed') failed24++ }
-        if (jobStateOf(j.status) === 'pending') pendingAll.push({ tags: Array.isArray(j.tag_list) ? j.tag_list : [], ageSec: secs(j.created_at, now) ?? 0, project: str(p.path ?? p.name, 80) })
+        if (jobStateOf(j.status) === 'pending') pendingAll.push({ id: int(j.id), name: str(j.name, 60), tags: (Array.isArray(j.tag_list) ? j.tag_list : []).filter((t: unknown) => typeof t === 'string').slice(0, 12), ageSec: secs(j.created_at, now) ?? 0, project: str(p.path ?? p.name, 80) })
         else if (Number.isFinite(j?.queued_duration) && created >= dayAgo) queued.push(Math.round(j.queued_duration))
       }
     }
@@ -235,19 +265,22 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
   for (const r of runners) {
     const g = r.where ? clusters.find(c2 => c2.id === r.where!.cluster) : null
     if (!r.where || !g) { unplaced.push(r); continue }
-    let tile = g.nodes.find(n => n.node === r.where!.node)
+    const nodeKnown = r.where.node !== null
+    const key = r.where.node ?? g.name
+    let tile = g.nodes.find(n => n.node === key && n.nodeKnown === nodeKnown)
     if (!tile) {
-      const rd = readings.find(x => x.id === g.id)!.nodes.find(n => n.node === r.where!.node)
-      tile = { cluster: g.id, node: r.where.node, online: rd?.online ?? false, cpu: rd?.cpu ?? null, ram: rd?.ram ?? null, runners: [] }
+      const rd = nodeKnown ? readings.find(x => x.id === g.id)!.nodes.find(n => n.node === key) : undefined
+      tile = { cluster: g.id, node: key, online: nodeKnown ? rd?.online ?? false : g.readable, cpu: rd?.cpu ?? null, ram: rd?.ram ?? null, cores: rd?.cores ?? null, memMb: rd?.memMb ?? null, runners: [], remote: g.remote, clusterName: g.name, nodeKnown }
       g.nodes.push(tile)
     }
     tile.runners.push(r)
   }
   for (const g of clusters) g.nodes.sort((a, b) => a.node.localeCompare(b.node))
-  const tiles = clusters.flatMap(g => g.nodes)
+  const tiles = clusters.flatMap(g => g.nodes).filter(n => n.nodeKnown)
   const busiest = tiles.length ? [...tiles].sort((a, b) => (b.cpu ?? -1) - (a.cpu ?? -1))[0] : null
 
   return {
+    queued: pendingAll.slice().sort((a, b) => b.ageSec - a.ageSec).slice(0, 40).map(j => ({ id: j.id, name: j.name, project: j.project, tags: j.tags, ageSec: j.ageSec })),
     hero: {
       running: runners.reduce((n, r) => n + r.running, 0), slots: live.some(r => r.slots === null) ? null : live.reduce((n, r) => n + (r.slots ?? 0), 0), queueByProject: queueByProject(pendingAll), runners: runners.length,
       queue: pendingAll.length, waitingForTag, medianWaitSec: median(waits),

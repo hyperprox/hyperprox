@@ -39,6 +39,12 @@ scrape_configs:
         target_label: instance
       - source_labels: [node]
         target_label: node
+    # node_systemd_unit_state is one series per unit per state (active, inactive, failed ...), mostly constant
+    # noise. Nothing in HyperProx reads it; keep only the failed state, which is what a failed-unit alert needs.
+    metric_relabel_configs:
+      - source_labels: [__name__, state]
+        regex: node_systemd_unit_state;(active|activating|deactivating|inactive)
+        action: drop
 
   - job_name: pve
     metrics_path: /pve
