@@ -140,7 +140,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
         const r = await run(site, inspectScript(), 64 * 1024)
         if (r.code === -2) return sendRefusal(reply, 502, 'inspect_too_long', 'The container printed far more than expected while HyperProx looked inside it, so the look was stopped.')
         let seen: ReturnType<typeof parseInspect>
-        try { seen = parseInspect(r.output) } catch (e) {
+        try { seen = parseInspect(r.output, r.code ?? 0) } catch (e) {
           return sendRefusal(reply, 502, 'inspect_failed', `${(e as Error).message}${r.code ? ` (the shell exited with code ${r.code})` : ''}`)
         }
         const plan = planInstall(seen, { proxyAddress: proxy, hyperproxAddress: mine ?? ownAddress() })

@@ -57,7 +57,7 @@ export interface Inspection {
   ours: boolean
 }
 
-export function parseInspect(out: string): Inspection {
+export function parseInspect(out: string, code = 0): Inspection {
   const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false }
   let ended = false
   for (const raw of out.split('\n')) {
@@ -77,6 +77,11 @@ export function parseInspect(out: string): Inspection {
   }
   if (!ended) {
     const last = out.split('\n').map(x => x.replace(/\r$/, '').trim()).filter(Boolean).pop()
+    // Nothing of ours came back and the command failed: that is the node, the transport or the push, not missing tools.
+    if (code && !out.split('\n').some(x => x.startsWith('CSX1 '))) {
+      const real = last ? last.replace(/[^\x20-\x7e]/g, '').slice(0, 160) : 'it gave no reason'
+      throw new Error(`HyperProx could not run the look inside the container: ${real}`)
+    }
     const why = !last ? 'The container printed nothing' : last.startsWith('CSX1 ') ? `The container stopped after "${last.slice(5, 40)}"` : `The container said: ${last.replace(/[^\x20-\x7e]/g, '').slice(0, 120)}`
     throw new Error(`The look inside the container did not finish. ${why}. HyperProx needs a POSIX shell, sed and grep there.`)
   }
