@@ -88,6 +88,7 @@ import { catalogueRoutes } from './routes/catalogue'
 import { mediaFolderRoutes } from "./routes/media-folders"
 import { startProbes as startAppChecks } from './lib/catalogue-standard/monitor'
 import { siteRoutes } from './routes/sites'
+import { siteUpdateRoutes } from './routes/site-updates'
 // Site metrics (lib/site-metrics): routes under /api/site-metrics and the five-minute collector.
 import { registerSiteMetrics } from './lib/site-metrics'
 import { setWizardStore, PrismaWizardStore } from './lib/catalogue-store'
@@ -304,6 +305,18 @@ async function main() {
   await server.register(catalogueRoutes,      { prefix: '/api/catalogue' })
   await server.register(mediaFolderRoutes(),   { prefix: "/api/catalogue" })
   await server.register(siteRoutes,           { prefix: '/api/sites' })
+  await server.register(siteUpdateRoutes,    { prefix: '/api/sites' })
+  // The optional weekly window for website updates (off per site until set): one pass a minute, never overlapping a pass.
+  if (process.env.SITE_UPDATES !== 'off') {
+    let ticking = false
+    const t = setInterval(() => {
+      if (ticking) return
+      ticking = true
+      void import('./lib/site-updates/real').then(async ({ realServiceDeps }) => (await import('./lib/site-updates/service')).tick(realServiceDeps(m => server.log.warn(m))))
+        .catch(e => server.log.warn(`[site-updates] ${e.message}`)).finally(() => { ticking = false })
+    }, 60_000)
+    t.unref?.(); server.addHook('onClose', async () => clearInterval(t))
+  }
   await registerSiteMetrics(server)
   // The Catalogue standard's app checks (one minute each), published as hyperprox_app_up for Prometheus.
   if (process.env.SITE_METRICS !== 'off') { const stop = startAppChecks(m => server.log.info(m)); server.addHook('onClose', async () => stop()) }

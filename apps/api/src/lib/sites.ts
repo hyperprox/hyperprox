@@ -495,7 +495,7 @@ export const isWordPressSite = (s: Pick<SiteRecord, 'recipeId'>) => s.recipeId =
  * The shell every WordPress script starts with: finds the install (the recipe's folder first, else the first wp-config.php
  * under the usual web roots), runs WP-CLI as the user who owns it, and says plainly when there is none. Nothing is written.
  */
-const WP_PRELUDE = [
+export const WP_PRELUDE = [
   'set -e',
   'P=/var/www/wordpress',
   '[ -f "$P/wp-config.php" ] || P=$(find /var/www /srv /home -maxdepth 5 -name wp-config.php -printf \'%h\\n\' 2>/dev/null | head -n 1)',

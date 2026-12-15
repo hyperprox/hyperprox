@@ -320,6 +320,8 @@ const RULES: Rule[] = [
     return `Set up guest ${m[1]}: ${what[str(body?.point, 20)] ?? 'bring it up to the Catalogue standard'}?`
   }],
   ['PUT', /^\/api\/catalogue\/wizard\/naming$/, () => 'Save the naming and address settings? Every new guest follows them.'],
+  ['POST', /^\/api\/sites\/[^/]+\/updates\/run$/, (_m, _p, b) => `Update this website (${b?.mode === 'all' ? 'every available update' : 'minor and security updates only'})? A snapshot of its container is taken first. If the site no longer answers afterwards, or a new PHP fatal error appears, it is rolled back automatically.`],
+  ['POST', /^\/api\/sites\/[^/]+\/updates\/rollback$/, () => "Roll this website's container back to the snapshot taken before its last update? Anything changed on the site since then is lost."],
   ['POST', /^\/api\/sites\/[^/]+\/delete$/, () => 'Delete this website? Its DNS, proxy hosts and anything else you chose go with it.'],
   // ── Plug-ins ──
   ['POST', /^\/api\/plugins\/home-assistant\/instances\/[^/]+\/secure-actions$/, (_m, _p, b) =>

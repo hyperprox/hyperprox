@@ -171,7 +171,7 @@ const SETUP_CHECKLIST = /^\/api\/setup-checklist(\/|$)/
 // The one-time WordPress admin sign-in is a login, so it also needs the master password re-entered.
 const SITES = /^\/api\/sites(\/|$)/
 // Deleting a site removes DNS, proxy hosts and possibly its container: re-confirmed too (the preview is not).
-const SITES_RECONFIRM = /^\/api\/sites\/[^/]+\/(admin-login|delete)$/
+const SITES_RECONFIRM = /^\/api\/sites\/[^/]+\/(admin-login|delete|updates\/(run|rollback))$/
 // Site metrics (routes/site-metrics.ts). Reads are viewer here and trimmed by the route (totals only below
 // operator); the adopt reads map containers, so they are admin. Adopting or forgetting a site and changing its
 // nginx log format are also confirmed on the page.

@@ -25,6 +25,7 @@ import { NewSiteWizard, type SiteRecipe } from '@/components/sites/NewSiteWizard
 import { DeleteSiteDialog } from '@/components/sites/DeleteSiteDialog'
 import { RunningInstalls } from '@/components/catalogue/RunningInstalls'
 import { GhostCard } from '@/components/sites/GhostCard'
+import { SiteUpdatesCard } from '@/components/sites/SiteUpdatesCard'
 // Site metrics: each card's visitors today and sparkline, and adopting a site HyperProx did not make.
 import { SiteSparkRow } from '@/components/sites/metrics/SiteCards'
 import { AdoptSiteDialog } from '@/components/sites/metrics/AdminTools'
@@ -252,6 +253,7 @@ export default function SitesPage() {
               {metrics[s.id] && <SiteSparkRow site={metrics[s.id]} />}
               <Tiles label={`${s.name} facts`} items={[{ label: 'Container', value: s.vmid }, { label: 'node', value: s.node }, { label: 'address', value: s.ip ?? '—' }]} />
               {s.recipeId === 'ghost' && <GhostCard siteId={s.id} name={s.name} />}
+              {s.container !== 'gone' && <SiteUpdatesCard siteId={s.id} name={s.name} />}
               <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
                 {(s.url ?? s.localUrl) && <a className={`${styles.btn} ${styles.btnPri}`} href={s.url ?? s.localUrl!} target="_blank" rel="noreferrer">Open site</a>}
                 {(s.recipeId === 'wordpress' || s.recipeId === 'adopted-wordpress') && s.adminUser && <button type="button" className={styles.btn} onClick={() => void openAdmin(s)}>Open WordPress admin</button>}
