@@ -8,9 +8,15 @@
 // =============================================================================
 
 import { fetchWithTimeout, getSettings } from '../plugin-host'
-import type { LapiClient } from './service'
+import { CrowdsecRefusal, type LapiClient } from './service'
 
 type Fetcher = typeof fetchWithTimeout
+
+// CrowdSec's Local API refuses a login whose User-Agent is not name/version (Node's own fetch sends just "node").
+const USER_AGENT = 'hyperprox/1'
+
+const refused = () => new CrowdsecRefusal('login_refused', 'CrowdSec refused HyperProx\'s login. Reconnect, or check the machine name and password in Settings.', 502)
+const answered = (status: number) => new CrowdsecRefusal('lapi_error', `CrowdSec answered with an error (HTTP ${status}).`, 502)
 
 const API = /^\/v1\/[A-Za-z0-9._~%!$&'()*+,;=:@\/?-]*$/
 
@@ -22,9 +28,9 @@ export function makeClient(baseUrl: string, machine: string, password: string, f
     return base + path
   }
   async function login(): Promise<string> {
-    const res = await fetcher(`${base}/v1/watchers/login`, { 'Content-Type': 'application/json', Accept: 'application/json' }, false, 'POST',
+    const res = await fetcher(`${base}/v1/watchers/login`, { 'User-Agent': USER_AGENT, 'Content-Type': 'application/json', Accept: 'application/json' }, false, 'POST',
       { machine_id: machine, password, scenarios: [] }, 15_000)
-    if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'CrowdSec refused the login. Check the machine name and password in the plug-in\'s settings.' : `CrowdSec returned HTTP ${res.status}`)
+    if (!res.ok) throw res.status === 401 || res.status === 403 ? refused() : answered(res.status)
     let t: unknown
     try { t = JSON.parse(await res.text())?.token } catch { t = null }
     if (typeof t !== 'string' || !t) throw new Error('CrowdSec did not return a sign-in token.')
@@ -33,9 +39,9 @@ export function makeClient(baseUrl: string, machine: string, password: string, f
   }
   async function call(method: 'GET' | 'POST' | 'DELETE', path: string, body: Record<string, unknown> | Array<Record<string, unknown>> | undefined, t: number, maxBytes: number, again = true): Promise<any> {
     const tk = token && token.until > Date.now() ? token.value : await login()
-    const res = await fetcher(url(path), { Authorization: `Bearer ${tk}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) }, false, method, body as Record<string, unknown> | undefined, t, maxBytes)
+    const res = await fetcher(url(path), { 'User-Agent': USER_AGENT, Authorization: `Bearer ${tk}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) }, false, method, body as Record<string, unknown> | undefined, t, maxBytes)
     if (res.status === 401 && again) { token = null; return call(method, path, body, t, maxBytes, false) }
-    if (!res.ok) throw new Error(`CrowdSec returned HTTP ${res.status}`)
+    if (!res.ok) throw answered(res.status)
     const text = (await res.buffer()).toString('utf8')
     if (!text.trim()) return null
     try { return JSON.parse(text) } catch { return null }

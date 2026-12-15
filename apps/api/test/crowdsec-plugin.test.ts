@@ -32,9 +32,17 @@ test("client: signs in once, the password goes in the login body only, and nothi
   assert.equal(seen.filter(s => s.url.endsWith('/login')).length, 1, 'one sign-in is reused')
   assert.equal(seen[0].body.password, PW)
   assert.equal(seen[1].headers.Authorization, 'Bearer tok-1')
+  assert.ok(seen.every(s => /^hyperprox\/\S+/.test(s.headers['User-Agent'])), 'every request, the login included, sends a name/version User-Agent')
   assert.ok(seen.slice(1).every(s => !JSON.stringify(s).includes(PW)))
   await assert.rejects(() => c.get('/v1/missing'), (e: Error) => /HTTP 404/.test(e.message) && !e.message.includes(PW))
   for (const bad of ['/etc/passwd', '//evil.example/v1/x', '/v1/../x', 'http://evil.example/v1/x']) await assert.rejects(() => c.get(bad), (e: Error) => !e.message.includes(PW), bad)
+})
+
+test("client: a 401 on login says CrowdSec refused it; other HTTP codes say it answered with an error", async () => {
+  const mk = (status: number) => makeClient('http://site.example.lan:8080', 'hyperprox', PW, (async () => ({ ok: false, status, text: async () => '', buffer: async () => Buffer.from('') })) as any)
+  await assert.rejects(() => mk(401).get('/v1/alerts'), (e: any) => e instanceof CrowdsecRefusal && /^CrowdSec refused HyperProx's login\. Reconnect, or check the machine name and password in Settings\.$/.test(e.message) && !e.message.includes(PW))
+  await assert.rejects(() => mk(403).get('/v1/alerts'), /refused HyperProx's login/)
+  await assert.rejects(() => mk(500).get('/v1/alerts'), (e: Error) => e.message === "CrowdSec answered with an error (HTTP 500).")
 })
 
 test("words: Go durations, countries and attack names", () => {
