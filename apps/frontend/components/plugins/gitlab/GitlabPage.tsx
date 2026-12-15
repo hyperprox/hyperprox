@@ -14,6 +14,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import Link from 'next/link'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
+import { IN_PAGE } from '@/lib/confirm-bus'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './gitlab.module.css'
@@ -343,7 +344,7 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
   }
   const start = async () => {
     setErr(null)
-    const r = await apiJson<{ data: { jobId: string; steps: DeployJob['steps'] } }>(`${API}/deploy`, 'POST', { node, name, ...(remoteSel ? { cluster: remoteSel.id } : {}) })
+    const r = await apiJson<{ data: { jobId: string; steps: DeployJob['steps'] } }>(`${API}/deploy`, 'POST', { node, name, ...(remoteSel ? { cluster: remoteSel.id } : {}) }, IN_PAGE)
     if (!r.ok) { setErr(r.error ?? 'Nothing was started.'); return }
     jobId.current = r.body!.data.jobId
     setJob({ id: r.body!.data.jobId, status: 'running', steps: r.body!.data.steps })
