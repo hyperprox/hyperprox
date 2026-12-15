@@ -8,14 +8,16 @@ import { LatencyLog, percentile } from '../src/lib/latency'
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
 test('cold: waits waitMs for the first read, then says pending; the read finishes and is kept', async () => {
-  let loads = 0
+  // The read only finishes when the test releases it, so "answered before the read" does not depend on how busy
+  // the machine is.
+  let loads = 0, release!: () => void
+  const gate = new Promise<void>(r => { release = r })
   const c = new StaleCache<number>({ freshMs: 1000, waitMs: 30 })
-  const slow = async () => { loads++; await sleep(120); return 7 }
-  const t0 = Date.now()
-  assert.deepEqual(await c.get('k', slow), { pending: true })
-  assert.ok(Date.now() - t0 < 100, 'answered in about waitMs, not after the 120 ms read')
+  const slow = async () => { loads++; await gate; return 7 }
+  assert.deepEqual(await c.get('k', slow), { pending: true }, 'answered after waitMs while the read is still running')
   assert.deepEqual(await c.get('k', slow), { pending: true }); assert.equal(loads, 1, 'one read at a time')
-  await sleep(150)
+  release()
+  await sleep(10)
   const r = await c.get('k', slow)
   assert.ok('value' in r && r.value === 7 && !r.stale)
 })
