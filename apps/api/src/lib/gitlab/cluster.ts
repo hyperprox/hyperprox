@@ -12,6 +12,16 @@ import { wizardView, readLiveAddresses } from '../catalogue-installer'
 import { pveFromEnv } from '../pve-env'
 import type { ClusterReading } from './service'
 
+/** What a guest's own config says it has: cores (sockets x cores for a VM), memory in MB, and whether a GPU is passed through to it. */
+export function guestFacts(g: { type: 'lxc' | 'qemu'; config: Record<string, unknown> | null; maxmemMb?: number }): { cores: number | null; memMb: number | null; gpu: boolean } {
+  const c = g.config ?? {}, num = (v: unknown) => { const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN; return Number.isFinite(n) && n > 0 ? n : null }
+  const cores = c.cores === undefined && c.sockets === undefined && c.vcpus === undefined ? null : g.type === 'qemu' ? (num(c.vcpus) ?? (num(c.cores) ?? 1) * (num(c.sockets) ?? 1)) : num(c.cores)
+  const memMb = num(c.memory) ?? num(g.maxmemMb)
+  const keys = Object.keys(c)
+  const gpu = keys.some(k => /^hostpci\d+$/.test(k)) || keys.some(k => /^dev\d+$/.test(k) && /\/dev\/(dri|nvidia|kfd)/.test(String(c[k]))) || keys.some(k => /^lxc\./.test(k) && /nvidia|\/dev\/dri|195:|226:/.test(`${k} ${String(c[k])}`))
+  return { cores, memMb, gpu }
+}
+
 const frac = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null)
 
 /** The wizard's own client is always the home cluster's, so the client of the cluster in context is passed in: a remote is read only through its own. */
@@ -20,7 +30,7 @@ export async function readOne(client: ReturnType<typeof pveFromEnv> = pveFromEnv
   const live = await readLiveAddresses(deps.client, view.guests)
   return {
     nodes: view.nodes.map(n => ({ node: n.node, online: n.online, cpu: frac(n.cpuLoad), ram: n.memTotalMb ? frac(n.memUsedMb / n.memTotalMb) : null, cores: n.cores > 0 ? n.cores : null, memMb: n.memTotalMb > 0 ? n.memTotalMb : null })),
-    guests: view.guests.map(g => ({ vmid: g.vmid, node: g.node, name: g.name, cpu: frac(g.cpu), addresses: live.seen.find(s => s.vmid === g.vmid)?.addresses ?? [] })),
+    guests: view.guests.map(g => ({ vmid: g.vmid, node: g.node, name: g.name, cpu: frac(g.cpu), addresses: live.seen.find(s => s.vmid === g.vmid)?.addresses ?? [], kind: g.type, ...guestFacts(g) })),
   }
 }
 

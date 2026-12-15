@@ -5,9 +5,9 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { assignPorts, diffRuns, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
-import type { Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
-import { NetMap } from '../components/plugins/gitlab/NetMap'
+import { crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
+import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
 
 const rj = (id: number, o: Partial<RunnerJob> = {}): RunnerJob => ({ id, name: `job-${id}`, project: { id: 3, name: 'demo-app' }, pipeline: 40 + id, ref: 'main', elapsedSec: 30, typicalSec: 90, ...o })
 const runner = (id: number, o: Partial<Runner> = {}): Runner => ({ id, name: `runner-${id}`, state: 'online', tags: ['cpu', 'slots-2'], running: 0, slots: 2, jobs: [], machines: 1, offlineMin: null, pausedNote: null, where: null, remote: null, cpu: null, ...o })
@@ -20,7 +20,8 @@ const home = (nodes: NodeTile[]): Group => ({ id: 'home', name: 'Home', remote: 
 const cabin = (nodes: NodeTile[]): Group => ({ id: 'cabin', name: 'Cabin Lab', remote: true, readable: true, nodes })
 
 test('placement: home tiles, one dot per remote, and runners with no known place under "Elsewhere"', () => {
-  const a = runner(1, { running: 1, jobs: [rj(11)], cpu: 0.5 }), b = runner(2), c = runner(3), d = runner(4), loose = runner(5, { state: 'offline' })
+  const gst = (vmid: number, cores: number | null, o: Partial<GuestFacts> = {}): GuestFacts => ({ vmid, name: `g${vmid}`, kind: 'lxc', cores, memMb: 4096, gpu: false, ...o })
+  const a = runner(1, { running: 1, jobs: [rj(11)], cpu: 0.5 }), b = runner(2), c = runner(3, { guest: gst(103, 8) }), d = runner(4, { guest: gst(104, 4) }), loose = runner(5, { state: 'offline' })
   const o = mk([home([tile('node-a', [a]), tile('node-b', [b])]),
     cabin([tile('cabin-1', [c], { cluster: 'cabin', remote: true, clusterName: 'Cabin Lab' }), tile('cabin-2', [d], { cluster: 'cabin', remote: true, clusterName: 'Cabin Lab', cores: 4, memMb: 8192 })])], [loose])
   const n = placeNodes(o)
@@ -112,4 +113,94 @@ test('the map renders without a browser: core count, nodes, a flagged job, no se
   assert.match(html, /data-node="home\/node-a"/); assert.match(html, /data-node="remote:cabin"/); assert.match(html, /data-node="elsewhere"/)
   assert.match(html, /no runner has label gpu/); assert.match(html, /HOME CLUSTER/); assert.match(html, /\+ Add runner<\/button>/); assert.match(html, /nothing has finished yet/)
   assert.doesNotMatch(html, /glpat|PRIVATE-TOKEN/)
+})
+
+const guest = (o: Partial<GuestFacts> = {}): GuestFacts => ({ vmid: 301, name: 'ci-runner', kind: 'lxc', cores: 16, memMb: 24576, gpu: false, ...o })
+const panel = (n: ReturnType<typeof placeNodes>[number]) => renderToStaticMarkup(<NodePanel n={n} clock={{ recvAt: 1, now: 1 }} canFix actionsAllowed act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+
+test('the node panel headlines the runner guest, not the Proxmox node; the node is one small line', () => {
+  const r = runner(1, { tags: ['cpu', 'slots-2', 'atlas'], guest: guest(), cpu: 0.2 })
+  const [n] = placeNodes(mk([home([tile('atlas', [r], { cores: 24, memMb: 96256 })])]))
+  assert.equal(n.cores, 16); assert.equal(n.memMb, 24576); assert.equal(n.nodeCores, 24)
+  const html = panel(n)
+  assert.match(html, /<b>16<\/b><span>cores/); assert.match(html, /<b>24 GB<\/b><span>memory/)
+  assert.doesNotMatch(html, /<b>24<\/b><span>cores/); assert.doesNotMatch(html, /<b>94 GB<\/b>/)
+  assert.equal(nodeLine(n), 'on node atlas · 24 cores · 94 GB')
+  assert.match(html, /jobs that must run on atlas/)
+  assert.equal(nodeRadius(n.cores) > nodeRadius(n.nodeCores! / 6), true)
+})
+
+test('an unmatched runner says so and never falls back to the node figures', () => {
+  const [n] = placeNodes(mk([home([tile('atlas', [runner(1)], { cores: 24, memMb: 96256 })])]))
+  assert.equal(n.cores, null)
+  const html = panel(n)
+  assert.match(html, /runner container not found/); assert.doesNotMatch(html, /<b>24<\/b>/)
+})
+
+test('the gpu label is explained, and flagged when the container has no GPU', () => {
+  const ok = labelWords('gpu', { remote: null, guest: guest({ gpu: true }) }), bad = labelWords('gpu', { remote: null, guest: guest() })
+  assert.equal(ok.says, 'has a graphics card for GPU jobs'); assert.equal(ok.warn, undefined)
+  assert.equal(bad.says, 'labelled gpu, but no GPU found in this container'); assert.equal(bad.warn, true)
+})
+
+test('names fit their node: a short name is never cut, a long one wraps or grows the node, and every node carries both figure lines', () => {
+  for (const [name, cores] of [["Dad's Server", 8], ['titan7', 16], ['n1', 2], ['Workshop Annex Server', 8]] as const) {
+    const r = nodeRadius(cores, name), f = fitName(name, r)
+    assert.ok(f.fits, name); assert.equal(f.lines.join('').replace(/ /g, '').includes('…'), false)
+    assert.equal(f.lines.join(' ').replace(/\s+/g, ' ').replace(/ /g, '') , name.toUpperCase().replace(/ /g, ''))
+  }
+  assert.deepEqual(nodeStats({ cpu: 0.03, nodeCpu: 0.15 }), ['runner 3%', 'node 15%'])
+  assert.deepEqual(nodeStats({ cpu: null, nodeCpu: null }), ['runner --', 'node --'])
+  const [n] = placeNodes(mk([home([tile('atlas', [runner(1)])])]))
+  const html = renderToStaticMarkup(<NetMap o={mk([home([tile('atlas', [runner(1)]), tile('b', [runner(2)], { cpu: null })])])} clock={{ recvAt: 1, now: 1 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  assert.equal((html.match(/data-stat="runner"/g) ?? []).length, 2); assert.equal((html.match(/data-stat="node"/g) ?? []).length, 2); void n
+  assert.match(html, /nothing waiting/); assert.match(html, /processor cores/)
+})
+
+test('ports sit evenly round the node and keep clear of the link to the core', () => {
+  const r = 50, spots = Array.from({ length: 4 }, (_, i) => portSpot(r, { dx: 100, dy: 0 }, i, 4))
+  for (const s of spots) assert.ok(Math.abs(Math.atan2(s.sa, s.ca)) < (140 * Math.PI) / 180 + 1e-6 && s.ca > -0.78)
+  assert.equal(new Set(spots.map(s => s.y.toFixed(1))).size === 4, true)
+})
+
+test('job names: short ones stay whole, long ones shrink but shards stay distinguishable', () => {
+  assert.equal(abbrevJob('typecheck-api'), 'typecheck-api'); assert.equal(abbrevJob('test-api 1/4'), 'test-api 1/4'); assert.equal(abbrevJob('screens'), 'screens')
+  const a = abbrevJob('test-api-integration 1/4'), b = abbrevJob('test-api-integration 2/4')
+  assert.ok(a.length <= 16 && b.length <= 16); assert.notEqual(a, b); assert.ok(a.endsWith(' 1/4') && b.endsWith(' 2/4'))
+  assert.equal(abbrevJob('typecheck-frontend-strict'), 'tc-fe-strict'); assert.ok(abbrevJob('a-really-long-single-word-job-name-here #3').endsWith('#3'))
+})
+
+test('missing jobs or tags never crash the map', () => {
+  const bare = { id: 9, name: 'bare', state: 'online', running: 0, slots: 1, machines: 1, offlineMin: null, pausedNote: null, where: null, remote: null } as unknown as Runner
+  const o = mk([home([tile('node-a', [bare])])], [bare], { queued: [{ id: 1, name: 'x', project: 'p', ageSec: 1 } as never] })
+  assert.equal(placeNodes(o).length, 2); assert.equal(placeNodes(o)[0].ports, 1); assert.equal(labelMismatch({ tags: ['cpu'] }, [bare]), 'no runner has label cpu')
+  assert.deepEqual(queueView(o).map(j => j.problem), [null]); assert.equal(snapshotOf(o).held.size, 0)
+  const html = renderToStaticMarkup(<NetMap o={o} clock={{ recvAt: 0, now: 0 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  assert.match(html, /data-netmap/)
+  const w = renderToStaticMarkup(<NodePanel n={placeNodes(o)[0]} clock={{ recvAt: 0, now: 0 }} canFix actionsAllowed act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  assert.match(w, /Nothing running|No runner here/)
+})
+
+test('labels flip to the left near the right edge, and are hidden when there is no room', () => {
+  const zone = { x: 0, y: 0, w: 240, h: 200 }, w = labelWidth('test-api 1/4')
+  const near = placeLabels([{ id: 'a', w, h: 15, ax: 200, ay: 100, cands: portLabelCands(w, 15, 0.9, 0), bounds: zone }], [])
+  assert.ok(near.get('a')!.x + w <= 240, 'stays inside the zone'); assert.ok(near.get('a')!.x < 200, 'flipped to the left of its port')
+  const far = placeLabels([{ id: 'a', w, h: 15, ax: 40, ay: 100, cands: portLabelCands(w, 15, 0.9, 0), bounds: zone }], [])
+  assert.ok(far.get('a')!.x > 40, 'room on the right: stays on the right')
+  // a reserved shape (the core's caption) is never overlapped, and two labels never overlap each other
+  const two = placeLabels([{ id: 'a', w, h: 15, ax: 100, ay: 100, cands: portLabelCands(w, 15, 0, 1), bounds: zone }, { id: 'b', w, h: 15, ax: 100, ay: 100, cands: portLabelCands(w, 15, 0, 1), bounds: zone }], [{ x: 90, y: 60, w: 40, h: 30 }])
+  const A = two.get('a')!, B = two.get('b')!
+  assert.ok(A && B && (A.x + A.w <= B.x || B.x + B.w <= A.x || A.y + A.h <= B.y || B.y + B.h <= A.y)); assert.ok(A.y >= 90 || A.y + A.h <= 60)
+  assert.equal(placeLabels([{ id: 'z', w, h: 15, ax: 100, ay: 100, cands: portLabelCands(w, 15, 1, 0), bounds: zone }], [{ x: 0, y: 0, w: 240, h: 200 }]).get('z'), null)
+})
+
+test('no link to the core passes over a node it does not belong to, wide or narrow, with one or two remotes', () => {
+  const names = ['node-a', 'node-b', 'node-c', 'node-d', 'node-e', 'node-f', 'node-g']
+  for (const homes of [1, 2, 3, 4, 5, 6, 7]) for (const remotes of [0, 1, 2]) for (const narrow of [false, true]) {
+    if (!remotes || (narrow && homes > 5)) continue // (a narrow map holds up to 5 home nodes clear of the remote link) // without a remote the links fan out evenly from the core; the corridor is only needed for the remote link
+    const hs = names.slice(0, homes).map((n, i) => tile(n, [runner(i + 1)]))
+    const rs = ['Cabin Lab', 'Annex Server'].slice(0, remotes).map((n, i) => ({ ...cabin([tile(`r${i}`, [runner(50 + i)], { cluster: `c${i}`, remote: true })]), id: `c${i}`, name: n }))
+    const nodes = placeNodes(mk([home(hs), ...rs])), l = layout(nodes, narrow)
+    assert.deepEqual(crossings(nodes, l), [], `${homes} home + ${remotes} remote, ${narrow ? 'narrow' : 'wide'}`)
+  }
 })

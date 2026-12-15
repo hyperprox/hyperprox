@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import s from './netmap.module.css'
 import { busyWord, duration, fixState, jobProgress, liveElapsed, pct, runnerWord, type Overview, type Runner, type RunnerJob } from './logic'
-import { assignPorts, diffRuns, labelWords, layout, nodeRadius, placeNodes, portSpot, queueView, recentFinished, snapshotOf, type NetNode, type PacketEvent, type Snapshot } from './netmap'
+import { abbrevJob, assignPorts, chord, diffRuns, fitName, labelWidth, labelWords, layout, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
 
 type Doer = (body: Record<string, unknown>) => Promise<void>
 interface Packet { id: number; name: string; kind: 'out' | 'back'; ok: boolean; d: string; ms: number; pulse: boolean }
@@ -20,7 +20,28 @@ interface Tick { id: string; name: string; ok: boolean; where: string | null; to
 type Sel = { kind: 'node'; key: string } | { kind: 'queue' } | null
 
 const PACKET_MS = 1700
-const shown = (n: string) => (n.length > 11 ? `${n.slice(0, 10)}…` : n)
+const LH = 15 // a label pill's height
+const MAX_PIPS = 8
+/** One line of a node's name. The estimate in fitName assumes a face; if the real one is wider, the line is measured and shrunk until it sits inside the circle. */
+function FitLine({ y, size, room, text }: { y: number; size: number; room: number; text: string }) {
+  const ref = useRef<SVGTextElement>(null)
+  const [k, setK] = useState(1)
+  useEffect(() => {
+    const el = ref.current; if (!el) return
+    const fit = () => { setK(1); requestAnimationFrame(() => { const w = el.getComputedTextLength?.() ?? 0; if (w > room && w > 0) setK(Math.max(0.5, room / w)) }) }
+    fit(); void document.fonts?.ready.then(fit)
+  }, [text, size, room])
+  return <text ref={ref} y={y} className={s.nm} style={{ fontSize: size * k }} data-name-line>{text}</text>
+}
+/** A label on a dark pill with a dark halo, so no link or dash ever shows through the letters. */
+function Lbl({ b, text, tip, cls }: { b: Box; text: string; tip: string; cls?: string }) {
+  return (
+    <g transform={`translate(${b.x.toFixed(1)} ${b.y.toFixed(1)})`} className={cls} data-label={text}>
+      <title>{tip}</title>
+      <rect width={b.w} height={b.h} rx={4} className={s.lbp} /><text x={5} y={b.h - 4.2} className={s.pl}>{text}</text>
+    </g>
+  )
+}
 
 export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overview; clock: { recvAt: number; now: number }; canFix: boolean; act: Doer; onDeploy: () => void; onOpen: (j: RunnerJob) => void }) {
   const wrap = useRef<HTMLDivElement>(null)
@@ -53,7 +74,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
   const assigned = useMemo(() => {
     const out = new Map<string, Map<number, number>>()
     for (const n of nodes) {
-      const ids = n.runners.flatMap(r => r.jobs.map(j => j.id)).sort((a, b) => a - b)
+      const ids = n.runners.flatMap(r => (r.jobs ?? []).map(j => j.id)).sort((a, b) => a - b)
       const a = assignPorts(perNode.current.get(n.key) ?? new Map(), ids, n.ports)
       out.set(n.key, a); perNode.current.set(n.key, a)
       for (const [id, p] of a) portMemo.current.set(id, { key: n.key, port: p })
@@ -62,9 +83,35 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
   }, [nodes])
 
   const geom = (n: NetNode) => {
-    const P = L.pos.get(n.key)!, r = nodeRadius(n.cores), dx = P.x - L.hub.x, dy = P.y - L.hub.y
+    const P = L.pos.get(n.key)!, r = nodeRadius(n.cores, n.label), dx = P.x - L.hub.x, dy = P.y - L.hub.y
     return { P, r, dx, dy, spot: (i: number) => portSpot(r, { dx, dy }, i, Math.min(n.ports, 8)) }
   }
+
+  // Where each running job's name goes: greedy among a few spots, with the core, the nodes, the ports and the captions reserved.
+  const labels = useMemo(() => {
+    const { hub: h } = L, reserved: Shape[] = [
+      { x: h.x, y: h.y, r: (L.orbit + 16) * h.k }, { x: h.x - 64 * h.k, y: h.y - 72 * h.k, w: 128 * h.k, h: 176 * h.k },
+      { x: L.home[0] + 14, y: L.home[1] + 8, w: 130, h: 26 },
+    ]
+    if (L.remote) reserved.push({ x: L.remote[0] + 14, y: L.remote[1] + 8, w: 90, h: 26 })
+    if (L.bound) reserved.push(L.bound.vert ? { x: L.bound.x - 24, y: L.vb[1] - 190, w: 26, h: 140 } : { x: 10, y: L.bound.y - 20, w: 130, h: 18 })
+    const reqs: LabelReq[] = []
+    for (const n of nodes) {
+      const g = geom(n), a = assigned.get(n.key) ?? new Map<number, number>(), k = g.P.k, cnt = Math.min(n.ports, MAX_PIPS)
+      reserved.push({ x: g.P.x, y: g.P.y, r: (g.r + 14) * k })
+      if (n.ports > MAX_PIPS) reserved.push({ x: g.P.x - 50 * k, y: g.P.y + (g.r + 38) * k, w: 100 * k, h: 16 })
+      reserved.push({ x: g.P.x - 30 * k, y: g.P.y - (g.r + 44) * k, w: 60 * k, h: 16 })
+      const zone = n.zone === 'remote' ? L.remote : L.home, bounds = zone ? { x: zone[0] + 6, y: zone[1] + 6, w: zone[2] - 12, h: zone[3] - 12 } : undefined
+      for (let i = 0; i < cnt; i++) { const sp = g.spot(i); reserved.push({ x: g.P.x + k * sp.x, y: g.P.y + k * sp.y, r: 11 * k }) }
+      const byPort = new Map<number, RunnerJob>(); for (const j of n.runners.flatMap(r2 => r2.jobs ?? [])) { const p = a.get(j.id); if (p !== undefined && p < cnt) byPort.set(p, j) }
+      for (const [i, j] of [...byPort].sort((x, y) => x[0] - y[0])) {
+        const sp = g.spot(i), text = abbrevJob(j.name), w = labelWidth(text)
+        reqs.push({ id: String(j.id), w, h: LH, ax: g.P.x + k * sp.x, ay: g.P.y + k * sp.y, cands: portLabelCands(w, LH, sp.ca, sp.sa), bounds })
+      }
+    }
+    return placeLabels(reqs, reserved)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, L, assigned])
 
   // Packets and the ticker come only from a real change between two polls.
   const prev = useRef<Snapshot | null>(null)
@@ -109,7 +156,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
 
   const hasRemote = nodes.some(n => n.zone === 'remote')
   const [W, H] = L.vb
-  const orbitN = Math.min(8, o.hero.queue)
+  const orbitN = Math.min(MAX_PIPS, o.hero.queue), more = o.hero.queue - orbitN
   const hub = L.hub
   const hex = (R: number) => [0, 1, 2, 3, 4, 5].map(i => { const a = ((-90 + 60 * i) * Math.PI) / 180; return `${(R * Math.cos(a)).toFixed(1)},${(R * Math.sin(a)).toFixed(1)}` }).join(' ')
   const el = (n: NetNode) => (n.zone === 'remote' ? '#7fb8ff' : n.zone === 'elsewhere' ? '#7d93a6' : '#2fd6e8')
@@ -119,7 +166,8 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
     <div className={`${s.wrap} ${narrow ? s.narrow : ''}`} ref={wrap} data-netmap>
       <div className={s.legend} aria-hidden="true">
         <span><i style={{ background: '#2fd6e8' }} />job going out</span><span><i style={{ background: '#4be39a' }} />passed, coming back</span>
-        <span><i style={{ background: '#ff5d6c' }} />failed, coming back</span><span><i style={{ background: '#ffb23e' }} />cannot be placed</span><span>tap a node or the queue</span>
+        <span><i style={{ background: '#ff5d6c' }} />failed, coming back</span><span><i style={{ background: '#ffb23e' }} />cannot be placed</span><span className={s.hint}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 2l9 5.2-4.1 1.2L6.6 13z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>tap a node or the queue</span>
+        <span className={s.chip}><svg viewBox="0 0 26 16" width="26" height="16" aria-hidden="true"><circle cx="6" cy="8" r="4" fill="none" stroke="currentColor" strokeWidth="1.3" /><circle cx="18" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.3" /></svg>ring size = processor cores</span>
         {hasRemote && <button type="button" className={s.add} onClick={onDeploy}>+ Add runner</button>}
       </div>
       {empty ? <p className={s.none}>No runners are registered in GitLab yet. Deploy one to get started.</p> : (
@@ -135,7 +183,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
           <text x={L.home[0] + 22} y={L.home[1] + 28} className={s.zl}>HOME CLUSTER</text>
           {L.remote && <><rect x={L.remote[0]} y={L.remote[1]} width={L.remote[2]} height={L.remote[3]} rx={22} className={s.zone} /><text x={L.remote[0] + 22} y={L.remote[1] + 28} className={s.zl}>REMOTE</text></>}
           {L.bound && (L.bound.vert
-            ? <><line x1={L.bound.x} y1={46} x2={L.bound.x} y2={694} className={s.bound} /><text transform={`translate(${L.bound.x - 10} 520) rotate(-90)`} textAnchor="middle" className={s.zs}>INTERNET / TUNNEL</text></>
+            ? <><line x1={L.bound.x} y1={30} x2={L.bound.x} y2={H - 30} className={s.bound} /><text transform={`translate(${L.bound.x - 10} ${H - 60}) rotate(-90)`} textAnchor="middle" className={s.zs}>INTERNET / TUNNEL</text></>
             : <><line x1={10} y1={L.bound.y} x2={390} y2={L.bound.y} className={s.bound} /><text x={20} y={L.bound.y - 8} className={s.zs}>INTERNET / TUNNEL</text></>)}
           {/* links */}
           {nodes.map(n => {
@@ -151,33 +199,24 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
             <text y={10} className={s.hc}>{o.hero.queue}</text>
             <text y={27} className={s.hq}>QUEUED</text>
             <text y={78} className={s.hn}>GITLAB</text>
+            <text y={95} className={s.hs}>{o.hero.queue ? `${o.hero.queue} waiting` : 'nothing waiting'}</text>
           </g>
           {/* waiting jobs orbit the core */}
           {Array.from({ length: orbitN }, (_, i) => {
             const a0 = (i * 360) / orbitN, job = queue[i], R = L.orbit
-            const label = !narrow && job ? <text x={9} y={4} className={s.pl}>{shown(job.name)}</text> : null
-            const dot = <circle r={4.2} className={`${s.pip} ${job?.problem ? s.pipAmber : ''}`} filter="url(#nm-bloom)" />
+            const dot = <circle r={4.2} className={`${s.pip} ${job?.problem ? s.pipAmber : ''}`} filter="url(#nm-bloom)">{job && <title>{job.name}</title>}</circle>
             const vars = { animationDelay: `${-(i * 60) / orbitN}s`, ['--a0' as string]: `${a0}deg`, ['--a1' as string]: `${-a0}deg` }
             return reduce
-              ? <g key={`p${i}`} transform={`translate(${hub.x} ${hub.y}) scale(${hub.k}) rotate(${a0}) translate(${R} 0) rotate(${-a0})`}>{dot}{label}</g>
-              : <g key={`p${i}`} transform={`translate(${hub.x} ${hub.y}) scale(${hub.k})`}><g className={s.orbit} style={vars}><g transform={`translate(${R} 0)`}>{dot}<g className={s.counter} style={vars}>{label}</g></g></g></g>
+              ? <g key={`p${i}`} transform={`translate(${hub.x} ${hub.y}) scale(${hub.k}) rotate(${a0}) translate(${R} 0) rotate(${-a0})`}>{dot}</g>
+              : <g key={`p${i}`} transform={`translate(${hub.x} ${hub.y}) scale(${hub.k})`}><g className={s.orbit} style={vars}><g transform={`translate(${R} 0)`}>{dot}</g></g></g>
           })}
-          {/* jobs no runner can take */}
-          {problems.slice(0, 3).map((j, i) => {
-            const x = L.amber.x, y = L.amber.y + i * 46
-            return (
-              <g key={`a${j.id}`} transform={`translate(${x} ${y})`} data-amber={j.id}>
-                <line x1={hub.x - x} y1={hub.y - y} x2={0} y2={0} className={s.amberLink} />
-                <circle r={7} className={`${s.amberRing} ${reduce ? '' : s.pulse}`} /><circle r={6} className={`${s.amberDot} ${reduce ? '' : s.breath}`} filter="url(#nm-bloom)" />
-                <text y={22} className={s.am}>{shown(j.name)}</text><text y={34} className={s.am}>{j.problem}</text>
-              </g>
-            )
-          })}
+          {more > 0 && (() => { const a = (-48 * Math.PI) / 180, R = (L.orbit + 24) * hub.k; return (
+            <g transform={`translate(${(hub.x + R * Math.cos(a)).toFixed(1)} ${(hub.y + R * Math.sin(a)).toFixed(1)})`} data-more={more}><title>{more} more waiting</title><rect x={-17} y={-8.5} width={34} height={17} rx={8.5} className={s.lbp} /><text y={3.8} className={s.more}>+{more}</text></g>) })()}
           {/* nodes */}
           {nodes.map(n => {
-            const g = geom(n), r = g.r, big = r > 45, own = n.cpu, col = el(n), on = n.runners.some(r2 => r2.state === 'online')
+            const g = geom(n), r = g.r, own = n.cpu, col = el(n), on = n.runners.some(r2 => r2.state === 'online')
             const allPaused = n.runners.length > 0 && n.runners.every(r2 => r2.state === 'paused')
-            const jobs = n.runners.flatMap(r2 => r2.jobs), a = assigned.get(n.key) ?? new Map<number, number>(), shownPorts = Math.min(n.ports, 8)
+            const jobs = n.runners.flatMap(r2 => r2.jobs ?? []), a = assigned.get(n.key) ?? new Map<number, number>(), shownPorts = Math.min(n.ports, 8)
             const byPort = new Map<number, RunnerJob>(); for (const j of jobs) { const p = a.get(j.id); if (p !== undefined) byPort.set(p, j) }
             return (
               <g key={n.key} transform={`translate(${g.P.x} ${g.P.y}) scale(${g.P.k})`} className={`${s.nd} ${sel?.kind === 'node' && sel.key === n.key ? s.sel : ''} ${!on || allPaused ? s.dim : ''}`} data-node={n.key} data-zone={n.zone}
@@ -187,19 +226,24 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
                 <circle r={r + 7} className={s.track} />
                 <circle r={r + 7} className={s.ring} style={{ stroke: col }} pathLength={100} strokeDasharray={`${Math.max(0, Math.min(100, (own ?? 0) * 100)) * 0.995} 100`} data-ring={own === null ? '' : Math.round(own * 100)} />
                 <circle r={r} className={s.body} style={{ stroke: n.zone === 'elsewhere' ? '#56697c' : col, strokeDasharray: n.zone === 'elsewhere' ? '5 5' : undefined }} />
-                <text y={big ? -4 : -3} className={s.nm} style={{ fontSize: Math.max(10, Math.min(big ? 21 : 17, (2 * r - 12) / (Math.max(4, shown(n.label).length) * 0.56))) }}>{shown(n.label).toUpperCase()}</text>
-                <text y={big ? 15 : 14} className={s.nc} style={{ fill: col }}>{own === null ? '--' : `${Math.round(own * 100)}%`}</text>
-                {big && <text y={30} className={`${s.nc} ${s.sec}`}>{n.nodeCpu === null ? (n.cores ? `${n.cores} cores` : '') : `node ${Math.round(n.nodeCpu * 100)}%`}</text>}
+                {(() => {
+                  const f = fitName(n.label, r), lh = f.size + 3, block = f.lines.length * lh + 25, top = -block / 2, st = nodeStats(n)
+                  return <>
+                    {f.lines.map((l, i) => <FitLine key={i} y={top + (i + 1) * lh - 3} size={f.size} room={chord(r, block, lh, i)} text={l} />)}
+                    <text y={top + f.lines.length * lh + 9} className={s.nc} style={{ fill: col }} data-stat="runner">{st[0]}</text>
+                    <text y={top + f.lines.length * lh + 21} className={`${s.nc} ${s.sec}`} data-stat="node">{st[1]}</text>
+                  </>
+                })()}
                 {allPaused && <text y={-r - 30} className={s.paused}>PAUSED</text>}
                 {Array.from({ length: shownPorts }, (_, i) => {
                   const sp = g.spot(i), j = byPort.get(i), run = j ? jobProgress(liveElapsed(j.elapsedSec, clock.recvAt, clock.now), j.typicalSec) : null
                   return (
                     <g key={i} transform={`translate(${sp.x.toFixed(1)} ${sp.y.toFixed(1)})`} data-port={j ? j.id : ''}>
+                      {j && <title>{`${j.name} · ${j.project.name}${run ? ` · ${run.left}` : ''}`}</title>}
                       <line x1={(-24 * sp.ca).toFixed(1)} y1={(-24 * sp.sa).toFixed(1)} x2={(-9 * sp.ca).toFixed(1)} y2={(-9 * sp.sa).toFixed(1)} className={s.stub} />
-                      <circle r={9.5} className={s.port} />
+                      {j ? <circle r={9.5} className={s.port} /> : <><circle r={9.5} className={s.slot} /><text y={3.4} className={s.slotN}>{i + 1}</text></>}
                       {j && <circle r={4.4} fill={col} filter="url(#nm-bloom)" />}
                       {j && <circle r={9.5} className={s.parc} style={{ stroke: col }} pathLength={100} strokeDasharray={`${run ? run.pct : 100} 100`} />}
-                      {j && !narrow && <text x={sp.ca > 0.3 ? 15 : sp.ca < -0.3 ? -15 : 0} y={sp.ca > 0.3 || sp.ca < -0.3 ? 4 : sp.sa > 0 ? 24 : -15} textAnchor={sp.ca > 0.3 ? 'start' : sp.ca < -0.3 ? 'end' : 'middle'} className={s.pl}>{shown(j.name)}</text>}
                     </g>
                   )
                 })}
@@ -207,12 +251,13 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
               </g>
             )
           })}
+          {/* job names, placed clear of everything else */}
+          {nodes.flatMap(n => n.runners.flatMap(r2 => r2.jobs ?? [])).map(j => { const b = labels.get(String(j.id)); return b ? <Lbl key={j.id} b={b} text={abbrevJob(j.name)} tip={`${j.name} · ${j.project.name}`} /> : null })}
           {/* packets: only on a real change */}
           {packets.map(p => (
             <g key={p.id} className={s.packet} style={{ offsetPath: `path('${p.d}')`, animationDuration: `${p.ms}ms` }} data-packet={p.kind} data-ok={p.kind === 'back' ? (p.ok ? '1' : '0') : ''}>
               <circle r={p.kind === 'back' ? 7 : 5.2} fill={p.kind === 'out' ? '#2fd6e8' : p.ok ? '#4be39a' : '#ff5d6c'} filter="url(#nm-bloom)" />
               {p.kind === 'back' && (p.ok ? <path d="M-3 .3L-1 2.6 3.2-2.4" className={s.glyph} /> : <path d="M-2.6-2.6L2.6 2.6M2.6-2.6L-2.6 2.6" className={s.glyph} />)}
-              {p.kind === 'out' && !narrow && <text x={10} y={-9} className={s.pl}>{shown(p.name)}</text>}
             </g>
           ))}
         </svg>
@@ -223,6 +268,14 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
           <button type="button" className={s.x} aria-label="Close details" onClick={() => setSel(null)}>&times;</button>
           {sel.kind === 'queue' ? <QueuePanel queue={queue} total={o.hero.queue} /> : selNode ? <NodePanel n={selNode} clock={clock} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onDeploy={onDeploy} onOpen={onOpen} /> : <p className={s.sub}>This node is no longer on the map.</p>}
         </aside>
+      )}
+
+      {problems.length > 0 && (
+        <ul className={s.warn} aria-label="Waiting jobs no runner can take">
+          <li className={s.warnH}>Cannot be placed</li>
+          {problems.slice(0, 4).map(j => <li key={j.id} data-amber={j.id}><i /><b title={j.name}>{abbrevJob(j.name, 24)}</b><span>{j.problem}</span></li>)}
+          {problems.length > 4 && <li className={s.warnM}>+{problems.length - 4} more</li>}
+        </ul>
       )}
 
       <div className={s.tick} aria-label="Last finished jobs">
@@ -250,7 +303,7 @@ function QueuePanel({ queue, total }: { queue: ReturnType<typeof queueView>; tot
         {queue.map(j => (
           <li key={j.id} className={j.problem ? s.qwarn : ''}>
             <span className={s.qn}>{j.name}</span><span className={s.qa}>{j.project} · {duration(j.ageSec)}</span>
-            <span className={s.qt}>{j.tags.length ? j.tags.map(t => <b key={t}>{t}</b>) : <em>any runner</em>}</span>
+            <span className={s.qt}>{(j.tags ?? []).length ? (j.tags ?? []).map(t => <b key={t}>{t}</b>) : <em>any runner</em>}</span>
             {j.problem && <span className={s.qp}>{j.problem}</span>}
           </li>
         ))}
@@ -260,17 +313,21 @@ function QueuePanel({ queue, total }: { queue: ReturnType<typeof queueView>; tot
   )
 }
 
-function NodePanel({ n, clock, canFix, actionsAllowed, act, onDeploy, onOpen }: { n: NetNode; clock: { recvAt: number; now: number }; canFix: boolean; actionsAllowed: boolean; act: Doer; onDeploy: () => void; onOpen: (j: RunnerJob) => void }) {
+export function NodePanel({ n, clock, canFix, actionsAllowed, act, onDeploy, onOpen }: { n: NetNode; clock: { recvAt: number; now: number }; canFix: boolean; actionsAllowed: boolean; act: Doer; onDeploy: () => void; onOpen: (j: RunnerJob) => void }) {
   const f = fixState(actionsAllowed, canFix)
-  const tags = Array.from(new Map(n.runners.flatMap(r => r.tags.map(t => [t.toLowerCase(), labelWords(t, r)] as const))).entries())
-  const jobs = n.runners.flatMap(r => r.jobs.map(j => ({ j, r })))
+  const nodeNames = n.zone === 'home' ? [n.label] : n.zone === 'remote' ? n.runners.map(r => r.where?.node).filter((x): x is string => !!x) : []
+  const tags = Array.from(new Map(n.runners.flatMap(r => (r.tags ?? []).map(t => [t.toLowerCase(), labelWords(t, r, nodeNames)] as const))).entries())
+  const missing = n.runners.length > 0 && n.guests.length === 0
+  const jobs = n.runners.flatMap(r => (r.jobs ?? []).map(j => ({ j, r })))
   const slotWord = n.runners.every(r => r.slots !== null) ? String(n.runners.reduce((t, r) => t + (r.slots ?? 0), 0)) : '?'
   return (
     <>
       <h3 className={s.ph}>{n.label}</h3>
       <div className={s.psub}>{n.runners.map(r => r.name).join(', ') || 'no runner yet'} · {n.zone === 'remote' ? 'remote, over the internet' : n.zone === 'elsewhere' ? 'location not known' : 'home cluster'}{n.sub ? ` · ${n.sub}` : ''}</div>
-      <div className={s.kv}><div><b>{n.cores ?? '--'}</b><span>cores</span></div><div><b>{n.memMb === null ? '--' : `${Math.round(n.memMb / 1024)} GB`}</b><span>memory</span></div><div><b>{slotWord}</b><span>slots</span></div><div><b>{pct(n.cpu)}</b><span>runner cpu</span></div></div>
-      {tags.length > 0 && <><h4>Labels</h4><ul className={s.chips}>{tags.map(([k, w]) => <li key={k}><b>{w.chip}</b><span>{w.says}</span></li>)}</ul></>}
+      {missing && <p className={s.warnTxt} data-guest-missing>runner container not found</p>}
+      <div className={s.kv}>{!missing && <><div><b>{n.cores ?? '--'}</b><span>cores</span></div><div><b>{n.memMb === null ? '--' : `${Math.round((n.memMb / 1024) * 10) / 10} GB`}</b><span>memory</span></div></>}<div><b>{slotWord}</b><span>slots</span></div><div><b>{pct(n.cpu)}</b><span>runner cpu</span></div></div>
+      {nodeLine(n) && <div className={s.psub} data-node-line>{nodeLine(n)}</div>}
+      {tags.length > 0 && <><h4>Labels</h4><ul className={s.chips}>{tags.map(([k, w]) => <li key={k} className={w.warn ? s.warnLi : undefined}><b>{w.chip}</b><span>{w.says}</span></li>)}</ul></>}
       <h4>Running now</h4>
       {jobs.length === 0 && <p className={s.sub}>{n.runners.some(r => r.state === 'online') ? 'Nothing running.' : 'No runner here is online.'}</p>}
       {jobs.map(({ j }) => {
@@ -288,6 +345,15 @@ function NodePanel({ n, clock, canFix, actionsAllowed, act, onDeploy, onOpen }: 
       {n.zone === 'remote' && <button type="button" className={s.pz2} onClick={onDeploy}>+ Add runner</button>}
     </>
   )
+}
+
+/** The small secondary line under the headline figures: the whole Proxmox node the runner's guest sits on. */
+export function nodeLine(n: Pick<NetNode, 'zone' | 'label' | 'sub' | 'nodeCores' | 'nodeMemMb'>): string | null {
+  if (n.zone === 'elsewhere' || (n.nodeCores === null && n.nodeMemMb === null)) return null
+  const bits = [`on ${n.zone === 'remote' ? (n.sub ?? n.label) : `node ${n.label}`}`]
+  if (n.nodeCores !== null) bits.push(`${n.nodeCores} cores`)
+  if (n.nodeMemMb !== null) bits.push(`${Math.round(n.nodeMemMb / 1024)} GB`)
+  return bits.join(' · ')
 }
 
 function RunnerLine({ r, f, act }: { r: Runner; f: ReturnType<typeof fixState>; act: Doer }) {

@@ -48,7 +48,10 @@ export interface RunnerView {
   remote: { id: string; name: string } | null
   /** The runner's own guest CPU use (0..1), when its guest was found; null when not known. */
   cpu: number | null
+  /** The guest (container or VM) the runner was matched to, from that guest's own config; null when no guest was matched. Never the node's figures. */
+  guest: GuestFacts | null
 }
+export interface GuestFacts { vmid: number; name: string; kind: 'lxc' | 'qemu'; cores: number | null; memMb: number | null; gpu: boolean }
 /** `node` is the cluster's own name when `nodeKnown` is false (a remote runner whose node could not be found). */
 export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; cores: number | null; memMb: number | null; runners: RunnerView[]; remote: boolean; clusterName: string; nodeKnown: boolean }
 export interface ClusterGroup { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
@@ -69,7 +72,7 @@ export interface Overview {
 export interface ClusterReading {
   id: string; name: string; remote: boolean; readable: boolean
   nodes: Array<{ node: string; online: boolean; cpu: number | null; ram: number | null; cores?: number | null; memMb?: number | null }>
-  guests: Array<{ vmid: number; node: string; name: string; addresses: string[]; cpu?: number | null }>
+  guests: Array<{ vmid: number; node: string; name: string; addresses: string[]; cpu?: number | null; kind?: 'lxc' | 'qemu'; cores?: number | null; memMb?: number | null; gpu?: boolean }>
 }
 
 const int = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : d)
@@ -218,11 +221,15 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
       pausedNote: state === 'paused' ? 'Paused: running jobs finish, no new ones start' : null,
       where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean), tags }, readings),
       remote: remoteOf(tags, readings),
-      cpu: null,
+      cpu: null, guest: null,
     }
   })
   // The runner's own CPU: the guest it was matched to, read from the cluster it was matched in (a remote's guest from that remote's reading only).
-  for (const r of runners) if (r.where?.vmid != null) r.cpu = readings.find(x => x.id === r.where!.cluster)?.guests.find(g => g.vmid === r.where!.vmid)?.cpu ?? null
+  for (const r of runners) if (r.where?.vmid != null) {
+    const g = readings.find(x => x.id === r.where!.cluster)?.guests.find(g => g.vmid === r.where!.vmid)
+    r.cpu = g?.cpu ?? null
+    r.guest = g ? { vmid: g.vmid, name: g.name, kind: g.kind ?? 'lxc', cores: g.cores ?? null, memMb: g.memMb ?? null, gpu: g.gpu === true } : null
+  }
 
   const projects: ProjectView[] = []
   const pendingAll: Array<{ id: number; name: string; tags: string[]; ageSec: number; project: string }> = []
