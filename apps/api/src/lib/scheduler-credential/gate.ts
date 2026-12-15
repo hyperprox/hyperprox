@@ -176,8 +176,10 @@ def cluster_safe():
             refuse('node %s is already in maintenance' % m.group(1), cmd)
 
 def newest_kernel_differs():
-    rc, out = sh(['bash', '-c', "ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V | tail -1"])
-    return rc == 0 and out.strip() != '' and out.strip() != os.uname().release
+    # stdout only: a login shell's own complaints on stderr (a broken ~/.bashrc) are not a kernel name
+    r = subprocess.run(['bash', '-c', "ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V | tail -1"], capture_output=True, text=True)
+    out = r.stdout.strip()
+    return r.returncode == 0 and out != '' and out != os.uname().release
 
 if any(re.fullmatch(p, cmd, re.S) for p in doc['node']):
     go()

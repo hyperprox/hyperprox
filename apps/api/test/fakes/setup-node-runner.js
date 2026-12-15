@@ -6,6 +6,8 @@ const FX = Object.fromEntries(loadFixtures().map(f => [f.file.replace(/\.json$/,
 const MAP = JSON.parse(process.env.HPX_TEST_NODES)          // { address: fixture }
 const NAMES = JSON.parse(process.env.HPX_TEST_NAMES)        // { address: node name }
 const made = {}
+// The test stops this server with SIGTERM, which skips 'exit' handlers: remove the fake nodes first, then let the signal through.
+process.once('SIGTERM', () => { for (const n of Object.values(made)) n.cleanup(); process.kill(process.pid, 'SIGTERM') })
 // The host key each address shows, read on every call so a test can change one mid-run.
 const hostKey = host => JSON.parse(fs.readFileSync(process.env.HPX_TEST_HOSTKEYS, 'utf8'))[host]
 // Like the SSH runner: the key is checked against the wizard's pins before anything is sent.

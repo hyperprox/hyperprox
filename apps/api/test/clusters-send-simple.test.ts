@@ -5,6 +5,7 @@
 // skip-existing, multi-select, partial starts, and what notifications may say.
 // No real node is contacted: the runner is a fake that answers discovery from fixtures and runs the read-only
 // checks with local bash on a temp folder.
+import { NON_SYSTEM_TMP_BASE } from "./non-system-tmp-base"
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -48,10 +49,8 @@ const bash = (script: string, env: Record<string, string> = {}) => { try { retur
 const audits: any[] = []
 setAuditSink({ write: async r => { audits.push(r) } })
 
-// Not under /tmp: a system folder no copy root may be in. node_modules is ignored by git.
-const TMP_BASE = process.env.HPX_TEST_TMP_BASE ?? join(process.cwd(), "node_modules", ".cache")   // set when the checkout itself sits under a system folder
-mkdirSync(TMP_BASE, { recursive: true })
-const tmp = mkdtempSync(join(TMP_BASE, "hpx-send-"))
+// Not under /tmp or /root: system folders no copy root may be in.
+const tmp = mkdtempSync(join(NON_SYSTEM_TMP_BASE, "hpx-send-"))
 const HOME_MEDIA = join(tmp, 'media')          // the shared filesystem every home node mounts
 const NAS = join(tmp, 'nas-rw')                 // the remote node's NAS mounts, one per library
 
