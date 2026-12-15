@@ -20,7 +20,7 @@ import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/p
 import { StepProgress } from '@/components/progress/StepProgress'
 import s from './gitlab.module.css'
 import {
-  busyWord, chipClass, jobProgress, duration, fixState, hot, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows,
+  busyWord, chipClass, jobProgress, duration, fixState, hot, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows, tagWords, cardWords,
   type Group, type Job, type NodeTile, type Overview, type Pipeline, type Project, type Runner, type RunnerJob,
 } from './logic'
 
@@ -96,18 +96,20 @@ function RunnerRow({ r, canFix, actionsAllowed, act, onOpen }: { r: Runner; canF
       </div>
       {r.state === 'paused' && <div className={s.fx}><span>{runnerWord(r)}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'resume-runner', runner: r.id })}>Resume</button></div>}
       {r.state === 'offline' && <div className={`${s.fx} ${s.r}`}><span>{runnerWord(r)}</span><span>Restart the runner service on its host</span></div>}
-      {r.state === 'online' && <div className={`${s.fx} ${s.calm}`}><span>{[r.machines > 1 ? `${r.machines} machines` : '', ...r.tags.slice(0, 3)].filter(Boolean).join(' · ') || 'no tags'}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'pause-runner', runner: r.id })}>Pause</button></div>}
+      {r.state === 'online' && <div className={`${s.fx} ${s.calm}`}><span>{[r.machines > 1 ? `${r.machines} machines` : '', ...tagWords(r).slice(0, 3)].filter(Boolean).join(' · ') || 'no tags'}</span><button type="button" className={`${s.btn} ${s.sm}`} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'pause-runner', runner: r.id })}>Pause</button></div>}
     </div>
   )
 }
 
 function NodeCard({ n, canFix, actionsAllowed, act, onOpen }: { n: NodeTile; canFix: boolean; actionsAllowed: boolean; act: Doer; onOpen: (j: RunnerJob) => void }) {
+  const words = cardWords(n)
   const states = n.runners.map(r => r.state)
   const state = !n.online || states.every(x => x === 'offline') ? 'offline' : states.every(x => x === 'paused') ? 'paused' : 'online'
   return (
-    <div className={`${s.tile} ${state === 'offline' ? s.off : ''}`} data-node={n.node} data-busy={n.runners.some(r => r.running > 0 && r.state === 'online') ? '1' : '0'}>
-      <div className={s.th2}><span className={s.nname}>{n.node}</span><span className={`${s.badge} ${state === 'online' ? s.on : state === 'paused' ? s.pa : s.offc}`}>{state}</span></div>
-      <div className={s.bars}><Bar label="CPU" v={n.online ? n.cpu : null} /><Bar label="RAM" v={n.online ? n.ram : null} /></div>
+    <div className={`${s.tile} ${state === 'offline' ? s.off : ''}`} data-node={`${n.cluster}/${n.node}`} data-busy={n.runners.some(r => r.running > 0 && r.state === 'online') ? '1' : '0'}>
+      <div className={s.th2}><span className={s.nname}>{words.title}</span>{n.remote && <span className={`${s.tag} ${s.rm}`} data-remote-badge>Remote cluster</span>}<span className={`${s.badge} ${state === 'online' ? s.on : state === 'paused' ? s.pa : s.offc}`}>{state}</span></div>
+      {words.sub && <div className={s.lbl}>{words.sub}</div>}
+      {(!n.remote || n.cpu !== null || n.ram !== null) && <div className={s.bars}><Bar label="CPU" v={n.online ? n.cpu : null} /><Bar label="RAM" v={n.online ? n.ram : null} /></div>}
       {n.runners.map(r => <RunnerRow key={r.id} r={r} canFix={canFix} actionsAllowed={actionsAllowed} act={act} onOpen={onOpen} />)}
     </div>
   )
@@ -166,22 +168,21 @@ function RunnerMap({ o, canFix, act, onDeploy, onOpen }: { o: Overview; canFix: 
             </div>
           </div>
           <div className={s.nodes}>
-            {home.flatMap(g => g.nodes).map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
+            {[...home, ...remote].flatMap(g => g.nodes).map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
             {o.unplaced.length > 0 && (
               <div className={s.tile} data-node="unplaced">
-                <div className={s.th2}><span className={s.nname}>Not matched</span><span className={s.lbl}>no node</span></div>
-                <p className={s.sub} style={{ fontSize: 12 }}>These runners are not on any guest HyperProx can see, so they have no node load.</p>
+                <div className={s.th2}><span className={s.nname}>Elsewhere</span><span className={s.lbl}>location not known</span></div>
+                <p className={s.sub} style={{ fontSize: 12 }}>HyperProx cannot tell where these runners run, so no node load is shown.</p>
                 {o.unplaced.map(r => <RunnerRow key={r.id} r={r} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
               </div>
             )}
-            {home.every(g => g.nodes.length === 0) && o.unplaced.length === 0 && <p className={s.sub}>No runners are registered in GitLab yet. Deploy one to get started.</p>}
+            {o.clusters.every(g => g.nodes.length === 0) && o.unplaced.length === 0 && <p className={s.sub}>No runners are registered in GitLab yet. Deploy one to get started.</p>}
           </div>
         </div>
         {remote.map((g: Group) => (
           <div className={s.remote} key={g.id}>
             <div className={s.rhead}><h2 className={s.h2} style={{ fontSize: 18 }}>Remote · {g.name}</h2><span className={s.lbl}>outbound only · only jobs marked safe</span>{!g.readable && <span className={`${s.tag} ${s.rm}`}>cluster not readable now</span>}</div>
             <div className={s.nodes} style={{ paddingLeft: 0 }}>
-              {g.nodes.map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
               <button type="button" className={s.tile} style={{ borderStyle: 'dashed', color: 'var(--text-muted)', minHeight: 110, cursor: 'pointer' }} onClick={onDeploy}>+ Add runner at {g.name}</button>
             </div>
           </div>

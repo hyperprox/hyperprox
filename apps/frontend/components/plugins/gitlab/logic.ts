@@ -5,8 +5,8 @@ export interface Job { id: number; name: string; stage: string; state: JobState;
 export interface Pipeline { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: Job[] }> }
 export interface Project { id: number; name: string; priv: boolean; pipelines: Pipeline[] }
 export interface RunnerJob { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null; typicalSec: number | null }
-export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string; vmid: number | null } | null }
-export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: Runner[] }
+export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string | null; vmid: number | null } | null; remote: { id: string; name: string } | null }
+export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: Runner[]; remote: boolean; clusterName: string; nodeKnown: boolean }
 export interface Group { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
 export interface Hero { running: number; slots: number | null; queueByProject: Array<{ project: string; count: number }>; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number | null } | null }
 export interface Overview { hero: Hero; clusters: Group[]; unplaced: Runner[]; projects: Project[]; actionsAllowed: boolean; readAt: number }
@@ -63,8 +63,20 @@ export const liveElapsed = (base: number | null, readAt: number, now: number): n
 /** Short name for the runner a job is on: the node it sits on when known, else its own name. */
 export function runnerLabel(o: Pick<Overview, 'clusters' | 'unplaced'>, id: number | null, name: string | null): string | null {
   if (id === null && !name) return null
-  for (const n of o.clusters.flatMap(g => g.nodes)) if (n.runners.some(r => r.id === id)) return n.node
+  for (const n of o.clusters.flatMap(g => g.nodes)) if (n.runners.some(r => r.id === id)) return n.remote ? `${n.clusterName}${n.nodeKnown ? ` · ${n.node}` : ''}` : n.node
   return name
+}
+
+/** A runner's tags as a person reads them: the raw `remote-<id>` tag becomes "on <remote's name>". */
+export function tagWords(r: Pick<Runner, 'tags' | 'remote'>): string[] {
+  return r.tags.map(t => (/^remote-/i.test(t) ? `on ${r.remote?.name ?? 'a remote cluster'}` : t))
+}
+
+/** What a card calls itself and what sits under the name: a remote card is the remote's own name, with its node and guest when known. */
+export function cardWords(n: NodeTile): { title: string; sub: string | null } {
+  if (!n.remote) return { title: n.node, sub: null }
+  const g = n.runners.find(r => r.where?.vmid != null)?.where?.vmid
+  return { title: n.clusterName, sub: n.nodeKnown ? `node ${n.node}${g != null ? ` · guest ${g}` : ''}` : 'node not known' }
 }
 
 /** The job-to-runner mapping the page draws: which runner holds each busy job, by job id. */

@@ -58,6 +58,28 @@ test("join: by the address a guest holds first, then by name; otherwise unplaced
   assert.equal(joinRunner({ name: 'laptop', ip: '203.0.113.9' }, READINGS), null)
 })
 
+test("join: a remote tag pins the runner to that remote, so a name that matches a home guest never places it at home", () => {
+  assert.deepEqual(joinRunner({ name: 'build-b-remote', ip: null, tags: ['hyperprox', 'remote-cabin'] }, READINGS), { cluster: 'cabin', node: null, vmid: null }, 'home guest build-b is in the name, but the tag says Cabin Lab')
+  assert.deepEqual(joinRunner({ name: 'x', ip: '192.0.2.22', tags: ['remote-cabin'] }, READINGS), { cluster: 'cabin', node: null, vmid: null }, 'a home address is not matched either')
+  assert.deepEqual(joinRunner({ name: 'x', ip: '198.51.100.7', tags: ['remote-cabin'] }, READINGS), { cluster: 'cabin', node: 'cabin-1', vmid: 201 })
+  assert.equal(joinRunner({ name: 'build-b', ip: null, tags: ['remote-gone'] }, READINGS), null, 'a remote that is no longer known is elsewhere, not home')
+  assert.equal(joinRunner({ name: 'cabin-runner', ip: null, tags: ['home'] }, READINGS), null, 'a home tag never matches a remote guest')
+})
+
+test("overview: a remote runner whose node is unknown gets its own remote card with no node load; an unknown runner is unplaced", async () => {
+  const g = fakeGitlab()
+  const get = g.get.bind(g)
+  g.get = async p => (p === '/api/v4/runners/all?per_page=40' ? [{ id: 5 }, { id: 4 }] : p === '/api/v4/runners/5' ? { id: 5, description: 'runner-build-b', ip_address: '203.0.113.50', online: true, tag_list: ['hyperprox', 'remote-cabin', 'slots-2'] } : p.startsWith('/api/v4/runners/5/') ? [] : get(p))
+  const o = await readOverview(g, READINGS, { actionsAllowed: true, now: NOW })
+  assert.deepEqual(o.clusters.find(c => c.id === 'home')!.nodes, [], 'nothing lands on a home node')
+  const cabin = o.clusters.find(c => c.id === 'cabin')!
+  assert.deepEqual(cabin.nodes.map(n => [n.node, n.remote, n.clusterName, n.nodeKnown, n.cpu, n.ram]), [['Cabin Lab', true, 'Cabin Lab', false, null, null]])
+  assert.deepEqual(cabin.nodes[0].runners[0].remote, { id: 'cabin', name: 'Cabin Lab' })
+  assert.deepEqual(o.unplaced.map(r => r.name), ['lonely'])
+  assert.equal(o.hero.busiest, null, 'a card with no known node is never the busiest node')
+})
+
+
 function fakeGitlab(): GitlabClient & { calls: string[] } {
   const calls: string[] = []
   const runners = [
