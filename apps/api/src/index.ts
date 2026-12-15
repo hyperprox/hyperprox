@@ -36,6 +36,7 @@ import { authRoutes }             from './routes/auth'
 import { apiTokenRoutes }         from './routes/api-tokens'
 import { secretsRoutes }          from './routes/secrets'
 import { userRoutes, joinRoutes }   from './routes/users'
+import { prefsRoutes }              from './routes/prefs'
 import { terminalRoutes }             from './routes/terminal'
 import { pluginRoutes }           from './routes/plugins'
 import { PLUGINS }                from './plugins'
@@ -221,6 +222,7 @@ async function main() {
 
   await server.register(authRoutes,           { prefix: '/api/auth' })
   await server.register(apiTokenRoutes,       { prefix: '/api/auth/tokens' })
+  await server.register(prefsRoutes,          { prefix: '/api/auth/prefs' })
   await server.register(secretsRoutes,        { prefix: '/api/secrets' })
   await server.register(userRoutes,           { prefix: '/api/users' })
   await server.register(joinRoutes,           { prefix: '/api/auth/join' })
