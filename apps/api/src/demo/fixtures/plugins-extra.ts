@@ -173,7 +173,7 @@ function pbsSnapshots(q: Record<string, string>) {
 
 // =============================================================================== ASUS
 const AS = { id: 'asus-1', name: 'Office router', insecureTLS: false, fingerprint: null, model: 'RT-AX86U Pro', firmware: '3.0.0.6_102', url: 'http://10.0.10.2', username: 'hyperprox', hasPassword: true,
-  held: null, phrase: 'restart Office router', lastAction: null, nameSource: 'user' as const, deviceName: 'RT-AX86U-Pro' }
+  held: null, followsMac: true, phrase: 'restart Office router', lastAction: null, nameSource: 'user' as const, deviceName: 'RT-AX86U-Pro' }
 
 function asusReading() {
   const devs: Array<[string, string, string, 'wired' | 'wifi', string | null, number | null, number | null, string]> = [

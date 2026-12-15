@@ -17,16 +17,21 @@ export type MacTable = Map<string, string>
 const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i
 const IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/
 
-/** MAC (upper case) -> address, from DHCP lease rows and ARP rows as RouterOS reports them. Pure. */
+/**
+ * MAC (upper case) -> address, from DHCP lease rows and ARP rows as RouterOS reports them. A MAC that the rows put at
+ * more than one address is dropped: it cannot be said where that unit is. Pure.
+ */
 export function macsFromRouterRows(leases: Array<Record<string, any>>, arp: Array<Record<string, any>>): MacTable {
-  const out: MacTable = new Map()
+  const out: MacTable = new Map(), clash = new Set<string>()
   const put = (mac: unknown, ip: unknown) => {
     const m = String(mac ?? '').toUpperCase(), a = String(ip ?? '')
-    if (MAC_RE.test(m) && IP_RE.test(a) && !out.has(m)) out.set(m, a)
+    if (!MAC_RE.test(m) || !IP_RE.test(a)) return
+    if (out.has(m) && out.get(m) !== a) clash.add(m)
+    else out.set(m, a)
   }
-  // A lease that is bound right now is the best answer; ARP fills in what has no lease (a fixed address).
   for (const l of leases) if (!l.disabled || l.disabled === 'false') if (String(l.status ?? 'bound') === 'bound') put(l['active-mac-address'] || l['mac-address'], l['active-address'] || l.address)
   for (const r of arp) if (String(r.complete ?? 'true') !== 'false' && String(r.disabled ?? 'false') !== 'true') put(r['mac-address'], r.address)
+  for (const m of clash) out.delete(m)
   return out
 }
 
@@ -49,4 +54,11 @@ export async function readRouterTables(): Promise<MacTable> {
     const rows = async (path: string) => { const v = await router.get(`/rest${path}`, 10_000).catch(() => []); return Array.isArray(v) ? v : [] }
     return macsFromRouterRows(await rows('/ip/dhcp-server/lease'), await rows('/ip/arp'))
   } catch { return new Map() }
+}
+
+/** Is there an ASUS web page at this address? Asked with no login and no cookie. The model is read from the page when it shows one. */
+export async function probeUnit(url: string): Promise<{ model: string | null } | null> {
+  const { probeGet, asusLoginPage } = await import('./detect')
+  const r = await probeGet(`${url.replace(/\/+$/, '')}/Main_Login.asp`).catch(() => null)
+  return r ? asusLoginPage(r.status, r.body) : null
 }

@@ -242,6 +242,11 @@ export class AsusInstanceStore {
     try { await this.checkTarget(new URL(url)) } catch (e: any) { throw new AsusInputError(e?.message ?? 'That address is not allowed.') }
   }
 
+  /** Whether HyperProx may send a login to this address at all (the same rule as a save). */
+  async addressAllowed(url: string): Promise<boolean> {
+    try { await this.checkAddress(url); return true } catch { return false }
+  }
+
   /** Check a save without writing it: a new router (id null) or a change to one. */
   async prepare(id: string | null, input: AsusInput): Promise<Prepared> {
     if (id === null) {

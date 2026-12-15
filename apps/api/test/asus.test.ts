@@ -1179,7 +1179,7 @@ test('a router that stops answering is followed to the address its MAC has in th
       const real = new DirectTransport({ url, insecureTLS: meta.insecureTLS, fingerprint: meta.fingerprint, resolve: async () => '127.0.0.1' })
       return { send: async (r, t) => { if (new URL(url).hostname !== '10.9.8.50') throw new AsusUnreachableError('no answer'); return real.send(r, t) } } as AsusTransport
     },
-    neighbours: async () => new Map([[NODE_MAC, '10.9.8.50']]),
+    neighbours: async () => new Map([[NODE_MAC, '10.9.8.50']]), probeUnit: async () => ({ model: null }),
   })
   const meta = await store.create({ url: `http://10.9.8.50:${srv.port}`, username: 'admin', password: 'correct horse', insecureTLS: false, fingerprint: null, moved: true, loginChanged: true }, 'Office', { model: null, firmware: null })
   await svc.reading(meta.id)
@@ -1203,13 +1203,13 @@ test('the client list labels AiMesh units by MAC: location name and model, no na
   assert.equal(id.line, 'XX-NODE'); assert.match(id.how, /^AiMesh node/); assert.doesNotMatch(id.how, /learned/)
 })
 
-test('router rows: bound leases first, ARP fills in, junk and disabled rows are ignored', () => {
+test('router rows: leases and ARP combine, a MAC at two addresses is dropped, junk and disabled rows are ignored', () => {
   const t = macsFromRouterRows(
     [{ 'mac-address': '00:00:5e:00:53:10', address: '192.0.2.10', status: 'bound' }, { 'mac-address': '00:00:5e:00:53:11', address: '192.0.2.11', status: 'waiting' }, { 'mac-address': '00:00:5e:00:53:12', address: '192.0.2.12', status: 'bound', disabled: 'true' }, { 'mac-address': 'nonsense', address: '192.0.2.13', status: 'bound' }],
-    [{ 'mac-address': '00:00:5E:00:53:10', address: '192.0.2.99' }, { 'mac-address': '00:00:5E:00:53:14', address: '192.0.2.14', complete: 'true' }, { 'mac-address': '00:00:5E:00:53:15', address: '192.0.2.15', complete: 'false' }])
-  assert.equal(t.get('00:00:5E:00:53:10'), '192.0.2.10', 'the lease wins over ARP')
+    [{ 'mac-address': '00:00:5E:00:53:10', address: '192.0.2.10' }, { 'mac-address': '00:00:5E:00:53:16', address: '192.0.2.16' }, { 'mac-address': '00:00:5E:00:53:16', address: '192.0.2.17' }, { 'mac-address': '00:00:5E:00:53:14', address: '192.0.2.14', complete: 'true' }, { 'mac-address': '00:00:5E:00:53:15', address: '192.0.2.15', complete: 'false' }])
+  assert.equal(t.get('00:00:5E:00:53:10'), '192.0.2.10', 'lease and ARP agree')
   assert.equal(t.get('00:00:5E:00:53:14'), '192.0.2.14')
-  for (const m of ['00:00:5E:00:53:11', '00:00:5E:00:53:12', '00:00:5E:00:53:15']) assert.equal(t.has(m), false, m)
+  for (const m of ['00:00:5E:00:53:11', '00:00:5E:00:53:12', '00:00:5E:00:53:15', '00:00:5E:00:53:16']) assert.equal(t.has(m), false, m)
   assert.equal(t.size, 2)
 })
 
@@ -1219,7 +1219,7 @@ test('mesh lists give MAC to address for every unit with an address', () => {
 })
 
 /** A service whose router lives at `live` only: any other address does not answer. */
-async function followSetup(tables: { routerTables?: () => Promise<Map<string, string>>; neighbours?: () => Promise<Map<string, string>> }) {
+async function followSetup(tables: { routerTables?: () => Promise<Map<string, string>>; neighbours?: () => Promise<Map<string, string>>; probeUnit?: (u: string) => Promise<{ model: string | null } | null>; followDeadlineMs?: number }) {
   const fake = fakeRouter({ ownMac: NODE_MAC })
   const srv = await listen(fake.handler)
   closers.push(srv.close)
@@ -1232,13 +1232,13 @@ async function followSetup(tables: { routerTables?: () => Promise<Map<string, st
       const real = new DirectTransport({ url, insecureTLS: meta.insecureTLS, fingerprint: meta.fingerprint, resolve: async () => '127.0.0.1' })
       return { send: async (r, t) => { if (new URL(url).hostname !== '192.0.2.50') throw new AsusUnreachableError('no answer'); return real.send(r, t) } } as AsusTransport
     },
-    neighbours: async () => new Map(), routerTables: async () => new Map(), ...tables,
+    neighbours: async () => new Map(), routerTables: async () => new Map(), probeUnit: async () => ({ model: null }), ...tables,
   })
   const meta = await store.create({ url: `http://192.0.2.50:${srv.port}`, username: 'admin', password: 'correct horse', insecureTLS: false, fingerprint: null, moved: true, loginChanged: true }, 'Hall', { model: null, firmware: null })
   await svc.reading(meta.id)
   await store.moveHost(meta.id, '192.0.2.20')
   clock += 60_000
-  return { svc, store, meta, audits, tick: () => { clock += 60_000 } }
+  return { svc, store, meta, audits, fake, tick: () => { clock += 60_000 } }
 }
 
 test('a unit the neighbour table cannot see is found in the Router plug-in\'s leases by its MAC', async () => {
@@ -1248,18 +1248,51 @@ test('a unit the neighbour table cannot see is found in the Router plug-in\'s le
   assert.ok(t.audits.some(a => /asus\.address\.moved:Hall moved 192\.0\.2\.20 → 192\.0\.2\.50/.test(a)))
 })
 
-test('the main router moving is found from another unit\'s AiMesh list, before any lease lookup', async () => {
-  let asked = 0
-  const t = await followSetup({ routerTables: async () => { asked++; return new Map() } })
+test('the main router moving is found from another unit\'s AiMesh list, with no router tables at all', async () => {
+  const t = await followSetup({})
   // Another unit has been read, and its mesh list names this unit at its new address.
   ;(t.svc as any).cache.set('other', { at: 1, reading: { mesh: [{ mac: NODE_MAC, ip: '192.0.2.50' }] } })
   await t.svc.reading(t.meta.id, { fresh: true })
   assert.equal(new URL((await t.store.connection(t.meta.id))!.url).hostname, '192.0.2.50')
-  assert.equal(asked, 0)
 })
 
 test('nothing knows the MAC: the unit is reported as not answering, its saved address left alone', async () => {
   const t = await followSetup({})
   await assert.rejects(() => t.svc.reading(t.meta.id, { fresh: true }))
   assert.equal(new URL((await t.store.connection(t.meta.id))!.url).hostname, '192.0.2.20')
+})
+
+test('a wrong device at the candidate address gets no login and nothing is saved', async () => {
+  const probed: string[] = []
+  const t = await followSetup({ routerTables: async () => new Map([[NODE_MAC, '192.0.2.50']]), probeUnit: async u => { probed.push(u); return null } })
+  const before = t.fake.logins()
+  await assert.rejects(() => t.svc.reading(t.meta.id, { fresh: true }))
+  assert.equal(probed.length, 1, 'the candidate was looked at')
+  assert.equal(t.fake.logins(), before, 'and no credentials were sent to it')
+  assert.equal(new URL((await t.store.connection(t.meta.id))!.url).hostname, '192.0.2.20', 'no vault write')
+})
+
+test('an ASUS device with another MAC is logged in to once, to check, and its address is not saved', async () => {
+  const t = await followSetup({ routerTables: async () => new Map([[NODE_MAC, '192.0.2.50']]) })
+  t.fake.st.ownMac = '00:00:5E:00:53:99'
+  await assert.rejects(() => t.svc.reading(t.meta.id, { fresh: true }))
+  assert.equal(new URL((await t.store.connection(t.meta.id))!.url).hostname, '192.0.2.20')
+  assert.equal(t.audits.some(a => /address\.moved/.test(a)), false)
+})
+
+test('a MAC seen at two hosts is skipped: nobody is probed', async () => {
+  let probed = 0
+  const t = await followSetup({ routerTables: async () => new Map([[NODE_MAC, '192.0.2.50']]), neighbours: async () => new Map([[NODE_MAC, '192.0.2.51']]), probeUnit: async () => { probed++; return { model: null } } })
+  await assert.rejects(() => t.svc.reading(t.meta.id, { fresh: true }))
+  assert.equal(probed, 0)
+  assert.equal(new URL((await t.store.connection(t.meta.id))!.url).hostname, '192.0.2.20')
+})
+
+test('the search for a moved unit gives up at its deadline and saves nothing late', async () => {
+  const t = await followSetup({ routerTables: () => new Promise(r => setTimeout(() => r(new Map([[NODE_MAC, '192.0.2.50']])), 400)), followDeadlineMs: 50 })
+  const started = Date.now()
+  await assert.rejects(() => t.svc.reading(t.meta.id, { fresh: true }))
+  assert.ok(Date.now() - started < 300, `took ${Date.now() - started} ms`)
+  await new Promise(r => setTimeout(r, 600))
+  assert.equal(new URL((await t.store.connection(t.meta.id))!.url).hostname, '192.0.2.20', 'the late answer was not used')
 })
