@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
-import { startingDraft, headroomWords, toRequest, WatchOnlyHelp, CreateForm } from '../components/clusters/CreateContainer'
+import { startingDraft, headroomWords, toRequest, WatchOnlyHelp, CreateForm, CreateResult, PLAN } from '../components/clusters/CreateContainer'
 
 const node = (o: any = {}) => ({ node: 'a', online: true, memTotalMb: 16384, maxNewMb: 8192, templates: [{ volid: 'tpl:vztmpl/debian-13.tar.zst', name: 'debian-13' }], storages: [{ storage: 'ssd', type: 'rbd', availGb: 90 }], bridges: ['vmbr0'], suggestedTemplate: 'tpl:vztmpl/debian-13.tar.zst', suggestedStorage: 'ssd', ...o })
 const opts = (o: any = {}) => ({ clusterName: 'Site B', nextId: 200, nodes: [node(), node({ node: 'b', maxNewMb: 12000 })], permission: { canCreate: true, missing: [] }, watchOnly: null, help: null, ...o })
@@ -46,4 +46,14 @@ test('the review says what will be made, where, and that only this request\'s co
   const o = opts(); const d = { ...startingDraft(o), hostname: 'runner-1' }
   const html = renderToStaticMarkup(createElement(CreateForm, { o, d, set: () => {}, review: true, setReview: () => {}, busy: false, onCreate: () => {}, onCancel: () => {} }))
   assert.match(html, /runner-1/); assert.match(html, /Site B/); assert.match(html, /only the container this made is removed/); assert.match(html, /Create container/)
+})
+
+test('the review lists the plan; the result lists the read-back steps and links to the new guest', () => {
+  const o = opts(); const d = { ...startingDraft(o), hostname: 'runner-1' }
+  const rv = renderToStaticMarkup(createElement(CreateForm, { o, d, set: () => {}, review: true, setReview: () => {}, busy: false, onCreate: () => {}, onCancel: () => {} }))
+  for (const x of PLAN) assert.ok(rv.includes(x.replace(/'/g, '&#x27;')) || rv.includes(x))
+  const ok = renderToStaticMarkup(createElement(CreateResult, { clusterId: 'c1', ok: true, text: 'made', steps: ['runner-1 (201) exists on b (read back).'], vmid: 201, onClose: () => {} }))
+  assert.match(ok, /exists on b \(read back\)/); assert.match(ok, /href="\/clusters\/c1\?tab=guests&amp;q=201"/)
+  const bad = renderToStaticMarkup(createElement(CreateResult, { clusterId: 'c1', ok: false, text: 'failed', steps: [], vmid: null, onClose: () => {}, onAgain: () => {} }))
+  assert.doesNotMatch(bad, /See it in the guest list/); assert.match(bad, /Back to the form/)
 })

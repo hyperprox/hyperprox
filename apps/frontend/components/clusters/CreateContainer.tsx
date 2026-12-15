@@ -5,6 +5,7 @@
 // whose token can only watch is not a dead end: the page says so and shows what to run there, then "Check again".
 // The dialog is the confirmation (Review, then Create); the API still requires an admin and re-checks everything.
 
+import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
 import { IN_PAGE } from '@/lib/confirm-bus'
@@ -75,6 +76,31 @@ export function WatchOnlyHelp({ words, help, onCheck, busy }: { words: string; h
   )
 }
 
+/** What the server does, in order; the real read-back lines come back with the answer and replace this. */
+export const PLAN = [
+  'Check the node keeps 25% of its memory free after this.',
+  'Create the container and read it back from Proxmox.',
+  'Start it, if you chose that, and read that back too.',
+  'If a step fails, remove only the container this request made.',
+]
+
+/** The answer: what was read back, step by step, and the way to the new guest in that server's list. */
+export function CreateResult({ clusterId, ok, text, steps, vmid, onClose, onAgain }: { clusterId: string; ok: boolean; text: string; steps: string[]; vmid: number | null; onClose: () => void; onAgain?: () => void }) {
+  return (
+    <div className="flex flex-col gap-3" data-testid="result">
+      <Notice kind={ok ? 'info' : 'error'}>{text}</Notice>
+      {steps.length > 0 && (
+        <ol className="text-xs flex flex-col gap-1 pl-4 list-decimal" data-testid="steps" style={{ color: 'var(--text-dim)' }}>{steps.map((x, i) => <li key={i}>{x}</li>)}</ol>
+      )}
+      <div className="flex gap-2 flex-wrap items-center">
+        {ok && <Link href={`/clusters/${clusterId}?tab=guests${vmid ? `&q=${vmid}` : ''}`} onClick={onClose} className="px-4 rounded-md text-sm font-semibold inline-flex items-center" style={{ ...BTN, textDecoration: 'none' }}>See it in the guest list{vmid ? ` (${vmid})` : ''}</Link>}
+        <button onClick={onClose} className="px-4 rounded-md text-sm border" style={GHOST}>Close</button>
+        {!ok && onAgain && <button onClick={onAgain} className="px-4 rounded-md text-sm border" style={GHOST}>Back to the form</button>}
+      </div>
+    </div>
+  )
+}
+
 export function CreateForm({ o, d, set, review, setReview, busy, onCreate, onCancel }: {
   o: Options; d: Draft; set: (p: Partial<Draft>) => void; review: boolean; setReview: (v: boolean) => void; busy: boolean; onCreate: () => void; onCancel: () => void
 }) {
@@ -92,6 +118,10 @@ export function CreateForm({ o, d, set, review, setReview, busy, onCreate, onCan
           {' '}{d.diskGb} GB disk on {d.storage}, from {d.template.split('/').pop()}, {d.fixedIp ? `address ${d.cidr}` : 'an address from DHCP'}{d.nesting ? ', with Docker support' : ''}.
           {d.start ? ' It is started when it is made.' : ' It is left stopped.'} HyperProx reads it back from Proxmox. If a step fails, only the container this made is removed.
         </p>
+        <ol className="text-xs flex flex-col gap-1 pl-4 list-decimal" data-testid="plan" style={{ color: 'var(--text-dim)' }}>
+          {PLAN.map(x => <li key={x}>{x}</li>)}
+        </ol>
+        {busy && <BusyNote>Working on {o.clusterName}. Each step is read back from Proxmox; the steps are listed here when it finishes.</BusyNote>}
         <div className="flex gap-2 items-center flex-wrap">
           <button disabled={busy} onClick={onCreate} className="px-4 rounded-md text-sm font-semibold disabled:opacity-40" style={BTN}>{busy ? 'Creating…' : 'Create container'}</button>
           <button disabled={busy} onClick={() => setReview(false)} className="px-4 rounded-md text-sm border" style={GHOST}>Back</button>
@@ -157,7 +187,7 @@ export function CreateContainerDialog({ clusterId, clusterName, onClose, onDone 
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState(false)
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [result, setResult] = useState<{ ok: boolean; text: string; steps: string[]; vmid: number | null } | null>(null)
 
   const load = useCallback(async () => {
     setBusy(true); setErr(null)
@@ -171,10 +201,11 @@ export function CreateContainerDialog({ clusterId, clusterName, onClose, onDone 
   const create = async () => {
     if (!d) return
     setBusy(true); setErr(null)
-    const r = await apiJson<{ data: { words: string; ok: boolean } }>(`/api/clusters/${clusterId}/containers`, 'POST', toRequest(d), IN_PAGE)
+    const r = await apiJson<{ data: { words: string; ok: boolean; steps?: string[]; vmid?: number | null } }>(`/api/clusters/${clusterId}/containers`, 'POST', toRequest(d), IN_PAGE)
     setBusy(false)
     if (r.code === 'watch_only') { setReview(false); await load(); return }
-    if (r.ok) { setResult({ ok: true, text: r.body!.data.words }); onDone?.() } else { setReview(false); setResult({ ok: false, text: r.error ?? 'It did not work. Nothing was left behind by this request unless the message says so.' }) }
+    const dd = r.body?.data
+    if (r.ok) { setResult({ ok: true, text: dd!.words, steps: dd!.steps ?? [], vmid: dd!.vmid ?? null }); onDone?.() } else { setReview(false); setResult({ ok: false, text: r.error ?? dd?.words ?? 'It did not work. Nothing was left behind by this request unless the message says so.', steps: dd?.steps ?? [], vmid: null }) }
   }
 
   const set = useMemo(() => (p: Partial<Draft>) => setD(prev => (prev ? { ...prev, ...p } : prev)), [])
@@ -182,23 +213,23 @@ export function CreateContainerDialog({ clusterId, clusterName, onClose, onDone 
     <Modal title={`Create container on ${clusterName}`} onClose={onClose}>
       {err && <Notice kind="error">{err}</Notice>}
       {!o && !err && <BusyNote>Reading what {clusterName} offers…</BusyNote>}
-      {o && result && <><Notice kind={result.ok ? 'info' : 'error'}>{result.text}</Notice><div><button onClick={onClose} className="px-4 rounded-md text-sm border" style={GHOST}>Close</button>{!result.ok && <button onClick={() => setResult(null)} className="px-4 rounded-md text-sm border ml-2" style={GHOST}>Back to the form</button>}</div></>}
+      {o && result && <CreateResult clusterId={clusterId} ok={result.ok} text={result.text} steps={result.steps} vmid={result.vmid} onClose={onClose} onAgain={() => setResult(null)} />}
       {o && !result && o.watchOnly && <WatchOnlyHelp words={o.watchOnly} help={o.help} onCheck={load} busy={busy} />}
       {o && !result && !o.watchOnly && d && <CreateForm o={o} d={d} set={set} review={review} setReview={setReview} busy={busy} onCreate={create} onCancel={onClose} />}
     </Modal>
   )
 }
 
-/** The button: on a remote's panel in the Command center and in its tools row. Admins only. */
-export function CreateContainerButton({ clusterId, clusterName, compact = false }: { clusterId: string; clusterName: string; compact?: boolean }) {
+/** The button: on a remote's card, its dashboard, its guest list and its tools row. Admins only. */
+export function CreateContainerButton({ clusterId, clusterName, compact = false, onDone }: { clusterId: string; clusterName: string; compact?: boolean; onDone?: () => void }) {
   const { role } = useSession()
   const [open, setOpen] = useState(false)
   if (!atLeast(role, 'admin')) return null
   return (
     <>
       <button onClick={() => setOpen(true)} className={compact ? 'text-xs font-semibold rounded-md px-2.5 py-1' : 'text-sm font-semibold rounded-md px-3 py-1.5'}
-        style={{ background: 'var(--remote)', color: 'var(--remote-ink)', minHeight: 34 }}>Create container on {clusterName}</button>
-      {open && <CreateContainerDialog clusterId={clusterId} clusterName={clusterName} onClose={() => setOpen(false)} />}
+        title={`Create a container on ${clusterName}`} aria-label={`New container on ${clusterName}`} style={{ background: 'var(--remote)', color: 'var(--remote-ink)', minHeight: 34 }}>New container</button>
+      {open && <CreateContainerDialog clusterId={clusterId} clusterName={clusterName} onClose={() => setOpen(false)} onDone={onDone} />}
     </>
   )
 }

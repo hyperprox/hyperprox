@@ -78,3 +78,4 @@ apps/frontend/local-plugins/
 # Releases built by deploy.sh (bin/hyperprox-release)
 releases/
 /.omc/
+graphify-out/

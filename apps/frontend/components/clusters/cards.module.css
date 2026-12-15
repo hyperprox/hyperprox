@@ -26,3 +26,7 @@
 .toolWhat { flex: 1 1 14rem; min-width: 0; color: var(--text-soft, var(--text)); }
 .toolWhat b { display: block; color: var(--text-bright); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } .card:hover { transform: none; } }
+
+.cardWrap { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cardWrap > a { flex: 1; }
+.cardTools { display: flex; gap: 8px; flex-wrap: wrap; }

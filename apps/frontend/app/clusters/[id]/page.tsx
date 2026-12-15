@@ -18,6 +18,7 @@ import { HardwareScan } from '@/components/clusters/HardwareScan'
 import { MonitoringSetup } from '@/components/clusters/MonitoringSetup'
 import { FilesTab } from '@/components/clusters/FilesTab'
 import { SendFilesButton } from '@/components/clusters/SendFiles'
+import { CreateContainerButton } from '@/components/clusters/CreateContainer'
 import { Page, HudHeader, styles } from '@/components/visual/kit'
 import { ClusterHomeTab, useInstances } from '@/components/plugins/home-assistant/HomeAssistant'
 
@@ -137,6 +138,7 @@ export default function ClusterPage() {
           <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{c.name}</span>
           <span className="flex-1" />
           <Link href={`/clusters/${c.id}?tab=guests`} className={`${styles.btn} ${styles.btnGhost} inline-flex items-center`}>Server tools ›</Link>
+          <CreateContainerButton clusterId={c.id} clusterName={c.name} />
           <SendFilesButton clusterId={c.id} clusterName={c.name} />
         </div>
         <RemoteDashboard clusterId={c.id} clusterName={c.name} />
@@ -151,6 +153,7 @@ export default function ClusterPage() {
         actions={<>
           <Link href="/clusters" className={`${styles.btn} ${styles.btnGhost} inline-flex items-center`}>‹ Command center</Link>
           {!remote && <Link href="/dashboard" className={`${styles.btn} ${styles.btnGhost} inline-flex items-center`}>Home dashboard ›</Link>}
+          {remote && <CreateContainerButton clusterId={c.id} clusterName={c.name} />}
           {remote && <SendFilesButton clusterId={c.id} clusterName={c.name} />}
         </>}>
         <span className="flex items-center gap-2"><Dot kind={k} /><KindPill kind={k} /></span>
