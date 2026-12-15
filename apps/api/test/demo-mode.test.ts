@@ -135,6 +135,7 @@ test('demo mode: every fixture read answers, with Prisma, the vault and the cred
 })
 
 const WRITES: Array<[string, string]> = [
+  ['POST', '/api/plugins/gitlab/deploy'], ['POST', '/api/plugins/gitlab/actions'],
   ['POST', '/api/infra/vms/pve-a/201/lxc/stop'], ['POST', '/api/infra/vms/pve-a/201/lxc/migrate'],
   ['DELETE', '/api/proxmox/nodes/pve-a/lxc/201'], ['PUT', '/api/settings/dns/godaddy'],
   ['POST', '/api/secrets/reveal'], ['POST', '/api/secrets/send'], ['POST', '/api/secrets/generate'], ['POST', '/api/secrets'],

@@ -13,6 +13,7 @@ export const OLLAMA_PLUGIN = {
 /** One plain sentence per plug-in page, shown at the top (the manifest's `about`). */
 export const ABOUT: Record<string, string> = {
   'home-assistant': 'Shows what in your smart home has stopped responding, what is low on battery and what is waiting for an update, so you can find a dead sensor without opening Home Assistant.',
+  gitlab: 'Shows which CI runners are busy on which node, what is queued and what is failing, with each job log one click away. Deploy runner builds a new one on your cluster.',
   plex: 'Shows who is watching right now, what is transcoding and what nobody watches, with the tools to clear out what is never played and to manage Live TV channels.',
   arrstack: 'Shows your Sonarr, Radarr, Prowlarr and qBittorrent download queue live, explains why items are stuck, and fixes them with one click.',
   unmanic: 'Shows the transcode workers on every node, what is encoding right now and how deep the queue is, so you can see whether the converters are keeping up.',

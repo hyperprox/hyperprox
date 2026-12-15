@@ -4,6 +4,7 @@ import { iso, HOUR, MIN, DAY, wobble, GiB, PEOPLE, DOMAIN, REMOTE } from './data
 import { QNAP_PLUGIN, QNAP_TILE } from './qnap'
 import { EXTRA_PLUGINS, EXTRA_DATA, EXTRA_DETAIL } from './plugins-extra'
 import { OLLAMA_PLUGIN, OLLAMA_DATA, OLLAMA_ROUTES, ABOUT } from './ollama'
+import { GITLAB_PLUGIN } from './gitlab'
 import { plexSessions, PLEX_LIBRARIES } from './media'
 
 const ok = (data: unknown) => ({ success: true, data })
@@ -38,6 +39,7 @@ const PLUGINS = [
   QNAP_PLUGIN,
   ...EXTRA_PLUGINS,
   OLLAMA_PLUGIN,
+  GITLAB_PLUGIN,
 ].map(p => ({ ...p, about: ABOUT[p.id], hasDetail: true, configured: true, missing: [] as string[] }))
 
 // -- Home Assistant -------------------------------------------------------------------------------
