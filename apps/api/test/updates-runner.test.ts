@@ -558,3 +558,14 @@ test('an admin-signed-in reboot waits while a locked run holds the cluster reboo
   assert.equal(fake.ran(/^systemctl reboot$/), false)
   assert.match((await store.getJob(job.id))!.pauseReason ?? '', /cluster reboot lock/)
 })
+
+test('a reboot is not done when the cluster reboot lock cannot be checked (fails closed, recorded as skipped)', async () => {
+  const fake = cluster()
+  fake.inject = (_w, c) => (c.includes('hyperprox-reboot.lock') ? new Error('ssh dropped') : undefined)
+  const { runner, store } = setup(fake)
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  assert.equal(fake.ran(/^systemctl reboot$/), false)
+  const step = byAction(await store.getSteps(job.id), 'node-b', 'node-reboot')!
+  assert.equal(step.status, 'skipped')
+  assert.match(step.reason ?? '', /Could not check the cluster reboot lock, so no reboot was done\./)
+})
