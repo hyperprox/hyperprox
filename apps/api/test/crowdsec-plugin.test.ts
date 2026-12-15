@@ -5,7 +5,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { makeClient } from "../src/lib/crowdsec/client"
-import { CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
+import { CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, parseSiteLabels, deriveSites, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
 import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 import { tokenForbidden } from "../src/lib/api-tokens"
@@ -347,4 +347,84 @@ test("a leftover login file is logged, audited and shown as a warning", async ()
   const ok = await app('admin', { run: async (_s: any, sc: string) => ({ code: 0, output: sc.includes('cleanupfailed') ? 'CSX1 cleaned' : sc.includes('machines add') ? INSTALL_OK : INSPECT_OK }), prove: async () => {} })
   const p2 = (await ok.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1' } })).json().data.planId
   assert.equal((await ok.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: p2 } })).json().data.warning, null)
+})
+
+// ── Protected sites ──────────────────────────────────────────────────────────
+const DAY = 86_400
+const mAlert = (machine: string, secAgo: number, o: any = {}) => alert({ machine_id: machine, start_at: iso(secAgo), id: Math.floor(Math.random() * 1e6), ...o })
+const LABELS = JSON.stringify({ 'machine-a': { name: 'Site A', guest: 'node-a:101', method: 'nginx bouncer' }, 'machine-b': { name: 'Site B', guest: 'node-b:102', method: '' }, 'machine-c': { name: 'Site C', guest: '', method: 'Apache blocklist' } })
+
+test("sites: several machines, one unmapped; counts, top attacks, bans and status come from the alerts", () => {
+  const week = [
+    mAlert('machine-a', 60), mAlert('machine-a', 120), mAlert('machine-a', 300, { scenario: 'crowdsecurity/http-cve-probing' }),
+    mAlert('machine-b', 3600),
+    mAlert('0123456789abcdef0123456789abcdef', 600), mAlert('0123456789abcdef0123456789abcdef', 3 * DAY),
+  ]
+  const blocks: any[] = [{ machine: 'machine-a' }, { machine: 'machine-a' }, { machine: '' }]
+  const sites = deriveSites({ week, blocks, now: NOW, labels: parseSiteLabels(LABELS), localGuest: 'node-a:101' })
+  const by = Object.fromEntries(sites.map(s => [s.machine, s]))
+  assert.equal(sites[0].machine, 'machine-a', 'the local site comes first')
+  assert.equal(by['machine-a'].local, true); assert.equal(by['machine-a'].name, 'Site A'); assert.equal(by['machine-a'].status, 'protected')
+  assert.equal(by['machine-a'].attacks24h, 3); assert.equal(by['machine-a'].bans, 2); assert.equal(by['machine-a'].method, 'nginx bouncer')
+  assert.deepEqual(by['machine-a'].scenarios.map(x => [x.label, x.count]), [['WordPress login brute force', 2], ['Known-exploit (CVE) probe', 1]])
+  assert.equal(by['machine-a'].lastSeen, iso(60))
+  assert.equal(by['machine-b'].status, 'watching', 'seen, but no blocking method set'); assert.equal(by['machine-b'].method, null)
+  const raw = by['0123456789abcdef0123456789abcdef']
+  assert.equal(raw.named, false); assert.equal(raw.name, '01234567…', 'an unmapped machine shows its id, shortened'); assert.equal(raw.attacks24h, 1); assert.equal(raw.status, 'watching')
+  assert.equal(by['machine-c'].lastSeen, null, 'mapped but never seen is still listed')
+})
+
+test("sites: the local site is listed with zero alerts; no alerts in 7 days is quiet, not down", () => {
+  const none = deriveSites({ week: [], blocks: [], now: NOW, labels: new Map(), localGuest: 'node-a:101' })
+  assert.equal(none.length, 1); assert.equal(none[0].local, true); assert.equal(none[0].guest, 'node-a:101'); assert.equal(none[0].attacks24h, 0); assert.equal(none[0].status, 'quiet'); assert.equal(none[0].lastSeen, null)
+  assert.equal(deriveSites({ week: [], blocks: [], now: NOW, labels: new Map(), localGuest: null }).length, 0, 'no connection to a container, no invented site')
+  const old = deriveSites({ week: [mAlert('machine-a', 8 * DAY)], blocks: [], now: NOW, labels: parseSiteLabels(LABELS) })
+  assert.equal(old.find(s => s.machine === 'machine-a')!.status, 'quiet', 'last alert 8 days ago, blocking method set')
+  assert.equal(old.find(s => s.machine === 'machine-a')!.method, 'nginx bouncer', 'the method is still shown')
+  const edge = deriveSites({ week: [mAlert('machine-a', 6 * DAY)], blocks: [], now: NOW, labels: parseSiteLabels(LABELS) })
+  assert.equal(edge.find(s => s.machine === 'machine-a')!.status, 'protected'); assert.equal(edge.find(s => s.machine === 'machine-a')!.attacks24h, 0)
+})
+
+test("sites: a bad setting never breaks the page", () => {
+  for (const raw of ['', 'not json', '[]', '"x"', '{"__proto__": 1, "bad id!": {"name":"x"}}']) assert.equal(parseSiteLabels(raw).size, 0, raw)
+  assert.equal(parseSiteLabels('{"m1":{"name":"  A\\nB  ","method":7}}').get('m1')!.name, 'A B')
+})
+
+test("overview: carries the sites, reads a 7-day window, and still answers if that read fails", async () => {
+  resetBlocklistCache()
+  const base = fake()
+  const calls: string[] = []
+  const lapi: LapiClient = { ...base, async get(p: string, ...r: any[]) {
+    calls.push(p)
+    if (p.includes('since=168h')) return [mAlert('machine-a', 3 * DAY), mAlert('machine-b', 100)]
+    if (p.startsWith('/v1/alerts?origin=crowdsec')) return [mAlert('machine-a', 60), mAlert('machine-b', 100, { decisions: [] })]
+    return (base.get as any)(p, ...r)
+  } }
+  const o = await readOverview(lapi, { allowlist: true, now: () => NOW, sites: LABELS, localGuest: 'node-a:101' })
+  assert.ok(calls.some(c => c.includes('since=168h')))
+  assert.equal(o.sites.find(s => s.machine === 'machine-a')!.name, 'Site A'); assert.equal(o.feed[0].machine, 'machine-a')
+  assert.equal(o.sites.find(s => s.machine === 'machine-a')!.bans, 1)
+  resetBlocklistCache()
+  const broken: LapiClient = { ...lapi, async get(p: string, ...r: any[]) { if (p.includes('since=168h')) throw new Error('boom'); return (lapi.get as any)(p, ...r) } }
+  const o2 = await readOverview(broken, { allowlist: false, now: () => NOW, sites: LABELS })
+  assert.ok(o2.sites.some(s => s.machine === 'machine-a'))
+})
+
+test("routes: naming a site is admin only, confirmed, audited before it is saved, and read back", async () => {
+  const P = '/api/plugins/crowdsec'
+  assert.equal(requiredRole('POST', `${P}/sites`), 'admin'); assert.equal(needsConfirm('POST', `${P}/sites`), true); assert.equal(tokenForbidden('POST', `${P}/sites`), true)
+  assert.match(describeAction('POST', `${P}/sites`, `${P}/sites`, {}, { name: 'Site A<b>', method: 'nginx' }), /^Save the name "Site Ab"/)
+  let stored: Record<string, string> = {}
+  const order: string[] = []
+  const mk = async (role: 'operator' | 'admin') => app(role, { settings: async () => stored, saveSettings: async (v: Record<string, string>) => { order.push('save'); stored = { ...stored, ...v } }, audit: async (a: string) => { order.push(a) } })
+  const op = await mk('operator')
+  assert.equal((await op.f.inject({ method: 'POST', url: `${P}/sites`, payload: { machine: 'machine-a', name: 'Site A' } })).statusCode, 403)
+  const a = await mk('admin')
+  for (const bad of [{ machine: 'x y', name: 'A' }, { machine: 'local', name: 'A' }, { machine: 'm1', name: '' }, { machine: 'm1', name: 'x'.repeat(61) }, { machine: 'm1', name: 'A', guest: 'a b' }]) assert.equal((await a.f.inject({ method: 'POST', url: `${P}/sites`, payload: bad })).statusCode, 400, JSON.stringify(bad))
+  assert.deepEqual(order, [])
+  const r = await a.f.inject({ method: 'POST', url: `${P}/sites`, payload: { machine: 'machine-a', name: 'Site A', guest: 'node-a:101', method: 'nginx bouncer' } })
+  assert.equal(r.statusCode, 200, r.body); assert.deepEqual(order, ['crowdsec.site.name', 'save'])
+  assert.deepEqual(parseSiteLabels(stored.sites).get('machine-a'), { name: 'Site A', guest: 'node-a:101', method: 'nginx bouncer' })
+  await a.f.inject({ method: 'POST', url: `${P}/sites`, payload: { machine: 'machine-b', name: 'Site B' } })
+  assert.equal(parseSiteLabels(stored.sites).size, 2, 'a second name keeps the first')
 })

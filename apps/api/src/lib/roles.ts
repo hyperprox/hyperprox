@@ -344,8 +344,8 @@ const GITLAB_FIX = /^\/api\/plugins\/gitlab\/(actions|deploy)$/
 // (block, unblock, allow-list, protect a website) is admin, confirmed on the page, audited by the route, and refused to
 // API tokens. The gallery card (/api/plugins/crowdsec/data) stays a viewer read.
 const CROWDSEC_READ = /^\/api\/plugins\/crowdsec\/(overview|detail)$/
-const CROWDSEC_ADMIN = /^\/api\/plugins\/crowdsec\/(install\/(options|preview|apply)|actions)$/
-const CROWDSEC_FIX = /^\/api\/plugins\/crowdsec\/(install\/apply|actions)$/
+const CROWDSEC_ADMIN = /^\/api\/plugins\/crowdsec\/(install\/(options|preview|apply)|actions|sites)$/
+const CROWDSEC_FIX = /^\/api\/plugins\/crowdsec\/(install\/apply|actions|sites)$/
 const PLUGIN_GUEST = /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/
 const APP_PLUGINS_FIX = /^\/api\/plugins\/(immich|openwebui|ollama|lldap|authelia|authentik)\/actions$/
 const APTCACHE_RECONFIRM = /^\/api\/plugins\/apt-cacher-ng\/(caches\/[^/]+\/settings|use|guests\/(repair|remove))$/

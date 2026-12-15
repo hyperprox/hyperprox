@@ -1,7 +1,7 @@
 // =============================================================================
 //  Plug-in — CrowdSec
 //
-//  A watchdog for one website: what attackers tried in the last day (WordPress login brute force, known-exploit probes,
+//  A watchdog for the websites that report to one CrowdSec: what attackers tried in the last day (WordPress login brute force, known-exploit probes,
 //  secret-file hunting), who is blocked right now with the time left, and how large CrowdSec's free community blocklist
 //  is. Block, unblock and allow-list buttons live on the plug-in's page (routes/crowdsec.ts: admin only, confirmed,
 //  audited). The machine login lives in the vault and is only ever sent to the address saved beside it
@@ -49,7 +49,7 @@ export const crowdsecPlugin: Plugin = {
   manifest: {
     id: 'crowdsec',
     name: 'CrowdSec',
-    about: 'Watches one website for attacks: login guessing, known-exploit probes and bad bots. It shows what was caught, who is blocked and for how long, and lets you block, unblock or allow-list an address. Optional: HyperProx can also install CrowdSec on a website container of yours.',
+    about: 'Watches your websites for attacks: login guessing, known-exploit probes and bad bots. It shows what was caught, who is blocked and for how long, and lets you block, unblock or allow-list an address. Optional: HyperProx can also install CrowdSec on a website container of yours.',
     description: 'Attack feed for a website protected by CrowdSec: what was caught, who is blocked and for how long, the community blocklist, top countries and attack types; block, unblock and allow-list behind the confirm step.',
     kind: 'device',
     icon: '🛡️',
@@ -60,6 +60,7 @@ export const crowdsecPlugin: Plugin = {
       { key: 'url', label: 'CrowdSec address', type: 'url', required: true, webAddress: true, hint: 'The Local API of the container CrowdSec runs in, such as http://site.example.lan:8080. "Protect a website" on this page fills it in.' },
       { key: 'machine', label: 'Machine login', type: 'text', required: true, hint: 'The name of the login HyperProx uses (made by "Protect a website", or by "cscli machines add").' },
       { key: 'password', label: 'Machine password', type: 'secret', required: true, hint: 'Kept in the vault, never shown.' },
+      { key: 'sites', label: 'Site names (JSON)', type: 'text', required: false, hint: 'Names for the sites that report here, as {"machine-id": {"name": "Site A", "guest": "node1:101", "method": "nginx bouncer"}}. Easier from "Name this site" on this page.' },
       { key: 'guest', label: 'Container (node:id)', type: 'text', required: false, hint: 'Which container CrowdSec runs in, such as node1:101. Only needed for the allow-list button; "Protect a website" fills it in.' },
     ],
   },

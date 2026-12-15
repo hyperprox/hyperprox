@@ -53,12 +53,12 @@ export function makeClient(baseUrl: string, machine: string, password: string, f
   }
 }
 
-export interface Connection { client: LapiClient; url: string; guest: { node: string; vmid: number } | null }
+export interface Connection { client: LapiClient; url: string; guest: { node: string; vmid: number } | null; /** The saved site names (JSON). */ sites?: string }
 
 /** The connection the vault holds, or null when the address, machine or password is missing. */
 export async function realConnection(): Promise<Connection | null> {
   const s = await getSettings('crowdsec')
   if (!s.url?.trim() || !s.machine?.trim() || !s.password) return null
   const g = /^([A-Za-z0-9][A-Za-z0-9.-]{0,62}):(\d{3,9})$/.exec(String(s.guest ?? '').trim())
-  return { client: makeClient(s.url, s.machine.trim(), s.password), url: s.url.trim(), guest: g ? { node: g[1], vmid: Number(g[2]) } : null }
+  return { client: makeClient(s.url, s.machine.trim(), s.password), url: s.url.trim(), guest: g ? { node: g[1], vmid: Number(g[2]) } : null, sites: s.sites }
 }

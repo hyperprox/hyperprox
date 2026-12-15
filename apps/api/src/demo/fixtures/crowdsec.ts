@@ -28,8 +28,9 @@ const NAMES: Record<string, string> = { RU: 'Russia', CN: 'China', BR: 'Brazil',
 const LABEL = (s: string) => /wordpress/.test(s) ? 'WordPress login brute force' : /cve/.test(s) ? 'Known-exploit (CVE) probe' : /sensitive/.test(s) ? 'Probing for secret files' : /crawl/.test(s) ? 'Aggressive crawler' : /user-agent/.test(s) ? 'Known bad bot' : 'Path probing'
 
 function overview() {
-  const feed = WHO.map(([ip, cc, sc, net, minAgo, events], i) => ({ id: 100 - i, at: iso(minAgo * MIN), ip, country: cc, countryName: NAMES[cc], network: net, scenario: sc, label: LABEL(sc), events, blocked: i !== 3 }))
-  const blocks = WHO.filter((_, i) => i !== 3).slice(0, 7).map(([ip, cc, sc], i) => ({ ip, country: cc, countryName: NAMES[cc], label: LABEL(sc), origin: 'crowdsec' as const, type: 'ban', expiresAt: iso(-(4 * HOUR - i * 31 * MIN)), remainingSec: 4 * 3600 - i * 31 * 60 }))
+  const MACHINES = ['machine-a', 'machine-b', 'a3f9c2d17b8e4455a1d0c6e9f2b37811']
+  const feed = WHO.map(([ip, cc, sc, net, minAgo, events], i) => ({ id: 100 - i, machine: MACHINES[i % 3], at: iso(minAgo * MIN), ip, country: cc, countryName: NAMES[cc], network: net, scenario: sc, label: LABEL(sc), events, blocked: i !== 3 }))
+  const blocks = WHO.filter((_, i) => i !== 3).slice(0, 7).map(([ip, cc, sc], i) => ({ machine: MACHINES[i % 3], ip, country: cc, countryName: NAMES[cc], label: LABEL(sc), origin: 'crowdsec' as const, type: 'ban', expiresAt: iso(-(4 * HOUR - i * 31 * MIN)), remainingSec: 4 * 3600 - i * 31 * 60 }))
   const count = (key: (r: typeof feed[number]) => string, label: (r: typeof feed[number]) => string) => {
     const m = new Map<string, { key: string; label: string; count: number }>()
     for (const r of feed) { const e = m.get(key(r)) ?? { key: key(r), label: label(r), count: 0 }; e.count++; m.set(key(r), e) }
@@ -39,6 +40,12 @@ function overview() {
     generatedAt: iso(0), state: 'probing',
     totals: { attacks24h: 143, attackers24h: 61, blocksNow: blocks.length, blocklist: 15001 },
     feed, blocks, countries: count(r => r.country, r => r.countryName), scenarios: count(r => r.scenario, r => r.label),
+    sites: [
+      { machine: 'machine-a', short: 'machine-a', name: 'Site A', named: true, guest: 'pve-b:138', method: 'nginx bouncer', local: true, status: 'protected', lastSeen: iso(2 * MIN), attacks24h: 96, bans: 3, scenarios: [{ key: 'crowdsecurity/http-bf-wordpress_bf', label: 'WordPress login brute force', count: 58 }, { key: 'crowdsecurity/http-cve-probing', label: 'Known-exploit (CVE) probe', count: 21 }, { key: 'crowdsecurity/http-probing', label: 'Path probing', count: 9 }] },
+      { machine: 'machine-b', short: 'machine-b', name: 'Site B', named: true, guest: 'pve-c:204', method: null, local: false, status: 'watching', lastSeen: iso(11 * MIN), attacks24h: 41, bans: 2, scenarios: [{ key: 'crowdsecurity/http-sensitive-files', label: 'Probing for secret files', count: 30 }] },
+      { machine: 'a3f9c2d17b8e4455a1d0c6e9f2b37811', short: 'a3f9c2d1…', name: 'a3f9c2d1…', named: false, guest: null, method: null, local: false, status: 'watching', lastSeen: iso(40 * MIN), attacks24h: 6, bans: 2, scenarios: [{ key: 'crowdsecurity/http-crawl-non_statics', label: 'Aggressive crawler', count: 6 }] },
+      { machine: 'machine-d', short: 'machine-d', name: 'Site D', named: true, guest: 'pve-a:312', method: 'Apache blocklist', local: false, status: 'quiet', lastSeen: iso(9 * 24 * HOUR), attacks24h: 0, bans: 0, scenarios: [] },
+    ],
     hourly: [2, 1, 0, 3, 5, 4, 2, 6, 9, 7, 4, 3, 2, 1, 4, 8, 12, 15, 11, 9, 14, 17, 10, 7], problems: [], actions: { allowlist: true },
   }
 }

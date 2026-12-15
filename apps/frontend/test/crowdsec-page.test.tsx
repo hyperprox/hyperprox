@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { ago, angleOf, compact, countdown, drain, looksLikeAddress, share } from '../components/plugins/crowdsec/logic'
+import { ago, angleOf, compact, countdown, drain, looksLikeAddress, share, siteNote, forSite, SITE_WORD, type Site } from '../components/plugins/crowdsec/logic'
 
 test('ages and countdowns', () => {
   const now = Date.parse('2026-01-10T12:00:00Z')
@@ -31,4 +31,15 @@ test('the page is registered, asks the server for every change and holds no secr
   assert.doesNotMatch(page, /password\s*[:=]\s*['"`]|Bearer|machine_id/)
   assert.match(readFileSync(new URL('../app/plugins/[id]/page.tsx', import.meta.url), 'utf8'), /params\.id === 'crowdsec'\) return <CrowdsecPage/)
   assert.match(page, /\/api\/plugins\/crowdsec/)
+})
+
+test('site cards: quiet says no attacks seen, never offline; the feed narrows to one site', () => {
+  const site = (o: Partial<Site>): Site => ({ machine: 'm1', short: 'm1', name: 'Site A', named: true, guest: null, method: null, local: false, status: 'quiet', lastSeen: null, attacks24h: 0, bans: 0, scenarios: [], ...o })
+  assert.match(siteNote(site({ status: 'quiet', method: 'nginx bouncer' })), /No attacks seen in 7 days/)
+  assert.doesNotMatch(siteNote(site({})) + SITE_WORD.quiet, /offline|down/i)
+  assert.match(siteNote(site({ status: 'watching' })), /no blocking method is set/); assert.match(siteNote(site({ status: 'protected', method: 'Apache blocklist' })), /Blocking with Apache blocklist/)
+  const rows = [{ machine: 'a', n: 1 }, { machine: 'b', n: 2 }, { machine: 'a', n: 3 }]
+  assert.deepEqual(forSite(rows, 'a').map(r => r.n), [1, 3]); assert.equal(forSite(rows, null).length, 3)
+  const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
+  assert.match(cards, /\/api\/plugins\/crowdsec/); assert.match(cards, /Name this site/)
 })

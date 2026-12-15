@@ -1,13 +1,18 @@
 // Pure helpers for the CrowdSec page: words, countdowns, the shield's state and where each recent attacker sits on it.
 
-export interface Attack { id: number; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
-export interface Block { ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number }
+export interface Attack { id: number; machine: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
+export interface Block { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number }
 export interface Count { key: string; label: string; count: number }
+export interface Site {
+  machine: string; short: string; name: string; named: boolean; guest: string | null; method: string | null; local: boolean
+  status: 'protected' | 'watching' | 'quiet'
+  lastSeen: string | null; attacks24h: number; bans: number; scenarios: Count[]
+}
 export interface Overview {
   generatedAt: string
   state: 'calm' | 'probing' | 'attack'
   totals: { attacks24h: number; attackers24h: number; blocksNow: number; blocklist: number | null }
-  feed: Attack[]; blocks: Block[]; countries: Count[]; scenarios: Count[]; hourly: number[]
+  feed: Attack[]; blocks: Block[]; countries: Count[]; scenarios: Count[]; sites: Site[]; hourly: number[]
   problems: Array<{ id: string; severity: 'bad' | 'warn'; title: string }>
   actions: { allowlist: boolean }
 }
@@ -73,3 +78,13 @@ export const compact = (n: number | null): string => {
   if (n >= 10_000) return `${Math.round(n / 1000)}k`
   return n.toLocaleString('en-US')
 }
+
+export const SITE_WORD: Record<Site['status'], string> = { protected: 'Protected', watching: 'Watching only', quiet: 'Quiet' }
+/** One plain sentence under a site's status. A quiet site is not an offline one: no alerts only means no attacks. */
+export function siteNote(s: Site): string {
+  if (s.status === 'quiet') return `No attacks seen in 7 days.${s.method ? '' : ' No blocking method is set.'}`
+  if (s.status === 'watching') return 'CrowdSec sees its attacks, but no blocking method is set for it.'
+  return `Blocking with ${s.method}.`
+}
+/** The attacks to show: all of them, or one site's. */
+export const forSite = <T extends { machine: string }>(rows: T[], machine: string | null): T[] => machine ? rows.filter(r => r.machine === machine) : rows

@@ -7,6 +7,7 @@
 //
 //    GET  /overview          the live attack feed, active blocks with their countdown, the community blocklist size,
 //                            top countries and attack types
+//    POST /sites             name a site (a machine that reports here) and say what blocks for it; admin, confirmed, audited
 //    POST /actions           block an address for a set time, lift a block, allow-list an address
 //    GET  /install/options   the websites HyperProx knows (Sites) that CrowdSec could protect
 //    POST /install/preview   read-only look inside one website container, and the plan (it also says when only HyperProx's
@@ -20,12 +21,12 @@ import { auditOrThrow } from '../lib/audit'
 import { hasRole } from '../lib/roles'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { findPlugin } from '../plugins'
-import { saveSettings } from '../lib/plugin-host'
+import { getSettings, saveSettings } from '../lib/plugin-host'
 import { listSites, type SiteRecord } from '../lib/sites'
 import { realCollectorDeps, type CollectorDeps } from '../lib/site-metrics/collector'
 import { localAddresses } from '../lib/site-metrics/own-addresses'
 import { realConnection, makeClient, type Connection } from '../lib/crowdsec/client'
-import { CrowdsecRefusal, readOverview, runAction, isLocalAddress } from '../lib/crowdsec/service'
+import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, readOverview, runAction, isLocalAddress, serializeSiteLabels } from '../lib/crowdsec/service'
 import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
 
 export interface CrowdsecRouteDeps {
@@ -38,6 +39,8 @@ export interface CrowdsecRouteDeps {
   saveSettings?: (values: Record<string, string>) => Promise<void>
   /** Signs in with a new login to prove it works (tests stand in). */
   prove?: (url: string, login: string, password: string) => Promise<void>
+  /** The plug-in's saved settings (tests stand in). */
+  settings?: () => Promise<Record<string, string>>
   now?: () => number
 }
 
@@ -50,6 +53,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
   const sites = deps.sites ?? listSites
   const run = deps.run ?? realCollectorDeps().run
   const now = deps.now ?? Date.now
+  const settings = deps.settings ?? (() => getSettings('crowdsec'))
   const ownAddress = deps.ownAddress ?? (() => localAddresses().find(a => IPV4.test(a) && isLocalAddress(a) && !a.startsWith('127.') && !a.startsWith('100.')) ?? null)
   const save = deps.saveSettings ?? (async (v: Record<string, string>) => {
     const p = findPlugin('crowdsec')
@@ -79,7 +83,29 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
     fastify.get('/overview', async (req, reply) => {
       if (!who(req, reply, 'operator')) return
       const c = await connect(reply); if (!c) return
-      try { return { success: true, data: await readOverview(c.client, { allowlist: !!c.guest, now }) } } catch (e) { return fail(reply, e) }
+      try { return { success: true, data: await readOverview(c.client, { allowlist: !!c.guest, now, localGuest: c.guest ? `${c.guest.node}:${c.guest.vmid}` : null, sites: c.sites }) } } catch (e) { return fail(reply, e) }
+    })
+
+    fastify.post<{ Body: { machine?: unknown; name?: unknown; guest?: unknown; method?: unknown } }>('/sites', async (req, reply) => {
+      const s = who(req, reply, 'admin'); if (!s) return
+      const b = req.body ?? {}
+      const text = (v: unknown, max: number) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : ''
+      const machine = typeof b.machine === 'string' ? b.machine.trim() : ''
+      const name = text(b.name, 200), guest = text(b.guest, 200), method = text(b.method, 200)
+      if (!MACHINE_ID.test(machine) || machine === LOCAL_ID) return sendRefusal(reply, 400, 'bad_request', 'That is not a CrowdSec machine this page can name.')
+      if (!name || name.length > 60) return sendRefusal(reply, 400, 'bad_request', 'Give the site a name of up to 60 characters.')
+      if (guest.length > 60 || method.length > 80) return sendRefusal(reply, 400, 'bad_request', 'The container is up to 60 characters and "protected by" up to 80.')
+      if (guest && !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(guest)) return sendRefusal(reply, 400, 'bad_request', 'Write the container as node:id, such as node1:101.')
+      try {
+        const labels = parseSiteLabels((await settings()).sites)
+        if (!labels.has(machine) && labels.size >= 100) return sendRefusal(reply, 409, 'too_many', 'That is more site names than this page keeps.')
+        labels.set(machine, { name, guest, method })
+        await audit('crowdsec.site.name', { by: s.email, machine, name, guest, method })
+        const value = serializeSiteLabels(labels)
+        await save({ sites: value })
+        if (parseSiteLabels((await settings()).sites).get(machine)?.name !== name) throw new CrowdsecRefusal('not_applied', 'The name was not kept.', 502)
+        return { success: true, data: { message: `${name} is saved.` } }
+      } catch (e) { return fail(reply, e) }
     })
 
     fastify.post('/actions', async (req, reply) => {
