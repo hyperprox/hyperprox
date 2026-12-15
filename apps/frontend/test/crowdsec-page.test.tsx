@@ -34,7 +34,7 @@ test('the page is registered, asks the server for every change and holds no secr
 })
 
 test('site cards: quiet says no attacks seen, never offline; the feed narrows to one site', () => {
-  const site = (o: Partial<Site>): Site => ({ machine: 'm1', short: 'm1', name: 'Site A', named: true, guest: null, method: null, local: false, status: 'quiet', lastSeen: null, attacks24h: 0, bans: 0, scenarios: [], ...o })
+  const site = (o: Partial<Site>): Site => ({ machine: 'm1', short: 'm1', name: 'Site A', named: true, guest: null, method: null, local: false, status: 'quiet', lastSeen: null, attacks24h: 0, bans: 0, wouldBan: 0, scenarios: [], ...o })
   assert.match(siteNote(site({ status: 'quiet', method: 'nginx bouncer' })), /No attacks seen in 7 days/)
   assert.doesNotMatch(siteNote(site({})) + SITE_WORD.quiet, /offline|down/i)
   assert.match(siteNote(site({ status: 'watching' })), /no blocking method is set/); assert.match(siteNote(site({ status: 'protected', method: 'Apache blocklist' })), /Blocking with Apache blocklist/)

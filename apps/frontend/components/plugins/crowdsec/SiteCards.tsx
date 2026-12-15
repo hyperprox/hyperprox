@@ -63,13 +63,13 @@ export function SiteCards({ sites, now, admin, filter, onFilter, onSaved }: { si
           return (
             <li key={x.machine} className={`${s.panel} ${s.site} ${on ? s.picked : ''}`} data-status={x.status}>
               <div className={s.siteTop}>
-                <h3 className={s.siteName}>{x.name}</h3>
+                <h3 className={s.siteName} title={x.name}>{x.name}</h3>
                 <span className={`${s.badge} ${x.status === 'protected' ? s.good : x.status === 'watching' ? s.warn : s.quietChip}`}>{SITE_WORD[x.status]}</span>
               </div>
-              <p className={s.siteSub}>{x.local ? 'Connected site' : x.named ? 'Reports to this CrowdSec' : `Machine ${x.short}`}{x.guest ? ` · ${x.guest}` : ''}</p>
+              <p className={s.siteSub} title={x.machine}>{x.local ? 'Connected site' : x.named ? 'Reports to this CrowdSec' : 'Unnamed machine'} · {x.machine}{x.guest ? ` · ${x.guest}` : ''}</p>
               <div className={s.siteNums}>
                 <div><b>{compact(x.attacks24h)}</b><span className={s.lbl}>attacks 24 h</span></div>
-                <div><b>{compact(x.bans)}</b><span className={s.lbl}>banned now</span></div>
+                <div><b>{compact(x.wouldBan > 0 && x.bans === 0 ? x.wouldBan : x.bans)}</b><span className={s.lbl}>{x.wouldBan > 0 && x.bans === 0 ? 'would have banned' : 'banned now'}</span></div>
               </div>
               <p className={s.siteLine}>{top ? <>Top attack: <b>{top.label}</b> ({top.count})</> : 'No attacks in the last 24 hours.'}</p>
               <p className={s.siteLine}>{siteNote(x)}{x.lastSeen ? ` Last attack ${ago(x.lastSeen, now)}.` : ''}</p>

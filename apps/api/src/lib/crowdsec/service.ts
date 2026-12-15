@@ -87,7 +87,9 @@ export function isLocalAddress(ip: string): boolean {
 
 // ── What the page gets ───────────────────────────────────────────────────────
 export interface AttackView { id: number; machine: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
-export interface BlockView { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number }
+export interface BlockView { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number
+  /** Watch-only mode: CrowdSec would have banned it, but nothing is enforced. Never counted as a real block. */
+  simulated: boolean }
 export interface CountView { key: string; label: string; count: number }
 export interface Overview {
   generatedAt: string
@@ -116,7 +118,7 @@ export interface SiteLabel { name: string; guest: string; method: string }
 export interface SiteView {
   machine: string; short: string; name: string; named: boolean; guest: string | null; method: string | null; local: boolean
   status: 'protected' | 'watching' | 'quiet'
-  lastSeen: string | null; attacks24h: number; bans: number; scenarios: CountView[]
+  lastSeen: string | null; attacks24h: number; bans: number; wouldBan: number; scenarios: CountView[]
 }
 
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -147,7 +149,10 @@ export function deriveSites(i: { week: any[]; blocks: BlockView[]; now: number; 
   for (const k of i.labels.keys()) ids.add(k)
   // The site HyperProx is connected to is the machine named with the same container. HyperProx's own login is not that
   // machine (it only sends hand-made blocks), so with no match the site is listed on its own, with nothing counted.
-  const local = i.localGuest ? [...i.labels].find(([, l]) => l.guest === i.localGuest)?.[0] ?? LOCAL_ID : null
+  // A named machine whose container is the connection's container IS the local site: one card, never two. No label and
+  // no match means no guess (an unmapped machine with alerts is not assumed to be the local site).
+  const sameGuest = (a: string, b: string) => !!a && a.trim().toLowerCase() === b.trim().toLowerCase()
+  const local = i.localGuest ? [...i.labels].find(([, l]) => sameGuest(l.guest, i.localGuest as string))?.[0] ?? LOCAL_ID : null
   if (local) ids.add(local)
   const views = [...ids].map((machine): SiteView => {
     const mine = i.week.filter(a => String(a?.machine_id ?? '').trim() === machine)
@@ -162,9 +167,10 @@ export function deriveSites(i: { week: any[]; blocks: BlockView[]; now: number; 
     const isLocal = machine === local
     return {
       machine, short: shortMachine(machine), name: l?.name || (machine === LOCAL_ID ? 'This website' : shortMachine(machine)), named: !!l?.name || machine === LOCAL_ID, guest: l?.guest || (isLocal ? i.localGuest ?? null : null) || null, method, local: isLocal,
-      status: quiet ? 'quiet' : method ? 'protected' : 'watching',
+      status: method ? 'protected' : quiet ? 'quiet' : 'watching',
       lastSeen: newest === null ? null : new Date(newest).toISOString(), attacks24h: day.length,
-      bans: i.blocks.filter(b => b.machine === machine).length,
+      bans: i.blocks.filter(b => b.machine === machine && !b.simulated).length,
+      wouldBan: i.blocks.filter(b => b.machine === machine && b.simulated).length,
       scenarios: [...tally.values()].sort((a, b) => b.count - a.count).slice(0, 3),
     }
   })
@@ -218,7 +224,7 @@ export async function readOverview(c: LapiClient, opts: { allowlist: boolean; no
       const left = goSeconds(d?.duration)
       if (left === null || left <= 0 || COMMUNITY.has(String(d?.origin))) continue
       const cn = String(a?.source?.cn ?? '').toUpperCase()
-      blocks.push({ machine: origin === 'crowdsec' ? String(a?.machine_id ?? '').trim() : '', ip: String(d?.value ?? ''), country: /^[A-Z]{2}$/.test(cn) ? cn : '', countryName: countryName(cn), label: scenarioLabel(String(d?.scenario ?? a?.scenario ?? '')), origin, type: String(d?.type ?? 'ban'), expiresAt: new Date(now + left * 1000).toISOString(), remainingSec: Math.round(left) })
+      blocks.push({ machine: origin === 'crowdsec' ? String(a?.machine_id ?? '').trim() : '', ip: String(d?.value ?? ''), country: /^[A-Z]{2}$/.test(cn) ? cn : '', countryName: countryName(cn), label: scenarioLabel(String(d?.scenario ?? a?.scenario ?? '')), origin, type: String(d?.type ?? 'ban'), expiresAt: new Date(now + left * 1000).toISOString(), remainingSec: Math.round(left), simulated: a?.simulated === true || d?.simulated === true })
     }
   }
   blocks.sort((a, b) => a.remainingSec - b.remainingSec)
@@ -242,7 +248,7 @@ export async function readOverview(c: LapiClient, opts: { allowlist: boolean; no
   return {
     generatedAt: new Date(now).toISOString(),
     state: lastQuarter >= 5 ? 'attack' : lastQuarter >= 1 ? 'probing' : 'calm',
-    totals: { attacks24h: alerts.length, attackers24h: attackers.size, blocksNow: blocks.length, blocklist },
+    totals: { attacks24h: alerts.length, attackers24h: attackers.size, blocksNow: blocks.filter(b => !b.simulated).length, blocklist },
     feed, blocks: blocks.slice(0, 100),
     countries: tally(a => a.country, a => a.countryName),
     scenarios: tally(a => a.scenario, a => a.label),

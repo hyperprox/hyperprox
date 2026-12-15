@@ -88,14 +88,14 @@ function Blocks({ o, recvAt, now, admin, canAllow, act }: { o: Overview; recvAt:
   const longest = Math.max(1, ...o.blocks.map(b => b.remainingSec))
   return (
     <section className={s.panel} aria-label="Active blocks">
-      <div className={s.hd}><h2 className={s.h2}>Blocked now</h2><span className={s.lbl}>{o.blocks.length} address{o.blocks.length === 1 ? '' : 'es'} · time left</span></div>
+      <div className={s.hd}><h2 className={s.h2}>Blocked now</h2><span className={s.lbl}>{o.blocks.filter(b => !b.simulated).length} address{o.blocks.filter(b => !b.simulated).length === 1 ? '' : 'es'} · time left</span></div>
       {o.blocks.length === 0 ? <p className={s.empty}>No one is blocked right now. The community blocklist ({compact(o.totals.blocklist)}) stops known attackers before they are counted here.</p> : (
         <ul className={s.list}>{o.blocks.map((b: Block) => (
           <li key={b.ip} className={s.blk}>
-            <span className={s.who}><b>{b.ip}</b><span>{b.label}{b.country ? ` · ${b.countryName}` : ''}{b.origin === 'manual' ? ' · by hand' : ''}</span></span>
+            <span className={s.who}><b>{b.ip}</b><span>{b.label}{b.country ? ` · ${b.countryName}` : ''}{b.origin === 'manual' ? ' · by hand' : ''}{b.simulated ? ' · watch-only, not enforced' : ''}</span></span>
             <span className={s.time}>{countdown(b.remainingSec, recvAt, now)}</span>
             <span className={s.bar} role="img" aria-label="Time left"><i style={{ width: `${Math.round(drain(b.remainingSec, recvAt, now, longest) * 100)}%` }} /></span>
-            {admin && <span className={s.btns}>
+            {admin && !b.simulated && <span className={s.btns}>
               <button type="button" className={`${s.btn} ${s.sm}`} onClick={() => void act({ action: 'unblock', ip: b.ip })}>Unblock</button>
               <button type="button" className={`${s.btn} ${s.sm}`} disabled={!canAllow} title={canAllow ? undefined : 'Needs the container CrowdSec runs in: set it up from Protect a website, or fill in "Container" in the settings.'} onClick={() => void act({ action: 'allow', ip: b.ip })}>Allow-list</button>
             </span>}

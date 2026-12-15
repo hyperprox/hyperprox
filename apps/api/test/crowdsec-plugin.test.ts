@@ -379,10 +379,41 @@ test("sites: the local site is listed with zero alerts; no alerts in 7 days is q
   assert.equal(none.length, 1); assert.equal(none[0].local, true); assert.equal(none[0].guest, 'node-a:101'); assert.equal(none[0].attacks24h, 0); assert.equal(none[0].status, 'quiet'); assert.equal(none[0].lastSeen, null)
   assert.equal(deriveSites({ week: [], blocks: [], now: NOW, labels: new Map(), localGuest: null }).length, 0, 'no connection to a container, no invented site')
   const old = deriveSites({ week: [mAlert('machine-a', 8 * DAY)], blocks: [], now: NOW, labels: parseSiteLabels(LABELS) })
-  assert.equal(old.find(s => s.machine === 'machine-a')!.status, 'quiet', 'last alert 8 days ago, blocking method set')
+  assert.equal(old.find(s => s.machine === 'machine-a')!.status, 'protected', 'last alert 8 days ago, blocking method set: still protected')
   assert.equal(old.find(s => s.machine === 'machine-a')!.method, 'nginx bouncer', 'the method is still shown')
   const edge = deriveSites({ week: [mAlert('machine-a', 6 * DAY)], blocks: [], now: NOW, labels: parseSiteLabels(LABELS) })
   assert.equal(edge.find(s => s.machine === 'machine-a')!.status, 'protected'); assert.equal(edge.find(s => s.machine === 'machine-a')!.attacks24h, 0)
+})
+
+test("sites: the connected site is one card, merged with its own named machine; no label means no guess", () => {
+  const week = [mAlert('machine-a', 60), mAlert('machine-a', 120), mAlert('machine-b', 90)]
+  const merged = deriveSites({ week, blocks: [], now: NOW, labels: parseSiteLabels(LABELS), localGuest: ' Node-A:101 ' })
+  assert.equal(merged.filter(s => s.local).length, 1); assert.equal(merged.some(s => s.machine === 'local'), false, 'no synthetic card beside it')
+  assert.equal(merged[0].machine, 'machine-a'); assert.equal(merged[0].name, 'Site A'); assert.equal(merged[0].attacks24h, 2)
+  assert.equal(merged.length, 3)
+  const none = deriveSites({ week: [mAlert('0123456789abcdef0123456789abcdef', 60)], blocks: [], now: NOW, labels: new Map(), localGuest: 'node-a:101' })
+  assert.equal(none.length, 2, 'one unmapped machine with alerts and a silent local site: both kept')
+  assert.equal(none.find(s => s.local)!.attacks24h, 0); assert.equal(none.find(s => !s.local)!.attacks24h, 1)
+})
+
+test("sites: simulated (watch-only) decisions are 'would have banned', never a real ban or a total", async () => {
+  const sim = (o: any = {}) => ({ ...o, simulated: true })
+  const week = [mAlert('machine-a', 60)]
+  const blocks: any[] = [{ machine: 'machine-a', simulated: true }, { machine: 'machine-a', simulated: false }, { machine: 'machine-b', simulated: true }]
+  const by = Object.fromEntries(deriveSites({ week, blocks, now: NOW, labels: parseSiteLabels(LABELS) }).map(s => [s.machine, s]))
+  assert.equal(by['machine-a'].bans, 1); assert.equal(by['machine-a'].wouldBan, 1)
+  assert.equal(by['machine-b'].bans, 0); assert.equal(by['machine-b'].wouldBan, 1)
+  resetBlocklistCache()
+  const dec = { duration: '3h59m0s', origin: 'crowdsec', scenario: 'crowdsecurity/http-probing', scope: 'Ip', type: 'ban', value: '203.0.113.50' }
+  const base = fake()
+  const lapi: LapiClient = { ...base, async get(p: string, ...r: any[]) {
+    if (p.startsWith('/v1/alerts?origin=crowdsec')) return [mAlert('machine-a', 60, sim({ source: { ip: '203.0.113.50', scope: 'Ip', value: '203.0.113.50' }, decisions: [dec] })), mAlert('machine-a', 70, { source: { ip: '203.0.113.51', scope: 'Ip', value: '203.0.113.51' }, decisions: [{ ...dec, value: '203.0.113.51', simulated: true }] })]
+    return (base.get as any)(p, ...r)
+  } }
+  const o = await readOverview(lapi, { allowlist: false, now: () => NOW, sites: LABELS })
+  assert.equal(o.totals.blocksNow, 0, 'simulated decisions are not blocks')
+  assert.deepEqual(o.blocks.map(b => b.simulated), [true, true])
+  assert.equal(o.sites.find(s => s.machine === 'machine-a')!.bans, 0); assert.equal(o.sites.find(s => s.machine === 'machine-a')!.wouldBan, 2)
 })
 
 test("sites: a bad setting never breaks the page", () => {

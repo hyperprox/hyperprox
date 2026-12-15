@@ -1,12 +1,12 @@
 // Pure helpers for the CrowdSec page: words, countdowns, the shield's state and where each recent attacker sits on it.
 
 export interface Attack { id: number; machine: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
-export interface Block { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number }
+export interface Block { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number; simulated: boolean }
 export interface Count { key: string; label: string; count: number }
 export interface Site {
   machine: string; short: string; name: string; named: boolean; guest: string | null; method: string | null; local: boolean
   status: 'protected' | 'watching' | 'quiet'
-  lastSeen: string | null; attacks24h: number; bans: number; scenarios: Count[]
+  lastSeen: string | null; attacks24h: number; bans: number; wouldBan: number; scenarios: Count[]
 }
 export interface Overview {
   generatedAt: string
@@ -79,7 +79,7 @@ export const compact = (n: number | null): string => {
   return n.toLocaleString('en-US')
 }
 
-export const SITE_WORD: Record<Site['status'], string> = { protected: 'Protected', watching: 'Watching only', quiet: 'Quiet' }
+export const SITE_WORD: Record<Site['status'], string> = { protected: 'Protected', watching: 'Watching, not blocking', quiet: 'Quiet' }
 /** One plain sentence under a site's status. A quiet site is not an offline one: no alerts only means no attacks. */
 export function siteNote(s: Site): string {
   if (s.status === 'quiet') return `No attacks seen in 7 days.${s.method ? '' : ' No blocking method is set.'}`
