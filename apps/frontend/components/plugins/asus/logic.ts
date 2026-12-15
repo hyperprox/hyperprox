@@ -11,3 +11,15 @@ export function reasonAdvice(reason: string): string | null {
   if (/has a firmware update/.test(reason)) return 'Update it from the mesh page of the main router (AiMesh), one node at a time.'
   return null
 }
+
+/** Units on different firmware, when the main unit has not said which is newest (no unit has an update waiting). */
+export function meshMixedFirmware(nodes: Array<{ firmware: string | null; update: string | null }>): boolean {
+  return new Set(nodes.map(n => n.firmware).filter(Boolean)).size > 1 && !nodes.some(n => n.update)
+}
+
+/** How many nodes sit side by side in one tier: all of them when they fit, else as even rows as the width allows. */
+export function meshPerTier(count: number, width: number, cardPx = 288): number {
+  const fit = Math.max(1, Math.floor(width / cardPx))
+  if (count <= fit) return Math.max(1, count)
+  return Math.ceil(count / Math.ceil(count / fit))
+}

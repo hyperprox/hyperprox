@@ -55,7 +55,9 @@ function actionFor(id: string, viewer: boolean) {
 }
 
 function view(m: AsusMeta & Partial<Pick<AsusView, 'url' | 'username' | 'hasPassword'>>, viewer: boolean) {
-  const out = { ...m, held: svc().blockedReason(m.id), phrase: confirmPhrase(m.name), lastAction: actionFor(m.id, viewer) }
+  // MACs find a unit again when its address changes; the page only needs to know that its address is kept up to date.
+  const { macs, ...meta } = m
+  const out = { ...meta, followsMac: macs.length > 0, held: svc().blockedReason(m.id), phrase: confirmPhrase(m.name), lastAction: actionFor(m.id, viewer) }
   if (!viewer) return out
   const { url: _u, username: _n, fingerprint: _f, ...rest } = out
   // A name is fine for a viewer, unless it is really an address.

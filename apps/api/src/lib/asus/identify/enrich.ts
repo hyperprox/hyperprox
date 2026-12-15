@@ -39,6 +39,7 @@ export function identifyDevice(d: AsusDevice, src: Sources | null, store: Pick<I
     host: (k && src?.hostByMac.get(k)) || (d.ip && src?.hostByIp.get(d.ip)) || null,
     probe: k ? probeHit(probes.get(k)) : null,
     user: k ? named.get(k) ?? null : null,
+    meshUnit: d.meshUnit ?? null,
   }
   return identify(input)
 }

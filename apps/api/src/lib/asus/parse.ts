@@ -54,6 +54,8 @@ export interface AsusDevice {
   onlineSec:  number | null
   /** The AiMesh unit it is connected to, when the router leads a mesh. */
   node?:      string | null
+  /** Set when this client is itself a unit of the mesh (matched by MAC, never by address): its name and model come from the main unit. */
+  meshUnit?:  { name: string; model: string | null; main: boolean }
   /** The router's own fields for it; read by lib/asus/identify and removed before the reading is sent. */
   raw?:       AsusRaw
   /** The best identity known (lib/asus/identify/enrich.ts): where the name came from, what it is, whether it is a guess. */
@@ -76,6 +78,10 @@ export interface MeshNode {
   bars:     number | null
   clients:  number
   ip:       string | null
+  /** The unit's MAC: what identifies it. Its address is only what the router says now, and follows it when DHCP moves it. */
+  mac:      string
+  /** The main unit lists it as online but gives no address yet: HyperProx is finding it, which is not "offline". */
+  finding:  boolean
 }
 
 /** How the unit is used. Only a router has a WAN of its own; every other mode gets its internet from upstream. */
@@ -352,7 +358,7 @@ export function barsOf(rssi: number | null): number | null {
  * get_clientlist(): one object per MAC (plus "maclist" and "ClientAPILevel"), every value a string.
  * isWL is 0 for wired, otherwise the radio's unit + 1; isOnline is "1" for a device on the network now.
  */
-export function parseClients(v: unknown, instanceId: string, bands: Array<Pick<AsusBand, 'unit' | 'label'>>, nodeByMac: Map<string, string> = new Map(), mainNode: string | null = null, paths: Map<string, MeshPath> = new Map(), meshLed = false): { online: AsusDevice[]; offline: number } {
+export function parseClients(v: unknown, instanceId: string, bands: Array<Pick<AsusBand, 'unit' | 'label'>>, nodeByMac: Map<string, string> = new Map(), mainNode: string | null = null, paths: Map<string, MeshPath> = new Map(), meshLed = false, units: Map<string, { name: string; model: string | null; main: boolean }> = new Map()): { online: AsusDevice[]; offline: number } {
   if (!v || typeof v !== 'object') return { online: [], offline: 0 }
   const online: AsusDevice[] = []
   let offline = 0
@@ -383,6 +389,7 @@ export function parseClients(v: unknown, instanceId: string, bands: Array<Pick<A
       bars: barsOf(rssi),
       onlineSec: wl > 0 ? connectSeconds(c.wlConnectTime) : null,
       raw: { name: str(c.name, 60), nick: str(c.nickName, 60), vendor: str(c.vendor, 60), type: str(c.type, 4), dpiType: str(c.dpiType, 60), dpiDevice: str(c.dpiDevice, 60), isPrinter: str(c.isPrinter, 2) === '1' },
+      ...(units.has(mac.toUpperCase()) ? { meshUnit: units.get(mac.toUpperCase())! } : {}),
       ...(nodeByMac.size ? { node: nodeByMac.get(String(c.amesh_papMac ?? '').toUpperCase()) ?? mainNode } : {}),
     })
   }
@@ -410,6 +417,8 @@ export interface MeshParse {
   mainModels: string[]
   /** Each unit's AiMesh location by every MAC it is known by (mac, ap2g, ap5g, ap6g). Internal only. */
   aliasByMac: Map<string, string>
+  /** Each unit's name and model by every MAC it is known by (mac, ap2g, ap5g, ap6g), to recognise it in the client list. Internal only. */
+  unitsByMac: Map<string, { name: string; model: string | null; main: boolean }>
   /** Where each client is, by the unit's own per-band lists, by MAC digits. */
   paths: Map<string, MeshPath>
 }
@@ -444,9 +453,10 @@ export function meshPaths(clientsRaw: unknown): Map<string, MeshPath> {
 export function parseMesh(nodesRaw: unknown, clientsRaw: unknown, instanceId: string): MeshParse {
   const byMac = new Map<string, string>()
   const aliasByMac = new Map<string, string>()
+  const unitsByMac = new Map<string, { name: string; model: string | null; main: boolean }>()
   let mainAlias: string | null = null
   const mainModels: string[] = []
-  if (!Array.isArray(nodesRaw) || !nodesRaw.length) return { nodes: [], byMac, main: null, mainAlias, mainModels, aliasByMac, paths: new Map() }
+  if (!Array.isArray(nodesRaw) || !nodesRaw.length) return { nodes: [], byMac, main: null, mainAlias, mainModels, aliasByMac, unitsByMac, paths: new Map() }
   const per = clientsRaw && typeof clientsRaw === 'object' ? clientsRaw as Record<string, any> : {}
   const nodes: MeshNode[] = []
   for (const n of nodesRaw.slice(0, 32)) {
@@ -467,19 +477,23 @@ export function parseMesh(nodesRaw: unknown, clientsRaw: unknown, instanceId: st
     const alias = str(n.alias, 40)
     if (alias && !addressLike(alias)) for (const k of ['mac', 'ap2g', 'ap5g', 'ap6g']) { const v = String(n[k] ?? '').toUpperCase(); if (MAC_RE.test(v)) aliasByMac.set(v, alias) }
     const ip = str(n.ip, 45)
+    const model = str(n.ui_model_name, 40) ?? str(n.model_name, 40) ?? str(n.product_id, 40)
+    for (const k of ['mac', 'ap2g', 'ap5g', 'ap6g']) { const v = String(n[k] ?? '').toUpperCase(); if (MAC_RE.test(v)) unitsByMac.set(v, { name, model, main }) }
+    const online = str(n.online, 2) !== '0'
+    const addr = ip && IPV4_RE.test(ip) ? ip : null
     nodes.push({
       key: deviceKey(instanceId, mac), name,
-      model: str(n.ui_model_name, 40) ?? str(n.model_name, 40) ?? str(n.product_id, 40),
+      model,
       firmware: fwOf(n.fwver), update: fwOf(n.newfwver), main,
-      online: str(n.online, 2) !== '0',
+      online,
       backhaul: hop ? hop[1] : main ? null : (path ? 'unknown' : null),
       rssi: rssi !== null && rssi < 0 ? rssi : null, bars: barsOf(rssi !== null && rssi < 0 ? rssi : null),
-      clients, ip: ip && IPV4_RE.test(ip) ? ip : null,
+      clients, ip: addr, mac, finding: online && !addr,
     })
     byMac.set(mac, name)
   }
   nodes.sort((a, b) => Number(b.main) - Number(a.main) || a.name.localeCompare(b.name))
-  return { nodes, byMac, main: nodes.find(x => x.main)?.name ?? null, mainAlias, mainModels, aliasByMac, paths: meshPaths(clientsRaw) }
+  return { nodes, byMac, main: nodes.find(x => x.main)?.name ?? null, mainAlias, mainModels, aliasByMac, unitsByMac, paths: meshPaths(clientsRaw) }
 }
 
 /** Every id the firmware reports for the model (productid, odmpid, model), plus the mesh list's for this unit. */
@@ -643,7 +657,7 @@ export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: Cou
   const list = cl?.get_clientlist ?? cl?.get_clientlist_from_json_database ?? null
   const meshAnswer = looseJson(raw.meshNodes)
   const mesh = parseMesh(meshAnswer?.get_cfg_clientlist, looseJson(raw.meshClients)?.get_allclientlist, o.instanceId)
-  const { online, offline } = parseClients(list, o.instanceId, radio, mesh.byMac, mesh.main, mesh.paths, mesh.nodes.length > 0)
+  const { online, offline } = parseClients(list, o.instanceId, radio, mesh.byMac, mesh.main, mesh.paths, mesh.nodes.length > 0, mesh.unitsByMac)
   const bands: AsusBand[] = radio.map(b => ({ ...b, clients: online.filter(d => d.band === b.label).length }))
 
   const model = str(n.odmpid, 40) ?? str(n.productid, 40)
@@ -672,7 +686,7 @@ export function viewerReading(r: AsusReading): AsusReading {
     ...r,
     wan: { ...r.wan, ip: null, gateway: null },
     uplink: r.uplink ? { gateway: null } : null,
-    mesh: r.mesh.map(m => ({ ...m, ip: null, name: addressLike(m.name) ? 'AiMesh node' : m.name })),
+    mesh: r.mesh.map(m => ({ ...m, ip: null, mac: '', name: addressLike(m.name) ? 'AiMesh node' : m.name })),
     devices: r.devices.map(({ raw: _raw, ...d }) => ({ ...d, name: addressLike(d.name) ? 'Unnamed device' : d.name, ...(d.node !== undefined ? { node: d.node && addressLike(d.node) ? 'AiMesh node' : d.node } : {}), vendor: d.vendor && addressLike(d.vendor) ? null : d.vendor, ip: null, mac: null })),
   }
 }
