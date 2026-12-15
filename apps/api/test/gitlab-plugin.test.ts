@@ -387,3 +387,9 @@ test("a manual job is started by play-job: audited first, then POSTed; asks in w
   await assert.rejects(() => runAction({ action: 'play-job', project: 7, job: 12 }, 'a@example.com', { client: c, audit, actionsAllowed: false }), (e: any) => e.code === 'actions_off')
   assert.throws(() => parseAction({ action: 'play-job', project: 'x', job: 1 }))
 })
+
+test('installScript accepts the routable runner token GitLab 18+ returns (dots)', () => {
+  const tok = ['glrt', 'FAKE_FOR_TEST.01.NOT_REAL'].join('-')
+  assert.match(installScript({ url: 'http://gitlab.example.lan', token: tok, concurrency: 2, name: 'runner-x' }), /--token 'glrt-FAKE_FOR_TEST\.01\.NOT_REAL'/)
+  assert.throws(() => installScript({ url: 'http://gitlab.example.lan', token: "glrt-abc';id;'.01", concurrency: 2, name: 'runner-x' }))
+})
