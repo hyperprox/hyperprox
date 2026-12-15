@@ -394,6 +394,7 @@ export class FakeCluster implements UpdatesExecutor {
       const gv = this.guests.find(x => x.vmid === Number(m![1].split(':')[1])); if (gv && s) gv.running = m[2] === 'started'
       return ok()
     }
+    if (cmd.includes('hyperprox-reboot.lock')) return ok('hp-reboot-lock-free')   // the read-only cluster reboot lock check
     m = /systemd-run --unit=(\S+)/.exec(cmd)
     if (m) return ok()
     m = /cat (\S+hyperprox-handoff-[^ ;]+\.json)/.exec(cmd)
