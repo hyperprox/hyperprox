@@ -12,7 +12,9 @@ import {
   planPublish, runPublish, cleanupPublish, makeAdminLogin, listSites, ADMIN_LINK_TTL_S,
   type PublishDeps, type PublishLedger, type DnsLike,
 } from "../src/lib/sites"
-import { previewInstall, applyPreview, removeFailedInstall } from "../src/lib/catalogue-installer"
+import { previewInstall, applyPreview, removeFailedInstall, retryInstall } from "../src/lib/catalogue-installer"
+import { answerProblem, findRecipe } from "../src/lib/catalogue"
+import { createServer } from "node:http"
 import { requiredRole, needsReconfirm } from "../src/lib/roles"
 import { FakePve, deps, INPUT, settled } from "./fakes/catalogue-pve"
 
@@ -332,7 +334,7 @@ test("wizard: a website preview holds the options and the exact publish plan, an
   const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
   assert.equal(job.status, "completed", job.error)
   assert.equal(job.url, "https://blog.example.com")
-  assert.deepEqual(job.steps.map(s => s.id), ["container", "network", "install", "verify", "wire", "proxy", "dns", "propagate", "cert", "public"])
+  assert.deepEqual(job.steps.map(s => s.id), ["container", "network", "dns", "install", "propagate", "proxy", "cert", "verify", "public", "wire"])
   // Both generated secrets in one vault item; the admin user is the one chosen.
   assert.deepEqual(saved, [["apps", "wordpress-102", ["admin_user", "admin_password", "db_password"]]])
   assert.match(script, /^export WP_ADMIN_USER='owner'$/m)
@@ -415,4 +417,82 @@ test("the AI assistant matches the static site by name, and never WordPress", as
   const ids = wizardRecipes().map(r => r.id)
   assert.ok(ids.includes("static-site"))
   assert.ok(!ids.includes("wordpress"), "the assistant cannot hand back a generated admin password")
+})
+
+// ── The answers check, the website step order and a retry ───────────────────
+
+test("answers check: a redirect, 401 and 403 count as answering; a server error, nothing and a wrong page do not", () => {
+  const wp = findRecipe("wordpress")!
+  assert.equal(answerProblem(wp, 302), null)
+  assert.equal(answerProblem(wp, 301), null)
+  assert.equal(answerProblem(wp, 401), null)
+  assert.equal(answerProblem(wp, 403), null)
+  assert.equal(answerProblem(wp, 200, '<form id="loginform">'), null)
+  assert.match(answerProblem(wp, 200, "<html>") ?? "", /does not contain/)
+  assert.match(answerProblem(wp, 500) ?? "", /answered 500/)
+  assert.equal(answerProblem(wp, null), "did not answer")
+})
+
+test("answers check: the public check never follows a redirect", async () => {
+  let hits = 0
+  const srv = createServer((req, res) => { hits++; res.writeHead(302, { Location: "https://unpublished.invalid/wp-admin/" }); res.end() })
+  await new Promise<void>(r => srv.listen(0, "127.0.0.1", r))
+  try {
+    const { realPublishDeps } = await import("../src/lib/sites")
+    const r = await realPublishDeps().fetchPublic(`http://127.0.0.1:${(srv.address() as any).port}/wp-login.php`)
+    assert.equal(r?.status, 302)
+    assert.equal(hits, 1)
+  } finally { srv.close() }
+})
+
+test("a website's steps run in order: DNS first, then the app, then the name, proxy host and certificate, then the checks", async () => {
+  const f = new FakePve(), p = publishDeps()
+  const order: string[] = []
+  const d = deps(f, { publish: { ...p.d, dns: async () => ({ ...p.dns, getDomains: () => p.dns.getDomains(), getRecords: (z: string) => p.dns.getRecords(z), deleteRecord: (...a: any[]) => (p.dns.deleteRecord as any)(...a),
+      createRecord: async (z: string, r: any) => { order.push("dns"); await p.dns.createRecord(z, r) } } as any),
+      proxy: { ...p.d.proxy, createHost: async (i: any, s: any) => { order.push("host"); return p.d.proxy.createHost(i, s) } } },
+    exec: async () => { order.push("install"); return { code: 0, output: "", timedOut: false } as any },
+    probe: async () => { order.push("verify"); return { status: 302, body: "" } } })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  assert.equal(job.status, "completed", job.error)
+  assert.deepEqual(order.filter((x, i) => order.indexOf(x) === i), ["dns", "install", "host", "verify"])
+  assert.equal(job.steps.find(s => s.id === "verify")!.status, "done")
+})
+
+test("rollback removes the DNS record made early when the install itself fails", async () => {
+  const f = new FakePve(), p = publishDeps()
+  const d = deps(f, { publish: p.d, exec: async () => ({ code: 1, output: "", timedOut: false } as any) })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  assert.equal(job.status, "failed")
+  assert.equal(p.dns.created.length, 1, "the record was made before the install ran")
+  assert.equal(p.calls.filter(c => c.startsWith("host")).length, 0)
+  const msg = await removeFailedInstall(job.jobId, "a@example.com", d)
+  assert.match(msg, /Removed the DNS record blog\.example\.com/)
+  assert.deepEqual(p.dns.deleted, [["example.com", "A", "blog"]])
+})
+
+test("a failed check offers a retry that carries on at that step and does not redo the earlier ones", async () => {
+  const f = new FakePve(), p = publishDeps()
+  let installs = 0, answering = false
+  const d = deps(f, { publish: p.d, exec: async () => { installs++; return { code: 0, output: "", timedOut: false } as any },
+    probe: async () => answering ? { status: 302, body: "" } : null })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  assert.equal(job.status, "failed")
+  assert.equal(job.steps.find(s => s.id === "verify")!.status, "failed")
+  assert.deepEqual(job.steps.filter(s => s.status === "done").map(s => s.id), ["container", "network", "dns", "install", "propagate", "proxy", "cert"])
+  answering = true
+  await retryInstall(job.jobId, "a@example.com", d)
+  const again = await settled(job.jobId)
+  assert.equal(again.status, "completed", again.error + JSON.stringify(again.steps))
+  assert.equal(installs, 1, "the install did not run again")
+  assert.equal(p.dns.created.length, 1)
+  assert.equal(p.calls.filter(c => c.startsWith("host")).length, 1)
+  assert.equal(p.calls.filter(c => c.startsWith("cert")).length, 1)
+  assert.equal(again.url, "https://blog.example.com")
+  assert.ok(again.steps.every(s => s.status === "done"), JSON.stringify(again.steps))
+  assert.equal(f.deletes.length, 0)
+  await assert.rejects(retryInstall(job.jobId, "a@example.com", d), (e: any) => e.code === "changed")
 })

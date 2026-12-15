@@ -41,6 +41,7 @@ interface Site {
   /** Whether its container is still on the cluster ('gone': it was deleted outside HyperProx). */
   container?: 'present' | 'gone' | 'unknown'
 }
+interface AdminPicker { siteId: string; loading: boolean; error?: string; admins: Array<{ login: string; email: string }>; plugin: boolean }
 type Pending = { kind: 'reveal' | 'admin'; site: Site } | null
 
 const SITE_TABS = [
@@ -72,6 +73,7 @@ export default function SitesPage() {
   const [revealed, setRevealed] = useState<Record<string, Record<string, string>>>({})
   const [pending, setPending] = useState<Pending>(null)
   const [busy, setBusy] = useState('')
+  const [picker, setPicker] = useState<AdminPicker | null>(null)
   const [metrics, setMetrics] = useState<Record<string, SiteSummary>>({})
   const [deleting, setDeleting] = useState<Site | null>(null)
   const [tab, setTabState] = useState<SiteTab>('sites')
@@ -112,6 +114,40 @@ export default function SitesPage() {
     const verdict = checks.length === 0 ? 'nothing to check' : bad === 0 ? 'all good' : `${bad} of ${checks.length} failing`
     say(s.id, [`Checked ${when}: ${verdict}`, ...checks.map(c => `${c.ok ? '✓' : '✕'} ${c.url} ${c.detail}`)].join('\n'))
   }
+  // A hand-set name stays whatever the container's hostname becomes. Asked for, then confirmed, then audited by the server.
+  const rename = async (s: Site) => {
+    const typed = window.prompt(`A new name for "${s.name}"`, s.name)
+    const name = typed?.trim()
+    if (!name || name === s.name) return
+    if (!window.confirm(`Rename "${s.name}" to "${name}"? Only the name on this card changes; the container, its hostname and its address are not touched.`)) return
+    setBusy(s.id + 'r'); say(s.id, '')
+    const r = await apiJson(`/api/sites/${encodeURIComponent(s.id)}/rename`, 'POST', { name })
+    setBusy('')
+    if (r.ok) void load(); else say(s.id, r.error ?? 'The rename failed.')
+  }
+
+  // Which WordPress administrator the card signs in as: read from the site itself, chosen here, stored on the card.
+  const openPicker = async (s: Site) => {
+    setPicker({ siteId: s.id, loading: true, admins: [], plugin: true })
+    const r = await apiJson<{ data: { admins: AdminPicker['admins']; plugin: boolean } }>(`/api/sites/${encodeURIComponent(s.id)}/wp-admins`)
+    setPicker(r.ok ? { siteId: s.id, loading: false, admins: r.body!.data.admins, plugin: r.body!.data.plugin } : { siteId: s.id, loading: false, admins: [], plugin: true, error: r.error ?? 'The administrators could not be read.' })
+  }
+  const chooseAdmin = async (s: Site, user: string) => {
+    setBusy(s.id + 'u')
+    const r = await apiJson(`/api/sites/${encodeURIComponent(s.id)}/wp-admin-user`, 'POST', { user })
+    setBusy('')
+    if (!r.ok) return say(s.id, r.error ?? 'The admin user could not be saved.')
+    setPicker(null); void load()
+  }
+  const installPlugin = async (s: Site) => {
+    if (!window.confirm(`Add the HyperProx one-time sign-in plug-in to ${s.name}? It is one small file in the site's must-use plug-ins folder; it does nothing until HyperProx asks for a sign-in, and an existing copy is never replaced.`)) return
+    setBusy(s.id + 'm')
+    const r = await apiJson(`/api/sites/${encodeURIComponent(s.id)}/wp-login-plugin`, 'POST')
+    setBusy('')
+    if (!r.ok) return say(s.id, r.error ?? 'The plug-in could not be installed.')
+    setPicker(p => p && { ...p, plugin: true })
+  }
+
   const pull = async (s: Site) => {
     setBusy(s.id + 'p'); say(s.id, '')
     const r = await apiJson<{ data: { output: string } }>(`/api/sites/${s.id}/pull`, 'POST')
@@ -218,16 +254,37 @@ export default function SitesPage() {
               {s.recipeId === 'ghost' && <GhostCard siteId={s.id} name={s.name} />}
               <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
                 {(s.url ?? s.localUrl) && <a className={`${styles.btn} ${styles.btnPri}`} href={s.url ?? s.localUrl!} target="_blank" rel="noreferrer">Open site</a>}
-                {s.recipeId === 'wordpress' && <button type="button" className={styles.btn} onClick={() => void openAdmin(s)}>Open WordPress admin</button>}
+                {(s.recipeId === 'wordpress' || s.recipeId === 'adopted-wordpress') && s.adminUser && <button type="button" className={styles.btn} onClick={() => void openAdmin(s)}>Open WordPress admin</button>}
+                {(s.recipeId === 'wordpress' || s.recipeId === 'adopted-wordpress') && <button type="button" className={styles.btn} onClick={() => void openPicker(s)}>{s.adminUser ? 'Change admin user' : 'Choose admin user'}</button>}
                 {(s.recipeId === 'ghost' || s.recipeId === 'adopted-ghost') && s.adminUrl && <a className={styles.btn} href={s.adminUrl} target="_blank" rel="noreferrer">Open Ghost admin</a>}
                 {s.vaultItem && <button type="button" className={styles.btn} onClick={() => void reveal(s)}>Reveal password</button>}
                 {s.recipeId === 'static-site' && <button type="button" className={styles.btn} disabled={busy === s.id + 'p'} onClick={() => void pull(s)}>{busy === s.id + 'p' ? 'Pulling…' : 'Pull now'}</button>}
+                <button type="button" className={styles.btn} disabled={busy === s.id + 'r'} onClick={() => void rename(s)}>Rename</button>
                 <Link href={`/sites/${encodeURIComponent(s.id)}`} className={styles.btn} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>Metrics</Link>
                 <button type="button" className={styles.btn} disabled={busy === s.id + 'h'} onClick={() => void health(s)}>{busy === s.id + 'h' ? 'Checking…' : 'Health'}</button>
                 <button type="button" className={styles.btn} style={{ marginLeft: 'auto', color: 'var(--crit)' }} onClick={() => setDeleting(s)}>{s.adopted ? 'Stop tracking' : 'Delete'}</button>
               </div>
               {s.container === 'gone' && (
                 <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>Container {s.vmid} no longer exists on the cluster. Delete removes what is left of this site (its record, and its DNS record and proxy host if they are still there).</p>
+              )}
+              {picker?.siteId === s.id && (
+                <div className={styles.callout} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <b>Sign in to WordPress as</b>
+                  {picker.loading && <span style={{ fontSize: 13 }}>reading the site&apos;s administrators…</span>}
+                  {picker.error && <span style={{ fontSize: 13, color: 'var(--crit-soft)' }}>{picker.error}</span>}
+                  {picker.admins.map(a => (
+                    <button key={a.login} type="button" className={styles.btn} disabled={busy === s.id + 'u'} onClick={() => void chooseAdmin(s, a.login)} style={{ textAlign: 'left', overflowWrap: 'anywhere' }}>
+                      {a.login}{a.email ? ` · ${a.email}` : ''}{a.login === s.adminUser ? ' (current)' : ''}
+                    </button>
+                  ))}
+                  {!picker.loading && !picker.error && !picker.plugin && (
+                    <div style={{ fontSize: 13 }}>
+                      This site does not have the HyperProx one-time sign-in plug-in, so the button cannot work yet.{' '}
+                      <button type="button" className={styles.btn} disabled={busy === s.id + 'm'} onClick={() => void installPlugin(s)}>Install the plug-in</button>
+                    </div>
+                  )}
+                  <button type="button" className={styles.btn} style={{ alignSelf: 'flex-start' }} onClick={() => setPicker(null)}>Close</button>
+                </div>
               )}
               {shown && (
                 <div className={styles.callout}>

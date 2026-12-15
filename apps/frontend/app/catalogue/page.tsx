@@ -52,7 +52,7 @@ interface Job {
   /** This install created its container (so a failed one can be cleaned up), and whether that was done. */
   created?: boolean; removed?: boolean
   /** Cancel was asked for, and how it ended; the roll-back's steps and plain summary. */
-  cancelRequested?: boolean; cancelled?: boolean; settling?: boolean; rollback?: RollbackView
+  retry?: { step: string } | null; cancelRequested?: boolean; cancelled?: boolean; settling?: boolean; rollback?: RollbackView
   ledger?: unknown; vaultItem?: unknown
   adminCredential?: { user: string; password: string; savedInVault: boolean }
   /** An Arr Stack's apps, each at its own address. */
@@ -92,7 +92,7 @@ export default function CataloguePage() {
   const [seerrJobs, setSeerrJobs] = useState<Array<{ jobId: string; vmid?: number; node?: string; ip?: string }>>([])
   const [finishing, setFinishing] = useState<string | null>(null)
   // Installs that failed or were cut off by a restart and left a container behind, from earlier sessions too.
-  const [leftovers, setLeftovers] = useState<Array<{ jobId: string; recipeId: string; status: string; vmid?: number; node?: string; error?: string }>>([])
+  const [leftovers, setLeftovers] = useState<Array<{ jobId: string; recipeId: string; status: string; vmid?: number; node?: string; error?: string; retry?: { step: string } | null }>>([])
 
   // Node login form
   const [running,  setRunning]  = useState<Record<string, Running[]> | null>(null)
@@ -161,6 +161,19 @@ export default function CataloguePage() {
     const res = await fetch(`/api/catalogue/jobs/${target.jobId}`).then(x => x.json()).catch(() => null)
     if (res?.success) setJob(res.data); else if (job?.jobId === target.jobId) setJob({ ...job, rollback: r.body!.data.rollback })
     setLeftovers(l => l.filter(x => x.jobId !== target.jobId))
+  }
+
+  // Carry a failed install on from the step that failed, keeping everything it made. Behind a confirm.
+  const retryRun = async (target: { jobId: string; retry?: { step: string } | null }) => {
+    if (!window.confirm(`Carry on from "${target.retry?.step ?? 'the failed step'}"? Everything this run already made is kept, and nothing before that step is done again.`)) return
+    setCleaning(true); setNotice(null)
+    const r = await apiJson<{ data: { detail: string } }>(`/api/catalogue/wizard/jobs/${target.jobId}/retry`, 'POST')
+    setCleaning(false)
+    if (!r.ok) return setNotice(r.error ?? 'It could not be retried.')
+    setNotice(r.body!.data.detail)
+    setLeftovers(l => l.filter(x => x.jobId !== target.jobId))
+    const res = await fetch(`/api/catalogue/jobs/${target.jobId}`).then(x => x.json()).catch(() => null)
+    if (res?.success) setJob(res.data)
   }
 
   // Cancel a running install: it stops after the step it is on, then rolls back what it made.
@@ -366,6 +379,7 @@ export default function CataloguePage() {
           {job.rollback && <RollbackSteps rollback={job.rollback} />}
           {installActions(job).canRollBack && (
             <div className={styles.row} style={{ gap: 12, marginBottom: 12 }}>
+              {job.retry && <button onClick={() => void retryRun(job)} disabled={cleaning} className={styles.btn}>Retry from this step</button>}
               <button onClick={() => void rollBack(job)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
                 {cleaning ? 'starting…' : installActions(job).retry ? 'Retry the roll-back' : 'Roll back this install'}
               </button>
@@ -397,8 +411,8 @@ export default function CataloguePage() {
           </p>
           <ul className={styles.guests} aria-label="Seerr waiting">
             {seerrJobs.map(l => (
-              <li key={l.jobId} className={styles.guest} style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
-                <div><b>CT {l.vmid} · {l.node}</b><small>Arr Stack{l.ip ? ` at ${l.ip}` : ''}</small></div>
+              <li key={l.jobId} className={styles.guest} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+                <div style={{ flex: '1 1 260px', minWidth: 0 }}><b>CT {l.vmid} · {l.node}</b><small>Arr Stack{l.ip ? ` at ${l.ip}` : ''}</small></div>
                 <button onClick={() => void finishSeerr(l.jobId)} disabled={finishing !== null} className={`${styles.btn} ${styles.btnPri}`}>
                   {finishing === l.jobId ? 'finishing…' : 'Finish Seerr'}
                 </button>
@@ -417,14 +431,17 @@ export default function CataloguePage() {
           </p>
           <ul className={styles.guests} aria-label="Unfinished installs">
             {unfinished.map(l => (
-              <li key={l.jobId} className={styles.guest} style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
-                <div>
+              <li key={l.jobId} className={styles.guest} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+                <div style={{ flex: '1 1 260px', minWidth: 0 }}>
                   <b>CT {l.vmid} · {l.node}</b>
                   <small>{recipes.find(r => r.id === l.recipeId)?.name ?? l.recipeId} · {l.status === 'interrupted' ? 'interrupted by a restart' : 'failed'}{l.error ? ` - ${l.error}` : ''}</small>
                 </div>
-                <button onClick={() => void rollBack(l)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
-                  Roll back CT {l.vmid}
-                </button>
+                <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>
+                  {l.retry && <button onClick={() => void retryRun(l)} disabled={cleaning} className={styles.btn}>Retry from this step</button>}
+                  <button onClick={() => void rollBack(l)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
+                    Roll back CT {l.vmid}
+                  </button>
+                </span>
               </li>
             ))}
           </ul>

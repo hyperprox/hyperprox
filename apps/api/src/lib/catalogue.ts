@@ -1176,6 +1176,20 @@ export function healthProblem(recipe: CatalogueRecipe, status: number | null, bo
   return null
 }
 
+/**
+ * Whether an app is answering on its own address, for the install's checks. Redirects are never followed, so a 3xx
+ * (an app that forces HTTPS or its canonical name, before that name exists) counts, and so do 401 and 403 (it is
+ * there and asking who you are). A 2xx still has its page read when the recipe says what the page must hold.
+ * Returns the reason it does not count, or null.
+ */
+export function answerProblem(recipe: CatalogueRecipe, status: number | null, body?: string): string | null {
+  if (status === null) return 'did not answer'
+  if (recipe.expectStatus.includes(status)) return healthProblem(recipe, status, body)
+  if ((status >= 300 && status < 400) || status === 401 || status === 403) return null
+  if (status >= 200 && status < 300) return recipe.healthBody ? healthProblem(recipe, recipe.expectStatus[0], body) : null
+  return healthProblem(recipe, status, body)
+}
+
 export function findRecipe(id: string): CatalogueRecipe | undefined {
   return CATALOGUE.find(r => r.id === id)
 }

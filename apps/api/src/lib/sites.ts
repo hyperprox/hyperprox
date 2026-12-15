@@ -24,7 +24,7 @@ import { zoneFor } from './dns-zones'
 import { proxyService, proxyPlanner } from './proxy'
 import type { HostSpec } from './proxy/types'
 import { wizardStore } from './catalogue-store'
-import { findRecipe, healthProblem, type CatalogueRecipe } from './catalogue'
+import { findRecipe, healthProblem, answerProblem, WP_LOGIN_MU_PLUGIN, type CatalogueRecipe } from './catalogue'
 import { ownHeaders } from './own-user-agent'
 import { npmCertificateUsers } from './npm-cert-users'
 export { WP_LOGIN_MU_PLUGIN } from './catalogue'
@@ -264,21 +264,15 @@ export interface PublishStepHooks {
   save(): void
 }
 
-/**
- * Proxy host, DNS record, propagation, certificate, then the public health check. Each thing is in the ledger
- * before the next step starts. Throws at the first failure; the ledger says what exists.
- */
 async function isProxied(dns: DnsLike, plan: PublishPlan): Promise<boolean> {
   const now = await dns.getRecords(plan.zone).catch(() => [])
   return now.some(r => r.type === 'A' && String(r.name ?? '').toLowerCase() === plan.name && r.proxied === true)
 }
 
-export async function runPublish(
-  plan: PublishPlan, recipe: CatalogueRecipe, ip: string, owner: string, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps,
-): Promise<string> {
+/** The proxy host, plain HTTP first: the certificate is attached once it exists. */
+async function publishHost(plan: PublishPlan, recipe: CatalogueRecipe, ip: string, owner: string, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps): Promise<void> {
   const actor = { email: owner || 'hyperprox' }
-  // 1. Proxy host, plain HTTP first: the certificate is attached once it exists.
-  let s = hooks.step('proxy')
+  const s = hooks.step('proxy')
   const host = await d.proxy.createHost(plan.instanceId, {
     domains: [plan.domain], forwardScheme: (recipe as { forwardScheme?: 'http' | 'https' }).forwardScheme ?? 'http', forwardHost: ip, forwardPort: recipe.port, enabled: true, websockets: true,
     npm: { certificate_id: false, ssl_forced: false, block_exploits: true, http2_support: false, hsts_enabled: false,
@@ -287,9 +281,11 @@ export async function runPublish(
   ledger.proxyHost = { instanceId: plan.instanceId, hostId: String(host.hostId) }
   hooks.save()
   s.status = 'done'; s.detail = `${plan.domain} → ${ip}:${recipe.port} on ${plan.instanceName}`
+}
 
-  // 2. DNS, after reading the zone again: a record made since the plan is never overwritten.
-  s = hooks.step('dns')
+/** The DNS record, after reading the zone again: a record made since the plan is never overwritten. */
+export async function publishDns(plan: PublishPlan, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps): Promise<void> {
+  const s = hooks.step('dns')
   const dns = await d.dns()
   if (!dns) throw new Error('The DNS provider is no longer set up.')
   const now = await dns.getRecords(plan.zone)
@@ -299,47 +295,80 @@ export async function runPublish(
   ledger.dnsRecord = { zone: plan.zone, ...plan.record }
   hooks.save()
   s.status = 'done'; s.detail = `A ${plan.name} in ${plan.zone} → ${plan.record.data}`
+}
 
-  // 3. Resolves publicly, or the certificate request would fail and count against Let's Encrypt's limit.
-  s = hooks.step('propagate')
+/** The name resolves publicly, or the certificate request would fail and count against Let's Encrypt's limit. */
+async function publishPropagate(plan: PublishPlan, hooks: PublishStepHooks, d: PublishDeps): Promise<void> {
+  const s = hooks.step('propagate')
+  const dns = await d.dns()
   let seen = false
   for (let i = 0; i < 30 && !seen; i++) {
     await d.wait(10_000)
     seen = (await d.resolve4(plan.domain).catch(() => [] as string[])).includes(plan.record.data)
   }
   if (!seen) {
-    if (await isProxied(dns, plan)) throw new Error(proxiedProblem(plan.domain, plan.record.data))
+    if (dns && await isProxied(dns, plan)) throw new Error(proxiedProblem(plan.domain, plan.record.data))
     throw new Error(`${plan.domain} did not resolve to ${plan.record.data} within 5 minutes. Stopped before the certificate, so no failed request counts against Let's Encrypt's limit.`)
   }
   s.status = 'done'; s.detail = `${plan.domain} resolves to ${plan.record.data}`
+}
 
-  // 4. Certificate.
-  s = hooks.step('cert')
+async function publishCert(plan: PublishPlan, owner: string, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps): Promise<void> {
+  const actor = { email: owner || 'hyperprox' }
+  const s = hooks.step('cert')
   if (plan.certificate === 'request') {
+    const dns = await d.dns()
     // Someone may have turned the orange cloud on since the record was made; the request would then fail.
-    if (await isProxied(dns, plan)) throw new Error(proxiedProblem(plan.domain, plan.record.data))
+    if (dns && await isProxied(dns, plan)) throw new Error(proxiedProblem(plan.domain, plan.record.data))
     const email = d.letsEncryptEmail()
     if (!email) throw new Error('No Let\'s Encrypt email is set.')
     const c = await d.proxy.requestCertificate(plan.instanceId, [plan.domain], email, actor)
     ledger.certificate = { instanceId: plan.instanceId, id: String(c.id) }
     hooks.save()
-    await d.proxy.attachCertificate(plan.instanceId, ledger.proxyHost.hostId, String(c.id), actor)
+    await d.proxy.attachCertificate(plan.instanceId, ledger.proxyHost!.hostId, String(c.id), actor)
     s.detail = `issued and attached; HTTPS is forced`
   } else s.detail = `${plan.instanceName} gets its own certificate`
   s.status = 'done'
+}
 
-  // 5. The public address, which is what the person will open.
-  s = hooks.step('public')
+/** The public address, which is what the person will open. Redirects are not followed, and one counts as answering. */
+export async function publishCheck(plan: PublishPlan, recipe: CatalogueRecipe, hooks: PublishStepHooks, d: PublishDeps): Promise<string> {
+  const s = hooks.step('public')
   const url = `https://${plan.domain}`
   let why = 'did not answer'
   for (let i = 0; i < 12; i++) {
     if (i) await d.wait(5000)
     const r = await d.fetchPublic(url + recipe.healthPath)
-    const p = r ? healthProblem(recipe, r.status, r.body) : 'did not answer'
+    const p = answerProblem(recipe, r ? r.status : null, r?.body)
     if (!p) { s.status = 'done'; s.detail = `${url}${recipe.healthPath} answered ${r!.status}`; return url }
     why = p
   }
   throw new Error(`${url}${recipe.healthPath} ${why}.`)
+}
+
+/**
+ * Proxy host, DNS record, propagation, certificate, then the public health check. Each thing is in the ledger
+ * before the next step starts. Throws at the first failure; the ledger says what exists.
+ */
+export async function runPublish(
+  plan: PublishPlan, recipe: CatalogueRecipe, ip: string, owner: string, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps,
+): Promise<string> {
+  await publishHost(plan, recipe, ip, owner, ledger, hooks, d)
+  await publishDns(plan, ledger, hooks, d)
+  await publishPropagate(plan, hooks, d)
+  await publishCert(plan, owner, ledger, hooks, d)
+  return await publishCheck(plan, recipe, hooks, d)
+}
+
+/**
+ * A website's order: the DNS record is made as soon as the container has an address (publishDns), so it spreads while the
+ * app installs; once the app is installed this waits for the name, then makes the proxy host and the certificate.
+ * What is already in the ledger is not made twice, so a retry resumes where it stopped.
+ */
+export async function publishAfterInstall(plan: PublishPlan, recipe: CatalogueRecipe, ip: string, owner: string, ledger: PublishLedger, hooks: PublishStepHooks, d: PublishDeps): Promise<void> {
+  await publishPropagate(plan, hooks, d)
+  if (!ledger.proxyHost) await publishHost(plan, recipe, ip, owner, ledger, hooks, d)
+  if (!ledger.certificate) await publishCert(plan, owner, ledger, hooks, d)
 }
 
 /**
@@ -402,6 +431,8 @@ export interface SiteRecord {
   jobId: string; owner: string; createdAt: number
   /** The container's hostname as the install set it: deleting the site refuses a container that no longer has it. */
   hostname?: string
+  /** Set once a person named the site by hand: the card then keeps that name whatever the container's hostname becomes. */
+  renamed?: boolean
   /** What publishing made (DNS record, proxy host, certificate), copied from the install's ledger when the site was
    *  recorded. Deleting the site ticks these by default; anything not in here is not known to be HyperProx's. */
   published?: PublishLedger
@@ -417,6 +448,26 @@ export async function getSite(id: string): Promise<SiteRecord | undefined> {
   const r = await wizardStore().get(`site:${id}`).catch(() => null)
   return r?.kind === 'site' ? (r.data as SiteRecord) : undefined
 }
+/** A site's name, as a person may set it: one line of 1 to 60 printable characters. Throws a sentence the page shows. */
+export function checkSiteName(raw: unknown): string {
+  const n = typeof raw === 'string' ? raw.trim().replace(/\s+/g, ' ') : ''
+  if (!n) throw new Error('Give the website a name.')
+  if (n.length > 60) throw new Error('A name is at most 60 characters.')
+  if (/[\u0000-\u001f\u007f]/.test(n)) throw new Error('A name is one line, with no control characters.')
+  return n
+}
+
+/**
+ * The card follows the container's hostname while no one has named the site by hand. Returns the changed record, or null
+ * when the name stands: renamed by hand, the hostname is unknown or unchanged. A site with no hostname on record (one
+ * that was added, not installed) follows only when its name differs from the container's.
+ */
+export function followHostname(site: SiteRecord, live: string | undefined): SiteRecord | null {
+  const h = (live ?? '').trim()
+  if (site.renamed || !h) return null
+  const changed = site.hostname ? h !== site.hostname : site.recipeId.startsWith('adopted-') && h !== site.name
+  return changed ? { ...site, hostname: h, name: h } : null
+}
 export async function forgetSite(id: string): Promise<void> { await wizardStore().delete(`site:${id}`) }
 
 // ── The one-time WordPress admin sign-in ─────────────────────────────────────
@@ -427,17 +478,57 @@ export const ADMIN_LINK_TTL_S = 60
  * A one-time sign-in for a WordPress site HyperProx installed. Returns the token for the browser and the script
  * that stores only its hash in WordPress. The script carries the hash on standard input, never on a command line.
  */
+/** A WordPress site HyperProx made or one that was added. */
+export const isWordPressSite = (s: Pick<SiteRecord, 'recipeId'>) => s.recipeId === 'wordpress' || s.recipeId === 'adopted-wordpress'
+
+/**
+ * The shell every WordPress script starts with: finds the install (the recipe's folder first, else the first wp-config.php
+ * under the usual web roots), runs WP-CLI as the user who owns it, and says plainly when there is none. Nothing is written.
+ */
+const WP_PRELUDE = [
+  'set -e',
+  'P=/var/www/wordpress',
+  '[ -f "$P/wp-config.php" ] || P=$(find /var/www /srv /home -maxdepth 5 -name wp-config.php -printf \'%h\\n\' 2>/dev/null | head -n 1)',
+  '[ -n "$P" ] && [ -f "$P/wp-config.php" ] || { echo "no WordPress install was found in this container" >&2; exit 3; }',
+  'U=$(stat -c %U "$P/wp-config.php")',
+  'W=$(command -v wp || echo /usr/local/bin/wp)',
+  'wpc() { runuser -u "$U" -- env HOME=/var/www "$W" --path="$P" "$@"; }',
+  'MU="$P/wp-content/mu-plugins/hyperprox-login.php"',
+].join('\n')
+
+export const LOGIN_PLUGIN_MISSING = 'hyperprox-login-missing'
+
+export interface WpAdmin { login: string; email: string }
+
+/** Read-only: the administrators, and whether the one-time sign-in plug-in is there. */
+export function listAdminsScript(): string {
+  return [WP_PRELUDE, 'echo "HP_ADMINS=$(wpc user list --role=administrator --fields=user_login,user_email --format=json)"', 'if [ -f "$MU" ]; then echo HP_MU=1; else echo HP_MU=0; fi'].join('\n')
+}
+export function parseAdminList(output: string): { admins: WpAdmin[]; plugin: boolean } {
+  const j = /^HP_ADMINS=(.*)$/m.exec(output)?.[1]
+  let rows: any[] = []
+  try { rows = JSON.parse(j ?? '[]') } catch { throw new Error('WordPress did not return its administrators.') }
+  const admins = (Array.isArray(rows) ? rows : []).map(r => ({ login: String(r?.user_login ?? ''), email: String(r?.user_email ?? '') })).filter(a => a.login)
+  return { admins, plugin: /^HP_MU=1$/m.test(output) }
+}
+/** Writes the one-time sign-in plug-in, only when it is not already there. */
+export function installLoginPluginScript(): string {
+  return [WP_PRELUDE, 'if [ -f "$MU" ]; then echo present; exit 0; fi', 'mkdir -p "$P/wp-content/mu-plugins"', "cat > \"$MU\" <<'HP_MU_PLUGIN'", WP_LOGIN_MU_PLUGIN, 'HP_MU_PLUGIN', 'chown "$U":"$U" "$P/wp-content/mu-plugins" "$MU"', 'echo installed'].join('\n')
+}
+
 export function makeAdminLogin(site: SiteRecord, now = Date.now()): { token: string; expiresAt: number; script: string; postUrl: string } {
-  if (site.recipeId !== 'wordpress') throw new Error('Only a WordPress site has an admin sign-in link.')
-  if (!site.adminUser || !/^[a-z0-9][a-z0-9._-]*$/.test(site.adminUser)) throw new Error('This site has no admin user on record.')
+  if (!isWordPressSite(site)) throw new Error('Only a WordPress site has an admin sign-in link.')
+  if (!site.adminUser || !/^[A-Za-z0-9][A-Za-z0-9._@ -]*$/.test(site.adminUser)) throw new Error('This site has no admin user on record.')
   const token = randomBytes(32).toString('base64url')
   const hash = createHash('sha256').update(token).digest('hex')
   const expiresAt = Math.floor(now / 1000) + ADMIN_LINK_TTL_S
   const value = JSON.stringify({ hash, exp: expiresAt, user: site.adminUser })
   const script = [
-    'set -e',
+    WP_PRELUDE,
+    // Without the plug-in the sign-in would store a hash nothing reads: say so instead.
+    `[ -f "$MU" ] || { echo ${LOGIN_PLUGIN_MISSING} >&2; exit 4; }`,
     // The value is JSON of hex, digits and a checked user name; it goes to WP-CLI on standard input.
-    `runuser -u www-data -- env HOME=/var/www /usr/local/bin/wp --path=/var/www/wordpress option update hyperprox_login --format=json --autoload=no >/dev/null <<'HP_LOGIN'`,
+    'wpc option update hyperprox_login --format=json --autoload=no >/dev/null <<\'HP_LOGIN\'',
     value,
     'HP_LOGIN',
     'echo stored',
@@ -454,7 +545,7 @@ export async function siteHealth(site: SiteRecord, probe: (url: string) => Promi
   const urls = [site.localUrl, site.url].filter((u): u is string => Boolean(u))
   return Promise.all(urls.map(async u => {
     const r = await probe(u + recipe.healthPath)
-    const p = r ? healthProblem(recipe, r.status, r.body) : 'did not answer'
+    const p = answerProblem(recipe, r ? r.status : null, r?.body)
     return { url: u + recipe.healthPath, ok: !p, detail: p ?? `answered ${r!.status}` }
   }))
 }

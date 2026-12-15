@@ -15,7 +15,7 @@ import { setAuditSink } from '../src/lib/audit'
 import { MemoryApiTokenStore, setApiTokenStore, createApiToken } from '../src/lib/api-tokens'
 import { requiredRole, needsReconfirm } from '../src/lib/roles'
 import { setWizardStore, MemoryWizardStore } from '../src/lib/catalogue-store'
-import { recordSite, getSite, forgetSite, type SiteRecord, type PublishLedger } from '../src/lib/sites'
+import { recordSite, getSite, forgetSite, makeAdminLogin, parseAdminList, type SiteRecord, type PublishLedger } from '../src/lib/sites'
 import { MemoryMetricsStore } from '../src/lib/site-metrics/store'
 import { defaultState } from '../src/lib/site-metrics/collector'
 import {
@@ -439,6 +439,10 @@ const tokens = new MemoryApiTokenStore()
 let app: FastifyInstance
 let W = world()
 let clock = Date.now()
+let NAMES: Map<number, string> | null = null
+let RUN: (script: string) => { code: number; output: string } = () => ({ code: 1, output: '' })
+const RAN: string[] = []
+const AUDITS: Array<[string, string, any]> = []
 
 before(async () => {
   setBroker(broker)
@@ -450,8 +454,9 @@ before(async () => {
   await registerGate(app)
   await app.register(authRoutes, { prefix: '/api/auth' })
   await app.register(buildSiteRoutes({
-    deletion: () => W.deps, whoami: () => '', audit: async () => {}, now: () => clock,
-    guestIds: async () => new Set(W.guests.keys()),
+    deletion: () => W.deps, whoami: () => '', audit: async (a, r, d) => { AUDITS.push([a, r, d]) }, now: () => clock,
+    guestIds: async () => new Set(W.guests.keys()), guestNames: async () => NAMES,
+    run: async (_s, script) => { RAN.push(script); return RUN(script) },
   }), { prefix: '/api/sites' })
   await app.ready()
 })
@@ -605,4 +610,109 @@ test('the PBS mount hook with a remote cluster selected: the home node, the home
   assert.equal(words, '')
   assert.deepEqual(credAsked, [false], 'the login is read as the home cluster')
   assert.deepEqual(sent, [{ host: '192.0.2.10', requirePin: true, remote: false }], 'sent to the home node only, pinned')
+})
+
+test('rename: an admin names the card, it is audited, an operator and an empty name are refused, and the name is kept', async () => {
+  W = world(); NAMES = null; AUDITS.length = 0
+  await recordSite(adoptedSite({ name: 'new', hostname: 'new' }))
+  const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
+  const bad = await app.inject({ method: 'POST', url: '/api/sites/a1/rename', headers: { cookie }, payload: { name: '  ' } })
+  assert.equal(bad.statusCode, 400)
+  const r = await app.inject({ method: 'POST', url: '/api/sites/a1/rename', headers: { cookie }, payload: { name: ' my-blog ' } })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal((await getSite('a1'))!.name, 'my-blog')
+  assert.equal((await getSite('a1'))!.renamed, true)
+  assert.deepEqual(AUDITS.map(a => [a[0], a[1], a[2].from, a[2].to]), [['site.rename', 'site:a1', 'new', 'my-blog']])
+  assert.equal((await app.inject({ method: 'POST', url: '/api/sites/nope/rename', headers: { cookie }, payload: { name: 'x' } })).statusCode, 404)
+  assert.equal(requiredRole('POST', '/api/sites/a1/rename'), 'admin')
+  // The container's hostname changing afterwards does not take the name back.
+  NAMES = new Map([[4300, 'other']])
+  const list = await app.inject({ method: 'GET', url: '/api/sites', headers: { cookie } })
+  assert.equal(list.json().data.sites[0].name, 'my-blog')
+  await forgetSite('a1')
+})
+
+test('hostname: a card never named by hand follows its container\'s hostname; one named by hand does not', async () => {
+  W = world(); NAMES = new Map([[4201, 'renamed-ct'], [4300, 'my-blog']]); AUDITS.length = 0
+  await recordSite(recipeSite({ hostname: 'tester' }))
+  await recordSite(adoptedSite({ name: 'new' }))
+  await recordSite(adoptedSite({ id: 'a2', vmid: 4301, name: 'mine', renamed: true }))
+  NAMES.set(4301, 'whatever')
+  const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
+  const list = await app.inject({ method: 'GET', url: '/api/sites', headers: { cookie } })
+  const byId = Object.fromEntries(list.json().data.sites.map((x: any) => [x.id, x.name]))
+  assert.deepEqual(byId, { 'job-1': 'renamed-ct', a1: 'my-blog', a2: 'mine' })
+  assert.equal((await getSite('a1'))!.name, 'my-blog', 'saved, so the next read agrees')
+  assert.equal((await getSite('job-1'))!.hostname, 'renamed-ct')
+  // An unchanged hostname leaves a published site's domain name alone.
+  NAMES = new Map([[4201, 'renamed-ct']])
+  await recordSite(recipeSite({ id: 'job-3', jobId: 'job-3', vmid: 4210, hostname: 'same' })); NAMES.set(4210, 'same')
+  const again = await app.inject({ method: 'GET', url: '/api/sites', headers: { cookie } })
+  assert.equal(again.json().data.sites.find((x: any) => x.id === 'job-3').name, 'tester.example.net')
+  for (const id of ['job-1', 'job-3', 'a1', 'a2']) await forgetSite(id)
+  NAMES = null
+})
+
+// ── Signing in to an adopted WordPress site ─────────────────────────────────
+
+const WP_LIST = 'HP_ADMINS=[{"user_login":"owner","user_email":"o@example.net"},{"user_login":"editor-boss","user_email":"e@example.net"}]\nHP_MU='
+const wpSite = (over: Partial<SiteRecord> = {}) => adoptedSite({ id: 'wp1', vmid: 4310, domain: 'blog.example.net', url: 'https://blog.example.net', ...over })
+
+test('adopted WordPress: the administrators and the plug-in are read from the site; the choice is one of them, stored and audited', async () => {
+  W = world(); AUDITS.length = 0; RAN.length = 0
+  await recordSite(wpSite())
+  RUN = () => ({ code: 0, output: WP_LIST + '0\n' })
+  const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
+  const g = await app.inject({ method: 'GET', url: '/api/sites/wp1/wp-admins', headers: { cookie } })
+  assert.deepEqual(g.json().data, { admins: [{ login: 'owner', email: 'o@example.net' }, { login: 'editor-boss', email: 'e@example.net' }], plugin: false, adminUser: null })
+  assert.match(RAN[0], /user list --role=administrator/)
+  assert.equal(requiredRole('GET', '/api/sites/wp1/wp-admins'), 'admin')
+  const bad = await app.inject({ method: 'POST', url: '/api/sites/wp1/wp-admin-user', headers: { cookie }, payload: { user: 'someone-else' } })
+  assert.equal(bad.statusCode, 400)
+  assert.equal((await getSite('wp1'))!.adminUser, undefined)
+  const ok = await app.inject({ method: 'POST', url: '/api/sites/wp1/wp-admin-user', headers: { cookie }, payload: { user: 'owner' } })
+  assert.equal(ok.statusCode, 200, ok.body)
+  assert.equal((await getSite('wp1'))!.adminUser, 'owner')
+  assert.deepEqual(AUDITS.map(a => [a[0], a[2].to]), [['site.admin-user', 'owner']])
+  const list = await app.inject({ method: 'GET', url: '/api/sites', headers: { cookie } })
+  assert.equal(list.json().data.sites.find((x: any) => x.id === 'wp1').adminUser, 'owner')
+  assert.equal(list.json().data.sites.find((x: any) => x.id === 'wp1').adminUrl, 'https://blog.example.net/wp-admin/')
+  await forgetSite('wp1')
+})
+
+test('adopted WordPress: the one-time sign-in plug-in is installed only on request, audited, and never replaces one that is there', async () => {
+  W = world(); AUDITS.length = 0; RAN.length = 0
+  await recordSite(wpSite({ adminUser: 'owner' }))
+  const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
+  RUN = () => ({ code: 0, output: 'installed' })
+  const r = await app.inject({ method: 'POST', url: '/api/sites/wp1/wp-login-plugin', headers: { cookie } })
+  assert.deepEqual(r.json().data, { installed: true })
+  assert.match(RAN[0], /if \[ -f "\$MU" \]; then echo present; exit 0; fi/)
+  assert.match(RAN[0], /hyperprox-login\.php|MU=/)
+  assert.deepEqual(AUDITS.map(a => [a[0], a[2].ok, a[2].result]), [['site.login-plugin', true, 'installed']])
+  RUN = () => ({ code: 0, output: 'present' })
+  assert.deepEqual((await app.inject({ method: 'POST', url: '/api/sites/wp1/wp-login-plugin', headers: { cookie } })).json().data, { installed: false })
+  await forgetSite('wp1')
+})
+
+test('adopted WordPress: the sign-in works with a chosen admin, and says so when the plug-in is missing', async () => {
+  const site = wpSite({ adminUser: 'owner' })
+  const made = makeAdminLogin(site, 1_000_000)
+  assert.match(made.script, /hyperprox-login-missing/)
+  assert.match(made.script, /"user":"owner"/)
+  assert.equal(made.postUrl, 'https://blog.example.net/wp-login.php?action=hyperprox')
+  assert.throws(() => makeAdminLogin(wpSite({ adminUser: undefined })), /no admin user/)
+  assert.throws(() => makeAdminLogin(adoptedSite({ recipeId: 'adopted-static', adminUser: 'owner' })), /Only a WordPress/)
+  assert.deepEqual(parseAdminList(WP_LIST + '1\n'), { admins: [{ login: 'owner', email: 'o@example.net' }, { login: 'editor-boss', email: 'e@example.net' }], plugin: true })
+  W = world(); await recordSite(site)
+  const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/reconfirm', headers: { cookie }, payload: { password: 'admin master password' } })).statusCode, 200)
+  RUN = () => ({ code: 4, output: '' })
+  const miss = await app.inject({ method: 'POST', url: '/api/sites/wp1/admin-login', headers: { cookie } })
+  assert.equal(miss.statusCode, 409); assert.equal(miss.json().code, 'plugin_missing')
+  RUN = () => ({ code: 0, output: 'stored' })
+  const ok = await app.inject({ method: 'POST', url: '/api/sites/wp1/admin-login', headers: { cookie } })
+  assert.equal(ok.statusCode, 200, ok.body)
+  assert.ok(ok.json().data.token)
+  await forgetSite('wp1')
 })
