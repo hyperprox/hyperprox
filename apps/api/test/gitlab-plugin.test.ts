@@ -230,6 +230,9 @@ const broker = new FakeBroker()
 broker.addUser(ADMIN, ADMIN_PW, "admin"); broker.addUser(OPERATOR, OPERATOR_PW, "operator"); broker.addUser(VIEWER, VIEWER_PW, "viewer")
 const events: string[] = []
 let actionsAllowed = true
+const remoteNode = (deployable: boolean, reason: string | null) => ({ node: 'cabin-1', online: true, suggestion: suggestSize({ node: 'cabin-1', online: true, cores: 4, cpuLoad: 0.5, memTotalMb: 16384, memUsedMb: 4096 }), deployable, reason })
+let remoteFixture: any[] = []
+const remoteDeployed: string[] = []
 
 async function build(): Promise<FastifyInstance> {
   setBroker(broker)
@@ -248,13 +251,25 @@ async function build(): Promise<FastifyInstance> {
     deployNodes: async () => [{ node: 'node-a', online: true, cores: 8, cpuLoad: 0.2, memTotalMb: 32768, memUsedMb: 8000, hasLogin: true, template: 'tpl:vztmpl/debian-13.tar.zst' },
       { node: 'node-b', online: true, cores: 4, cpuLoad: 0.9, memTotalMb: 8192, memUsedMb: 6000, hasLogin: true, template: null }],
     remotes: () => [{ id: 'cabin', name: 'Cabin Lab' }],
+    remoteOptions: async () => remoteFixture,
+    remoteDeployDeps: (cluster) => ({ ...deployDepsFor(cluster) }),
   }), { prefix: "/api/plugins/gitlab" })
   await app.ready()
   return app
 }
+function deployDepsFor(cluster: string): DeployDeps {
+  return {
+    gitlab: { ...fakeGitlab(), async post() { return { id: 70, token: 'glrt-abcdefgh12345' } }, async get() { return { online: true } }, async del() {} } as GitlabClient,
+    gitlabUrl: 'http://gitlab.example.lan',
+    reach: async () => { remoteDeployed.push(`reach ${cluster}`); return null },
+    createGuest: async () => { remoteDeployed.push(`create ${cluster}`); return { vmid: 301, remove: async () => {} } },
+    runInGuest: async () => { remoteDeployed.push(`install ${cluster}`); return { code: 0, output: 'ok' } },
+    audit: async () => {}, sleep: async () => {},
+  }
+}
 const appP = build()
 let tokens: MemoryApiTokenStore
-beforeEach(async () => { await resetLock(); clearConfirms(); events.length = 0; actionsAllowed = true; tokens = new MemoryApiTokenStore(); setApiTokenStore(tokens); setAuditSink({ async write(r) { events.push(`audit ${r.action}`) } }) })
+beforeEach(async () => { await resetLock(); clearConfirms(); events.length = 0; remoteDeployed.length = 0; remoteFixture = [{ id: 'cabin', name: 'Cabin Lab', deployable: true, reason: null, help: null, nodes: [remoteNode(true, null)] }]; actionsAllowed = true; tokens = new MemoryApiTokenStore(); setApiTokenStore(tokens); setAuditSink({ async write(r) { events.push(`audit ${r.action}`) } }) })
 after(async () => { await resetLock(); setApiTokenStore(null); setAuditSink(null); await (await appP).close() })
 const cookieFor = async (email: string, pw: string) => { const r = await signIn(await appP, email, pw); assert.equal(r.res.statusCode, 200, r.res.body); return r.cookie }
 const P = "/api/plugins/gitlab"
@@ -323,7 +338,39 @@ test("deploy options: admin only; a node that does not fit says why; a remote cl
   assert.equal(r.statusCode, 200, r.body)
   const d = r.json().data
   assert.equal(d.home[0].deployable, true); assert.equal(d.home[1].deployable, false); assert.match(d.home[1].reason, /25%/)
-  assert.equal(d.remote[0].deployable, false); assert.match(d.remote[0].reason, /remote cluster/)
+  assert.equal(d.remote[0].deployable, true); assert.equal(d.remote[0].nodes[0].deployable, true)
+  remoteFixture = [{ id: 'cabin', name: 'Cabin Lab', deployable: false, reason: 'Cabin Lab did not answer (connect ECONNREFUSED). It may be offline.', help: null, nodes: [] }]
+  const off = (await app.inject({ method: "GET", url: `${P}/deploy/options`, headers: { cookie: await cookieFor(ADMIN, ADMIN_PW) } })).json().data
+  assert.equal(off.remote[0].deployable, false); assert.match(off.remote[0].reason, /offline/)
+})
+
+test("deploy on a remote: confirmed, runs the remote parts in order; an unavailable cluster or node is refused with its reason", async () => {
+  const app = await appP
+  const cookie = await cookieFor(ADMIN, ADMIN_PW)
+  const send = (b: any, confirm?: string) => app.inject({ method: "POST", url: `${P}/deploy`, headers: { cookie, ...(confirm ? { "x-hyperprox-confirm": confirm } : {}) }, payload: b })
+  const ask = await send({ node: 'cabin-1', name: 'runner-c', cluster: 'cabin' })
+  assert.equal(ask.json().code, 'confirm_required'); assert.match(ask.json().confirm.summary, /node cabin-1 of a remote cluster.*first checks the remote can reach GitLab/)
+  const go = await send({ node: 'cabin-1', name: 'runner-c', cluster: 'cabin' }, ask.json().confirm.token)
+  assert.equal(go.statusCode, 200, go.body)
+  assert.equal(go.json().data.steps[0].id, 'reach')
+  for (let i = 0; i < 20 && remoteDeployed.length < 3; i++) await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(remoteDeployed, ['reach cabin', 'create cabin', 'install cabin'])
+  assert.doesNotMatch(go.body, /glrt-/)
+})
+
+test("deploy on a remote: a cluster that is not available, a node that cannot take it, or an unknown cluster is refused", async () => {
+  const app = await appP
+  const cookie = await cookieFor(ADMIN, ADMIN_PW)
+  const sendConfirmed = async (b: any) => { const ask = await app.inject({ method: "POST", url: `${P}/deploy`, headers: { cookie }, payload: b }); return app.inject({ method: "POST", url: `${P}/deploy`, headers: { cookie, "x-hyperprox-confirm": ask.json().confirm.token }, payload: b }) }
+  remoteFixture = [{ id: 'cabin', name: 'Cabin Lab', deployable: false, reason: 'Cabin Lab is connected with a token that can only watch.', help: { commands: ['x'], note: 'n' }, nodes: [] }]
+  const a = await sendConfirmed({ node: 'cabin-1', name: 'runner-c', cluster: 'cabin' })
+  assert.equal(a.statusCode, 409); assert.match(a.json().error, /only watch/)
+  remoteFixture = [{ id: 'cabin', name: 'Cabin Lab', deployable: true, reason: null, help: null, nodes: [remoteNode(false, 'No Debian 13 container template is on this node.')] }]
+  const b = await sendConfirmed({ node: 'cabin-1', name: 'runner-c', cluster: 'cabin' })
+  assert.equal(b.statusCode, 409); assert.match(b.json().error, /Debian 13/)
+  const c = await sendConfirmed({ node: 'cabin-1', name: 'runner-c', cluster: 'nowhere' })
+  assert.equal(c.statusCode, 404)
+  assert.deepEqual(remoteDeployed, [])
 })
 
 test("queue by project counts waiting jobs per project, biggest first", () => {

@@ -11,8 +11,8 @@
 //    GET  /branches/:project     the branches a pipeline can be run on
 //    GET  /artifact              one screenshot, proxied (the token stays here)
 //    POST /actions               retry, cancel, clear stuck, pause or resume a runner, run a pipeline; only when "actions" is on
-//    GET  /deploy/options        home nodes with free capacity and a suggested runner size; remote clusters as disabled
-//    POST /deploy                start a runner deploy (admin); GET /deploy/jobs/:id reads its steps
+//    GET  /deploy/options        nodes with free capacity and a suggested runner size, home and each remote cluster (with why not)
+//    POST /deploy                start a runner deploy (admin; { node, name, cluster? }); GET /deploy/jobs/:id reads its steps
 // =============================================================================
 
 import type { FastifyPluginAsync } from 'fastify'
@@ -25,6 +25,8 @@ import { readClusters } from '../lib/gitlab/cluster'
 import { GitlabRefusal, MAX_ARCHIVE, readJobDetail, readOverview, runAction, safeArtifactPath, type ClusterReading } from '../lib/gitlab/service'
 import { getDeployJob, startDeploy, suggestSize, type DeployDeps, type DeployNode } from '../lib/gitlab/deploy'
 import { homeDeployNodes, realDeployDeps } from '../lib/gitlab/deploy-real'
+import { realRemoteDeployDeps, remoteOption, type RemoteOption } from '../lib/gitlab/deploy-remote'
+import { actorOf, type RequestActor } from '../lib/http/request-actor'
 import { realDeps as templatesDeps } from './templates'
 import { listClusters } from '../lib/clusters/registry'
 
@@ -35,9 +37,12 @@ export interface GitlabRouteDeps {
   deployNodes?: () => Promise<Array<DeployNode & { hasLogin: boolean; template: string | null }>>
   deployDeps?: (c: Connection, owner: string) => DeployDeps
   remotes?: () => Array<{ id: string; name: string }>
+  remoteOptions?: (actor: RequestActor) => Promise<RemoteOption[]>
+  remoteDeployDeps?: (cluster: string, c: Connection, actor: RequestActor) => DeployDeps
 }
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,40}$/
+const CLUSTER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/
 const NODE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/
 
 export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsync {
@@ -46,6 +51,7 @@ export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsyn
   const audit = deps.audit ?? ((a: string, d: Record<string, unknown>) => auditOrThrow(a, 'plugin:gitlab', d))
   const nodes = deps.deployNodes ?? homeDeployNodes
   const remotes = deps.remotes ?? (() => listClusters().filter(c => c.kind === 'remote').map(c => ({ id: c.id, name: c.name })))
+  const remoteOptions = deps.remoteOptions ?? ((actor: RequestActor) => Promise.all(remotes().map(r => remoteOption(r.id, r.name, actor))))
   const fail = (reply: any, e: unknown) => {
     if (e instanceof GitlabRefusal) return sendRefusal(reply, e.status, e.code, e.message)
     if ((e as any)?.name === 'VaultLockedError') throw e
@@ -122,18 +128,30 @@ export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsyn
         })
         return { success: true, data: {
           actionsAllowed: c.actionsAllowed, home,
-          remote: remotes().map(r => ({ id: r.id, name: r.name, deployable: false, reason: 'HyperProx cannot create containers on a remote cluster yet. Create one there and register the runner by hand; the map will pick it up.' })),
+          remote: await remoteOptions(actorOf(req)),
         } }
       } catch (e) { return fail(reply, e) }
     })
 
-    fastify.post<{ Body: { node?: unknown; name?: unknown } }>('/deploy', async (req, reply) => {
+    fastify.post<{ Body: { node?: unknown; name?: unknown; cluster?: unknown } }>('/deploy', async (req, reply) => {
       const s = who(req, reply, 'admin'); if (!s) return
       const c = await connect(reply); if (!c) return
       if (!c.actionsAllowed) return sendRefusal(reply, 403, 'actions_off', 'Actions are switched off for this plug-in. Turn on "Allow actions" in its settings first.')
       const b = req.body ?? {}
-      if (typeof b.node !== 'string' || !NODE.test(b.node) || typeof b.name !== 'string' || !NAME.test(b.name) || Object.keys(b).some(k => k !== 'node' && k !== 'name')) return sendRefusal(reply, 400, 'bad_request', 'Name a node and a runner name (lower-case letters, digits and dashes).')
+      if (typeof b.node !== 'string' || !NODE.test(b.node) || typeof b.name !== 'string' || !NAME.test(b.name) || Object.keys(b).some(k => k !== 'node' && k !== 'name' && k !== 'cluster') || (b.cluster !== undefined && (typeof b.cluster !== 'string' || !CLUSTER.test(b.cluster)))) return sendRefusal(reply, 400, 'bad_request', 'Name a node and a runner name (lower-case letters, digits and dashes).')
       try {
+        if (typeof b.cluster === 'string' && b.cluster !== 'home') {
+          const cluster = b.cluster
+          if (!remotes().some(r => r.id === cluster)) return sendRefusal(reply, 404, 'no_such_cluster', 'No such remote cluster.')
+          const actor = actorOf(req)
+          const opt = (await remoteOptions(actor)).find(r => r.id === cluster)
+          const n = opt?.nodes.find(x => x.node === b.node)
+          if (!opt || !n) return sendRefusal(reply, 409, 'cluster_not_available', opt?.reason ?? `${b.node} is not a node of that cluster.`)
+          if (!n.deployable) return sendRefusal(reply, 409, 'cluster_not_available', n.reason ?? opt.reason ?? 'A runner cannot be placed on that node.')
+          const d = deps.remoteDeployDeps ? deps.remoteDeployDeps(cluster, c, actor) : realRemoteDeployDeps(cluster, c.client, c.url, actor)
+          const { job } = startDeploy({ node: b.node, name: b.name, size: n.suggestion, clusterTag: `remote-${cluster}`.toLowerCase().slice(0, 40), actor: s.email }, d)
+          return { success: true, data: { jobId: job.id, steps: job.steps } }
+        }
         const n = (await nodes()).find(x => x.node === b.node)
         if (!n) return sendRefusal(reply, 404, 'no_such_node', 'No such node on the home cluster.')
         const size = suggestSize(n)

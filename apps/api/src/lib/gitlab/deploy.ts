@@ -7,8 +7,8 @@
 //  container and the GitLab runner it made. The token is held in memory for the length of the run, goes to the
 //  container on stdin, and is never logged, stored, put in a step or shown.
 //
-//  Remote clusters: HyperProx's remote path (Command Center) cannot create guests yet, so a remote runner is offered
-//  as disabled with that reason; nothing new is opened to reach one.
+//  Remote clusters: the container is made through Command Center's remote create (deploy-remote.ts), with the same
+//  steps plus one first: the remote must be able to reach GitLab, checked before anything is made.
 // =============================================================================
 
 import { randomUUID } from 'node:crypto'
@@ -36,18 +36,19 @@ export function suggestSize(n: DeployNode): Suggestion {
   return { fits: true, reason: null, cores, memoryMb, diskGb, concurrency: cores, freeCores: Math.round(freeCores * 10) / 10, freeMemMb, usableMemMb }
 }
 
+export const SAFE_URL = /^https?:\/\/[A-Za-z0-9.:\[\]_-]+(\/[A-Za-z0-9._~\/-]*)?$/
 const TOKEN = /^glrt-[A-Za-z0-9_-]{8,200}$/
 
 /** The script run inside the new container. The token is in the script text, which goes on stdin and is never echoed. */
-export function installScript(i: { url: string; token: string; concurrency: number; name: string }): string {
+export function installScript(i: { url: string; token: string; concurrency: number; name: string; checkReach?: boolean }): string {
   if (!TOKEN.test(i.token)) throw new Error('GitLab did not give a usable runner token.')
-  if (!/^https?:\/\/[A-Za-z0-9.:\[\]_-]+(\/[A-Za-z0-9._~\/-]*)?$/.test(i.url)) throw new Error('The GitLab address is not usable in a script.')
+  if (!SAFE_URL.test(i.url)) throw new Error('The GitLab address is not usable in a script.')
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(i.name)) throw new Error('The runner name is not usable.')
   return String.raw`set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates gnupg docker.io >/dev/null
-curl -fsSL https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.deb.sh | bash >/dev/null
+${i.checkReach ? `curl -sS -o /dev/null --max-time 20 '${i.url}' || { echo 'GitLab at ${i.url} cannot be reached from this container.'; exit 7; }\n` : ''}curl -fsSL https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.deb.sh | bash >/dev/null
 apt-get install -y -qq gitlab-runner >/dev/null
 systemctl enable --now docker >/dev/null 2>&1 || true
 gitlab-runner register --non-interactive --url '${i.url}' --token '${i.token}' --executor docker --docker-image node:22 --name '${i.name}' >/dev/null
@@ -61,6 +62,7 @@ gitlab-runner verify 2>&1 | tail -n 3
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed'
 export interface DeployJob { id: string; owner: string; node: string; name: string; status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: StepStatus; note?: string }>; error?: string; rolledBack?: boolean; startedAt: number }
 
+export const REACH_STEP = { id: 'reach', label: 'Check the remote can reach GitLab' }
 export const DEPLOY_STEPS = [
   { id: 'token', label: 'Ask GitLab for a one-time runner token' },
   { id: 'create', label: 'Create the container' },
@@ -72,7 +74,9 @@ export interface DeployDeps {
   gitlab: GitlabClient
   gitlabUrl: string
   /** Create the container through the guest-create path and wait for it: its ID and the way to remove it again. */
-  createGuest(node: string, name: string, size: Suggestion): Promise<{ vmid: number; remove(): Promise<void> }>
+  /** Remote clusters only: null when GitLab answers from there, else the plain reason it does not. Run before anything is made. */
+  reach?(node: string): Promise<string | null>
+  createGuest(node: string, name: string, size: Suggestion): Promise<{ vmid: number; remove(): Promise<void>; steps?: string[] }>
   runInGuest(node: string, vmid: number, script: string, timeoutMs: number): Promise<{ code: number; output: string }>
   audit(action: string, details: Record<string, unknown>): Promise<void>
   sleep(ms: number): Promise<void>
@@ -84,14 +88,14 @@ export const clearDeployJobs = () => JOBS.clear()
 
 /** Starts a deploy and returns at once; the run goes on in the background and is read through getDeployJob. */
 export function startDeploy(a: { node: string; name: string; size: Suggestion; clusterTag: string; actor: string }, d: DeployDeps): { job: DeployJob; done: Promise<void> } {
-  const job: DeployJob = { id: randomUUID(), owner: a.actor, node: a.node, name: a.name, status: 'running', steps: DEPLOY_STEPS.map(s => ({ ...s, status: 'pending' as StepStatus })), startedAt: Date.now() }
+  const job: DeployJob = { id: randomUUID(), owner: a.actor, node: a.node, name: a.name, status: 'running', steps: [...(d.reach ? [REACH_STEP] : []), ...DEPLOY_STEPS].map(s => ({ ...s, status: 'pending' as StepStatus })), startedAt: Date.now() }
   JOBS.set(job.id, job)
   return { job, done: run(job, a, d).catch(() => undefined) }
 }
 
 async function run(job: DeployJob, a: { node: string; name: string; size: Suggestion; clusterTag: string; actor: string }, d: DeployDeps): Promise<void> {
   let runnerId: number | null = null
-  let guest: { vmid: number; remove(): Promise<void> } | null = null
+  let guest: { vmid: number; remove(): Promise<void>; steps?: string[] } | null = null
   const step = async <T>(id: string, fn: () => Promise<T>): Promise<T> => {
     const s = job.steps.find(x => x.id === id)!
     s.status = 'running'
@@ -99,6 +103,7 @@ async function run(job: DeployJob, a: { node: string; name: string; size: Sugges
   }
   try {
     await d.audit('gitlab.deploy-runner', { by: a.actor, node: a.node, name: a.name, cores: a.size.cores, memoryMb: a.size.memoryMb, diskGb: a.size.diskGb })
+    if (d.reach) await step('reach', async () => { const why = await d.reach!(a.node); if (why) throw new Error(why) })
     let token = ''
     await step('token', async () => {
       const r = await d.gitlab.post('/api/v4/user/runners', { runner_type: 'instance_type', description: a.name, tag_list: ['hyperprox', a.clusterTag, `slots-${a.size.concurrency}`], run_untagged: false }, 20_000)
@@ -106,9 +111,10 @@ async function run(job: DeployJob, a: { node: string; name: string; size: Sugges
       runnerId = r.id; token = r.token
     })
     guest = await step('create', () => d.createGuest(a.node, a.name, a.size))
+    if (guest.steps?.length) job.steps.find(x => x.id === 'create')!.note = logTail(guest.steps.join(' '), 6, 600)
     const g = guest
     await step('install', async () => {
-      const script = installScript({ url: d.gitlabUrl.trim().replace(/\/+$/, ''), token, concurrency: a.size.concurrency, name: a.name })
+      const script = installScript({ url: d.gitlabUrl.trim().replace(/\/+$/, ''), token, concurrency: a.size.concurrency, name: a.name, checkReach: Boolean(d.reach) })
       token = ''
       const r = await d.runInGuest(a.node, g.vmid, script, 15 * 60_000)
       if (r.code !== 0) throw new Error(`The install exited ${r.code}. Last output: ${logTail(r.output, 6, 600)}`)
@@ -128,7 +134,7 @@ async function run(job: DeployJob, a: { node: string; name: string; size: Sugges
     // Roll back exactly what this run made.
     try { if (guest) await guest.remove() } catch { /* named below */ }
     try { if (runnerId) await d.gitlab.del(`/api/v4/runners/${runnerId}`, 15_000) } catch { /* named below */ }
-    job.rolledBack = true
+    job.rolledBack = Boolean(guest || runnerId)
     await d.audit('gitlab.deploy-runner.failed', { by: a.actor, node: a.node, name: a.name, error: job.error }).catch(() => undefined)
   }
 }

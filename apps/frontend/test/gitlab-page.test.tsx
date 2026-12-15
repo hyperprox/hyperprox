@@ -72,3 +72,11 @@ test('progress is elapsed over the last passing time, capped at 95%; no history 
   assert.equal(jobProgress(500, 240)!.pct, 95); assert.equal(jobProgress(500, 240)!.left, 'longer than usual')
   assert.equal(jobProgress(60, null), null); assert.equal(jobProgress(null, 100), null)
 })
+
+test('the deploy wizard offers a remote cluster that can take a runner, says why one cannot, and sends the cluster', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('../components/plugins/gitlab/GitlabPage.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /cannot create containers on a remote cluster yet/)
+  assert.match(src, /disabled=\{!r\.deployable\}/); assert.match(src, /\{r\.reason \?\? 'No node can take a runner\.'\}/); assert.match(src, /r\.help\.commands\.map/)
+  assert.match(src, /\{ node, name, \.\.\.\(remoteSel \? \{ cluster: remoteSel\.id \} : \{\}\) \}/)
+  assert.match(src, /can reach GitLab \(nothing is made if it cannot\)/)
+})
