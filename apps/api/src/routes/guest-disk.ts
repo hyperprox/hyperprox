@@ -27,6 +27,8 @@ import { livePveAdapter, prismaAudit } from '../lib/guest-config/pve-adapter'
 export interface GuestDiskDeps {
   pve: () => GuestPve
   audit: (action: string, resource: string, details: Record<string, unknown>) => Promise<void>
+  /** The critical notice for a container that may be down. */
+  notify?: (j: ShrinkJob, kind: 'down') => Promise<void>
 }
 
 /** A job as the page sees it: the steps, the state, and whether the backup is still there. */
@@ -82,7 +84,7 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
         const size = parseSize(b.size)
         if (size.add) throw new DiskRefusal('Give the size the disk should become, like 6G.', 'bad_request')
         const plan = await planShrink(d.pve(), ok.g, b.disk, size.gib)
-        return { success: true, data: view(startShrink({ pve: d.pve(), audit: d.audit }, ok.g, plan, ok.session.email)), line: SHRINK_LINE }
+        return { success: true, data: view(startShrink({ pve: d.pve(), audit: d.audit, notify: d.notify }, ok.g, plan, ok.session.email)), line: SHRINK_LINE }
       } catch (e) { return fail(reply, e) }
     })
 
@@ -96,7 +98,7 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
     fastify.get('/jobs/:id', async (req: any, reply) => { const j = jobGuard(req, reply); if (j) return { success: true, data: view(j) } })
     fastify.post('/jobs/:id/undo', async (req: any, reply) => {
       const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await undoShrink({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
+      try { const d = deps(); await undoShrink({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
     })
     fastify.post('/jobs/:id/keep', async (req: any, reply) => {
       const j = jobGuard(req, reply); if (!j) return
@@ -104,15 +106,15 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
     })
     fastify.post('/jobs/:id/restore-original', async (req: any, reply) => {
       const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await restoreOriginal({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
+      try { const d = deps(); await restoreOriginal({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
     })
     fastify.post('/jobs/:id/start', async (req: any, reply) => {
       const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await startIt({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
+      try { const d = deps(); await startIt({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
     })
     fastify.post('/jobs/:id/accept', async (req: any, reply) => {
       const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await acceptShrink({ pve: d.pve(), audit: d.audit }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
+      try { const d = deps(); await acceptShrink({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
     })
 
     fastify.post('/:node/:type/:vmid/resize', async (req: any, reply) => {
@@ -128,10 +130,11 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
 
 export const guestDiskRoutes: FastifyPluginAsync = async (fastify) => {
   const db: PrismaClient = fastify.prisma
-  await fastify.register(buildGuestDiskRoutes(() => ({ pve: livePveAdapter, audit: prismaAudit(db) })))
   // A restart mid-shrink must never leave a container down: finish or undo it as soon as Proxmox can be asked (the
   // token is in the vault, so until it is unlocked this retries each minute). The same timer runs the 7-day clean-up.
-  const deps = { pve: livePveAdapter(), audit: prismaAudit(db), notify: (j: ShrinkJob) => publish({ type: 'jobs.disk.shrink-down', severity: 'critical', title: `Container ${j.guest.vmid} may be stopped after a failed shrink: Restore it`, lines: ['A shrink of its disk failed and HyperProx could not bring it back. Open the guest’s Overview: Restore original, or Start it.'], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.guest.vmid) }, fingerprint: `shrink-down:${j.id}` }) }
+  const notify = (j: ShrinkJob) => publish({ type: 'jobs.disk.shrink-down', severity: 'critical', title: `Container ${j.guest.vmid} may be stopped after a failed shrink: Restore it`, lines: ['A shrink of its disk failed and HyperProx could not bring it back. Open the guest’s Overview: Restore original, or Start it.'], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.guest.vmid) }, fingerprint: `shrink-down:${j.id}` })
+  const deps = { pve: livePveAdapter(), audit: prismaAudit(db), notify }
+  await fastify.register(buildGuestDiskRoutes(() => ({ pve: livePveAdapter, audit: prismaAudit(db), notify })))
   let recovered = false, nextTry = 0, tries = 0
   const tick = async () => {
     if (!isUnlocked()) return

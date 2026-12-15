@@ -359,7 +359,7 @@ export async function undoShrink(deps: ShrinkDeps, job: ShrinkJob): Promise<void
       finish(job, true); await aud(deps, job, 'undone')
     } catch (e) {
       const why = words(e); job.note = null
-      let tail = ''
+      let tail = '', couldNotStart = false
       try {
         const st = await deps.pve.get<any>(`${base(g)}/status/current`).catch(() => null)
         if (st?.status !== 'running') {
@@ -368,10 +368,12 @@ export async function undoShrink(deps: ShrinkDeps, job: ShrinkJob): Promise<void
           await power(deps, job, 'started')
           tail = ' The container was started again.'
         } else tail = ' The container is still running.'
-      } catch (e2) { tail = ` It could not be started (${words(e2)}); it may be down.` }
+      } catch (e2) { tail = ` It could not be started (${words(e2)}); it may be down.`; couldNotStart = true }
       job.state = 'done'; job.expiresAt = Date.now() + KEEP_MS; job.restoreStarted = false; job.op = 'shrink'; persist(job)
       job.message = `Undo failed: ${why}.${tail} The backups ${held(job).map(b => b.volid).join(', ')} are still there to restore from Proxmox.`
       await aud(deps, job, 'undo_failed')
+      // A container that could not be started is a job the person must act on: Restore original or Start it, and a critical notice.
+      if (couldNotStart) { job.state = 'failed'; await markDown(deps, job) }
       throw new DiskRefusal(job.message)
     }
   } finally { release() }
@@ -421,7 +423,8 @@ export const unresolvedFor = (g: GuestRef) => [...jobs.values()].filter(j => j.g
 
 /** "Restore original": the kept backup restored at the old size and started. For a container that may be down after a failed shrink. */
 export async function restoreOriginal(deps: ShrinkDeps, job: ShrinkJob): Promise<void> {
-  if (!job.backup || !['failed', 'rolled_back', 'done', 'undone'].includes(job.state)) throw new DiskRefusal('There is no backup to restore from.')
+  if (!['failed', 'rolled_back'].includes(job.state)) throw new DiskRefusal(job.state === 'done' || job.state === 'undone' ? 'This shrink finished: use Undo to go back.' : 'There is nothing to restore.')
+  if (!job.backup) throw new DiskRefusal('There is no backup to restore from.')
   const release = takeLock(job.guest)
   try {
     const prev = job.state

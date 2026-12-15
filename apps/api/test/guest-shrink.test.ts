@@ -471,3 +471,28 @@ test('the start-only recovery message is true: with a backup that cannot be foun
   resetJobs(); dir = tmp(); setStoreDir(dir); x = world({ status: 'stopped' }); leftBehind(dir, { restoreStarted: false, backup: null }); await recoverJobs(x.deps)
   assert.match(jobById(JID)!.message, /There was no backup/); assert.doesNotMatch(jobById(JID)!.message, /no usable/)
 })
+
+// ── final review ─────────────────────────────────────────────────────────────────────────────────────────────────────
+test('the routes pass notify through: a shrink whose rollback also fails sends the critical notice', async () => {
+  resetJobs(); const x = world({ fail: { restore1: true, restore2: true } }); const told: string[] = []
+  const server = Fastify(); server.addHook('preHandler', async (req: any) => { req.session = { role: 'admin', email: 'a@x' } })
+  await server.register(buildGuestDiskRoutes(() => ({ pve: () => x.pve, audit: x.deps.audit, notify: async (j, k) => { told.push(`${k}:${j.guest.vmid}`) } })), { prefix: '/api/infra/guest-disk' })
+  const r = (await server.inject({ method: 'POST', url: `${U}/shrink`, payload: { disk: 'rootfs', size: '4G' } })).json()
+  const j = await done(jobById(r.data.id)!); assert.equal(j.down, true); assert.deepEqual(told, ['down:123'])
+})
+
+test('a failed undo whose container cannot be started is marked down, becomes a failed job to act on, and notifies', async () => {
+  resetJobs(); const x = world(); const told: string[] = []; (x.deps as any).notify = async (j: ShrinkJob, k: string) => { told.push(k) }
+  const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
+  const post = x.pve.post; x.pve.post = async (p: string, a: any) => { if (p === '/nodes/node-a/lxc' || p.endsWith('/status/start')) throw new Error('boom'); return post(p, a) }
+  await refused(undoShrink(x.deps, j), /could not be started/)
+  assert.equal(j.down, true); assert.equal(j.state, 'failed'); assert.deepEqual(told, ['down']); assert.equal(unresolvedFor(G).length, 1); assert.equal(j.expiresAt, null)
+})
+
+test('Restore original is only for failed or rolled-back jobs; a finished shrink uses Undo', async () => {
+  resetJobs(); const x = world()
+  const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x')); assert.equal(j.state, 'done')
+  await refused(restoreOriginal(x.deps, j), /use Undo/)
+  await undoShrink(x.deps, j); assert.equal(j.state, 'undone'); await refused(restoreOriginal(x.deps, j), /use Undo/)
+  assert.equal(x.w.restores.length, 2, 'nothing restored by the refused calls')
+})
