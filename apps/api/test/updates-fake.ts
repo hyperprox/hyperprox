@@ -407,6 +407,7 @@ export class FakeCluster implements UpdatesExecutor {
 
   async guestExec(g: GuestRef, script: string, onLine?: LineSink): Promise<ExecResult> {
     const fg = this.guests.find(x => x.vmid === g.vmid)!
+    if (g.node !== fg.node) return { code: 1, output: `${g.vmid} is not on ${g.node}`, timedOut: false }
     const tag = script === GUEST_PENDING_SCRIPT ? 'pending' : script === GUEST_UPGRADE_SCRIPT ? 'apt' : script === GUEST_REFRESH_SCRIPT ? 'refresh'
       : script === COMPOSE_LS_SCRIPT ? 'compose-ls' : /HP_IMAGES_END/.test(script) ? 'compose-images'
       : /--only-upgrade install/.test(script) ? 'apt-packages'

@@ -337,6 +337,21 @@ test('an HA-managed VM is rebooted through ha-manager, never qm', async () => {
   assert.equal(fake.ran(/qm (reboot|stop|start)/), false)
 })
 
+test('an HA guest that HA starts on another node after the restart is found there, not waited for on the old one', async () => {
+  const fake = new FakeCluster({
+    nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [] })],
+    guests: [guest(301, 'node-a', { type: 'qemu', config: { agent: 'enabled=1' }, rebootAfterUpgrade: true })],
+  })
+  fake.haSids = ['vm:301']
+  fake.haServices = [{ sid: 'vm:301', node: 'node-a', state: 'started' }]
+  fake.inject = (_w, c) => { if (/ha-manager set 'vm:301' --state started/.test(c)) fake.guests[0].node = 'node-b'; return undefined }
+  const { runner, store } = setup(fake, POLICY)
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  assert.equal((await store.getJob(job.id))!.status, 'done', (await store.getJob(job.id))!.pauseReason ?? '')
+  assert.ok(fake.ran(/ha-manager set 'vm:301' --state started/), 'restarted through ha-manager')
+  assert.equal(fake.guests[0].node, 'node-b')
+})
+
 test('cancel while running stops after the current step', async () => {
   const fake = cluster()
   const { runner, store } = setup(fake)

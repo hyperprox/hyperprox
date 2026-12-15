@@ -1504,7 +1504,11 @@ export class UpdatesRunner {
     } else {
       await this.mustExec(guest.node, guestRebootCommand(guest.type, guest.vmid), log)
     }
-    const back = await this.waitFor(async () => (await this.exec.guestExec(guest, 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0, this.timing.guestBootMs)
+    // HA may start the guest on another node than the one it stopped on, so ask where it is each time (guest.node goes stale).
+    const back = await this.waitFor(async () => {
+      const now = (await this.exec.listGuests()).find(g => g.vmid === guest.vmid && g.type === guest.type)
+      return !!now && (await this.exec.guestExec(now, 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0
+    }, this.timing.guestBootMs)
     return back ? { ok: true, reason: ha ? 'through ha-manager' : 'guest agent answering again' } : { ok: false, reason: 'the guest agent did not answer after the reboot' }
   }
 
