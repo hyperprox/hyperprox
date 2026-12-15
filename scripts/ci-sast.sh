@@ -26,8 +26,27 @@ fi
 # or suppress it inline with a reason.
 export SEMGREP_SEND_METRICS=off
 export SEMGREP_ENABLE_VERSION_CHECK=0
-"$VENV/bin/semgrep" scan \
-  --config p/typescript --config p/nodejs --config p/secrets \
-  --severity ERROR --error --metrics=off --disable-version-check --quiet \
-  --exclude node_modules --exclude .next --exclude .next-demo --exclude dist --exclude dist-demo \
-  apps scripts
+out="$(mktemp)"; err="$(mktemp)"
+trap 'rm -f "$out" "$err"' EXIT
+scan() {
+  rc=0
+  "$VENV/bin/semgrep" scan \
+    --config p/typescript --config p/nodejs --config p/secrets \
+    --severity ERROR --error --metrics=off --disable-version-check \
+    --exclude node_modules --exclude .next --exclude .next-demo --exclude dist --exclude dist-demo \
+    apps scripts > "$out" 2> "$err" || rc=$?
+}
+scan
+# A fatal error (not a finding) is usually the rule download failing; try once more before giving up.
+if [ "$rc" -ge 2 ]; then echo "sast: semgrep exited $rc, retrying once"; sleep 5; scan; fi
+case "$rc" in
+  0) echo "sast: no blocking findings" ;;
+  1) cat "$out"; echo "sast: blocking findings above (exit 1)"; exit 1 ;;
+  *) # A fatal error (rule download, out of memory, a file semgrep cannot read), not a finding. Say so, and show
+     # semgrep's own error lines: they name rules and paths, not the scanned code.
+     echo "sast: semgrep failed to run (exit $rc), so nothing was verified."
+     if [ "$rc" -ge 128 ]; then echo "sast: killed by signal $((rc - 128)); likely out of memory or the job timeout."; fi
+     grep -i -E 'error|fatal|fail|timeout|memory|resolve|connect' "$err" | cut -c1-200 | tail -20
+     echo "sast: last lines of semgrep output:"; tail -n 5 "$err" | cut -c1-200
+     exit 2 ;;
+esac

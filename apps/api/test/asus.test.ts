@@ -1179,7 +1179,7 @@ test('a router that stops answering is followed to the address its MAC has in th
       const real = new DirectTransport({ url, insecureTLS: meta.insecureTLS, fingerprint: meta.fingerprint, resolve: async () => '127.0.0.1' })
       return { send: async (r, t) => { if (new URL(url).hostname !== '10.9.8.50') throw new AsusUnreachableError('no answer'); return real.send(r, t) } } as AsusTransport
     },
-    neighbours: async () => new Map([[NODE_MAC, '10.9.8.50']]), probeUnit: async () => ({ model: null }),
+    routerTables: async () => new Map(), neighbours: async () => new Map([[NODE_MAC, '10.9.8.50']]), probeUnit: async () => ({ model: null }),
   })
   const meta = await store.create({ url: `http://10.9.8.50:${srv.port}`, username: 'admin', password: 'correct horse', insecureTLS: false, fingerprint: null, moved: true, loginChanged: true }, 'Office', { model: null, firmware: null })
   await svc.reading(meta.id)
