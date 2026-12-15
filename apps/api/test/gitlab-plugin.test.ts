@@ -79,7 +79,7 @@ function fakeGitlab(): GitlabClient & { calls: string[] } {
         { id: 1, name: 'install', stage: 'install', status: 'success', created_at: iso(120), queued_duration: 10 },
         { id: 2, name: 'tests 1/2', stage: 'tests', status: 'running', created_at: iso(100), started_at: iso(90), runner: { id: 1, description: 'ci-runner-a' } },
         { id: 3, name: 'build', stage: 'build', status: 'pending', created_at: iso(20 * 60), tag_list: ['gpu'] }]
-      if (p.startsWith('/api/v4/projects/7/pipelines/69/jobs')) return [{ id: 5, name: 'tests 2/2', stage: 'tests', status: 'failed', created_at: iso(3500), queued_duration: 30 }]
+      if (p.startsWith('/api/v4/projects/7/pipelines/69/jobs')) return [{ id: 5, name: 'tests 2/2', stage: 'tests', status: 'failed', created_at: iso(3500), queued_duration: 30 }, { id: 4, name: 'tests 1/2', stage: 'tests', status: 'success', duration: 80 }]
       throw new Error('unexpected ' + p)
     },
     async text() { return '' }, async bytes() { throw new Error('none') }, async post() { return null }, async put() { return null }, async del() { /* none */ },
@@ -92,7 +92,7 @@ test("overview: runners sit on their nodes with the node's live load, hero numbe
   assert.deepEqual(home.nodes.map(n => [n.node, n.cpu, n.ram, n.runners.map(r => r.name)]), [['node-a', 0.41, 0.58, ['ci-runner-a']], ['node-b', 0.86, 0.79, ['build-b']]])
   assert.equal(home.nodes[0].runners[0].running, 2); assert.equal(home.nodes[0].runners[0].slots, 4)
   assert.equal(home.nodes[1].runners[0].state, 'paused')
-  assert.deepEqual(home.nodes[0].runners[0].jobs, [{ id: 90, name: 'tests 1/2', project: { id: 7, name: 'web-app' }, pipeline: 70, ref: 'main', elapsedSec: 90 }, { id: 91, name: 'lint', project: { id: 8, name: 'docs-site' }, pipeline: 71, ref: 'feat/menu', elapsedSec: 20 }])
+  assert.deepEqual(home.nodes[0].runners[0].jobs, [{ id: 90, name: 'tests 1/2', project: { id: 7, name: 'web-app' }, pipeline: 70, ref: 'main', elapsedSec: 90, typicalSec: 80 }, { id: 91, name: 'lint', project: { id: 8, name: 'docs-site' }, pipeline: 71, ref: 'feat/menu', elapsedSec: 20, typicalSec: null }])
   assert.equal(home.nodes[1].runners[0].slots, null, 'no slots-N tag: limit unknown'); assert.deepEqual(home.nodes[1].runners[0].jobs, [])
   assert.equal(o.hero.slots, null, 'one live runner has no known limit'); assert.deepEqual(o.hero.queueByProject, [{ project: 'web-app', count: 1 }])
   assert.equal(o.projects[0].pipelines[0].stages[1].jobs[0].elapsedSec, 90)

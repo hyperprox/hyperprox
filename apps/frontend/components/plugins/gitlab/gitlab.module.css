@@ -66,6 +66,8 @@
 .jmeta{grid-column:1/-1;color:var(--text-muted);font-size:11px;overflow-wrap:anywhere}
 .pulse{grid-column:1/-1;height:3px;background:var(--ground);border-radius:2px;overflow:hidden;margin-top:2px}
 .pulse i{display:block;height:100%;width:35%;background:var(--accent);border-radius:2px;animation:slide 1.6s ease-in-out infinite alternate}
+/* a known fraction (elapsed over the job's last passing time): a fixed bar that grows, not the sliding pulse */
+.pulse i.det{animation:none;transition:width .8s linear}
 @keyframes slide{to{transform:translateX(185%)}}
 .idle{color:var(--text-muted);border:1px dashed var(--border-strong);border-radius:6px;padding:6px 8px;font-style:italic;opacity:.85}
 .calm{color:var(--text-muted)}
@@ -135,4 +137,4 @@
  .panel{padding:14px}
  .thumbs{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-@media(prefers-reduced-motion:reduce){.qring::after,.pulse i,.link.flowing{animation:none}}
+@media(prefers-reduced-motion:reduce){.qring::after,.pulse i:not(.det),.link.flowing{animation:none}}

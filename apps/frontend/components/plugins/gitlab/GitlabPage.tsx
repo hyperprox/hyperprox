@@ -18,7 +18,7 @@ import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './gitlab.module.css'
 import {
-  busyWord, chipClass, duration, fixState, hot, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows,
+  busyWord, chipClass, jobProgress, duration, fixState, hot, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows,
   type Group, type Job, type NodeTile, type Overview, type Pipeline, type Project, type Runner, type RunnerJob,
 } from './logic'
 
@@ -61,13 +61,20 @@ function Elapsed({ base }: { base: number | null }) {
   return <span className={s.elapsed}>{v === null ? '--' : duration(v)}</span>
 }
 
+function Progress({ j }: { j: RunnerJob }) {
+  const c = useContext(Clock)
+  const p = jobProgress(liveElapsed(j.elapsedSec, c.recvAt, c.now), j.typicalSec)
+  if (!p) return <span className={s.pulse} aria-hidden="true"><i /></span>
+  return <><span className={s.pulse} role="img" aria-label={`about ${p.pct}% of its usual time`}><i className={s.det} style={{ width: `${p.pct}%` }} /></span><span className={s.jmeta} data-left>{p.left}</span></>
+}
+
 function JobRow({ j, onOpen }: { j: RunnerJob; onOpen: (j: RunnerJob) => void }) {
   return (
     <button type="button" className={s.jrow} data-job={j.id} onClick={() => onOpen(j)} title="Open this job" aria-label={`${j.name}, ${j.project.name}, pipeline ${j.pipeline ?? 'unknown'}, running`}>
       <span className={s.jname}>{j.name}</span>
       <Elapsed base={j.elapsedSec} />
       <span className={s.jmeta}>{j.project.name} · {j.pipeline !== null ? `#${j.pipeline}` : 'no pipeline'} · {j.ref || 'no branch'}</span>
-      <span className={s.pulse} aria-hidden="true"><i /></span>
+      <Progress j={j} />
     </button>
   )
 }
@@ -79,7 +86,7 @@ function RunnerRow({ r, canFix, actionsAllowed, act, onOpen }: { r: Runner; canF
     <div className={s.runner} data-runner={r.id}>
       <div className={s.rtop}>
         <span className={s.rname}>{r.name}</span>
-        <span className={s.busy} title={r.slots === null ? 'The runner\'s job limit is not shown by GitLab; add a slots-N tag to show it.' : 'Job limit from the runner\'s slots-N tag'}>{busyWord(r)}</span>
+        <span className={s.busy} title="Set a slots-N tag on the runner to show its capacity">{busyWord(r)}</span>
       </div>
       <div className={s.slotlist}>
         {rows.map((x, i) => x.job ? <JobRow key={x.job.id} j={x.job} onOpen={onOpen} /> : <div key={`i${i}`} className={s.idle}>idle</div>)}

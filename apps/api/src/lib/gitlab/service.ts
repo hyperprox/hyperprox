@@ -30,7 +30,9 @@ export interface JobView { id: number; name: string; stage: string; state: JobSt
 export interface PipelineView { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: JobView[] }> }
 export interface ProjectView { id: number; name: string; priv: boolean; pipelines: PipelineView[] }
 /** A job a runner is running now, with the project and pipeline it belongs to. */
-export interface RunnerJobView { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null }
+export interface RunnerJobView { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null
+  /** How long this job last took to pass in the same project, from pipelines already read; null when there is no history. */
+  typicalSec: number | null }
 export interface RunnerView {
   id: number; name: string; state: RunnerState; tags: string[]; running: number
   /** The runner's job limit, only when a `slots-N` tag states it: GitLab's API does not expose the runner's `concurrent`. Null means unknown. */
@@ -94,7 +96,7 @@ export function slotsOf(tags: string[], running: number): number | null {
 export function runnerJobOf(raw: any, now: number): RunnerJobView {
   return {
     id: int(raw?.id), name: str(raw?.name, 60), project: { id: int(raw?.project?.id), name: str(raw?.project?.path ?? raw?.project?.name, 80) },
-    pipeline: Number.isInteger(raw?.pipeline?.id) ? raw.pipeline.id : null, ref: str(raw?.ref, 100), elapsedSec: secs(raw?.started_at, now),
+    pipeline: Number.isInteger(raw?.pipeline?.id) ? raw.pipeline.id : null, ref: str(raw?.ref, 100), elapsedSec: secs(raw?.started_at, now), typicalSec: null,
   }
 }
 
@@ -215,6 +217,12 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
     projects.push({ id: pid, name: str(p.path ?? p.name, 80), priv: p.visibility !== 'public', pipelines })
   })
   projects.sort((a, b) => a.name.localeCompare(b.name))
+  // A job's typical time: the latest passed run of the same name in the same project (its duration, from pipelines already read).
+  for (const r of runners) for (const j of r.jobs) {
+    const done = projects.filter(p => p.id === j.project.id).flatMap(p => p.pipelines.flatMap(pl => pl.stages.flatMap(st => st.jobs)))
+      .filter(x => x.name === j.name && x.state === 'passed' && x.durationSec !== null && x.durationSec > 0).sort((a, b) => b.id - a.id)[0]
+    j.typicalSec = done?.durationSec ?? null
+  }
 
   const live = runners.filter(r => r.state !== 'offline')
   const covered = (tags: string[]) => !tags.length || live.some(r => r.state === 'online' && tags.every(t => r.tags.includes(t)))

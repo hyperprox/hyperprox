@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { busyWord, chipClass, duration, fixState, hot, jobRunnerMap, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows, type Job, type Overview, type Pipeline, type Runner, type RunnerJob } from '../components/plugins/gitlab/logic'
+import { busyWord, chipClass, duration, fixState, hot, jobRunnerMap, jobProgress, liveElapsed, pct, pipelineFix, runnerLabel, runnerWord, slotRows, type Job, type Overview, type Pipeline, type Runner, type RunnerJob } from '../components/plugins/gitlab/logic'
 
 const job = (o: Partial<Job> = {}): Job => ({ id: 1, name: 'tests', stage: 'tests', state: 'passed', stuck: false, durationSec: 10, runner: null, runnerId: null, tags: [], elapsedSec: null, ...o })
 const pl = (jobs: Job[], state: Pipeline['state'] = 'passed'): Pipeline => ({ id: 5, ref: 'main', state, ageSec: 10, durationSec: 60, stuck: jobs.some(j => j.stuck), stages: [{ name: 'tests', jobs }] })
@@ -38,7 +38,7 @@ test('the page is registered and carries no secret', async () => {
   assert.ok(renderToStaticMarkup(<span>ok</span>))
 })
 
-const rj = (id: number, o: Partial<RunnerJob> = {}): RunnerJob => ({ id, name: `job-${id}`, project: { id: 3, name: 'demo-app' }, pipeline: 40 + id, ref: 'main', elapsedSec: 30, ...o })
+const rj = (id: number, o: Partial<RunnerJob> = {}): RunnerJob => ({ id, name: `job-${id}`, project: { id: 3, name: 'demo-app' }, pipeline: 40 + id, ref: 'main', elapsedSec: 30, typicalSec: null, ...o })
 const tile = (node: string, runners: Runner[]) => ({ cluster: 'home', node, online: true, cpu: 0.2, ram: 0.3, runners })
 const ov = (runners: Runner[], unplaced: Runner[] = []) => ({ clusters: [{ id: 'home', name: 'Home', remote: false, readable: true, nodes: runners.map((r, i) => tile(`node-${i + 1}`, [r])) }], unplaced })
 
@@ -65,4 +65,10 @@ test('timers: the server reading plus the time since it arrived, never negative'
 test('the page draws the runner map and legend pieces', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../components/plugins/gitlab/GitlabPage.tsx', import.meta.url), 'utf8')
   assert.match(src, /waiting<\/div>/); assert.match(src, /manual: click to run/); assert.match(src, /play-job/)
+})
+
+test('progress is elapsed over the last passing time, capped at 95%; no history means no number', () => {
+  assert.deepEqual(jobProgress(60, 240), { pct: 25, left: '~3m left' })
+  assert.equal(jobProgress(500, 240)!.pct, 95); assert.equal(jobProgress(500, 240)!.left, 'longer than usual')
+  assert.equal(jobProgress(60, null), null); assert.equal(jobProgress(null, 100), null)
 })

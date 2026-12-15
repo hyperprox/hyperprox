@@ -4,7 +4,7 @@ export type JobState = 'running' | 'passed' | 'failed' | 'pending' | 'skipped' |
 export interface Job { id: number; name: string; stage: string; state: JobState; stuck: boolean; durationSec: number | null; runner: string | null; runnerId: number | null; tags: string[]; elapsedSec: number | null }
 export interface Pipeline { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: Job[] }> }
 export interface Project { id: number; name: string; priv: boolean; pipelines: Pipeline[] }
-export interface RunnerJob { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null }
+export interface RunnerJob { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null; typicalSec: number | null }
 export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string; vmid: number | null } | null }
 export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: Runner[] }
 export interface Group { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
@@ -72,4 +72,12 @@ export function jobRunnerMap(o: Pick<Overview, 'clusters' | 'unplaced'>): Map<nu
   const m = new Map<number, Runner>()
   for (const r of [...o.clusters.flatMap(g => g.nodes.flatMap(n => n.runners)), ...o.unplaced]) for (const j of r.jobs) m.set(j.id, r)
   return m
+}
+
+/** Progress of a running job against how long it last took: elapsed / typical, held under 95%. Null (no history) means show an indeterminate pulse, never a made-up fill. */
+export function jobProgress(elapsed: number | null, typical: number | null): { pct: number; left: string } | null {
+  if (elapsed === null || typical === null || typical <= 0) return null
+  const pct = Math.min(95, Math.round((elapsed / typical) * 100))
+  const left = typical - elapsed
+  return { pct, left: left > 0 ? `~${duration(Math.max(left, 1)).replace(/ (\d+)s$/, '')} left` : 'longer than usual' }
 }
