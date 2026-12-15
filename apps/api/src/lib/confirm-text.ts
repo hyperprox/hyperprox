@@ -101,6 +101,7 @@ const GL_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/
 function gitlabSentence(b: any): string {
   const n = (v: unknown) => (Number.isInteger(v) ? `#${v}` : '')
   switch (b?.action) {
+    case 'play-job': return `Run the manual GitLab job ${n(b.job)}? It starts at once and uses runner time.`
     case 'retry-job': return `Retry GitLab job ${n(b.job)}? A new attempt is queued on the next free runner.`
     case 'cancel-job': return `Cancel GitLab job ${n(b.job)}? It stops if it is running or waiting; finished work is kept.`
     case 'clear-stuck': return `Clear the stuck GitLab job ${n(b.job)}? It is cancelled and the queue behind it is unblocked.`

@@ -198,8 +198,10 @@ function asusReading() {
       { unit: 1, label: '5 GHz', ssid: 'Example-Home-5G', channel: '44', widthMhz: 80, enabled: true, clients: up('5 GHz') },
     ],
     mesh: [
-      { key: 'main', name: 'Office router', model: AS.model, firmware: '3.0.0.6_102', update: null, main: true, online: true, backhaul: null, rssi: null, bars: null, clients: devs.filter(d => d[7] === 'main').length, ip: '10.0.10.2' },
-      { key: 'node1', name: 'Hall node', model: 'ZenWiFi XD4', firmware: '3.0.0.4_388', update: null, main: false, online: true, backhaul: '5 GHz wireless', rssi: -58, bars: 3, clients: devs.filter(d => d[7] === 'node').length, ip: '10.0.10.3' },
+      { key: 'main', mac: '00:00:5E:00:53:10', finding: false, name: 'Office router', model: AS.model, firmware: '3.0.0.6_102', update: null, main: true, online: true, backhaul: null, rssi: null, bars: null, clients: devs.filter(d => d[7] === 'main').length, ip: '10.0.10.2' },
+      { key: 'node1', mac: '00:00:5E:00:53:11', finding: false, name: 'Hall node', model: 'ZenWiFi XD4', firmware: '3.0.0.4.388_24971', update: null, main: false, online: true, backhaul: '5 GHz wireless', rssi: -58, bars: 3, clients: devs.filter(d => d[7] === 'node').length, ip: '10.0.10.3' },
+      { key: 'node2', mac: '00:00:5E:00:53:12', finding: false, name: 'Garage node', model: 'ZenWiFi XD4', firmware: '3.0.0.4.388_25307', update: null, main: false, online: true, backhaul: 'wired', rssi: null, bars: null, clients: 0, ip: '10.0.10.4' },
+      { key: 'node3', mac: '00:00:5E:00:53:13', finding: false, name: 'Attic node', model: 'ZenWiFi XT8', firmware: '3.0.0.4.388_24971', update: null, main: false, online: true, backhaul: '5 GHz wireless', rssi: -73, bars: 2, clients: 0, ip: '10.0.10.5' },
     ],
     devices, offlineKnown: 9, health: { level: 'good' as const, reasons: [] }, missing: [],
   }

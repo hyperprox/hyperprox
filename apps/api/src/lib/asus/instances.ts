@@ -47,6 +47,13 @@ export interface AsusMeta {
    * the unit's own name is read.
    */
   nameTyped:   boolean | null
+  /**
+   * The unit's own MACs (upper case), as its readings or its main unit's mesh list report them. A unit is found
+   * by these, never by an address: its saved address follows the MAC when DHCP moves it (service.followAddress).
+   */
+  macs:        string[]
+  /** True for a unit added from a mesh main's list ("Manage this node"): its address is never typed by a person. */
+  meshNode:    boolean
 }
 
 const flat = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -143,6 +150,8 @@ function parseIndex(raw: string | null): AsusMeta[] {
         : looksModelMade(String(x.name), [short(x.model, 40)]) ? 'model' : 'user',
       deviceName: short(x.deviceName, 40),
       nameTyped: x.nameTyped === true ? true : x.nameTyped === false ? false : null,
+      macs: Array.isArray(x.macs) ? x.macs.filter((m: unknown) => typeof m === 'string' && /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)).slice(0, 8) : [],
+      meshNode: x.meshNode === true,
     }))
   } catch { return [] }
 }
@@ -272,7 +281,7 @@ export class AsusInstanceStore {
   }
 
   /** Write a new router. `name` blank: the unit's own name, else the model setup found, else "ASUS router". */
-  async create(p: Prepared, name: unknown, found: { model: string | null; firmware: string | null; deviceName?: string | null }): Promise<AsusMeta> {
+  async create(p: Prepared, name: unknown, found: { model: string | null; firmware: string | null; deviceName?: string | null; macs?: string[]; meshNode?: boolean }): Promise<AsusMeta> {
     return this.serial(async () => {
       const list = await this.list()
       if (list.length >= MAX_INSTANCES) throw new AsusInputError(`HyperProx holds up to ${MAX_INSTANCES} routers.`)
@@ -284,6 +293,7 @@ export class AsusInstanceStore {
         id: `a${crypto.randomBytes(4).toString('hex')}`, name: explicit ? base : this.deviceLabel(list, base, short(found.model, 40), null),
         insecureTLS: p.insecureTLS, fingerprint: p.fingerprint, model: short(found.model, 40), firmware: short(found.firmware, 40),
         nameSource: explicit ? 'user' : own ? 'device' : 'model', deviceName: own, nameTyped: explicit,
+        macs: found.macs ?? [], meshNode: found.meshNode === true,
       }
       const prov = providerFor(meta.id)
       await this.io.set(CATEGORY, prov, 'url', p.url, false)
@@ -312,6 +322,7 @@ export class AsusInstanceStore {
         nameSource: typed ? (typed === prev.name ? prev.nameSource : 'user') : cleared ? (own ? 'device' : 'model') : prev.nameSource,
         deviceName: own,
         nameTyped: typed ? (typed === prev.name ? prev.nameTyped : true) : cleared ? false : prev.nameTyped,
+        macs: p.moved ? [] : prev.macs, meshNode: prev.meshNode,
       }
       const prov = providerFor(id)
       await this.io.set(CATEGORY, prov, 'url', p.url, false)
@@ -355,6 +366,39 @@ export class AsusInstanceStore {
       const name = prev.nameSource === 'device' && prev.deviceName === own ? prev.name : this.deviceLabel(list, own, prev.model, id)
       if (name === prev.name && prev.nameSource === 'device' && prev.deviceName === own && prev.nameTyped === false) return prev
       return this.learn(list, id, { ...prev, name, nameSource: 'device', deviceName: own, nameTyped: false })
+    })
+  }
+
+  /** Remember a unit's own MACs (from its reading, or from its main unit's list). Only ever adds. */
+  async noteMacs(id: string, macs: string[]): Promise<void> {
+    return this.serial(async () => {
+      const list = await this.list()
+      const prev = list.find(i => i.id === id)
+      if (!prev) return
+      const next = [...new Set([...prev.macs, ...macs])].slice(0, 8)
+      if (next.length === prev.macs.length) return
+      await this.writeIndex(list.map(i => (i.id === id ? { ...prev, macs: next } : i)))
+    })
+  }
+
+  /**
+   * The unit is at a new address (found by its MAC): keep its saved address's scheme and port, change the host.
+   * An address a person typed is only a hint. Returns what changed, or null when nothing did (or could be written now).
+   */
+  async moveHost(id: string, host: string): Promise<{ from: string; to: string } | null> {
+    return this.serial(async () => {
+      if (this.io.writable && !this.io.writable()) return null
+      const prov = providerFor(id)
+      const old = (await this.io.get(CATEGORY, prov, 'url')) ?? ''
+      let u: URL
+      try { u = new URL(old) } catch { return null }
+      if (u.hostname === host) return null
+      const from = u.hostname
+      u.hostname = host
+      const url = `${u.protocol}//${u.host}`
+      await this.checkAddress(url)
+      await this.io.set(CATEGORY, prov, 'url', url, false)
+      return { from, to: host }
     })
   }
 

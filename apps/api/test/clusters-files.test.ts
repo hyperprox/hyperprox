@@ -1,6 +1,7 @@
 // File copies: path rules, the node-side checks (run for real with local bash on a temp folder, read-only),
 // the sending key's restriction and host-key check, the preview, and the job runner's states. No rsync is run:
 // the runner is a fake, and the transfer itself is not exercised here.
+import { NON_SYSTEM_TMP_BASE } from "./non-system-tmp-base"
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -33,10 +34,8 @@ let sid = ''
 after(async () => { await resetLock(); await (await appP).close(); rmSync(tmp, { recursive: true, force: true }) })
 const asOwner = <T>(fn: () => Promise<T>) => requestContext.run({ sid, email: 'owner@example.com', role: 'owner' }, fn)
 
-// Not under /tmp: that is a system folder no copy root may be in. node_modules is ignored by git.
-const TMP_BASE = process.env.HPX_TEST_TMP_BASE ?? join(process.cwd(), "node_modules", ".cache")   // set when the checkout itself sits under a system folder
-mkdirSync(TMP_BASE, { recursive: true })
-const tmp = mkdtempSync(join(TMP_BASE, "hpx-files-"))
+// Not under /tmp or /root: system folders no copy root may be in.
+const tmp = mkdtempSync(join(NON_SYSTEM_TMP_BASE, "hpx-files-"))
 const ROOT = join(tmp, 'media')
 before(async () => {
   const app = await appP

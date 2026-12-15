@@ -94,19 +94,17 @@ typecheck-frontend:
   needs: [install]
   script: pnpm --filter @hyperprox/frontend typecheck
 
-# The API suite split four ways with node's own --test-shard.
+# The API suite split four ways with node's own --test-shard. It runs on every pipeline, branches included, and a
+# failure blocks the pipeline: no retry, no allow_failure. Each job gets its own TMPDIR and fails
+# if anything is left in it (scripts/ci-test-tmp.sh); test-tmp-cleanup.cjs removes what the tests make.
 test-api:
-  extends: [.pnpm, .heavy, .not-on-branches]
+  extends: [.pnpm, .heavy]
   stage: test
   needs: [install]
   parallel: 4
-  # One retry: vault-native's stub CLI test can lose a race (write EPIPE on the child's stdin, bw-cli.ts) on a fast machine.
-  retry:
-    max: 1
-    when: script_failure
   script:
     - pnpm --filter @hyperprox/api exec prisma generate
-    - cd apps/api && node --import tsx --test --test-shard=$CI_NODE_INDEX/$CI_NODE_TOTAL test/*.test.ts
+    - cd apps/api && bash ../../scripts/ci-test-tmp.sh node --import tsx --test --test-shard=$CI_NODE_INDEX/$CI_NODE_TOTAL test/*.test.ts
 
 test-frontend:
   extends: .pnpm
@@ -114,14 +112,14 @@ test-frontend:
   needs: [install]
   script:
     - cd apps/frontend
-    - node ../api/node_modules/tsx/dist/cli.mjs --tsconfig test/tsconfig.json --test test/*.test.ts test/*.test.tsx
+    - bash ../../scripts/ci-test-tmp.sh node ../api/node_modules/tsx/dist/cli.mjs --tsconfig test/tsconfig.json --test test/*.test.ts test/*.test.tsx
 
 test-setup:
   extends: .pnpm
   stage: test
   needs: [install]
   script:
-    - node --test apps/setup/test/*.test.mjs
+    - bash scripts/ci-test-tmp.sh node --test apps/setup/test/*.test.mjs
 
 test-hardware:
   extends: .pnpm

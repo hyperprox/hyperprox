@@ -1,7 +1,7 @@
 // How the assistant answers cluster questions: "what's on my cluster" as a deterministic inventory, the "how is
 // everything" roll-call with no duplicate lines and one health that agrees with itself, backups across every job,
 // and slow areas answered from their last reading within a budget instead of "could not be read".
-import { test, beforeEach } from "node:test"
+import { test, beforeEach, mock } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -283,7 +283,9 @@ test("slow source with no earlier reading: said as still being read, not as a fa
   assert.match(one, /^Nextcloud is slow to answer and still being read\. Ask again in a minute\.$/)
 })
 
-test("Nextcloud: the assistant reads the kept readings and says how old they are", async () => {
+test("Nextcloud: the assistant reads the kept readings and says how old they are", async (t) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date(2026, 0, 15, 12, 0) })   // noon, so "20 minutes ago" is never yesterday
+  t.after(() => mock.timers.reset())
   const at = Date.now() - 20 * 60_000
   let path = ""
   const r = await nextcloudPlugin.summary!({ get: async (p: string) => { path = p; return [{ id: "1", name: "cloud", version: "30.0.1", update: null, counts: { error: 0, warning: 2, info: 1 }, error: null, at }] } } as never)
@@ -457,7 +459,9 @@ test("slow source: two questions at once read it once; a lock or a removed clust
   await new Promise(r => setTimeout(r, 150))
 })
 
-test("kept readings: a NAS or Nextcloud whose newest read failed says since when and why, and needs attention", async () => {
+test("kept readings: a NAS or Nextcloud whose newest read failed says since when and why, and needs attention", async (t) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date(2026, 0, 15, 12, 0) })
+  t.after(() => mock.timers.reset())
   const today = new Date(); today.setHours(9, 30, 0, 0)
   const sum = qnapSummary([{ id: "1", name: "nas1", beside: null, diskTempWarnC: null, reading: null, error: "nas1 did not answer.", failedSince: today.getTime() }].map(e => ({ ...e })) as never, "admin")
   assert.match(sum.lines[0], /could not be read/)

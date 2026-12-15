@@ -319,7 +319,9 @@ test('version identity: describe from git, or from VERSION in an unpacked archiv
     fs.writeFileSync(path.join(dir, 'VERSION'), ` ${SHA_B}\n`)
     assert.deepEqual(readVersionFile(path.join(dir, 'VERSION')), { describe: 'bbbbbbb', sha: SHA_B }, 'no tag: only the commit')
     const root = path.resolve(__dirname, '..', '..', '..')
-    assert.match(fs.readFileSync(path.join(root, 'VERSION'), 'utf8'), /^\$Format:%\(describe:tags\) %H\$$/m)
+    // A checkout keeps the placeholder; a `git archive` tree (no .git) has it filled in. Either is a good VERSION file.
+    const shipped = fs.readFileSync(path.join(root, 'VERSION'), 'utf8')
+    assert.ok(/^\$Format:%\(describe:tags\) %H\$$/m.test(shipped) || readVersionFile(path.join(root, 'VERSION')) !== null, 'VERSION is the placeholder or a filled-in describe and commit')
     assert.match(fs.readFileSync(path.join(root, '.gitattributes'), 'utf8'), /^VERSION export-subst$/m)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

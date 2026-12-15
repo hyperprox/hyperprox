@@ -10,7 +10,7 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fakeRouter, listen, CLIENTLIST, WANLINK_UP, FAKE_UA } from './asus-fake'
 import { AsusClient, AsusLoginError, readLogin, loginBody } from '../src/lib/asus/client'
-import { DirectTransport, ASUS_USER_AGENT, type AsusTransport } from '../src/lib/asus/transport'
+import { DirectTransport, ASUS_USER_AGENT, AsusUnreachableError, type AsusTransport } from '../src/lib/asus/transport'
 import {
   buildReading, parseClients, parseWanlink, firmwareOf, updateOf, bandsOf, ratesFrom, sampleOf, healthOf, viewerReading,
   looseJson, counter, connectSeconds, barsOf, addressLike, type CounterSample,
@@ -830,7 +830,7 @@ test('real firmware, access point mode: no WAN, no alarm, radios and clients rea
 })
 
 test('mesh parsing: backhaul from re_path bits, wired, offline, and nothing for an empty list', () => {
-  assert.deepEqual(parseMesh([], {}, 'a'), { nodes: [], byMac: new Map(), main: null, mainAlias: null, mainModels: [], aliasByMac: new Map(), paths: new Map() })
+  assert.deepEqual(parseMesh([], {}, 'a'), { nodes: [], byMac: new Map(), main: null, mainAlias: null, mainModels: [], aliasByMac: new Map(), unitsByMac: new Map(), paths: new Map() })
   assert.deepEqual(parseMesh(undefined, undefined, 'a').nodes, [])
   const nodes = parseMesh([
     { alias: 'Hub', mac: '00:00:5E:00:53:01', level: '0', re_path: '0', online: '1', ui_model_name: 'XX-MESH9', fwver: '3.0.0.4.388_1-gabc', newfwver: '' },
@@ -1039,7 +1039,7 @@ async function meshPair(over: { nodeLogin?: string } = {}) {
   const srv = await listen(node.handler)
   closers.push(srv.close)
   const svc = new AsusService({
-    store: main.store, audit: async () => {}, now: main.now, sleep: async () => {}, readBackAt: [60_000],
+    store: main.store, audit: async (action, _r, details) => { main.audits.push({ action, details }) }, publish: async e => { main.published.push(e) }, now: main.now, sleep: async () => {}, readBackAt: [60_000],
     transportFor: ({ url, meta }) => new DirectTransport({ url, insecureTLS: meta.insecureTLS, fingerprint: meta.fingerprint, resolve: async () => '127.0.0.1' }),
     meshNodeUrl: () => `http://127.0.0.1:${srv.port}`,
   })
@@ -1113,4 +1113,91 @@ test("meshManaged gives an empty answer at its deadline instead of holding the r
   const t0 = Date.now()
   assert.deepEqual(await svc.meshManaged({ mesh: [] } as any, 100), {})
   assert.ok(Date.now() - t0 < 1_500)
+})
+
+// ── AiMesh nodes are found by MAC; an address is only a hint ──
+
+import { parseClients } from '../src/lib/asus/parse'
+import { identify } from '../src/lib/asus/identify/resolve'
+
+const NODE_MAC = '00:00:5E:00:53:20'
+
+test('a managed node whose address changed is followed by its MAC, logged, and not offline', async () => {
+  const { main, svc, m, key } = await meshPair()
+  const node = await svc.adoptMeshNode(m.id, key, admin)
+  assert.deepEqual((await main.store.get(node.meta.id))!.macs, [NODE_MAC])
+  main.fake.st.meshIp = '10.9.8.77'
+  main.tick(60_000)
+  const reading = await svc.reading(m.id, { fresh: true })
+  assert.equal(reading.mesh.find(n => !n.main)!.ip, '10.9.8.77')
+  assert.deepEqual(await svc.meshManaged(reading), { [key]: node.meta.id })
+  assert.equal(new URL((await main.store.connection(node.meta.id))!.url).hostname, '10.9.8.77')
+  const moved = main.audits.filter(a => a.action === 'asus.address.moved')
+  assert.equal(moved.length, 1)
+  assert.equal(moved[0].details.summary, 'Hall moved 127.0.0.1 → 10.9.8.77')
+  assert.equal(main.published.length, 0, 'logged, not alerted')
+  await svc.meshManaged(reading)
+  assert.equal(main.audits.filter(a => a.action === 'asus.address.moved').length, 1, 'once per move')
+})
+
+test('a stale address typed earlier is overwritten when the MAC is seen elsewhere', async () => {
+  const { main, svc, m } = await meshPair()
+  const typed = await main.store.create(await main.store.prepare(null, { url: 'http://10.9.8.99', username: 'admin', password: 'x' }), 'Hall unit', { model: null, firmware: null, macs: [NODE_MAC] })
+  const reading = await svc.reading(m.id)
+  assert.equal(Object.values(await svc.meshManaged(reading))[0], typed.id)
+  assert.equal(new URL((await main.store.connection(typed.id))!.url).hostname, '10.9.8.40')
+})
+
+test('a node missing from the main unit\'s list changes nothing; one with no address yet is finding, not offline', async () => {
+  const { main, svc, m } = await meshPair()
+  const typed = await main.store.create(await main.store.prepare(null, { url: 'http://10.9.8.99', username: 'admin', password: 'x' }), 'Hall unit', { model: null, firmware: null, macs: [NODE_MAC] })
+  main.fake.st.meshIp = ''
+  main.tick(60_000)
+  const finding = (await svc.reading(m.id, { fresh: true })).mesh.find(n => !n.main)!
+  assert.equal(finding.finding, true); assert.equal(finding.online, true); assert.equal(finding.ip, null)
+  assert.deepEqual(await svc.meshManaged(await svc.reading(m.id)), { [finding.key]: typed.id })
+  assert.equal(new URL((await main.store.connection(typed.id))!.url).hostname, '10.9.8.99', 'no address known: the saved one is left alone')
+  main.fake.st.meshList = false
+  main.tick(60_000)
+  const gone = await svc.reading(m.id, { fresh: true })
+  assert.equal(gone.mesh.length, 0)
+  assert.deepEqual(await svc.meshManaged(gone), {})
+  assert.equal(main.audits.filter(a => a.action === 'asus.address.moved').length, 0)
+})
+
+test('a router that stops answering is followed to the address its MAC has in the neighbour table', async () => {
+  const fake = fakeRouter({ ownMac: NODE_MAC })
+  const srv = await listen(fake.handler)
+  closers.push(srv.close)
+  const audits: string[] = []
+  const store = new AsusInstanceStore(memoryIO(), async () => '127.0.0.1')
+  let clock = 1_700_000_000_000
+  const svc = new AsusService({
+    store, audit: async (a, _r, d) => { audits.push(`${a}:${d.summary ?? ''}`) }, now: () => clock, sleep: async ms => { clock += ms },
+    transportFor: ({ url, meta }) => {
+      const real = new DirectTransport({ url, insecureTLS: meta.insecureTLS, fingerprint: meta.fingerprint, resolve: async () => '127.0.0.1' })
+      return { send: async (r, t) => { if (new URL(url).hostname !== '10.9.8.50') throw new AsusUnreachableError('no answer'); return real.send(r, t) } } as AsusTransport
+    },
+    neighbours: async () => new Map([[NODE_MAC, '10.9.8.50']]),
+  })
+  const meta = await store.create({ url: `http://10.9.8.50:${srv.port}`, username: 'admin', password: 'correct horse', insecureTLS: false, fingerprint: null, moved: true, loginChanged: true }, 'Office', { model: null, firmware: null })
+  await svc.reading(meta.id)
+  assert.deepEqual((await store.get(meta.id))!.macs, [NODE_MAC], 'its own MAC is kept from the first reading')
+  await store.moveHost(meta.id, '10.9.8.20')
+  clock += 60_000
+  assert.equal((await svc.reading(meta.id, { fresh: true })).model.length > 0, true)
+  assert.equal(new URL((await store.connection(meta.id))!.url).hostname, '10.9.8.50')
+  assert.ok(audits.some(a => /asus\.address\.moved:Office moved 10\.9\.8\.20 → 10\.9\.8\.50/.test(a)))
+})
+
+test('the client list labels AiMesh units by MAC: location name and model, no naming prompt', () => {
+  const nodes = parseMesh([{ alias: 'Den', model_name: 'XX-NODE', mac: NODE_MAC, ap5g: '00:00:5E:00:53:21', ip: '10.9.8.40', level: '1', online: '1' }], null, 'a1')
+  const list = { '00:00:5E:00:53:21': { mac: '00:00:5E:00:53:21', name: 'ZenWiFi_XX', ip: '10.9.8.41', isOnline: '1', isWL: '0' }, '00:00:5E:00:53:99': { mac: '00:00:5E:00:53:99', name: 'Phone', isOnline: '1', isWL: '1' } }
+  const { online } = parseClients(list, 'a1', [{ unit: 0, label: '2.4 GHz' }], nodes.byMac, null, new Map(), true, nodes.unitsByMac)
+  const unit = online.find(d => d.mac === '00:00:5E:00:53:21')!, phone = online.find(d => d.mac === '00:00:5E:00:53:99')!
+  assert.deepEqual(unit.meshUnit, { name: 'Den', model: 'XX-NODE', main: false })
+  assert.equal(phone.meshUnit, undefined)
+  const id = identify({ mac: unit.mac, connection: unit.connection, band: null, asus: unit.raw ?? null, meshUnit: unit.meshUnit })
+  assert.equal(id.name, 'Den'); assert.equal(id.nameFrom, 'aimesh'); assert.equal(id.needsName, false); assert.equal(id.suggestion, null)
+  assert.equal(id.line, 'XX-NODE'); assert.match(id.how, /^AiMesh node/); assert.doesNotMatch(id.how, /learned/)
 })

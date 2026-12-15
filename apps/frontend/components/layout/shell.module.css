@@ -125,6 +125,30 @@
 .navLink[aria-current="page"] { background: var(--accent-wash); border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   color: var(--accent); box-shadow: var(--shadow); }
 .navLink[aria-current="page"] svg { color: var(--accent); }
+
+/* Favourites: a page's row (link + star), the star, drag feedback and the right-click menu. */
+.navRow { position: relative; display: flex; flex-direction: column; }
+.navRow > .navLink { padding-right: 34px; }
+.navRow[data-fav="true"] { cursor: grab; }
+.navRow[data-over="true"]::before { content: ''; position: absolute; left: 8px; right: 8px; top: -2px; height: 2px; border-radius: 2px; background: var(--accent); }
+.navHeadStatic { cursor: default; margin: 4px 0 2px; }
+.navHeadStatic:hover { background: transparent; color: inherit; }
+.navHeadStatic svg { transform: none; color: var(--accent); }
+.pinBtn { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-muted); cursor: pointer; opacity: 0; transition: opacity .12s; }
+.pinBtn svg { width: 14px; height: 14px; }
+.pinBtn[data-on="true"] { color: var(--accent); }
+.navRow:hover .pinBtn, .navRow:focus-within .pinBtn, .pinBtn:focus-visible { opacity: 1; }
+.pinBtn:hover { background: var(--hover); color: var(--text-bright); }
+.pinBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: none), (pointer: coarse), (max-width: 900px) { .pinBtn { opacity: .85; width: 32px; height: 32px; } }
+.railCollapsed .navRow > .navLink { padding-right: 8px; }
+.railCollapsed .pinBtn { display: none; }
+@media (max-width: 900px) { .railCollapsed .navRow > .navLink { padding-right: 34px; } .railCollapsed .pinBtn { display: grid; } }
+.ctxMenu { position: fixed; z-index: 80; min-width: 176px; display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+.ctxMenu button { text-align: left; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: 600 .85rem var(--font-body); cursor: pointer; }
+.ctxMenu button:hover:not(:disabled), .ctxMenu button:focus-visible { background: var(--hover); color: var(--text-bright); outline: none; }
+.ctxMenu button:disabled { color: var(--text-dimmer); cursor: default; }
 .railCollapsed .navLink { justify-content: center; padding: 8px; }
 .railCollapsed .navLink span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 

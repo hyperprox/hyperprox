@@ -78,6 +78,21 @@ export interface ServiceDeps {
   readBackAt?: number[]
   /** Where a mesh node's own web page is, from its address and its main unit's address. Tests replace it. */
   meshNodeUrl?: (ip: string, mainUrl: string) => string
+  /** The host's neighbour (ARP) table: MAC (upper case) -> address. Used to find a router whose address changed. Tests replace it. */
+  neighbours?: () => Promise<Map<string, string>>
+}
+
+/** The kernel's neighbour table, from /proc/net/arp: completed entries only. */
+export async function readNeighbours(): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  try {
+    const { readFile } = await import('node:fs/promises')
+    for (const line of (await readFile('/proc/net/arp', 'utf8')).split('\n').slice(1)) {
+      const [ip, , flags, mac] = line.trim().split(/\s+/)
+      if (ip && mac && flags !== '0x0' && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(mac) && mac !== '00:00:00:00:00:00') out.set(mac.toUpperCase(), ip)
+    }
+  } catch { /* no table: nothing to follow */ }
+  return out
 }
 
 export const CACHE_MS = 8_000
@@ -275,7 +290,7 @@ export class AsusService {
     try { return await p } finally { this.inflight.delete(id) }
   }
 
-  private async readNow(id: string): Promise<AsusReading> {
+  private async readNow(id: string, followed = false): Promise<AsusReading> {
     const { client, meta } = await this.client(id)
     try {
       // A login refusal anywhere stops the whole reading; any other failure costs only that part.
@@ -323,6 +338,9 @@ export class AsusService {
       const reading = buildReading({ system, wan, clients, channels, mode: null, meshNodes, meshClients }, { instanceId: id, prev, cur, now: new Date(this.d.now()) })
       this.cache.set(id, { at: this.d.now(), reading })
       this.notAsus.delete(id)
+      // The unit's own MACs are what finds it again if DHCP moves it.
+      const own = ownMacsOf(sys).filter(m => !meta.macs.includes(m))
+      if (own.length && !meta.meshNode) await this.d.store.noteMacs(id, own).catch(() => {})
       if (reading.model !== meta.model || reading.firmware.version !== meta.firmware) {
         await this.d.store.noteFound(id, { model: reading.model, firmware: reading.firmware.version }).catch(() => {})
       }
@@ -335,7 +353,11 @@ export class AsusService {
         await this.d.store.adoptDeviceName(id, own, modelIdsOf(sys, mp.mainModels)).catch(() => null)
       }
       return reading
-    } catch (e) { return this.hold(id, e) }
+    } catch (e) {
+      // Not answering at the saved address: if the unit's MAC is now at another one, follow it and ask once more.
+      if (!followed && e instanceof AsusUnreachableError && await this.followByNeighbour(id, meta).catch(() => false)) return this.readNow(id, true)
+      return this.hold(id, e)
+    }
   }
 
   /** Log out every session that has sat unused. Production runs this every 30 seconds. */
@@ -413,10 +435,43 @@ export class AsusService {
 
   private async meshManagedNow(reading: AsusReading): Promise<Record<string, string>> {
     const out: Record<string, string> = {}
-    const hosts = new Map<string, string>()
-    for (const v of await this.d.store.views()) { try { hosts.set(new URL(v.url).hostname, v.id) } catch { /* no address */ } }
-    for (const n of reading.mesh) { const id = n.ip ? hosts.get(n.ip) : undefined; if (id) out[n.key] = id }
+    const views = await this.d.store.views()
+    const hostOf = (url: string) => { try { return new URL(url).hostname } catch { return '' } }
+    for (const n of reading.mesh) {
+      if (n.main) continue
+      // By MAC first. An instance from before MACs were kept is matched by its saved address (or, when DHCP has
+      // moved it since, by its own name and model) and takes the MAC from then on.
+      let v = views.find(x => x.macs.includes(n.mac))
+      if (!v && n.ip) v = views.find(x => hostOf(x.url) === n.ip)
+      if (!v) v = views.find(x => x.macs.length === 0 && x.nameSource !== 'user' && !!x.deviceName && x.deviceName.toLowerCase() === n.name.toLowerCase() && !!n.model && x.model === n.model)
+      if (!v) continue
+      out[n.key] = v.id
+      if (!v.macs.includes(n.mac)) await this.d.store.noteMacs(v.id, [n.mac]).catch(() => {})
+      // The main unit's list says where the unit is now: the saved address is only a hint, and is overwritten.
+      if (n.ip && hostOf(v.url) !== n.ip) await this.followAddress(v.id, v.name, n.ip)
+    }
     return out
+  }
+
+  /** Move a unit's saved address to where its MAC was seen. Logged in the plug-in's activity, never alerted. */
+  private async followAddress(id: string, name: string, host: string): Promise<boolean> {
+    const moved = await this.d.store.moveHost(id, host).catch(() => null)
+    if (!moved) return false
+    this.clients.get(id)?.client.logout().catch(() => {})
+    this.clients.delete(id); this.cache.delete(id); this.blocked.delete(id); this.notAsus.delete(id)
+    await this.d.audit('asus.address.moved', `asus:${id}`, { by: 'HyperProx (automatic)', name, from: moved.from, to: moved.to, summary: `${name} moved ${moved.from} → ${moved.to}` }).catch(() => {})
+    return true
+  }
+
+  /** The main router (or any unit) did not answer: if its MAC is in the neighbour table at another address, follow it. */
+  private async followByNeighbour(id: string, meta: AsusMeta): Promise<boolean> {
+    if (!meta.macs.length) return false
+    const table = await (this.d.neighbours ?? readNeighbours)().catch(() => new Map<string, string>())
+    for (const mac of meta.macs) {
+      const host = table.get(mac)
+      if (host && await this.followAddress(id, meta.name, host)) return true
+    }
+    return false
   }
 
   /**
@@ -447,7 +502,7 @@ export class AsusService {
       }
       throw e
     }
-    const meta = await this.d.store.create({ ...p, fingerprint: found.fingerprint }, undefined, { ...found, deviceName: found.deviceName ?? node.name })
+    const meta = await this.d.store.create({ ...p, fingerprint: found.fingerprint }, undefined, { ...found, deviceName: found.deviceName ?? node.name, macs: [node.mac], meshNode: true })
     return { meta, pinnedNow: found.pinnedNow }
   }
 
