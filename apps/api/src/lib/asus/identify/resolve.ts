@@ -41,9 +41,11 @@ export interface IdentifyInput {
   host?: HostHit | null
   probe?: OtherHit | null
   user?: UserNamed | null
+  /** This device is a unit of the router's own AiMesh (matched by MAC): the main unit's list gives its name and model. */
+  meshUnit?: { name: string; model: string | null; main: boolean } | null
 }
 
-export type NameFrom = 'you' | 'lease' | 'asus' | 'home-assistant' | 'plex' | 'cluster' | 'probe' | 'fingerprint' | 'maker' | 'private' | 'none'
+export type NameFrom = 'you' | 'lease' | 'asus' | 'home-assistant' | 'plex' | 'cluster' | 'probe' | 'fingerprint' | 'maker' | 'private' | 'aimesh' | 'none'
 
 export interface Identity {
   name: string
@@ -89,6 +91,15 @@ function realName(n: string | null, vendors: Array<string | null>): string | nul
 }
 
 export function identify(i: IdentifyInput): Identity {
+  // An AiMesh unit is known by its MAC from the main unit's list: its location name and model, never a prompt to name it.
+  if (i.meshUnit) {
+    const u = i.meshUnit
+    return {
+      name: u.name, nameFrom: 'aimesh', how: `AiMesh ${u.main ? 'main unit' : 'node'}; the router gives its name and model`,
+      kind: u.main ? 'router' : 'ap', kindGuess: false, os: null, make: 'ASUS', privateMac: false, needsName: false, suggestion: null,
+      owner: null, room: null, line: u.model, sources: [{ source: 'AiMesh list', said: `${u.main ? 'main unit' : 'node'} “${u.name}”${u.model ? ` (${u.model})` : ''}` }],
+    }
+  }
   const privateMac = isPrivateMac(i.mac)
   const ouiVendor = lookupVendor(i.mac)
   const asusVendor = clean(i.asus?.vendor)

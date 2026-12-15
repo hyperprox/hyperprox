@@ -68,13 +68,35 @@
 .clients b { font: 700 1.7rem/1 var(--font-display); color: var(--c); }
 .clients span { font: 500 .72rem var(--font-mono); color: var(--text-muted); letter-spacing: .08em; text-transform: uppercase; }
 
-/* ── AiMesh: the main unit, a plain trunk under it (no label on it), then the nodes ── */
-.mesh { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
-.meshRow { display: flex; justify-content: center; }
-.meshRow > li { width: min(100%, 18rem); }
-.meshTrunk { align-self: center; width: 2px; height: 18px; background: linear-gradient(var(--hx-accent), var(--hx-violet)); opacity: .7; }
-.meshNodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); gap: 12px; padding-top: 12px !important;
-  border-top: 2px solid color-mix(in srgb, var(--hx-violet) 45%, transparent); }
+/* ── AiMesh: the main unit, a plain trunk under it (no label on it), then the nodes ──
+   One tree: the main unit centred over its tiers of nodes. Each tier is a centred row (MeshView picks how many fit);
+   a bus runs from the first node's centre to the last node's centre with a short drop to every node. A tier of one
+   is just a drop, so a narrow screen reads as a centred stack. */
+.mesh { display: flex; flex-direction: column; align-items: center; gap: 0; --meshW: 15rem; --meshDrop: 14px; }
+.meshRow, .meshTier { display: flex; justify-content: center; list-style: none; margin: 0; padding: 0; width: 100%; }
+.meshRow > li { width: min(100%, var(--meshW)); }
+.meshTrunk { width: 2px; height: 18px; background: linear-gradient(var(--hx-accent), var(--hx-violet)); opacity: .7; }
+.meshKid { position: relative; flex: 0 0 auto; width: min(100%, var(--meshW)); box-sizing: border-box; min-width: 0; padding: var(--meshDrop) 6px 0; display: flex; }
+.meshKid > .meshNode { flex: 1 1 auto; }
+.meshKid::before { content: ''; position: absolute; top: 0; left: 0; right: 0; border-top: 2px solid color-mix(in srgb, var(--hx-violet) 55%, transparent); }
+.meshKid:first-child::before { left: 50%; }
+.meshKid:last-child::before { right: 50%; }
+.meshKid:only-child::before { display: none; }
+.meshKid::after { content: ''; position: absolute; top: 0; left: calc(50% - 1px); width: 2px; height: var(--meshDrop); background: color-mix(in srgb, var(--hx-violet) 55%, transparent); }
+.unitTag { padding: 1px 8px; border-radius: 9px; font: 600 .66rem var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--hx-violet);
+  border: 1px solid color-mix(in srgb, var(--hx-violet) 50%, transparent); }
+.meshHint { font: 500 .7rem var(--font-mono); letter-spacing: .04em; color: var(--text-muted); }
+.row { display: grid; grid-template-columns: 4.4rem minmax(0, 1fr); gap: 8px; align-items: baseline; min-width: 0; font: 500 .7rem var(--font-mono); letter-spacing: .06em; color: var(--text-muted); text-transform: uppercase; }
+.row > span, .row > b { min-width: 0; }
+.row > b { color: var(--text); font-weight: 600; text-transform: none; letter-spacing: .02em; overflow-wrap: anywhere; }
+.row .signal { flex-wrap: wrap; row-gap: 2px; }
+.chip { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 9px; font: 600 .62rem var(--font-mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; vertical-align: middle;
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent); color: var(--warn); }
+/* Brighter text, as on the Infrastructure page: muted ~7.5:1, suffixes ~6:1. The outer element captures the theme's own values
+   (a custom property cannot refer to itself), the inner one lifts them toward the bright text colour in either theme. */
+.base { --b-muted: var(--text-muted); --b-dim: var(--text-dim); --b-dimmer: var(--text-dimmer); }
+.lift { --text-muted: color-mix(in srgb, var(--b-muted) 68%, var(--text-bright)); --text-dim: color-mix(in srgb, var(--b-dim) 62%, var(--text-bright));
+  --text-dimmer: color-mix(in srgb, var(--b-dimmer) 55%, var(--text-bright)); }
 .meshNode { --c: var(--hx-violet); display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px; border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--c) 35%, var(--border)); background: linear-gradient(160deg, var(--hx-panel), var(--hx-deep)); }
 .meshNode[data-main="true"] { --c: var(--hx-accent); }
@@ -105,7 +127,8 @@
 .via { justify-self: end; align-self: start; padding: 2px 8px; border-radius: 10px; font: 600 .68rem var(--font-mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap;
   border: 1px solid color-mix(in srgb, var(--hx-accent) 45%, transparent); color: var(--hx-accent); }
 .via[data-wired="true"] { border-color: color-mix(in srgb, var(--hx-violet) 45%, transparent); color: var(--hx-violet); }
-.signal { display: inline-flex; align-items: center; gap: 6px; }
+.signal { display: inline-flex; align-items: center; gap: 4px 6px; }
+.signal > span:last-child { white-space: nowrap; }
 .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
 .bars i { width: 3px; border-radius: 1px; background: var(--track); }
 .bars i:nth-child(1) { height: 4px; } .bars i:nth-child(2) { height: 7px; } .bars i:nth-child(3) { height: 10px; } .bars i:nth-child(4) { height: 12px; }

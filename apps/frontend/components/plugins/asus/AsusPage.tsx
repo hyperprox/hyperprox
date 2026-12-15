@@ -27,6 +27,7 @@ import { HudHeader, Panel, Cols, Icon, styles as vs } from '@/components/visual/
 import { ReadFailed } from '@/components/plugins/visual/keep-last-notice'
 import { keepLast } from '@/components/plugins/visual/keep-last'
 import { DetailsSection, PluginSwitcher } from '@/components/plugins/visual/plugin-kit'
+import { meshMixedFirmware } from './logic'
 import { BandTiles, DeviceList, HealthList, MeshView, type MeshActions, UplinkPanel, WanPanel, hudChips, routes, type Reading } from './AsusVisual'
 import a from './asus.module.css'
 
@@ -41,6 +42,8 @@ export interface Router {
   held: string | null; phrase: string; lastAction: LastAction | null
   /** user: typed by a person; device: the unit's own name; model: nothing better known yet. */
   nameSource?: 'user' | 'device' | 'model'; deviceName?: string | null
+  /** Added from a mesh main's list: its address is kept up to date by its MAC and is never typed. `followsMac`: any router whose address HyperProx follows. */
+  meshNode?: boolean; followsMac?: boolean
 }
 
 type Answer = { ok: boolean; managed?: Record<string, string>; reading?: Reading; error?: string; held?: boolean; lastAction?: LastAction | null; name?: string; phrase?: string }
@@ -124,7 +127,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
     const r = await apiJson<{ data: { id: string; name: string } }>(`${API}/instances/${n.id}/mesh/${m.key}/adopt`, 'POST', {}, IN_PAGE)
     setAdding(null)
     if (!r.ok) { setMeshNote({ text: r.error ?? 'That did not work.', ok: false }); return }
-    setMeshNote({ text: `${r.body!.data.name} is now managed. Open it for its load, uptime and reboot.`, ok: true })
+    setMeshNote({ text: `${r.body!.data.name} is now managed. Press Details on it for its load, uptime and reboot.`, ok: true })
     onRenamed?.()
     void load(true)
   }
@@ -181,7 +184,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
           </Cols>
 
           {(r.mesh?.length ?? 0) > 0 && (
-            <Panel title="AiMesh" sub={`${r.mesh!.length} unit${r.mesh!.length === 1 ? '' : 's'} · ${r.mesh!.filter(m => m.online).length} online`}>
+            <Panel title="AiMesh" sub={`${r.mesh!.length} unit${r.mesh!.length === 1 ? '' : 's'} · ${r.mesh!.filter(m => m.online).length} online${meshMixedFirmware(r.mesh!) ? ' · mixed firmware' : ''}`}>
               {meshNote && <Notice kind={meshNote.ok ? 'info' : 'error'}>{meshNote.text}</Notice>}
               <MeshView nodes={r.mesh!} act={{ managed: data?.managed ?? {}, canAdd: atLeast(role, 'admin'), busyKey: adding, onOpen: id => onOpen?.(id), onAdopt: adopt } satisfies MeshActions} />
             </Panel>
@@ -309,8 +312,12 @@ function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () =>
     <div className="flex flex-col gap-3 rounded-lg border p-4" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
       <h3 className="font-display font-semibold" style={{ fontSize: 18, color: 'var(--text-bright)' }}>{n ? `Settings: ${n.name}` : 'Add a router'}</h3>
       <Notice kind="info">{ADVICE}</Notice>
-      <label><span style={LABEL}>Address (the router&apos;s web page)</span>
-        <input style={INPUT} value={f.url} onChange={e => set('url', e.target.value)} placeholder="http://10.0.0.1" /></label>
+      {n?.meshNode ? (
+        <small style={{ color: 'var(--text-soft)' }}>This is an AiMesh unit. Its address is not typed here: HyperProx follows it by its MAC from the main router&apos;s list, so a new address from DHCP needs no change.</small>
+      ) : (<>
+        <label><span style={LABEL}>Address (the router&apos;s web page)</span>
+          <input style={INPUT} value={f.url} onChange={e => set('url', e.target.value)} placeholder="http://10.0.0.1" /></label>
+        {n?.followsMac && <small style={{ color: 'var(--text-soft)' }}>If the router&apos;s address changes, HyperProx finds it again by its MAC and updates this, and says so in the activity log.</small>}
       {(
         <div className="flex flex-wrap items-center gap-2">
           <GhostButton type="button" disabled={finding} onClick={() => void find()}>{finding ? 'Looking…' : 'Find my router'}</GhostButton>
@@ -320,6 +327,7 @@ function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () =>
           ))}
         </div>
       )}
+      </>)}
       <label><span style={LABEL}>Admin user</span><input style={INPUT} autoComplete="off" value={f.username} onChange={e => set('username', e.target.value)} placeholder="admin" /></label>
       <label><span style={LABEL}>Password {n?.hasPassword ? '(saved; leave blank to keep it)' : ''}</span>
         <input style={INPUT} type="password" autoComplete="new-password" value={f.password} onChange={e => set('password', e.target.value)} /></label>
@@ -368,7 +376,8 @@ export function AsusPage() {
   const admin = atLeast(role, 'admin')
 
   return (
-    <div className="min-h-full overflow-x-hidden" style={{ background: 'var(--ground)' }}>
+    <div className={`min-h-full overflow-x-hidden ${a.base}`} style={{ background: 'var(--ground)' }}>
+    <div className={a.lift}>
       {admin && (
         <div className="flex flex-wrap items-center gap-3 px-4 pb-2 sm:px-8">
           <span className="ml-auto"><PrimaryButton type="button" onClick={() => setAdding(true)}>Add a router</PrimaryButton></span>
@@ -400,6 +409,7 @@ export function AsusPage() {
           </>
         )}
       </div>
+    </div>
     </div>
   )
 }

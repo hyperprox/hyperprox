@@ -10,10 +10,10 @@
 //  over a line.
 // =============================================================================
 
-import { useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Icon, duration, niceMax, type StatChip } from '@/components/visual/kit'
 import a from './asus.module.css'
-import { reasonAdvice } from './logic'
+import { meshMixedFirmware, meshPerTier, reasonAdvice } from './logic'
 import { KindIcon, NameForm, SourcesPanel, type Identity, type IdentifyInfo } from './DeviceNaming'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson } from '@/lib/api'
@@ -29,6 +29,8 @@ export interface Device {
 export interface MeshNode {
   key: string; name: string; model: string | null; firmware: string | null; update: string | null; main: boolean; online: boolean
   backhaul: string | null; rssi: number | null; bars: number | null; clients: number; ip: string | null
+  /** Online in the main unit's list but with no address yet: shown as "finding…", never as offline. */
+  finding?: boolean
 }
 export interface Mode { kind: 'router' | 'ap' | 'repeater' | 'bridge' | 'node' | null; label: string | null; aimesh: 'main' | 'node' | null }
 export interface Reading {
@@ -229,6 +231,7 @@ export function DeviceList({ devices, bands, offline, info, routerId, operator, 
                 </span>
                 <span className={a.via} data-wired={String(d.connection === 'wired')}>{d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'unknown' : d.band ?? 'Wi-Fi'}</span>
                 <span className={a.devMeta}>
+                  {id?.nameFrom === 'aimesh' && <span className={a.unitTag}>AiMesh node</span>}
                   <Signal d={d} />
                   {d.node && <span>on {d.node}</span>}
                   {d.onlineSec !== null && <span>online {duration(d.onlineSec)}</span>}
@@ -241,7 +244,7 @@ export function DeviceList({ devices, bands, offline, info, routerId, operator, 
                 </span>
                 {id && (
                   <span className={a.devActions}>
-                    {canName && <button type="button" className={a.nameBtn} onClick={() => setNaming(d)}>{id.nameFrom === 'you' ? 'Rename' : id.needsName ? 'Name this device' : 'Rename'}</button>}
+                    {canName && id.nameFrom !== 'aimesh' && <button type="button" className={a.nameBtn} onClick={() => setNaming(d)}>{id.nameFrom === 'you' ? 'Rename' : id.needsName ? 'Name this device' : 'Rename'}</button>}
                     <button type="button" className={a.moreBtn} aria-expanded={open === d.key} onClick={() => setOpen(open === d.key ? null : d.key)}>How we know</button>
                   </span>
                 )}
@@ -287,39 +290,59 @@ export interface MeshActions {
   onAdopt: (n: MeshNode) => void
 }
 
-function MeshCard({ n, act }: { n: MeshNode; act?: MeshActions }) {
+function MeshRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return <span className={a.row}><span>{label}</span><b className={mono ? 'font-mono' : undefined} title={value}>{value}</b></span>
+}
+
+function MeshCard({ n, act, tier }: { n: MeshNode; act?: MeshActions; tier?: boolean }) {
   const via = n.main ? 'main unit' : n.backhaul === 'wired' ? 'wired backhaul' : n.backhaul ? `${n.backhaul} backhaul` : 'backhaul not reported'
   const problem = meshProblem(n)
   const mine = act?.managed[n.key]
   return (
-    <li className={a.meshNode} data-main={String(n.main)} data-online={String(n.online)} data-problem={String(!!problem)}
+    <li className={tier ? a.meshKid : undefined}>
+    <div className={a.meshNode} role="group" data-main={String(n.main)} data-online={String(n.online)} data-problem={String(!!problem)}
       aria-label={`${n.name}${n.model ? `, ${n.model}` : ''}: ${n.online ? 'online' : 'offline'}, ${via}${n.rssi !== null ? `, ${n.rssi} dBm` : ''}, ${n.clients} client${n.clients === 1 ? '' : 's'}${problem ? `, ${problem.text}` : ''}`}>
       <span className={a.meshTop}><span className={a.meshName}>{n.name}</span>{n.main && <span className={a.meshBadge}>main</span>}</span>
       <span className={a.ssid}>{n.model ?? 'ASUS unit'}{n.online ? '' : ' · offline'}</span>
-      <span className={a.bandRow}><span>link</span><b>{n.main ? '—' : n.backhaul === 'wired' ? 'wired' : n.backhaul ?? '—'}</b></span>
-      {!n.main && n.bars !== null && <span className={a.bandRow}><span>signal</span><b><Signal d={n} /></b></span>}
-      <span className={a.bandRow}><span>firmware</span><b>{n.firmware ?? '—'}{n.update ? ' · update' : ''}</b></span>
-      {n.ip && <span className={a.bandRow}><span>address</span><b className="font-mono">{n.ip}</b></span>}
+      {!n.main && <MeshRow label="link" value={n.backhaul === 'wired' ? 'wired' : n.backhaul ?? '—'} />}
+      {!n.main && n.bars !== null && <span className={a.row}><span>signal</span><b><Signal d={n} /></b></span>}
+      <span className={a.row}><span>firmware</span><b title={n.firmware ?? undefined}>{n.firmware ?? '—'}{n.update && <span className={a.chip} title={`Newer firmware: ${n.update}`}>update available</span>}</b></span>
+      {n.ip ? <MeshRow label="address" value={n.ip} mono /> : n.finding ? <MeshRow label="address" value="finding…" /> : null}
       <span className={a.clients}><b>{n.clients}</b><span>client{n.clients === 1 ? '' : 's'}</span></span>
       {problem && <span className={a.meshProblem}><b>{problem.text}</b> {problem.hint}</span>}
-      {act && !n.main && mine && <button type="button" className={a.meshBtn} onClick={() => act.onOpen(mine)}>Open: load, uptime, reboot</button>}
+      {act && !n.main && mine && <button type="button" className={a.meshBtn} title="Load, uptime and reboot" onClick={() => act.onOpen(mine)}>Details</button>}
       {act && !n.main && !mine && act.canAdd && n.ip && (
         <button type="button" className={a.meshBtn} disabled={act.busyKey === n.key} onClick={() => act.onAdopt(n)}>{act.busyKey === n.key ? 'Adding…' : 'Manage this node'}</button>
       )}
+    </div>
     </li>
   )
 }
 
-/** The mesh as one picture: the main unit on top, every node under it, each saying how it is connected. */
+/** The mesh as one picture: the main unit centred over its nodes, each tier joined by a bus from the first node's centre to the last. */
 export function MeshView({ nodes, act }: { nodes: MeshNode[]; act?: MeshActions }) {
   const main = nodes.filter(n => n.main), rest = nodes.filter(n => !n.main)
+  const box = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(1e5)
+  useEffect(() => {
+    const el = box.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const per = meshPerTier(rest.length, width)
+  const tiers: MeshNode[][] = []
+  for (let i = 0; i < rest.length; i += per) tiers.push(rest.slice(i, i + per))
   return (
-    <div className={a.mesh}>
-      <ul className={a.meshRow} aria-label="AiMesh main unit" style={{ listStyle: 'none', margin: 0, padding: 0 }}>{main.map(n => <MeshCard key={n.key} n={n} act={act} />)}</ul>
-      {rest.length > 0 && <>
-        <span className={a.meshTrunk} aria-hidden />
-        <ul className={a.meshNodes} aria-label="AiMesh nodes" style={{ listStyle: 'none', margin: 0, padding: 0 }}>{rest.map(n => <MeshCard key={n.key} n={n} act={act} />)}</ul>
-      </>}
+    <div className={a.mesh} ref={box}>
+      <ul className={a.meshRow} aria-label="AiMesh main unit">{main.map(n => <MeshCard key={n.key} n={n} act={act} />)}</ul>
+      {tiers.map((t, i) => (
+        <Fragment key={i}>
+          <span className={a.meshTrunk} aria-hidden />
+          <ul className={a.meshTier} aria-label={tiers.length > 1 ? `AiMesh nodes, row ${i + 1}` : 'AiMesh nodes'}>{t.map(n => <MeshCard key={n.key} n={n} act={act} tier />)}</ul>
+        </Fragment>
+      ))}
     </div>
   )
 }
