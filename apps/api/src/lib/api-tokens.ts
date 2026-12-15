@@ -194,6 +194,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   if (/^\/api\/plugins\/((immich|openwebui|lldap|authelia|authentik)\/(overview|actions)|ollama\/(overview|show|actions))$/.test(p)) return true
   // GitLab & Runners: the page's reads (logs, screenshots), every fix and the runner deploy are a signed-in person's act, never a token's.
   if (/^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|artifact|actions|deploy(\/.*)?)$/.test(p)) return true
+  // CrowdSec: attackers' addresses, every block and the install are a signed-in person's act, never a token's.
+  if (/^\/api\/plugins\/crowdsec\/(overview|actions|install\/(options|preview|apply))$/.test(p)) return true
   // Nextcloud actions (fixes, updates, mail, 2FA): a signed-in admin's act, never a token's.
   if (/^\/api\/plugins\/nextcloud\/instances\/[^/]+\/((actions|secure-actions)\/[^/]+|jobs\/[^/]+\/stop-watching)$/.test(p)) return true
   // HAProxy actions (drain, weights, servers, the balance algorithm, load-balancing an app) and disconnecting one change

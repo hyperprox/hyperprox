@@ -471,6 +471,10 @@ export default function CataloguePage() {
         <span style={{ flex: 1 }}><b>Websites</b> have their own section: a new static site, WordPress or Ghost, adding one you already run, and their metrics.</span>
         <span aria-hidden style={{ color: ACCENT }}>→</span>
       </Link>
+      <Link href="/plugins/crowdsec" className={styles.callout} style={{ display: 'flex', alignItems: 'center', gap: 12, textDecoration: 'none', marginBottom: 12 }}>
+        <span style={{ flex: 1 }}><b>Install CrowdSec</b> on one of your websites: blocks bad visitors for that site only, with a live attack view. Optional; it is never installed by itself.</span>
+        <span aria-hidden style={{ color: ACCENT }}>→</span>
+      </Link>
       <div style={{ marginBottom: 12 }}>
         <input type="search" value={query} onChange={e => setQuery(e.target.value)} aria-label="Search the catalogue"
           placeholder="Search: photos, chatgpt, smart home…" autoCapitalize="none" spellCheck={false}

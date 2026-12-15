@@ -26,6 +26,7 @@ know or do before they install. Newest entry at the top.
 - **Resize a disk from the guest.** A wizard grows a disk, and for a container it can also shrink one. It checks what is on the disk first, takes a safety copy, and offers **Restore original** if something goes wrong. Every step is recorded and you are told through each notification route you use.
 - **History is a real timeline.** A guest's History tab now shows what happened to it, in order: changes, backups, starts and stops.
 - **A GitLab plug-in.** See your GitLab projects, pipelines and runners alongside the rest of your homelab. The runner map shows real progress for each job, measured from its last passing run, and a hint of how much capacity each runner has left.
+- **A CrowdSec plug-in.** Watch one website's attackers as they happen: a live attack feed, who is blocked and for how long, the community blocklist, and block, unblock and allow-list buttons. HyperProx can also install CrowdSec on a website container of yours, only when you ask, and it protects that website alone.
 - **Create a container on a remote cluster** from the Command center, the same way you do on your own.
 - **A NET column in the guest list** shows each guest's network address and bridge at a glance, with a small chart of traffic and the busiest guests first.
 - **Favourites in the side menu.** Pin the pages you use most to the top of the menu. Each person has their own.

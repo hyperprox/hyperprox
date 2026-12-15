@@ -1,0 +1,34 @@
+// CrowdSec page: the pure rules (countdowns, ages, where an attacker sits, bar widths, which text is an address) and the
+// rendered pieces; the page is registered and carries no secret. Invented names and documentation addresses.
+//   cd apps/frontend && node ../api/node_modules/tsx/dist/cli.mjs --tsconfig test/tsconfig.json --test test/crowdsec-page.test.tsx
+import "./css-stub"
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { ago, angleOf, compact, countdown, drain, looksLikeAddress, share } from '../components/plugins/crowdsec/logic'
+
+test('ages and countdowns', () => {
+  const now = Date.parse('2026-01-10T12:00:00Z')
+  assert.equal(ago('2026-01-10T11:59:30Z', now), '30 s ago'); assert.equal(ago('2026-01-10T11:50:00Z', now), '10 min ago'); assert.equal(ago('2026-01-10T07:00:00Z', now), '5 h ago'); assert.equal(ago('nope', now), '--')
+  assert.equal(countdown(587, 0, 0), '9m 47s'); assert.equal(countdown(587, 0, 10_000), '9m 37s', 'it runs down by itself between readings')
+  assert.equal(countdown(14340, 0, 0), '3h 59m'); assert.equal(countdown(3 * 86400 + 7200, 0, 0), '3d 2h'); assert.equal(countdown(5, 0, 60_000), '0s')
+  assert.equal(drain(100, 0, 0, 200), 0.5); assert.equal(drain(100, 0, 200_000, 200), 0); assert.equal(drain(10, 0, 0, 0), 0)
+})
+
+test('shield dots stay put, bars compare, numbers are short', () => {
+  assert.equal(angleOf('203.0.113.9'), angleOf('203.0.113.9')); assert.ok(angleOf('203.0.113.9') >= 0 && angleOf('203.0.113.9') < 360); assert.notEqual(angleOf('203.0.113.9'), angleOf('198.51.100.4'))
+  assert.equal(share(5, 10), 50); assert.equal(share(1, 1000), 4); assert.equal(share(0, 10), 0)
+  assert.equal(compact(null), '--'); assert.equal(compact(1234), '1,234'); assert.equal(compact(15001), '15k'); assert.equal(compact(2_500_000), '2.5M')
+})
+
+test('what counts as an address', () => {
+  for (const ok of ['203.0.113.7', '2001:db8::1']) assert.equal(looksLikeAddress(ok), true, ok)
+  for (const bad of ['', '999.1.1.1', '203.0.113', 'abc', '1.2.3.4; reboot', '203.0.113.7/24']) assert.equal(looksLikeAddress(bad), false, bad)
+})
+
+test('the page is registered, asks the server for every change and holds no secret', () => {
+  const page = readFileSync(new URL('../components/plugins/crowdsec/CrowdsecPage.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(page, /password\s*[:=]\s*['"`]|Bearer|machine_id/)
+  assert.match(readFileSync(new URL('../app/plugins/[id]/page.tsx', import.meta.url), 'utf8'), /params\.id === 'crowdsec'\) return <CrowdsecPage/)
+  assert.match(page, /\/api\/plugins\/crowdsec/)
+})

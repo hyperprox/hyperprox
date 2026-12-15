@@ -1,0 +1,42 @@
+# CrowdSec
+
+The CrowdSec plug-in watches one website for attacks and shows them as they happen. CrowdSec reads the website's
+nginx logs, spots WordPress login guessing, known-exploit probes, secret-file hunting and bad bots, and blocks the
+visitors responsible, in that website's nginx only. Open **Plug-ins, CrowdSec**. Operators and admins can read the page;
+the card on the Plug-ins page shows totals only.
+
+**What it shows**
+- **A shield** that pulses, with a dot for each recent attacker (amber when blocked, red when not yet) and the number of
+  addresses blocked now. It reads *All quiet*, *Probing* or *Under attack* from the last 15 minutes.
+- **Attack feed.** What was caught, newest first: the time, the visitor's address, the country, and what it tried, in
+  plain words ("WordPress login brute force", "Known-exploit (CVE) probe").
+- **Blocked now.** Each active block with its time running down, and Unblock and Allow-list buttons.
+- **Community blocklist.** How many addresses CrowdSec's free community list already blocks before they arrive.
+- **Top countries and top attacks** over the last 24 hours, and attacks per hour.
+
+**What you can do (admin).** Block an address for 1 hour, 4 hours, 24 hours, 7 days or 30 days, lift a block, and
+allow-list an address so it is never blocked. Each is confirmed first in words, written to the audit log before it
+runs, and read back afterwards. API tokens cannot do any of it. HyperProx never blocks a private, Tailscale or loopback
+address.
+
+**Protect a website (optional).** On the plug-in's page, an admin can install CrowdSec in one of the websites HyperProx
+knows (Sites). It is never done by itself and never forced. HyperProx first looks inside the container (read-only) and
+shows the plan; you confirm it. The plan:
+- adds CrowdSec's own package repository and installs the engine and the nginx bouncer;
+- installs the *nginx*, *wordpress*, *http-cve* and *base-http-scenarios* collections and virtual patching;
+- reads only that website's nginx logs;
+- never acts on home-network (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Tailscale (`100.64.0.0/10`) or loopback
+  addresses;
+- if nginx does not yet read the visitor's real address from the proxy in front of it, adds two lines for the proxy
+  address you give (without them CrowdSec would see only the proxy);
+- joins CrowdSec's free community blocklist (no account needed);
+- opens CrowdSec's Local API to HyperProx's address only and makes a login for HyperProx, which goes straight into
+  the vault and is never shown.
+
+No firewall bouncer is installed, and nothing changes on the proxy, the router or any other guest. Take a snapshot of the
+container first; every file the install changes is also copied to `/root/crowdsec-backup-<time>` inside it. It needs a
+Debian or Ubuntu container with nginx and about 1 GB of memory. A LiteSpeed or CyberPanel site is left alone.
+
+**Connecting one you already run.** Fill in the plug-in's settings: the Local API address (such as
+`http://site.example.lan:8080`), a machine login and its password (`cscli machines add <name> --auto`). The password is
+kept in the vault. Add the container (`node:id`) to enable the Allow-list button, which runs `cscli allowlists add` in it.

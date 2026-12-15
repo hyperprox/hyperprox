@@ -35,7 +35,7 @@ const backupWhen = (j: any): string => `${str(j?.schedule, 40) || 'its schedule'
 const PLUGIN: Record<string, string> = {
   'home-assistant': 'Home Assistant', qnap: 'QNAP NAS', pihole: 'Pi-hole', adguard: 'AdGuard Home', asus: 'ASUS router',
   pbs: 'Proxmox Backup Server', nextcloud: 'Nextcloud', k3s: 'K3s cluster', homepage: 'Homepage', '3proxy': '3proxy',
-  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab',
+  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab', crowdsec: 'CrowdSec',
 }
 const pluginName = (id: string) => PLUGIN[id] ?? id
 
@@ -97,6 +97,17 @@ function vpnSwitchSentence(b: any, provider: boolean): string {
 }
 
 const GL_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/
+const CS_IP = /^[0-9a-fA-F:.]{2,45}$/
+const CS_FOR: Record<string, string> = { '1h': '1 hour', '4h': '4 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' }
+/** What a CrowdSec button will do, in the page's words. Only a plain address and a duration from the fixed list are shown. */
+function crowdsecSentence(b: any): string {
+  const ip = typeof b?.ip === 'string' && CS_IP.test(b.ip) ? b.ip : 'this address'
+  if (b?.action === 'block') return `Block ${ip} for ${CS_FOR[String(b?.duration)] ?? 'the time you chose'}? It cannot reach the website until the time is up or you unblock it. Nothing else on your network is affected.`
+  if (b?.action === 'unblock') return `Lift the block on ${ip}? It can reach the website again, and CrowdSec may block it again if it keeps attacking.`
+  if (b?.action === 'allow') return `Allow-list ${ip}? CrowdSec will never block it again, whatever it does. Any block on it is lifted now.`
+  return 'Run this CrowdSec action?'
+}
+
 /** What a GitLab fix will do, in the page's words. Only numbers and a plain branch name are shown. */
 function gitlabSentence(b: any): string {
   const n = (v: unknown) => (Number.isInteger(v) ? `#${v}` : '')
@@ -396,6 +407,8 @@ const RULES: Rule[] = [
   ['PUT', /^\/api\/plugins\/apt-cacher-ng\/use$/, (_m, _p, b) => b?.mode === 'off'
     ? 'Stop Updates using the package cache?' : 'Save how Updates uses the package cache for the guests it looks after?'],
   ['POST', /^\/api\/plugins\/immich\/actions$/, (_m, _p, b) => immichSentence(b)],
+  ['POST', /^\/api\/plugins\/crowdsec\/actions$/, (_m, _p, b) => crowdsecSentence(b)],
+  ['POST', /^\/api\/plugins\/crowdsec\/install\/apply$/, () => 'Install CrowdSec in this website\'s container? It adds CrowdSec\'s package repository, installs the engine and the nginx bouncer, and reloads nginx once it passes its test. Only this container changes: nothing on the proxy, the router or any other guest. Take a container snapshot first; changed files are also copied to /root/crowdsec-backup-<time>.'],
   ['POST', /^\/api\/plugins\/gitlab\/actions$/, (_m, _p, b) => gitlabSentence(b)],
   ['POST', /^\/api\/plugins\/gitlab\/deploy$/, (_m, _p, b) => `Deploy a GitLab runner${/^[a-z0-9-]{1,41}$/.test(String(b?.name ?? '')) ? ` named ${b.name}` : ''} on ${/^[A-Za-z0-9.-]{1,63}$/.test(String(b?.node ?? '')) ? `node ${b.node}` : 'a node'}? HyperProx creates a container, installs the runner and registers it with GitLab using a one-time token. If any step fails the container and the new runner are removed.`],
   ['PUT', /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/, (m, _p, b) => b?.vmid === null

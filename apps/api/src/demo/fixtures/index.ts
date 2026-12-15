@@ -9,6 +9,7 @@ import { QNAP_ROUTES } from './qnap'
 import { SITE_ROUTES } from './sites'
 import { PLACEMENT_ROUTES } from './placement'
 import { PLUGIN_EXTRA_ROUTES } from './plugins-extra'
+import { CROWDSEC_ROUTES } from './crowdsec'
 import { MEDIA_ROUTES } from './media'
 import { UPDATE_ROUTES } from './updates'
 import { MISC_ROUTES } from './misc'
@@ -29,4 +30,4 @@ const PER_CLUSTER: FixtureRoute[] = [
   { path: '/api/ha/badges', get: (_p, _q, ctx) => ok(isRemote(ctx) ? {} : haBadges()) },
 ]
 
-export const FIXTURES: FixtureRoute[] = [...PREVIEW_ROUTES, ...PER_CLUSTER, ...CORE, ...CLUSTERS, ...QNAP_ROUTES, ...MEDIA_ROUTES, ...PLUGIN_EXTRA_ROUTES, ...PLUGIN_ROUTES, ...PLACEMENT_ROUTES, ...UPDATE_ROUTES, ...MISC_ROUTES, ...TEMPLATE_ROUTES, ...NETWORK, ...APPS, ...SITE_ROUTES]
+export const FIXTURES: FixtureRoute[] = [...PREVIEW_ROUTES, ...PER_CLUSTER, ...CORE, ...CLUSTERS, ...QNAP_ROUTES, ...MEDIA_ROUTES, ...PLUGIN_EXTRA_ROUTES, ...CROWDSEC_ROUTES, ...PLUGIN_ROUTES, ...PLACEMENT_ROUTES, ...UPDATE_ROUTES, ...MISC_ROUTES, ...TEMPLATE_ROUTES, ...NETWORK, ...APPS, ...SITE_ROUTES]
