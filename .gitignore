@@ -79,3 +79,7 @@ apps/frontend/local-plugins/
 releases/
 /.omc/
 graphify-out/
+.omc/
+
+# CI tool cache (gitleaks, semgrep)
+.ci-tools/
