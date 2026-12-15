@@ -11,7 +11,7 @@ import { registerGate } from "../src/lib/gate"
 import { authRoutes } from "../src/routes/auth"
 import { buildGitlabRoutes } from "../src/routes/gitlab"
 import { makeClient } from "../src/lib/gitlab/client"
-import { joinRunner, logTail, median, parseAction, readJobDetail, readOverview, runAction, slotsOf, zipNames, type ClusterReading, type GitlabClient } from "../src/lib/gitlab/service"
+import { joinRunner, logTail, median, parseAction, queueByProject, readJobDetail, readOverview, runAction, slotsOf, zipNames, type ClusterReading, type GitlabClient } from "../src/lib/gitlab/service"
 import { clearDeployJobs, getDeployJob, installScript, startDeploy, suggestSize, type DeployDeps } from "../src/lib/gitlab/deploy"
 import { setBroker } from "../src/lib/vault/broker"
 import { setCredentialTable } from "../src/lib/credentials"
@@ -71,7 +71,7 @@ function fakeGitlab(): GitlabClient & { calls: string[] } {
     async get(p) {
       calls.push(`GET ${p}`)
       if (p.startsWith('/api/v4/runners/all')) return runners.map(r => ({ id: r.id }))
-      let m = /^\/api\/v4\/runners\/(\d+)\/jobs/.exec(p); if (m) return m[1] === '1' ? [{ id: 90 }, { id: 91 }] : []
+      let m = /^\/api\/v4\/runners\/(\d+)\/jobs/.exec(p); if (m) return m[1] === '1' ? [{ id: 90, name: 'tests 1/2', ref: 'main', started_at: iso(90), project: { id: 7, path: 'web-app' }, pipeline: { id: 70 } }, { id: 91, name: 'lint', ref: 'feat/menu', started_at: iso(20), project: { id: 8, path: 'docs-site' }, pipeline: { id: 71 } }] : []
       m = /^\/api\/v4\/runners\/(\d+)$/.exec(p); if (m) return runners.find(r => r.id === Number(m![1]))
       if (p.startsWith('/api/v4/projects?')) return [{ id: 7, path: 'web-app', visibility: 'private' }]
       if (p.startsWith('/api/v4/projects/7/pipelines?')) return [{ id: 70, ref: 'main', status: 'running', created_at: iso(130) }, { id: 69, ref: 'feat/menu', status: 'failed', created_at: iso(3600) }]
@@ -92,6 +92,10 @@ test("overview: runners sit on their nodes with the node's live load, hero numbe
   assert.deepEqual(home.nodes.map(n => [n.node, n.cpu, n.ram, n.runners.map(r => r.name)]), [['node-a', 0.41, 0.58, ['ci-runner-a']], ['node-b', 0.86, 0.79, ['build-b']]])
   assert.equal(home.nodes[0].runners[0].running, 2); assert.equal(home.nodes[0].runners[0].slots, 4)
   assert.equal(home.nodes[1].runners[0].state, 'paused')
+  assert.deepEqual(home.nodes[0].runners[0].jobs, [{ id: 90, name: 'tests 1/2', project: { id: 7, name: 'web-app' }, pipeline: 70, ref: 'main', elapsedSec: 90 }, { id: 91, name: 'lint', project: { id: 8, name: 'docs-site' }, pipeline: 71, ref: 'feat/menu', elapsedSec: 20 }])
+  assert.equal(home.nodes[1].runners[0].slots, null, 'no slots-N tag: limit unknown'); assert.deepEqual(home.nodes[1].runners[0].jobs, [])
+  assert.equal(o.hero.slots, null, 'one live runner has no known limit'); assert.deepEqual(o.hero.queueByProject, [{ project: 'web-app', count: 1 }])
+  assert.equal(o.projects[0].pipelines[0].stages[1].jobs[0].elapsedSec, 90)
   const cabin = o.clusters.find(c => c.id === 'cabin')!
   assert.equal(cabin.remote, true); assert.equal(cabin.nodes[0].runners[0].state, 'offline'); assert.equal(cabin.nodes[0].runners[0].offlineMin, 14)
   assert.deepEqual(o.unplaced.map(r => r.name), ['lonely'])
@@ -106,7 +110,7 @@ test("overview: runners sit on their nodes with the node's live load, hero numbe
   assert.doesNotMatch(JSON.stringify(o), /glpat|PRIVATE-TOKEN/)
 })
 
-test("slots: from the slots-N tag, never fewer than what is running", () => { assert.equal(slotsOf(['slots-4'], 1), 4); assert.equal(slotsOf(['slots-2'], 3), 3); assert.equal(slotsOf([], 0), 1) })
+test("slots: from the slots-N tag, never fewer than what is running", () => { assert.equal(slotsOf(['slots-4'], 1), 4); assert.equal(slotsOf(['slots-2'], 3), 3); assert.equal(slotsOf([], 0), null, 'no tag: the limit is unknown, never guessed') })
 
 // ── size suggestion ──────────────────────────────────────────────────────────
 test("size: a quarter of the node's RAM always stays free; nothing that does not fit is offered", () => {
@@ -320,4 +324,19 @@ test("deploy options: admin only; a node that does not fit says why; a remote cl
   const d = r.json().data
   assert.equal(d.home[0].deployable, true); assert.equal(d.home[1].deployable, false); assert.match(d.home[1].reason, /25%/)
   assert.equal(d.remote[0].deployable, false); assert.match(d.remote[0].reason, /remote cluster/)
+})
+
+test("queue by project counts waiting jobs per project, biggest first", () => {
+  assert.deepEqual(queueByProject([{ project: 'b' }, { project: 'a' }, { project: 'b' }, { project: 'c' }]), [{ project: 'b', count: 2 }, { project: 'a', count: 1 }, { project: 'c', count: 1 }])
+  assert.deepEqual(queueByProject([]), [])
+})
+
+test("a manual job is started by play-job: audited first, then POSTed; asks in words", async () => {
+  const events: string[] = []
+  const c = { ...fakeGitlab(), async post(p: string) { events.push('POST ' + p); return { id: 12, name: 'deploy' } } } as GitlabClient
+  const audit = async (a: string) => { events.push('audit ' + a) }
+  const r = await runAction({ action: 'play-job', project: 7, job: 12 }, 'a@example.com', { client: c, audit, actionsAllowed: true })
+  assert.deepEqual(events, ['audit gitlab.play-job', 'POST /api/v4/projects/7/jobs/12/play']); assert.match(r.message, /deploy was started/)
+  await assert.rejects(() => runAction({ action: 'play-job', project: 7, job: 12 }, 'a@example.com', { client: c, audit, actionsAllowed: false }), (e: any) => e.code === 'actions_off')
+  assert.throws(() => parseAction({ action: 'play-job', project: 'x', job: 1 }))
 })

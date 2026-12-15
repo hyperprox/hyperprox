@@ -24,11 +24,19 @@ export interface GitlabClient {
 export type RunnerState = 'online' | 'paused' | 'offline'
 export type JobState = 'running' | 'passed' | 'failed' | 'pending' | 'skipped' | 'canceled' | 'manual'
 
-export interface JobView { id: number; name: string; stage: string; state: JobState; stuck: boolean; durationSec: number | null; runner: string | null; runnerId: number | null; tags: string[] }
+export interface JobView { id: number; name: string; stage: string; state: JobState; stuck: boolean; durationSec: number | null; runner: string | null; runnerId: number | null; tags: string[]
+  /** Seconds since a running job started (read at the same moment as the rest), else null. */
+  elapsedSec: number | null }
 export interface PipelineView { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: JobView[] }> }
 export interface ProjectView { id: number; name: string; priv: boolean; pipelines: PipelineView[] }
+/** A job a runner is running now, with the project and pipeline it belongs to. */
+export interface RunnerJobView { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null }
 export interface RunnerView {
-  id: number; name: string; state: RunnerState; tags: string[]; running: number; slots: number
+  id: number; name: string; state: RunnerState; tags: string[]; running: number
+  /** The runner's job limit, only when a `slots-N` tag states it: GitLab's API does not expose the runner's `concurrent`. Null means unknown. */
+  slots: number | null
+  /** What it is running now, one entry per busy slot. */
+  jobs: RunnerJobView[]
   /** How many machines run under this one runner entry (GitLab shares one runner id across them). */
   machines: number
   offlineMin: number | null; pausedNote: string | null
@@ -37,7 +45,7 @@ export interface RunnerView {
 }
 export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; runners: RunnerView[] }
 export interface ClusterGroup { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
-export interface Hero { running: number; slots: number; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number } | null }
+export interface Hero { running: number; slots: number | null; queueByProject: Array<{ project: string; count: number }>; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number | null } | null }
 export interface Overview {
   hero: Hero
   clusters: ClusterGroup[]
@@ -76,10 +84,18 @@ export function runnerState(raw: any): RunnerState {
   return raw?.online === true || raw?.status === 'online' ? 'online' : 'offline'
 }
 
-/** Slots come from a `slots-N` tag HyperProx puts on a runner it deploys; otherwise what it is running now (at least one). */
-export function slotsOf(tags: string[], running: number): number {
+/** Slots come from a `slots-N` tag HyperProx puts on a runner it deploys. With no such tag the limit is unknown (null), never guessed. */
+export function slotsOf(tags: string[], running: number): number | null {
   const t = tags.map(x => /^slots-(\d{1,2})$/.exec(x)).find(Boolean)
-  return t ? Math.max(Number(t[1]), running) : Math.max(1, running)
+  return t ? Math.max(Number(t[1]), running) : null
+}
+
+/** One busy slot, from a job GitLab lists under a runner. */
+export function runnerJobOf(raw: any, now: number): RunnerJobView {
+  return {
+    id: int(raw?.id), name: str(raw?.name, 60), project: { id: int(raw?.project?.id), name: str(raw?.project?.path ?? raw?.project?.name, 80) },
+    pipeline: Number.isInteger(raw?.pipeline?.id) ? raw.pipeline.id : null, ref: str(raw?.ref, 100), elapsedSec: secs(raw?.started_at, now),
+  }
 }
 
 export function jobStateOf(s: unknown): JobState {
@@ -93,6 +109,13 @@ export function jobStateOf(s: unknown): JobState {
     case 'manual': return 'manual'
     default: return 'skipped'
   }
+}
+
+/** Waiting jobs counted per project, biggest first. */
+export function queueByProject(pending: Array<{ project: string }>): Array<{ project: string; count: number }> {
+  const m = new Map<string, number>()
+  for (const j of pending) m.set(j.project, (m.get(j.project) ?? 0) + 1)
+  return [...m].map(([project, count]) => ({ project, count })).sort((a, b) => b.count - a.count || a.project.localeCompare(b.project)).slice(0, 8)
 }
 
 export function median(xs: number[]): number | null {
@@ -113,6 +136,7 @@ export function jobOf(raw: any, now: number): JobView {
     durationSec: Number.isFinite(raw?.duration) ? Math.round(raw.duration) : null,
     runner: raw?.runner ? str(raw.runner.description, 60) || null : null, runnerId: Number.isInteger(raw?.runner?.id) ? raw.runner.id : null,
     tags: Array.isArray(raw?.tag_list) ? raw.tag_list.filter((t: unknown) => typeof t === 'string').slice(0, 8) : [],
+    elapsedSec: state === 'running' ? age : null,
   }
 }
 
@@ -161,7 +185,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
     const contact = secs(detail?.contacted_at, now)
     const name = str(detail?.description, 80) || str(detail?.name, 80) || `runner-${int(r.id)}`
     return {
-      id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running), machines: Array.isArray(managers) ? managers.length : 0,
+      id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running), jobs: (Array.isArray(jobs) ? jobs : []).slice(0, 20).map(j => runnerJobOf(j, now)), machines: Array.isArray(managers) ? managers.length : 0,
       offlineMin: state === 'offline' && contact !== null ? Math.round(contact / 60) : null,
       pausedNote: state === 'paused' ? 'Paused: running jobs finish, no new ones start' : null,
       where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean) }, readings),
@@ -169,7 +193,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
   })
 
   const projects: ProjectView[] = []
-  const pendingAll: Array<{ tags: string[]; ageSec: number }> = []
+  const pendingAll: Array<{ tags: string[]; ageSec: number; project: string }> = []
   const queued: number[] = []
   let failed24 = 0, jobs24 = 0
   const dayAgo = now - 24 * 3600_000
@@ -184,7 +208,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
       for (const j of js) {
         const created = Date.parse(j?.created_at)
         if (Number.isFinite(created) && created >= dayAgo) { if (jobStateOf(j.status) !== 'skipped' && jobStateOf(j.status) !== 'manual') jobs24++; if (j.status === 'failed') failed24++ }
-        if (jobStateOf(j.status) === 'pending') pendingAll.push({ tags: Array.isArray(j.tag_list) ? j.tag_list : [], ageSec: secs(j.created_at, now) ?? 0 })
+        if (jobStateOf(j.status) === 'pending') pendingAll.push({ tags: Array.isArray(j.tag_list) ? j.tag_list : [], ageSec: secs(j.created_at, now) ?? 0, project: str(p.path ?? p.name, 80) })
         else if (Number.isFinite(j?.queued_duration) && created >= dayAgo) queued.push(Math.round(j.queued_duration))
       }
     }
@@ -217,10 +241,10 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
 
   return {
     hero: {
-      running: runners.reduce((n, r) => n + r.running, 0), slots: live.reduce((n, r) => n + r.slots, 0), runners: runners.length,
+      running: runners.reduce((n, r) => n + r.running, 0), slots: live.some(r => r.slots === null) ? null : live.reduce((n, r) => n + (r.slots ?? 0), 0), queueByProject: queueByProject(pendingAll), runners: runners.length,
       queue: pendingAll.length, waitingForTag, medianWaitSec: median(waits),
       failures24h: failed24, jobs24h: jobs24, stuck: projects.reduce((n, p) => n + p.pipelines.filter(x => x.stuck).length, 0),
-      busiest: busiest ? { node: busiest.node, cpu: busiest.cpu, running: busiest.runners.reduce((n, r) => n + r.running, 0), slots: busiest.runners.reduce((n, r) => n + r.slots, 0) } : null,
+      busiest: busiest ? { node: busiest.node, cpu: busiest.cpu, running: busiest.runners.reduce((n, r) => n + r.running, 0), slots: busiest.runners.some(r => r.slots === null) ? null : busiest.runners.reduce((n, r) => n + (r.slots ?? 0), 0) } : null,
     },
     clusters: clusters.filter(g => g.nodes.length || g.readable === false || !g.remote), unplaced, projects, actionsAllowed: opts.actionsAllowed, readAt: now,
   }
@@ -295,7 +319,7 @@ export async function readJobDetail(c: GitlabClient, project: number, job: numbe
 }
 
 // ── Actions ──────────────────────────────────────────────────────────────────
-export const ACTIONS = ['retry-job', 'cancel-job', 'clear-stuck', 'cancel-pipeline', 'pause-runner', 'resume-runner', 'run-pipeline'] as const
+export const ACTIONS = ['play-job', 'retry-job', 'cancel-job', 'clear-stuck', 'cancel-pipeline', 'pause-runner', 'resume-runner', 'run-pipeline'] as const
 export type GitlabAction = typeof ACTIONS[number]
 
 export class GitlabRefusal extends Error {
@@ -317,7 +341,7 @@ export function parseAction(b: unknown): ParsedAction {
   const o = b as Record<string, unknown>
   if (!(ACTIONS as readonly string[]).includes(o.action as string)) throw new GitlabRefusal('bad_request', 'Unknown action.')
   const action = o.action as GitlabAction
-  if (action === 'retry-job' || action === 'cancel-job' || action === 'clear-stuck') return { action, project: id(o.project, 'project'), job: id(o.job, 'job') }
+  if (action === 'play-job' || action === 'retry-job' || action === 'cancel-job' || action === 'clear-stuck') return { action, project: id(o.project, 'project'), job: id(o.job, 'job') }
   if (action === 'cancel-pipeline') return { action, project: id(o.project, 'project'), pipeline: id(o.pipeline, 'pipeline') }
   if (action === 'pause-runner' || action === 'resume-runner') return { action, runner: id(o.runner, 'runner') }
   const ref = o.ref
@@ -340,6 +364,12 @@ export async function runAction(raw: unknown, actor: string, d: ActionDeps): Pro
   const c = d.client
   const base = { by: actor, project: a.project, job: a.job, pipeline: a.pipeline, runner: a.runner, ref: a.ref }
   const jobPath = a.project && a.job ? `/api/v4/projects/${a.project}/jobs/${a.job}` : ''
+  if (a.action === 'play-job') {
+    await d.audit('gitlab.play-job', base)
+    const n = await c.post(`${jobPath}/play`, null, 20_000)
+    if (!Number.isInteger(n?.id)) throw new GitlabRefusal('not_applied', 'GitLab did not start the manual job.', 502)
+    return { message: `${str(n.name, 60) || 'The manual job'} was started.` }
+  }
   if (a.action === 'retry-job') {
     await d.audit('gitlab.retry-job', base)
     const n = await c.post(`${jobPath}/retry`, null, 20_000)
