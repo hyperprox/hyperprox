@@ -2,9 +2,8 @@
 // from what .env records; these pin the decision and the /api/setup/state answer the page resumes from.
 import { test, after } from "node:test"
 import assert from "node:assert/strict"
-import { spawn, type ChildProcess } from "node:child_process"
+import type { ChildProcess } from "node:child_process"
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
-import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -41,16 +40,11 @@ test("install choices map onto compose profiles", () => {
 
 // ── The route itself, against the real server and a throwaway .env ──────────────────────────────────────
 const KEY = "c".repeat(64)
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { startSetup } = require("../../setup/test/start-setup.cjs")
 const procs: ChildProcess[] = []
 const dirs: string[] = []
 after(() => { procs.forEach((p) => p.kill()); dirs.forEach((d) => rmSync(d, { recursive: true, force: true })) })
-
-/** A port the system has just said is free (a random pick can collide with another suite's server). */
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const srv = createServer()
-  srv.once("error", reject)
-  srv.listen(0, "127.0.0.1", () => { const { port } = srv.address() as { port: number }; srv.close(() => resolve(port)) })
-})
 
 /** Starts the setup server on a throwaway .env; returns a GET for /api/setup/state, with or without the key. */
 async function serve(env: string) {
@@ -58,18 +52,8 @@ async function serve(env: string) {
   dirs.push(dir)
   const envFile = join(dir, ".env")
   writeFileSync(envFile, `SETUP_SECRET=${KEY}\nENCRYPTION_KEY=${"b".repeat(64)}\n${env}`)
-  const port = await freePort()
-  procs.push(spawn(process.execPath, [join(__dirname, "..", "..", "setup", "setup.js")], {
-    env: { ...process.env, SETUP_PORT: String(port), SETUP_BIND: "127.0.0.1", ENV_FILE_PATH: envFile, SETUP_COMPLETE: "false" },
-    stdio: "ignore",
-  }))
-  // Up to 30 s: a loaded runner starts node slowly. Not up by then is a failure here, not a confusing one later.
-  let up = false
-  for (let i = 0; i < 300 && !up; i++) {
-    try { up = (await fetch(`http://127.0.0.1:${port}/health`)).ok } catch {}
-    if (!up) await new Promise((r) => setTimeout(r, 100))
-  }
-  assert.ok(up, "the setup server did not come up")
+  const { proc, port } = await startSetup({ ENV_FILE_PATH: envFile })
+  procs.push(proc)
   return async (withKey = true) => {
     const r = await fetch(`http://127.0.0.1:${port}/api/setup/state`, { headers: withKey ? { "x-setup-key": KEY } : {} })
     return { status: r.status, body: (await r.json()) as any }

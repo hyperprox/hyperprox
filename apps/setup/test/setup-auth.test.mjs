@@ -2,30 +2,22 @@
 // key, and must not answer cross-origin. Starts the real setup server against a throwaway .env.
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const { startSetup } = createRequire(import.meta.url)('./start-setup.cjs')
 const dir = mkdtempSync(join(tmpdir(), 'hpx-setup-'))
 const envFile = join(dir, '.env')
-const PORT = 39000 + Math.floor(Math.random() * 1000)
 const KEY = 'a'.repeat(64)
-let proc
+let proc, PORT
 
 before(async () => {
   writeFileSync(envFile, `SETUP_SECRET=${KEY}\nENCRYPTION_KEY=${'b'.repeat(64)}\n`)
-  proc = spawn(process.execPath, [join(here, '..', 'setup.js')], {
-    env: { ...process.env, SETUP_PORT: String(PORT), ENV_FILE_PATH: envFile, SETUP_COMPLETE: 'false' },
-    stdio: 'ignore',
-  })
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(`http://127.0.0.1:${PORT}/health`)).ok) return } catch {}
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error('setup server did not start')
+  ;({ proc, port: PORT } = await startSetup({ ENV_FILE_PATH: envFile }))
 })
 after(() => proc?.kill())
 

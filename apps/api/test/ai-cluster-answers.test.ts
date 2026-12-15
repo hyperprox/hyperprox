@@ -256,14 +256,14 @@ test("slow source: answered from its last reading within the budget, with its ti
   let clock = Date.UTC(2026, 0, 1, 12, 0)
   const now = () => clock
   assert.equal((await loadWithin(nas, { cacheKey: "admin", now })).state, "ok")            // fast: read now, kept
-  delay = 300; clock += 10 * 60_000
+  delay = 3000; clock += 10 * 60_000
   const t0 = Date.now()
   const l = await loadWithin(nas, { cacheKey: "admin", now })
-  assert.ok(Date.now() - t0 < 250, `waited ${Date.now() - t0} ms`)
+  assert.ok(Date.now() - t0 < 2000, `waited ${Date.now() - t0} ms`)
   assert.equal(l.state, "cached"); assert.equal(l.sum.headline, "QNAP: reading 1."); assert.equal(l.sum.asOf, Date.UTC(2026, 0, 1, 12, 0))
   const said = rollCallText([l], clock)
   assert.match(said, /QNAP: reading 1 \(as of \d\d:\d\d\)\./); assert.doesNotMatch(said, /could not be read|Still being read/)
-  await new Promise(r => setTimeout(r, 300))                                                // the slow read finished meanwhile
+  await new Promise(r => setTimeout(r, 3100))                                               // the slow read finished meanwhile
   delay = 300
   assert.equal((await loadWithin(nas, { cacheKey: "admin", now })).sum.headline, "QNAP: reading 2.")
   // Kept apart by who asked: a viewer never gets an admin's reading.

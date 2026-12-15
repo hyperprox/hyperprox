@@ -12,6 +12,7 @@ import https from 'node:https'
 
 const require = createRequire(import.meta.url)
 const here = dirname(fileURLToPath(import.meta.url))
+const { startSetup } = require('./start-setup.cjs')
 const dir = mkdtempSync(join(tmpdir(), 'hpx-setup-progress-'))
 const envFile = join(dir, '.env')
 writeFileSync(envFile, 'SETUP_SECRET=' + 'a'.repeat(64) + '\n')
@@ -154,12 +155,8 @@ before(async () => {
   await new Promise((r) => fake.listen(0, '127.0.0.1', r))
   const pvePort = fake.address().port
   writeFileSync(join(sdir, '.env'), `SETUP_SECRET=${KEY}\nPROXMOX_HOST=127.0.0.1\nPROXMOX_PORT=${pvePort}\nPROXMOX_USER=root@pam\nPROXMOX_TOKEN_ID=t\nPROXMOX_TOKEN_SECRET=s\nINSTALL_PROMETHEUS=true\nINSTALL_GRAFANA=true\n`)
-  port2 = 41000 + Math.floor(Math.random() * 1000)
-  proc = spawn(process.execPath, [join(here, '..', 'setup.js')], {
-    env: { ...process.env, SETUP_PORT: String(port2), SETUP_BIND: '127.0.0.1', ENV_FILE_PATH: join(sdir, '.env'), HYPERPROX_DIR: sdir, SETUP_COMPLETE: 'false' }, stdio: 'ignore' })
+  ;({ proc, port: port2 } = await startSetup({ ENV_FILE_PATH: join(sdir, '.env'), HYPERPROX_DIR: sdir }))
   base = `http://127.0.0.1:${port2}`
-  for (let i = 0; i < 50; i++) { try { if ((await fetch(base + '/health')).ok) return } catch {} await new Promise((r) => setTimeout(r, 100)) }
-  throw new Error('setup server did not start')
 })
 after(() => { proc?.kill(); fake?.close() })
 

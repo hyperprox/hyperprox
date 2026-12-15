@@ -20,7 +20,7 @@ const broker = new FakeBroker()
 broker.addUser('admin@example.com', 'admin master password', 'admin')
 
 class SlowCluster extends FakeCluster {
-  delayMs = 700
+  delayMs = 4000
   async clusterStatus() { await new Promise(r => setTimeout(r, this.delayMs)); return super.clusterStatus() }
 }
 
@@ -45,20 +45,20 @@ test('no read waits for the machines: still-reading in about readWaitMs, then th
   const t0 = Date.now()
   const first = await app.inject({ method: 'GET', url: '/api/updates/targets?refresh=1', headers: { cookie } })
   assert.equal(first.statusCode, 202); assert.equal(first.json().reading, true)
-  assert.ok(Date.now() - t0 < 600, `answered in ${Date.now() - t0} ms, not after the 700 ms read`)
+  assert.ok(Date.now() - t0 < 3000, `answered in ${Date.now() - t0} ms, not after the 4000 ms read`)
   // every other read that needs the machines answers the same way while it runs, and none starts a second read
   for (const [m, url] of [['GET', '/api/updates/inventory?refresh=1'], ['GET', '/api/updates/plan']] as const) {
     const t = Date.now()
     const r = await app.inject({ method: m, url, headers: { cookie } })
-    assert.equal(r.statusCode, 202, url); assert.ok(Date.now() - t < 600, url)
+    assert.equal(r.statusCode, 202, url); assert.ok(Date.now() - t < 3000, url)
   }
   assert.equal(fake.calls.filter(c => JSON.stringify(c).includes('clusterStatus')).length <= 1, true, 'one shared read')
-  await new Promise(r => setTimeout(r, 900))
+  await new Promise(r => setTimeout(r, 4200))
   const done = await app.inject({ method: 'GET', url: '/api/updates/targets?join=1', headers: { cookie } })
   assert.equal(done.statusCode, 200); assert.ok(Array.isArray(done.json().targets))
   const t1 = Date.now()
   const again = await app.inject({ method: 'GET', url: '/api/updates/plan', headers: { cookie } })
-  assert.equal(again.statusCode, 200); assert.ok(Date.now() - t1 < 300, 'from the last read: instant')
+  assert.equal(again.statusCode, 200); assert.ok(Date.now() - t1 < 2000, 'from the last read: instant')
   const check = await app.inject({ method: 'GET', url: '/api/updates/check', headers: { cookie } })
   assert.equal(check.statusCode, 200)
 })

@@ -252,6 +252,8 @@ test('vault rule: after install, sign-in, uninstall, WireGuard and router flows,
     const r = spawnSync('grep', ['-rIl', '-D', 'skip', '--exclude-dir=node_modules', '--exclude-dir=.git', '--exclude-dir=.next', '-F', needle, repo, tmp, os.tmpdir()], { encoding: 'utf8' })
     if (r.status === 1) return ''
     if (r.status === 0) return r.stdout.trim()
+    // Other jobs on a shared runner delete their own temp files while grep walks the temp directory; that is not a failed search.
+    if (r.status === 2 && r.stderr.trim().split('\n').every(l => /No such file or directory/.test(l))) return r.stdout.trim()
     throw new Error(`grep failed (exit ${r.status}): ${r.stderr.slice(0, 300)}`)
   }
   assert.throws(() => { const r = spawnSync('grep', ['-rIl', '-F', 'x', path.join(tmp, 'does-not-exist')]); if (r.status !== 0 && r.status !== 1) throw new Error('grep error') }, /grep error/, 'a grep error is seen')

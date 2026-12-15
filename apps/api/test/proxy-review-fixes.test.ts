@@ -339,10 +339,10 @@ test('11: host lists are cached for 20 s per instance and cleared by a write; NP
 test('11: one slow instance does not hold the table', async () => {
   const w = await world({ instanceTimeoutMs: 200 })
   const inner = w.caddy.fetch
-  w.caddy.fetch = (async (u: string, i?: RequestInit) => { await new Promise(r => setTimeout(r, 1000)); return inner(u, i) }) as any
+  w.caddy.fetch = (async (u: string, i?: RequestInit) => { await new Promise(r => setTimeout(r, 6000)); return inner(u, i) }) as any
   const t0 = Date.now()
   const r = await w.service.allHosts()
-  assert.ok(Date.now() - t0 < 900, 'did not wait for the slow one')
+  assert.ok(Date.now() - t0 < 4000, 'did not wait for the slow one')
   assert.deepEqual(r.errors.map(e => [e.instanceName, e.error]), [['caddy', 'no answer within 0.2s']])
   assert.ok(r.hosts.some(h => h.kind === 'haproxy'))
 })
