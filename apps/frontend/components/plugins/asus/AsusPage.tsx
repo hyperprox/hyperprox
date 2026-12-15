@@ -251,7 +251,7 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
 
 const ADVICE = 'Enter the router’s address and its admin login (Administration → System on the router). HyperProx signs in once to check it, reads the model and firmware itself, and keeps the login in the vault; it is never shown again. ASUS routers allow one admin session at a time, so HyperProx signs out whenever it has not needed the router for two minutes. If you are signed in to the router’s own page at the same moment, one of the two may be asked to sign in again.'
 
-function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () => void; onCancel?: () => void }) {
+export function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () => void; onCancel?: () => void }) {
   // A name the unit chose is not put in the box: blank means "use the unit's own name", and stays that way.
   const typedName = n?.nameSource === 'user' ? n.name : ''
   const [f, setF] = useState({ name: typedName, url: n?.url ?? '', username: n?.username ?? '', password: '', insecureTLS: n?.insecureTLS ?? false, fingerprint: n?.fingerprint ?? '' })
@@ -311,12 +311,15 @@ function RouterForm({ n, onSaved, onCancel }: { n: Router | null; onSaved: () =>
     <div className="flex flex-col gap-3 rounded-lg border p-4" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
       <h3 className="font-display font-semibold" style={{ fontSize: 18, color: 'var(--text-bright)' }}>{n ? `Settings: ${n.name}` : 'Add a router'}</h3>
       <Notice kind="info">{ADVICE}</Notice>
-      {n?.meshNode ? (
-        <small style={{ color: 'var(--text-soft)' }}>This is an AiMesh unit. Its address is not typed here: HyperProx follows it by its MAC from the main router&apos;s list, so a new address from DHCP needs no change.</small>
+      {n && (n.meshNode || n.followsMac) ? (
+        <div className="flex flex-col gap-1" data-testid="address-auto">
+          <span style={LABEL}>Address</span>
+          <span style={{ color: 'var(--text-bright)' }}>Address found automatically{n.url ? <>: <span className="font-mono">{n.url.replace(/^https?:\/\//, '')}</span></> : null}</span>
+          <small style={{ color: 'var(--text-soft)' }}>HyperProx follows this unit by its MAC and looks it up when it stops answering: in the main router&apos;s AiMesh list, then in the Router plug-in&apos;s DHCP leases. A new address from DHCP needs no change, and the move is logged in the activity log.</small>
+        </div>
       ) : (<>
         <label><span style={LABEL}>Address (the router&apos;s web page)</span>
           <input style={INPUT} value={f.url} onChange={e => set('url', e.target.value)} placeholder="http://10.0.0.1" /></label>
-        {n?.followsMac && <small style={{ color: 'var(--text-soft)' }}>If the router&apos;s address changes, HyperProx finds it again by its MAC and updates this, and says so in the activity log.</small>}
       {(
         <div className="flex flex-wrap items-center gap-2">
           <GhostButton type="button" disabled={finding} onClick={() => void find()}>{finding ? 'Looking…' : 'Find my router'}</GhostButton>

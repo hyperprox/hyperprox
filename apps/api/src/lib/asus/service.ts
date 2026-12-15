@@ -33,6 +33,7 @@ import { FIRMWARE_KEYS, NAME_KEYS, unitNameOf, modelIdsOf, ownMacsOf, parseMesh,
 import { DIAGNOSTIC_HOOKS, MAX_TOTAL_CHARS, MacMasker, redactAnswer } from './diagnostics'
 import { DirectTransport, AsusUnreachableError, type AsusTransport } from './transport'
 import { portOf, resolveAsusTarget } from './target'
+import { macsFromMeshes, readRouterTables, type MacTable } from './addresses'
 import type { NotifyEventInput } from '../notify/types'
 import { auditBy } from '../http/request-actor'
 
@@ -80,6 +81,8 @@ export interface ServiceDeps {
   meshNodeUrl?: (ip: string, mainUrl: string) => string
   /** The host's neighbour (ARP) table: MAC (upper case) -> address. Used to find a router whose address changed. Tests replace it. */
   neighbours?: () => Promise<Map<string, string>>
+  /** The Router plug-in's DHCP leases and ARP table: MAC (upper case) -> address. Tests replace it. */
+  routerTables?: () => Promise<MacTable>
 }
 
 /** The kernel's neighbour table, from /proc/net/arp: completed entries only. */
@@ -355,7 +358,7 @@ export class AsusService {
       return reading
     } catch (e) {
       // Not answering at the saved address: if the unit's MAC is now at another one, follow it and ask once more.
-      if (!followed && e instanceof AsusUnreachableError && await this.followByNeighbour(id, meta).catch(() => false)) return this.readNow(id, true)
+      if (!followed && e instanceof AsusUnreachableError && await this.followByMac(id, meta).catch(() => false)) return this.readNow(id, true)
       return this.hold(id, e)
     }
   }
@@ -463,13 +466,25 @@ export class AsusService {
     return true
   }
 
-  /** The main router (or any unit) did not answer: if its MAC is in the neighbour table at another address, follow it. */
-  private async followByNeighbour(id: string, meta: AsusMeta): Promise<boolean> {
+  /**
+   * A unit did not answer: look its MAC up and follow it to where it is now. Sources, in order: the AiMesh lists of the
+   * units already read (this covers the main router moving, since its nodes list it), the Router plug-in's DHCP
+   * leases and ARP table, then this host's neighbour table. A unit's address is never something a person types.
+   */
+  private async followByMac(id: string, meta: AsusMeta): Promise<boolean> {
     if (!meta.macs.length) return false
-    const table = await (this.d.neighbours ?? readNeighbours)().catch(() => new Map<string, string>())
-    for (const mac of meta.macs) {
-      const host = table.get(mac)
-      if (host && await this.followAddress(id, meta.name, host)) return true
+    const empty = () => new Map<string, string>()
+    const sources: Array<() => Promise<MacTable>> = [
+      async () => macsFromMeshes([...this.cache.entries()].filter(([k]) => k !== id).map(([, c]) => c.reading)),
+      () => (this.d.routerTables ?? readRouterTables)().catch(empty),
+      () => (this.d.neighbours ?? readNeighbours)().catch(empty),
+    ]
+    for (const source of sources) {
+      const table = await source()
+      for (const mac of meta.macs) {
+        const host = table.get(mac)
+        if (host && await this.followAddress(id, meta.name, host)) return true
+      }
     }
     return false
   }
