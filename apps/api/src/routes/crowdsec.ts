@@ -26,7 +26,7 @@ import { listSites, type SiteRecord } from '../lib/sites'
 import { realCollectorDeps, type CollectorDeps } from '../lib/site-metrics/collector'
 import { localAddresses } from '../lib/site-metrics/own-addresses'
 import { realConnection, makeClient, type Connection } from '../lib/crowdsec/client'
-import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, readOverview, runAction, isLocalAddress, serializeSiteLabels } from '../lib/crowdsec/service'
+import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, parseHosts, readOverview, runAction, isLocalAddress, serializeSiteLabels } from '../lib/crowdsec/service'
 import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
 
 export interface CrowdsecRouteDeps {
@@ -86,7 +86,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       try { return { success: true, data: await readOverview(c.client, { allowlist: !!c.guest, now, localGuest: c.guest ? `${c.guest.node}:${c.guest.vmid}` : null, sites: c.sites }) } } catch (e) { return fail(reply, e) }
     })
 
-    fastify.post<{ Body: { machine?: unknown; name?: unknown; guest?: unknown; method?: unknown } }>('/sites', async (req, reply) => {
+    fastify.post<{ Body: { machine?: unknown; name?: unknown; guest?: unknown; method?: unknown; hosts?: unknown } }>('/sites', async (req, reply) => {
       const s = who(req, reply, 'admin'); if (!s) return
       const b = req.body ?? {}
       const text = (v: unknown, max: number) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : ''
@@ -99,8 +99,10 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       try {
         const labels = parseSiteLabels((await settings()).sites)
         if (!labels.has(machine) && labels.size >= 100) return sendRefusal(reply, 409, 'too_many', 'That is more site names than this page keeps.')
-        labels.set(machine, { name, guest, method })
-        await audit('crowdsec.site.name', { by: s.email, machine, name, guest, method })
+        // hosts left out keeps what was saved; given (even empty) replaces it
+        const hosts = b.hosts === undefined ? labels.get(machine)?.hosts ?? [] : parseHosts(b.hosts)
+        labels.set(machine, { name, guest, method, hosts })
+        await audit('crowdsec.site.name', { by: s.email, machine, name, guest, method, hosts })
         const value = serializeSiteLabels(labels)
         await save({ sites: value })
         if (parseSiteLabels((await settings()).sites).get(machine)?.name !== name) throw new CrowdsecRefusal('not_applied', 'The name was not kept.', 502)

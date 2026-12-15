@@ -67,6 +67,7 @@ export function goSeconds(d: unknown): number | null {
 }
 
 const COMMUNITY = new Set(['CAPI', 'lists'])
+export const ALERT_LIMIT = 500
 
 // ── Addresses HyperProx will never block ─────────────────────────────────────
 // Parsed by node's own address handling (net.BlockList), so every spelling of an address (expanded or compressed IPv6,
@@ -86,7 +87,7 @@ export function isLocalAddress(ip: string): boolean {
 }
 
 // ── What the page gets ───────────────────────────────────────────────────────
-export interface AttackView { id: number; machine: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
+export interface AttackView { id: number; machine: string; /** The website the attack was aimed at, as the proxy logged it; '' when the alert carries none. */ host: string; at: string; ip: string; country: string; countryName: string; network: string | null; scenario: string; label: string; events: number; blocked: boolean }
 export interface BlockView { machine: string; ip: string; country: string; countryName: string; label: string; origin: 'crowdsec' | 'manual'; type: string; expiresAt: string; remainingSec: number
   /** Watch-only mode: CrowdSec would have banned it, but nothing is enforced. Never counted as a real block. */
   simulated: boolean }
@@ -114,15 +115,48 @@ export interface Overview {
 // (JSON, not secret): { "<machine id>": { "name": "...", "guest": "...", "method": "..." } }.
 export const LOCAL_ID = 'local'
 export const QUIET_AFTER_MS = 7 * 86_400_000
-export interface SiteLabel { name: string; guest: string; method: string }
+export interface SiteLabel { name: string; guest: string; method: string; /** Hostnames this site answers to, so the proxy's per-host counts can be shown on its card. */ hosts: string[] }
+/** What the proxy saw aimed at one website (a host), over the last 24 hours. `host` is '' for alerts that carry no host. */
+export interface HostView { host: string; name: string; attacks24h: number; bans: number; top: CountView | null; lastAttack: string | null; countries: CountView[] }
 export interface SiteView {
   machine: string; short: string; name: string; named: boolean; guest: string | null; method: string | null; local: boolean
   status: 'protected' | 'watching' | 'quiet'
   lastSeen: string | null; attacks24h: number; bans: number; wouldBan: number; scenarios: CountView[]
+  /** Per-website numbers for the alerts this machine sent (a reverse proxy reports every site behind it), busiest first. */
+  hosts: HostView[]; hostsMore: number
+  /** The hostnames saved for this site (editable), and how many attacks the proxy saw for them; null when none were seen. */
+  labelHosts: string[]; seenAtProxy: number | null
 }
 
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 export const MACHINE_ID = /^[A-Za-z0-9._:-]{1,64}$/
+export const HOST_NAME = /^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$/
+export const UNKNOWN_HOST = 'unknown host'
+export const MAX_HOSTS_SHOWN = 50
+export const MAX_LABEL_HOSTS = 20
+/** A host as the proxy logged it, made comparable: lowercase, no port, no trailing dot. '' when it is not a plausible name. */
+export function normalizeHost(v: unknown): string {
+  let s = String(v ?? '').trim().toLowerCase().replace(/\.$/, '')
+  if (!s.startsWith('[')) s = s.replace(/:\d{1,5}$/, '')
+  return HOST_NAME.test(s) ? s : ''
+}
+/** The hostnames from a list or a comma/space separated text: tidied, de-duplicated, bad ones dropped, at most MAX_LABEL_HOSTS. */
+export function parseHosts(v: unknown): string[] {
+  const parts = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\s,]+/) : []
+  return [...new Set(parts.map(normalizeHost).filter(Boolean))].slice(0, MAX_LABEL_HOSTS)
+}
+/** The website an alert was aimed at: the first event that names one (target_fqdn, else http_host). '' when none does. */
+export function alertHost(a: any): string {
+  for (const e of Array.isArray(a?.events) ? a.events : []) {
+    const meta = Array.isArray(e?.meta) ? e.meta : []
+    for (const key of ['target_fqdn', 'http_host']) {
+      const m = meta.find((x: any) => x?.key === key)
+      const h = m ? normalizeHost(m.value) : ''
+      if (h) return h
+    }
+  }
+  return ''
+}
 export const shortMachine = (m: string) => m.length > 12 ? `${m.slice(0, 8)}…` : m
 
 /** The saved mapping. Anything unreadable gives an empty map: a bad setting must never break the page. */
@@ -134,7 +168,7 @@ export function parseSiteLabels(raw: string | null | undefined): Map<string, Sit
   for (const [k, v] of Object.entries(j as Record<string, unknown>)) {
     if (!MACHINE_ID.test(k) || !v || typeof v !== 'object') continue
     const o = v as Record<string, unknown>
-    out.set(k, { name: clean(o.name, 60), guest: clean(o.guest, 60), method: clean(o.method, 80) })
+    out.set(k, { name: clean(o.name, 60), guest: clean(o.guest, 60), method: clean(o.method, 80), hosts: parseHosts(o.hosts) })
   }
   return out
 }
@@ -142,8 +176,29 @@ export function serializeSiteLabels(m: Map<string, SiteLabel>): string { return 
 
 const timeOf = (a: any): number => Date.parse(String(a?.start_at ?? a?.created_at ?? ''))
 
+const top3 = (m: Map<string, CountView>): CountView[] => [...m.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, 3)
+const bump = (m: Map<string, CountView>, key: string, label: string) => { const e = m.get(key) ?? { key, label, count: 0 }; e.count++; m.set(key, e) }
+
+/** One machine's last-24-hour alerts grouped by the website they were aimed at. Alerts with no host go under "unknown host". */
+export function hostStats(alerts: any[], now: number): { hosts: HostView[]; more: number } {
+  const acc = new Map<string, { attacks: number; bans: number; last: number | null; scen: Map<string, CountView>; cc: Map<string, CountView> }>()
+  for (const a of alerts) {
+    const host = alertHost(a)
+    const e = acc.get(host) ?? { attacks: 0, bans: 0, last: null, scen: new Map(), cc: new Map() }
+    e.attacks++
+    for (const d of Array.isArray(a?.decisions) ? a.decisions : []) if ((goSeconds(d?.duration) ?? 0) > 0 && !COMMUNITY.has(String(d?.origin)) && !(a?.simulated === true || d?.simulated === true)) e.bans++
+    const t = timeOf(a); if (Number.isFinite(t) && now - t < 86_400_000) e.last = Math.max(e.last ?? t, t)
+    if (a?.scenario) bump(e.scen, String(a.scenario), scenarioLabel(String(a.scenario)))
+    const cn = String(a?.source?.cn ?? '').toUpperCase(); if (/^[A-Z]{2}$/.test(cn)) bump(e.cc, cn, countryName(cn))
+    acc.set(host, e)
+  }
+  const all = [...acc].map(([host, e]): HostView => ({ host, name: host || UNKNOWN_HOST, attacks24h: e.attacks, bans: e.bans, top: top3(e.scen)[0] ?? null, lastAttack: e.last === null ? null : new Date(e.last).toISOString(), countries: top3(e.cc) }))
+    .sort((a, b) => b.attacks24h - a.attacks24h || a.name.localeCompare(b.name))
+  return { hosts: all.slice(0, MAX_HOSTS_SHOWN), more: Math.max(0, all.length - MAX_HOSTS_SHOWN) }
+}
+
 /** Every machine seen in `week` (alerts of the last 7 days), every mapped machine, and the local one, each with its numbers. */
-export function deriveSites(i: { week: any[]; blocks: BlockView[]; now: number; labels: Map<string, SiteLabel>; localGuest?: string | null }): SiteView[] {
+export function deriveSites(i: { week: any[]; /** The bounded last-24-hours read, with events; the per-website numbers come from it (else from `week`). */ recent?: any[]; blocks: BlockView[]; now: number; labels: Map<string, SiteLabel>; localGuest?: string | null }): SiteView[] {
   const ids = new Set<string>()
   for (const a of i.week) { const m = String(a?.machine_id ?? '').trim(); if (MACHINE_ID.test(m)) ids.add(m) }
   for (const k of i.labels.keys()) ids.add(k)
@@ -162,6 +217,7 @@ export function deriveSites(i: { week: any[]; blocks: BlockView[]; now: number; 
     const tally = new Map<string, CountView>()
     for (const a of day) { const k = String(a?.scenario ?? ''); if (!k) continue; const e = tally.get(k) ?? { key: k, label: scenarioLabel(k), count: 0 }; e.count++; tally.set(k, e) }
     const l = i.labels.get(machine)
+    const hs = hostStats((i.recent ?? day).filter(a => String(a?.machine_id ?? '').trim() === machine), i.now)
     const method = l?.method || null
     const quiet = newest === null || i.now - newest >= QUIET_AFTER_MS
     const isLocal = machine === local
@@ -172,8 +228,16 @@ export function deriveSites(i: { week: any[]; blocks: BlockView[]; now: number; 
       bans: i.blocks.filter(b => b.machine === machine && !b.simulated).length,
       wouldBan: i.blocks.filter(b => b.machine === machine && b.simulated).length,
       scenarios: [...tally.values()].sort((a, b) => b.count - a.count).slice(0, 3),
+      hosts: hs.hosts, hostsMore: hs.more, labelHosts: l?.hosts ?? [], seenAtProxy: null,
     }
   })
+  // "Seen at the proxy": what OTHER machines saw aimed at a site's saved hostnames. Exact names only, never guessed.
+  for (const v of views) {
+    if (v.labelHosts.length === 0) continue
+    let n = 0
+    for (const o of views) if (o.machine !== v.machine) for (const h of o.hosts) if (h.host && v.labelHosts.includes(h.host)) n += h.attacks24h
+    v.seenAtProxy = n > 0 ? n : null
+  }
   return views.sort((a, b) => Number(b.local) - Number(a.local) || b.attacks24h - a.attacks24h || a.name.localeCompare(b.name))
 }
 
@@ -198,7 +262,8 @@ async function blocklistSize(c: LapiClient, now: number): Promise<number | null>
 export async function readOverview(c: LapiClient, opts: { allowlist: boolean; now?: () => number; localGuest?: string | null; sites?: string | null } = { allowlist: false }): Promise<Overview> {
   const now = (opts.now ?? Date.now)()
   const [local, manual, weekRaw] = await Promise.all([
-    c.get('/v1/alerts?origin=crowdsec&since=24h&limit=500', 30_000),
+    // The last day, newest first, capped at 500. Each alert comes with its events and their meta (the website is in there).
+    c.get(`/v1/alerts?origin=crowdsec&since=24h&limit=${ALERT_LIMIT}`, 30_000, 32 * 1024 * 1024),
     c.get('/v1/alerts?origin=cscli&has_active_decision=true&limit=200', 30_000),
     // Only used to tell a quiet site from one that is down: if it cannot be read, the last day stands in.
     c.get('/v1/alerts?origin=crowdsec&since=168h&limit=1000', 30_000).catch(() => null),
@@ -210,7 +275,7 @@ export async function readOverview(c: LapiClient, opts: { allowlist: boolean; no
   const all: AttackView[] = alerts.map(a => {
     const cn = String(a?.source?.cn ?? '').toUpperCase()
     return {
-      id: Number(a?.id) || 0, machine: String(a?.machine_id ?? '').trim(), at: String(a?.start_at ?? a?.created_at ?? ''), ip: ipOf(a), country: /^[A-Z]{2}$/.test(cn) ? cn : '', countryName: countryName(cn),
+      id: Number(a?.id) || 0, machine: String(a?.machine_id ?? '').trim(), host: alertHost(a), at: String(a?.start_at ?? a?.created_at ?? ''), ip: ipOf(a), country: /^[A-Z]{2}$/.test(cn) ? cn : '', countryName: countryName(cn),
       network: a?.source?.as_name ? String(a.source.as_name).slice(0, 60) : null,
       scenario: String(a?.scenario ?? ''), label: scenarioLabel(String(a?.scenario ?? '')), events: Number(a?.events_count) || 0,
       blocked: (Array.isArray(a?.decisions) ? a.decisions : []).some((d: any) => (goSeconds(d?.duration) ?? 0) > 0),
@@ -252,7 +317,7 @@ export async function readOverview(c: LapiClient, opts: { allowlist: boolean; no
     feed, blocks: blocks.slice(0, 100),
     countries: tally(a => a.country, a => a.countryName),
     scenarios: tally(a => a.scenario, a => a.label),
-    sites: deriveSites({ week: Array.isArray(weekRaw) ? weekRaw : alerts, blocks, now, labels: parseSiteLabels(opts.sites), localGuest: opts.localGuest }),
+    sites: deriveSites({ week: Array.isArray(weekRaw) ? weekRaw : alerts, recent: alerts, blocks, now, labels: parseSiteLabels(opts.sites), localGuest: opts.localGuest }),
     hourly, problems, actions: { allowlist: opts.allowlist },
   }
 }
