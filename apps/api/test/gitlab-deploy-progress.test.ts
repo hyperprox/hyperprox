@@ -19,6 +19,21 @@ test('reads apt package counts and keeps a 20-line log without the token', () =>
     assert.ok(!job.log.join('\n').includes('glrt-'))
     assert.equal(recomputePercent(job), 68)
   })
+test('the stage only moves forward: late apt lines after "Registering with GitLab" do not bring the apt stage back', () => {
+    const job: any = { status: 'running', steps: DEPLOY_STEPS.map(s => ({ ...s, status: 'pending' })), log: [], percent: 0, stage: null, startedAt: Date.now() }
+    job.steps.find((s: any) => s.id === 'install').status = 'running'
+    const read = makeOutputReader(job, 'install', () => 'glrt-abcdefgh12345')
+    const s = () => job.steps.find((x: any) => x.id === 'install')
+    read('::total:: 3\nSetting up a (1) ...\nSetting up b (1) ...\n::stage:: Registering with GitLab\n')
+    assert.equal(s().stage, 'Registering with GitLab')
+    read('Setting up c (1) ...\n')
+    assert.equal(s().stage, 'Registering with GitLab')
+    assert.equal(job.stage, 'Registering with GitLab')
+    assert.deepEqual(s().sub, { done: 3, total: 3 })
+    read('::stage:: Checking the runner\nSetting up d (1) ...\n')
+    assert.equal(s().stage, 'Checking the runner')
+    assert.equal(job.log.filter((l: string) => l.startsWith('Setting up')).length, 4)
+  })
 test('redacts token-shaped text', () => { assert.equal(redact('x glrt-abcdefghij y'), 'x [token] y') })
 test('a create refused on feature flags fails the step by name, shows it, and nothing stays pending', async () => {
     const d: DeployDeps = {

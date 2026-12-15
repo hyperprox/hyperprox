@@ -122,16 +122,19 @@ export function makeOutputReader(job: DeployJob, stepId: string, secret: () => s
   let buf = ''
   let total = 0
   let setUp = 0
+  // Output from apt can reach us after the script has moved on (dpkg writes to a pipe in blocks), so a late
+  // "Setting up" line must not pull the stage back. Once a later stage is shown, apt lines only feed the count and log.
+  let passedApt = false
   const line = (raw: string) => {
     const l = redact(raw.replace(/\r/g, '').trimEnd(), secret())
     if (!l.trim()) return
     const s = job.steps.find(x => x.id === stepId)!
     const st = /^::stage::\s*(.+)$/.exec(l)
-    if (st) { s.stage = st[1]; job.stage = st[1]; return }
+    if (st) { if (total > 0) passedApt = true; s.stage = st[1]; job.stage = st[1]; return }
     const t = /^::total::\s*(\d+)$/.exec(l)
     if (t) { total = Number(t[1]); if (total > 0) { s.sub = { done: 0, total }; s.stage = `apt: installing ${total} packages`; job.stage = s.stage }; return }
     const m = /^Setting up (\S+)/.exec(l)
-    if (m && total > 0) { setUp = Math.min(total, setUp + 1); s.sub = { done: setUp, total }; s.stage = `apt: installing ${m[1].replace(/:.*$/, '')} (${setUp} of ${total} packages)`; job.stage = s.stage }
+    if (m && total > 0) { setUp = Math.min(total, setUp + 1); s.sub = { done: setUp, total }; if (!passedApt) { s.stage = `apt: installing ${m[1].replace(/:.*$/, '')} (${setUp} of ${total} packages)`; job.stage = s.stage } }
     job.log.push(l)
     if (job.log.length > LOG_LINES) job.log.splice(0, job.log.length - LOG_LINES)
     job.percent = recomputePercent(job)

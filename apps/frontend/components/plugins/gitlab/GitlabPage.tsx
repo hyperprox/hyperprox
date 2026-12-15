@@ -335,7 +335,11 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
       const r = await apiJson<{ data: DeployJob }>(`${API}/deploy/jobs/${jobId.current}`)
       if (off) return
       if (!r.ok) { setPollErr(r.error ?? 'The deploy status could not be read. HyperProx may have restarted, which ends a running deploy.'); return }
-      setPollErr(null); setJob(r.body!.data); if (r.body!.data.status === 'done') onDone()
+      const next = r.body!.data
+      setPollErr(null)
+      // A slow reply that lands after a newer one must not draw an older picture.
+      setJob(prev => (prev && prev.id === next.id && prev.status === 'running' && next.status === 'running' && (next.elapsedSec ?? 0) < (prev.elapsedSec ?? 0) ? prev : next))
+      if (next.status === 'done') onDone()
     }
     void poll()
     const t = setInterval(() => void poll(), 2000)
@@ -362,7 +366,7 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
   }
   const titles = ['', '1. Pick a cluster', '2. Pick a node', '3. Review and confirm', '4. Deploying']
   return (
-    <div className={s.modal} role="dialog" aria-label="Deploy a new runner"><div className={s.panel}>
+    <div className={s.modal} role="dialog" aria-label="Deploy a new runner"><div className={`${s.panel} ${step === 4 ? s.fixedH : ""}`}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><div><div className={s.lbl}>Deploy a new runner</div><h2 className={s.h2} style={{ marginTop: 6 }}>{titles[step]}</h2></div><button type="button" className={`${s.btn} ${s.sm}`} onClick={onClose}>Close</button></div>
       <div className={s.steps} aria-hidden="true">{[1, 2, 3, 4].map(i => <span key={i} className={i <= step ? s.d : ''} />)}</div>
       {err && <Notice kind="error">{err}</Notice>}
@@ -399,14 +403,14 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
         {!opts.actionsAllowed && <Notice kind="info">Actions are off. Turn on &quot;Allow actions&quot; in the plug-in settings to deploy.</Notice>}
         <div className={s.row}><button type="button" className={s.btn} onClick={() => setStep(2)}>Back</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!name || !opts.actionsAllowed} onClick={() => void start()}>Confirm</button></div>
       </>}
-      {step === 4 && job && <>
+      {step === 4 && job && <div className={s.deploy}>
         <StepProgress data={job} />
         {pollErr && <Notice kind="error">{pollErr}</Notice>}
         {job.status === 'done' && <Notice kind="info">The runner is online. It appears on the map within a few seconds.</Notice>}
         {job.status === 'failed' && <Notice kind="error">{job.error ?? 'The deploy failed.'} {job.rolledBack ? 'What it made was removed.' : 'Nothing was made.'}</Notice>}
         {job.status === 'running' && <BusyNote>Deploying… this takes a few minutes.</BusyNote>}
         <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>{job.status === 'running' ? 'Hide' : 'Close'}</button></div>
-      </>}
+      </div>}
     </div></div>
   )
 }
