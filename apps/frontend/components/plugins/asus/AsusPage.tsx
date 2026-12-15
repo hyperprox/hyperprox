@@ -127,9 +127,8 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
     const r = await apiJson<{ data: { id: string; name: string } }>(`${API}/instances/${n.id}/mesh/${m.key}/adopt`, 'POST', {}, IN_PAGE)
     setAdding(null)
     if (!r.ok) { setMeshNote({ text: r.error ?? 'That did not work.', ok: false }); return }
-    setMeshNote({ text: `${r.body!.data.name} is now managed. Press Details on it for its load, uptime and reboot.`, ok: true })
     onRenamed?.()
-    void load(true)
+    onOpen?.(r.body!.data.id)
   }
   const admin = atLeast(role, 'admin')
   const operator = atLeast(role, 'operator')

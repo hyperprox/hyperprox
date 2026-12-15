@@ -276,7 +276,6 @@ export function meshProblem(n: MeshNode): { text: string; hint: string } | null 
   if (n.main) return null
   if (!n.online) return { text: 'offline', hint: 'Check its power and cable, then give it a minute to rejoin.' }
   if (n.backhaul && n.backhaul !== 'wired' && n.rssi !== null && n.rssi <= WEAK_DBM) return { text: 'weak link', hint: 'Move it closer to the main unit or give it a wired link.' }
-  if (n.update) return { text: 'update waiting', hint: 'Install the firmware from the unit’s own page (Administration → Firmware Upgrade).' }
   return null
 }
 
@@ -309,10 +308,15 @@ function MeshCard({ n, act, tier }: { n: MeshNode; act?: MeshActions; tier?: boo
       <span className={a.row}><span>firmware</span><b title={n.firmware ?? undefined}>{n.firmware ?? '—'}{n.update && <span className={a.chip} title={`Newer firmware: ${n.update}`}>update available</span>}</b></span>
       {n.ip ? <MeshRow label="address" value={n.ip} mono /> : n.finding ? <MeshRow label="address" value="finding…" /> : null}
       <span className={a.clients}><b>{n.clients}</b><span>client{n.clients === 1 ? '' : 's'}</span></span>
-      {problem && <span className={a.meshProblem}><b>{problem.text}</b> {problem.hint}</span>}
-      {act && !n.main && mine && <button type="button" className={a.meshBtn} title="Load, uptime and reboot" onClick={() => act.onOpen(mine)}>Details</button>}
-      {act && !n.main && !mine && act.canAdd && n.ip && (
-        <button type="button" className={a.meshBtn} disabled={act.busyKey === n.key} onClick={() => act.onAdopt(n)}>{act.busyKey === n.key ? 'Adding…' : 'Manage this node'}</button>
+      {problem && <span className={a.meshProblem} title={problem.hint}><b>{problem.text}</b></span>}
+      {act && !n.main && (
+        <span className={a.meshActions}>
+          {mine
+            ? <button type="button" className={a.meshBtn} title="Load, uptime and reboot" onClick={() => act.onOpen(mine)}>Details</button>
+            : <button type="button" className={a.meshBtn} title={act.canAdd && n.ip ? 'Manage this node: load, uptime and reboot' : n.ip ? 'An admin can manage this node' : 'Finding this node’s address'}
+                disabled={!act.canAdd || !n.ip || act.busyKey === n.key} onClick={() => act.onAdopt(n)}>{act.busyKey === n.key ? 'Opening…' : 'Details'}</button>}
+          {n.update && n.ip && <a className={a.meshBtn} href={`http://${n.ip}/Advanced_FirmwareUpgrade_Content.asp`} target="_blank" rel="noopener noreferrer">Open update page</a>}
+        </span>
       )}
     </div>
     </li>

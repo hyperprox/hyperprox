@@ -18,7 +18,7 @@ export function meshMixedFirmware(nodes: Array<{ firmware: string | null; update
 }
 
 /** How many nodes sit side by side in one tier: all of them when they fit, else as even rows as the width allows. */
-export function meshPerTier(count: number, width: number, cardPx = 240): number {
+export function meshPerTier(count: number, width: number, cardPx = 288): number {
   const fit = Math.max(1, Math.floor(width / cardPx))
   if (count <= fit) return Math.max(1, count)
   return Math.ceil(count / Math.ceil(count / fit))
