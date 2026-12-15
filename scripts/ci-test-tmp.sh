@@ -6,6 +6,7 @@
 set -u
 base="${TMPDIR:-/tmp}"
 dir="$(mktemp -d "$base/hpx-test-run-XXXXXX")"
+[ -n "$dir" ] && [ -d "$dir" ] || { echo "could not make a temp directory under $base" >&2; exit 1; }
 chmod 755 "$dir"   # some tests run a command as another user (apt's _apt), which has to reach its scratch folders
 trap 'rm -rf "$dir"' EXIT
 # test-tmp-cleanup.cjs goes in through NODE_OPTIONS so that every node process a test starts removes its own temp folders too.
