@@ -17,7 +17,7 @@ description = "pinned public key checksums and fingerprints in recipe constants"
 condition = "AND"
 regexTarget = "line"
 targetRules = ["generic-api-key"]
-paths = ['''^apps/api/src/lib/(haproxy/recipe|pbs/catalogue|transcode/compose|webproxy/recipes)\.ts$''']
+paths = ['''^apps/api/src/lib/(haproxy/recipe|pbs/catalogue|transcode/compose|webproxy/recipes|crowdsec/install)\.ts$''']
 regexes = ['''[A-Z]+_KEY_(SHA256|FPR)\b''']
 
 # Fake values the tests use to prove that real ones get masked or rejected.
