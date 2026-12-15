@@ -11,6 +11,7 @@ import { ProxmoxClient } from '../lib/proxmox-client'
 import { prometheusBase } from '../lib/service-health'
 import { sendFailure } from '../lib/failure'
 import { livePve } from '../lib/pve-env'
+import { cpuBusyExpr } from '../lib/cpu-busy'
 import { withCephMon } from '../lib/ceph'
 
 // Prometheus listens on 127.0.0.1 only; this used to be HOST_IP, which it no longer answers on.
@@ -149,7 +150,7 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
     try {
       const queries = {
         // CPU busy leaves out iowait (waiting on a disk), the same as the NodeHighCPU alert; iowait is its own figure.
-        cpu:    '100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])))',
+        cpu:    cpuBusyExpr(),
         iowait: '100 * avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m]))',
         memory: '(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100',
         disk:   '(1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100',

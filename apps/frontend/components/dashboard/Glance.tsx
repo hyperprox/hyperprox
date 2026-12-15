@@ -14,6 +14,7 @@ import { Sparkline } from './Viz'
 import { formatBinaryPair } from './summaries'
 import { LEVEL_COLOR, LEVEL_WORD, ageWords, levelOf, type EventRow, type Level, type StorageRow } from '@/lib/dashboard-glance'
 import g from './glance.module.css'
+import { CPU_BUSY_QUERY } from '@/lib/cpu-busy'
 
 /** A link that follows the cluster this page is for: on a remote cluster's dashboard it stays on that cluster. */
 export function useScoped(): (href: string) => string {
@@ -97,7 +98,6 @@ export { LEVEL_WORD }
 
 export interface NodeHistory { cpu: Record<string, number[]>; mem: Record<string, number[]>; minutes: number }
 
-const CPU_Q = '100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])))'
 const MEM_Q = '(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100'
 
 /** Per-node CPU and memory over the last half hour, from Prometheus; null when it does not answer. */
@@ -118,7 +118,7 @@ export function useNodeHistory(minutes = 30): NodeHistory | null {
     }
     const go = async () => {
       try {
-        const [cpu, mem] = await Promise.all([read(CPU_Q), read(MEM_Q)])
+        const [cpu, mem] = await Promise.all([read(CPU_BUSY_QUERY), read(MEM_Q)])
         if (alive) setH({ cpu, mem, minutes })
       } catch { /* the tiles keep their last trend, or show none */ }
     }

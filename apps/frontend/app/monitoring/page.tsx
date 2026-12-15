@@ -1,6 +1,7 @@
 'use client'
 
 import { diskWaitText } from '@/lib/disk-wait'
+import { CPU_BUSY_QUERY } from '@/lib/cpu-busy'
 import { useEffect, useState, useCallback } from 'react'
 import { PluginCards } from '@/components/plugins/PluginCards'
 import { WebsitesPanel, fetchSiteAlerts, siteAlertAsMonitoringAlert } from '@/components/sites/metrics/WebsitesPanel'
@@ -203,7 +204,7 @@ export default function MonitoringPage() {
       const end   = Math.floor(Date.now() / 1000)
       const start = end - 3600
       const res = await fetch(
-        `/api/prometheus/range?q=${encodeURIComponent('100 * (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle"}[5m])) - avg by(node) (rate(node_cpu_seconds_total{mode="iowait"}[5m])))')}&start=${start}&end=${end}&step=60`
+        `/api/prometheus/range?q=${encodeURIComponent(CPU_BUSY_QUERY)}&start=${start}&end=${end}&step=60`
       )
       const json = await res.json()
       if (!json.success) return
