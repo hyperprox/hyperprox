@@ -52,7 +52,7 @@ interface Job {
   /** This install created its container (so a failed one can be cleaned up), and whether that was done. */
   created?: boolean; removed?: boolean
   /** Cancel was asked for, and how it ended; the roll-back's steps and plain summary. */
-  retry?: { step: string } | null; cancelRequested?: boolean; cancelled?: boolean; settling?: boolean; rollback?: RollbackView
+  retry?: { step: string } | null; site?: { id: string; name: string } | null; cancelRequested?: boolean; cancelled?: boolean; settling?: boolean; rollback?: RollbackView
   ledger?: unknown; vaultItem?: unknown
   adminCredential?: { user: string; password: string; savedInVault: boolean }
   /** An Arr Stack's apps, each at its own address. */
@@ -92,7 +92,7 @@ export default function CataloguePage() {
   const [seerrJobs, setSeerrJobs] = useState<Array<{ jobId: string; vmid?: number; node?: string; ip?: string }>>([])
   const [finishing, setFinishing] = useState<string | null>(null)
   // Installs that failed or were cut off by a restart and left a container behind, from earlier sessions too.
-  const [leftovers, setLeftovers] = useState<Array<{ jobId: string; recipeId: string; status: string; vmid?: number; node?: string; error?: string; retry?: { step: string } | null }>>([])
+  const [leftovers, setLeftovers] = useState<Array<{ jobId: string; recipeId: string; status: string; vmid?: number; node?: string; error?: string; retry?: { step: string } | null; site?: { id: string; name: string } | null }>>([])
 
   // Node login form
   const [running,  setRunning]  = useState<Record<string, Running[]> | null>(null)
@@ -160,6 +160,17 @@ export default function CataloguePage() {
     if (!r.ok) return setNotice(r.error ?? 'The roll-back could not start.')
     const res = await fetch(`/api/catalogue/jobs/${target.jobId}`).then(x => x.json()).catch(() => null)
     if (res?.success) setJob(res.data); else if (job?.jobId === target.jobId) setJob({ ...job, rollback: r.body!.data.rollback })
+    setLeftovers(l => l.filter(x => x.jobId !== target.jobId))
+  }
+
+  // A run whose container became a website is cleared from the list: the run's record only, no container, DNS or proxy.
+  const dismissRun = async (target: { jobId: string; site?: { name: string } | null }) => {
+    if (!window.confirm(`Clear this run from the list? "${target.site?.name ?? 'The website'}" is live and is not touched: no container, DNS record, proxy host or certificate is changed.`)) return
+    setCleaning(true); setNotice(null)
+    const r = await apiJson<{ data: { detail: string } }>(`/api/catalogue/wizard/jobs/${target.jobId}/dismiss`, 'POST')
+    setCleaning(false)
+    if (!r.ok) return setNotice(r.error ?? 'The run could not be dismissed.')
+    setNotice(r.body!.data.detail)
     setLeftovers(l => l.filter(x => x.jobId !== target.jobId))
   }
 
@@ -377,7 +388,7 @@ export default function CataloguePage() {
             <div className={styles.callout} role="status" style={{ marginBottom: 12 }}>Cancelling: it finishes the step it is on, then everything this install made is rolled back.</div>
           )}
           {job.rollback && <RollbackSteps rollback={job.rollback} />}
-          {installActions(job).canRollBack && (
+          {installActions(job).canRollBack && !job.site && (
             <div className={styles.row} style={{ gap: 12, marginBottom: 12 }}>
               {job.retry && <button onClick={() => void retryRun(job)} disabled={cleaning} className={styles.btn}>Retry from this step</button>}
               <button onClick={() => void rollBack(job)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
@@ -436,12 +447,19 @@ export default function CataloguePage() {
                   <b>CT {l.vmid} · {l.node}</b>
                   <small>{recipes.find(r => r.id === l.recipeId)?.name ?? l.recipeId} · {l.status === 'interrupted' ? 'interrupted by a restart' : 'failed'}{l.error ? ` - ${l.error}` : ''}</small>
                 </div>
+                {l.site ? (
+                  <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    <Pill tone="good">now a website</Pill>
+                    <button onClick={() => void dismissRun(l)} disabled={cleaning} className={styles.btn}>Dismiss</button>
+                  </span>
+                ) : (
                 <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>
                   {l.retry && <button onClick={() => void retryRun(l)} disabled={cleaning} className={styles.btn}>Retry from this step</button>}
                   <button onClick={() => void rollBack(l)} disabled={cleaning} className={`${styles.btn} ${styles.btnDanger}`}>
                     Roll back CT {l.vmid}
                   </button>
                 </span>
+                )}
               </li>
             ))}
           </ul>

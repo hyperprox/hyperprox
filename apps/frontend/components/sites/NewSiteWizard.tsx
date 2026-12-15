@@ -51,7 +51,7 @@ interface Identity {
 interface Preview { previewId: string; plan: any; checks: string[]; warnings: string[] }
 interface Job {
   jobId: string; status: string; steps: Array<{ id: string; label: string; status: string; detail?: string }>
-  error?: string; url?: string; vmid?: number; node?: string; created?: boolean; removed?: boolean; retry?: { step: string } | null; siteId?: string
+  error?: string; url?: string; vmid?: number; node?: string; created?: boolean; removed?: boolean; retry?: { step: string } | null; site?: { id: string; name: string } | null; siteId?: string
   adminCredential?: { user: string; password: string }
 }
 
@@ -591,12 +591,12 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
               {(job.status === 'failed' || job.status === 'interrupted') && (
                 <div className={styles.card} style={{ borderColor: 'var(--crit)' }}>
                   <p style={{ margin: '0 0 8px', color: 'var(--crit-soft)' }}>{job.error}</p>
-                  {job.retry && (
+                  {job.retry && !job.site && (
                     <button type="button" className={styles.btn} disabled={busy} onClick={() => void retry()} style={{ marginRight: 8 }}>
                       Retry from this step
                     </button>
                   )}
-                  {job.created && !job.removed && (
+                  {job.created && !job.removed && !job.site && (
                     <button type="button" className={`${styles.btn} ${styles.btnDanger}`} disabled={busy} onClick={() => void cleanup()}>
                       Remove what this run made
                     </button>

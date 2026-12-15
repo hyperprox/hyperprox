@@ -85,7 +85,7 @@ import { checkChoices, planStandard, type PlanItem, type StandardChoices } from 
 import { runStandardSteps, standardSteps, type StepLike } from './catalogue-standard/steps'
 import type { FixDeps as StandardFixDeps } from './catalogue-standard/fix'
 import {
-  planPublish, runPublish, cleanupPublish, recordSite, realPublishDeps, PUBLISH_STEPS, publishDns, publishAfterInstall, publishCheck,
+  planPublish, runPublish, cleanupPublish, recordSite, listSites, realPublishDeps, PUBLISH_STEPS, publishDns, publishAfterInstall, publishCheck,
   type PublishDeps, type PublishPlan, type PublishLedger, type PublishInput,
 } from './sites'
 
@@ -177,6 +177,8 @@ export interface InstallJob {
   siteId?: string
   /** The container's hostname, as planned. */
   hostname?: string
+  /** Set when the run was dismissed because its container is now a website: the record is hidden, nothing else is touched. */
+  dismissed?: boolean
   /** The Catalogue standard's optional steps as the plan showed them, kept so a retry runs them too. */
   standard?: StandardChoices
   /** A NAS datastore this job mounted on the container's node (Proxmox Backup Server); clean-up unmounts it. */
@@ -2185,7 +2187,7 @@ export async function restoreWizardState(now = Date.now()): Promise<{ interrupte
 /** The caller's installs that left a container behind and can be cleaned up: failed or interrupted, not removed. */
 export function cleanupCandidates(owner: string): InstallJob[] {
   if (!owner) return []
-  return [...JOBS.values()].filter(j => j.owner === owner && (j.status === 'failed' || j.status === 'interrupted') && j.created && !j.removed)
+  return [...JOBS.values()].filter(j => j.owner === owner && (j.status === 'failed' || j.status === 'interrupted') && j.created && !j.removed && !j.dismissed)
     .sort((a, b) => b.startedAt - a.startedAt)
 }
 
@@ -2235,10 +2237,20 @@ export async function removeFailedInstall(jobId: string, owner: string, over: Pa
  * Whether the guest this job made is still there, and whether it may be removed: true when it is this job's own
  * (right node and type, carrying this job's mark, not under HA), false when it is already gone. Anything else throws.
  */
+/** The website this run's container is now tracked as (added or installed), if any. */
+export async function siteOfJob(job: Pick<InstallJob, 'vmid' | 'node'>): Promise<{ id: string; name: string } | null> {
+  if (!job.vmid || !job.node) return null
+  const s = (await listSites()).find(x => x.vmid === job.vmid && x.node === job.node)
+  return s ? { id: s.id, name: s.name } : null
+}
+
 async function checkJobGuest(job: InstallJob, deps: WizardDeps): Promise<boolean> {
   const enc = encodeURIComponent
   const isVm = job.guest === 'vm'
   const kind = isVm ? 'VM' : 'CT'
+  // Before anything else, and whatever the mark says: a container that is a website now is never rolled back or carried on.
+  const site = await siteOfJob(job)
+  if (site) throw new WizardRefusal(`${kind} ${job.vmid} is now the website "${site.name}", so this run can no longer remove or continue it. Dismiss the run instead; that touches nothing else.`, 'changed')
   const base = `/nodes/${enc(job.node!)}/${isVm ? 'qemu' : 'lxc'}/${job.vmid}`
   // A create whose task failed is usually rolled back by Proxmox itself; then there is nothing to remove.
   const listed = await deps.client.fetchStrict<any[]>('/cluster/resources?type=vm')
@@ -2427,6 +2439,22 @@ export async function retryInstall(jobId: string, owner: string, over: Partial<W
   return `Carrying on from "${first?.label ?? 'the failed step'}". What was already made is kept.`
 }
 
+/**
+ * Clear a run whose container is now a website from the half-installed list. Only the run's record is hidden: no
+ * container, DNS record, proxy host, certificate or vault item is touched. Refused for a run whose container is not a website
+ * (that one is rolled back instead).
+ */
+export async function dismissInstall(jobId: string, owner: string): Promise<string> {
+  const job = JOBS.get(jobId)
+  if (!job || !owner || job.owner !== owner) throw new WizardRefusal('No such install job.', 'not-found')
+  if (job.status === 'running') throw new WizardRefusal('This install is still running.', 'changed')
+  const site = await siteOfJob(job)
+  if (!site) throw new WizardRefusal('Its container is not a website, so the run is rolled back instead of dismissed.', 'changed')
+  job.dismissed = true
+  await persistJob(job).catch(e => persistFailed(job, e))
+  return `Dismissed. "${site.name}" and everything it uses were left as they are.`
+}
+
 /** Ask a running install to stop at its next safe point and roll back. Returns what the page should say now. */
 export async function cancelInstall(jobId: string, owner: string): Promise<string> {
   const job = JOBS.get(jobId)
@@ -2447,6 +2475,8 @@ export async function startRollback(jobId: string, owner: string, over: Partial<
   if (job.status !== 'failed' && job.status !== 'interrupted') throw new WizardRefusal('Only a failed, cancelled or interrupted install can be rolled back.', 'changed')
   if (job.removed || job.rollback?.status === 'done') throw new WizardRefusal('This install was already rolled back.', 'used')
   if (job.rollback?.status === 'running') throw new WizardRefusal('A roll-back is already running.', 'used')
+  const tracked = await siteOfJob(job)
+  if (tracked) throw new WizardRefusal(`${job.guest === 'vm' ? 'VM' : 'CT'} ${job.vmid} is now the website "${tracked.name}", so this run cannot be rolled back. Dismiss the run instead; that touches nothing else.`, 'changed')
   // rollBackJob puts job.rollback in place before its first await, so the page can read it at once.
   void rollBackJob(job, deps).catch(e => { job.rollback = { status: 'failed', steps: job.rollback?.steps ?? [], left: [e?.message ?? String(e)], summary: `The roll-back stopped: ${e?.message ?? e}. Retry to finish it.` } })
   return job.rollback!

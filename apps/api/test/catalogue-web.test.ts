@@ -1,18 +1,20 @@
 // Web hosting: the Static site and WordPress recipes, their scripts, the website publish plan and run, the
 // clean-up that removes only what a run made, and the one-time WordPress admin sign-in.
-import { test } from "node:test"
+import { test, beforeEach } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import {
   CATALOGUE, CATEGORY_LABELS, findRecipe, checkOptions, healthProblem, wizardRecipes,
   STATIC_SITE_SCRIPT, WORDPRESS_SCRIPT, WP_LOGIN_MU_PLUGIN,
 } from "../src/lib/catalogue"
+// Sites are kept in one shared store and these tests reuse container 102: each starts with none.
+beforeEach(async () => { for (const x of await listSites()) await forgetSite(x.id) })
 import { installScript, manualCommands } from "../src/lib/install-script"
 import {
-  planPublish, runPublish, cleanupPublish, makeAdminLogin, listSites, ADMIN_LINK_TTL_S,
+  planPublish, runPublish, cleanupPublish, makeAdminLogin, listSites, recordSite, forgetSite, ADMIN_LINK_TTL_S,
   type PublishDeps, type PublishLedger, type DnsLike,
 } from "../src/lib/sites"
-import { previewInstall, applyPreview, removeFailedInstall, retryInstall } from "../src/lib/catalogue-installer"
+import { previewInstall, applyPreview, removeFailedInstall, retryInstall, startRollback, dismissInstall, cleanupCandidates, siteOfJob } from "../src/lib/catalogue-installer"
 import { answerProblem, findRecipe } from "../src/lib/catalogue"
 import { createServer } from "node:http"
 import { requiredRole, needsReconfirm } from "../src/lib/roles"
@@ -495,4 +497,62 @@ test("a failed check offers a retry that carries on at that step and does not re
   assert.ok(again.steps.every(s => s.status === "done"), JSON.stringify(again.steps))
   assert.equal(f.deletes.length, 0)
   await assert.rejects(retryInstall(job.jobId, "a@example.com", d), (e: any) => e.code === "changed")
+})
+
+// ── A failed run whose container became a website ───────────────────────────
+
+async function failedRunThenAdopted() {
+  const f = new FakePve(), p = publishDeps()
+  const d = deps(f, { publish: p.d, probe: async () => null })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  assert.equal(job.status, "failed")
+  await recordSite({ id: "adopted-1", recipeId: "adopted-wordpress", name: "live-site", vmid: job.vmid!, node: job.node!, jobId: "adopted", owner: "a@example.com", createdAt: 1 })
+  return { f, p, d, job }
+}
+
+test("a run whose container is a website now: rollback, cleanup and retry are all refused at the API, and nothing is removed", async () => {
+  const { f, p, d, job } = await failedRunThenAdopted()
+  try {
+    assert.deepEqual(await siteOfJob(job), { id: "adopted-1", name: "live-site" })
+    for (const go of [() => startRollback(job.jobId, "a@example.com", d), () => removeFailedInstall(job.jobId, "a@example.com", d), () => retryInstall(job.jobId, "a@example.com", d)]) {
+      await assert.rejects(go(), (e: any) => e.code === "changed" && /now the website "live-site"/.test(e.message))
+    }
+    assert.deepEqual(f.deletes, [])
+    assert.deepEqual(p.dns.deleted, [])
+    assert.equal(p.calls.filter(c => c.startsWith("delete-host")).length, 0)
+    assert.equal(job.rollback, undefined)
+    assert.equal(job.status, "failed")
+  } finally { await forgetSite("adopted-1") }
+})
+
+test("dismiss: clears only the run's record, behind the API's own check, and touches no container, DNS or proxy", async () => {
+  const { f, p, d, job } = await failedRunThenAdopted()
+  try {
+    assert.ok(cleanupCandidates("a@example.com").some(j => j.jobId === job.jobId))
+    assert.match(await dismissInstall(job.jobId, "a@example.com"), /"live-site" and everything it uses were left as they are/)
+    assert.ok(!cleanupCandidates("a@example.com").some(j => j.jobId === job.jobId), "no longer listed")
+    assert.deepEqual(f.deletes, []); assert.deepEqual(p.dns.deleted, [])
+    assert.equal(p.calls.filter(c => c.startsWith("delete-host")).length, 0)
+    await assert.rejects(dismissInstall(job.jobId, "someone@example.com"), (e: any) => e.code === "not-found")
+  } finally { await forgetSite("adopted-1") }
+})
+
+test("dismiss is refused for a run whose container is not a website (it is rolled back instead)", async () => {
+  const f = new FakePve(), p = publishDeps()
+  const d = deps(f, { publish: p.d, probe: async () => null })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  await assert.rejects(dismissInstall(job.jobId, "a@example.com"), (e: any) => e.code === "changed" && /not a website/.test(e.message))
+  assert.ok(cleanupCandidates("a@example.com").some(j => j.jobId === job.jobId))
+})
+
+test("before a rollback the container's mark is re-checked: a container without it is refused and nothing else is removed", async () => {
+  const f = new FakePve(), p = publishDeps()
+  const d = deps(f, { publish: p.d, probe: async () => null })
+  const r = await previewInstall(WP_INPUT(), "a@example.com", d)
+  const job = await settled((await applyPreview(r.preview!.id, "a@example.com", d)).jobId)
+  ;(f as any).configs[job.vmid!] = { ...(f as any).configs[job.vmid!], description: "someone else's guest" }
+  await assert.rejects(removeFailedInstall(job.jobId, "a@example.com", d), (e: any) => /does not carry this install's mark/.test(e.message))
+  assert.deepEqual(f.deletes, []); assert.deepEqual(p.dns.deleted, [])
 })
