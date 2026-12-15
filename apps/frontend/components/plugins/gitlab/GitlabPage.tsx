@@ -168,7 +168,7 @@ function RunnerMap({ o, canFix, act, onDeploy, onOpen }: { o: Overview; canFix: 
             </div>
           </div>
           <div className={s.nodes}>
-            {[...home, ...remote].flatMap(g => g.nodes).map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
+            {home.flatMap(g => g.nodes).map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
             {o.unplaced.length > 0 && (
               <div className={s.tile} data-node="unplaced">
                 <div className={s.th2}><span className={s.nname}>Elsewhere</span><span className={s.lbl}>location not known</span></div>
@@ -176,17 +176,17 @@ function RunnerMap({ o, canFix, act, onDeploy, onOpen }: { o: Overview; canFix: 
                 {o.unplaced.map(r => <RunnerRow key={r.id} r={r} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
               </div>
             )}
+            {remote.map((g: Group) => (
+              <div className={s.remote} key={g.id} data-remote-section={g.id} style={{ gridColumn: '1 / -1' }}>
+                <div className={s.rhead}><h2 className={s.h2} style={{ fontSize: 18 }}>Remote · {g.name}</h2><span className={s.lbl}>outbound only · takes jobs by tag</span>{!g.readable && <span className={`${s.tag} ${s.rm}`}>cluster not readable now</span>}<button type="button" className={`${s.btn} ${s.sm}`} onClick={onDeploy}>+ Add runner</button></div>
+                <div className={s.nodes} style={{ paddingLeft: 0 }}>
+                  {g.nodes.map(n => <NodeCard key={`${n.cluster}/${n.node}`} n={n} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={onOpen} />)}
+                </div>
+              </div>
+            ))}
             {o.clusters.every(g => g.nodes.length === 0) && o.unplaced.length === 0 && <p className={s.sub}>No runners are registered in GitLab yet. Deploy one to get started.</p>}
           </div>
         </div>
-        {remote.map((g: Group) => (
-          <div className={s.remote} key={g.id}>
-            <div className={s.rhead}><h2 className={s.h2} style={{ fontSize: 18 }}>Remote · {g.name}</h2><span className={s.lbl}>outbound only · only jobs marked safe</span>{!g.readable && <span className={`${s.tag} ${s.rm}`}>cluster not readable now</span>}</div>
-            <div className={s.nodes} style={{ paddingLeft: 0 }}>
-              <button type="button" className={s.tile} style={{ borderStyle: 'dashed', color: 'var(--text-muted)', minHeight: 110, cursor: 'pointer' }} onClick={onDeploy}>+ Add runner at {g.name}</button>
-            </div>
-          </div>
-        ))}
       </div>
     </div>
   )

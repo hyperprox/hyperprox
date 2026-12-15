@@ -91,3 +91,13 @@ test('a remote runner: its card is the remote\'s name with its node and guest, t
   const o = { clusters: [{ id: 'cabin', name: 'Cabin Lab', remote: true, readable: true, nodes: [{ ...known, node: 'Cabin Lab', nodeKnown: false, cpu: null, ram: null }] }], unplaced: [] }
   assert.equal(runnerLabel(o, 1, 'x'), 'Cabin Lab')
 })
+
+test('the remote cluster is drawn once, inside its own section with the live runner card and a small Add runner button; no false "only jobs marked safe"', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('../components/plugins/gitlab/GitlabPage.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /only jobs marked safe/)
+  assert.doesNotMatch(src, /\[\.\.\.home, \.\.\.remote\]/)
+  assert.match(src, /data-remote-section/)
+  assert.match(src, /\+ Add runner<\/button>/)
+  const unknown: NodeTile = { cluster: 'cabin', node: 'Cabin Lab', online: true, cpu: null, ram: null, runners: [runner({ where: { cluster: 'cabin', node: null, vmid: null } })], remote: true, clusterName: 'Cabin Lab', nodeKnown: false }
+  assert.deepEqual(cardWords(unknown), { title: 'Cabin Lab', sub: 'node not known' })
+})

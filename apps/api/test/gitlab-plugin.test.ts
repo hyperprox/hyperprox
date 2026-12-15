@@ -415,3 +415,40 @@ test('installScript accepts the routable runner token GitLab 18+ returns (dots)'
   assert.match(installScript({ url: 'http://gitlab.example.lan', token: tok, concurrency: 2, name: 'runner-x' }), /--token 'glrt-FAKE_FOR_TEST\.01\.NOT_REAL'/)
   assert.throws(() => installScript({ url: 'http://gitlab.example.lan', token: "glrt-abc';id;'.01", concurrency: 2, name: 'runner-x' }))
 })
+
+// ── a remote runner is read only through its own cluster's client ───────────
+test("readOne reads the client it is given, so a remote's node and guest never come from the home cluster", async () => {
+  const { readOne } = await import("../src/lib/gitlab/cluster")
+  const asked: string[] = []
+  const client: any = {
+    fetchStrict: async (path: string) => {
+      asked.push(path)
+      if (path === '/nodes') return [{ node: 'cabin-1', status: 'online', maxcpu: 4, cpu: 0.25, maxmem: 8e9, mem: 2e9, maxdisk: 1e11, disk: 1e10 }]
+      if (path.startsWith('/cluster/resources')) return [{ type: 'lxc', vmid: 102, node: 'cabin-1', name: 'cabin-ci', status: 'running' }]
+      if (path.endsWith('/interfaces')) return [{ name: 'eth0', inet: '198.51.100.9/24' }]
+      return []
+    },
+  }
+  const r = await readOne(client)
+  assert.deepEqual(r.nodes.map(n => n.node), ['cabin-1'])
+  assert.deepEqual(r.guests.map(g => [g.vmid, g.node, g.name]), [[102, 'cabin-1', 'cabin-ci']])
+  assert.ok(asked.includes('/nodes'))
+})
+
+test("readClusters: each remote is read inside its own context, and a runner tagged remote lands on that remote's guest only", async () => {
+  const { readClusters } = await import("../src/lib/gitlab/cluster")
+  const ran: string[] = []
+  const rs = await readClusters({
+    list: (() => [{ id: 'home', name: 'Home', kind: 'home' }, { id: 'cabin', name: 'Cabin Lab', kind: 'remote' }]) as any,
+    run: ((id: string, fn: () => unknown) => { ran.push(id); return fn() }) as any,
+    read: (async () => ({ nodes: [], guests: [] })) as any,
+  })
+  assert.deepEqual(ran, ['cabin'])
+  assert.deepEqual(rs.map(x => [x.id, x.remote, x.readable]), [['home', false, true], ['cabin', true, true]])
+  const two: ClusterReading[] = [
+    { id: 'home', name: 'Home', remote: false, readable: true, nodes: [{ node: 'node-a', online: true, cpu: 0.4, ram: 0.5 }], guests: [{ vmid: 130, node: 'node-a', name: 'proxy', addresses: ['192.0.2.30'] }] },
+    { id: 'cabin', name: 'Cabin Lab', remote: true, readable: true, nodes: [{ node: 'cabin-1', online: true, cpu: 0.2, ram: 0.4 }], guests: [{ vmid: 102, node: 'cabin-1', name: 'cabin-ci', addresses: ['198.51.100.9'] }] },
+  ]
+  assert.deepEqual(joinRunner({ name: 'runner on proxy', ip: '198.51.100.9', tags: ['remote-cabin'] }, two), { cluster: 'cabin', node: 'cabin-1', vmid: 102 })
+  assert.deepEqual(joinRunner({ name: 'runner on proxy', ip: '192.0.2.30', tags: ['remote-cabin'] }, two), { cluster: 'cabin', node: null, vmid: null })
+})

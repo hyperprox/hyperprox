@@ -9,12 +9,14 @@
 import { listClusters } from '../clusters/registry'
 import { runInCluster } from '../clusters/context'
 import { wizardView, readLiveAddresses } from '../catalogue-installer'
+import { pveFromEnv } from '../pve-env'
 import type { ClusterReading } from './service'
 
 const frac = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null)
 
-async function readOne(): Promise<Pick<ClusterReading, 'nodes' | 'guests'>> {
-  const { view, deps } = await wizardView()
+/** The wizard's own client is always the home cluster's, so the client of the cluster in context is passed in: a remote is read only through its own. */
+export async function readOne(client: ReturnType<typeof pveFromEnv> = pveFromEnv()): Promise<Pick<ClusterReading, 'nodes' | 'guests'>> {
+  const { view, deps } = await wizardView({ client })
   const live = await readLiveAddresses(deps.client, view.guests)
   return {
     nodes: view.nodes.map(n => ({ node: n.node, online: n.online, cpu: frac(n.cpuLoad), ram: n.memTotalMb ? frac(n.memUsedMb / n.memTotalMb) : null })),
@@ -22,12 +24,13 @@ async function readOne(): Promise<Pick<ClusterReading, 'nodes' | 'guests'>> {
   }
 }
 
-export async function readClusters(): Promise<ClusterReading[]> {
+export async function readClusters(over: { list?: typeof listClusters; run?: typeof runInCluster; read?: typeof readOne } = {}): Promise<ClusterReading[]> {
   const out: ClusterReading[] = []
-  for (const c of listClusters()) {
+  const list = over.list ?? listClusters, run = over.run ?? runInCluster, read = over.read ?? readOne
+  for (const c of list()) {
     const remote = c.kind === 'remote'
     try {
-      const r = remote ? await runInCluster(c.id, readOne) : await readOne()
+      const r = remote ? await run(c.id, () => read()) : await read()
       out.push({ id: c.id, name: c.name, remote, readable: true, ...r })
     } catch {
       out.push({ id: c.id, name: c.name, remote, readable: false, nodes: [], guests: [] })
