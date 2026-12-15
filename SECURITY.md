@@ -9,7 +9,7 @@ Only the latest beta release gets security fixes. If you are on an older beta, u
 Please do not open a public issue for a security problem. Use either:
 
 - **GitHub private vulnerability reporting:** open the repository's **Security** tab and choose **Report a vulnerability**.
-- **E-mail:** info.hyperprox@gmail.com, with "Security" in the subject.
+- **E-mail:** security@hyperprox.dev, with "Security" in the subject.
 
 ## What to include
 
