@@ -352,6 +352,23 @@ test('an HA guest that HA starts on another node after the restart is found ther
   assert.equal(fake.guests[0].node, 'node-b')
 })
 
+test('a listGuests failure while waiting for the restarted guest is retried on the next poll', async () => {
+  const fake = new FakeCluster({
+    nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [] })],
+    guests: [guest(301, 'node-a', { type: 'qemu', config: { agent: 'enabled=1' }, rebootAfterUpgrade: true })],
+  })
+  fake.haSids = ['vm:301']
+  fake.haServices = [{ sid: 'vm:301', node: 'node-a', state: 'started' }]
+  let started = false, thrown = 0
+  fake.inject = (_w, c) => { if (/ha-manager set 'vm:301' --state started/.test(c)) started = true; return undefined }
+  const real = fake.listGuests.bind(fake)
+  fake.listGuests = (async () => { if (started && thrown < 2) { thrown++; throw new Error('pve api blip') } return real() }) as typeof fake.listGuests
+  const { runner, store } = setup(fake, POLICY)
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  assert.equal((await store.getJob(job.id))!.status, 'done', (await store.getJob(job.id))!.pauseReason ?? '')
+  assert.equal(thrown, 2, 'the failures happened and were waited out')
+})
+
 test('cancel while running stops after the current step', async () => {
   const fake = cluster()
   const { runner, store } = setup(fake)
