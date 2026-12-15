@@ -272,6 +272,8 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/self-update\/install$/, () => 'Update HyperProx now? It restarts and you will need to sign in again.'],
   ['POST', /^\/api\/self-update\/rollback$/, () => 'Roll HyperProx back to the previous version? It restarts and you will need to sign in again. The database is not changed.'],
   ['PUT', /^\/api\/self-update\/settings$/, () => 'Save how HyperProx updates itself?'],
+  ['PUT', /^\/api\/settings\/monitoring-history$/, (_m, _p, b) => `Keep ${Number(b?.days) || '?'} days of monitoring history, up to ${Number(b?.maxGb) || '?'} GB? Prometheus restarts, so graphs blink for a few seconds. Anything older than that is deleted by Prometheus and cannot be brought back.`],
+  ['POST', /^\/api\/settings\/monitoring-history\/purge$/, (_m, _p, b) => `Delete monitoring history older than ${Number(b?.days) || '?'} days? Prometheus restarts, so graphs blink for a few seconds, then removes the older data itself. It cannot be brought back.`],
   // ── Guests ──
   ['DELETE', /^\/api\/proxmox\/nodes\/([^/]+)\/(lxc|qemu)\/(\d+)$/, m =>
     `Delete ${guest(m[2], m[3])} on ${m[1]}? Its disks are destroyed. This cannot be undone.`],

@@ -735,6 +735,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   }
   if (m === 'POST' && (p === '/api/self-update/install' || p === '/api/self-update/rollback')) return true
   if (m === 'PUT' && p === '/api/self-update/settings') return true
+  if ((m === 'PUT' && p === '/api/settings/monitoring-history') || (m === 'POST' && p === '/api/settings/monitoring-history/purge')) return true
   return false
 }
 

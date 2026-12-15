@@ -68,6 +68,7 @@ const AREAS: Array<{ href: string; label: string; icon: string; sub: string }> =
   { href: '/settings/balance',         label: 'Load balancing & quiet windows', icon: 'check', sub: 'What a balancing plan evens out, and when guests may be moved: outside backups and your busy hours. Bandwidth for moves.' },
   { href: '/settings/naming',          label: 'Naming & addresses', icon: 'network', sub: 'The network, address range, ID scheme and DHCP policy for new guests.' },
   { href: '/catalogue/settings',       label: 'Container ID rule', icon: 'plugin', sub: 'The older ID pattern, used only until Naming & addresses is saved. This tile goes away once it is.' },
+  { href: '/settings/monitoring-history', label: 'Monitoring history', icon: 'check', sub: 'How much chart data Prometheus keeps (14 to 180 days, and a size limit), what it uses now, and a purge.' },
   { href: '/settings/audit',           label: 'Audit log',       icon: 'check',  sub: 'Who did what and when: the last 200 recorded actions. Read-only.' },
   { href: '/updates#hyperprox',        label: 'HyperProx updates', icon: 'check', sub: 'This version, the update channel, and installing a newer HyperProx.' },
 ]

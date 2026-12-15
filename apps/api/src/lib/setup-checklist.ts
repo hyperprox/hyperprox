@@ -154,13 +154,13 @@ export function productionChecklistDeps(): ChecklistDeps {
 
 // ── .env (plain settings only) ───────────────────────────────────────────────
 
-function envGet(file: string, key: string): string | undefined {
+export function envGet(file: string, key: string): string | undefined {
   try {
     const m = new RegExp(`^${key}=['"]?([^'"\\n]*)`, 'm').exec(fs.readFileSync(file, 'utf8'))
     return m?.[1]
   } catch { return undefined }
 }
-function envSet(file: string, key: string, value: string): void {
+export function envSet(file: string, key: string, value: string): void {
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
   const line = `${key}=${value}`
   const next = new RegExp(`^${key}=.*$`, 'm').test(text) ? text.replace(new RegExp(`^${key}=.*$`, 'm'), line) : `${text.replace(/\n?$/, '\n')}${line}\n`
