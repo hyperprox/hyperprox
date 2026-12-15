@@ -53,6 +53,7 @@ import { setGpuPortability } from '../lib/ha'
 import { ClusterHistoryStore } from '../lib/clusters/history'
 import { notAvailableVpn } from '../lib/guest-config/vpn'
 import { currentRemote } from '../lib/clusters/context'
+import { taskEvents, auditEvents, configEvents, mergeTimeline, pageTimeline, type AuditLike, type TimelineEvent } from '../lib/guest-config/timeline'
 
 let shared: GuestConfigService | null = null
 export function guestConfigService(db: PrismaClient): GuestConfigService {
@@ -84,7 +85,14 @@ export interface GuestConfigRouteDeps {
   service: GuestConfigService
   whoami(): string
   isAdmin(): boolean
+  /** HyperProx's own audit rows that name this guest (newest first). Absent: none are shown. */
+  auditRows?(g: GuestId): Promise<AuditLike[]>
 }
+
+/** The merged timeline is cached for a moment per guest, so an open drawer is one read however often it is asked. */
+const TIMELINE_TTL_MS = 30_000
+const timelineCache = new Map<string, { at: number; events: TimelineEvent[] }>()
+
 
 const STATUS: Record<GuestConfigRefusal['code'], number> = { 'not-found': 404, expired: 410, used: 409, changed: 409, 'not-quorate': 503, refused: 422, confirm: 428, forbidden: 401 }
 
@@ -122,6 +130,10 @@ export function buildGuestConfigRoutes(deps: () => GuestConfigRouteDeps): Fastif
 
     fastify.get('/overview', async (_req, reply) => {
       try { return { success: true, data: await deps().service.overview() } } catch (e) { return fail(reply, e) }
+    })
+
+    fastify.get<G>('/guests/:node/:type/:vmid/net', async (req, reply) => {
+      try { return { success: true, data: await deps().service.netHistory(guestOf(req.params)) } } catch (e) { return fail(reply, e) }
     })
 
     fastify.get<{ Params: { node: string }; Querystring: { refresh?: string } }>('/nodes/:node/devices', async (req, reply) => {
@@ -170,6 +182,37 @@ export function buildGuestConfigRoutes(deps: () => GuestConfigRouteDeps): Fastif
           changes: admin ? r.changes : r.changes.map(changeForViewer),
           problems: admin ? r.problems : r.problems.map(x => changeForViewer({ key: '', words: x }).words),
         })) }
+      } catch (e) { return fail(reply, e) }
+    })
+
+    fastify.get<G & { Querystring: { before?: string; limit?: string } }>('/guests/:node/:type/:vmid/timeline', async (req, reply) => {
+      try {
+        const g = guestOf(req.params)
+        const d = deps(); const admin = d.isAdmin()
+        const remote = currentRemote()?.id ?? null
+        const key = `${remote ?? 'home'}/${g.type}/${g.vmid}/${admin ? 'a' : 'v'}`
+        let hit = timelineCache.get(key)
+        if (!hit || Date.now() - hit.at > TIMELINE_TTL_MS) {
+          const [src, hist, audit] = await Promise.all([d.service.timelineSources(g), d.service.historyOf(g, 200), d.auditRows ? d.auditRows(g).catch(() => []) : Promise.resolve([])])
+          const rows = hist.map(r => ({ ...r, changes: admin ? r.changes : r.changes.map(changeForViewer), problems: admin ? r.problems : r.problems.map(x => changeForViewer({ key: '', words: x }).words) }))
+          const events = mergeTimeline(taskEvents(src), configEvents(rows), auditEvents(audit, remote))
+          // A viewer sees what happened, not Proxmox's raw failure text or who held which token.
+          hit = { at: Date.now(), events: admin ? events : events.map(e => ({ ...e, problem: e.problem ? redactText(e.problem) : undefined, upid: undefined })) }
+          timelineCache.set(key, hit)
+          if (timelineCache.size > 200) for (const k of timelineCache.keys()) { timelineCache.delete(k); break }
+        }
+        const before = typeof req.query.before === 'string' && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : null
+        return { success: true, redacted: !admin, data: pageTimeline(hit.events, { before, limit: Number(req.query.limit) || undefined }) }
+      } catch (e) { return fail(reply, e) }
+    })
+
+    // One task's log, for the link on a timeline row. Admin only: logs can carry paths and addresses.
+    fastify.get<{ Params: { node: string; upid: string } }>('/tasks/:node/:upid/log', async (req, reply) => {
+      try {
+        const d = deps()
+        if (!d.isAdmin()) return reply.status(403).send({ success: false, error: 'Task logs need the admin role.' })
+        if (!/^UPID:/.test(req.params.upid) || !(await d.service.knownNode(req.params.node))) return reply.status(404).send({ success: false, error: 'No such task.' })
+        return { success: true, data: { lines: await d.service.taskLog(req.params.node, req.params.upid) } }
       } catch (e) { return fail(reply, e) }
     })
 
@@ -247,5 +290,12 @@ export const guestConfigRoutes: FastifyPluginAsync = async (fastify) => {
     service: (() => { const r = currentRemote(); return r ? remoteGuestConfigService(fastify.prisma, r.id) : service })(),
     whoami: () => ownerOf(currentContext()),
     isAdmin: () => contextIsAdmin(),
+    auditRows: async g => {
+      const ids = [`${g.type}/${g.vmid}`, `${g.type === 'lxc' ? 'ct' : 'vm'}/${g.vmid}`, `${g.type === 'lxc' ? 'ct' : 'vm'}:${g.vmid}`, String(g.vmid)]
+      return fastify.prisma.auditLog.findMany({
+        where: { OR: [{ resource: { in: ids } }, { details: { path: ['vmid'], equals: g.vmid } }, { details: { path: ['vmid'], equals: String(g.vmid) } }] },
+        orderBy: { createdAt: 'desc' }, take: 200,
+      })
+    },
   })))
 }

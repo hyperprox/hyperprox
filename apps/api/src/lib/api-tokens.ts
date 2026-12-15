@@ -174,6 +174,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/tunarr(\/|$)/.test(p)) return true
   // Arr Stack folder sorter: the library test, the rules, moves and graduating finished shows, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/router(\/|$)/.test(p)) return true
+  // Growing a guest's disk: a signed-in admin's act, never a token's (reads too: it maps a guest's storage).
+  if (/^\/api\/infra\/guest-disk(\/|$)/.test(p)) return true
   // Storage space: emptying a recycle bin is a signed-in admin's act, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/storage\/space(\/|$)/.test(p)) return true
   // MikroTik LAN guard (adds and removes a firewall rule on the router): a signed-in admin's act, never a token's.
@@ -190,6 +192,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/apt-cacher-ng\//.test(p)) return true
   // The Immich and Open WebUI plug-ins' pages (their overview names users) and every fix on them: a signed-in admin's act.
   if (/^\/api\/plugins\/((immich|openwebui|lldap|authelia|authentik)\/(overview|actions)|ollama\/(overview|show|actions))$/.test(p)) return true
+  // GitLab & Runners: the page's reads (logs, screenshots), every fix and the runner deploy are a signed-in person's act, never a token's.
+  if (/^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|artifact|actions|deploy(\/.*)?)$/.test(p)) return true
   // Nextcloud actions (fixes, updates, mail, 2FA): a signed-in admin's act, never a token's.
   if (/^\/api\/plugins\/nextcloud\/instances\/[^/]+\/((actions|secure-actions)\/[^/]+|jobs\/[^/]+\/stop-watching)$/.test(p)) return true
   // HAProxy actions (drain, weights, servers, the balance algorithm, load-balancing an app) and disconnecting one change

@@ -15,6 +15,8 @@ export interface GuestRow {
   ha: { managed: boolean; state?: string; status?: string | null }
   gpu: { vendors: string[]; via: string[]; toggle: 'on' | 'off' | 'raw-only' | 'none' }
   vpn: VpnStatus
+  /** Network rate now (bytes per second; null: stopped or not measured yet) and the last 30 minutes, a value a minute. */
+  net?: { in: number | null; out: number | null; histIn: number[]; histOut: number[] } | null
 }
 
 export interface Change { key: string; label: string; before: string | null; after: string | null; words: string; restart: 'live' | 'restart' | 'maybe' }
@@ -84,3 +86,12 @@ export const VENDOR_LABEL: Record<string, string> = { nvidia: 'NVIDIA', intel: '
 export const SHARE_LABEL: Record<string, string> = {
   'lxc-dev-shared': 'LXC device (shareable)', 'lxc-dev-exclusive': 'LXC device (one guest)', 'vm-usb': 'VM USB', 'vm-serial': 'VM serial', 'vm-hostpci': 'VM PCI passthrough (exclusive)',
 }
+
+export type TimelineCategory = 'power' | 'moves' | 'backups' | 'config' | 'hyperprox'
+export interface TimelineItem {
+  id: string; at: string; category: TimelineCategory; source: 'task' | 'audit' | 'config'; words: string
+  actor: string | null; node: string | null; outcome: 'ok' | 'failed' | 'running' | null
+  problem?: string; upid?: string; ha?: 'rebalance' | 'recovery'; from?: string; size?: string
+  config?: { id: string; kind: string; tag: string | null; changes: Array<{ key: string; words: string }>; problems: string[] }
+}
+export interface TimelinePageData { events: TimelineItem[]; counts: Record<TimelineCategory | 'all', number>; nextBefore: string | null }

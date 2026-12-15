@@ -189,6 +189,8 @@ const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cle
 // rule. Applying a preview writes a cluster-replicated guest config, so it is confirmed on the page; showing one
 // secret value of a config needs the master password.
 const GUEST_CONFIG_APPLY = /^\/api\/infra\/guest-config\/apply$/
+// Growing a guest's disk (routes/guest-disk.ts): admin (the default), confirmed on the page, never an API token, no master password.
+const GUEST_DISK_RESIZE = /^\/api\/infra\/guest-disk(\/[^/]+\/(lxc|qemu)\/\d+\/(resize|shrink)|\/jobs\/[0-9a-f-]+\/(undo|accept|keep|restore-original|start))$/
 const GUEST_CONFIG_REVEAL = /^\/api\/infra\/guest-config\/guests\/[^/]+\/[^/]+\/[^/]+\/reveal$/
 // HA management (routes/ha.ts). Reads (the HA page, a guest's panel, the migration grid, list badges) are
 // viewer: they are status. Every write is admin: previews, the live rule check, and applying a preview,
@@ -330,6 +332,14 @@ const APTCACHE = /^\/api\/plugins\/apt-cacher-ng\/(caches|use|guests)(\/|$)/
 // Immich's users and what each stores); each gallery card (/api/plugins/<id>/data) stays a viewer read. Every fix is
 // confirmed on the page and audited by the route before it runs.
 const APP_PLUGINS = /^\/api\/plugins\/((immich|openwebui|lldap|authelia|authentik)\/(overview|actions)|ollama\/(overview|show|actions))$/
+// GitLab & Runners (routes/gitlab.ts): reading the page (overview, one job, a screenshot) is operator, since logs and branch
+// names are not a viewer's to see; deploy options and a deploy's progress are admin. Every fix is an operator's act and a
+// deploy an admin's, both confirmed on the page, audited by the route, and refused to API tokens. The gallery card
+// (/api/plugins/gitlab/data) stays a viewer read.
+const GITLAB_READ = /^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|artifact)$/
+const GITLAB_ADMIN_READ = /^\/api\/plugins\/gitlab\/deploy\/(options|jobs\/[A-Za-z0-9-]+)$/
+const GITLAB_ACT = /^\/api\/plugins\/gitlab\/actions$/
+const GITLAB_FIX = /^\/api\/plugins\/gitlab\/(actions|deploy)$/
 const PLUGIN_GUEST = /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/
 const APP_PLUGINS_FIX = /^\/api\/plugins\/(immich|openwebui|ollama|lldap|authelia|authentik)\/actions$/
 const APTCACHE_RECONFIRM = /^\/api\/plugins\/apt-cacher-ng\/(caches\/[^/]+\/settings|use|guests\/(repair|remove))$/
@@ -486,6 +496,8 @@ const CLUSTERS_RECONFIRM: Array<[string, RegExp]> = [
   ['DELETE', /^\/api\/clusters\/[^/]+\/deck\/[^/]+$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/guests\/[^/]+\/(lxc|qemu)\/\d+\/delete$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/monitoring\/apply$/],
+  // A container created on a remote server: admin, confirmed in the page (lib/clusters/create-container.ts).
+  ['POST',   /^\/api\/clusters\/[^/]+\/containers$/],
   ['POST',   /^\/api\/clusters\/files\/keys$/],
   ['POST',   /^\/api\/clusters\/[^/]+\/plex$/],
   // Send files, simple flow: first-time setup sets allowed folders and makes sending keys in one step.
@@ -529,6 +541,8 @@ export function requiredRole(method: string, path: string): Role | null {
   if (APTCACHE.test(p)) return 'admin'
   if (TEMPLATES.test(p)) return 'admin'
   if (APP_PLUGINS.test(p)) return 'admin'
+  if (GITLAB_READ.test(p) && (m === 'GET' || m === 'HEAD')) return 'operator'
+  if (GITLAB_ADMIN_READ.test(p)) return 'admin'
   if (PLUGIN_GUEST.test(p)) return 'admin'
   if (AUTO_CONNECT.test(p)) return 'admin'
   if (REMOVED_GUESTS.test(p)) return 'admin'
@@ -582,6 +596,7 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'POST' && POWER.test(p)) return 'operator'
   if (m === 'POST' && HA_CONTROL_ACT.test(p)) return 'operator'
   if (m === 'POST' && QNAP_ACT.test(p)) return 'operator'
+  if (m === 'POST' && GITLAB_ACT.test(p)) return 'operator'
   if (m === 'POST' && ASUS_DEVICE_NAME.test(p)) return 'operator'
   if (m === 'POST' && DNS_ACT.test(p)) return 'operator'
   if (m === 'POST' && PLEX_CLEAROUT_ACT.test(p)) return 'operator'
@@ -659,6 +674,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (m === 'POST' && SITES_RECONFIRM.test(p)) return true
   for (const [sm, re] of SITE_METRICS_RECONFIRM) if (m === sm && re.test(p)) return true
   if (m === 'POST' && GUEST_CONFIG_APPLY.test(p)) return true
+  if (m === 'POST' && GUEST_DISK_RESIZE.test(p)) return true
   if (m === 'POST' && HA_RECONFIRM.test(p)) return true
   if (m === 'POST' && PLACEMENT_RECONFIRM.test(p)) return true
   if (m === 'PUT' && p === '/api/placement/settings') return true
@@ -680,6 +696,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (APTCACHE_RECONFIRM.test(p)) return true
   if (m === 'POST' && TEMPLATES_RECONFIRM.test(p)) return true
   if (APP_PLUGINS_FIX.test(p)) return true
+  if (m === 'POST' && GITLAB_FIX.test(p)) return true
   if (m === 'PUT' && PLUGIN_GUEST.test(p)) return true
   if (m === 'PUT' && PLUGIN_SETTINGS.test(p)) return true
   // Disconnecting a plug-in deletes its vault item (every key it had).

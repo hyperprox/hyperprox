@@ -270,3 +270,16 @@ body {
   .hx-modal { height: auto; max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); }
   .hx-modal-foot { padding-bottom: 12px; }
 }
+
+/* The Infrastructure page reads a notch brighter than the rest of the app (dark theme only): the same text tokens,
+   raised on this page alone. Against the panel (#0d1624): dimmer 4.6:1, dim 6.0:1, muted 7.5:1, soft 13:1, text 15:1. */
+:root[data-theme="dark"] .infra-bright {
+    --text-dimmer: #738292; --text-dim: #8697a7; --text-muted: #99a9b8;
+    --text-soft: #d2dce5; --text: #e4ebf1; --text-bright: #f5f8fb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .infra-bright {
+    --text-dimmer: #738292; --text-dim: #8697a7; --text-muted: #99a9b8;
+    --text-soft: #d2dce5; --text: #e4ebf1; --text-bright: #f5f8fb;
+  }
+}

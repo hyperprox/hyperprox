@@ -16,10 +16,13 @@ import { hasBindMount } from '@/lib/guest-mounts'
 import { ConfigEditor, NetworkEditor, Section } from './ConfigEditor'
 import { GpuPanel } from './GpuPanel'
 import { PreviewDialog } from './PreviewDialog'
+import { HistoryTab } from './GuestTimeline'
 import { GUEST_TABS } from './tabs'
+import { NetChart } from './NetChart'
 import { MiniBar, StatusDot, TypeBadge, VpnBadge, GpuBadge } from './GuestList'
-import { gpath, type GuestRow, type GuestView, type HistoryItem } from './types'
+import { gpath, type GuestRow, type GuestView } from './types'
 import { HaPanel } from '@/components/ha'
+import { DiskWizard, type DiskView } from './DiskWizard'
 import { CreateWizard } from '@/components/templates/CreateWizard'
 
 export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefresh, onDelete, remote = false }: {
@@ -73,12 +76,7 @@ export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefre
             <VpnBadge vpn={row.vpn} />
             {view?.pending.keys.length ? <span className="font-mono text-[10px] rounded px-1.5" style={{ color: 'var(--warn-2)', border: '1px solid color-mix(in srgb, var(--warn) 35%, transparent)' }}>pending restart</span> : null}
           </div>
-          <div className="flex gap-1 mt-3 overflow-x-auto -mx-1 px-1" role="tablist">
-            {tabs.map(t => (
-              <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className="px-3 py-2 text-sm whitespace-nowrap"
-                style={{ borderBottom: `2px solid ${tab === t.id ? 'var(--accent)' : 'transparent'}`, color: tab === t.id ? 'var(--accent)' : 'var(--text-dim)' }}>{t.label}</button>
-            ))}
-          </div>
+          <TabBar tabs={tabs} tab={tab} onPick={setTab} />
         </div>
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4">
           {viewErr && tab !== 'overview' && <Notice kind="error">{viewErr}</Notice>}
@@ -97,6 +95,36 @@ export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefre
   )
 }
 
+/**
+ * The tab strip: scrolls sideways when the tabs do not fit, starts at the first tab, keeps the active tab in view,
+ * and fades the edge that has more to scroll to.
+ */
+function TabBar({ tabs, tab, onPick }: { tabs: Array<{ id: string; label: string }>; tab: string; onPick: (id: string) => void }) {
+  const strip = useRef<HTMLDivElement>(null)
+  const [edge, setEdge] = useState({ left: false, right: false })
+  const measure = useCallback(() => { const el = strip.current; if (el) setEdge({ left: el.scrollLeft > 2, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2 }) }, [])
+  useEffect(() => {
+    const el = strip.current; if (!el) return
+    const on = el.querySelector<HTMLElement>('[aria-selected="true"]')
+    // Scroll the strip itself (never the page) so the active tab is fully visible.
+    if (on) { const l = on.offsetLeft - 8, r = on.offsetLeft + on.offsetWidth + 8; if (l < el.scrollLeft) el.scrollLeft = Math.max(0, l); else if (r > el.scrollLeft + el.clientWidth) el.scrollLeft = r - el.clientWidth }
+    measure()
+  }, [tab, tabs.length, measure])
+  useEffect(() => { window.addEventListener('resize', measure); return () => window.removeEventListener('resize', measure) }, [measure])
+  const fade = (side: 'left' | 'right') => <div aria-hidden className="pointer-events-none absolute top-0 bottom-0 w-6" style={{ [side]: 0, opacity: edge[side] ? 1 : 0, transition: 'opacity .15s', background: `linear-gradient(to ${side === 'left' ? 'right' : 'left'}, var(--surface-raised), transparent)` }} />
+  return (
+    <div className="relative mt-3">
+      <div ref={strip} onScroll={measure} className="flex gap-1 overflow-x-auto" role="tablist" style={{ scrollbarWidth: 'none' }}>
+        {tabs.map(t => (
+          <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => onPick(t.id)} className="px-3 py-2 text-sm whitespace-nowrap shrink-0"
+            style={{ borderBottom: `2px solid ${tab === t.id ? 'var(--accent)' : 'transparent'}`, color: tab === t.id ? 'var(--accent)' : 'var(--text-dim)' }}>{t.label}</button>
+        ))}
+      </div>
+      {fade('left')}{fade('right')}
+    </div>
+  )
+}
+
 // ── overview: live stats and actions ─────────────────────────────────────────
 
 function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClose, onDelete }: {
@@ -109,6 +137,14 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
   const [target, setTarget] = useState('')
   const [restart, setRestart] = useState(false)
   const [clone, setClone] = useState(false)
+  const [resize, setResize] = useState(false)
+  const [disks, setDisks] = useState<DiskView | null>(null)
+  const loadDisks = useCallback(async () => {
+    if (!canAdmin || row.template) return
+    const r = await apiJson<{ data: DiskView }>(`/api/infra/guest-disk/${encodeURIComponent(row.node)}/${row.type}/${row.vmid}`)
+    if (r.ok) setDisks(r.body!.data)
+  }, [canAdmin, row.template, row.node, row.type, row.vmid])
+  useEffect(() => { void loadDisks() }, [loadDisks])
   const running = row.status === 'running'
   const [ask, setAsk] = useState<Ask | null>(null)
   const sid = `${row.type === 'qemu' ? 'vm' : 'ct'}:${row.vmid}`
@@ -137,7 +173,19 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
     <div className="space-y-6">
       {reconfirm && <ReconfirmModal onClose={() => setReconfirm(null)} onDone={() => { const f = reconfirm; setReconfirm(null); f() }} />}
       {ask && <AskModal ask={ask} onClose={() => setAsk(null)} />}
+      {resize && <DiskWizard row={row} onClose={() => setResize(false)} onDone={() => { void loadDisks(); onRefresh() }} />}
       {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
+      {canAdmin && disks?.unresolved?.map(j => (
+        <Notice key={j.id} kind={j.down ? 'error' : 'warn'}>
+          <div className="space-y-2">
+            <div>{j.down ? 'This container may be stopped after a failed disk shrink. ' : ''}{j.message}</div>
+            <div className="flex gap-2 flex-wrap">
+              {j.hasBackup && <PrimaryButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Restore original', `/api/infra/guest-disk/jobs/${j.id}/restore-original`, 'POST', undefined, () => void loadDisks())}>Restore original</PrimaryButton>}
+              <GhostButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Start', `/api/infra/guest-disk/jobs/${j.id}/start`, 'POST', undefined, () => void loadDisks())}>Start it</GhostButton>
+              {j.hasBackup && !j.down && <GhostButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Remove the backup', `/api/infra/guest-disk/jobs/${j.id}/accept`, 'POST', undefined, () => void loadDisks())}>Remove the backup</GhostButton>}
+            </div>
+          </div>
+        </Notice>))}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
           ['CPU', `${cpuPct}% of ${row.maxcpu} core${row.maxcpu === 1 ? '' : 's'}`, cpuPct],
@@ -149,15 +197,31 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
             <div className="font-mono uppercase" style={{ fontSize: 10, letterSpacing: '0.14em', color: 'var(--text-dimmer)' }}>{l}</div>
             <div className="text-sm mt-1" style={{ color: 'var(--text-bright)' }} title={l === 'Memory' ? memoryTitle(row) : undefined}>{v}</div>
             {p !== null && <div className="mt-2"><MiniBar pct={p as number} muted={l === 'Memory' && row.type === 'qemu'} /></div>}
+            {l === 'Disk' && canAdmin && !row.template && <button type="button" className="mt-2 text-[12px] underline" style={{ color: 'var(--accent)' }} onClick={() => setResize(true)}>Resize disk…</button>}
           </div>
         ))}
       </div>
+      {running && !row.template && <NetChart row={row} />}
       {row.type === 'qemu' && <p className="text-[11px]" style={{ color: 'var(--text-dimmer)' }}>A VM’s memory figure counts the guest’s page cache, so it sits near the ceiling on a healthy machine.</p>}
 
       {view && view.pending.keys.length > 0 && (
         <Notice kind="warn">Applies on next restart: <span className="font-mono">{view.pending.keys.join(', ')}</span>{canAdmin && running && <> · <button className="underline" onClick={() => setRestart(true)}>Restart now</button></>}</Notice>
       )}
       {restart && view && <PreviewDialog guest={view.guest} change={{ kind: 'restart' }} title={`Restart ${row.name}`} onClose={() => setRestart(false)} onApplied={onRefresh} />}
+
+      {canAdmin && !row.template && disks && disks.disks.length > 0 && (
+        <Section title="Storage">
+          <div className="space-y-1">
+            {disks.disks.map(d => (
+              <div key={d.key} className="flex items-center gap-3 text-sm flex-wrap">
+                <span className="font-mono" style={{ color: 'var(--text-bright)', minWidth: 64 }}>{d.key}</span>
+                <span style={{ color: 'var(--text-dim)' }}>{d.bytes ? `${Math.round(d.bytes / 1024 ** 3)} GB` : '—'}{d.usedBytes !== null ? ` · ${formatBytes(d.usedBytes)} used` : ''}{d.storage ? ` · ${d.storage}` : ''}{d.freeBytes !== null ? ` · ${formatBytes(d.freeBytes)} free` : ''}</span>
+                {d.blocked && <span className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>{d.blocked}</span>}
+              </div>))}
+          </div>
+          <GhostButton style={{ height: 36 }} disabled={busy} onClick={() => setResize(true)}>Resize disk…</GhostButton>
+        </Section>
+      )}
 
       {canOperate && !row.template && (
         <Section title="Power" note={row.ha.managed ? 'HA-managed: start and stop go through HA state, never a direct stop and start (HA would fight it).' : undefined}>
@@ -308,38 +372,6 @@ function ConsoleTab({ row }: { row: GuestRow }) {
     <div className="space-y-3">
       <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Opens a pane on the Terminal page: it reconnects, keeps scrollback, and survives closing the tab.</p>
       <PrimaryButton onClick={() => router.push(`/terminal?open=${row.type}-${row.vmid}`)}>Open console</PrimaryButton>
-    </div>
-  )
-}
-
-// ── history and revert ───────────────────────────────────────────────────────
-
-function HistoryTab({ view, canAdmin, onSaved }: { view: GuestView; canAdmin: boolean; onSaved: () => void }) {
-  const [rows, setRows] = useState<HistoryItem[] | null>(null)
-  const [revert, setRevert] = useState<null | { id: string; which: 'before' | 'after' }>(null)
-  useEffect(() => { apiJson<{ data: HistoryItem[] }>(`${gpath(view.guest)}/history`).then(r => setRows(r.ok ? r.body!.data : [])) }, [view])
-  if (rows === null) return <BusyNote>Reading history…</BusyNote>
-  return (
-    <div className="space-y-2">
-      <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Every change HyperProx made to this guest, with the config before and after it. Reverting is itself a previewed, digest-checked change.</p>
-      {rows.length === 0 && <p className="text-sm" style={{ color: 'var(--text-dimmer)' }}>No changes made through HyperProx yet.</p>}
-      {rows.map(r => (
-        <div key={r.id} className="rounded-md border p-3 space-y-1" style={{ borderColor: 'var(--border-dim)', background: 'var(--ground-deep)' }}>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm" style={{ color: 'var(--text-bright)' }}>{new Date(r.createdAt).toLocaleString()}</span>
-            <span className="text-xs" style={{ color: 'var(--text-dimmer)' }}>{r.actor}</span>
-            {r.tag && <span className="font-mono text-[10px] rounded px-1.5" style={{ color: 'var(--accent)', border: '1px solid var(--border-dim)' }}>{r.tag}</span>}
-            <span className="font-mono text-[10px]" style={{ color: r.outcome === 'ok' ? 'var(--good)' : 'var(--crit-soft)' }}>{r.outcome}</span>
-            {canAdmin && r.kind !== 'restart' && <div className="ml-auto flex gap-2">
-              <GhostButton style={{ height: 30 }} onClick={() => setRevert({ id: r.id, which: 'before' })}>Revert this change</GhostButton>
-              {r.outcome === 'ok' && <GhostButton style={{ height: 30 }} onClick={() => setRevert({ id: r.id, which: 'after' })}>Return to this version</GhostButton>}
-            </div>}
-          </div>
-          <ul className="text-[13px]" style={{ color: 'var(--text-muted)' }}>{r.changes.map((c, i) => <li key={i}>· {c.words}</li>)}</ul>
-          {r.problems.map((p, i) => <p key={i} className="text-[12px]" style={{ color: 'var(--crit-soft)' }}>{p}</p>)}
-        </div>
-      ))}
-      {revert && <PreviewDialog guest={view.guest} change={{ kind: 'revert', historyId: revert.id, which: revert.which }} title={revert.which === 'before' ? 'Revert this change' : 'Return to this version'} onClose={() => setRevert(null)} onApplied={onSaved} />}
     </div>
   )
 }

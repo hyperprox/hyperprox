@@ -28,6 +28,7 @@ import { ThreeProxyPage } from '@/components/plugins/fwdproxy/ThreeProxyPage'
 import { K3sPage } from '@/components/plugins/k3s/K3sPage'
 import { AptCachePage } from '@/components/plugins/aptcache/AptCachePage'
 import { ImmichPage } from '@/components/plugins/immich/ImmichPage'
+import { GitlabPage } from '@/components/plugins/gitlab/GitlabPage'
 import { OpenWebuiPage } from '@/components/plugins/openwebui/OpenWebuiPage'
 import { OllamaPage } from "@/components/plugins/ollama/OllamaPage"
 import { LldapPage } from "@/components/plugins/sso/LldapPage"
@@ -641,6 +642,7 @@ function PluginBody(props: { params: Promise<{ id: string }> }) {
   if (params.id === 'apt-cacher-ng') return <AptCachePage />
   if (params.id === 'turnkey') return <TurnkeyPage />
   if (params.id === 'immich') return <ImmichPage />
+  if (params.id === 'gitlab') return <GitlabPage />
   if (params.id === 'openwebui') return <OpenWebuiPage />
   if (params.id === "ollama") return <OllamaPage />
   if (params.id === "lldap") return <LldapPage />

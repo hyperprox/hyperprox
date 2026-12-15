@@ -137,3 +137,22 @@ test('review 7: an add job is visible only to the session that started it', asyn
   const r = await call('GET', '/api/clusters/add-jobs/0123456789abcdef01234567')
   assert.equal(r.statusCode, 404)
 })
+
+test('creating a container: refusals that never reach the create (unknown cluster, rate limit) are audited', { skip: !haveOpenssl && 'openssl not installed' }, async () => {
+  audits.length = 0
+  const none = await call('POST', '/api/clusters/c0000000000/containers', {})
+  assert.equal(none.statusCode, 404)
+  assert.ok(audits.some(a => a.action === 'cluster.container.create' && a.details.refused === 'not-found' && a.details.by === 'owner@example.com'), 'the 404 is on record')
+  await call('POST', '/api/auth/reconfirm', { password: 'owner master password' })
+  const fp = (await call('POST', '/api/clusters/probe-certificate', { address: '127.0.0.1', port })).json().data.fingerprint
+  const made = await add({ name: 'Create target', address: '127.0.0.1', port, tokenId: 'hyperprox@pve!main', tokenSecret: SECRET, fingerprint: fp })
+  assert.equal(made.statusCode, 200, made.body)
+  const remote = made.json().data.cluster
+  audits.length = 0
+  let last: any
+  for (let i = 0; i < 11; i++) last = await call('POST', `/api/clusters/${remote.id}/containers`, {})
+  assert.equal(last.statusCode, 429)
+  assert.ok(audits.some(a => a.action === 'cluster.container.create' && a.details.refused === 'rate-limited'), 'the 429 is on record')
+  // Invalid input is refused before the per-cluster slot is taken, and each try left an attempt row first.
+  assert.equal(audits.filter(a => a.action === 'cluster.container.create.attempt').length, 10)
+})

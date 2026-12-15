@@ -16,6 +16,7 @@ import { wsRoutes }             from './routes/ws'
 import { settingsRoutes }       from './routes/settings'
 import { infrastructureRoutes } from './routes/infrastructure'
 import { guestConfigRoutes }    from './routes/guest-config'
+import { guestDiskRoutes }      from './routes/guest-disk'
 import { serviceRoutes }         from './routes/services'
 import { networkRoutes }         from './routes/network'
 import { prometheusRoutes } from './routes/prometheus'
@@ -69,6 +70,7 @@ import { fwdProxyRoutes }       from './routes/fwdproxy'
 import { aptCacheRoutes }       from './routes/aptcache'
 import { templatesRoutes }       from './routes/templates'
 import { immichRoutes }         from './routes/immich'
+import { gitlabRoutes }         from './routes/gitlab'
 import { openWebuiRoutes }      from './routes/openwebui'
 import { ollamaRoutes as ollamaPluginRoutes } from './routes/ollama-plugin'
 import { pluginGuestRoutes } from './routes/plugin-guest'
@@ -231,6 +233,7 @@ async function main() {
   await server.register(settingsRoutes,       { prefix: '/api/settings' })
   await server.register(infrastructureRoutes, { prefix: '/api/infra' })
   await server.register(guestConfigRoutes,    { prefix: '/api/infra/guest-config' })
+  await server.register(guestDiskRoutes,      { prefix: '/api/infra/guest-disk' })
   await server.register(serviceRoutes,         { prefix: '/api/services' })
   await server.register(networkRoutes,         { prefix: '/api/network' })
   await server.register(storageRoutes,         { prefix: '/api/storage' })
@@ -279,6 +282,7 @@ async function main() {
   await server.register(aptCacheRoutes,        { prefix: '/api/plugins/apt-cacher-ng' })
   await server.register(templatesRoutes,       { prefix: '/api/templates' })
   await server.register(immichRoutes,          { prefix: '/api/plugins/immich' })
+  await server.register(gitlabRoutes,          { prefix: '/api/plugins/gitlab' })
   await server.register(openWebuiRoutes,       { prefix: '/api/plugins/openwebui' })
   await server.register(ollamaPluginRoutes,    { prefix: '/api/plugins/ollama' })
   await server.register(pluginGuestRoutes,     { prefix: '/api/plugins' })

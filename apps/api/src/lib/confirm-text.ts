@@ -35,7 +35,7 @@ const backupWhen = (j: any): string => `${str(j?.schedule, 40) || 'its schedule'
 const PLUGIN: Record<string, string> = {
   'home-assistant': 'Home Assistant', qnap: 'QNAP NAS', pihole: 'Pi-hole', adguard: 'AdGuard Home', asus: 'ASUS router',
   pbs: 'Proxmox Backup Server', nextcloud: 'Nextcloud', k3s: 'K3s cluster', homepage: 'Homepage', '3proxy': '3proxy',
-  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik',
+  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab',
 }
 const pluginName = (id: string) => PLUGIN[id] ?? id
 
@@ -96,6 +96,21 @@ function vpnSwitchSentence(b: any, provider: boolean): string {
   return `Switch the VPN to ${name || 'another provider'}${where}? Downloads pause for a few minutes. If it does not come up and forward a port within about three minutes, HyperProx puts the old provider's settings back.`
 }
 
+const GL_REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/
+/** What a GitLab fix will do, in the page's words. Only numbers and a plain branch name are shown. */
+function gitlabSentence(b: any): string {
+  const n = (v: unknown) => (Number.isInteger(v) ? `#${v}` : '')
+  switch (b?.action) {
+    case 'retry-job': return `Retry GitLab job ${n(b.job)}? A new attempt is queued on the next free runner.`
+    case 'cancel-job': return `Cancel GitLab job ${n(b.job)}? It stops if it is running or waiting; finished work is kept.`
+    case 'clear-stuck': return `Clear the stuck GitLab job ${n(b.job)}? It is cancelled and the queue behind it is unblocked.`
+    case 'cancel-pipeline': return `Cancel GitLab pipeline ${n(b.pipeline)}? Running and waiting jobs stop; finished jobs are kept.`
+    case 'pause-runner': return `Pause GitLab runner ${n(b.runner)}? Jobs it is running finish; it takes no new ones until resumed.`
+    case 'resume-runner': return `Resume GitLab runner ${n(b.runner)}? It starts taking jobs again.`
+    case 'run-pipeline': return `Run a new GitLab pipeline on ${GL_REF.test(String(b?.ref ?? '')) ? b.ref : 'the chosen branch'}? It uses runner time and starts at once.`
+    default: return 'Run this GitLab action?'
+  }
+}
 const IMMICH_QUEUE = /^[A-Za-z]{1,40}$/
 /** What an Immich queue fix will do, in the page's words. The queue name is shown only when it is a plain name. */
 function immichSentence(b: any): string {
@@ -257,6 +272,15 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/infra\/vms\/([^/]+)\/(\d+)\/(lxc|qemu)\/snapshots\/([^/]+)\/rollback$/, m =>
     `Roll ${guest(m[3], m[2])} on ${m[1]} back to "${str(decodeURIComponent(m[4]), 40)}"? Everything since that snapshot is lost, and a running guest is stopped.`],
   ['POST', /^\/api\/infra\/guest-config\/apply$/, () => 'Apply these changes to the guest\'s configuration? Some take effect only after it restarts.'],
+  ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/(lxc|qemu)\/(\d+)\/resize$/, (m, _p, b) =>
+    `Grow ${str(b?.disk, 12) || 'the disk'} of ${guest(m[2], m[3])} on ${m[1]}${str(b?.size, 12) ? ` (${str(b.size, 12)})` : ''}? A disk can only be made bigger, never smaller again.`],
+  ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/lxc\/(\d+)\/shrink$/, (m, _p, b) =>
+    `Shrink ${str(b?.disk, 12) || 'the disk'} of container ${m[2]} on ${m[1]}${str(b?.size, 12) ? ` to ${str(b.size, 12)}` : ''}? It is backed up, stopped, restored smaller and started again: a few minutes of downtime.`],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/undo$/, () => 'Undo the shrink? The container is stopped and restored from the backup, so anything written since is lost.'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/restore-original$/, () => 'Restore the original? The container is stopped and restored from the backup, so anything written since is lost.'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/start$/, () => 'Start this container?'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/keep$/, () => 'Keep the backup 7 more days?'],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/accept$/, () => 'Keep the smaller disk and remove the backup, and the safety backup taken before an Undo if there is one? Undo is no longer possible.'],
   ['POST', /^\/api\/placement\/guests\/(lxc|qemu)\/(\d+)\/move$/, (m, _p, b) =>
     `Move ${guest(m[1], m[2])}${str(b?.target) ? ` to ${str(b.target)}` : ''}${b?.when === 'next-quiet' ? ' in the next quiet hours' : ' now'}? It may be briefly unreachable.`],
   ['POST', /^\/api\/placement\/plans$/, () => 'Run this balancing plan? Each guest in it moves in turn and may be briefly unreachable.'],
@@ -371,6 +395,8 @@ const RULES: Rule[] = [
   ['PUT', /^\/api\/plugins\/apt-cacher-ng\/use$/, (_m, _p, b) => b?.mode === 'off'
     ? 'Stop Updates using the package cache?' : 'Save how Updates uses the package cache for the guests it looks after?'],
   ['POST', /^\/api\/plugins\/immich\/actions$/, (_m, _p, b) => immichSentence(b)],
+  ['POST', /^\/api\/plugins\/gitlab\/actions$/, (_m, _p, b) => gitlabSentence(b)],
+  ['POST', /^\/api\/plugins\/gitlab\/deploy$/, (_m, _p, b) => `Deploy a GitLab runner${/^[a-z0-9-]{1,41}$/.test(String(b?.name ?? '')) ? ` named ${b.name}` : ''} on ${/^[A-Za-z0-9.-]{1,63}$/.test(String(b?.node ?? '')) ? `node ${b.node}` : 'a node'}? HyperProx creates a container, installs the runner and registers it with GitLab using a one-time token. If any step fails the container and the new runner are removed.`],
   ['PUT', /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/, (m, _p, b) => b?.vmid === null
     ? `Forget the container you picked for ${pluginName(m[1])} and find it by its address again?`
     : `Use this container as the one ${pluginName(m[1])} runs in? HyperProx enters it to update or restart ${pluginName(m[1])}, so pick the one it really runs in.`],

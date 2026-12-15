@@ -20,6 +20,7 @@ import { useHaBadges } from '@/components/ha'
 import { ActionDialog } from '@/components/clusters/GuestActions'
 import { useClusters } from '@/lib/clusters'
 import { formatUptime, formatBytes } from '@/lib/utils'
+import { loadSort, saveSort, sortGuests, nextSort, SORT_LABEL, type SortKey, type SortState } from '@/components/guest-config/sort'
 import { guestMemoryOn } from '@/components/guest-config/memory'
 import { Page, Panel, HudHeader, NodeTile, NodeTiles, Pill, styles, type StatChip } from '@/components/visual/kit'
 
@@ -55,6 +56,10 @@ export default function InfrastructurePage() {
   const [onlyTpl, setOnlyTpl] = useState(false)
   const [search, setSearch] = useState('')
   const [group, setGroup] = useState(false)
+  const [sort, setSort] = useState<SortState | null>(null)
+  useEffect(() => { setSort(loadSort()) }, [])
+  const applySort = (s: SortState | null) => { setSort(s); saveSort(s) }
+  const clickSort = (k: SortKey) => applySort(nextSort(sort, k))
   const [selected, setSelected] = useState<{ type: string; vmid: number } | null>(null)
   const [create, setCreate] = useState<null | 'lxc' | 'qemu'>(null)
   // The command palette links here with ?q=<guest number>, ?node=<name> or ?new=lxc|qemu (the create dialog, for an
@@ -146,13 +151,14 @@ export default function InfrastructurePage() {
     .filter(r => !onlyHa || r.ha.managed)
     .filter(r => !q || r.name.toLowerCase().includes(q) || String(r.vmid).includes(q) || (r.ip ?? '').includes(q) || r.tags.some(t => t.includes(q)))
     .sort((a, b) => a.vmid - b.vmid), [rows, status, type, node, onlyGpu, onlyHa, onlyTpl, q])
+  const ordered = useMemo(() => sortGuests(filtered, sort, r => { const b = bk.map?.[`${home?.id}:${r.vmid}`]; return b ? (b.last?.time ?? null) : undefined }), [filtered, sort, bk.map, home?.id])
 
   const groups = useMemo(() => {
-    if (!group) return [{ node: null as string | null, rows: filtered }]
+    if (!group) return [{ node: null as string | null, rows: ordered }]
     const by = new Map<string, GuestRow[]>()
-    for (const r of filtered) by.set(r.node, [...(by.get(r.node) ?? []), r])
+    for (const r of ordered) by.set(r.node, [...(by.get(r.node) ?? []), r])
     return [...by.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([n, rs]) => ({ node: n, rows: rs }))
-  }, [filtered, group])
+  }, [ordered, group])
 
   const sel = selected ? rows.find(r => r.type === selected.type && r.vmid === selected.vmid) ?? null : null
   const running = rows.filter(r => r.status === 'running').length
@@ -171,7 +177,7 @@ export default function InfrastructurePage() {
   const title = loading ? 'Reading the guests…' : `${running} of ${liveRows.length} guests running`
 
   return (
-    <Page>
+    <Page className="infra-bright">
       {bkDlg && home && bkServer && <BackupJobDialog clusterId={home.id} server={bkServer} guests={bkDlg.guests.map(g => ({ type: g.type, vmid: g.vmid, name: g.name }))} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { setPicked(new Set()); void bk.reload() }} />}
       {backup && home && <ActionDialog g={backup} act={{ kind: 'backup' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setBackup(null)} onDone={backupDone} />}
       {deleting && home && <ActionDialog g={deleting} act={{ kind: 'delete' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setDeleting(null)} onDone={() => { setSelected(null); void fetchData(); void haBadges.reload() }} />}
@@ -233,6 +239,14 @@ export default function InfrastructurePage() {
               <Chip active={group} onClick={toggleGroup} title="Group the list by node">By node</Chip>
             </div>
           </div>
+          <div className="md:hidden flex items-center gap-2 mb-3 font-mono text-[11px] uppercase" style={{ color: 'var(--text-muted)' }}>
+            <label htmlFor="infra-sort">Sort by</label>
+            <select id="infra-sort" value={sort?.key ?? ''} onChange={e => applySort(e.target.value ? nextSort(null, e.target.value as SortKey) : null)} className={styles.input} style={{ width: 'auto', minHeight: 34 }}>
+              <option value="">ID</option>
+              {(Object.keys(SORT_LABEL) as SortKey[]).filter(k => k !== 'backup' || backups).map(k => <option key={k} value={k}>{SORT_LABEL[k]}</option>)}
+            </select>
+            {sort && <button type="button" className={styles.btn} style={{ minHeight: 34, padding: '4px 12px' }} onClick={() => applySort({ ...sort, dir: sort.dir === 'asc' ? 'desc' : 'asc' })} aria-label={`Order: ${sort.dir === 'asc' ? 'ascending' : 'descending'}; tap to reverse`}>{sort.dir === 'asc' ? '▲' : '▼'}</button>}
+          </div>
           {msg && <div className="mb-3"><Notice kind="info">{msg}</Notice></div>}
           {backups && canAdmin && picked.size > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" style={{ color: 'var(--text)' }}><b>{picked.size} selected</b><button type="button" className={styles.btn} onClick={() => setBkDlg({ guests: rows.filter(r => picked.has(r.vmid)), mode: 'add' })}>Add to backups…</button><button type="button" className={styles.btn} onClick={() => setPicked(new Set())}>Clear</button></div>}
           {err && <div className="mb-3"><Notice kind="error">{err}</Notice></div>}
@@ -241,7 +255,7 @@ export default function InfrastructurePage() {
               {groups.map(gr => (
                 <section key={gr.node ?? 'all'} className="space-y-2">
                   {gr.node && <h3 className="font-display font-semibold" style={{ fontSize: 16, color: 'var(--text-bright)' }}>{gr.node} <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{gr.rows.length}</span></h3>}
-                  <GuestTable rows={gr.rows} canOperate={canOperate} canAdmin={canAdmin} onOpen={r => setSelected({ type: r.type, vmid: r.vmid })} onPower={power} onRefresh={() => { void fetchData(); void haBadges.reload() }} onBackup={home ? setBackup : undefined} ha={haBadges.get} backups={backups} />
+                  <GuestTable rows={gr.rows} canOperate={canOperate} canAdmin={canAdmin} onOpen={r => setSelected({ type: r.type, vmid: r.vmid })} onPower={power} onRefresh={() => { void fetchData(); void haBadges.reload() }} onBackup={home ? setBackup : undefined} ha={haBadges.get} backups={backups} sort={sort} onSort={clickSort} />
                 </section>
               ))}
               {filtered.length === 0 && <p className={styles.empty}>No guests match.</p>}
