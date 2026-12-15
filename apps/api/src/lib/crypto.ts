@@ -47,7 +47,7 @@ export function decrypt(ciphertext: string): string {
   const tag        = data.subarray(IV_LENGTH, IV_LENGTH + TAG_LENGTH)
   const encrypted  = data.subarray(IV_LENGTH + TAG_LENGTH)
 
-  const decipher = createDecipheriv(ALGORITHM, key, iv)
+  const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: TAG_LENGTH })
   decipher.setAuthTag(tag)
 
   return Buffer.concat([

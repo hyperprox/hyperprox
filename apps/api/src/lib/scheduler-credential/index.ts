@@ -83,7 +83,7 @@ export function openBundle(): SchedulerBundle | null {
     const key = hostKey(false)
     if (!key) return null
     const j = JSON.parse(fs.readFileSync(sealedPath(), 'utf8'))
-    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(j.iv, 'base64'))
+    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(j.iv, 'base64'), { authTagLength: 16 })
     d.setAAD(machineId())
     d.setAuthTag(Buffer.from(j.tag, 'base64'))
     const b = JSON.parse(Buffer.concat([d.update(Buffer.from(j.ct, 'base64')), d.final()]).toString('utf8'))

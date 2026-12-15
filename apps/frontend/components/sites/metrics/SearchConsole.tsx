@@ -234,6 +234,7 @@ function ConnectForm({ onDone, email }: { onDone: () => void; email: string | nu
     <section className={s.panel} aria-label="Connect Google Search Console">
       <h3>Google key <small>{email ? 'REPLACE THE KEY' : 'STEP 5'}</small></h3>
       <textarea className={`${styles.input} ${s.paste}`} value={text} onChange={e => setText(e.target.value)} spellCheck={false} autoComplete="off"
+        // nosemgrep: generic.secrets.security.detected-google-gcm-service-account.detected-google-gcm-service-account -- placeholder help text naming the JSON shape; no key in it
         placeholder='Paste the whole key file here: {"type": "service_account", …}' aria-label="Service account key (JSON)" />
       <div className={styles.row} style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
         <button type="button" className={`${styles.btn} ${styles.btnPri}`} disabled={busy || !text.trim()} onClick={() => void connect()}>{busy ? 'Connecting…' : 'Connect'}</button>
