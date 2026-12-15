@@ -17,7 +17,7 @@ import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './crowdsec.module.css'
 import { SiteCards } from './SiteCards'
-import { DURATIONS, STATE_NOTE, forSite, STATE_WORD, ago, angleOf, compact, countdown, drain, looksLikeAddress, share, type Block, type Count, type Overview } from './logic'
+import { DURATIONS, STATE_NOTE, forHost, forSite, STATE_WORD, ago, angleOf, compact, countdown, drain, looksLikeAddress, share, UNKNOWN_HOST, type Block, type Count, type Overview } from './logic'
 
 const API = '/api/plugins/crowdsec'
 const POLL_MS = 8_000
@@ -62,17 +62,17 @@ function Hero({ o }: { o: Overview }) {
   )
 }
 
-function Feed({ o, now, admin, act, site }: { o: Overview; now: number; admin: boolean; act: Doer; site: string | null }) {
-  const feed = forSite(o.feed, site)
+function Feed({ o, now, admin, act, site, host, onClear }: { o: Overview; now: number; admin: boolean; act: Doer; site: string | null; host: string | null; onClear: () => void }) {
+  const feed = forHost(forSite(o.feed, site), host)
   const picked = site ? o.sites.find(x => x.machine === site) : null
   return (
     <section className={s.panel} aria-label="Live attack feed">
-      <div className={s.hd}><h2 className={s.h2}>Attack feed{picked ? ` · ${picked.name}` : ''}</h2><span className={s.lbl}>newest first</span></div>
-      {feed.length === 0 ? <p className={s.empty}>{picked ? `Nothing from ${picked.name} in the latest attacks.` : 'Nothing caught in the last 24 hours. Your sites are being watched.'}</p> : (
+      <div className={s.hd}><h2 className={s.h2}>Attack feed{host !== null ? ` · ${host || UNKNOWN_HOST}` : picked ? ` · ${picked.name}` : ''}</h2>{host !== null && <button type="button" className={`${s.btn} ${s.sm}`} onClick={onClear}>Show all sites</button>}<span className={s.lbl}>newest first</span></div>
+      {feed.length === 0 ? <p className={s.empty}>{host !== null ? `Nothing aimed at ${host || UNKNOWN_HOST} in the latest attacks.` : picked ? `Nothing from ${picked.name} in the latest attacks.` : 'Nothing caught in the last 24 hours. Your sites are being watched.'}</p> : (
         <ul className={s.list}>{feed.map((a, i) => (
           <li key={`${a.id}-${i}`} className={`${s.row} ${i === 0 ? s.fresh : ''}`}>
             <span className={s.when}>{ago(a.at, now)}</span>
-            <span className={s.who}><b>{a.ip}</b><span>{a.label}{a.events > 1 ? ` · ${a.events} requests` : ''}{a.network ? ` · ${a.network}` : ''}</span></span>
+            <span className={s.who}><b>{a.ip}</b><span>{a.host && host === null ? `${a.host} · ` : ''}{a.label}{a.events > 1 ? ` · ${a.events} requests` : ''}{a.network ? ` · ${a.network}` : ''}</span></span>
             <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               {a.country && <span className={`${s.chip} ${s.cc}`} title={a.countryName}>{a.country}</span>}
               {a.blocked && <span className={`${s.chip} ${s.stop}`}>blocked</span>}
@@ -152,7 +152,7 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   useEffect(() => {
     if (!open || sites) return
-    void apiJson<{ data: { sites: SiteOption[] } }>(`${API}/install/options`).then(r => { if (r.ok) { setSites(r.body!.data.sites); setSite(r.body!.data.sites[0]?.id ?? '') } else setMsg({ text: r.error ?? 'Could not list your websites.', ok: false }) })
+    void apiJson<{ data: { sites: SiteOption[]; hyperproxAddress?: string | null } }>(`${API}/install/options`).then(r => { if (r.ok) { setSites(r.body!.data.sites); setMine(m => m || r.body!.data.hyperproxAddress || ''); setSite(r.body!.data.sites[0]?.id ?? '') } else setMsg({ text: r.error ?? 'Could not list your websites.', ok: false }) })
   }, [open, sites])
   const preview = async () => {
     setBusy(true); setMsg(null); setPlan(null)
@@ -180,9 +180,9 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
           <label className={s.lbl} htmlFor="cs-site">Website</label>
           <select id="cs-site" className={s.input} value={site} onChange={e => { setSite(e.target.value); setPlan(null) }}>{sites.map(x => <option key={x.id} value={x.id}>{x.name} · container {x.vmid}{x.url ? ` · ${x.url}` : ''}</option>)}</select>
           <label className={s.lbl} htmlFor="cs-proxy">Proxy address in front of it (only if asked)</label>
-          <input id="cs-proxy" className={s.input} value={proxy} placeholder="192.168.1.10" maxLength={15} onChange={e => { setProxy(e.target.value.trim()); setPlan(null) }} />
+          <input id="cs-proxy" className={s.input} value={proxy} placeholder="leave empty to auto-detect" maxLength={15} onChange={e => { setProxy(e.target.value.trim()); setPlan(null) }} />
           <label className={s.lbl} htmlFor="cs-mine">HyperProx&apos;s address as that container sees it (only if the default is wrong)</label>
-          <input id="cs-mine" className={s.input} value={mine} placeholder="192.168.1.20" maxLength={15} onChange={e => { setMine(e.target.value.trim()); setPlan(null) }} />
+          <input id="cs-mine" className={s.input} value={mine} placeholder="leave empty to auto-detect" maxLength={15} onChange={e => { setMine(e.target.value.trim()); setPlan(null) }} />
           <div className={s.fr}><button type="button" className={s.btn} disabled={busy || !site} onClick={() => void preview()}>{busy && !plan ? 'Looking…' : 'Look inside and show the plan'}</button></div>
         </>}
         {plan?.refusal && <Notice kind="error">{plan.refusal}</Notice>}
@@ -232,6 +232,7 @@ export function CrowdsecPage() {
     return r.ok
   }, [load])
   const [siteFilter, setSiteFilter] = useState<string | null>(null)
+  const [hostFilter, setHostFilter] = useState<string | null>(null)
   useEffect(() => { if (siteFilter && o && !o.sites.some(x => x.machine === siteFilter)) setSiteFilter(null) }, [o, siteFilter])
   const canAllow = useMemo(() => !!o?.actions.allowlist, [o])
 
@@ -256,10 +257,10 @@ export function CrowdsecPage() {
       {!o && !error && setup.configured !== false && <BusyNote>Reading CrowdSec…</BusyNote>}
       {note && <p role="status" style={{ margin: 0, fontSize: 14, color: note.ok ? 'var(--good)' : 'var(--warn-2)' }}>{note.text}</p>}
       {o && <>
-        <SiteCards sites={o.sites} now={now} admin={admin} filter={siteFilter} onFilter={setSiteFilter} onSaved={() => void load()} />
+        <SiteCards sites={o.sites} now={now} admin={admin} filter={siteFilter} onFilter={setSiteFilter} hostFilter={hostFilter} onHostFilter={setHostFilter} onSaved={() => void load()} />
         <Hero o={o} />
         {o.problems.map(p => <Notice key={p.id} kind={p.severity === 'bad' ? 'error' : 'info'}>{p.title}</Notice>)}
-        <div className={s.cols}><Feed o={o} now={now} admin={admin} act={act} site={siteFilter} /><Blocks o={o} recvAt={recvAt} now={now} admin={admin} canAllow={canAllow} act={act} /></div>
+        <div className={s.cols}><Feed o={o} now={now} admin={admin} act={act} site={siteFilter} host={hostFilter} onClear={() => { setHostFilter(null); setSiteFilter(null) }} /><Blocks o={o} recvAt={recvAt} now={now} admin={admin} canAllow={canAllow} act={act} /></div>
         <Tops o={o} />
       </>}
       {admin && <div className={s.forms}>{o && <Manual act={act} canAllow={canAllow} />}<Protect startOpen={notSetUp} onDone={() => { void load(); window.dispatchEvent(new Event('focus')) }} /></div>}

@@ -34,13 +34,15 @@ export function inspectScript(): string {
     'set -u',
     'export LC_ALL=C',
     '. /etc/os-release 2>/dev/null; echo "CSX1 os ${ID:-unknown} ${VERSION_ID:-0}"',
-    'echo "CSX1 mem $(awk \'/MemTotal/ {print int($2/1024)}\' /proc/meminfo)"',
+    'mem=0; while read -r k v _; do if [ "$k" = "MemTotal:" ]; then mem=$((v / 1024)); break; fi; done </proc/meminfo; echo "CSX1 mem $mem"',
     'if command -v nginx >/dev/null 2>&1; then echo "CSX1 nginx yes"; if nginx -T >/tmp/hyperprox-csx.$$ 2>&1; then echo "CSX1 nginxconfig ok"; else echo "CSX1 nginxconfig bad"; fi; else echo "CSX1 nginx no"; fi',
     'if [ -f /tmp/hyperprox-csx.$$ ]; then grep -E "^[[:space:]]*set_real_ip_from[[:space:]]+[0-9.]+;" /tmp/hyperprox-csx.$$ | sed -E "s/^[[:space:]]*set_real_ip_from[[:space:]]+([0-9.]+);.*/CSX1 realip \\1/" | sort -u; grep -q -E "^[[:space:]]*real_ip_header[[:space:]]+X-Forwarded-For;" /tmp/hyperprox-csx.$$ && echo "CSX1 realipheader yes"; rm -f /tmp/hyperprox-csx.$$; fi',
     'if command -v cscli >/dev/null 2>&1 || dpkg -s crowdsec >/dev/null 2>&1; then echo "CSX1 crowdsec yes"; else echo "CSX1 crowdsec no"; fi',
     'if command -v apt-get >/dev/null 2>&1; then echo "CSX1 apt yes"; fi',
     '[ -f /etc/nftables-crowdsec-lapi.nft ] && echo "CSX1 ours yes"',
-    'echo "CSX1 ip $(hostname -I 2>/dev/null | awk \'{print $1}\')"',
+    'ip=""; for a in $(hostname -I 2>/dev/null </dev/null); do ip=$a; break; done',
+    'if [ -z "$ip" ] && [ -r /proc/net/fib_trie ]; then ip=$(sed -n \'/32 host/{g;s/.*|-- //p};h\' /proc/net/fib_trie | grep -v "^127\\." | head -n1); fi',
+    'echo "CSX1 ip $ip"',
     'echo "CSX1 end"',
   ].join('\n')
 }
@@ -73,7 +75,11 @@ export function parseInspect(out: string): Inspection {
     else if (l === 'CSX1 ours yes') r.ours = true
     else if ((m = /^CSX1 ip (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1])) r.ip = m[1]
   }
-  if (!ended) throw new Error('The look inside the container did not finish.')
+  if (!ended) {
+    const last = out.split('\n').map(x => x.replace(/\r$/, '').trim()).filter(Boolean).pop()
+    const why = !last ? 'The container printed nothing' : last.startsWith('CSX1 ') ? `The container stopped after "${last.slice(5, 40)}"` : `The container said: ${last.replace(/[^\x20-\x7e]/g, '').slice(0, 120)}`
+    throw new Error(`The look inside the container did not finish. ${why}. HyperProx needs a POSIX shell, sed and grep there.`)
+  }
   return r
 }
 
@@ -121,6 +127,7 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
     'Turn on the free community blocklist (CrowdSec\'s own list; no account needed).',
     'If a step fails, every file it changed is put back and nginx is left as it was; the packages stay installed.',
     `Open CrowdSec's Local API on port ${LAPI_PORT} to ${plan.hyperproxAddress} only, and make a login for HyperProx that goes straight into the vault.`,
+    'A website already behind a CrowdSec-protected proxy still gets this: an extra inside guard that reads its own logs and catches what gets past the proxy.',
     'Block bad visitors in this website\'s nginx only. Nothing is changed on the proxy, the router or any other guest.',
   ]
   return plan

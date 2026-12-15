@@ -27,9 +27,10 @@ const WHO: Array<[string, string, string, string, number, number]> = [
 const NAMES: Record<string, string> = { RU: 'Russia', CN: 'China', BR: 'Brazil', US: 'United States', IN: 'India', NL: 'Netherlands', VN: 'Vietnam', DE: 'Germany' }
 const LABEL = (s: string) => /wordpress/.test(s) ? 'WordPress login brute force' : /cve/.test(s) ? 'Known-exploit (CVE) probe' : /sensitive/.test(s) ? 'Probing for secret files' : /crawl/.test(s) ? 'Aggressive crawler' : /user-agent/.test(s) ? 'Known bad bot' : 'Path probing'
 
+const HOSTS = ['www.example.com', 'shop.example.com', 'blog.example.com']
 function overview() {
   const MACHINES = ['machine-a', 'machine-b', 'a3f9c2d17b8e4455a1d0c6e9f2b37811']
-  const feed = WHO.map(([ip, cc, sc, net, minAgo, events], i) => ({ id: 100 - i, machine: MACHINES[i % 3], at: iso(minAgo * MIN), ip, country: cc, countryName: NAMES[cc], network: net, scenario: sc, label: LABEL(sc), events, blocked: i !== 3 }))
+  const feed = WHO.map(([ip, cc, sc, net, minAgo, events], i) => ({ id: 100 - i, machine: MACHINES[i % 3], host: i % 3 === 0 ? HOSTS[(i / 3 | 0) % 3] : '', at: iso(minAgo * MIN), ip, country: cc, countryName: NAMES[cc], network: net, scenario: sc, label: LABEL(sc), events, blocked: i !== 3 }))
   const blocks = WHO.filter((_, i) => i !== 3).slice(0, 7).map(([ip, cc, sc], i) => ({ machine: MACHINES[i % 3], ip, country: cc, countryName: NAMES[cc], label: LABEL(sc), origin: 'crowdsec' as const, type: 'ban', expiresAt: iso(-(4 * HOUR - i * 31 * MIN)), remainingSec: 4 * 3600 - i * 31 * 60 }))
   const count = (key: (r: typeof feed[number]) => string, label: (r: typeof feed[number]) => string) => {
     const m = new Map<string, { key: string; label: string; count: number }>()
@@ -41,10 +42,10 @@ function overview() {
     totals: { attacks24h: 143, attackers24h: 61, blocksNow: blocks.length, blocklist: 15001 },
     feed, blocks, countries: count(r => r.country, r => r.countryName), scenarios: count(r => r.scenario, r => r.label),
     sites: [
-      { machine: 'machine-a', short: 'machine-a', name: 'Site A', named: true, guest: 'pve-b:138', method: 'nginx bouncer', local: true, status: 'protected', lastSeen: iso(2 * MIN), attacks24h: 96, bans: 3, scenarios: [{ key: 'crowdsecurity/http-bf-wordpress_bf', label: 'WordPress login brute force', count: 58 }, { key: 'crowdsecurity/http-cve-probing', label: 'Known-exploit (CVE) probe', count: 21 }, { key: 'crowdsecurity/http-probing', label: 'Path probing', count: 9 }] },
-      { machine: 'machine-b', short: 'machine-b', name: 'Site B', named: true, guest: 'pve-c:204', method: null, local: false, status: 'watching', lastSeen: iso(11 * MIN), attacks24h: 41, bans: 2, scenarios: [{ key: 'crowdsecurity/http-sensitive-files', label: 'Probing for secret files', count: 30 }] },
-      { machine: 'a3f9c2d17b8e4455a1d0c6e9f2b37811', short: 'a3f9c2d1…', name: 'a3f9c2d1…', named: false, guest: null, method: null, local: false, status: 'watching', lastSeen: iso(40 * MIN), attacks24h: 6, bans: 2, scenarios: [{ key: 'crowdsecurity/http-crawl-non_statics', label: 'Aggressive crawler', count: 6 }] },
-      { machine: 'machine-d', short: 'machine-d', name: 'Site D', named: true, guest: 'pve-a:312', method: 'Apache blocklist', local: false, status: 'quiet', lastSeen: iso(9 * 24 * HOUR), attacks24h: 0, bans: 0, scenarios: [] },
+      { machine: 'machine-a', short: 'machine-a', name: 'Site A', named: true, guest: 'pve-b:138', method: 'nginx bouncer', local: true, status: 'protected', lastSeen: iso(2 * MIN), attacks24h: 96, bans: 3, hosts: [{ host: 'www.example.com', name: 'www.example.com', attacks24h: 58, bans: 2, top: { key: 'crowdsecurity/http-bf-wordpress_bf', label: 'WordPress login brute force', count: 40 }, lastAttack: iso(2 * MIN), countries: [] }, { host: 'shop.example.com', name: 'shop.example.com', attacks24h: 31, bans: 1, top: { key: 'crowdsecurity/http-cve-probing', label: 'Known-exploit (CVE) probe', count: 18 }, lastAttack: iso(14 * MIN), countries: [] }, { host: 'blog.example.com', name: 'blog.example.com', attacks24h: 7, bans: 0, top: null, lastAttack: iso(3 * HOUR), countries: [] }, { host: 'docs.example.com', name: 'docs.example.com', attacks24h: 0, bans: 0, top: null, lastAttack: null, countries: [] }], hostsMore: 0, labelHosts: [], seenAtProxy: null, scenarios: [{ key: 'crowdsecurity/http-bf-wordpress_bf', label: 'WordPress login brute force', count: 58 }, { key: 'crowdsecurity/http-cve-probing', label: 'Known-exploit (CVE) probe', count: 21 }, { key: 'crowdsecurity/http-probing', label: 'Path probing', count: 9 }] },
+      { machine: 'machine-b', short: 'machine-b', name: 'Site B', named: true, guest: 'pve-c:204', method: null, local: false, status: 'watching', lastSeen: iso(11 * MIN), attacks24h: 41, bans: 2, hosts: [], hostsMore: 0, labelHosts: ['shop.example.com'], seenAtProxy: 31, scenarios: [{ key: 'crowdsecurity/http-sensitive-files', label: 'Probing for secret files', count: 30 }] },
+      { machine: 'a3f9c2d17b8e4455a1d0c6e9f2b37811', short: 'a3f9c2d1…', name: 'a3f9c2d1…', named: false, guest: null, method: null, local: false, status: 'watching', lastSeen: iso(40 * MIN), attacks24h: 6, bans: 2, hosts: [], hostsMore: 0, labelHosts: [], seenAtProxy: null, scenarios: [{ key: 'crowdsecurity/http-crawl-non_statics', label: 'Aggressive crawler', count: 6 }] },
+      { machine: 'machine-d', short: 'machine-d', name: 'Site D', named: true, guest: 'pve-a:312', method: 'Apache blocklist', local: false, status: 'quiet', lastSeen: iso(9 * 24 * HOUR), attacks24h: 0, bans: 0, hosts: [], hostsMore: 0, labelHosts: [], seenAtProxy: null, scenarios: [] },
     ],
     hourly: [2, 1, 0, 3, 5, 4, 2, 6, 9, 7, 4, 3, 2, 1, 4, 8, 12, 15, 11, 9, 14, 17, 10, 7], problems: [], actions: { allowlist: true },
   }
@@ -54,5 +55,5 @@ export const CROWDSEC_TILE = { ok: true, headline: '143 attacks caught today', t
 
 export const CROWDSEC_ROUTES: FixtureRoute[] = [
   { path: '/api/plugins/crowdsec/overview', get: () => ok(overview()) },
-  { path: '/api/plugins/crowdsec/install/options', get: () => ok({ sites: [{ id: 'site-1', name: 'Example blog', vmid: 138, node: 'pve-b', url: 'https://blog.example.com' }], connected: true }) },
+  { path: '/api/plugins/crowdsec/install/options', get: () => ok({ sites: [{ id: 'site-1', name: 'Example blog', vmid: 138, node: 'pve-b', url: 'https://blog.example.com' }], connected: true, hyperproxAddress: '10.0.3.20' }) },
 ]
