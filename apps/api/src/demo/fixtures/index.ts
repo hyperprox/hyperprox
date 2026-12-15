@@ -16,6 +16,7 @@ import { TEMPLATE_ROUTES } from './templates'
 import { pveNodes, pveStorage } from './data'
 
 import { GITLAB_ROUTES } from './gitlab'
+import { GUEST_EXTRA_ROUTES } from './guest-extra'
 import { PREVIEW_ROUTES } from './previews'
 import { ASSISTANT_ROUTES } from './assistant'
 import { BACKUP_ROUTES } from './backups'
@@ -35,4 +36,4 @@ const PER_CLUSTER: FixtureRoute[] = [
   { path: '/api/ha/badges', get: (_p, _q, ctx) => ok(isRemote(ctx) ? {} : haBadges()) },
 ]
 
-export const FIXTURES: FixtureRoute[] = [...PREVIEW_ROUTES, ...ASSISTANT_ROUTES, ...PER_CLUSTER, ...CORE, ...CLUSTERS, ...QNAP_ROUTES, ...MEDIA_ROUTES, ...PLUGIN_EXTRA_ROUTES, ...GITLAB_ROUTES, ...PLUGIN_ROUTES, ...PLACEMENT_ROUTES, ...UPDATE_ROUTES, ...MISC_ROUTES, ...TEMPLATE_ROUTES, ...NETWORK, ...APPS, ...SITE_ROUTES, ...BACKUP_ROUTES, ...REDIRECT_ROUTES, ...RECENT_ROUTES]
+export const FIXTURES: FixtureRoute[] = [...PREVIEW_ROUTES, ...ASSISTANT_ROUTES, ...PER_CLUSTER, ...GUEST_EXTRA_ROUTES, ...CORE, ...CLUSTERS, ...QNAP_ROUTES, ...MEDIA_ROUTES, ...PLUGIN_EXTRA_ROUTES, ...GITLAB_ROUTES, ...PLUGIN_ROUTES, ...PLACEMENT_ROUTES, ...UPDATE_ROUTES, ...MISC_ROUTES, ...TEMPLATE_ROUTES, ...NETWORK, ...APPS, ...SITE_ROUTES, ...BACKUP_ROUTES, ...REDIRECT_ROUTES, ...RECENT_ROUTES]
