@@ -25,6 +25,12 @@ test('wp plan parsing: core, plugins, themes; unsafe names are dropped, major is
   assert.equal(parseWpPlan('HPXU core 6.8.1\nHPXU coreupd\n\nHPXU plugins\n[]\nHPXU themes\n[]\nHPXU end', 1).items.length, 0)
 })
 
+test('a plugin or theme name that starts with a dash is never taken (it could be read as an option)', () => {
+  const out = 'HPXU core 6.8.1\nHPXU coreupd\n\nHPXU plugins\n[{"name":"--all","version":"1","update_version":"2"},{"name":"-x","version":"1","update_version":"2"},{"name":"ok-1","version":"1","update_version":"2"}]\nHPXU themes\n[]\nHPXU end'
+  assert.deepEqual(parseWpPlan(out, 1).items.map(i => i.name), ['ok-1'])
+  assert.throws(() => updateScript('wordpress', [{ kind: 'plugin', name: '--all', from: '1', to: '2', major: false }], 'all'))
+})
+
 test('ghost plan parsing and fatal counts', () => {
   const p = parseGhostPlan('HPXU current\nGhost-CLI version: 1.27.0\nGhost version: 5.80.0 (at /var/www/g)\nHPXU latest\n5.82.1\nHPXU end', 1)
   assert.equal(p.items[0].to, '5.82.1'); assert.equal(p.items[0].major, false)

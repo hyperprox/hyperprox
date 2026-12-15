@@ -34,7 +34,7 @@ export function noteFor(site: Pick<SiteRecord, 'recipeId'>): string {
   return 'HyperProx does not read updates for this kind of site. Operating-system packages are on the Updates page.'
 }
 
-const NAME = /^[A-Za-z0-9._-]{1,80}$/
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/
 const VER = /^[0-9A-Za-z.+-]{1,30}$/
 const majorOf = (v: string) => v.split('.')[0]
 
