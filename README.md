@@ -89,6 +89,8 @@ first-run setup and updating are in [docs/install.md](docs/install.md); if somet
 
 Details, and what is not protected: [docs/security-model.md](docs/security-model.md) and [docs/security.md](docs/security.md).
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## More
 
 - [Documentation index](docs/README.md): features, plug-ins, the Catalogue, architecture, troubleshooting and how HyperProx compares
