@@ -69,7 +69,7 @@ esac
 rc=0
 git ls-files | grep -i -E -f "$work/patterns" > "$work/pathhits" || rc=$?
 case "$rc" in
-  0) echo "private-names: private identifiers found in file names:"; head -20 "$work/pathhits"; fail=1 ;;
+  0) echo "private-names: private identifiers found in $(wc -l < "$work/pathhits") file name(s). Run this script locally to see which."; fail=1 ;;
   1) ;;
   *) echo "private-names: the file-name search failed (exit $rc); failing closed."; fail=1 ;;
 esac
