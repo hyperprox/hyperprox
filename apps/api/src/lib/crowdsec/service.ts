@@ -11,7 +11,7 @@
 //  call for it), through the same fixed-script door the Sites feature uses.
 // =============================================================================
 
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 
 export interface LapiClient {
   get(path: string, timeoutMs?: number, maxBytes?: number): Promise<any>
@@ -69,19 +69,20 @@ export function goSeconds(d: unknown): number | null {
 const COMMUNITY = new Set(['CAPI', 'lists'])
 
 // ── Addresses HyperProx will never block ─────────────────────────────────────
-function v4(ip: string): number[] | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
-  return m ? m.slice(1).map(Number) : null
-}
-/** Loopback, private, link-local, Tailscale (100.64/10) and unspecified addresses: never blocked from here. */
+// Parsed by node's own address handling (net.BlockList), so every spelling of an address (expanded or compressed IPv6,
+// IPv4-mapped in either notation) is judged by its value, never by its text.
+const LOCAL = new BlockList()
+/** Kept apart: node judges an IPv4 address against an IPv6 mapped range as inside it, so this list is asked only about IPv6 input. */
+const MAPPED = new BlockList()
+MAPPED.addSubnet('::ffff:0:0', 96, 'ipv6')
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]] as const) LOCAL.addSubnet(net, bits, 'ipv4')
+for (const [net, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]] as const) LOCAL.addSubnet(net, bits, 'ipv6')
+/** Loopback, private, link-local, Tailscale (100.64/10), multicast, unspecified and every IPv4-mapped address: never blocked from here. */
 export function isLocalAddress(ip: string): boolean {
-  const a = v4(ip)
-  if (a) {
-    return a[0] === 10 || a[0] === 127 || a[0] === 0 || (a[0] === 192 && a[1] === 168) || (a[0] === 172 && a[1] >= 16 && a[1] <= 31)
-      || (a[0] === 169 && a[1] === 254) || (a[0] === 100 && a[1] >= 64 && a[1] <= 127) || a[0] >= 224
-  }
-  const l = ip.toLowerCase()
-  return l === '::1' || l === '::' || l.startsWith('fe80:') || l.startsWith('fc') || l.startsWith('fd') || l.startsWith('::ffff:')
+  const s = String(ip ?? '').trim()
+  const v = isIP(s)
+  if (!v) return true
+  try { return LOCAL.check(s, v === 4 ? 'ipv4' : 'ipv6') || (v === 6 && MAPPED.check(s, 'ipv6')) } catch { return true }
 }
 
 // ── What the page gets ───────────────────────────────────────────────────────

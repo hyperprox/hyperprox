@@ -136,13 +136,14 @@ function Manual({ act, canAllow }: { act: Doer; canAllow: boolean }) {
 }
 
 interface SiteOption { id: string; name: string; vmid: number; node: string; url: string | null }
-interface PreviewResult { planId: string | null; refusal: string | null; steps: string[]; site: { name: string; vmid: number; node: string } }
+interface PreviewResult { planId: string | null; refusal: string | null; reconnect?: boolean; hyperproxAddress?: string | null; steps: string[]; site: { name: string; vmid: number; node: string } }
 
 function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean }) {
   const [open, setOpen] = useState(startOpen)
   const [sites, setSites] = useState<SiteOption[] | null>(null)
   const [site, setSite] = useState('')
   const [proxy, setProxy] = useState('')
+  const [mine, setMine] = useState('')
   const [plan, setPlan] = useState<PreviewResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
@@ -152,7 +153,7 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
   }, [open, sites])
   const preview = async () => {
     setBusy(true); setMsg(null); setPlan(null)
-    const r = await apiJson<{ data: PreviewResult }>(`${API}/install/preview`, 'POST', { site, ...(proxy.trim() ? { proxyAddress: proxy.trim() } : {}) })
+    const r = await apiJson<{ data: PreviewResult }>(`${API}/install/preview`, 'POST', { site, ...(proxy.trim() ? { proxyAddress: proxy.trim() } : {}), ...(mine.trim() ? { hyperproxAddress: mine.trim() } : {}) })
     setBusy(false)
     if (r.ok) setPlan(r.body!.data); else setMsg({ text: r.error ?? 'Could not look inside the container.', ok: false })
   }
@@ -177,13 +178,16 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
           <select id="cs-site" className={s.input} value={site} onChange={e => { setSite(e.target.value); setPlan(null) }}>{sites.map(x => <option key={x.id} value={x.id}>{x.name} · container {x.vmid}{x.url ? ` · ${x.url}` : ''}</option>)}</select>
           <label className={s.lbl} htmlFor="cs-proxy">Proxy address in front of it (only if asked)</label>
           <input id="cs-proxy" className={s.input} value={proxy} placeholder="192.168.1.10" maxLength={15} onChange={e => { setProxy(e.target.value.trim()); setPlan(null) }} />
+          <label className={s.lbl} htmlFor="cs-mine">HyperProx&apos;s address as that container sees it (only if the default is wrong)</label>
+          <input id="cs-mine" className={s.input} value={mine} placeholder="192.168.1.20" maxLength={15} onChange={e => { setMine(e.target.value.trim()); setPlan(null) }} />
           <div className={s.fr}><button type="button" className={s.btn} disabled={busy || !site} onClick={() => void preview()}>{busy && !plan ? 'Looking…' : 'Look inside and show the plan'}</button></div>
         </>}
         {plan?.refusal && <Notice kind="error">{plan.refusal}</Notice>}
         {plan && !plan.refusal && <>
           <ol className={s.steps}>{plan.steps.map((t, i) => <li key={i}>{t}</li>)}</ol>
-          <p className={s.note}>Take a snapshot of container {plan.site.vmid} first: it is the way back. Changed files are also copied inside the container.</p>
-          <div className={s.fr}><button type="button" className={`${s.btn} ${s.fill}`} disabled={busy} onClick={() => void install()}>{busy ? 'Installing… a few minutes' : 'Install CrowdSec'}</button></div>
+          {plan.hyperproxAddress && !plan.reconnect && <p className={s.note}>Its Local API will accept only {plan.hyperproxAddress}.</p>}
+          <p className={s.note}>Take a snapshot of container {plan.site.vmid} first: it is the way back. If a step fails, changed files are put back automatically.</p>
+          <div className={s.fr}><button type="button" className={`${s.btn} ${s.fill}`} disabled={busy} onClick={() => void install()}>{busy ? 'Working… a few minutes' : plan.reconnect ? 'Reconnect' : 'Install CrowdSec'}</button></div>
         </>}
         {msg && <p role="status" style={{ margin: 0, fontSize: 14, color: msg.ok ? 'var(--good)' : 'var(--warn-2)' }}>{msg.text}</p>}
       </div>}

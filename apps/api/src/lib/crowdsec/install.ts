@@ -39,6 +39,7 @@ export function inspectScript(): string {
     'if [ -f /tmp/hyperprox-csx.$$ ]; then grep -E "^[[:space:]]*set_real_ip_from[[:space:]]+[0-9.]+;" /tmp/hyperprox-csx.$$ | sed -E "s/^[[:space:]]*set_real_ip_from[[:space:]]+([0-9.]+);.*/CSX1 realip \\1/" | sort -u; grep -q -E "^[[:space:]]*real_ip_header[[:space:]]+X-Forwarded-For;" /tmp/hyperprox-csx.$$ && echo "CSX1 realipheader yes"; rm -f /tmp/hyperprox-csx.$$; fi',
     'if command -v cscli >/dev/null 2>&1 || dpkg -s crowdsec >/dev/null 2>&1; then echo "CSX1 crowdsec yes"; else echo "CSX1 crowdsec no"; fi',
     'if command -v apt-get >/dev/null 2>&1; then echo "CSX1 apt yes"; fi',
+    '[ -f /etc/nftables-crowdsec-lapi.nft ] && echo "CSX1 ours yes"',
     'echo "CSX1 ip $(hostname -I 2>/dev/null | awk \'{print $1}\')"',
     'echo "CSX1 end"',
   ].join('\n')
@@ -50,10 +51,12 @@ export interface Inspection {
   /** Addresses nginx already trusts to tell it the visitor's address (set_real_ip_from), and whether it reads X-Forwarded-For. */
   realIpFrom: string[]; realIpHeader: boolean
   crowdsec: boolean; apt: boolean; ip: string | null
+  /** CrowdSec here was put there by HyperProx (its Local API rule is present), so a lost login can be re-made. */
+  ours: boolean
 }
 
 export function parseInspect(out: string): Inspection {
-  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null }
+  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false }
   let ended = false
   for (const raw of out.split('\n')) {
     const l = raw.replace(/\r$/, '')
@@ -67,6 +70,7 @@ export function parseInspect(out: string): Inspection {
     else if (l === 'CSX1 realipheader yes') r.realIpHeader = true
     else if (l === 'CSX1 crowdsec yes') r.crowdsec = true
     else if (l === 'CSX1 apt yes') r.apt = true
+    else if (l === 'CSX1 ours yes') r.ours = true
     else if ((m = /^CSX1 ip (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1])) r.ip = m[1]
   }
   if (!ended) throw new Error('The look inside the container did not finish.')
@@ -83,14 +87,20 @@ export interface InstallPlan {
   /** The address allowed to reach CrowdSec's Local API. */
   hyperproxAddress: string
   guestIp: string | null
+  /** True when CrowdSec is already here from an earlier HyperProx install: only HyperProx's login is made again. */
+  reconnect: boolean
 }
 
 export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null }): InstallPlan {
-  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip }
+  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip, reconnect: false }
   const refuse = (refusal: string): InstallPlan => ({ ...plan, refusal, steps: [] })
-  if (!input.hyperproxAddress || !isIPv4(input.hyperproxAddress)) return refuse('HyperProx could not work out its own address, so it cannot limit CrowdSec\'s Local API to it. Set HYPERPROX_OWN_ADDRESSES and try again.')
+  if (!input.hyperproxAddress || !isIPv4(input.hyperproxAddress)) return refuse('HyperProx could not work out its own address, so it cannot limit CrowdSec\'s Local API to it. Give HyperProx\'s address as the container sees it and try again.')
   if (i.os !== 'debian' && i.os !== 'ubuntu') return refuse(`This container runs ${i.os}. HyperProx installs CrowdSec on Debian and Ubuntu only.`)
   if (!i.apt) return refuse('apt is not available in this container.')
+  if (i.crowdsec && i.ours) {
+    if (!i.ip) return refuse('The container has no address HyperProx can reach it on.')
+    return { ...plan, reconnect: true, steps: ['CrowdSec is already installed here by HyperProx. HyperProx\'s own login is deleted and made again, and goes straight into the vault.', 'Nothing else is changed: no package, no nginx file, no rule.'] }
+  }
   if (i.crowdsec) return refuse('CrowdSec is already installed in this container. Connect the plug-in to it in the plug-in\'s settings instead.')
   if (!i.nginx) return refuse('nginx is not installed here. HyperProx protects nginx websites only; a LiteSpeed or CyberPanel site is left alone.')
   if (!i.nginxConfigOk) return refuse('nginx -T fails here, so its configuration cannot be changed safely. Fix nginx first.')
@@ -103,41 +113,82 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
     plan.addRealIp = p
   }
   plan.steps = [
-    'Add CrowdSec\'s own package repository and install the engine and the nginx bouncer.',
+    'Add CrowdSec\'s package repository (its signing key is checked against a fixed fingerprint) and install the engine and the nginx bouncer.',
     `Install the collections ${COLLECTIONS.map(c => c.replace('crowdsecurity/', '')).join(', ')}.`,
     'Read only this website\'s nginx access and error logs, nothing else on the container.',
     `Never act on ${ALLOW_RANGES.join(', ')}: the home network, Tailscale and this container itself.`,
     ...(plan.addRealIp ? [`Tell nginx to trust ${plan.addRealIp} for the visitor's real address (two lines in one new file).`] : []),
     'Turn on the free community blocklist (CrowdSec\'s own list; no account needed).',
+    'If a step fails, every file it changed is put back and nginx is left as it was; the packages stay installed.',
     `Open CrowdSec's Local API on port ${LAPI_PORT} to ${plan.hyperproxAddress} only, and make a login for HyperProx that goes straight into the vault.`,
     'Block bad visitors in this website\'s nginx only. Nothing is changed on the proxy, the router or any other guest.',
   ]
   return plan
 }
 
-/** The install script. Every value is checked again here, so a plan from anywhere else cannot inject. */
+/** The signing key CrowdSec's package repository is checked against (the primary key's fingerprint). */
+export const REPO_KEY_FPR = '6A89E3C2303A901A889971D3376ED5326E93CD0C'
+const CREDS = '/root/.hyperprox-lapi.yaml'
+
+/** The shell that makes HyperProx's login and prints it; the file stays until HyperProx has proved it and kept it (cleanupScript). */
+const MACHINE_STEPS = [
+  `cscli machines delete ${MACHINE} >/dev/null 2>&1`,
+  `rm -f ${CREDS}`,
+  `cscli machines add ${MACHINE} --auto -f ${CREDS} >/dev/null 2>&1 || fail "machine login"`,
+  `chmod 600 ${CREDS}`,
+  `echo "CSX1 login $(sed -n 's/^login: *//p' ${CREDS} | head -n1)"`,
+  `echo "CSX1 password $(sed -n 's/^password: *//p' ${CREDS} | head -n1)"`,
+]
+
+/**
+ * The install script. Every value is checked again here, so a plan from anywhere else cannot inject. Order matters:
+ * everything that can be put back is backed up first, the firewall rule exists before the Local API is opened, and
+ * any failure runs restore(): changed files are put back, files this run made are removed, and nginx is left testing clean.
+ * The login file is kept (mode 600) until the caller has proved the login and stored it, then removed by cleanupScript.
+ */
 export function installScript(p: { addRealIp: string | null; hyperproxAddress: string }): string {
   if (!isIPv4(p.hyperproxAddress) || (p.addRealIp !== null && !isIPv4(p.addRealIp))) throw new Error('Refused: an address in the plan is not an IPv4 address.')
+  const nftFile = '/etc/nftables-crowdsec-lapi.nft'
   const out: string[] = [
     'set -u',
     'export LC_ALL=C DEBIAN_FRONTEND=noninteractive',
     'BK=/root/crowdsec-backup-$(date +%Y%m%d%H%M%S)',
-    'fail() { echo "CSX1 failed $1"; echo "CSX1 backup $BK"; exit 3; }',
+    'MADE=""',
+    'restore() {',
+    '  [ -f "$BK/config.yaml" ] && cp -p "$BK/config.yaml" /etc/crowdsec/config.yaml',
+    '  [ -f "$BK/nftables.conf" ] && cp -p "$BK/nftables.conf" /etc/nftables.conf',
+    '  [ -f "$BK/crowdsec-nginx-bouncer.conf" ] && cp -p "$BK/crowdsec-nginx-bouncer.conf" /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf',
+    '  [ -d "$BK/acquis.d" ] && { rm -f /etc/crowdsec/acquis.d/*; cp -a "$BK/acquis.d/." /etc/crowdsec/acquis.d/; }',
+    `  nft delete table inet crowdsec_lapi >/dev/null 2>&1; rm -f ${nftFile} /etc/nginx/conf.d/00-hyperprox-realip.conf ${CREDS}`,
+    '  if ! nginx -t >/dev/null 2>&1; then rm -f /etc/nginx/conf.d/crowdsec_nginx.conf; fi',
+    '  if ! nginx -t >/dev/null 2>&1; then rm -rf /etc/nginx; cp -a "$BK/nginx" /etc/nginx; fi',
+    '  nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1',
+    '  systemctl restart crowdsec >/dev/null 2>&1',
+    '}',
+    'fail() { echo "CSX1 failed $1"; restore; echo "CSX1 backup $BK"; exit 3; }',
     'step() { echo "CSX1 step $1"; }',
-    'mkdir -p "$BK" || fail backup',
-    'cp -a /etc/nginx "$BK/nginx" || fail backup',
-    '[ -f /etc/nftables.conf ] && cp -a /etc/nftables.conf "$BK/nftables.conf"',
+    'mkdir -p "$BK" || { echo "CSX1 failed backup"; exit 3; }',
+    'cp -a /etc/nginx "$BK/nginx" || { echo "CSX1 failed backup"; exit 3; }',
+    '[ -f /etc/nftables.conf ] && cp -p /etc/nftables.conf "$BK/nftables.conf"',
     'step repository',
     'apt-get update -qq >/dev/null 2>&1 || fail "apt update"',
     'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >/dev/null 2>&1 || fail "prerequisites"',
-    'curl -fsSL https://install.crowdsec.net | bash >/dev/null 2>&1 || fail "repository"',
+    '. /etc/os-release',
+    'mkdir -p /etc/apt/keyrings',
+    'T=$(mktemp -d) || fail "temp dir"',
+    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" || fail "download key"',
+    'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
+    `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
+    'cp "$T/key.gpg" /etc/apt/keyrings/crowdsec.gpg && rm -rf "$T"',
+    'echo "deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/${ID} ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/crowdsec.list',
+    'apt-get update -qq >/dev/null 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
     'step engine',
     'apt-get install -y -qq crowdsec >/dev/null 2>&1 || fail "install crowdsec"',
     'step collections',
     `cscli collections install ${COLLECTIONS.join(' ')} >/dev/null 2>&1 || fail "collections"`,
-    // Setup guessed other services from what it found; this container's website is all that is watched.
     'step logs',
     'mkdir -p "$BK/acquis.d" && cp -a /etc/crowdsec/acquis.d/. "$BK/acquis.d/"',
+    'cp -p /etc/crowdsec/config.yaml "$BK/config.yaml"',
     'rm -f /etc/crowdsec/acquis.d/setup.*.yaml',
     "printf 'filenames:\\n  - /var/log/nginx/access.log\\n  - /var/log/nginx/error.log\\nlabels:\\n  type: nginx\\nsource: file\\n' > /etc/crowdsec/acquis.d/setup.nginx.yaml",
     "printf 'source: appsec\\nlisten_addr: 127.0.0.1:7422\\nappsec_configs:\\n  - crowdsecurity/virtual-patching\\nlabels:\\n  type: appsec\\n' > /etc/crowdsec/acquis.d/appsec.yaml",
@@ -148,39 +199,45 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
   if (p.addRealIp) {
     out.push('step realip',
       `[ -e /etc/nginx/conf.d/00-hyperprox-realip.conf ] && fail "exists realip"`,
-      `printf 'set_real_ip_from ${p.addRealIp};\\nreal_ip_header X-Forwarded-For;\\n' > /etc/nginx/conf.d/00-hyperprox-realip.conf`)
+      `printf 'set_real_ip_from ${p.addRealIp};\\nreal_ip_header X-Forwarded-For;\\n' > /etc/nginx/conf.d/00-hyperprox-realip.conf`,
+      'nginx -t >/dev/null 2>&1 || fail "nginx test after real address"')
   }
   out.push(
     'step bouncer',
     'apt-get install -y -qq crowdsec-nginx-bouncer >/dev/null 2>&1 || fail "install bouncer"',
-    'cp -a /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf "$BK/"',
+    'cp -p /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf "$BK/"',
     "sed -i 's|^APPSEC_URL=.*|APPSEC_URL=http://127.0.0.1:7422|; s|^RET_CODE=.*|RET_CODE=403|' /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf",
+    'nginx -t >/dev/null 2>&1 || fail "nginx test after bouncer"',
     'step localapi',
-    'cp -a /etc/crowdsec/config.yaml "$BK/config.yaml"',
-    `sed -i 's|listen_uri: 127.0.0.1:${LAPI_PORT}|listen_uri: 0.0.0.0:${LAPI_PORT}|' /etc/crowdsec/config.yaml`,
-    `printf 'table inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > /etc/nftables-crowdsec-lapi.nft`,
-    'if command -v nft >/dev/null 2>&1; then nft -f /etc/nftables-crowdsec-lapi.nft || fail "firewall rule"; else apt-get install -y -qq nftables >/dev/null 2>&1 && nft -f /etc/nftables-crowdsec-lapi.nft || fail "firewall rule"; fi',
+    // The firewall rule first: the port is never open, even for a moment, to anyone but HyperProx.
+    `printf 'table inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
+    `command -v nft >/dev/null 2>&1 || apt-get install -y -qq nftables >/dev/null 2>&1`,
+    `nft -f ${nftFile} || fail "firewall rule"`,
     '[ -f /etc/nftables.conf ] || printf "#!/usr/sbin/nft -f\\nflush ruleset\\n" > /etc/nftables.conf',
-    'grep -q "nftables-crowdsec-lapi" /etc/nftables.conf || echo \'include "/etc/nftables-crowdsec-lapi.nft"\' >> /etc/nftables.conf',
+    `grep -q "nftables-crowdsec-lapi" /etc/nftables.conf || echo 'include "${nftFile}"' >> /etc/nftables.conf`,
     'systemctl enable nftables >/dev/null 2>&1',
-    'step machine',
-    `cscli machines add ${MACHINE} --auto -f /root/.hyperprox-lapi.yaml >/dev/null 2>&1 || fail "machine login"`,
-    'chmod 600 /root/.hyperprox-lapi.yaml',
+    `sed -i 's|listen_uri: 127.0.0.1:${LAPI_PORT}|listen_uri: 0.0.0.0:${LAPI_PORT}|' /etc/crowdsec/config.yaml`,
     'step start',
-    'nginx -t >/dev/null 2>&1 || fail "nginx test"',
     'systemctl restart crowdsec >/dev/null 2>&1 || fail "start crowdsec"',
     'sleep 8',
     'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"',
+    'step machine',
+    ...MACHINE_STEPS,
+    'nginx -t >/dev/null 2>&1 || fail "nginx test"',
     'systemctl reload nginx >/dev/null 2>&1 || fail "nginx reload"',
-    // The login leaves the container on this one channel and the file is removed at once: the vault is its only home.
-    'echo "CSX1 login $(sed -n \'s/^login: *//p\' /root/.hyperprox-lapi.yaml | head -n1)"',
-    'echo "CSX1 password $(sed -n \'s/^password: *//p\' /root/.hyperprox-lapi.yaml | head -n1)"',
-    'rm -f /root/.hyperprox-lapi.yaml',
     'echo "CSX1 backup $BK"',
     'echo "CSX1 ok"',
   )
   return out.join('\n')
 }
+
+/** Delete and make HyperProx's login again (CrowdSec already installed by HyperProx). Prints it; the file stays until cleanupScript. */
+export function reconnectScript(): string {
+  return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }', 'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"', ...MACHINE_STEPS, 'echo "CSX1 ok"'].join('\n')
+}
+
+/** Once HyperProx holds the login in the vault: remove the file it was printed from. */
+export function cleanupScript(): string { return ['set -u', `rm -f ${CREDS}`, 'echo "CSX1 cleaned"'].join('\n') }
 
 export interface InstallResult { ok: boolean; step: string | null; backup: string | null; login: string | null; password: string | null; message: string }
 
@@ -197,7 +254,7 @@ export function parseInstall(out: string, code: number | null): InstallResult {
     else if (l === 'CSX1 ok') ok = true
   }
   if (ok && login && password) return { ok: true, step, backup, login, password, message: 'CrowdSec is installed and running. nginx passed its test and was reloaded.' }
-  if (failed) return { ok: false, step, backup, login: null, password: null, message: `Stopped at "${failed}"${step ? ` (step: ${step})` : ''}. Restore the container snapshot to go back to exactly how it was${backup ? `; the changed files were copied to ${backup} first` : ''}.` }
+  if (failed) return { ok: false, step, backup, login: null, password: null, message: `Stopped at "${failed}"${step ? ` (step: ${step})` : ''}. Every file it had changed was put back and nginx was left as it was. The packages stay installed: restore the container snapshot to remove them too${backup ? `, or see ${backup}` : ''}.` }
   return { ok: false, step, backup, login: null, password: null, message: `The install did not report back (exit ${code ?? 'unknown'}).` }
 }
 

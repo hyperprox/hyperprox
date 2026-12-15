@@ -6,7 +6,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { makeClient } from "../src/lib/crowdsec/client"
 import { CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
-import { allowlistScript, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
+import { allowlistScript, cleanupScript, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 import { tokenForbidden } from "../src/lib/api-tokens"
 import { describeAction } from "../src/lib/confirm-text"
@@ -119,7 +119,7 @@ test("allow-list needs the container; with it, it is audited, applied and the bl
 })
 
 // ── the install ──────────────────────────────────────────────────────────────
-const good: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['192.0.2.30'], realIpHeader: true, crowdsec: false, apt: true, ip: '192.0.2.38' }
+const good: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['192.0.2.30'], realIpHeader: true, crowdsec: false, apt: true, ip: '192.0.2.38', ours: false }
 
 test("inspection: parsed field by field; a script that did not finish is an error", () => {
   const out = ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 realip 192.0.2.30', 'CSX1 realipheader yes', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip 192.0.2.38', 'CSX1 evil $(reboot)', 'CSX1 end'].join('\n')
@@ -233,4 +233,72 @@ test("routes: not connected says how to connect; preview then apply installs onc
   const bad = await failing.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: p2 } })
   assert.equal(bad.statusCode, 502); assert.deepEqual(failing.saved, []); assert.deepEqual(failing.audits, ['crowdsec.install'])
   assert.doesNotMatch(bad.body, /password"\s*:\s*"[^n]/)
+})
+
+// ── review fixes ─────────────────────────────────────────────────────────────
+test("never blocked: every spelling of loopback, private, mapped, unique-local, link-local and Tailscale addresses", () => {
+  for (const ip of ['::1', '0:0:0:0:0:0:0:1', '0000:0000:0000:0000:0000:0000:0000:0001', '::ffff:10.1.2.3', '::ffff:a01:203', '0:0:0:0:0:ffff:c0a8:101', '::ffff:192.168.1.1', '::ffff:8.8.8.8', 'fc00::1', 'fd12:3456::9', 'fe80::1', 'FE80:0:0:0:1:2:3:4', 'febf::1', 'ff02::1', '::', '100.64.0.1', '100.127.255.255', '10.0.0.1', '172.16.5.5', '172.31.0.1', '192.168.0.1', '127.0.0.2', '0.0.0.0', '224.0.0.1', 'not an address', '']) assert.equal(isLocalAddress(ip), true, ip)
+  for (const ip of ['203.0.113.5', '8.8.8.8', '172.15.0.1', '172.32.0.1', '100.63.255.255', '100.128.0.1', '2001:db8::1', '2606:4700::1', 'fec0::1']) assert.equal(isLocalAddress(ip), false, ip)
+  assert.throws(() => parseAction({ action: 'block', ip: '0:0:0:0:0:0:0:1', duration: '1h' }), (e: any) => e.code === 'local_address')
+  assert.throws(() => parseAction({ action: 'block', ip: '::ffff:192.168.1.9', duration: '1h' }), (e: any) => e.code === 'local_address')
+})
+
+test("install script order and rollback: firewall rule before the Local API opens, backups first, restore on every failure, login file kept, key pinned", () => {
+  const s = installScript({ addRealIp: '192.0.2.30', hyperproxAddress: '192.0.2.51' })
+  const at = (t: string) => { const i = s.indexOf(t); assert.ok(i >= 0, t); return i }
+  assert.ok(at('nft -f /etc/nftables-crowdsec-lapi.nft') < at("listen_uri: 0.0.0.0"), 'rule first')
+  assert.ok(at('cp -a /etc/nginx "$BK/nginx"') < at('apt-get install -y -qq crowdsec '), 'backups first')
+  assert.ok(at('cp -p /etc/crowdsec/config.yaml "$BK/config.yaml"') < at("listen_uri: 0.0.0.0"))
+  assert.match(s, /fail\(\) \{[^\n]*restore;/); assert.match(s, /restore\(\) \{/)
+  assert.match(s, /crowdsec_nginx\.conf/); assert.match(s, /nginx -t >\/dev\/null 2>&1 \|\| fail "nginx test after bouncer"/); assert.match(s, /nginx test after real address/)
+  assert.match(s, /nft delete table inet crowdsec_lapi/)
+  const afterRestore = s.slice(s.indexOf('machines add'))
+  assert.doesNotMatch(afterRestore, /rm -f \/root\/\.hyperprox-lapi\.yaml/, 'the login file is removed only by the cleanup, after HyperProx stored it')
+  assert.match(cleanupScript(), /rm -f \/root\/\.hyperprox-lapi\.yaml/)
+  assert.match(s, new RegExp(REPO_KEY_FPR)); assert.doesNotMatch(s, /\| *bash/); assert.doesNotMatch(s, /install\.crowdsec\.net/); assert.match(s, /signed-by=\/etc\/apt\/keyrings\/crowdsec\.gpg/)
+  assert.match(reconnectScript(), /cscli machines delete hyperprox/); assert.match(reconnectScript(), /cscli machines add hyperprox/); assert.doesNotMatch(reconnectScript(), /apt-get|nft /)
+})
+
+test("plan: an install HyperProx made earlier is a Reconnect, someone else's CrowdSec is still refused", () => {
+  const r = planInstall({ ...good, crowdsec: true, ours: true }, { hyperproxAddress: '192.0.2.51' })
+  assert.equal(r.refusal, undefined); assert.equal(r.reconnect, true)
+  assert.match(planInstall({ ...good, crowdsec: true, ours: false }, { hyperproxAddress: '192.0.2.51' }).refusal!, /already installed/)
+  assert.equal(parseInspect(['CSX1 crowdsec yes', 'CSX1 ours yes', 'CSX1 end'].join('\n')).ours, true)
+})
+
+const INSPECT_OK = ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 realip 192.0.2.30', 'CSX1 realipheader yes', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip 192.0.2.38', 'CSX1 end'].join('\n')
+const INSTALL_OK = ['CSX1 step machine', 'CSX1 login hyperprox', 'CSX1 password abcDEF123456xyz', 'CSX1 backup /root/crowdsec-backup-20261215040000', 'CSX1 ok'].join('\n')
+
+test("routes: a failed proof stores nothing and keeps the login file; a good one stores it and only then removes the file", async () => {
+  const log: string[] = []
+  const run = async (_s: any, sc: string) => { const k = sc.includes('CSX1 cleaned') ? 'cleanup' : sc.includes('machines add') ? 'install' : 'inspect'; log.push(k); return { code: 0, output: k === 'install' ? INSTALL_OK : k === 'cleanup' ? 'CSX1 cleaned' : INSPECT_OK } }
+  const bad = await app('admin', { run, prove: async () => { throw new Error('refused') }, saveSettings: async () => { log.push('save') } })
+  const pid = (await bad.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1' } })).json().data.planId
+  const r = await bad.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: pid } })
+  assert.equal(r.statusCode, 502); assert.equal(r.json().code, 'proof_failed'); assert.match(r.json().error, /Reconnect/)
+  assert.deepEqual(log, ['inspect', 'install'], 'no save, no cleanup'); assert.doesNotMatch(r.body, /abcDEF123456xyz/)
+  log.length = 0
+  const good2 = await app('admin', { run, prove: async () => { log.push('prove') }, saveSettings: async () => { log.push('save') } })
+  const p2 = (await good2.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1' } })).json().data.planId
+  assert.equal((await good2.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: p2 } })).statusCode, 200)
+  assert.deepEqual(log, ['inspect', 'inspect', 'install', 'prove', 'save', 'cleanup'].filter((x, i) => !(i === 1)), 'proof, then save, then cleanup')
+})
+
+test("routes: Reconnect for an existing install, and the caller can give HyperProx's address", async () => {
+  const seen: string[] = []
+  const run = async (_s: any, sc: string) => { seen.push(sc); return { code: 0, output: sc.includes('machines add') ? ['CSX1 login hyperprox', 'CSX1 password abcDEF123456xyz', 'CSX1 ok'].join('\n') : sc.includes('cleaned') ? 'CSX1 cleaned' : ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 crowdsec yes', 'CSX1 ours yes', 'CSX1 apt yes', 'CSX1 ip 192.0.2.38', 'CSX1 end'].join('\n') } }
+  const a = await app('admin', { run, prove: async () => {} })
+  const pv = (await a.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1', hyperproxAddress: '192.0.2.77' } })).json().data
+  assert.equal(pv.reconnect, true); assert.equal(pv.hyperproxAddress, '192.0.2.77')
+  assert.equal((await a.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/apply', payload: { planId: pv.planId } })).statusCode, 200)
+  assert.ok(seen.some(x => x.includes('machines delete')) && !seen.some(x => x.includes('apt-get install')))
+  assert.equal((await a.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1', hyperproxAddress: 'x;reboot' } })).statusCode, 400)
+  const fresh = await app('admin')
+  const p3 = (await fresh.f.inject({ method: 'POST', url: '/api/plugins/crowdsec/install/preview', payload: { site: 's1', hyperproxAddress: '192.0.2.77' } })).json().data
+  assert.equal(p3.hyperproxAddress, '192.0.2.77'); assert.ok(p3.steps.some((x: string) => x.includes('192.0.2.77')))
+})
+
+test("the detail read is operator, never a token's, and the card stays a viewer read", () => {
+  const P = '/api/plugins/crowdsec'
+  assert.equal(requiredRole('GET', `${P}/detail`), 'operator'); assert.equal(tokenForbidden('GET', `${P}/detail`), true); assert.equal(requiredRole('GET', `${P}/data`), 'viewer')
 })

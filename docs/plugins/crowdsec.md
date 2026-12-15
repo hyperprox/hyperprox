@@ -22,7 +22,7 @@ address.
 **Protect a website (optional).** On the plug-in's page, an admin can install CrowdSec in one of the websites HyperProx
 knows (Sites). It is never done by itself and never forced. HyperProx first looks inside the container (read-only) and
 shows the plan; you confirm it. The plan:
-- adds CrowdSec's own package repository and installs the engine and the nginx bouncer;
+- adds CrowdSec's own package repository (its signing key is downloaded and checked against a fixed fingerprint, never run as a piped script) and installs the engine and the nginx bouncer;
 - installs the *nginx*, *wordpress*, *http-cve* and *base-http-scenarios* collections and virtual patching;
 - reads only that website's nginx logs;
 - never acts on home-network (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Tailscale (`100.64.0.0/10`) or loopback
@@ -32,6 +32,8 @@ shows the plan; you confirm it. The plan:
 - joins CrowdSec's free community blocklist (no account needed);
 - opens CrowdSec's Local API to HyperProx's address only and makes a login for HyperProx, which goes straight into
   the vault and is never shown.
+
+If any step fails, every file it changed is put back and nginx is left as it was; the packages stay installed, so restore the snapshot to remove them. The new login stays in the container until HyperProx has signed in with it and stored it; if that sign-in fails, **Reconnect** (preview the same website again) makes a fresh one. HyperProx's address, as the container sees it, can be given if the default is wrong. The Local API is plain http on the home network, limited by a firewall rule to HyperProx's address; that is accepted for now.
 
 No firewall bouncer is installed, and nothing changes on the proxy, the router or any other guest. Take a snapshot of the
 container first; every file the install changes is also copied to `/root/crowdsec-backup-<time>` inside it. It needs a

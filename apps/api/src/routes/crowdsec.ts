@@ -9,7 +9,8 @@
 //                            top countries and attack types
 //    POST /actions           block an address for a set time, lift a block, allow-list an address
 //    GET  /install/options   the websites HyperProx knows (Sites) that CrowdSec could protect
-//    POST /install/preview   read-only look inside one website container, and the plan
+//    POST /install/preview   read-only look inside one website container, and the plan (it also says when only HyperProx's
+//                            login needs making again: a "Reconnect"). Takes the address the container sees HyperProx at.
 //    POST /install/apply     do that plan (needs a preview; optional, never done by itself)
 // =============================================================================
 
@@ -25,7 +26,7 @@ import { realCollectorDeps, type CollectorDeps } from '../lib/site-metrics/colle
 import { localAddresses } from '../lib/site-metrics/own-addresses'
 import { realConnection, makeClient, type Connection } from '../lib/crowdsec/client'
 import { CrowdsecRefusal, readOverview, runAction, isLocalAddress } from '../lib/crowdsec/service'
-import { allowlistScript, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, type InstallPlan } from '../lib/crowdsec/install'
+import { allowlistScript, cleanupScript, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
 
 export interface CrowdsecRouteDeps {
   connection?: () => Promise<Connection | null>
@@ -35,6 +36,8 @@ export interface CrowdsecRouteDeps {
   /** The address HyperProx's own requests come from on the home network. */
   ownAddress?: () => string | null
   saveSettings?: (values: Record<string, string>) => Promise<void>
+  /** Signs in with a new login to prove it works (tests stand in). */
+  prove?: (url: string, login: string, password: string) => Promise<void>
   now?: () => number
 }
 
@@ -53,6 +56,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
     if (!p) throw new Error('The CrowdSec plug-in is not present.')
     await saveSettings(p.manifest, v)
   })
+  const prove = deps.prove ?? (async (url: string, login: string, password: string) => { await makeClient(url, login, password).get('/v1/alerts?limit=1', 20_000) })
   const plans = new Map<string, { siteId: string; plan: InstallPlan; expires: number }>()
   const fail = (reply: any, e: unknown) => {
     if (e instanceof CrowdsecRefusal) return sendRefusal(reply, e.status, e.code, e.message)
@@ -94,19 +98,21 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       } catch (e) { return fail(reply, e) }
     })
 
-    fastify.post<{ Body: { site?: unknown; proxyAddress?: unknown } }>('/install/preview', async (req, reply) => {
+    fastify.post<{ Body: { site?: unknown; proxyAddress?: unknown; hyperproxAddress?: unknown } }>('/install/preview', async (req, reply) => {
       if (!who(req, reply, 'admin')) return
       const b = req.body ?? {}
       const site = (await sites()).find(s => s.id === b.site)
       if (!site) return sendRefusal(reply, 404, 'no_such_site', 'Pick one of your websites.')
       const proxy = typeof b.proxyAddress === 'string' && b.proxyAddress.trim() ? b.proxyAddress.trim() : null
       if (proxy && !IPV4.test(proxy)) return sendRefusal(reply, 400, 'bad_request', 'The proxy address must be an IPv4 address such as 192.168.1.10.')
+      const mine = typeof b.hyperproxAddress === 'string' && b.hyperproxAddress.trim() ? b.hyperproxAddress.trim() : null
+      if (mine && !IPV4.test(mine)) return sendRefusal(reply, 400, 'bad_request', 'HyperProx\'s address must be an IPv4 address such as 192.168.1.20.')
       try {
         const r = await run(site, inspectScript(), 64 * 1024)
-        const plan = planInstall(parseInspect(r.output), { proxyAddress: proxy, hyperproxAddress: ownAddress() })
+        const plan = planInstall(parseInspect(r.output), { proxyAddress: proxy, hyperproxAddress: mine ?? ownAddress() })
         const id = randomBytes(12).toString('hex')
         if (!plan.refusal) plans.set(id, { siteId: site.id, plan, expires: now() + PLAN_TTL_MS })
-        return { success: true, data: { planId: plan.refusal ? null : id, refusal: plan.refusal ?? null, steps: plan.steps, site: { id: site.id, name: site.name, vmid: site.vmid, node: site.node } } }
+        return { success: true, data: { planId: plan.refusal ? null : id, refusal: plan.refusal ?? null, reconnect: plan.reconnect, hyperproxAddress: plan.hyperproxAddress || null, steps: plan.steps, site: { id: site.id, name: site.name, vmid: site.vmid, node: site.node } } }
       } catch (e) { return fail(reply, e) }
     })
 
@@ -118,17 +124,24 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       plans.delete(key)
       const site = (await sites()).find(x => x.id === p.siteId)
       if (!site || !p.plan.guestIp) return sendRefusal(reply, 404, 'no_such_site', 'That website is no longer there.')
+      const mine = !p.plan.reconnect
       try {
-        await audit('crowdsec.install', { by: s.email, site: site.id, vmid: site.vmid, node: site.node })
-        const r = await run(site, installScript({ addRealIp: p.plan.addRealIp, hyperproxAddress: p.plan.hyperproxAddress }), 256 * 1024, 15 * 60_000)
+        await audit(mine ? 'crowdsec.install' : 'crowdsec.reconnect', { by: s.email, site: site.id, vmid: site.vmid, node: site.node })
+        const r = await run(site, mine ? installScript({ addRealIp: p.plan.addRealIp, hyperproxAddress: p.plan.hyperproxAddress }) : reconnectScript(), 256 * 1024, 15 * 60_000)
         const res = parseInstall(r.output, r.code)
         if (!res.ok) return reply.status(502).send({ success: false, error: res.message, data: { ...res, login: null, password: null } })
         const url = `http://${p.plan.guestIp}:${LAPI_PORT}`
-        // Proof first, with the login that is about to be kept: a login that does not work is never saved.
-        await makeClient(url, res.login!, res.password!).get('/v1/alerts?limit=1', 20_000)
+        // The login file stays in the container until the login is proved AND kept: a failure here loses nothing, and
+        // "Reconnect" (preview, then apply again) makes a fresh login.
+        try { await prove(url, res.login!, res.password!) }
+        catch (e) {
+          req.log.error({ err: e }, '[crowdsec] proof call failed')
+          return reply.status(502).send({ success: false, error: `CrowdSec is installed, but HyperProx could not sign in to it at ${p.plan.guestIp}:${LAPI_PORT}${mine ? ` (its firewall rule lets in only ${p.plan.hyperproxAddress}; if the container sees HyperProx at another address, preview again with that address)` : ''}. Nothing was stored. Press "Reconnect" (preview this website again) to make a fresh login.`, code: 'proof_failed' })
+        }
         await save({ url, machine: res.login!, password: res.password!, guest: `${site.node}:${site.vmid}` })
-        await audit('crowdsec.install.done', { by: s.email, site: site.id, backup: res.backup })
-        return { success: true, data: { ok: true, step: res.step, backup: res.backup, message: `${res.message} The plug-in is connected, with its login in the vault.` } }
+        await run(site, cleanupScript(), 16 * 1024).catch(() => null)
+        await audit(mine ? 'crowdsec.install.done' : 'crowdsec.reconnect.done', { by: s.email, site: site.id, backup: res.backup })
+        return { success: true, data: { ok: true, step: res.step, backup: res.backup, message: `${mine ? res.message : 'HyperProx\'s login was made again.'} The plug-in is connected, with its login in the vault.` } }
       } catch (e) { return fail(reply, e) }
     })
   }
