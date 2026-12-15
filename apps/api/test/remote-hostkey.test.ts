@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostKeyDecision, HostKeyNotPinnedError } from '../src/lib/node-exec'
+import { readableKeyPair } from './ssh-test-keys'
 
 test('a pinned key must match, whatever the caller asked', () => {
   assert.equal(hostKeyDecision('SHA256:aaa', 'SHA256:aaa', false), 'accept')
@@ -28,7 +29,7 @@ test('probeHostKey reads the key a real SSH server presents, without logging in'
   const { Server, utils } = mod.default ?? mod
   const { fingerprintOf } = await import('../src/lib/ssh-broker')
   const { probeHostKey } = await import('../src/lib/node-exec')
-  const kp = utils.generateKeyPairSync('ed25519')
+  const kp = readableKeyPair(utils)
   let authTried = false
   const server = new Server({ hostKeys: [kp.private] }, client => {
     client.on('authentication', ctx => { authTried = true; ctx.reject() })

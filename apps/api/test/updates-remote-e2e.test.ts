@@ -23,6 +23,7 @@ import { UpdatesServices } from '../src/lib/updates/service'
 import { MemoryStore } from '../src/lib/updates/store'
 import { parsePolicy } from '../src/lib/updates/policy'
 import { NODE_FACTS_COMMAND } from '../src/lib/updates/commands'
+import { readableKeyPair } from './ssh-test-keys'
 
 const haveOpenssl = spawnSync('openssl', ['version']).status === 0
 const REMOTE = 'c0123456789'
@@ -77,7 +78,7 @@ before(async () => {
 
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
-  const kp = utils.generateKeyPairSync('ed25519')
+  const kp = readableKeyPair(utils)
   ssh = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => { authTried++; ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })
     client.on('ready', () => client.on('session', (accept: any) => accept().on('exec', (acc: any, _rej: any, info: any) => {

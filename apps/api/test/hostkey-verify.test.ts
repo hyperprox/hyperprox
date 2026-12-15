@@ -15,10 +15,11 @@ import { needsReconfirm } from '../src/lib/roles'
 import { addServer, inspectAddress, monitoringPreview, startAddJob, addJob, MANUAL_CERT_WHY, IdentityMismatch, type AddServerDeps } from '../src/lib/clusters/add-server'
 import { createHmac, randomBytes } from 'node:crypto'
 import { utils } from 'ssh2'
+import { readableKeyPair } from './ssh-test-keys'
 
 /** A real public key of a type: its known_hosts text and fingerprint. */
 function key(type: 'ed25519' | 'rsa' = 'ed25519') {
-  const kp: any = type === 'rsa' ? (utils as any).generateKeyPairSync('rsa', { bits: 1024 }) : (utils as any).generateKeyPairSync('ed25519')
+  const kp: any = type === 'rsa' ? readableKeyPair(utils, 'rsa', { bits: 1024 }) : readableKeyPair(utils)
   const [t, b64] = String(kp.public).trim().split(/\s+/)
   return { type: t, line: `${t} ${b64}`, fp: fingerprintOf(Buffer.from(b64, 'base64')) }
 }

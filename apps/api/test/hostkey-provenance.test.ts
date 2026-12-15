@@ -23,6 +23,7 @@ import { confirmHostKey, checklistState } from '../src/lib/setup-checklist'
 import { confirmedFingerprint } from '../src/lib/ha/hostkey'
 import { needsReconfirm } from '../src/lib/roles'
 import { acceptHandoff, handoffFlagPath } from '../src/lib/setup-handoff'
+import { readableKeyPair } from './ssh-test-keys'
 
 const broker = new FakeBroker()
 broker.addUser('owner@example.com', 'owner master password', 'owner')
@@ -39,9 +40,8 @@ before(async () => {
   sid = [...broker.sessions.values()].at(-1)!.sid
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
-  // ssh2's generator now and then writes an OpenSSH key its own parser rejects; draw again until it reads back
   let hostKey = ''
-  for (let i = 0; i < 50 && !hostKey; i++) { const k = utils.generateKeyPairSync('ed25519').private; if (!(utils.parseKey(k) instanceof Error)) hostKey = k }
+  hostKey = readableKeyPair(utils).private
   assert.ok(hostKey, 'a host key that reads back')
   server = new Server({ hostKeys: [hostKey] }, (client: any) => {
     client.on('authentication', (ctx: any) => { authTried++; ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })
@@ -55,6 +55,7 @@ after(async () => { server?.close(); await resetLock(); await (await appP).close
 
 const asOwner = <T>(fn: () => Promise<T>) => requestContext.run({ sid, email: 'owner@example.com', role: 'owner' }, fn)
 const cred = { username: 'root', password: PW } as any
+
 
 test('no trust on first use: an unpinned home node is verified first, and refused before any login when it cannot be', async () => {
   let verifierRuns = 0
@@ -86,7 +87,7 @@ test('a pin learned on first use (the wizard\'s, the API\'s) is refused before a
 test('a node the evidence-based check verifies is used without anyone confirming it by hand', async () => {
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
-  const kp = utils.generateKeyPairSync('ed25519')
+  const kp = readableKeyPair(utils)
   const srv = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject())
     client.on('ready', () => client.on('session', (accept: any) => accept().on('exec', (acc: any) => { const s = acc(); s.write('ran\n'); s.exit(0); s.end() })))
@@ -178,7 +179,7 @@ test('a first Terminal connection to an unknown host pins its key, but that does
   const { connect } = await import('../src/lib/ssh-broker')
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
-  const kp = utils.generateKeyPairSync('ed25519')
+  const kp = readableKeyPair(utils)
   const srv = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject())
     client.on('ready', () => client.on('session', (accept: any) => {
@@ -211,7 +212,7 @@ test('pinHostKey has no default source: the type requires one', () => {
 test('a pin HyperProx verified (with its evidence) satisfies requirePin; a different pin is never replaced by it', async () => {
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
-  const kp = utils.generateKeyPairSync('ed25519')
+  const kp = readableKeyPair(utils)
   const srv = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => { ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })
     client.on('ready', () => client.on('session', (accept: any) => accept().on('exec', (acc: any) => { const s = acc(); s.write('ran\n'); s.exit(0); s.end() })))
