@@ -22,7 +22,7 @@ import { sendFailure, sendRefusal } from '../lib/failure'
 import { auditBy } from '../lib/http/request-actor'
 import { GuardRefusal, applyGuard, canWriteFrom, undoGuard, type GuardDeps, type GuardRouter } from '../lib/mikrotik-lan'
 import {
-  ChangeRefusal, HAIRPIN_NOTE, applyPlan, blockViews, defaultChangeStore, devicesOf, forwardViews, hasHairpin, historyView, leaseViews, planBlock,
+  ChangeRefusal, HAIRPIN_NOTE, applyPlan, blockViews, defaultChangeStore, devicesOf, forwardViews, hairpinsOf, hasHairpin, historyView, leaseViews, planBlock,
   findSelf, planForward, planHash, planLease, planSummary, planView, readInputs, riskyPorts, routerKeyOf, undoChange, undoPlan,
   type ChangePlan, type ChangeRouter, type ChangeStore, type EngineDeps, type Management, type RouterInputs,
 } from '../lib/mikrotik-change'
@@ -167,7 +167,7 @@ export function buildMikrotikRoutes(deps: MikrotikRouteDeps = {}): FastifyPlugin
           success: true,
           data: {
             canWrite: await canWriteNow(r, d.management.username), wans: wan, devices: devicesOf(inputs), leases: leaseViews(inputs),
-            forwards: forwardViews(inputs), blocks: blockViews(inputs),
+            forwards: forwardViews(inputs), shortcuts: hairpinsOf(inputs).strays, blocks: blockViews(inputs),
             hairpin: { present: hairpin, note: hairpin ? null : HAIRPIN_NOTE },
             risky: Object.entries(riskyPorts()).map(([port, why]) => ({ port: Number(port), why })),
             history: historyView(await store.list(d.routerKey)),
