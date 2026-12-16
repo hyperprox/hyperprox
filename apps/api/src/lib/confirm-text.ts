@@ -119,6 +119,7 @@ function gitlabSentence(b: any): string {
     case 'cancel-pipeline': return `Cancel GitLab pipeline ${n(b.pipeline)}? Running and waiting jobs stop; finished jobs are kept.`
     case 'pause-runner': return `Pause GitLab runner ${n(b.runner)}? Jobs it is running finish; it takes no new ones until resumed.`
     case 'resume-runner': return `Resume GitLab runner ${n(b.runner)}? It starts taking jobs again.`
+    case 'set-labels': return `Set the labels of GitLab runner ${n(b.runner)} to ${Array.isArray(b.tags) && b.tags.length <= 20 && b.tags.every((t: unknown) => typeof t === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._:\/+-]{0,59}$/.test(t)) ? b.tags.join(', ') : 'the list you chose'}? Jobs only go to a runner whose labels cover what they ask for; the runner's running jobs are not affected.`
     case 'run-pipeline': return `Run a new GitLab pipeline on ${GL_REF.test(String(b?.ref ?? '')) ? b.ref : 'the chosen branch'}? It uses runner time and starts at once.`
     default: return 'Run this GitLab action?'
   }

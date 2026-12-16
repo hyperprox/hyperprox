@@ -10,7 +10,7 @@
 //    GET  /jobs/:project/:job    one job: log tail (secrets masked) and the screenshots among its artifacts
 //    GET  /branches/:project     the branches a pipeline can be run on
 //    GET  /artifact              one screenshot, proxied (the token stays here)
-//    POST /actions               retry, cancel, clear stuck, pause or resume a runner, run a pipeline; only when "actions" is on
+//    POST /actions               retry, cancel, clear stuck, pause or resume a runner, set a runner's labels, run a pipeline; only when "actions" is on
 //    GET  /deploy/options        nodes with free capacity and a suggested runner size, home and each remote cluster (with why not)
 //    POST /deploy                start a runner deploy (admin; { node, name, cluster? }); GET /deploy/jobs/:id reads its steps
 // =============================================================================
@@ -23,7 +23,7 @@ import { imageType } from '../lib/plugin-host'
 import { realConnection, type Connection } from '../lib/gitlab/client'
 import { readClusters } from '../lib/gitlab/cluster'
 import { GitlabRefusal, MAX_ARCHIVE, readJobDetail, readOverview, runAction, safeArtifactPath, type ClusterReading } from '../lib/gitlab/service'
-import { getDeployJob, startDeploy, suggestSize, viewJob, type DeployDeps, type DeployNode } from '../lib/gitlab/deploy'
+import { getDeployJob, runnerLabels, startDeploy, suggestSize, viewJob, type DeployDeps, type DeployNode } from '../lib/gitlab/deploy'
 import { homeDeployNodes, realDeployDeps } from '../lib/gitlab/deploy-real'
 import { realRemoteDeployDeps, remoteOption, type RemoteOption } from '../lib/gitlab/deploy-remote'
 import { actorOf, type RequestActor } from '../lib/http/request-actor'
@@ -44,6 +44,7 @@ export interface GitlabRouteDeps {
 const NAME = /^[a-z0-9][a-z0-9-]{0,40}$/
 const CLUSTER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/
 const NODE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/
+const remoteTag = (cluster: string) => `remote-${cluster}`.toLowerCase().slice(0, 40)
 
 export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsync {
   const connection = deps.connection ?? realConnection
@@ -124,11 +125,11 @@ export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsyn
         const home = (await nodes()).map(n => {
           const sg = suggestSize(n)
           const blocked = !sg.fits ? sg.reason : !n.hasLogin ? 'No node login is stored, so nothing can be installed here.' : !n.template ? 'No Debian 13 container template is downloaded on this node yet.' : null
-          return { node: n.node, online: n.online, suggestion: sg, deployable: !blocked, reason: blocked }
+          return { node: n.node, online: n.online, suggestion: { ...sg, labels: runnerLabels(sg, 'home') }, deployable: !blocked, reason: blocked }
         })
         return { success: true, data: {
           actionsAllowed: c.actionsAllowed, home,
-          remote: await remoteOptions(actorOf(req)),
+          remote: (await remoteOptions(actorOf(req))).map(r => ({ ...r, nodes: r.nodes.map(n => ({ ...n, suggestion: { ...n.suggestion, labels: runnerLabels(n.suggestion, remoteTag(r.id)) } })) })),
         } }
       } catch (e) { return fail(reply, e) }
     })
@@ -149,7 +150,7 @@ export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsyn
           if (!opt || !n) return sendRefusal(reply, 409, 'cluster_not_available', opt?.reason ?? `${b.node} is not a node of that cluster.`)
           if (!n.deployable) return sendRefusal(reply, 409, 'cluster_not_available', n.reason ?? opt.reason ?? 'A runner cannot be placed on that node.')
           const d = deps.remoteDeployDeps ? deps.remoteDeployDeps(cluster, c, actor) : realRemoteDeployDeps(cluster, c.client, c.url, actor)
-          const { job } = startDeploy({ node: b.node, name: b.name, size: n.suggestion, clusterTag: `remote-${cluster}`.toLowerCase().slice(0, 40), actor: s.email }, d)
+          const { job } = startDeploy({ node: b.node, name: b.name, size: n.suggestion, clusterTag: remoteTag(cluster), actor: s.email }, d)
           return { success: true, data: { jobId: job.id, steps: job.steps } }
         }
         const n = (await nodes()).find(x => x.node === b.node)

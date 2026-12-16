@@ -127,6 +127,36 @@ export function labelWords(tag: string, r?: Pick<Runner, 'remote' | 'guest'>, no
   return { chip: tag, says: 'a label jobs can ask for' }
 }
 
+// ── Warnings about a runner's labels ─────────────────────────────────────────
+/** The label sets jobs ask for (every job the page has read, plus the waiting queue), lower-cased. Empty sets are jobs that ask for none. */
+export function jobAsks(o: Pick<Overview, 'projects' | 'queued'>): string[][] {
+  const sets = o.projects.flatMap(p => p.pipelines.flatMap(pl => pl.stages.flatMap(st => st.jobs))).map(j => j.tags.map(t => t.toLowerCase()))
+  return [...sets, ...(o.queued ?? []).map(j => j.tags.map(t => t.toLowerCase()))]
+}
+export interface RunnerWarning { kind: 'idle' | 'no-cpu'; text: string; /** The label list a fix button would set, or null when no fix applies. */ fix: string[] | null }
+const INFRA_LABEL = /^(hyperprox|home|slots-\d+|remote-.*)$/
+
+/** Plain warnings for one runner: it matches no job anyone asks for, or it is online without the `cpu` label. Offline and paused runners are not warned about. */
+export function runnerWarnings(r: Runner, asks: string[][]): RunnerWarning[] {
+  if (r.state !== 'online') return []
+  const own = r.tags.map(t => t.toLowerCase())
+  const noCpu = !own.includes('cpu')
+  const fix = noCpu ? [...r.tags, 'cpu'] : null
+  const out: RunnerWarning[] = []
+  if (asks.length > 0 && own.length > 0) {
+    const canTake = (a: string[]) => (a.length === 0 ? r.runUntagged === true : a.every(t => own.includes(t)))
+    if (!asks.some(canTake)) {
+      const wanted = [...new Set(asks.flat())]
+      const unasked = own.filter(t => !wanted.includes(t))
+      const x = unasked.filter(t => !INFRA_LABEL.test(t))
+      const named = x.length ? x : unasked
+      out.push({ kind: 'idle', text: `This runner will sit idle: no job asks for label${named.length > 1 ? 's' : ''} ${named.join(', ')}.${wanted.length ? ` Jobs ask for ${wanted.slice(0, 4).join(', ')}.` : ''}`, fix: wanted.includes('cpu') ? fix : null })
+    }
+  }
+  if (noCpu) out.push({ kind: 'no-cpu', text: 'This runner has no cpu label, so jobs that ask for cpu skip it.', fix })
+  return out
+}
+
 // ── Layout: where each node sits, for a wide and a narrow map ────────────────
 export interface Pos { x: number; y: number; k: number }
 export interface Layout {

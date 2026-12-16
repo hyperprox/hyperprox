@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import s from './netmap.module.css'
 import { busyWord, duration, fixState, jobProgress, liveElapsed, pct, runnerWord, type Overview, type Runner, type RunnerJob } from './logic'
-import { abbrevJob, assignPorts, chord, diffRuns, fitName, labelWidth, labelWords, layout, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
+import { abbrevJob, assignPorts, chord, diffRuns, fitName, labelWidth, jobAsks, labelWords, layout, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
 
 type Doer = (body: Record<string, unknown>) => Promise<void>
 interface Packet { id: number; name: string; kind: 'out' | 'back'; ok: boolean; d: string; ms: number; pulse: boolean }
@@ -266,7 +266,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
       {sel && (
         <aside className={s.pan} aria-label={sel.kind === 'queue' ? 'Waiting jobs' : 'Runner details'} data-panel={sel.kind}>
           <button type="button" className={s.x} aria-label="Close details" onClick={() => setSel(null)}>&times;</button>
-          {sel.kind === 'queue' ? <QueuePanel queue={queue} total={o.hero.queue} /> : selNode ? <NodePanel n={selNode} clock={clock} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onDeploy={onDeploy} onOpen={onOpen} /> : <p className={s.sub}>This node is no longer on the map.</p>}
+          {sel.kind === 'queue' ? <QueuePanel queue={queue} total={o.hero.queue} /> : selNode ? <NodePanel n={selNode} asks={jobAsks(o)} clock={clock} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onDeploy={onDeploy} onOpen={onOpen} /> : <p className={s.sub}>This node is no longer on the map.</p>}
         </aside>
       )}
 
@@ -313,7 +313,26 @@ function QueuePanel({ queue, total }: { queue: ReturnType<typeof queueView>; tot
   )
 }
 
-export function NodePanel({ n, clock, canFix, actionsAllowed, act, onDeploy, onOpen }: { n: NetNode; clock: { recvAt: number; now: number }; canFix: boolean; actionsAllowed: boolean; act: Doer; onDeploy: () => void; onOpen: (j: RunnerJob) => void }) {
+/** Labels as chips, each with its plain explanation. The wizard and the node panel both draw them here, from `labelWords`. */
+export function LabelChips({ tags, runner, nodeNames = [] }: { tags: string[]; runner?: Pick<Runner, 'remote' | 'guest'>; nodeNames?: string[] }) {
+  const items = Array.from(new Map(tags.map(t => [t.toLowerCase(), labelWords(t, runner, nodeNames)] as const)).entries())
+  return <ul className={s.chips} data-labels>{items.map(([k, w]) => <li key={k} className={w.warn ? s.warnLi : undefined}><b>{w.chip}</b><span>{w.says}</span></li>)}</ul>
+}
+
+/** The label warnings for runners, each with its fix button (set the labels, confirmed and audited like every other fix). */
+export function RunnerWarnings({ r, asks, f, act }: { r: Runner; asks: string[][]; f: ReturnType<typeof fixState>; act: Doer }) {
+  const ws = runnerWarnings(r, asks)
+  if (!ws.length) return null
+  const fix = ws.find(w => w.fix)?.fix ?? null
+  return (
+    <div className={s.warnBox} data-runner-warnings={r.id}>
+      {ws.map(w => <p key={w.kind} className={s.warnTxt}>{w.text}</p>)}
+      {fix && <button type="button" className={s.pz2} disabled={!f.enabled} title={f.why ?? undefined} onClick={() => void act({ action: 'set-labels', runner: r.id, tags: fix })}>Set labels to {fix.join(', ')}</button>}
+    </div>
+  )
+}
+
+export function NodePanel({ n, asks = [], clock, canFix, actionsAllowed, act, onDeploy, onOpen }: { n: NetNode; asks?: string[][]; clock: { recvAt: number; now: number }; canFix: boolean; actionsAllowed: boolean; act: Doer; onDeploy: () => void; onOpen: (j: RunnerJob) => void }) {
   const f = fixState(actionsAllowed, canFix)
   const nodeNames = n.zone === 'home' ? [n.label] : n.zone === 'remote' ? n.runners.map(r => r.where?.node).filter((x): x is string => !!x) : []
   const tags = Array.from(new Map(n.runners.flatMap(r => (r.tags ?? []).map(t => [t.toLowerCase(), labelWords(t, r, nodeNames)] as const))).entries())
@@ -341,7 +360,7 @@ export function NodePanel({ n, clock, canFix, actionsAllowed, act, onDeploy, onO
         )
       })}
       <h4>Runners</h4>
-      {n.runners.map(r => <RunnerLine key={r.id} r={r} f={f} act={act} />)}
+      {n.runners.map(r => <RunnerLine key={r.id} r={r} asks={asks} f={f} act={act} />)}
       {n.zone === 'remote' && <button type="button" className={s.pz2} onClick={onDeploy}>+ Add runner</button>}
     </>
   )
@@ -356,13 +375,14 @@ export function nodeLine(n: Pick<NetNode, 'zone' | 'label' | 'sub' | 'nodeCores'
   return bits.join(' · ')
 }
 
-function RunnerLine({ r, f, act }: { r: Runner; f: ReturnType<typeof fixState>; act: Doer }) {
+function RunnerLine({ r, asks, f, act }: { r: Runner; asks: string[][]; f: ReturnType<typeof fixState>; act: Doer }) {
   return (
     <div className={s.rl} data-runner={r.id}>
       <div><b>{r.name}</b><span>{runnerWord(r)} · {busyWord(r)}</span></div>
       {r.state === 'paused' && <button type="button" className={`${s.pz} ${s.on}`} disabled={!f.enabled} title={f.why ?? undefined} aria-pressed="true" onClick={() => void act({ action: 'resume-runner', runner: r.id })}>Resume runner</button>}
       {r.state === 'online' && <button type="button" className={s.pz} disabled={!f.enabled} title={f.why ?? undefined} aria-pressed="false" onClick={() => void act({ action: 'pause-runner', runner: r.id })}>Pause runner</button>}
       {r.state === 'offline' && <span className={s.off}>Restart the runner service on its host</span>}
+      <RunnerWarnings r={r} asks={asks} f={f} act={act} />
     </div>
   )
 }
