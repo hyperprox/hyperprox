@@ -161,11 +161,19 @@ case "$cmd" in
     [ -s "$STATE/last-error" ] && echo "HPX_LASTERR $(head -c 300 "$STATE/last-error" | tr '\n' ' ')"
     exit 0 ;;
   revert)
-    systemctl disable --now site-deploy-poll.timer 2>/dev/null; rm -f /etc/systemd/system/site-deploy-poll.timer
+    systemctl disable --now site-deploy-poll.timer 2>/dev/null; rm -f /etc/systemd/system/site-deploy-poll.timer /etc/systemd/system/site-deploy-poll.service
     if [ -d "$WEB_ROOT.pre-git" ]; then rm -f "$WEB_ROOT.new"; rm -f "$WEB_ROOT"; mv "$WEB_ROOT.pre-git" "$WEB_ROOT" || fail "Could not put the old folder back."; fi
     echo HPX_REVERTED ;;
   timer)
     if [ "$2" = on ]; then
+      # A timer starts a unit of the same name; without the .service next to it, systemd says "unit to trigger not loaded".
+      cat > /etc/systemd/system/site-deploy-poll.service <<'UNIT'
+[Unit]
+Description=Pull the site's git repository and publish it if it changed
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/site-deploy poll
+UNIT
       cat > /etc/systemd/system/site-deploy-poll.timer <<'UNIT'
 [Unit]
 Description=Poll the site's git repository every 5 minutes
@@ -173,12 +181,15 @@ Description=Poll the site's git repository every 5 minutes
 OnBootSec=2min
 OnUnitActiveSec=5min
 RandomizedDelaySec=20
+Unit=site-deploy-poll.service
 [Install]
 WantedBy=timers.target
 UNIT
       systemctl daemon-reload; systemctl enable --now site-deploy-poll.timer >/dev/null 2>&1
+      systemctl cat site-deploy-poll.service >/dev/null 2>&1 || fail "The poll service unit is not loaded, so pushes will not publish."
+      systemctl is-active --quiet site-deploy-poll.timer || fail "The poll timer is not active, so pushes will not publish."
     else
-      systemctl disable --now site-deploy-poll.timer >/dev/null 2>&1; rm -f /etc/systemd/system/site-deploy-poll.timer; systemctl daemon-reload
+      systemctl disable --now site-deploy-poll.timer >/dev/null 2>&1; rm -f /etc/systemd/system/site-deploy-poll.timer /etc/systemd/system/site-deploy-poll.service; systemctl daemon-reload
     fi
     echo HPX_TIMER "$2" ;;
   *) echo "usage: site-deploy deploy|poll|rollback|revert|timer on|off|hash DIR"; exit 2 ;;
@@ -354,9 +365,16 @@ export class StaticGit {
       } catch (e) { reason = `The webhook could not be set up (${glError(e).message.slice(0, 120)}).` }
     }
     g.mode = mode; g.modeReason = mode === 'webhook' ? 'GitLab tells HyperProx on every push.' : `${reason} Checking every 5 minutes instead.`
-    const t = await this.d.run(site, `/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}`).catch(() => ({ code: 1, output: '' }))
-    if (t.code !== 0) g.modeReason += ' (The container timer could not be changed.)'
+    // Reinstall the container's deploy script first, so a site connected by an older release gets the current timer and service units.
+    const t = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}`).catch(e => ({ code: 1, output: String(e?.message ?? e) }))
+    const timerFailed = t.code !== 0
+    if (timerFailed) g.modeReason += ' (The container timer could not be changed.)'
     await this.d.save(site)
+    // Polling is the only thing that publishes a push, so a timer that is not running is an error, not a footnote.
+    if (timerFailed && mode === 'polling') {
+      const why = (t.output.split('\n').find(l => l.startsWith('HPX_ERROR '))?.slice(10) ?? t.output.trim().split('\n').slice(-1)[0] ?? '').slice(0, 200)
+      throw new GitSiteRefusal(502, 'timer_failed', `Pushes will not publish yet: the container's automatic check is not running${why ? ` (${why})` : ''}. The site is still served. Use re-check to repair it.`)
+    }
     return site
   }
 

@@ -115,6 +115,8 @@ test("connect: no reachable webhook means polling every 5 minutes, and the card 
   const a = await noUrl.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
   assert.equal(a.git!.mode, "polling"); assert.match(a.git!.modeReason, /no public address/i); assert.match(a.git!.modeReason, /5 minutes/)
   assert.match(readFileSync(noUrl.S + "/units/site-deploy-poll.timer", "utf8"), /OnUnitActiveSec=5min/)
+  // The timer starts a unit of the same name: without the .service, systemd says "unit to trigger not loaded".
+  assert.match(readFileSync(noUrl.S + "/units/site-deploy-poll.service", "utf8"), /ExecStart=.*site-deploy poll/)
   const silent = world({ publicUrl: "https://hpx.example.test", hookArrives: false }); const id2 = silent.addProject("docs"); silent.push(id2, { "index.html": "x" })
   const b = await silent.sg.connect("s1", { projectId: id2, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
   assert.equal(b.git!.mode, "polling"); assert.match(b.git!.modeReason, /could not deliver/)
@@ -314,4 +316,18 @@ test("connect: a pull that GitLab refuses shows git's own words and the address 
   await assert.rejects(() => sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a"),
     (e: any) => e.code === "first_pull_failed" && /pull failed/.test(e.message) && /Could not read from remote repository/.test(e.message) && e.message.includes("missing.git"))
   assert.equal(w.keys.size, 0, "the token is removed again"); assert.equal(w.vault.has("s1"), false)
+})
+
+test("repair: recheck on a site connected by an older release installs the missing service unit; a dead timer is an error", async () => {
+  const w = world(); const id = w.addProject("docs"); w.push(id, { "index.html": "x" })
+  await w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
+  // Today's broken state: the old script, a timer, no service.
+  rmSync(w.S + "/units/site-deploy-poll.service"); writeFileSync(w.S + "/bin/site-deploy", "#!/bin/sh\nexit 0\n")
+  await w.sg.checkMode("s1")
+  assert.match(readFileSync(w.S + "/units/site-deploy-poll.service", "utf8"), /ExecStart=.*site-deploy poll/)
+  assert.match(readFileSync(w.S + "/bin/site-deploy", "utf8"), /timer on\|off/)
+  // A container that cannot run the timer is reported, not footnoted.
+  const run = w.deps.run; w.deps.run = async (s, script) => /timer (on|off)/.test(script) ? { code: 1, output: "HPX_ERROR The poll timer is not active, so pushes will not publish." } : run(s, script)
+  await assert.rejects(w.sg.checkMode("s1"), (e: any) => e instanceof GitSiteRefusal && e.code === "timer_failed" && /not active/.test(e.message))
+  assert.match(w.sites.get("s1")!.git!.modeReason, /timer could not be changed/)
 })
