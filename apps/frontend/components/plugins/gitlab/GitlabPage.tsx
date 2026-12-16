@@ -19,7 +19,8 @@ import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import { StepProgress } from '@/components/progress/StepProgress'
 import s from './gitlab.module.css'
-import { NetMap } from './NetMap'
+import { LabelChips, NetMap, RunnerWarnings } from './NetMap'
+import { jobAsks } from './netmap'
 import {
   chipClass, duration, fixState, liveElapsed, pct, pipelineFix, runnerLabel,
   type Job, type Overview, type Pipeline, type Project, type RunnerJob,
@@ -187,13 +188,13 @@ function RunDialog({ project, onClose, act }: { project: Project; onClose: () =>
   )
 }
 
-interface Suggest { fits: boolean; reason: string | null; cores: number; memoryMb: number; diskGb: number; concurrency: number; freeCores: number; freeMemMb: number; usableMemMb: number }
+interface Suggest { fits: boolean; reason: string | null; cores: number; memoryMb: number; diskGb: number; concurrency: number; freeCores: number; freeMemMb: number; usableMemMb: number; labels?: string[] }
 interface NodeOpt { node: string; online: boolean; suggestion: Suggest; deployable: boolean; reason: string | null }
 interface RemoteOpt { id: string; name: string; deployable: boolean; reason: string | null; help: { commands: string[]; note: string } | null; nodes: NodeOpt[] }
 interface DeployOptions { actionsAllowed: boolean; home: NodeOpt[]; remote: RemoteOpt[] }
 interface DeployJob { id: string; status: 'running' | 'done' | 'failed'; steps: Array<{ id: string; label: string; status: string; note?: string; elapsedSec?: number; stage?: string; sub?: { done: number; total: number } }>; error?: string; rolledBack?: boolean; percent: number; stage?: string | null; log?: string[]; elapsedSec?: number }
 
-export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+export function DeployWizard({ onClose, onDone, overview = null, act }: { onClose: () => void; onDone: () => void; overview?: Overview | null; act?: Doer }) {
   const [opts, setOpts] = useState<DeployOptions | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [step, setStep] = useState(1)
@@ -272,6 +273,11 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
       {opts && step === 3 && chosen && <>
         <div className={`${s.note} ${s.t}`}><b>Suggested size:</b> <span className={s.mono}>{chosen.suggestion.cores} cores · {Math.round(chosen.suggestion.memoryMb / 1024 * 10) / 10} GB RAM · {chosen.suggestion.diskGb} GB disk</span><br />
           <span className={s.mono} style={{ fontSize: 11, color: 'var(--text-dim)' }}>Free on {chosen.node}: {remoteSel ? '' : `${chosen.suggestion.freeCores} cores, `}{(chosen.suggestion.freeMemMb / 1024).toFixed(1)} GB. 25% of its RAM stays free for HA failover.</span></div>
+        {chosen.suggestion.labels && chosen.suggestion.labels.length > 0 && <div data-wizard-labels>
+          <div className={s.lbl}>Labels it will carry</div>
+          <LabelChips tags={chosen.suggestion.labels} runner={{ remote: remoteSel ? { id: remoteSel.id, name: remoteSel.name } : null }} />
+          <div className={s.note}>Jobs pick a runner by its labels, so these are set for you from the size above. You can change them later on the map.</div>
+        </div>}
         <label className={s.lbl} htmlFor="gl-runner-name">Runner name</label>
         <input id="gl-runner-name" className={s.input} value={name} maxLength={41} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} />
         <ol className={s.pv}>
@@ -288,6 +294,10 @@ export function DeployWizard({ onClose, onDone }: { onClose: () => void; onDone:
         <StepProgress data={job} />
         {pollErr && <Notice kind="error">{pollErr}</Notice>}
         {job.status === 'done' && <Notice kind="info">The runner is online. It appears on the map within a few seconds.</Notice>}
+        {job.status === 'done' && (() => {
+          const r = overview ? [...overview.clusters.flatMap(g => g.nodes.flatMap(n => n.runners)), ...overview.unplaced].find(x => x.name === name) : undefined
+          return r && overview && act ? <RunnerWarnings r={r} asks={jobAsks(overview)} f={fixState(overview.actionsAllowed, true)} act={act} /> : null
+        })()}
         {job.status === 'failed' && <Notice kind="error">{job.error ?? 'The deploy failed.'} {job.rolledBack ? 'What it made was removed.' : 'Nothing was made.'}</Notice>}
         {job.status === 'running' && <BusyNote>Deploying… this takes a few minutes.</BusyNote>}
         <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>{job.status === 'running' ? 'Hide' : 'Close'}</button></div>
@@ -365,7 +375,7 @@ export function GitlabPage() {
       </>}
       {open && o && <JobDrawer project={open.project} job={open.job} onClose={() => setOpen(null)} canFix={operator} actionsAllowed={o.actionsAllowed} act={act} />}
       {runFor && <RunDialog project={runFor} onClose={() => setRunFor(null)} act={act} />}
-      {wizard && <DeployWizard onClose={() => setWizard(false)} onDone={() => void load()} />}
+      {wizard && <DeployWizard onClose={() => setWizard(false)} onDone={() => void load()} overview={o} act={act} />}
     </div>
     </Clock.Provider>
   )

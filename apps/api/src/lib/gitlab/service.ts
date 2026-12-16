@@ -37,6 +37,8 @@ export interface RunnerView {
   id: number; name: string; state: RunnerState; tags: string[]; running: number
   /** The runner's job limit, only when a `slots-N` tag states it: GitLab's API does not expose the runner's `concurrent`. Null means unknown. */
   slots: number | null
+  /** Whether GitLab lets it take jobs that ask for no label. */
+  runUntagged: boolean
   /** What it is running now, one entry per busy slot. */
   jobs: RunnerJobView[]
   /** How many machines run under this one runner entry (GitLab shares one runner id across them). */
@@ -216,7 +218,7 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
     const contact = secs(detail?.contacted_at, now)
     const name = str(detail?.description, 80) || str(detail?.name, 80) || `runner-${int(r.id)}`
     return {
-      id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running), jobs: (Array.isArray(jobs) ? jobs : []).slice(0, 20).map(j => runnerJobOf(j, now)), machines: Array.isArray(managers) ? managers.length : 0,
+      id: int(r.id), name, state, tags, running, slots: slotsOf(tags, running), runUntagged: detail?.run_untagged === true, jobs: (Array.isArray(jobs) ? jobs : []).slice(0, 20).map(j => runnerJobOf(j, now)), machines: Array.isArray(managers) ? managers.length : 0,
       offlineMin: state === 'offline' && contact !== null ? Math.round(contact / 60) : null,
       pausedNote: state === 'paused' ? 'Paused: running jobs finish, no new ones start' : null,
       where: joinRunner({ name, ip: str(detail?.ip_address, 64) || null, ips: (Array.isArray(managers) ? managers : []).map(m => str(m?.ip_address, 64)).filter(Boolean), tags }, readings),
@@ -367,7 +369,7 @@ export async function readJobDetail(c: GitlabClient, project: number, job: numbe
 }
 
 // ── Actions ──────────────────────────────────────────────────────────────────
-export const ACTIONS = ['play-job', 'retry-job', 'cancel-job', 'clear-stuck', 'cancel-pipeline', 'pause-runner', 'resume-runner', 'run-pipeline'] as const
+export const ACTIONS = ['play-job', 'retry-job', 'cancel-job', 'clear-stuck', 'cancel-pipeline', 'pause-runner', 'resume-runner', 'set-labels', 'run-pipeline'] as const
 export type GitlabAction = typeof ACTIONS[number]
 
 export class GitlabRefusal extends Error {
@@ -379,9 +381,11 @@ const id = (v: unknown, what: string): number => {
   return v
 }
 const REF = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,199}$/
+/** A label GitLab accepts as a tag: short, plain characters. */
+export const LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._:\/+-]{0,59}$/
 const VAR_KEY = /^[A-Z][A-Z0-9_]{0,63}$/
 
-export interface ParsedAction { action: GitlabAction; project?: number; job?: number; pipeline?: number; runner?: number; ref?: string; variables?: Array<{ key: string; value: string }> }
+export interface ParsedAction { action: GitlabAction; project?: number; job?: number; pipeline?: number; runner?: number; tags?: string[]; ref?: string; variables?: Array<{ key: string; value: string }> }
 
 /** The body, checked field by field: only an action from the list and the ids or branch it needs are passed on. */
 export function parseAction(b: unknown): ParsedAction {
@@ -392,6 +396,11 @@ export function parseAction(b: unknown): ParsedAction {
   if (action === 'play-job' || action === 'retry-job' || action === 'cancel-job' || action === 'clear-stuck') return { action, project: id(o.project, 'project'), job: id(o.job, 'job') }
   if (action === 'cancel-pipeline') return { action, project: id(o.project, 'project'), pipeline: id(o.pipeline, 'pipeline') }
   if (action === 'pause-runner' || action === 'resume-runner') return { action, runner: id(o.runner, 'runner') }
+  if (action === 'set-labels') {
+    const t = o.tags
+    if (!Array.isArray(t) || t.length < 1 || t.length > 20 || t.some(x => typeof x !== 'string' || !LABEL.test(x))) throw new GitlabRefusal('bad_request', 'Give one to twenty labels made of letters, digits and dashes.')
+    return { action, runner: id(o.runner, 'runner'), tags: [...new Set(t as string[])] }
+  }
   const ref = o.ref
   if (typeof ref !== 'string' || !REF.test(ref) || ref.includes('..')) throw new GitlabRefusal('bad_request', 'Pick a branch from the list.')
   const vars = o.variables === undefined ? [] : o.variables
@@ -443,6 +452,14 @@ export async function runAction(raw: unknown, actor: string, d: ActionDeps): Pro
     const after = await c.get(`/api/v4/runners/${a.runner}`, 15_000)
     if ((after?.paused === true || after?.active === false) === want) throw new GitlabRefusal('not_applied', `GitLab still shows the runner as ${want ? 'paused' : 'running'}.`, 502)
     return { message: want ? 'The runner takes jobs again.' : 'The runner is paused: running jobs finish, no new ones start.' }
+  }
+  if (a.action === 'set-labels') {
+    await d.audit('gitlab.set-labels', { ...base, tags: a.tags })
+    await c.put(`/api/v4/runners/${a.runner}`, { tag_list: a.tags }, 20_000)
+    const after = await c.get(`/api/v4/runners/${a.runner}`, 15_000)
+    const got: string[] = Array.isArray(after?.tag_list) ? after.tag_list.filter((t: unknown) => typeof t === 'string') : []
+    if (got.length !== a.tags!.length || !a.tags!.every(t => got.includes(t))) throw new GitlabRefusal('not_applied', `GitLab shows the labels as ${got.join(', ') || 'none'}, not the ones asked for.`, 502)
+    return { message: `The runner's labels are now ${got.join(', ')}.` }
   }
   // run-pipeline: the branch must exist in GitLab's own list.
   const branch = await c.get(`/api/v4/projects/${a.project}/repository/branches/${encodeURIComponent(a.ref!)}`, 15_000).catch(() => null)

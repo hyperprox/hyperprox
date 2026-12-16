@@ -126,3 +126,4 @@
 .nd:focus-visible .body,.hub:focus-visible .hubBody{stroke:#fff}
 @media (max-width:700px){.tick h3{display:none}}
 @media (prefers-reduced-motion:reduce){.wrap *{animation:none!important;transition:none!important}}
+.warnBox{display:flex;flex-direction:column;gap:6px;margin-top:4px}.warnBox .warnTxt{margin:0}
