@@ -21,7 +21,7 @@ import { ConfirmOverride, NamingCallout, confirmNeeded, useProposal, type Naming
 import { FlowPipeline, Pill, Tiles, styles } from '@/components/visual/kit'
 import { RunSteps, HORIZONTAL_MAX } from '@/components/visual/RunSteps'
 import { GitPicker, emptyGitSel, type GitSel } from './GitSource'
-import type { RecipeOption, WizardRecipe } from '@/components/catalogue/InstallWizard'
+import { visibleOptions, type RecipeOption, type WizardRecipe } from '@/components/catalogue/InstallWizard'
 
 export interface SiteRecipe extends WizardRecipe {
   sizes?: Record<'small' | 'medium' | 'large', { cores: number; memoryMb: number; diskGb: number }> | null
@@ -132,7 +132,9 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
   const [job, setJob] = useState<Job | null>(null)
   const [cleanupNote, setCleanupNote] = useState('')
 
-  const options: RecipeOption[] = (recipe?.options ?? []).filter(o => !INTERNAL_OPTIONS.has(o.key))
+  const allOptions: RecipeOption[] = (recipe?.options ?? []).filter(o => !INTERNAL_OPTIONS.has(o.key))
+  // An option another answer hides (the GitLab project name until GitLab is chosen) is neither asked nor required.
+  const options: RecipeOption[] = visibleOptions(allOptions, opts)
   const isGhost = recipe?.id === 'ghost'
   const needsSmtpPassword = isGhost && Boolean(String(opts.GHOST_SMTP_USER ?? '').trim())
   const missing = options.filter(o => o.required && !String(opts[o.key] ?? '').trim())
@@ -508,6 +510,12 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
                     <input type="checkbox" checked={opts[o.key] === '1'} onChange={e => setOpts(v => ({ ...v, [o.key]: e.target.checked ? '1' : '0' }))} />
                     <span>{o.label}{o.hint && <span className="block text-[12px]" style={{ color: 'var(--text-dim)' }}>{o.hint}</span>}</span>
                   </label>
+                ) : o.choices ? (
+                  <Field key={o.key} label={`${o.label}${o.required ? ' *' : ''}`} hint={o.hint}>
+                    <select className={field} aria-label={o.label} value={opts[o.key] ?? o.default ?? ''} onChange={e => setOpts(v => ({ ...v, [o.key]: e.target.value }))}>
+                      {o.choices.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                    </select>
+                  </Field>
                 ) : (
                   <Field key={o.key} label={`${o.label}${o.required ? ' *' : ''}`} hint={o.key === 'WP_URL' && domain ? `Blank uses https://${domain}.` : o.hint}>
                     <input className={field} value={opts[o.key] ?? ''} onChange={e => setOpts(v => ({ ...v, [o.key]: e.target.value }))}
@@ -526,6 +534,9 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
                   <input className={field} type="password" autoComplete="new-password" value={smtpPassword} maxLength={300}
                     onChange={e => setSmtpPassword(e.target.value)} />
                 </Field>
+              )}
+              {recipe.id === 'starlight-docs' && (
+                <p className={styles.callout}>HyperProx installs Node and nginx in the container, writes a starter docs site (a home page of tiles and one step-by-step guide), builds it, and serves it. Search is built in and runs in the visitor&apos;s browser, with no outside service. With GitLab, the site rebuilds on every push and a failed build keeps the old site up. The Docs plug-in then shows each build, broken links and screenshots that have gone stale.</p>
               )}
               {isGhost && !String(opts.GHOST_SMTP_HOST ?? '').trim() && (
                 <p className={styles.callout}>Without an SMTP server Ghost sends no mail: no staff invites, password resets, member sign-in links or newsletters. The owner signs in with the password from the vault, and you can add mail later.</p>

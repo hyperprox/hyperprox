@@ -760,6 +760,31 @@ Ghost is a publishing platform for blogs and paid newsletters. HyperProx install
 - Makes the owner for you; the password, the database passwords and HyperProx’s Admin API key are kept in one vault item. The database passwords are root-only files read as Docker secrets.
 - Through the wizard, makes the DNS record, proxy host and certificate. Mail is optional (no SMTP means no invites, resets or newsletters). A backup job and a plug-in panel are not automatic yet.
 
+### Docs site (Starlight)
+
+*Web hosting* · `starlight-docs`
+
+**A documentation site: Starlight on Astro, with search and a screenshot-ready first guide.**
+
+Starlight is a documentation framework built on Astro: Markdown pages, a sidebar, search and a clean look. HyperProx installs it with its own build in the container, a visual home page and an example guide, and can keep the source in GitLab and rebuild on every push.
+
+- **Links:** [Website](https://starlight.astro.build) · [Docs](https://starlight.astro.build/getting-started/) · [Source](https://github.com/withastro/starlight)
+- **Licence:** [MIT](https://github.com/withastro/starlight/blob/main/LICENSE)
+- **Requirements:** a fresh install gets 2 cores · 2 GB RAM · 12 GB disk; the wizard warns below 1 core · 1 GB RAM · 8 GB disk.
+- **Plug-in:** `docs` (Plug-ins → docs)
+- **Updates:** Pinned: Node.js, Astro, Starlight and Pagefind, by exact version in /opt/docs/site/package.json and its lock file. An upgrade is a changed version, then docs-build local. nginx comes from Debian’s archive, so Updates (apt) keeps it current.
+
+**What HyperProx sets up**
+
+- Makes an unprivileged container (2 cores, 2 GB RAM, 12 GB disk, 1024 MB swap) on the node you choose, numbered for you. It starts on boot.
+- Waits for the app to answer on port 80 before it says the install is done.
+- Optionally makes a public name: a DNS record, a proxy host and a certificate, with the same helpers as the Websites wizard.
+- Installs nginx, Node.js (checked against its published SHA-256) and a Starlight project in /opt/docs/site, built in the container and served from /var/www/site.
+- Builds the site, checks its search index (Pagefind, served from the site itself) and reads nginx back, with nothing loaded from another address.
+- Offers to put the source in a new private GitLab project; after that every push rebuilds the site, and a failed build keeps the old site up.
+- The Docs plug-in shows its last build, pages, search index, broken links and screenshots older than the current release, and can rebuild or re-take screenshots.
+- Through the wizard, makes the DNS record, proxy host and certificate. A backup job is not automatic yet.
+
 ### Home Assistant
 
 *Apps* · `home-assistant`

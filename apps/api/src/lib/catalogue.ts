@@ -32,6 +32,8 @@ import { THREEPROXY_RECIPE } from './fwdproxy/recipes'
 import { K3S_RECIPES } from './k3s/recipe'
 import { APTCACHE_RECIPE } from './aptcache/recipe'
 import { GHOST_OPTIONS, GHOST_SCRIPT, GHOST_RECIPE_ID, GHOST_VERSION, MYSQL_VERSION, checkGhostOptions } from './ghost/recipe'
+import { STARLIGHT_OPTIONS, STARLIGHT_SCRIPT, STARLIGHT_RECIPE_ID, checkStarlightOptions } from './starlight/recipe'
+import { NODE_VERSION, ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION } from './starlight/versions'
 import { IMMICH_RECIPE } from './immich/recipe'
 import { OPENWEBUI_RECIPE } from './openwebui/recipe'
 import { LLDAP_RECIPE, AUTHELIA_RECIPE, AUTHENTIK_RECIPE } from './ssoapps/recipe'
@@ -158,13 +160,14 @@ export interface CatalogueRecipe {
    * A recipe with its own guided setup after the install, in place of the generic health check and wiring
    * (lib/pbs/catalogue.ts for Proxmox Backup Server: datastore location, tokens, plug-in, optional storage). Ghost's
    * (lib/ghost/setup.ts: the owner, the title, an Admin API key and mail) runs before the generic check and publish.
+   * The Docs site's (lib/starlight/setup.ts: packages, first build, search index, nginx, each read back) runs before the generic check and publish.
    * HAProxy's (lib/haproxy/setup.ts: the Proxy page, its plug-in and Prometheus) runs after the check, in place of the wiring.
    * A forward proxy's (lib/fwdproxy/setup.ts) replaces the generic check with a self-check of its safety rules.
    * K3s's (lib/k3s/catalogue.ts: keyctl from the node first; then the admin login into the vault, HyperProx's own accounts,
    * the K3s page connected) replaces the check and the wiring. The package cache's (lib/aptcache/setup.ts) replaces the
    * generic check with its own self-check, on a cache disk of its own.
    */
-  setup?:      'pbs' | 'ghost' | 'haproxy' | 'fwdproxy' | 'k3s' | 'aptcache' | 'immich' | 'openwebui' | 'homeassistant' | 'ssoapp' | 'jellyfin'
+  setup?:      'pbs' | 'ghost' | 'starlight' | 'haproxy' | 'fwdproxy' | 'k3s' | 'aptcache' | 'immich' | 'openwebui' | 'homeassistant' | 'ssoapp' | 'jellyfin'
   /**
    * Words people search for that the name does not hold ("google photos" for Immich). The Catalogue page's search reads
    * these with the name and the summary.
@@ -1087,6 +1090,39 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
     checkOptions: checkGhostOptions,
     setup: 'ghost',
     install: { kind: 'script', script: GHOST_SCRIPT },
+  },
+  {
+    id: STARLIGHT_RECIPE_ID,
+    detect: DETECT[STARLIGHT_RECIPE_ID],
+    name: 'Docs site (Starlight)',
+    summary: 'A documentation site: Starlight on Astro, built in its own container, with search that runs from the site itself, a home page of tiles and a first guide with screenshots.',
+    category: 'web',
+    keywords: ['documentation', 'docs', 'manual', 'knowledge base', 'astro', 'wiki'],
+    port: 80,
+    healthPath: '/',
+    expectStatus: [200],
+    // Every page Starlight makes carries its generator tag; the holding page and nginx's own do not.
+    healthBody: { contains: ['name="generator" content="Starlight'] },
+    needsDocker: false,
+    defaults: { cores: 2, memoryMb: 2048, diskGb: 12, swapMb: 1024 },
+    minimum: { cores: 1, memoryMb: 1024, diskGb: 8 },
+    firstRun: { kind: 'none' },
+    // It asks about GitLab and a look, and the install is a long one: not offered to the AI assistant.
+    wizard: false,
+    firstLogin: 'There is no login. The site is a project in /opt/docs/site: write pages in src/content/docs, or keep it in GitLab and push.',
+    notes: [
+      `Pinned: Node.js ${NODE_VERSION} (checked against nodejs.org's SHA-256), Astro ${ASTRO_VERSION}, Starlight ${STARLIGHT_VERSION} and Pagefind ${PAGEFIND_VERSION}, in /opt/docs/site/package.json and its lock file. An upgrade is a changed version, then docs-build local.`,
+      'The container builds the site itself. A site that is not in GitLab publishes a build only when it worked; one that is in GitLab builds on every push or poll, and a failed build keeps the old site up and records why.',
+      'Search is Starlight\'s built-in Pagefind index, built with the site and served from it: no outside search service. Fonts are copied into the build too, so a visitor\'s browser asks nothing of any other address.',
+      'The HyperProx look uses Barlow Condensed, Barlow and IBM Plex Mono on a navy page with a teal accent; "Neutral" is Starlight\'s plain look.',
+      'Screenshots: a page lists the ones HyperProx can take again in its header (docs/docs-site.md). The Docs plug-in shows which are older than the current release and re-takes them.',
+      NOT_AUTOMATIC,
+    ],
+    sizes: { small: { cores: 1, memoryMb: 1024, diskGb: 8 }, medium: { cores: 2, memoryMb: 2048, diskGb: 12 }, large: { cores: 4, memoryMb: 4096, diskGb: 24 } },
+    options: STARLIGHT_OPTIONS,
+    checkOptions: checkStarlightOptions,
+    setup: 'starlight',
+    install: { kind: 'script', script: STARLIGHT_SCRIPT },
   },
   // ── Added 2026-11: a smart home, a photo library and a chat page for local models ──
   HA_RECIPE,

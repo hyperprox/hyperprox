@@ -100,6 +100,18 @@ const catalogue = () => ({
     recipe('static-site', 'Static site', 'web', 'A static website served by nginx, pulled from a Git repository.', 80, 1, 512, 4, { needsDocker: false, firstRunKind: 'none' }),
     recipe('wordpress', 'WordPress', 'web', 'WordPress on nginx, PHP-FPM and MariaDB.', 80, 1, 1024, 10, { needsDocker: false, firstRunKind: 'none' }),
     recipe('ghost', 'Ghost', 'web', 'A blog and newsletter: Ghost with its own MySQL 8, behind the site’s nginx.', 80, 2, 2048, 10, { firstRunKind: 'env-admin', healthPath: '/ghost/api/admin/site/' }),
+    recipe('starlight-docs', 'Docs site (Starlight)', 'web', 'A documentation site: Starlight on Astro, built in its own container, with search that runs from the site itself, a home page of tiles and a first guide with screenshots.', 80, 2, 2048, 12, {
+      needsDocker: false, firstRunKind: 'none', minimum: { cores: 1, memoryMb: 1024, diskGb: 8 },
+      sizes: { small: { cores: 1, memoryMb: 1024, diskGb: 8 }, medium: { cores: 2, memoryMb: 2048, diskGb: 12 }, large: { cores: 4, memoryMb: 4096, diskGb: 24 } },
+      options: [
+        { key: 'DOCS_TITLE', label: 'Site title', kind: 'text', required: true, default: 'Docs', maxLength: 80, hint: 'Shown at the top of every page and in the browser tab.' },
+        { key: 'DOCS_DESCRIPTION', label: 'Description (optional)', kind: 'text', maxLength: 200, placeholder: 'Guides for our product', hint: 'One line that search engines and link previews show.' },
+        { key: 'DOCS_THEME', label: 'Look', kind: 'text', default: 'hyperprox', maxLength: 20, hint: 'Either way the fonts are part of the site; nothing is loaded from another address.',
+          choices: [{ value: 'hyperprox', label: 'HyperProx: navy and teal, with its own fonts' }, { value: 'neutral', label: 'Neutral: Starlight’s plain look' }] },
+        { key: 'DOCS_GIT', label: 'Keep the source in GitLab and publish on every push', kind: 'boolean', default: '0', hint: 'HyperProx makes a private GitLab project from the starter files, and the site rebuilds on every push. You can also do this later from the site’s card.' },
+        { key: 'DOCS_GIT_NAME', label: 'GitLab project name', kind: 'text', default: 'docs', maxLength: 60, showWhen: { key: 'DOCS_GIT', value: '1' } },
+      ],
+    }),
   ],
 })
 

@@ -12,6 +12,11 @@
 //  HyperProx, a timer in the container polls every five minutes. "Move this site into GitLab" pushes the site's
 //  current folder as the first commit (with a short-lived write key), switches to git mode, and compares a hash of the
 //  served tree before and after; a mismatch puts the old folder back.
+//
+//  A site that needs a build (the Docs site, Starlight: BUILD_KINDS) has a build command in site-git.env. After the
+//  checkout, site-deploy runs it in the source folder inside the container (the npm cache lives under /var/lib/site),
+//  serves the build's output folder, and records the attempt in build.json: when, how long, the commit, the page count
+//  and, on a failure, the last lines of the output. A failed build leaves the old release serving, like a failed pull.
 // =============================================================================
 
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -26,7 +31,7 @@ export interface StaticGitDeps {
   gitlab(): Promise<{ client: GitlabClient; url?: string } | null>
   /** The address the container clones from. Default: the plug-in's saved address plus the project path. */
   cloneUrl?(base: string, path: string): string
-  run(site: SiteRecord, script: string): Promise<{ code: number | null; output: string }>
+  run(site: SiteRecord, script: string, timeoutMs?: number): Promise<{ code: number | null; output: string }>
   vaultGet(siteId: string): Promise<{ deploy_key?: string; webhook_secret?: string }>
   vaultSet(siteId: string, v: Record<string, string>): Promise<void>
   vaultClear(siteId: string): Promise<void>
@@ -70,7 +75,7 @@ export function repoCloneUrl(base: string, path: string): string {
   if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(path) || path.includes('..')) throw new GitSiteRefusal(502, 'bad_project_path', 'GitLab gave a project path this feature will not clone from.')
   return `${u.origin}${u.pathname.replace(/\/+$/, '')}/${path}.git`
 }
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // ── keys ─────────────────────────────────────────────────────────────────────
 const sshString = (b: Buffer) => { const l = Buffer.alloc(4); l.writeUInt32BE(b.length); return Buffer.concat([l, b]) }
@@ -117,6 +122,14 @@ mkdir -p "$REL" "$SRC" "$META"; chmod 755 "$STATE" "$REL"
 exec 9>"$STATE/deploy.lock"
 flock -n 9 || { echo "HPX_BUSY"; exit 0; }
 fail() { printf '%s\n' "$1" > "$STATE/last-error"; echo "HPX_ERROR $1"; exit 1; }
+# record_build STATUS SECONDS COMMIT ERROR PAGES: the latest build attempt (build.json) and the latest good one (build-ok.json).
+record_build() {
+  err=$(printf '%s' "$4" | tr -d '\000-\037"\\' | cut -c1-300)
+  pg="$5"; [ -n "$pg" ] || pg=0
+  printf '{"status":"%s","at":%s,"seconds":%s,"commit":"%s","pages":%s,"error":"%s"}\n' "$1" "$(date +%s)" "$2" "$3" "$pg" "$err" > "$STATE/build.json.tmp" && mv -f "$STATE/build.json.tmp" "$STATE/build.json"
+  [ "$1" = ok ] && cp -f "$STATE/build.json" "$STATE/build-ok.json"
+  return 0
+}
 switch() { ln -sfn "$1" "$WEB_ROOT.new" && mv -T "$WEB_ROOT.new" "$WEB_ROOT" || fail "Could not switch the site to the new release."; }
 firstswitch() { if [ -e "$WEB_ROOT" ] && [ ! -L "$WEB_ROOT" ]; then rm -rf "$WEB_ROOT.pre-git"; mv "$WEB_ROOT" "$WEB_ROOT.pre-git"; fi; }
 report() {
@@ -142,11 +155,33 @@ case "$cmd" in
     # A folder that is a symlink out of the checkout is refused: it could publish files from the container itself.
     realsrc=$(realpath "$SRC"); realfrom=$(realpath "$FROM")
     case "$realfrom" in "$realsrc"|"$realsrc"/*) ;; *) fail "The folder $GIT_DIR_SERVED points outside the repository, so the old site is still being served." ;; esac
+    BUILT=""
+    if [ -n "$GIT_BUILD" ]; then
+      export npm_config_cache="$STATE/npm-cache" ASTRO_TELEMETRY_DISABLED=1 CI=1
+      bstart=$(date +%s)
+      bout=$(cd "$FROM" && timeout 1200 bash -c "$GIT_BUILD" 2>&1); brc=$?
+      bsecs=$(( $(date +%s) - bstart ))
+      if [ "$brc" -ne 0 ]; then
+        clean=$(printf '%s' "$bout" | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*\(at \|$\)' | grep -Ev '^(npm (warn|notice)|added [0-9]+ |up to date|[0-9]+ packages )' | grep -v '^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] \[' | grep -v 'Stack trace')
+        msg=$(printf '%s\n' "$clean" | head -5 | tr '\n' ' ')
+        [ -n "$msg" ] || msg=$(printf '%s' "$bout" | tail -3 | tr '\n' ' ')
+        [ "$brc" -eq 124 ] && msg="The build ran for twenty minutes without finishing."
+        record_build failed "$bsecs" "$sha" "$msg" 0
+        fail "The build failed, so the old site is still being served: $msg"
+      fi
+      BOUT="$GIT_BUILD_OUT"; [ -n "$BOUT" ] || BOUT=dist
+      OUTDIR="$FROM/$BOUT"
+      realout=$(realpath "$OUTDIR" 2>/dev/null)
+      case "$realout" in "$realsrc"/*) ;; *) record_build failed "$bsecs" "$sha" "The build made no output folder." 0; fail "The build made no $BOUT folder inside the repository, so the old site is still being served." ;; esac
+      [ -d "$OUTDIR" ] || fail "The build made no $BOUT folder, so the old site is still being served."
+      BUILT="$bsecs"; FROM="$OUTDIR"
+    fi
     id="$(date -u +%Y%m%d%H%M%S)-$(printf '%s' "$sha" | cut -c1-7)"
     rm -rf "$REL/$id"; mkdir -p "$REL/$id"
     rsync -a --no-links --exclude .git --chmod=D755,F644 "$FROM/" "$REL/$id/" || { rm -rf "$REL/$id"; fail "Copying the new release failed, so the old site is still being served."; }
     firstswitch; switch "$REL/$id"
     printf '%s\n' "$sha" > "$META/$id"; printf '%s\n' "$sha" > "$STATE/commit"; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error"
+    if [ -n "$BUILT" ]; then record_build ok "$BUILT" "$sha" "" "$(find "$REL/$id" -name '*.html' ! -name 404.html ! -path '*/pagefind/*' | wc -l)"; fi
     ls -1 "$REL" | sort -r | tail -n +4 | while read -r r; do rm -rf "$REL/$r" "$META/$r"; done
     report ;;
   rollback)
@@ -201,7 +236,7 @@ const ASKPASS = `#!/bin/sh
 case "$1" in Username*) printf '%s' "$GIT_DEPLOY_USER" ;; *) cat /etc/hyperprox/deploy_token ;; esac
 `
 /** Installs site-deploy and its settings and key. The key is written 0600 before anything uses it. */
-export function installScript(o: { url: string; branch: string; dir: string; webRoot: string; user: string; token: string }): string {
+export function installScript(o: { url: string; branch: string; dir: string; webRoot: string; user: string; token: string; build?: BuildSpec }): string {
   return `set -e
 umask 077
 export DEBIAN_FRONTEND=noninteractive
@@ -220,7 +255,9 @@ chmod 700 /etc/hyperprox/git-askpass
   printf 'GIT_URL=%q\\n' ${shq(o.url)}
   printf 'GIT_BRANCH=%q\\n' ${shq(o.branch)}
   printf 'GIT_DIR_SERVED=%q\\n' ${shq(o.dir)}
-  printf 'WEB_ROOT=%q\\n' ${shq(o.webRoot)}
+  printf 'WEB_ROOT=%q\\n' ${shq(o.webRoot)}${o.build ? `
+  printf 'GIT_BUILD=%q\\n' ${shq(o.build.command)}
+  printf 'GIT_BUILD_OUT=%q\\n' ${shq(o.build.out)}` : ''}
 } > /etc/hyperprox/site-git.env
 ${siteDeployInstall()}
 # The older pull command now runs the same deploy, so nothing can overwrite the symlink.
@@ -249,7 +286,17 @@ export function readOutput(code: number | null, output: string): Reading {
 }
 
 // ── the service ──────────────────────────────────────────────────────────────
-const STATIC_KINDS = new Set(['static-site', 'adopted-static'])
+export const STATIC_KINDS = new Set(['static-site', 'adopted-static', 'starlight-docs'])
+export interface BuildSpec { command: string; out: string }
+/** Kinds whose repository holds source, not the finished site: site-deploy builds it in the container and serves the output. */
+export const BUILD_KINDS: Record<string, BuildSpec> = {
+  'starlight-docs': { command: '/usr/local/bin/docs-build build', out: 'dist' },
+}
+/** Where such a site's source lives in its container until it is in GitLab (the first commit is made from here). */
+export const SOURCE_DIRS: Record<string, string> = { 'starlight-docs': '/opt/docs/site' }
+/** A build is slow (npm, then the site generator): its commands get this long, not the usual five minutes. */
+export const BUILD_TIMEOUT_MS = 22 * 60_000
+const buildOf = (s: Pick<SiteRecord, 'recipeId'>): BuildSpec | undefined => BUILD_KINDS[s.recipeId]
 const hex = (n = 24) => randomBytes(n).toString('hex')
 
 function glError(e: unknown): Error {
@@ -294,7 +341,7 @@ export class StaticGit {
   }
   /** Run a site-deploy command in the container and read what it reported; a container that cannot be reached is a failed deploy, not an exception. */
   private async reading(site: SiteRecord, script: string): Promise<Reading> {
-    try { const r = await this.d.run(site, script); return readOutput(r.code, r.output) }
+    try { const r = await this.d.run(site, script, buildOf(site) ? BUILD_TIMEOUT_MS : undefined); return readOutput(r.code, r.output) }
     catch (e: any) { return { ok: false, error: `The site's container could not be reached: ${String(e?.message ?? e).slice(0, 150)}`, releases: [] } }
   }
   private async mutate(id: string, f: (g: GitSite) => void): Promise<SiteRecord> {
@@ -329,7 +376,7 @@ export class StaticGit {
     try { await this.d.vaultSet(site.id, { deploy_token: tok.token, webhook_secret: secret }) } catch (e) { await undo(); throw e }
     let first: Reading
     try {
-      const inst = await this.d.run(site, installScript({ url: sshUrl, branch, dir, webRoot, user: tok.username, token: tok.token }))
+      const inst = await this.d.run(site, installScript({ url: sshUrl, branch, dir, webRoot, user: tok.username, token: tok.token, build: buildOf(site) }))
       if (inst.code !== 0) throw new GitSiteRefusal(502, 'install_failed', `The container could not be set up: ${inst.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
       first = await this.reading(site, 'set -e\n/usr/local/bin/site-deploy deploy')
     } catch (e) { await undo(); throw e }
@@ -449,9 +496,14 @@ export class StaticGit {
     const webRoot = cleanWebRoot(o.webRoot)
     const conn = await this.connection()
     const c = conn.client
-    // Hash the folder as it is now, and install site-deploy to do it (the same tool hashes it afterwards).
-    const pre = await this.d.run(site, `set -e\n${siteDeployInstall()}\n[ -d ${shq(webRoot)} ] && [ ! -L ${shq(webRoot)} ] || { echo "HPX_ERROR ${webRoot} is not a plain folder on this site."; exit 1; }\n[ -z "$(find ${shq(webRoot)} -type l | head -1)" ] || { echo "HPX_ERROR This folder contains symlinks, which a Git-served site does not keep, so nothing was changed."; exit 1; }\necho "HPX_HASH $(/usr/local/bin/site-deploy hash ${shq(webRoot)})"`)
+    const source = SOURCE_DIRS[site.recipeId]
+    // Hash the folder as it is now, and install site-deploy to do it (the same tool hashes it afterwards). A site with a build
+    // has source to move, not a folder to compare: it is judged by its pages (the same count before and after).
+    const pre = await this.d.run(site, source
+      ? `set -e\n${siteDeployInstall()}\n[ -f ${shq(source)}/package.json ] || { echo "HPX_ERROR The site's source is not at ${source}, so nothing was changed."; exit 1; }\n[ -d ${shq(webRoot)} ] && [ ! -L ${shq(webRoot)} ] || { echo "HPX_ERROR ${webRoot} is not a plain folder on this site."; exit 1; }\necho "HPX_HASH $(/usr/local/bin/site-deploy hash ${shq(webRoot)})"\necho "HPX_PAGES $(find ${shq(webRoot)} -name '*.html' ! -name 404.html ! -path '*/pagefind/*' | wc -l)"`
+      : `set -e\n${siteDeployInstall()}\n[ -d ${shq(webRoot)} ] && [ ! -L ${shq(webRoot)} ] || { echo "HPX_ERROR ${webRoot} is not a plain folder on this site."; exit 1; }\n[ -z "$(find ${shq(webRoot)} -type l | head -1)" ] || { echo "HPX_ERROR This folder contains symlinks, which a Git-served site does not keep, so nothing was changed."; exit 1; }\necho "HPX_HASH $(/usr/local/bin/site-deploy hash ${shq(webRoot)})"`)
     const before = pre.output.match(/HPX_HASH ([0-9a-f]{64})/)?.[1]
+    const pagesBefore = Number(pre.output.match(/HPX_PAGES (\d+)/)?.[1] ?? 0)
     if (pre.code !== 0 || !before) throw new GitSiteRefusal(409, 'cannot_read', readOutput(pre.code, pre.output).error ?? 'The site\'s files could not be read.')
     const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'site'
     const project = await c.post('/api/v4/projects', { name, path: slug, visibility, initialize_with_readme: false }).catch(e => { throw glError(e) })
@@ -460,6 +512,10 @@ export class StaticGit {
     const sshUrl = this.cloneAddress(conn, String(project.path_with_namespace))
     // A write token, for the first push only: made now, gone before this returns.
     const tmp = await this.makeToken(c, projectId, `hyperprox-first-push-${site.id}`, 'HyperProx first push (temporary)', true)
+    // What goes into the first commit: a static site's served folder, or a built site's source without what the build makes.
+    const copy = source
+      ? `mkdir "$W/repo"; tar -C ${shq(source)} --exclude=./node_modules --exclude=./dist --exclude=./.astro --exclude=./.git -cf - . | tar -C "$W/repo" -xf -`
+      : `mkdir "$W/repo"; cp -a ${shq(webRoot)}/. "$W/repo/"`
     let pushed: { code: number | null; output: string }
     try {
       pushed = await this.d.run(site, `set -e
@@ -473,23 +529,28 @@ cat > "$W/ask" <<'HPXASK'
 case "$1" in Username*) printf '%s' '${tmp.username}' ;; *) cat "$(dirname "$0")/tok" ;; esac
 HPXASK
 chmod 600 "$W/tok"; chmod 700 "$W/ask"
-mkdir "$W/repo"; cp -a ${shq(webRoot)}/. "$W/repo/"
+${copy}
 cd "$W/repo"; git init -q -b main
 git -c user.name=HyperProx -c user.email=hyperprox@localhost add -Af
-git -c user.name=HyperProx -c user.email=hyperprox@localhost commit -q -m "Initial site files, moved in by HyperProx"
+git -c user.name=HyperProx -c user.email=hyperprox@localhost commit -q -m "${source ? 'Initial site source' : 'Initial site files'}, moved in by HyperProx"
 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$W/ask" git push -q ${shq(sshUrl)} HEAD:refs/heads/main
 echo HPX_PUSHED`)
     } finally { await c.del(`/api/v4/projects/${projectId}/deploy_tokens/${tmp.id}`).catch(() => {}) }
     if (pushed.code !== 0 || !pushed.output.includes('HPX_PUSHED')) throw new GitSiteRefusal(502, 'push_failed', `The first push to GitLab failed, and the site was not changed: ${pushed.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
     const connected = await this.connect(siteId, { projectId, branch: 'main', dir: '', webRoot }, who)
-    const post = await this.d.run(connected, `/usr/local/bin/site-deploy hash ${shq(webRoot)}`)
-    const after = post.output.trim().match(/[0-9a-f]{64}$/)?.[0]
-    if (post.code !== 0 || after !== before) {
+    const post = await this.d.run(connected, source
+      ? `/usr/local/bin/site-deploy hash ${shq(webRoot)} >/dev/null && echo "HPX_PAGES $(find -L ${shq(webRoot)} -name '*.html' ! -name 404.html ! -path '*/pagefind/*' | wc -l)"`
+      : `/usr/local/bin/site-deploy hash ${shq(webRoot)}`)
+    const after = source ? String(Number(post.output.match(/HPX_PAGES (\d+)/)?.[1] ?? -1)) : post.output.trim().match(/[0-9a-f]{64}$/)?.[0]
+    const same = source ? post.code === 0 && Number(after) === pagesBefore && pagesBefore > 0 : post.code === 0 && after === before
+    if (!same) {
       await this.unlink(connected, true)
-      await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: false, reverted: true, before, after: after ?? null })
-      throw new GitSiteRefusal(409, 'hash_mismatch', 'The files served from GitLab were not identical to the old folder, so the old folder is back and the site is unchanged. The new GitLab project was left in place.')
+      await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: false, reverted: true, before: source ? pagesBefore : before, after: after ?? null })
+      throw new GitSiteRefusal(409, 'hash_mismatch', source
+        ? 'The site built from GitLab did not have the same pages as the old one, so the old site is back and unchanged. The new GitLab project was left in place.'
+        : 'The files served from GitLab were not identical to the old folder, so the old folder is back and the site is unchanged. The new GitLab project was left in place.')
     }
-    await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: true, project: connected.git!.repoPath, hash: before })
+    await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: true, project: connected.git!.repoPath, hash: before, ...(source ? { pages: pagesBefore } : {}) })
     return { site: connected, hash: before, projectPath: connected.git!.repoPath }
   }
 }

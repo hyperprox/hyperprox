@@ -51,8 +51,8 @@ test("every wizard recipe has a health path, an expected status and a first-run 
   for (const id of ["nginx-proxy-manager", "haproxy", "ollama", "tautulli", "grafana", "vaultwarden", "wordpress"]) assert.equal(findRecipe(id)!.wizard, false)
   // The wizard cannot hand a generated admin secret back yet, so no wizard recipe needs one.
   for (const r of w) assert.notEqual(r.firstRun.kind, "env-admin", r.id)
-  // 27, plus K3s (server and agent) and the package cache (apt-cacher-ng), then Home Assistant, Immich and Open WebUI, then LLDAP, Authelia and Authentik.
-  assert.equal(CATALOGUE.length, 36)
+  // 27, plus K3s (server and agent) and the package cache (apt-cacher-ng), then Home Assistant, Immich and Open WebUI, then LLDAP, Authelia and Authentik, then the Docs site (Starlight).
+  assert.equal(CATALOGUE.length, 37)
 })
 
 test("env values reach the script quoted, in a private .env, and bad names are refused", () => {

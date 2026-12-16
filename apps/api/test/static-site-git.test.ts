@@ -330,4 +330,45 @@ test("repair: recheck on a site connected by an older release installs the missi
   const run = w.deps.run; w.deps.run = async (s, script) => /timer (on|off)/.test(script) ? { code: 1, output: "HPX_ERROR The poll timer is not active, so pushes will not publish." } : run(s, script)
   await assert.rejects(w.sg.checkMode("s1"), (e: any) => e instanceof GitSiteRefusal && e.code === "timer_failed" && /not active/.test(e.message))
   assert.match(w.sites.get("s1")!.git!.modeReason, /timer could not be changed/)
+// ── A site with a build step (the Docs site): the container builds the checkout and serves the output ───────────────
+
+test("build: the checkout is built in the container and the output is served; the record has the time, commit and pages", async () => {
+  const w = world(); w.sites.set("s1", { ...w.sites.get("s1")!, recipeId: "starlight-docs" })
+  // The container's build tool, standing in for docs-build: copies the page into dist, or fails when told to.
+  writeFileSync(join(w.S, "bin", "docs-build"), `#!/bin/bash\n[ -f BROKEN ] && { echo "page two has a bad header"; exit 1; }\nmkdir -p dist && sed 's/^/built: /' index.html > dist/index.html && cp index.html dist/second.html\n`, { mode: 0o755 })
+  const id = w.addProject("docs"); w.push(id, { "index.html": "hello\n", "package.json": "{}\n" })
+  await w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
+  assert.equal(w.served(), "built: hello\n")
+  const ok = JSON.parse(readFileSync(w.S + "/state/build-ok.json", "utf8"))
+  assert.deepEqual([ok.status, ok.pages, ok.error], ["ok", 2, ""]); assert.match(ok.commit, /^[0-9a-f]{40}$/); assert.ok(ok.seconds >= 0)
+  assert.equal(/GIT_BUILD=\S*docs-build/.test(readFileSync(w.S + "/etc/site-git.env", "utf8")), true)
+  assert.ok(!existsSync(join(w.webRoot, "package.json")), "the source is not published, only the build")
+})
+
+test("build: a failed build keeps the old site serving, records why, and the next good push replaces it", async () => {
+  const w = world(); w.sites.set("s1", { ...w.sites.get("s1")!, recipeId: "starlight-docs" })
+  writeFileSync(join(w.S, "bin", "docs-build"), `#!/bin/bash\ngrep -q bad index.html && { echo "page two has a bad header"; exit 1; }\nmkdir -p dist && sed 's/^/built: /' index.html > dist/index.html\n`, { mode: 0o755 })
+  const id = w.addProject("docs"); w.push(id, { "index.html": "v1\n", "package.json": "{}\n" })
+  await w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
+  const before = readlinkSync(w.webRoot)
+  w.push(id, { "index.html": "bad v2\n" })
+  const bad = await w.sg.deploy("s1", "manual", "a")
+  assert.equal(bad.ok, false); assert.match(bad.error!, /The build failed, so the old site is still being served: page two has a bad header/)
+  assert.equal(w.served(), "built: v1\n"); assert.equal(readlinkSync(w.webRoot), before)
+  assert.match(w.sites.get("s1")!.git!.lastError!, /bad header/)
+  const last = JSON.parse(readFileSync(w.S + "/state/build.json", "utf8")), good = JSON.parse(readFileSync(w.S + "/state/build-ok.json", "utf8"))
+  assert.equal(last.status, "failed"); assert.match(last.error, /bad header/); assert.equal(good.status, "ok", "the last good build is kept beside the failure")
+  w.push(id, { "index.html": "v3\n" });
+  const fixed = await w.sg.deploy("s1", "manual", "a")
+  assert.equal(fixed.ok, true, fixed.error); assert.ok(existsSync(w.S + "/state/build.json"))
+})
+
+test("build: a build with no output folder, or one pointing out of the checkout, publishes nothing", async () => {
+  const w = world(); w.sites.set("s1", { ...w.sites.get("s1")!, recipeId: "starlight-docs" })
+  writeFileSync(join(w.S, "bin", "docs-build"), `#!/bin/bash\n[ -f OUT ] && ln -s /etc dist\nexit 0\n`, { mode: 0o755 })
+  const id = w.addProject("docs"); w.push(id, { "index.html": "v1\n", "OUT": "1\n" })
+  const r = await w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a").catch((e: any) => e)
+  assert.match(String(r?.message ?? ""), /made no dist folder inside the repository, so the old site is still being served/)
+  assert.equal(JSON.parse(readFileSync(w.S + "/state/build.json", "utf8")).status, "failed")
+  assert.equal(readFileSync(join(w.webRoot, "index.html"), "utf8"), "<h1>old</h1>\n", "the folder that was served is untouched")
 })

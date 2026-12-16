@@ -88,7 +88,7 @@ export function liveSiteGuest(resources: any[] | null | undefined, site: Pick<Si
   return { node: r.node, moved: r.node !== site.node }
 }
 
-export async function realRun(site: SiteRecord, script: string) {
+export async function realRun(site: SiteRecord, script: string, timeoutMs = 5 * 60_000) {
   const pve = new ProxmoxClient(process.env.PROXMOX_HOST!, Number(process.env.PROXMOX_PORT ?? 8006),
     `${process.env.PROXMOX_USER}!${process.env.PROXMOX_TOKEN_ID}`, process.env.PROXMOX_TOKEN_SECRET!)
   const live = liveSiteGuest(await pve.fetchStrict<any[]>('/cluster/resources?type=vm').catch(() => null), site)
@@ -101,7 +101,7 @@ export async function realRun(site: SiteRecord, script: string) {
   if (!cred) throw new Error(`No node login is stored for ${site.node}.`)
   const row = ((await pve.fetchNode<any[]>('/cluster/status').catch(() => [])) ?? []).find((r: any) => r.type === 'node' && r.name === site.node)
   if (!row?.ip) throw new Error(`Could not find an address for node ${site.node}.`)
-  const r = await execInGuest({ host: row.ip, cred, vmid: site.vmid, script, timeoutMs: 5 * 60_000 })
+  const r = await execInGuest({ host: row.ip, cred, vmid: site.vmid, script, timeoutMs })
   return { code: r.code, output: r.output }
 }
 
