@@ -142,7 +142,7 @@ function view(s: SiteRecord, ids: Set<number> | null = null) {
     vaultItem: s.vault ? itemName(s.vault.category, s.vault.provider) : null,
     adminUrl: adminUrlOf(s),
     jobId: s.jobId,
-    git: s.git ? { ...s.git, sshUrl: undefined, keyId: undefined, hookId: undefined } : null,
+    git: s.git ? { ...s.git, sshUrl: undefined, keyId: undefined, tokenId: undefined, hookId: undefined } : null,
     createdAt: s.createdAt,
   }
 }

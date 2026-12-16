@@ -1,8 +1,11 @@
 // =============================================================================
 //  HyperProx — a static site served from a GitLab repository
 //
-//  HyperProx makes a read-only deploy key for the project, registers it and a push webhook through the GitLab API, and
-//  puts the private key in the vault and in the site's container (0600). The GitLab token itself never enters the
+//  HyperProx makes a read-only deploy token for the project (read_repository only), registers a push webhook through
+//  the GitLab API, and puts the token in the vault and in the site's container (0600). The container clones over HTTPS
+//  from the address HyperProx itself uses for GitLab (the plug-in's saved address), never from the project's own
+//  ssh address, which can be a public name whose port 22 is a router. Sites connected earlier with an SSH deploy key
+//  keep working: site-deploy still uses /etc/hyperprox/deploy_key when it exists. The GitLab token itself never enters the
 //  container. In the container, `site-deploy` pulls the branch into a new folder under /var/lib/site/releases and
 //  switches a symlink onto it (an atomic rename), so a failed pull leaves the old site serving; the last three
 //  releases are kept. The webhook secret is in the vault and compared in constant time. When GitLab cannot reach
@@ -20,7 +23,9 @@ export class GitSiteRefusal extends Error {
 }
 
 export interface StaticGitDeps {
-  gitlab(): Promise<{ client: GitlabClient } | null>
+  gitlab(): Promise<{ client: GitlabClient; url?: string } | null>
+  /** The address the container clones from. Default: the plug-in's saved address plus the project path. */
+  cloneUrl?(base: string, path: string): string
   run(site: SiteRecord, script: string): Promise<{ code: number | null; output: string }>
   vaultGet(siteId: string): Promise<{ deploy_key?: string; webhook_secret?: string }>
   vaultSet(siteId: string, v: Record<string, string>): Promise<void>
@@ -56,6 +61,14 @@ export function cleanWebRoot(v: unknown, fallback = '/var/www/site'): string {
   const r = typeof v === 'string' && v.trim() ? v.trim() : fallback
   if (!/^\/var\/www\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(r) || r.split('/').some(p => p === '.' || p === '..')) throw new GitSiteRefusal(400, 'bad_web_root', 'The web folder must be a folder under /var/www/, such as /var/www/site.')
   return r
+}
+/** The clone address for a project: the saved GitLab address (what HyperProx itself reaches) plus the project path. No credentials in it. */
+export function repoCloneUrl(base: string, path: string): string {
+  const raw = base.trim()
+  let u: URL
+  try { u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`) } catch { throw new GitSiteRefusal(502, 'bad_gitlab_address', 'The GitLab address saved in the plug-in\'s settings is not a web address.') }
+  if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(path) || path.includes('..')) throw new GitSiteRefusal(502, 'bad_project_path', 'GitLab gave a project path this feature will not clone from.')
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}/${path}.git`
 }
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
@@ -113,11 +126,13 @@ report() {
 case "$cmd" in
   deploy|poll)
     export GIT_TERMINAL_PROMPT=0
-    export GIT_SSH_COMMAND="ssh -i /etc/hyperprox/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/hyperprox/known_hosts -o BatchMode=yes -o ConnectTimeout=15"
+    export GIT_ASKPASS=/etc/hyperprox/git-askpass GIT_DEPLOY_USER
+    # Sites connected before deploy tokens keep their SSH key.
+    [ -f /etc/hyperprox/deploy_key ] && export GIT_SSH_COMMAND="ssh -i /etc/hyperprox/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/hyperprox/known_hosts -o BatchMode=yes -o ConnectTimeout=15"
     [ -d "$SRC/.git" ] || git -C "$SRC" init -q
     git -C "$SRC" remote remove origin 2>/dev/null
     git -C "$SRC" remote add origin "$GIT_URL"
-    out=$(git -C "$SRC" fetch -q --depth 1 origin "$GIT_BRANCH" 2>&1) || fail "The pull failed, so the old site is still being served: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+    out=$(git -C "$SRC" fetch -q --depth 1 origin "$GIT_BRANCH" 2>&1) || fail "The pull failed, so the old site is still being served: $(printf '%s' "$out" | tail -4 | tr '\n' ' ') [from $GIT_URL]"
     sha=$(git -C "$SRC" rev-parse FETCH_HEAD)
     if [ "$cmd" = poll ] && [ "$sha" = "$(cat "$STATE/commit" 2>/dev/null)" ] && [ -L "$WEB_ROOT" ]; then echo HPX_UNCHANGED; exit 0; fi
     git -C "$SRC" checkout -q -f -B site FETCH_HEAD || fail "Could not check out $sha."
@@ -170,18 +185,27 @@ UNIT
 esac
 `
 
+/** git calls this for the user name and the password; the token is read from a 0600 file, never put in a command line or the remote's address. */
+const ASKPASS = `#!/bin/sh
+case "$1" in Username*) printf '%s' "$GIT_DEPLOY_USER" ;; *) cat /etc/hyperprox/deploy_token ;; esac
+`
 /** Installs site-deploy and its settings and key. The key is written 0600 before anything uses it. */
-export function installScript(o: { url: string; branch: string; dir: string; webRoot: string; privateKey: string }): string {
+export function installScript(o: { url: string; branch: string; dir: string; webRoot: string; user: string; token: string }): string {
   return `set -e
 umask 077
 export DEBIAN_FRONTEND=noninteractive
 command -v git >/dev/null && command -v rsync >/dev/null && command -v ssh >/dev/null || { apt-get update -qq; apt-get install -y -qq git rsync openssh-client ca-certificates; }
 mkdir -p /etc/hyperprox /var/lib/site
-cat > /etc/hyperprox/deploy_key <<'HPXKEY'
-${o.privateKey.trimEnd()}
+rm -f /etc/hyperprox/deploy_key
+cat > /etc/hyperprox/deploy_token <<'HPXKEY'
+${o.token.trim()}
 HPXKEY
-chmod 600 /etc/hyperprox/deploy_key
+chmod 600 /etc/hyperprox/deploy_token
+cat > /etc/hyperprox/git-askpass <<'HPXASK'
+${ASKPASS}HPXASK
+chmod 700 /etc/hyperprox/git-askpass
 {
+  printf 'GIT_DEPLOY_USER=%q\\n' ${shq(o.user)}
   printf 'GIT_URL=%q\\n' ${shq(o.url)}
   printf 'GIT_BRANCH=%q\\n' ${shq(o.branch)}
   printf 'GIT_DIR_SERVED=%q\\n' ${shq(o.dir)}
@@ -236,10 +260,26 @@ export class StaticGit {
     if (needGit === false && s.git) throw new GitSiteRefusal(409, 'already_git', 'This site is already served from GitLab.')
     return s
   }
-  private async conn() {
+  private async connection() {
     const c = await this.d.gitlab()
     if (!c) throw new GitSiteRefusal(409, 'not_connected', 'GitLab is not connected yet. Add its address and a token in the GitLab plug-in\'s settings.')
-    return c.client
+    return c
+  }
+  private async conn() { return (await this.connection()).client }
+  private cloneAddress(conn: { url?: string }, path: string): string {
+    if (this.d.cloneUrl) return this.d.cloneUrl(conn.url ?? '', path)
+    if (!conn.url) throw new GitSiteRefusal(502, 'no_gitlab_address', 'The GitLab plug-in has no saved address to clone from.')
+    return repoCloneUrl(conn.url, path)
+  }
+  /** A deploy token on the project: read_repository only, unless the first push needs write. */
+  private async makeToken(c: GitlabClient, projectId: number, username: string, name: string, write: boolean): Promise<{ id: number; username: string; token: string }> {
+    const scopes = write ? ['read_repository', 'write_repository'] : ['read_repository']
+    const t = await c.post(`/api/v4/projects/${projectId}/deploy_tokens`, { name: name.slice(0, 100), username, scopes }).catch(e => { throw glError(e) })
+    const id = Number(t?.id), token = String(t?.token ?? '')
+    if (!id || !token) throw new GitSiteRefusal(502, 'no_token', 'GitLab did not return a read-only access token for the project.')
+    const user = String(t?.username ?? username)
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(user) || /[\s'"]/.test(token)) throw new GitSiteRefusal(502, 'no_token', 'GitLab returned an access token this feature cannot use.')
+    return { id, username: user, token }
   }
   /** Run a site-deploy command in the container and read what it reported; a container that cannot be reached is a failed deploy, not an exception. */
   private async reading(site: SiteRecord, script: string): Promise<Reading> {
@@ -266,25 +306,24 @@ export class StaticGit {
     const projectId = Number(o.projectId)
     if (!Number.isInteger(projectId) || projectId < 1) throw new GitSiteRefusal(400, 'bad_project', 'Choose a GitLab project.')
     const branch = cleanBranch(o.branch), dir = cleanDir(o.dir), webRoot = cleanWebRoot(o.webRoot)
-    const c = await this.conn()
+    const conn = await this.connection()
+    const c = conn.client
     const project = await c.get(`/api/v4/projects/${projectId}`).catch(e => { throw glError(e) })
-    const sshUrl = String(project?.ssh_url_to_repo ?? '')
-    if (!sshUrl || /\s|'/.test(sshUrl)) throw new GitSiteRefusal(502, 'no_ssh_url', 'GitLab did not give an SSH address for that project.')
-    const path = String(project.path_with_namespace ?? projectId)
-    const key = generateDeployKey(`hyperprox-site-${site.id}`)
-    const added = await c.post(`/api/v4/projects/${projectId}/deploy_keys`, { title: `HyperProx site ${site.name}`.slice(0, 100), key: key.publicKey, can_push: false }).catch(e => { throw glError(e) })
-    const keyId = Number(added?.id)
+    const path = String(project?.path_with_namespace ?? '')
+    const sshUrl = this.cloneAddress(conn, path)
+    const tok = await this.makeToken(c, projectId, `hyperprox-site-${site.id}`, `HyperProx site ${site.name}`, false)
+    const tokenId = tok.id
     const secret = hex()
-    const undo = async () => { await c.del(`/api/v4/projects/${projectId}/deploy_keys/${keyId}`).catch(() => {}); await this.d.vaultClear(site.id).catch(() => {}) }
-    try { await this.d.vaultSet(site.id, { deploy_key: key.privateKey, webhook_secret: secret }) } catch (e) { await undo(); throw e }
+    const undo = async () => { await c.del(`/api/v4/projects/${projectId}/deploy_tokens/${tokenId}`).catch(() => {}); await this.d.vaultClear(site.id).catch(() => {}) }
+    try { await this.d.vaultSet(site.id, { deploy_token: tok.token, webhook_secret: secret }) } catch (e) { await undo(); throw e }
     let first: Reading
     try {
-      const inst = await this.d.run(site, installScript({ url: sshUrl, branch, dir, webRoot, privateKey: key.privateKey }))
+      const inst = await this.d.run(site, installScript({ url: sshUrl, branch, dir, webRoot, user: tok.username, token: tok.token }))
       if (inst.code !== 0) throw new GitSiteRefusal(502, 'install_failed', `The container could not be set up: ${inst.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
       first = await this.reading(site, 'set -e\n/usr/local/bin/site-deploy deploy')
     } catch (e) { await undo(); throw e }
     if (!first.ok) { await undo(); throw new GitSiteRefusal(502, 'first_pull_failed', first.error ?? 'The first pull failed.') }
-    site.git = { repoPath: path, projectId, sshUrl, branch, dir, webRoot, keyId, hookId: null, mode: 'polling', modeReason: 'Not checked yet.',
+    site.git = { repoPath: path, projectId, sshUrl, branch, dir, webRoot, keyId: null, tokenId, hookId: null, mode: 'polling', modeReason: 'Not checked yet.',
       lastCommit: first.commit, lastDeployedAt: first.at, lastError: null, releases: first.releases }
     await this.d.save(site)
     await this.d.audit('site.git.connect', `site:${site.id}`, { by: who, project: path, branch, dir: dir || '/' })
@@ -375,6 +414,7 @@ export class StaticGit {
     const g = site.git!
     const c = await this.d.gitlab().catch(() => null)
     if (c && g.keyId) await c.client.del(`/api/v4/projects/${g.projectId}/deploy_keys/${g.keyId}`).catch(() => {})
+    if (c && g.tokenId) await c.client.del(`/api/v4/projects/${g.projectId}/deploy_tokens/${g.tokenId}`).catch(() => {})
     if (c && g.hookId) await c.client.del(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}`).catch(() => {})
     if (restore) await this.d.run(site, `/usr/local/bin/site-deploy revert`)
     await this.d.vaultClear(site.id).catch(() => {})
@@ -389,34 +429,39 @@ export class StaticGit {
     if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}$/.test(name)) throw new GitSiteRefusal(400, 'bad_name', 'Give the project a name of letters, numbers, spaces, dots, dashes or underscores.')
     const visibility = o.visibility === 'internal' || o.visibility === 'public' ? o.visibility : 'private'
     const webRoot = cleanWebRoot(o.webRoot)
-    const c = await this.conn()
+    const conn = await this.connection()
+    const c = conn.client
     // Hash the folder as it is now, and install site-deploy to do it (the same tool hashes it afterwards).
     const pre = await this.d.run(site, `set -e\n${siteDeployInstall()}\n[ -d ${shq(webRoot)} ] && [ ! -L ${shq(webRoot)} ] || { echo "HPX_ERROR ${webRoot} is not a plain folder on this site."; exit 1; }\n[ -z "$(find ${shq(webRoot)} -type l | head -1)" ] || { echo "HPX_ERROR This folder contains symlinks, which a Git-served site does not keep, so nothing was changed."; exit 1; }\necho "HPX_HASH $(/usr/local/bin/site-deploy hash ${shq(webRoot)})"`)
     const before = pre.output.match(/HPX_HASH ([0-9a-f]{64})/)?.[1]
     if (pre.code !== 0 || !before) throw new GitSiteRefusal(409, 'cannot_read', readOutput(pre.code, pre.output).error ?? 'The site\'s files could not be read.')
     const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'site'
     const project = await c.post('/api/v4/projects', { name, path: slug, visibility, initialize_with_readme: false }).catch(e => { throw glError(e) })
-    const projectId = Number(project?.id), sshUrl = String(project?.ssh_url_to_repo ?? '')
-    if (!projectId || !sshUrl) throw new GitSiteRefusal(502, 'no_project', 'GitLab did not return the new project.')
-    // A write key, for the first push only: made now, gone before this returns.
-    const tmp = generateDeployKey(`hyperprox-first-push-${site.id}`)
-    const k = await c.post(`/api/v4/projects/${projectId}/deploy_keys`, { title: 'HyperProx first push (temporary)', key: tmp.publicKey, can_push: true }).catch(e => { throw glError(e) })
+    const projectId = Number(project?.id)
+    if (!projectId || !project?.path_with_namespace) throw new GitSiteRefusal(502, 'no_project', 'GitLab did not return the new project.')
+    const sshUrl = this.cloneAddress(conn, String(project.path_with_namespace))
+    // A write token, for the first push only: made now, gone before this returns.
+    const tmp = await this.makeToken(c, projectId, `hyperprox-first-push-${site.id}`, 'HyperProx first push (temporary)', true)
     let pushed: { code: number | null; output: string }
     try {
       pushed = await this.d.run(site, `set -e
 umask 077
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-cat > "$W/key" <<'HPXKEY'
-${tmp.privateKey.trimEnd()}
+cat > "$W/tok" <<'HPXKEY'
+${tmp.token}
 HPXKEY
-chmod 600 "$W/key"
+cat > "$W/ask" <<'HPXASK'
+#!/bin/sh
+case "$1" in Username*) printf '%s' '${tmp.username}' ;; *) cat "$(dirname "$0")/tok" ;; esac
+HPXASK
+chmod 600 "$W/tok"; chmod 700 "$W/ask"
 mkdir "$W/repo"; cp -a ${shq(webRoot)}/. "$W/repo/"
 cd "$W/repo"; git init -q -b main
 git -c user.name=HyperProx -c user.email=hyperprox@localhost add -Af
 git -c user.name=HyperProx -c user.email=hyperprox@localhost commit -q -m "Initial site files, moved in by HyperProx"
-GIT_SSH_COMMAND="ssh -i $W/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$W/kh -o BatchMode=yes" git push -q ${shq(sshUrl)} HEAD:refs/heads/main
+GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$W/ask" git push -q ${shq(sshUrl)} HEAD:refs/heads/main
 echo HPX_PUSHED`)
-    } finally { await c.del(`/api/v4/projects/${projectId}/deploy_keys/${Number(k?.id)}`).catch(() => {}) }
+    } finally { await c.del(`/api/v4/projects/${projectId}/deploy_tokens/${tmp.id}`).catch(() => {}) }
     if (pushed.code !== 0 || !pushed.output.includes('HPX_PUSHED')) throw new GitSiteRefusal(502, 'push_failed', `The first push to GitLab failed, and the site was not changed: ${pushed.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
     const connected = await this.connect(siteId, { projectId, branch: 'main', dir: '', webRoot }, who)
     const post = await this.d.run(connected, `/usr/local/bin/site-deploy hash ${shq(webRoot)}`)

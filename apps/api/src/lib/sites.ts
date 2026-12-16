@@ -438,7 +438,8 @@ export interface GitSite {
   dir: string
   /** Where the container's web server reads: a symlink to the current release. */
   webRoot: string
-  keyId: number | null; hookId: number | null
+  /** keyId: an SSH deploy key (sites connected before deploy tokens). tokenId: the read-only deploy token. */
+  keyId: number | null; tokenId?: number | null; hookId: number | null
   mode: 'webhook' | 'polling'; modeReason: string
   lastCommit?: string; lastDeployedAt?: number; lastHookAt?: number; lastError?: string | null
   releases: Array<{ id: string; commit: string }>

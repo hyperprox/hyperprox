@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, exis
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import Fastify from "fastify"
-import { StaticGit, generateDeployKey, secretMatches, cleanDir, cleanWebRoot, type StaticGitDeps } from "../src/lib/static-git"
+import { StaticGit, generateDeployKey, secretMatches, cleanDir, cleanWebRoot, repoCloneUrl, GitSiteRefusal, type StaticGitDeps } from "../src/lib/static-git"
 import type { SiteRecord } from "../src/lib/sites"
 import { buildSiteRoutes } from "../src/routes/sites"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
@@ -43,12 +43,12 @@ function world(opts: { publicUrl?: string; hookArrives?: boolean } = {}) {
     },
     async post(path: string, body: any) {
       calls.push({ method: "POST", path, body })
-      if (path === "/api/v4/projects") { const id = addProject(body.path); return { id, ssh_url_to_repo: projects.get(id)!.bare } }
-      if (path.endsWith("/deploy_keys")) { const id = nextId++; keys.set(id, body); return { id } }
+      if (path === "/api/v4/projects") { const id = addProject(body.path); return { id, path_with_namespace: projects.get(id)!.path, ssh_url_to_repo: projects.get(id)!.bare } }
+      if (path.endsWith("/deploy_tokens")) { const id = nextId++; keys.set(id, body); return { id, username: body.username, token: `tok-${id}-not-real` } }
       if (path.endsWith("/hooks")) return { id: 7 }
       return null
     },
-    async del(path: string) { calls.push({ method: "DELETE", path, body: null }); const m = path.match(/deploy_keys\/(\d+)$/); if (m) keys.delete(Number(m[1])) },
+    async del(path: string) { calls.push({ method: "DELETE", path, body: null }); const m = path.match(/deploy_tokens\/(\d+)$/); if (m) keys.delete(Number(m[1])) },
     async put() { return null }, async text() { return "" }, async bytes() { return { contentType: "", body: Buffer.alloc(0) } },
   }
   const sites = new Map<string, SiteRecord>()
@@ -56,7 +56,8 @@ function world(opts: { publicUrl?: string; hookArrives?: boolean } = {}) {
   const vault = new Map<string, any>(); const audits: any[] = []; const spawned: Promise<unknown>[] = []
   let clock = 1_700_000_000_000
   const deps: StaticGitDeps = {
-    gitlab: async () => ({ client }),
+    gitlab: async () => ({ client, url: "https://gitlab.example.test" }),
+    cloneUrl: (_base, p) => projects.size ? [...projects.values()].find(x => x.path === p)!.bare : "",
     async run(_s, script) {
       const r = spawnSync("bash", ["-c", sandbox(script)], { encoding: "utf8" })
       return { code: r.status, output: (r.stdout ?? "") + (r.stderr ?? "") }
@@ -91,19 +92,19 @@ test("the deploy key is a real OpenSSH ed25519 key", () => {
   rmSync(d, { recursive: true })
 })
 
-test("connect: a read-only key and a hook are registered, the private key is in the vault and the container only", async () => {
+test("connect: a read-only token and a hook are registered, the token is in the vault and the container only", async () => {
   const w = world({ publicUrl: "https://hpx.example.test", hookArrives: true })
   const id = w.addProject("docs"); w.push(id, { "public/index.html": "<h1>new</h1>\n" })
   const site = await w.sg.connect("s1", { projectId: id, branch: "main", dir: "public", webRoot: "/var/www/site" }, "admin@example.test")
-  const key = w.calls.find(c => c.path.endsWith("/deploy_keys"))!.body
-  assert.equal(key.can_push, false); assert.match(key.key, /^ssh-ed25519 /)
+  const tokReq = w.calls.find(c => c.path.endsWith("/deploy_tokens"))!.body
+  assert.deepEqual(tokReq.scopes, ["read_repository"]); assert.ok(!w.calls.some(c => c.path.endsWith("/deploy_keys")))
   const hook = w.calls.find(c => c.path.endsWith(`/projects/${id}/hooks`))!.body
   assert.equal(hook.url, "https://hpx.example.test/api/sites/s1/git/hook"); assert.equal(hook.push_events_branch_filter, "main")
-  const v = w.vault.get("s1"); assert.equal(hook.token, v.webhook_secret); assert.match(v.deploy_key, /BEGIN OPENSSH PRIVATE KEY/)
-  assert.equal((statSync(w.S + "/etc/deploy_key").mode & 0o777), 0o600)
-  assert.equal(readFileSync(w.S + "/etc/deploy_key", "utf8").trim(), v.deploy_key.trim())
-  assert.ok(!JSON.stringify(site).includes(v.deploy_key) && !JSON.stringify(site).includes(v.webhook_secret))
-  assert.ok(!JSON.stringify(w.calls).includes("PRIVATE KEY") && !readFileSync(w.S + "/etc/site-git.env", "utf8").includes(TOKEN))
+  const v = w.vault.get("s1"); assert.equal(hook.token, v.webhook_secret); assert.match(v.deploy_token, /^tok-\d+-not-real$/)
+  assert.equal((statSync(w.S + "/etc/deploy_token").mode & 0o777), 0o600); assert.ok(!existsSync(w.S + "/etc/deploy_key"))
+  assert.equal(readFileSync(w.S + "/etc/deploy_token", "utf8").trim(), v.deploy_token)
+  assert.ok(!JSON.stringify(site).includes(v.deploy_token) && !JSON.stringify(site).includes(v.webhook_secret))
+  assert.ok(!readFileSync(w.S + "/etc/site-git.env", "utf8").includes(v.deploy_token) && !readFileSync(w.S + "/etc/site-git.env", "utf8").includes(TOKEN))
   assert.equal(w.served(), "<h1>new</h1>\n"); assert.ok(lstatSync(w.webRoot).isSymbolicLink())
   assert.equal(site.git!.mode, "webhook"); assert.ok(!existsSync(w.S + "/units/site-deploy-poll.timer"))
   assert.equal(w.audits[0].a, "site.git.connect")
@@ -201,16 +202,16 @@ test("releases: the last three are kept and a roll back switches to the previous
   assert.ok(w.audits.some(a => a.a === "site.git.rollback" && a.d.by === "admin@example.test"))
 })
 
-test("adopt: the folder becomes the first commit, the served files are byte-identical, and the temporary write key is gone", async () => {
+test("adopt: the folder becomes the first commit, the served files are byte-identical, and the temporary write token is gone", async () => {
   const w = world({ publicUrl: "https://hpx.example.test", hookArrives: true })
   const hashBefore = execFileSync("bash", ["-c", `cd ${w.webRoot} && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1`], { encoding: "utf8" }).trim()
   const r = await w.sg.adopt("s1", { name: "Docs Site", webRoot: "/var/www/site" }, "admin@example.test")
   assert.equal(r.hash, hashBefore)
   const created = w.calls.find(c => c.path === "/api/v4/projects" && c.method === "POST")!.body
   assert.equal(created.visibility, "private"); assert.equal(created.name, "Docs Site")
-  const keyPosts = w.calls.filter(c => c.path.endsWith("/deploy_keys")).map(c => c.body.can_push)
-  assert.deepEqual(keyPosts, [true, false]); assert.equal(w.keys.size, 1, "only the read-only key stays")
-  assert.equal([...w.keys.values()][0].can_push, false)
+  const scopes = w.calls.filter(c => c.path.endsWith("/deploy_tokens")).map(c => c.body.scopes.join(","))
+  assert.deepEqual(scopes, ["read_repository,write_repository", "read_repository"]); assert.equal(w.keys.size, 1, "only the read-only token stays")
+  assert.deepEqual([...w.keys.values()][0].scopes, ["read_repository"])
   assert.ok(lstatSync(w.webRoot).isSymbolicLink()); assert.equal(w.served(), "<h1>old</h1>\n"); assert.equal(w.served("css/a.css"), "body{}\n")
   assert.ok(existsSync(w.webRoot + ".pre-git/index.html"), "the old folder is kept beside it")
   assert.equal(r.site.git!.dir, ""); assert.equal(r.site.git!.mode, "webhook")
@@ -238,16 +239,16 @@ test("inputs: branch, folder and web root are checked", () => {
   for (const bad of ["../x", "a/../b", "a b", ".git", "a;b"]) assert.throws(() => cleanDir(bad), bad)
 })
 
-test("symlinks: a folder that links out of the repository, and a file link to the deploy key, publish nothing", async () => {
+test("symlinks: a folder that links out of the repository, and a file link to the deploy token, publish nothing", async () => {
   const w = world(); const id = w.addProject("docs"); w.push(id, { "index.html": "one\n" })
   await w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
   const rel = release(w)
-  w.push(id, { "index.html": "two\n" }, { public: "/etc", key: w.S + "/etc/deploy_key", up: "../../../../etc/passwd" })
+  w.push(id, { "index.html": "two\n" }, { public: "/etc", key: w.S + "/etc/deploy_token", up: "../../../../etc/passwd" })
   // The whole repository, with a link to the deploy key beside the page: the link is dropped, the page is served.
   assert.equal((await w.sg.deploy("s1", "manual", "a")).ok, true)
   assert.equal(w.served(), "two\n"); assert.ok(!existsSync(join(w.webRoot, "key")) && !existsSync(join(w.webRoot, "up")) && !existsSync(join(w.webRoot, "public")))
-  const everything = execFileSync("bash", ["-c", `find -L ${w.S}/state/releases -type f | xargs grep -l "BEGIN OPENSSH" || true`], { encoding: "utf8" })
-  assert.equal(everything.trim(), "", "the deploy key is in no release")
+  const everything = execFileSync("bash", ["-c", `find -L ${w.S}/state/releases -type f | xargs grep -l "tok-" || true`], { encoding: "utf8" })
+  assert.equal(everything.trim(), "", "the deploy token is in no release")
   // Serving the linked folder is refused and the old release stays.
   const cur = release(w)
   writeFileSync(w.S + "/etc/site-git.env", readFileSync(w.S + "/etc/site-git.env", "utf8").replace(/GIT_DIR_SERVED=.*/, "GIT_DIR_SERVED=public"))
@@ -283,10 +284,34 @@ test("webhook: a locked vault answers 401 like a wrong secret, never 503", async
   await app.close()
 })
 
-test("connect: if the vault write fails after the key is registered, the key is removed from GitLab again", async () => {
+test("connect: if the vault write fails after the token is registered, the token is removed from GitLab again", async () => {
   const w = world(); const id = w.addProject("docs"); w.push(id, { "index.html": "one\n" })
   const sg = new StaticGit({ ...w.deps, vaultSet: async () => { throw new Error("vault write failed") } })
   await assert.rejects(() => sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a"), /vault write failed/)
-  assert.equal(w.keys.size, 0); assert.ok(w.calls.some(c => c.method === "DELETE" && c.path.includes("/deploy_keys/")))
+  assert.equal(w.keys.size, 0); assert.ok(w.calls.some(c => c.method === "DELETE" && c.path.includes("/deploy_tokens/")))
   assert.equal(w.sites.get("s1")!.git, undefined)
+})
+
+test("the clone address is the plug-in's saved GitLab address, never the project's own ssh address", async () => {
+  assert.equal(repoCloneUrl("http://gl.example.test", "team/docs"), "http://gl.example.test/team/docs.git")
+  assert.equal(repoCloneUrl("https://gl.example.test/", "team/docs"), "https://gl.example.test/team/docs.git")
+  assert.equal(repoCloneUrl("https://gl.example.test:8443/sub/", "a/b/c"), "https://gl.example.test:8443/sub/a/b/c.git")
+  assert.equal(repoCloneUrl("gl.example.test", "t/d"), "https://gl.example.test/t/d.git", "a saved address without a scheme still works")
+  assert.throws(() => repoCloneUrl("https://gl.example.test", "t/../x"), GitSiteRefusal)
+  assert.throws(() => repoCloneUrl("https://gl.example.test", "t/d'; rm"), GitSiteRefusal)
+  // Through connect, with no override: the address the container is given starts with the saved one, and carries no credentials.
+  const w = world(); const id = w.addProject("docs"); w.push(id, { "index.html": "one\n" })
+  const seen: string[] = []
+  const sg = new StaticGit({ ...w.deps, cloneUrl: undefined, run: async (s, script) => { seen.push(script); return { code: 1, output: "" } } })
+  await assert.rejects(() => sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a"))
+  assert.match(seen[0], /GIT_URL=%q\\n' 'https:\/\/gitlab\.example\.test\/team\/docs\.git'/)
+  assert.ok(!/ssh_url|git@/.test(seen[0]) && !/https:\/\/[^/\s]*@/.test(seen[0]))
+})
+
+test("connect: a pull that GitLab refuses shows git's own words and the address used, and leaves no token behind", async () => {
+  const w = world(); const id = w.addProject("docs"); w.push(id, { "index.html": "one\n" })
+  const sg = new StaticGit({ ...w.deps, cloneUrl: () => w.S + "/repos/missing.git" })
+  await assert.rejects(() => sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a"),
+    (e: any) => e.code === "first_pull_failed" && /pull failed/.test(e.message) && /Could not read from remote repository/.test(e.message) && e.message.includes("missing.git"))
+  assert.equal(w.keys.size, 0, "the token is removed again"); assert.equal(w.vault.has("s1"), false)
 })
