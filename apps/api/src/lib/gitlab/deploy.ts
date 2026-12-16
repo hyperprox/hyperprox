@@ -36,6 +36,15 @@ export function suggestSize(n: DeployNode): Suggestion {
   return { fits: true, reason: null, cores, memoryMb, diskGb, concurrency: cores, freeCores: Math.round(freeCores * 10) / 10, freeMemMb, usableMemMb }
 }
 
+/** A runner whose guest has this much RAM or more is labelled `big`. */
+export const BIG_RUNNER_MB = 8192
+
+/** The labels (GitLab tags) a deployed runner carries: always `cpu`, `big` from 8 GB, `slots-N` from its concurrency, and the
+ *  cluster tag (`home`, or `remote-<id>`). The one place these are decided: the wizard shows them and the deploy sets them. */
+export function runnerLabels(size: Pick<Suggestion, 'memoryMb' | 'concurrency'>, clusterTag: string): string[] {
+  return ['hyperprox', clusterTag, 'cpu', ...(size.memoryMb >= BIG_RUNNER_MB ? ['big'] : []), `slots-${size.concurrency}`]
+}
+
 export const SAFE_URL = /^https?:\/\/[A-Za-z0-9.:\[\]_-]+(\/[A-Za-z0-9._~\/-]*)?$/
 /** GitLab 18+ gives routable tokens such as glrt-t1_abc.01.xyz, so the dots count. */
 export const TOKEN = /^glrt-[A-Za-z0-9_.-]{8,300}$/
@@ -201,7 +210,7 @@ async function run(job: DeployJob, a: { node: string; name: string; size: Sugges
     await withTimeout(d.audit('gitlab.deploy-runner', { by: a.actor, node: a.node, name: a.name, cores: a.size.cores, memoryMb: a.size.memoryMb, diskGb: a.size.diskGb }), 20_000, 'The audit record could not be written, so nothing was started.')
     if (d.reach) await step('reach', async () => { const why = await d.reach!(a.node); if (why) throw new Error(why) })
     await step('token', async () => {
-      const r = await d.gitlab.post('/api/v4/user/runners', { runner_type: 'instance_type', description: a.name, tag_list: ['hyperprox', a.clusterTag, `slots-${a.size.concurrency}`], run_untagged: false }, 20_000)
+      const r = await d.gitlab.post('/api/v4/user/runners', { runner_type: 'instance_type', description: a.name, tag_list: runnerLabels(a.size, a.clusterTag), run_untagged: false }, 20_000)
       if (!Number.isInteger(r?.id)) throw new Error('GitLab did not create a runner. The token needs permission to create runners (an administrator).')
       runnerId = r.id
       if (typeof r?.token !== 'string' || !TOKEN.test(r.token)) throw new Error('GitLab made a runner but did not give a usable runner token, so it was removed.')

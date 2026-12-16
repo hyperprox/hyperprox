@@ -7,7 +7,7 @@
 
 import { inSubnet, networkOf, ownSubnets } from '../mikrotik-lan'
 import {
-  BLOCK_PREFIX, HYPERPROX_FORWARD, devicesOf, hasHairpin, isBlock, isForward, isStatic, nameOfAddress, parsePorts, riskText, riskyIn, scopeOf, upperMac,
+  BLOCK_PREFIX, HYPERPROX_FORWARD, devicesOf, hairpinsOf, hasHairpin, isBlock, isForward, isStatic, nameOfAddress, parsePorts, riskText, riskyIn, scopeOf, upperMac,
   type RouterInputs,
 } from './inputs'
 import { isTrue, settable, tagOf } from './rows'
@@ -147,6 +147,24 @@ function natKey(r: Row): Record<string, string> {
   return k
 }
 
+/** The same, for a hairpin rule (a dst-nat twin or a srcnat masquerade): what it matches on, so the router finds exactly it. */
+function hairpinKey(r: Row): Record<string, string> {
+  const k: Record<string, string> = { chain: String(r.chain), action: String(r.action) }
+  for (const f of ['protocol', 'dst-port', 'dst-address', 'dst-address-list', 'dst-address-type', 'src-address', 'src-address-list', 'to-addresses', 'to-ports', 'in-interface', 'in-interface-list', 'out-interface', 'out-interface-list', 'comment']) {
+    if (r[f] !== undefined && r[f] !== '') k[f] = String(r[f])
+  }
+  return k
+}
+
+/** The rule rows must be told apart on the router by what they say; two identical ones cannot be, so nothing is touched. */
+function onlyOne(i: RouterInputs, r: Row): Row {
+  const key = hairpinKey(r)
+  if (i.nat.filter(x => Object.entries(key).every(([k, v]) => String(x[k] ?? '') === v)).length > 1) refuse('ambiguous', 'Two identical inside-network shortcut rules exist on the router, so HyperProx cannot tell which one you mean. Remove one on the router first.')
+  return r
+}
+
+const withHairpin = (p: ForwardParams) => p.withHairpin === true || p.withHairpin === 'true'
+
 function findForward(i: RouterInputs, id: unknown): Row {
   const row = i.nat.find(r => String(r['.id']) === str(id) && isForward(r))
   if (!row) return refuse('not_found', 'The router no longer has that port forward. Reload the page.')
@@ -185,6 +203,8 @@ export function rangesOf(text: unknown): Range[] {
 export interface ForwardParams {
   action: 'add' | 'edit' | 'toggle' | 'remove'
   id?: unknown; address?: unknown; proto?: unknown; extPort?: unknown; toPort?: unknown; name?: unknown; wan?: unknown; disabled?: unknown
+  /** Remove or edit the forward's inside-network shortcut (its hairpin twin and masquerade) in the same change. */
+  withHairpin?: unknown
 }
 
 export function conflict(i: RouterInputs, scope: Record<string, string>, proto: string, ext: Range[], selfId: string | null): void {
@@ -207,9 +227,15 @@ export function planForward(i: RouterInputs, p: ForwardParams): ChangePlan {
     const key = natKey(row)
     const where = `outside port ${row['dst-port']}`
     if (p.action === 'remove') {
-      return plan('forward.remove', `Remove the port forward for ${where}`, [
+      const steps = [
         step(`Remove the forward from ${where} to ${row['to-addresses']} port ${row['to-ports'] || row['dst-port']}. Nothing from the internet reaches that device on this port any more.`, { kind: 'remove', path: '/ip/firewall/nat', where: key }, [{ kind: 'add', path: '/ip/firewall/nat', props: settable(row) }]),
-      ], { checkWan: true })
+      ]
+      const warnings: string[] = []
+      const g = withHairpin(p) ? hairpinsOf(i).groups.get(String(row['.id'])) : undefined
+      if (g?.twin) steps.push(step('Remove its inside-network twin rule, so your own devices stop using this forward through the router\'s public address.', { kind: 'remove', path: '/ip/firewall/nat', where: hairpinKey(onlyOne(i, g.twin)) }, [{ kind: 'add', path: '/ip/firewall/nat', props: settable(g.twin) }]))
+      if (g?.masq && !g.masqShared) steps.push(step('Remove the masquerade rule that sent the replies back through the router for it.', { kind: 'remove', path: '/ip/firewall/nat', where: hairpinKey(onlyOne(i, g.masq)) }, [{ kind: 'add', path: '/ip/firewall/nat', props: settable(g.masq) }]))
+      if (g?.masq && g.masqShared) warnings.push('The masquerade rule for the inside network is also used by another forward, so it is left in place.')
+      return plan('forward.remove', `Remove the port forward for ${where}${steps.length > 1 ? ' and its inside-network shortcut' : ''}`, steps, { checkWan: true, warnings })
     }
     const off = p.disabled === true || p.disabled === 'true'
     if (off === isTrue(row.disabled)) return refuse('nothing_to_do', `That forward is already switched ${off ? 'off' : 'on'}.`)
@@ -259,9 +285,27 @@ export function planForward(i: RouterInputs, p: ForwardParams): ChangePlan {
   }
   if (!Object.keys(changed).length) return refuse('nothing_to_do', 'Nothing was changed.')
   const after = { ...old, ...changed }
-  return plan('forward.edit', `Change the port forward for outside port ${String(existing['dst-port'])}`, [
+  const steps = [
     step(`Change the forward to: ${words}.`, { kind: 'set', path: '/ip/firewall/nat', where: old, props: changed }, [{ kind: 'set', path: '/ip/firewall/nat', where: after, props: back }]),
-  ], { warnings, needsTick, checkWan: true })
+  ]
+  const g = withHairpin(p) ? hairpinsOf(i).groups.get(String(existing['.id'])) : undefined
+  // The twin says the same thing as the forward (protocol, outside port, target); the masquerade names the target and its port.
+  const move = (row: Row, map: Array<[string, string]>, what: string) => {
+    const to: Record<string, string> = {}, undo: Record<string, string> = {}
+    for (const [from, key] of map) {
+      if (!(from in changed)) continue
+      if (key === 'dst-port' && from === 'to-ports' && !row['dst-port']) continue
+      to[key] = key === 'dst-address' && String(row['dst-address']).endsWith('/32') ? `${changed[from]}/32` : changed[from]
+      undo[key] = String(row[key] ?? '')
+    }
+    if (!Object.keys(to).length) return
+    const key = hairpinKey(onlyOne(i, row))
+    steps.push(step(`Change ${what} to match.`, { kind: 'set', path: '/ip/firewall/nat', where: key, props: to }, [{ kind: 'set', path: '/ip/firewall/nat', where: { ...key, ...to }, props: undo }]))
+  }
+  if (g?.twin) move(g.twin, [['protocol', 'protocol'], ['dst-port', 'dst-port'], ['to-addresses', 'to-addresses'], ['to-ports', 'to-ports']], 'its inside-network twin rule')
+  if (g?.masq && !g.masqShared) move(g.masq, [['protocol', 'protocol'], ['to-addresses', 'dst-address'], ['to-ports', 'dst-port']], 'the masquerade rule for the inside network')
+  if (g?.masq && g.masqShared) warnings.push('The masquerade rule for the inside network is also used by another forward, so it is left as it is.')
+  return plan('forward.edit', `Change the port forward for outside port ${String(existing['dst-port'])}${steps.length > 1 ? ' and its inside-network shortcut' : ''}`, steps, { warnings, needsTick, checkWan: true })
 }
 
 const hasHairpinFor = hasHairpin

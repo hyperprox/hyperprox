@@ -3,11 +3,12 @@
 export type JobState = 'running' | 'passed' | 'failed' | 'pending' | 'skipped' | 'canceled' | 'manual'
 export interface Job { id: number; name: string; stage: string; state: JobState; stuck: boolean; durationSec: number | null; runner: string | null; runnerId: number | null; tags: string[]; elapsedSec: number | null }
 export interface Pipeline { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: Job[] }> }
-export interface Project { id: number; name: string; priv: boolean; pipelines: Pipeline[] }
+export interface Project { id: number; name: string; priv: boolean; hasCi?: boolean | null; pipelines: Pipeline[] }
+export interface CiProposal { stack: string; stackName: string; defaultBranch: string; plain: string[]; yaml: string }
 export interface GuestFacts { vmid: number; name: string; kind: 'lxc' | 'qemu'; cores: number | null; memMb: number | null; gpu: boolean }
 export interface RunnerJob { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null; typicalSec: number | null }
 export interface QueuedJob { id: number; name: string; project: string; tags: string[]; ageSec: number }
-export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string | null; vmid: number | null } | null; remote: { id: string; name: string } | null; cpu?: number | null; guest?: GuestFacts | null }
+export interface Runner { id: number; name: string; state: 'online' | 'paused' | 'offline'; tags: string[]; running: number; slots: number | null; runUntagged?: boolean; jobs: RunnerJob[]; machines: number; offlineMin: number | null; pausedNote: string | null; where: { cluster: string; node: string | null; vmid: number | null } | null; remote: { id: string; name: string } | null; cpu?: number | null; guest?: GuestFacts | null }
 export interface NodeTile { cluster: string; node: string; online: boolean; cpu: number | null; ram: number | null; cores?: number | null; memMb?: number | null; runners: Runner[]; remote: boolean; clusterName: string; nodeKnown: boolean }
 export interface Group { id: string; name: string; remote: boolean; readable: boolean; nodes: NodeTile[] }
 export interface Hero { running: number; slots: number | null; queueByProject: Array<{ project: string; count: number }>; runners: number; queue: number; waitingForTag: number; medianWaitSec: number | null; failures24h: number; jobs24h: number; stuck: number; busiest: { node: string; cpu: number | null; running: number; slots: number | null } | null }
@@ -95,3 +96,6 @@ export function jobProgress(elapsed: number | null, typical: number | null): { p
   const left = typical - elapsed
   return { pct, left: left > 0 ? `~${duration(Math.max(left, 1)).replace(/ (\d+)s$/, '')} left` : 'longer than usual' }
 }
+
+/** The "Set up CI" button is offered only when GitLab said, for certain, that the default branch has no .gitlab-ci.yml. */
+export const needsCi = (p: Pick<Project, 'hasCi'>): boolean => p.hasCi === false

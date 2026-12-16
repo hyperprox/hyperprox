@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { UpdatesRunner } from '../src/lib/updates/runner'
-import { MemoryStore } from '../src/lib/updates/store'
+import { MemoryStore, CANCELLING_REASON } from '../src/lib/updates/store'
 import { readInventory } from '../src/lib/updates/inventory'
 import { AutoReboots } from '../src/lib/updates/auto-reboots'
 import {
@@ -257,6 +257,20 @@ test('HyperProx restarts while its own node reboots: the run is not paused, and 
   assert.deepEqual(j.plan.reboots!.results['node-b'].started, ['151 (guest-151)'], 'checked back from what was written before the reboot')
   assert.equal(await s2.runner.continueRebootRun(), null)
   assert.ok(store.audits.some(a => a.action === 'updates.reboots.continue'))
+})
+
+test('a Cancel pressed before an API restart does not leave the kept run stuck as Cancelling', async () => {
+  const fake = cluster()
+  const store = new MemoryStore()
+  const s1 = setup(fake, POLICY, store)
+  const job = await run(s1.runner, fake); await settle(s1.runner)
+  await store.updateJob(job.id, { status: 'running', finishedAt: null, pauseReason: CANCELLING_REASON }); store.lock = job.id
+  const s2 = setup(fake, POLICY, store)
+  await s2.runner.recoverAfterRestart()
+  const j = (await store.getJob(job.id))!
+  assert.equal(j.status, 'running'); assert.equal(j.pauseReason, null, 'the stale banner is gone')
+  const again = await s2.runner.cancel(job.id, 'admin@example.com')
+  assert.equal(again.pauseReason, CANCELLING_REASON, 'Cancel is accepted again')
 })
 
 test('a restart in the middle of any other reboot step stops the run instead of carrying on', async () => {

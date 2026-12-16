@@ -4,7 +4,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { ControlPanels, PlanCard, matchForward, LOOSE_SHOWN, blockParams, forwardParams, statusWords, type Control, type Pending } from '../components/plugins/visual/RouterControl'
+import { ControlPanels, INSIDE_BADGE, PlanCard, matchForward, removeParams, LOOSE_SHOWN, blockParams, forwardParams, statusWords, type Control, type Pending } from '../components/plugins/visual/RouterControl'
 
 const control = (over: Partial<Control> = {}): Control => ({
   canWrite: true, wans: ['ether1'],
@@ -108,4 +108,24 @@ test('matchForward finds the manager entry for a forward shown read-only on the 
   assert.equal(matchForward(c.forwards, { proto: f.proto, port: f.port, to: `${f.toAddress}:${f.toPort}` })?.id, f.id)
   assert.equal(matchForward(c.forwards, { proto: f.proto, port: f.port, to: '10.9.9.9:1' }), null)
   assert.equal(matchForward(c.forwards, { proto: f.proto, port: f.port, to: `${f.toAddress}9` }), null)
+})
+
+test('a forward with an inside-network twin shows one badge and offers its shortcut with Remove; strays are said plainly', () => {
+  const c = control()
+  c.forwards[0] = { ...c.forwards[0], hairpin: { twinId: '*h1', masqId: '*h2', shared: false, words: 'also works from inside your network' } }
+  c.shortcuts = [{ id: '*h3', words: 'TCP port 9000 → 10.0.0.99:9000: inside-network shortcut with no matching forward' }]
+  const h = html(c)
+  assert.equal((h.match(new RegExp(INSIDE_BADGE, 'g')) ?? []).length, 1, 'only the forward that has a twin')
+  assert.match(h, /with its inside shortcut/)
+  assert.match(h, /inside-network shortcut with no matching forward/)
+  // Without twins nothing changes: no badge, no tick-box.
+  const plain = html(control())
+  assert.ok(!/with its inside shortcut/.test(plain)); assert.ok(!new RegExp(INSIDE_BADGE).test(plain))
+})
+
+test('Remove asks for the shortcut too unless it was unticked, and never for a forward without one', () => {
+  const hp = { twinId: '*h1', masqId: null, shared: false, words: 'x' }
+  assert.deepEqual(removeParams({ id: '*f1', hairpin: hp }, true), { id: '*f1', withHairpin: true })
+  assert.deepEqual(removeParams({ id: '*f1', hairpin: hp }, false), { id: '*f1' })
+  assert.deepEqual(removeParams({ id: '*f1', hairpin: null }, true), { id: '*f1' })
 })

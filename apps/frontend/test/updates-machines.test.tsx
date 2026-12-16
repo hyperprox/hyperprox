@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import "./css-stub"
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MachineList } from '../components/updates/MachineList'
-import { StatusTop } from '../components/updates/UpdatesTop'
+import { RunBar, StatusTop } from '../components/updates/UpdatesTop'
+import { StepList } from '../components/updates/JobPanel'
 import { afterRun, applyMachine, autoNextText, checkedText, countsLine, lastAutoText, machinesOf, restartBadge, restartLine, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
 
 const pkg = (name: string, security = false): any => ({ name, from: '1', to: '2', security })
@@ -184,4 +185,22 @@ test('a running step that is waiting for viewers shows that, not "restarting", i
   assert.deepEqual(runRows(job('Reading package lists...')).get('guest:1'), { state: 'running', step: 'restarting' })
   // A finished step keeps its words even if its output once said waiting.
   assert.notEqual((runRows({ ...job(w), steps: [step({ output: w, status: 'ok' })] } as any).get('guest:1') as any).step, w)
+})
+
+test('Cancel on a running run: a Cancel run button, then "Cancelling… finishing <item> first" live, never a stale bar', () => {
+  const job: any = { status: 'running', steps: [step(1, 'cluster', 'preflight', 'ok'), step(2, '1', 'apt', 'running', 'upgrading 3 packages'), step(3, '2', 'apt', 'pending')], report: null }
+  assert.match(runBar(job, k => `CT ${k.split(':')[1]}`)!.text, /^Updating 1 of 2 · CT 1/)
+  const bar = runBar({ ...job, cancelling: true }, k => `CT ${k.split(':')[1]}`)!
+  assert.equal(bar.text, 'Cancelling… finishing CT 1 first')
+  const before = renderToStaticMarkup(<RunBar bar={runBar(job, k => k)!} canStop stopping={false} onCancel={() => {}} output={null} />)
+  assert.match(before, />Cancel run</)
+  const during = renderToStaticMarkup(<RunBar bar={bar} canStop stopping onCancel={() => {}} output={null} />)
+  assert.match(during, /Cancelling… finishing CT 1 first/)
+  assert.match(during, /disabled/)
+  assert.ok(!/Cancel run/.test(during))
+})
+
+test('a step skipped by a cancel reads "skipped (cancelled)"', () => {
+  const html = renderToStaticMarkup(<StepList steps={[{ ...step(3, '2', 'apt', 'skipped'), reason: 'cancelled' }]} />)
+  assert.match(html, /skipped \(cancelled\)/)
 })
