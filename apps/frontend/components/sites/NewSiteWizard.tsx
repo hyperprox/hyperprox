@@ -345,7 +345,13 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
           <button onClick={onClose} aria-label="Close" className="text-lg px-2" style={{ color: 'var(--text-muted)' }} disabled={job?.status === 'running'}>✕</button>
         </div>
         <div className="px-4 sm:px-6 pt-3">
-          <FlowPipeline label="Wizard steps" stages={STEPS.map((s, i) => ({ key: s, label: s, value: i < step ? '✓' : i + 1, state: i < step ? 'done' : i === step ? 'ok' : undefined }))} />
+          {/* Wide screens draw the six stages as a pipeline; a phone gets one line, so the step list under it keeps the screen. */}
+          <div className="hidden sm:block">
+            <FlowPipeline label="Wizard steps" stages={STEPS.map((s, i) => ({ key: s, label: s, value: i < step ? '✓' : i + 1, state: i < step ? 'done' : i === step ? 'ok' : undefined }))} />
+          </div>
+          <p className="sm:hidden font-mono text-[12px] uppercase tracking-[0.12em]" style={{ color: 'var(--text-muted)', margin: 0 }} aria-label={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`}>
+            {STEPS.map((x, i) => <span key={x} style={{ color: i === step ? 'var(--accent)' : undefined, fontWeight: i === step ? 700 : undefined }}>{i ? ' · ' : ''}{i < step ? '✓' : i + 1} {i === step ? x : ''}</span>)}
+          </p>
         </div>
       </>}
       footer={<>
