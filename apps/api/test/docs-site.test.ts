@@ -3,12 +3,14 @@
 // static-site engine, and the install through the wizard: steps, GitLab step, failure and cancel. All names are invented.
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { CATALOGUE, findRecipe, checkOptions, wizardRecipes } from "../src/lib/catalogue"
 import { STARLIGHT_SCRIPT, STARLIGHT_OPTIONS, checkStarlightOptions, DOCS_NGINX } from "../src/lib/starlight/recipe"
 import { NODE_VERSION, ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION, NODE_SHA256, FONTSOURCE_VERSIONS } from "../src/lib/starlight/versions"
 import { scaffoldFiles, constantScaffoldFiles, placeholderPng, FIRST_GUIDE, THEME_CSS, ASTRO_CONFIG } from "../src/lib/starlight/scaffold"
 import {
-  shotProblems, frontMatter, pageSlug, pageShots, shotKey, shotFile, readRelease, shotState, parseStatus, viewOf, MAX_SHOTS,
+  shotProblems, frontMatter, pageSlug, pageShots, shotKey, shotFile, shotPath, readRelease, shotState, parseStatus, viewOf, MAX_SHOTS,
 } from "../src/lib/starlight/docs"
 import { DOCS_LIB_FACTORY, DOCS_STATUS_MJS, DOCS_SHOTS_MJS, DOCS_BUILD_SH, toolsInstallScript } from "../src/lib/starlight/tools"
 import {
@@ -110,14 +112,22 @@ test("shot rules: the strict format, one problem at a time", () => {
   assert.deepEqual(shotProblems(good), [])
   assert.deepEqual(shotProblems({ id: "a", url: "http://127.0.0.1/", selector: "main .card" }), [])
   assert.deepEqual(shotProblems({ id: "a", url: "http://127.0.0.1/", clip: { x: 0, y: 10, width: 300, height: 200 } }), [])
+  assert.deepEqual(shotProblems({ id: "a", url: "/backups", file: "sub/a.webp", crop: [248, 410, 1140, 490], click: ['button:has-text("Jobs")', "#x"], mark: "#y" }), [])
   const bad: Array<[any, RegExp]> = [
+    [{ ...good, url: "//evil.example/x" }, /one slash/], [{ ...good, url: "/a\\b" }, /no spaces/],
+    [{ ...good, file: "../x.png" }, /file is a name inside/], [{ ...good, file: "/etc/x.png" }, /file is a name inside/], [{ ...good, file: "a/../x.png" }, /file is a name inside/],
+    [{ ...good, file: "x.gif" }, /file is a name inside/], [{ ...good, file: "x" }, /file is a name inside/], [{ ...good, file: "a\\x.png" }, /file is a name inside/], [{ ...good, file: ".hidden.png" }, /file is a name inside/],
+    [{ ...good, crop: [1, 2, 3] }, /crop is x, y, width, height/], [{ ...good, crop: [1, 2, 3, 0] }, /crop is x, y, width, height/], [{ ...good, crop: [1, 2, 3, 4], clip: [1, 2, 3, 4] }, /either crop or clip/],
+    [{ ...good, selector: "a", crop: [0, 0, 1, 1] }, /either selector or crop/],
+    [{ ...good, click: [] }, /click is one CSS/], [{ ...good, click: ["a", "b", "c", "d", "e", "f"] }, /click is one CSS/], [{ ...good, click: 5 }, /click is one CSS/],
+    [{ ...good, mark: "" }, /mark is one CSS/], [{ ...good, mark: "a\nb" }, /mark is one CSS/],
     [{ ...good, id: "Home" }, /id is lower-case/], [{ ...good, id: "x".repeat(41) }, /id is lower-case/],
     [{ ...good, url: "ftp://example.com/" }, /http:\/\/ or https:\/\//], [{ ...good, url: "https://u:p@example.com/" }, /user name or password/],
     [{ ...good, url: "https://example.com/a b" }, /no spaces/], [{ ...good, url: "https://example.com/" + "a".repeat(500) }, /500/],
     [{ ...good, url: "nonsense" }, /not a web address/], [{ ...good, extra: 1 }, /"extra" is not a shot setting/],
-    [{ ...good, selector: "a", clip: { x: 0, y: 0, width: 1, height: 1 } }, /either selector or clip/],
-    [{ ...good, clip: { x: -1, y: 0, width: 1, height: 1 } }, /clip is whole numbers/], [{ ...good, clip: { x: 0, y: 0, width: 5000, height: 1 } }, /clip is whole numbers/],
-    [{ ...good, clip: { x: 0, y: 0, width: 1, height: 1, z: 1 } }, /clip is whole numbers/],
+    [{ ...good, selector: "a", clip: { x: 0, y: 0, width: 1, height: 1 } }, /either selector or crop/],
+    [{ ...good, clip: { x: -1, y: 0, width: 1, height: 1 } }, /clip is x, y, width, height/], [{ ...good, clip: { x: 0, y: 0, width: 5000, height: 1 } }, /clip is x, y, width, height/],
+    [{ ...good, clip: { x: 0, y: 0, width: 1, height: 1, z: 1 } }, /clip is x, y, width, height/],
     [{ ...good, viewport: { width: 100, height: 800 } }, /viewport is whole numbers/], [{ ...good, viewport: { width: 1280.5, height: 800 } }, /viewport is whole numbers/],
     [{ ...good, selector: "" }, /selector is one CSS/], [{ ...good, wait: "a".repeat(201) }, /wait is one CSS/], [{ ...good, selector: "a\nb" }, /selector is one CSS/],
     ["text", /list of settings/], [null, /list of settings/],
@@ -137,6 +147,27 @@ test("page lists: unknown keys are errors, ids are unique, at most twenty, bad Y
   assert.match(pageShots("---\ntitle: [unclosed\n---\n", "a.md").problems.join(" "), /not valid YAML/)
   assert.deepEqual(pageShots("No header at all\n", "a.md").problems, [])
   assert.equal(pageShots("---\nshots:\n---\n", "a.md").shots.length, 0)
+})
+
+// ── The HyperProx guides' own pages (their `shots:` headers, copied as they are) ──
+
+const REAL = join(__dirname, "fixtures", "hyperprox-docs")
+const real = (n: string) => pageShots(readFileSync(join(REAL, n + ".md"), "utf8"), (n === "backups" ? "features/" : "") + n + ".md")
+
+test("real pages: three headers from the HyperProx guides parse with no problems and the exact meaning of each setting", () => {
+  const vpn = real("remote-access"), proxy = real("proxy"), backups = real("backups")
+  for (const p of [vpn, proxy, backups]) assert.deepEqual(p.problems, [], p.slug)
+  assert.deepEqual(vpn.shots, [{ id: "vpn", url: "/vpn", file: "vpn.webp" }])
+  assert.deepEqual(proxy.shots.map(s => [s.id, s.file, s.crop, s.mark]), [
+    ["proxy", "proxy.webp", undefined, undefined],
+    ["dns", "dns.webp", { x: 240, y: 56, width: 1200, height: 330 }, 'button:has-text("New Record")'],
+    ["dns-providers", "dns-providers.webp", { x: 240, y: 380, width: 1200, height: 340 }, "text=GoDaddy"],
+  ])
+  assert.equal(backups.slug, "features-backups")
+  const withClick = backups.shots.filter(s => s.click)
+  assert.ok(withClick.length >= 3 && backups.shots.some(s => s.selector && s.mark) && backups.shots.some(s => (s.click?.length ?? 0) > 1), "a single click, a list of clicks, a selector and a mark all appear")
+  for (const s of backups.shots) assert.ok(s.file && /\.webp$/.test(s.file) && s.url.startsWith("/"), s.id)
+  assert.equal(shotPath(proxy.slug, proxy.shots[1]), "dns.webp"); assert.equal(shotPath("p", { id: "x", url: "/x" }), "p-x.png")
 })
 
 test("slugs and file names: the path under the docs folder, lower-cased, the home page is index", () => {
@@ -160,10 +191,11 @@ test("parity: the copy the container runs gives the same answer as HyperProx's f
   const lib = new Function("return (" + DOCS_LIB_FACTORY.replace(/^function makeDocsLib/, "function makeDocsLib") + ")")()
   const L = lib(YAML)
   assert.equal(typeof L.pageShots, "function")
-  const shots: any[] = [good, { ...good, id: "Home" }, { ...good, url: "ftp://x/" }, { ...good, clip: { x: 1, y: 1, width: 1, height: 1 }, selector: "a" }, { ...good, extra: 1 }, { ...good, viewport: { width: 10, height: 10 } }, "x", null, { id: "a", url: "https://u:p@e.com/" }]
+  const shots: any[] = [good, { ...good, id: "Home" }, { ...good, url: "ftp://x/" }, { ...good, clip: { x: 1, y: 1, width: 1, height: 1 }, selector: "a" }, { ...good, extra: 1 }, { ...good, viewport: { width: 10, height: 10 } }, "x", null, { id: "a", url: "https://u:p@e.com/" }, { id: "a", url: "/p", file: "x/y.webp", crop: [1, 2, 3, 4], click: ["a", "b"], mark: "c" }, { ...good, file: "../x.png" }, { ...good, crop: [1, 2, 3], click: [] }, { ...good, clip: [1, 2, 3, 4], crop: [1, 2, 3, 4] }, { ...good, url: "//x" }]
   for (const s of shots) assert.deepEqual(L.shotProblems(s), shotProblems(s), JSON.stringify(s))
   for (const rel of ["index.mdx", "guides/index.md", "Guides/Add A Site.mdx", "a\\b.md", "---.md"]) assert.equal(L.pageSlug(rel), pageSlug(rel), rel)
-  const pages = [FIRST_GUIDE, "---\ntitle: T\nshots:\n  - id: a\n    url: http://127.0.0.1/\n  - id: a\n    url: http://127.0.0.1/\n---\n", "---\ntitle: [x\n---\n", "plain", "---\nshots: 3\n---\n"]
+  const real3 = ["remote-access", "proxy", "backups"].map(n => readFileSync(join(REAL, n + ".md"), "utf8"))
+  const pages = [...real3, FIRST_GUIDE, "---\ntitle: T\nshots:\n  - id: a\n    url: http://127.0.0.1/\n  - id: a\n    url: http://127.0.0.1/\n---\n", "---\ntitle: [x\n---\n", "plain", "---\nshots: 3\n---\n"]
   for (const t of pages) assert.deepEqual(L.pageShots(t, "g/p.md"), pageShots(t, "g/p.md"))
   const rel = { version: "2.0.0", date: "2026-12-01" }
   for (const e of [{ takenAt: "2026-12-02T00:00:00Z", release: "2.0.0" }, { takenAt: "2026-11-01T00:00:00Z", release: "2.0.0" }, { takenAt: "2026-12-02T00:00:00Z", release: "1" }, undefined]) for (const f of [true, false]) for (const r of [rel, null]) assert.equal(L.shotState(e, r, f), shotState(e, r, f))

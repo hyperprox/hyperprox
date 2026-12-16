@@ -5,14 +5,17 @@
 //  where the pages are; test/docs-site.test.ts runs both over the same inputs and demands the same answers. This file is
 //  the TypeScript side: the plug-in, the routes and the tests read headers and status with it.
 //
-//  A page lists the screenshots HyperProx can take again in its header:
+//  A page lists the screenshots HyperProx can take again in its header (the same format the HyperProx guides use):
 //
 //    shots:
-//      - id: dashboard                       # file: src/assets/shots/<page>-<id>.png
-//        url: https://demo.example.dev/dashboard
-//        selector: "#main-card"              # optional: crop to this element ...
-//        clip: { x: 0, y: 0, width: 1200, height: 700 }   # ... or to this box (not both)
-//        viewport: { width: 1440, height: 900 }           # optional, 1280 by 800 when left out
+//      - id: dashboard                       # unique on the page
+//        url: /dashboard                     # a path (put on the "base" address in src/data/release.json) or a full http(s) address
+//        file: dashboard.webp                # optional: saved as src/assets/shots/<file> (.png, .jpg or .webp); default <page>-<id>.png
+//        selector: "#main-card"              # optional: capture this element (default: main) ...
+//        crop: [248, 410, 1140, 490]         # ... or this box, x, y, width, height (clip is the older name) ...
+//        click: 'button:has-text("Jobs")'    # optional: click this first (one selector, or a list)
+//        mark: "#save"                       # optional: outline this control in the picture
+//        viewport: { width: 1440, height: 900 }   # optional, 1440 by 900 when left out
 //        wait: ".loaded"                     # optional: wait for this element first
 //
 //  The full format is in docs/docs-site.md.
@@ -20,16 +23,33 @@
 
 import YAML from 'yaml'
 
-export interface ShotClip { x: number; y: number; width: number; height: number }
-export interface Shot { id: string; url: string; selector?: string; clip?: ShotClip; viewport?: { width: number; height: number }; wait?: string }
+export interface ShotBox { x: number; y: number; width: number; height: number }
+export interface Shot { id: string; url: string; file?: string; selector?: string; crop?: ShotBox; click?: string[]; mark?: string; viewport?: { width: number; height: number }; wait?: string }
 
 export const SHOT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 export const MAX_SHOTS = 20
-const SHOT_KEYS = ['id', 'url', 'selector', 'clip', 'viewport', 'wait']
+export const MAX_CLICKS = 5
+export const SHOT_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(png|jpe?g|webp)$/i
+const SHOT_KEYS = ['id', 'url', 'file', 'selector', 'crop', 'clip', 'click', 'mark', 'viewport', 'wait']
 
 const isInt = (v: unknown, min: number, max: number): boolean => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const badSelector = (v: unknown): boolean => typeof v !== 'string' || !v.trim() || v.length > 200 || /[\u0000-\u001f\u007f]/.test(v)
+
+/** A crop box as { x, y, width, height }, from [x, y, width, height] or the older { x, y, width, height }; null when it is neither. */
+export function boxOf(v: unknown): ShotBox | null {
+  let b: ShotBox | null = null
+  if (Array.isArray(v) && v.length === 4) b = { x: v[0], y: v[1], width: v[2], height: v[3] }
+  else if (isObj(v) && Object.keys(v).every(k => ['x', 'y', 'width', 'height'].includes(k))) b = { x: v.x as number, y: v.y as number, width: v.width as number, height: v.height as number }
+  if (!b || !isInt(b.x, 0, 10000) || !isInt(b.y, 0, 10000) || !isInt(b.width, 1, 4000) || !isInt(b.height, 1, 4000)) return null
+  return b
+}
+/** The selectors a click setting names: one, or a list of up to five; null when it is neither. */
+export function clicksOf(v: unknown): string[] | null {
+  const l = typeof v === 'string' ? [v] : v
+  if (!Array.isArray(l) || !l.length || l.length > MAX_CLICKS || l.some(badSelector)) return null
+  return l.slice() as string[]
+}
 
 /** The problems with one shot, in plain words; none means it can be taken. */
 export function shotProblems(s: unknown): string[] {
@@ -37,25 +57,27 @@ export function shotProblems(s: unknown): string[] {
   if (!isObj(s)) return ['A shot is a list of settings: id, url and so on.']
   for (const k of Object.keys(s)) if (!SHOT_KEYS.includes(k)) out.push(`"${k}" is not a shot setting.`)
   if (typeof s.id !== 'string' || !SHOT_ID.test(s.id)) out.push('id is lower-case letters, digits and dashes, up to 40 characters.')
-  if (typeof s.url !== 'string' || s.url.length > 500 || /\s/.test(s.url)) out.push('url is an http or https address, with no spaces, up to 500 characters.')
-  else {
+  if (typeof s.url !== 'string' || s.url.length > 500 || /[\s\\]/.test(s.url)) out.push('url is an http or https address, or a path that starts with a slash, with no spaces, up to 500 characters.')
+  else if (s.url.startsWith('/')) {
+    if (s.url.startsWith('//')) out.push('url is an http or https address, or a path that starts with one slash.')
+  } else {
     let u: URL | null = null
     try { u = new URL(s.url) } catch { out.push('url is not a web address.') }
     if (u) {
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') out.push('url must start with http:// or https://.')
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') out.push('url must start with http:// or https://, or be a path that starts with a slash.')
       if (u.username || u.password) out.push('url must not hold a user name or password.')
     }
   }
+  if (s.file !== undefined && (typeof s.file !== 'string' || s.file.length > 100 || !SHOT_FILE.test(s.file))) out.push('file is a name inside src/assets/shots, with no ".." and no leading slash, ending in .png, .jpg or .webp.')
   if (s.selector !== undefined && badSelector(s.selector)) out.push('selector is one CSS selector, up to 200 characters.')
   if (s.wait !== undefined && badSelector(s.wait)) out.push('wait is one CSS selector, up to 200 characters.')
-  if (s.selector !== undefined && s.clip !== undefined) out.push('use either selector or clip, not both.')
-  if (s.clip !== undefined) {
-    const c = s.clip
-    if (!isObj(c) || Object.keys(c).some(k => !['x', 'y', 'width', 'height'].includes(k)) ||
-        !isInt(c.x, 0, 10000) || !isInt(c.y, 0, 10000) || !isInt(c.width, 1, 4000) || !isInt(c.height, 1, 4000)) {
-      out.push('clip is whole numbers x and y (0 to 10000), and width and height (1 to 4000).')
-    }
+  if (s.mark !== undefined && badSelector(s.mark)) out.push('mark is one CSS selector, up to 200 characters.')
+  if (s.click !== undefined && !clicksOf(s.click)) out.push(`click is one CSS selector, or a list of up to ${MAX_CLICKS}, each up to 200 characters.`)
+  if (s.crop !== undefined && s.clip !== undefined) out.push('use either crop or clip, not both (clip is the older name for crop).')
+  for (const [name, v] of [['crop', s.crop], ['clip', s.clip]] as const) {
+    if (v !== undefined && !boxOf(v)) out.push(`${name} is x, y, width, height as whole numbers: [x, y, width, height]. x and y are 0 to 10000, width and height 1 to 4000.`)
   }
+  if (s.selector !== undefined && (s.crop !== undefined || s.clip !== undefined)) out.push('use either selector or crop, not both.')
   if (s.viewport !== undefined) {
     const v = s.viewport
     if (!isObj(v) || Object.keys(v).some(k => k !== 'width' && k !== 'height') || !isInt(v.width, 320, 3840) || !isInt(v.height, 240, 2160)) {
@@ -81,13 +103,19 @@ export function pageSlug(rel: string): string {
   return p.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'index'
 }
 
-const normal = (s: Shot): Shot => ({
-  id: s.id, url: s.url,
-  ...(s.selector !== undefined ? { selector: s.selector } : {}),
-  ...(s.clip !== undefined ? { clip: { x: s.clip.x, y: s.clip.y, width: s.clip.width, height: s.clip.height } } : {}),
-  ...(s.viewport !== undefined ? { viewport: { width: s.viewport.width, height: s.viewport.height } } : {}),
-  ...(s.wait !== undefined ? { wait: s.wait } : {}),
-})
+const normal = (s: Shot & { clip?: unknown }): Shot => {
+  const box = boxOf(s.crop !== undefined ? s.crop : s.clip)
+  return {
+    id: s.id, url: s.url,
+    ...(s.file !== undefined ? { file: s.file } : {}),
+    ...(s.selector !== undefined ? { selector: s.selector } : {}),
+    ...(box ? { crop: box } : {}),
+    ...(s.click !== undefined ? { click: clicksOf(s.click)! } : {}),
+    ...(s.mark !== undefined ? { mark: s.mark } : {}),
+    ...(s.viewport !== undefined ? { viewport: { width: s.viewport.width, height: s.viewport.height } } : {}),
+    ...(s.wait !== undefined ? { wait: s.wait } : {}),
+  }
+}
 
 export interface PageShots { slug: string; title: string; shots: Shot[]; problems: string[] }
 
@@ -114,6 +142,8 @@ export function pageShots(text: string, rel: string): PageShots {
 
 export const shotKey = (slug: string, id: string) => `${slug}-${id}`
 export const shotFile = (slug: string, id: string) => `${shotKey(slug, id)}.png`
+/** Where a shot's picture lives under src/assets/shots: its file setting, or <page>-<id>.png. */
+export const shotPath = (slug: string, shot: Shot) => shot.file !== undefined ? shot.file : shotFile(slug, shot.id)
 
 export interface Release { version: string; date: string }
 

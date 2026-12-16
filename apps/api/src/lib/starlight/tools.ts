@@ -27,11 +27,28 @@ export const STATE_DIR = '/var/lib/site'
  */
 export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
   var SHOT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/
-  var SHOT_KEYS = ['id', 'url', 'selector', 'clip', 'viewport', 'wait']
+  var SHOT_KEYS = ['id', 'url', 'file', 'selector', 'crop', 'clip', 'click', 'mark', 'viewport', 'wait']
   var MAX_SHOTS = 20
+  var MAX_CLICKS = 5
+  var FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(png|jpe?g|webp)$/i
   function isInt(v, min, max) { return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max }
   function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v) }
   function badSelector(v) { return typeof v !== 'string' || !v.trim() || v.length > 200 || /[\u0000-\u001f\u007f]/.test(v) }
+
+  /** A crop box as { x, y, width, height }, from [x, y, width, height] or the older { x, y, width, height }; null when it is neither. */
+  function boxOf(v) {
+    var b = null
+    if (Array.isArray(v) && v.length === 4) b = { x: v[0], y: v[1], width: v[2], height: v[3] }
+    else if (isObj(v) && Object.keys(v).every(function (k) { return ['x', 'y', 'width', 'height'].indexOf(k) >= 0 })) b = { x: v.x, y: v.y, width: v.width, height: v.height }
+    if (!b || !isInt(b.x, 0, 10000) || !isInt(b.y, 0, 10000) || !isInt(b.width, 1, 4000) || !isInt(b.height, 1, 4000)) return null
+    return b
+  }
+  /** The selectors a click setting names: one, or a list of up to five; null when it is neither. */
+  function clicksOf(v) {
+    var l = typeof v === 'string' ? [v] : v
+    if (!Array.isArray(l) || !l.length || l.length > MAX_CLICKS || l.some(badSelector)) return null
+    return l.slice()
+  }
 
   /** The problems with one shot, in plain words; none means it can be taken. */
   function shotProblems(s) {
@@ -39,25 +56,28 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
     if (!isObj(s)) return ['A shot is a list of settings: id, url and so on.']
     Object.keys(s).forEach(function (k) { if (SHOT_KEYS.indexOf(k) < 0) out.push('"' + k + '" is not a shot setting.') })
     if (typeof s.id !== 'string' || !SHOT_ID.test(s.id)) out.push('id is lower-case letters, digits and dashes, up to 40 characters.')
-    if (typeof s.url !== 'string' || s.url.length > 500 || /\s/.test(s.url)) out.push('url is an http or https address, with no spaces, up to 500 characters.')
-    else {
+    if (typeof s.url !== 'string' || s.url.length > 500 || /[\s\\]/.test(s.url)) out.push('url is an http or https address, or a path that starts with a slash, with no spaces, up to 500 characters.')
+    else if (s.url.charAt(0) === '/') {
+      if (s.url.charAt(1) === '/') out.push('url is an http or https address, or a path that starts with one slash.')
+    } else {
       var u = null
       try { u = new URL(s.url) } catch (e) { out.push('url is not a web address.') }
       if (u) {
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') out.push('url must start with http:// or https://.')
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') out.push('url must start with http:// or https://, or be a path that starts with a slash.')
         if (u.username || u.password) out.push('url must not hold a user name or password.')
       }
     }
+    if (s.file !== undefined && (typeof s.file !== 'string' || s.file.length > 100 || !FILE_RE.test(s.file))) out.push('file is a name inside src/assets/shots, with no ".." and no leading slash, ending in .png, .jpg or .webp.')
     if (s.selector !== undefined && badSelector(s.selector)) out.push('selector is one CSS selector, up to 200 characters.')
     if (s.wait !== undefined && badSelector(s.wait)) out.push('wait is one CSS selector, up to 200 characters.')
-    if (s.selector !== undefined && s.clip !== undefined) out.push('use either selector or clip, not both.')
-    if (s.clip !== undefined) {
-      var c = s.clip
-      if (!isObj(c) || Object.keys(c).some(function (k) { return ['x', 'y', 'width', 'height'].indexOf(k) < 0 }) ||
-          !isInt(c.x, 0, 10000) || !isInt(c.y, 0, 10000) || !isInt(c.width, 1, 4000) || !isInt(c.height, 1, 4000)) {
-        out.push('clip is whole numbers x and y (0 to 10000), and width and height (1 to 4000).')
-      }
-    }
+    if (s.mark !== undefined && badSelector(s.mark)) out.push('mark is one CSS selector, up to 200 characters.')
+    if (s.click !== undefined && !clicksOf(s.click)) out.push('click is one CSS selector, or a list of up to ' + MAX_CLICKS + ', each up to 200 characters.')
+    if (s.crop !== undefined && s.clip !== undefined) out.push('use either crop or clip, not both (clip is the older name for crop).')
+    var boxes = [['crop', s.crop], ['clip', s.clip]]
+    boxes.forEach(function (p) {
+      if (p[1] !== undefined && !boxOf(p[1])) out.push(p[0] + ' is x, y, width, height as whole numbers: [x, y, width, height]. x and y are 0 to 10000, width and height 1 to 4000.')
+    })
+    if (s.selector !== undefined && (s.crop !== undefined || s.clip !== undefined)) out.push('use either selector or crop, not both.')
     if (s.viewport !== undefined) {
       var v = s.viewport
       if (!isObj(v) || Object.keys(v).some(function (k) { return k !== 'width' && k !== 'height' }) || !isInt(v.width, 320, 3840) || !isInt(v.height, 240, 2160)) {
@@ -86,8 +106,12 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
 
   function normal(s) {
     var o = { id: s.id, url: s.url }
+    if (s.file !== undefined) o.file = s.file
     if (s.selector !== undefined) o.selector = s.selector
-    if (s.clip !== undefined) o.clip = { x: s.clip.x, y: s.clip.y, width: s.clip.width, height: s.clip.height }
+    var box = boxOf(s.crop !== undefined ? s.crop : s.clip)
+    if (box) o.crop = box
+    if (s.click !== undefined) o.click = clicksOf(s.click)
+    if (s.mark !== undefined) o.mark = s.mark
     if (s.viewport !== undefined) o.viewport = { width: s.viewport.width, height: s.viewport.height }
     if (s.wait !== undefined) o.wait = s.wait
     return o
@@ -116,6 +140,8 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
 
   function shotKey(slug, id) { return slug + '-' + id }
   function shotFile(slug, id) { return shotKey(slug, id) + '.png' }
+  /** Where a shot's picture lives under src/assets/shots: its file setting, or <page>-<id>.png. */
+  function shotPath(slug, shot) { return shot.file !== undefined ? shot.file : shotFile(slug, shot.id) }
 
   /** The release a site documents: a version and the day it came out (src/data/release.json), or null when it is not valid. */
   function readRelease(o) {
@@ -135,7 +161,7 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
     return 'fresh'
   }
 
-  return { shotProblems: shotProblems, frontMatter: frontMatter, pageSlug: pageSlug, pageShots: pageShots, shotKey: shotKey, shotFile: shotFile, readRelease: readRelease, shotState: shotState }
+  return { shotProblems: shotProblems, frontMatter: frontMatter, pageSlug: pageSlug, pageShots: pageShots, shotKey: shotKey, shotFile: shotFile, shotPath: shotPath, boxOf: boxOf, readRelease: readRelease, shotState: shotState }
 }
 `
 
@@ -228,7 +254,7 @@ files.sort().forEach(function (f) {
   p.problems.forEach(function (m) { shotProblems.push({ page: rel, problem: m }) })
   if (!p.shots.length) return
   var rows = p.shots.map(function (s) {
-    var key = lib.shotKey(p.slug, s.id), file = path.join(SRC, 'src/assets/shots', lib.shotFile(p.slug, s.id))
+    var key = lib.shotKey(p.slug, s.id), file = path.join(SRC, 'src/assets/shots', lib.shotPath(p.slug, s))
     var entryM = manifest[key]
     var state = lib.shotState(entryM, release, exists(file))
     total++; if (state === 'fresh') fresh++
@@ -259,7 +285,8 @@ import { lib } from './lib.mjs'
 
 const OUT = '` + SHOTS_OUT + String.raw`'
 const SRC = process.env.DOCS_SRC || '/opt/docs/site'
-const NAME = /^[a-z0-9][a-z0-9-]*\.png$/
+const FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(png|jpe?g|webp)$/i
+const MARK_CSS = '.hpx-mark{outline:3px solid #2fd6e8 !important;outline-offset:4px !important;border-radius:8px !important;box-shadow:0 0 0 7px rgba(47,214,232,.22) !important;}'
 
 function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')) } catch (e) { return null } }
 function walk(dir, out) {
@@ -277,35 +304,59 @@ async function capture(only) {
   var release = lib.readRelease(readJson(path.join(SRC, 'src/data/release.json')))
   var docsDir = path.join(SRC, 'src/content/docs'), files = []
   walk(docsDir, files)
+  var raw = readJson(path.join(SRC, 'src/data/release.json'))
+  var base = raw && typeof raw.base === 'string' && /^https?:\/\/[^\s/]+[^\s]*$/i.test(raw.base) ? raw.base.replace(/\/+$/, '') : ''
   var todo = []
   files.sort().forEach(function (f) {
     var p = lib.pageShots(fs.readFileSync(f, 'utf8'), path.relative(docsDir, f))
     if (only && p.slug !== only) return
     p.problems.forEach(function (m) { console.log('HPX_SHOT skip ' + p.slug + ' ' + m) })
-    p.shots.forEach(function (s) { todo.push({ slug: p.slug, shot: s }) })
+    p.shots.forEach(function (s) { todo.push({ slug: p.slug, shot: s, file: lib.shotPath(p.slug, s) }) })
   })
   if (!todo.length) { console.log('HPX_ERROR No page lists any screenshots' + (only ? ' under the name ' + only : '') + '.'); process.exit(1) }
   var require = createRequire('` + SHOTS_TOOLS_DIR + String.raw`/')
   var puppeteer = require('puppeteer-core')
   var browser = await puppeteer.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars'] })
-  var manifest = {}, ok = 0, bad = 0
+  var manifest = {}, ok = 0, bad = 0, taken = {}
   try {
     for (var i = 0; i < todo.length; i++) {
       var t = todo[i], s = t.shot, key = lib.shotKey(t.slug, s.id)
+      // A picture two pages list is taken once, the first way it is described.
+      if (taken[t.file]) { manifest[key] = taken[t.file]; ok++; console.log('HPX_SHOT ok ' + key); continue }
       var page = await browser.newPage()
       try {
-        await page.setViewport(s.viewport || { width: 1280, height: 800 })
+        var target = s.url.charAt(0) === '/' ? base + s.url : s.url
+        if (s.url.charAt(0) === '/' && !base) throw new Error('the address is a path, and src/data/release.json has no "base" address to put it on')
+        await page.setViewport(s.viewport || { width: 1440, height: 900 })
+        await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }])
         await page.setRequestInterception(true)
         page.on('request', function (r) { if (/^https?:/i.test(r.url())) r.continue(); else r.abort() })
-        await page.goto(s.url, { waitUntil: 'networkidle2', timeout: 45000 })
+        await page.goto(target, { waitUntil: 'networkidle2', timeout: 45000 })
         if (s.wait) await page.waitForSelector(s.wait, { timeout: 20000 })
-        var file = path.join(OUT, 'files', lib.shotFile(t.slug, s.id))
+        await new Promise(function (r) { setTimeout(r, 2500) })
+        var clicks = s.click || []
+        for (var c = 0; c < clicks.length; c++) {
+          var btn = await page.waitForSelector(clicks[c], { timeout: 8000 })
+          await btn.click()
+          await new Promise(function (r) { setTimeout(r, 1200) })
+        }
+        if (s.mark) {
+          var target2 = await page.waitForSelector(s.mark, { timeout: 8000 })
+          await page.addStyleTag({ content: MARK_CSS })
+          await target2.evaluate(function (el, hasCrop) { if (!hasCrop) el.scrollIntoView({ block: 'nearest' }); el.classList.add('hpx-mark') }, !!s.crop)
+          await new Promise(function (r) { setTimeout(r, 500) })
+        }
+        var out = path.join(OUT, 'files', t.file)
+        fs.mkdirSync(path.dirname(out), { recursive: true })
+        var ext = path.extname(t.file).toLowerCase()
+        var opts = { path: out, type: ext === '.webp' ? 'webp' : ext === '.png' ? 'png' : 'jpeg' }
+        if (opts.type !== 'png') opts.quality = 80
         if (s.selector) {
           var el = await page.waitForSelector(s.selector, { timeout: 20000 })
-          await el.screenshot({ path: file })
-        } else if (s.clip) await page.screenshot({ path: file, clip: s.clip })
-        else await page.screenshot({ path: file })
-        manifest[key] = { takenAt: new Date().toISOString(), release: release ? release.version : '' }
+          await el.screenshot(opts)
+        } else if (s.crop) { opts.clip = s.crop; await page.screenshot(opts) }
+        else { var m = await page.$('main'); if (m) await m.screenshot(opts); else await page.screenshot(opts) }
+        manifest[key] = taken[t.file] = { takenAt: new Date().toISOString(), release: release ? release.version : '' }
         ok++; console.log('HPX_SHOT ok ' + key)
       } catch (e) {
         bad++; console.log('HPX_SHOT fail ' + key + ' ' + String(e && e.message ? e.message : e).replace(/\s+/g, ' ').slice(0, 160))
@@ -324,10 +375,16 @@ function merge(repo) {
   var dest = path.join(repo, 'src/assets/shots')
   fs.mkdirSync(dest, { recursive: true })
   var moved = 0
-  fs.readdirSync(path.join(OUT, 'files')).forEach(function (n) {
-    if (!NAME.test(n)) return
-    fs.copyFileSync(path.join(OUT, 'files', n), path.join(dest, n)); moved++
-  })
+  function copyAll(dir, rel) {
+    fs.readdirSync(dir, { withFileTypes: true }).forEach(function (e) {
+      var r = rel ? rel + '/' + e.name : e.name
+      if (e.isDirectory()) { copyAll(path.join(dir, e.name), r); return }
+      if (!FILE.test(r)) return
+      fs.mkdirSync(path.dirname(path.join(dest, r)), { recursive: true })
+      fs.copyFileSync(path.join(dir, e.name), path.join(dest, r)); moved++
+    })
+  }
+  copyAll(path.join(OUT, 'files'), '')
   var mpath = path.join(repo, 'src/data/shots.json')
   var cur = readJson(mpath) || {}
   Object.keys(part).forEach(function (k) { cur[k] = part[k] })

@@ -60,14 +60,24 @@ import { z } from 'astro/zod'
 import { docsLoader } from '@astrojs/starlight/loaders'
 import { docsSchema } from '@astrojs/starlight/schema'
 
+const int = (min: number, max: number) => z.number().int().min(min).max(max)
+const box = z.union([
+  z.tuple([int(0, 10000), int(0, 10000), int(1, 4000), int(1, 4000)]),
+  z.object({ x: int(0, 10000), y: int(0, 10000), width: int(1, 4000), height: int(1, 4000) }).strict(),
+])
+const selector = z.string().min(1).max(200)
 const shot = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
-  url: z.string().url(),
-  selector: z.string().max(200).optional(),
-  clip: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1) }).optional(),
-  viewport: z.object({ width: z.number().int().min(320).max(3840), height: z.number().int().min(240).max(2160) }).optional(),
-  wait: z.string().max(200).optional(),
-})
+  url: z.string().max(500).regex(/^(https?:\/\/[^\s@\\]+|\/(?!\/)[^\s\\]*)$/),
+  file: z.string().max(100).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(png|jpe?g|webp)$/i).optional(),
+  selector: selector.optional(),
+  crop: box.optional(),
+  clip: box.optional(),
+  click: z.union([selector, z.array(selector).min(1).max(5)]).optional(),
+  mark: selector.optional(),
+  viewport: z.object({ width: int(320, 3840), height: int(240, 2160) }).strict().optional(),
+  wait: selector.optional(),
+}).strict()
 
 export const collections = {
   docs: defineCollection({ loader: docsLoader(), schema: docsSchema({ extend: z.object({ shots: z.array(shot).max(20).optional() }) }) }),
