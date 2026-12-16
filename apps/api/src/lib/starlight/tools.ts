@@ -117,8 +117,56 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
     return o
   }
 
+  /** Which hosts the screenshot browser may visit, from src/data/release.json: the host of "base", and the hosts in "shotHosts". */
+  function shotPolicy(rel) {
+    var out = { base: '', baseHost: '', hosts: [], explicit: [] }
+    if (!isObj(rel)) return out
+    if (typeof rel.base === 'string' && rel.base.length <= 300 && /^https?:\/\/[^\s@\\]+$/i.test(rel.base)) {
+      try {
+        var u = new URL(rel.base)
+        out.base = u.origin + u.pathname.replace(/\/+$/, '')
+        out.baseHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+      } catch (e) { /* not an address: no base */ }
+    }
+    var l = Array.isArray(rel.shotHosts) ? rel.shotHosts : []
+    l.slice(0, 20).forEach(function (h) {
+      if (typeof h !== 'string') return
+      var x = h.trim().toLowerCase()
+      if (x && x.length <= 253 && /^[a-z0-9.:-]+$/.test(x) && out.explicit.indexOf(x) < 0) out.explicit.push(x)
+    })
+    out.hosts = out.explicit.slice()
+    if (out.baseHost && out.hosts.indexOf(out.baseHost) < 0) out.hosts.unshift(out.baseHost)
+    return out
+  }
+  function hostOf(url) { try { return new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '') } catch (e) { return '' } }
+  /** The reason a shot's address is not allowed, or ''. A path goes to the base; a full address must be on a host the site names. */
+  function shotHostProblem(url, policy) {
+    if (!policy || typeof url !== 'string') return ''
+    if (url.charAt(0) === '/') return policy.base ? '' : 'url is a path, and src/data/release.json has no "base" address to put it on.'
+    var h = hostOf(url)
+    if (!h || policy.hosts.indexOf(h) < 0) return 'url goes to ' + (h || 'an unknown host') + ', which src/data/release.json does not name as "base" or list in "shotHosts".'
+    return ''
+  }
+  /** True for an address that is not a public one: this machine, a private network, link-local (cloud metadata), multicast; anything unreadable counts. */
+  function isPrivateAddress(ip) {
+    ip = String(ip).toLowerCase().replace(/^\[|\]$/g, '')
+    var mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(ip)
+    if (mapped) return isPrivateAddress(mapped[1])
+    var hexm = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip)
+    if (hexm) { var a = parseInt(hexm[1], 16), b = parseInt(hexm[2], 16); return isPrivateAddress([a >> 8, a & 255, b >> 8, b & 255].join('.')) }
+    var m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+    if (m4) {
+      var o = m4.slice(1).map(Number)
+      if (o.some(function (n) { return n > 255 })) return true
+      return o[0] === 0 || o[0] === 10 || o[0] === 127 || (o[0] === 169 && o[1] === 254) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
+        (o[0] === 192 && o[1] === 168) || (o[0] === 100 && o[1] >= 64 && o[1] <= 127) || (o[0] === 192 && o[1] === 0 && o[2] === 0) || o[0] >= 224
+    }
+    if (ip.indexOf(':') >= 0 && /^[0-9a-f:]+$/.test(ip)) return ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip)
+    return true
+  }
+
   /** What one page lists: its slug, title, valid shots, and the problems with the rest. */
-  function pageShots(text, rel) {
+  function pageShots(text, rel, policy) {
     var fm = frontMatter(text), slug = pageSlug(rel), problems = [], shots = [], seen = {}
     if (fm.error) problems.push(fm.error)
     var raw = fm.data.shots
@@ -128,6 +176,7 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
         if (raw.length > MAX_SHOTS) problems.push('A page can list up to ' + MAX_SHOTS + ' shots.')
         raw.slice(0, MAX_SHOTS).forEach(function (s, i) {
           var p = shotProblems(s)
+          if (!p.length) { var hp = shotHostProblem(s.url, policy); if (hp) p.push(hp) }
           if (!p.length && seen[s.id]) p.push('id "' + s.id + '" is used twice on this page.')
           if (p.length) p.forEach(function (m) { problems.push('Shot ' + (i + 1) + ': ' + m) })
           else { seen[s.id] = 1; shots.push(normal(s)) }
@@ -161,7 +210,7 @@ export const DOCS_LIB_FACTORY = String.raw`function makeDocsLib(YAML) {
     return 'fresh'
   }
 
-  return { shotProblems: shotProblems, frontMatter: frontMatter, pageSlug: pageSlug, pageShots: pageShots, shotKey: shotKey, shotFile: shotFile, shotPath: shotPath, boxOf: boxOf, readRelease: readRelease, shotState: shotState }
+  return { shotProblems: shotProblems, frontMatter: frontMatter, pageSlug: pageSlug, pageShots: pageShots, shotKey: shotKey, shotFile: shotFile, shotPath: shotPath, boxOf: boxOf, shotPolicy: shotPolicy, shotHostProblem: shotHostProblem, isPrivateAddress: isPrivateAddress, hostOf: hostOf, readRelease: readRelease, shotState: shotState }
 }
 `
 
@@ -182,7 +231,8 @@ const git = !!process.env.GIT_BRANCH
 const SRC = git ? path.join(STATE, 'src', process.env.GIT_DIR_SERVED || '') : '/opt/docs/site'
 const MAX_FILES = 3000, MAX_BYTES = 2 * 1024 * 1024, MAX_BROKEN = 60
 
-function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')) } catch (e) { return null } }
+// A header, record or page the repository holds is read only when it is a plain file there, never a link to something else on this machine.
+function readJson(p) { try { if (!fs.lstatSync(p).isFile()) return null; return JSON.parse(fs.readFileSync(p, 'utf8')) } catch (e) { return null } }
 function mtime(p) { try { return Math.floor(fs.statSync(p).mtimeMs) } catch (e) { return null } }
 function exists(p) { try { fs.statSync(p); return true } catch (e) { return false } }
 function walk(dir, ext, out, skip) {
@@ -191,7 +241,7 @@ function walk(dir, ext, out, skip) {
   for (var i = 0; i < ents.length && out.length < MAX_FILES; i++) {
     var e = ents[i], p = path.join(dir, e.name)
     if (e.isDirectory()) { if (!skip.includes(e.name) && e.name !== 'node_modules' && e.name[0] !== '.') walk(p, ext, out, skip) }
-    else if (ext.some(function (x) { return e.name.endsWith(x) })) out.push(p)
+    else if (e.isFile() && ext.some(function (x) { return e.name.endsWith(x) })) out.push(p)
   }
 }
 
@@ -240,7 +290,8 @@ var search = entry ? {
 } : null
 
 // Screenshots: every page that lists some, against the release in src/data/release.json.
-var release = lib.readRelease(readJson(path.join(SRC, 'src/data/release.json')))
+var releaseRaw = readJson(path.join(SRC, 'src/data/release.json'))
+var release = lib.readRelease(releaseRaw), policy = lib.shotPolicy(releaseRaw)
 var manifest = readJson(path.join(SRC, 'src/data/shots.json')) || {}
 var docsDir = path.join(SRC, 'src/content/docs')
 var files = []
@@ -250,7 +301,7 @@ files.sort().forEach(function (f) {
   var rel = path.relative(docsDir, f).split(path.sep).join('/')
   var text = ''
   try { text = fs.readFileSync(f, 'utf8') } catch (e) { return }
-  var p = lib.pageShots(text, rel)
+  var p = lib.pageShots(text, rel, policy)
   p.problems.forEach(function (m) { shotProblems.push({ page: rel, problem: m }) })
   if (!p.shots.length) return
   var rows = p.shots.map(function (s) {
@@ -281,6 +332,8 @@ console.log('HPX_DOCS ' + JSON.stringify(out))
 export const DOCS_SHOTS_MJS = String.raw`import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import dns from 'node:dns'
+import net from 'node:net'
 import { lib } from './lib.mjs'
 
 const OUT = '` + SHOTS_OUT + String.raw`'
@@ -288,35 +341,67 @@ const SRC = process.env.DOCS_SRC || '/opt/docs/site'
 const FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(png|jpe?g|webp)$/i
 const MARK_CSS = '.hpx-mark{outline:3px solid #2fd6e8 !important;outline-offset:4px !important;border-radius:8px !important;box-shadow:0 0 0 7px rgba(47,214,232,.22) !important;}'
 
-function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')) } catch (e) { return null } }
+// A header, record or page the repository holds is read only when it is a plain file there, never a link to something else on this machine.
+function readJson(p) { try { if (!fs.lstatSync(p).isFile()) return null; return JSON.parse(fs.readFileSync(p, 'utf8')) } catch (e) { return null } }
 function walk(dir, out) {
   var ents = []
   try { ents = fs.readdirSync(dir, { withFileTypes: true }) } catch (e) { return }
   ents.forEach(function (e) {
     var p = path.join(dir, e.name)
-    if (e.isDirectory()) walk(p, out); else if (/\.(mdx|md|markdown)$/i.test(e.name)) out.push(p)
+    if (e.isDirectory()) walk(p, out); else if (e.isFile() && /\.(mdx|md|markdown)$/i.test(e.name)) out.push(p)
   })
 }
 
+// What a capture may visit: only the hosts src/data/release.json names, and only at public addresses unless the host is listed
+// in "shotHosts" on purpose. Each name is looked up here, and the browser is told to use exactly those answers (so a name that
+// changes its answer later gets nowhere); every request the page makes, redirects included, must be to such a host.
+async function approveHosts(hosts, policy) {
+  var map = [], refused = {}, approved = {}
+  for (var i = 0; i < hosts.length; i++) {
+    var h = hosts[i], explicit = policy.explicit.indexOf(h) >= 0
+    try {
+      if (net.isIP(h)) {
+        if (!explicit && lib.isPrivateAddress(h)) { refused[h] = h + ' is a private or local address, and is not listed in "shotHosts".'; continue }
+        approved[h] = true; map.push('EXCLUDE ' + (h.indexOf(':') >= 0 ? '[' + h + ']' : h)); continue
+      }
+      var found = await dns.promises.lookup(h, { all: true })
+      if (!found.length) { refused[h] = h + ' did not resolve.'; continue }
+      var bad = found.filter(function (a) { return lib.isPrivateAddress(a.address) })
+      if (bad.length && !explicit) { refused[h] = h + ' resolves to a private or local address (' + bad[0].address + '), and is not listed in "shotHosts".'; continue }
+      approved[h] = true
+      map.push('MAP ' + h + ' ' + (found[0].family === 6 ? '[' + found[0].address + ']' : found[0].address))
+    } catch (e) { refused[h] = h + ' could not be looked up.' }
+  }
+  return { map: map, refused: refused, approved: approved }
+}
+
 async function capture(only) {
-  fs.rmSync(OUT, { recursive: true, force: true })
+  // Clear the folder's contents, not the folder: it belongs to the browser's own account, and its parent does not.
+  fs.mkdirSync(OUT, { recursive: true })
+  fs.readdirSync(OUT).forEach(function (n) { fs.rmSync(path.join(OUT, n), { recursive: true, force: true }) })
   fs.mkdirSync(path.join(OUT, 'files'), { recursive: true })
-  var release = lib.readRelease(readJson(path.join(SRC, 'src/data/release.json')))
+  var raw = readJson(path.join(SRC, 'src/data/release.json'))
+  var release = lib.readRelease(raw), policy = lib.shotPolicy(raw), base = policy.base
   var docsDir = path.join(SRC, 'src/content/docs'), files = []
   walk(docsDir, files)
-  var raw = readJson(path.join(SRC, 'src/data/release.json'))
-  var base = raw && typeof raw.base === 'string' && /^https?:\/\/[^\s/]+[^\s]*$/i.test(raw.base) ? raw.base.replace(/\/+$/, '') : ''
   var todo = []
   files.sort().forEach(function (f) {
-    var p = lib.pageShots(fs.readFileSync(f, 'utf8'), path.relative(docsDir, f))
+    var p = lib.pageShots(fs.readFileSync(f, 'utf8'), path.relative(docsDir, f), policy)
     if (only && p.slug !== only) return
     p.problems.forEach(function (m) { console.log('HPX_SHOT skip ' + p.slug + ' ' + m) })
     p.shots.forEach(function (s) { todo.push({ slug: p.slug, shot: s, file: lib.shotPath(p.slug, s) }) })
   })
   if (!todo.length) { console.log('HPX_ERROR No page lists any screenshots' + (only ? ' under the name ' + only : '') + '.'); process.exit(1) }
+  var needed = []
+  todo.forEach(function (t) { var h = t.shot.url.charAt(0) === '/' ? policy.baseHost : lib.hostOf(t.shot.url); if (h && needed.indexOf(h) < 0) needed.push(h) })
+  var hosts = await approveHosts(needed, policy)
   var require = createRequire('` + SHOTS_TOOLS_DIR + String.raw`/')
   var puppeteer = require('puppeteer-core')
-  var browser = await puppeteer.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars'] })
+  var launch = ['--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars', '--host-resolver-rules=' + hosts.map.concat(['MAP * ~NOTFOUND']).join(',')]
+  var browser
+  // The browser's own sandbox when the container allows it; without it, it still runs as the unprivileged build account, never root.
+  try { browser = await puppeteer.launch({ executablePath: '/usr/bin/chromium', headless: true, args: launch }) }
+  catch (e) { browser = await puppeteer.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox'].concat(launch) }) }
   var manifest = {}, ok = 0, bad = 0, taken = {}
   try {
     for (var i = 0; i < todo.length; i++) {
@@ -326,11 +411,13 @@ async function capture(only) {
       var page = await browser.newPage()
       try {
         var target = s.url.charAt(0) === '/' ? base + s.url : s.url
-        if (s.url.charAt(0) === '/' && !base) throw new Error('the address is a path, and src/data/release.json has no "base" address to put it on')
+        var thost = lib.hostOf(target)
+        if (hosts.refused[thost]) throw new Error(hosts.refused[thost])
+        if (!hosts.approved[thost]) throw new Error(thost + ' is not a host this site allows screenshots from')
         await page.setViewport(s.viewport || { width: 1440, height: 900 })
         await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }])
         await page.setRequestInterception(true)
-        page.on('request', function (r) { if (/^https?:/i.test(r.url())) r.continue(); else r.abort() })
+        page.on('request', function (r) { if (/^https?:/i.test(r.url()) && hosts.approved[lib.hostOf(r.url())]) r.continue(); else r.abort() })
         await page.goto(target, { waitUntil: 'networkidle2', timeout: 45000 })
         if (s.wait) await page.waitForSelector(s.wait, { timeout: 20000 })
         await new Promise(function (r) { setTimeout(r, 2500) })
@@ -369,26 +456,39 @@ async function capture(only) {
 }
 
 // Fold the last capture into a project: pictures into src/assets/shots, records into src/data/shots.json.
+// The project is the repository's own, so a folder or file in it may be a link to somewhere else on this machine: every place a
+// picture or the record is written must really be inside the project, and a link where a file goes is removed first.
+function inside(root, p) { return p === root || p.indexOf(root + path.sep) === 0 }
+function safeDir(root, d) {
+  fs.mkdirSync(d, { recursive: true })
+  return inside(root, fs.realpathSync(d))
+}
+function clearLink(p) { try { if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p) } catch (e) { /* not there */ } }
 function merge(repo) {
   var part = readJson(path.join(OUT, 'manifest-part.json'))
   if (!part) { console.log('HPX_ERROR There is no capture to put in.'); process.exit(1) }
+  var root = fs.realpathSync(repo)
   var dest = path.join(repo, 'src/assets/shots')
-  fs.mkdirSync(dest, { recursive: true })
+  if (!safeDir(root, dest)) { console.log('HPX_ERROR The pictures folder points outside the project, so nothing was put in.'); process.exit(1) }
   var moved = 0
   function copyAll(dir, rel) {
     fs.readdirSync(dir, { withFileTypes: true }).forEach(function (e) {
       var r = rel ? rel + '/' + e.name : e.name
       if (e.isDirectory()) { copyAll(path.join(dir, e.name), r); return }
-      if (!FILE.test(r)) return
-      fs.mkdirSync(path.dirname(path.join(dest, r)), { recursive: true })
-      fs.copyFileSync(path.join(dir, e.name), path.join(dest, r)); moved++
+      // The browser's account wrote these: only plain files of a sane size and name go into the repository, never a link.
+      if (!e.isFile() || !FILE.test(r) || fs.statSync(path.join(dir, e.name)).size > 20 * 1024 * 1024) return
+      var to = path.join(dest, r)
+      if (!safeDir(root, path.dirname(to))) return
+      clearLink(to)
+      fs.copyFileSync(path.join(dir, e.name), to); moved++
     })
   }
   copyAll(path.join(OUT, 'files'), '')
   var mpath = path.join(repo, 'src/data/shots.json')
+  if (!safeDir(root, path.dirname(mpath))) { console.log('HPX_ERROR The data folder points outside the project, so nothing was put in.'); process.exit(1) }
   var cur = readJson(mpath) || {}
   Object.keys(part).forEach(function (k) { cur[k] = part[k] })
-  fs.mkdirSync(path.dirname(mpath), { recursive: true })
+  clearLink(mpath)
   fs.writeFileSync(mpath, JSON.stringify(cur, null, 2) + '\n')
   console.log('HPX_MERGED ' + moved)
 }
@@ -398,6 +498,10 @@ if (cmd === 'capture') capture(process.argv[3] || '').catch(function (e) { conso
 else if (cmd === 'merge' && process.argv[3]) merge(process.argv[3])
 else { console.log('usage: docs-shots ensure | capture [page] | merge PROJECT'); process.exit(2) }
 `
+
+/** The unprivileged account the build and the screenshot browser run as. It owns the site's working folders and nothing else: the deploy token is not readable by it. */
+export const BUILD_USER = 'hpxbuild'
+export const BUILD_USER_SH = `id ${BUILD_USER} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/${BUILD_USER} --shell /usr/sbin/nologin ${BUILD_USER}`
 
 /** /usr/local/bin/docs-shots */
 export const DOCS_SHOTS_SH = String.raw`#!/bin/bash
@@ -419,7 +523,12 @@ unset GIT_BRANCH GIT_DIR_SERVED
 if [ -n "$GIT_BRANCH" ]; then DS="` + STATE_DIR + String.raw`/src"; [ -n "$GIT_DIR_SERVED" ] && DS="$DS/$GIT_DIR_SERVED"; export DOCS_SRC="$DS"; fi
 case "$1" in
   ensure) ensure ;;
-  capture) ensure; exec /usr/local/bin/node ` + TOOLS_DIR + String.raw`/shots.mjs capture "$2" ;;
+  capture)
+    ensure
+    ` + BUILD_USER_SH + String.raw`
+    # The browser opens pages the repository chose, so it runs as the build account, with nothing of root's in its environment.
+    install -d -o ` + BUILD_USER + String.raw` -g ` + BUILD_USER + String.raw` -m 700 ` + SHOTS_OUT + String.raw`
+    exec runuser -u ` + BUILD_USER + String.raw` -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/` + BUILD_USER + String.raw` DOCS_SRC="$DOCS_SRC" /usr/local/bin/node ` + TOOLS_DIR + String.raw`/shots.mjs capture "$2" ;;
   merge) exec /usr/local/bin/node ` + TOOLS_DIR + String.raw`/shots.mjs merge "$2" ;;
   *) echo "usage: docs-shots ensure | capture [page-name] | merge PROJECT"; exit 2 ;;
 esac
@@ -464,9 +573,12 @@ case "$1" in
       return 0
     }
     start=$(date +%s)
-    out=$(cd "$SRC" && timeout 1200 /usr/local/bin/docs-build build 2>&1); rc=$?
+    ` + BUILD_USER_SH + String.raw`
+    # The build runs the project's own code: as the build account, which owns this folder and cannot read the deploy token.
+    out=$(cd "$SRC" && timeout 1200 runuser -u ` + BUILD_USER + String.raw` -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/` + BUILD_USER + String.raw` npm_config_cache=/var/lib/` + BUILD_USER + String.raw`/npm-cache ASTRO_TELEMETRY_DISABLED=1 CI=1 /usr/local/bin/docs-build build 2>&1); rc=$?
+    pkill -u ` + BUILD_USER + String.raw` 2>/dev/null
     secs=$(( $(date +%s) - start ))
-    if [ "$rc" -ne 0 ] || [ ! -f "$SRC/dist/index.html" ]; then
+    if [ "$rc" -ne 0 ] || [ -L "$SRC/dist" ] || [ ! -f "$SRC/dist/index.html" ]; then
       clean=$(printf '%s' "$out" | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*\(at \|$\)' | grep -Ev '^(npm (warn|notice)|added [0-9]+ |up to date|[0-9]+ packages )' | grep -v '^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] \[' | grep -v 'Stack trace')
       msg=$(printf '%s\n' "$clean" | head -5 | tr '\n' ' ')
       [ -n "$msg" ] || msg=$(printf '%s' "$out" | tail -3 | tr '\n' ' ')
@@ -476,7 +588,7 @@ case "$1" in
     fi
     if [ -L "$ROOT" ]; then echo "HPX_ERROR This site is served from GitLab; rebuild it from there."; exit 1; fi
     mkdir -p "$ROOT"
-    rsync -a --delete --chmod=D755,F644 "$SRC/dist/" "$ROOT/" || { record failed "$secs" "" "Copying the new build failed." 0; echo "HPX_ERROR Copying the new build failed."; exit 1; }
+    rsync -a --no-links --delete --chmod=D755,F644 "$SRC/dist/" "$ROOT/" || { record failed "$secs" "" "Copying the new build failed." 0; echo "HPX_ERROR Copying the new build failed."; exit 1; }
     pages=$(find "$ROOT" -name '*.html' ! -name 404.html ! -path '*/pagefind/*' | wc -l)
     record ok "$secs" "" "" "$pages"
     echo "HPX_OK $pages $secs" ;;

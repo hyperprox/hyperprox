@@ -23,7 +23,8 @@ function world(opts: { publicUrl?: string; hookArrives?: boolean } = {}) {
   const webRoot = join(S, "www", "site")
   mkdirSync(webRoot, { recursive: true })
   writeFileSync(join(webRoot, "index.html"), "<h1>old</h1>\n"); mkdirSync(join(webRoot, "css")); writeFileSync(join(webRoot, "css", "a.css"), "body{}\n")
-  const sandbox = (s: string) => s.replaceAll("/etc/systemd/system", S + "/units").replaceAll("/var/lib/site", S + "/state").replaceAll("/etc/hyperprox", S + "/etc")
+  // The build account is a real login on a real container; these tests run the script on this machine, so that line is left out.
+  const sandbox = (s: string) => s.replace(/\n  printf 'GIT_BUILD_USER=%q\\n' .*/, "").replaceAll("/etc/systemd/system", S + "/units").replaceAll("/var/lib/site", S + "/state").replaceAll("/etc/hyperprox", S + "/etc")
     .replaceAll("/usr/local/bin", S + "/bin").replaceAll("/var/www/", S + "/www/").replaceAll("systemctl", "true")
   mkdirSync(S + "/bin"); mkdirSync(S + "/units"); mkdirSync(S + "/repos")
   const calls: Array<{ method: string; path: string; body: any }> = []
@@ -330,6 +331,8 @@ test("repair: recheck on a site connected by an older release installs the missi
   const run = w.deps.run; w.deps.run = async (s, script) => /timer (on|off)/.test(script) ? { code: 1, output: "HPX_ERROR The poll timer is not active, so pushes will not publish." } : run(s, script)
   await assert.rejects(w.sg.checkMode("s1"), (e: any) => e instanceof GitSiteRefusal && e.code === "timer_failed" && /not active/.test(e.message))
   assert.match(w.sites.get("s1")!.git!.modeReason, /timer could not be changed/)
+})
+
 // ── A site with a build step (the Docs site): the container builds the checkout and serves the output ───────────────
 
 test("build: the checkout is built in the container and the output is served; the record has the time, commit and pages", async () => {

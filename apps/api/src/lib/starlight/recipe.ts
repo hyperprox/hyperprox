@@ -26,7 +26,7 @@ import { LOG_FORMAT_LINE } from '../site-metrics/log-format'
 import { siteDeployInstall } from '../static-git'
 import { NODE_VERSION, NODE_SHA256, ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION } from './versions'
 import { DOCS_ROOT, RELEASE_FILE, SHOTS_MANIFEST, constantScaffoldFiles, placeholderPng } from './scaffold'
-import { toolsInstallScript } from './tools'
+import { toolsInstallScript, BUILD_USER, BUILD_USER_SH } from './tools'
 
 export const STARLIGHT_RECIPE_ID = 'starlight-docs'
 
@@ -140,6 +140,8 @@ node --version
 
 mkdir -p /etc/hyperprox /var/lib/site /var/www/site
 chmod 755 /var/lib/site
+# Nothing the build or the screenshot browser runs can read the deploy token: they run as their own account, and this folder is root's.
+chmod 700 /etc/hyperprox
 
 # The starter project: Starlight ` + STARLIGHT_VERSION + String.raw` on Astro ` + ASTRO_VERSION + String.raw`, search by Pagefind ` + PAGEFIND_VERSION + String.raw`.
 if [ -f ` + DOCS_ROOT + String.raw`/package.json ]; then
@@ -152,13 +154,18 @@ DOCS_TITLE="$DOCS_TITLE" DOCS_DESCRIPTION="$DOCS_DESCRIPTION" DOCS_THEME="$DOCS_
 const fs = require("fs"), e = process.env, d = "` + DOCS_ROOT + String.raw`/", now = new Date()
 if (!fs.existsSync(d + "src/data/site.json")) {
   fs.writeFileSync(d + "src/data/site.json", JSON.stringify({ title: e.DOCS_TITLE || "Docs", description: e.DOCS_DESCRIPTION || "", theme: e.DOCS_THEME === "neutral" ? "neutral" : "hyperprox" }, null, 2) + "\n")
-  fs.writeFileSync(d + "` + RELEASE_FILE + String.raw`", JSON.stringify({ version: "1.0.0", date: now.toISOString().slice(0, 10) }, null, 2) + "\n")
+  fs.writeFileSync(d + "` + RELEASE_FILE + String.raw`", JSON.stringify({ version: "1.0.0", date: now.toISOString().slice(0, 10), base: "http://127.0.0.1", shotHosts: ["127.0.0.1"] }, null, 2) + "\n")
   fs.writeFileSync(d + "` + SHOTS_MANIFEST + String.raw`", JSON.stringify({ "guides-first-guide-home": { takenAt: now.toISOString(), release: "1.0.0" } }, null, 2) + "\n")
 }'
 
 # The tools: build, status, screenshots, and the deploy tool a GitLab-served site uses.
 ` + toolsInstallScript() + String.raw`
 ` + siteDeployInstall() + String.raw`
+
+# The build and the browser run as this account, which owns the project and nothing else.
+` + BUILD_USER_SH + String.raw`
+install -d -o ` + BUILD_USER + String.raw` -g ` + BUILD_USER + String.raw` -m 700 /var/lib/` + BUILD_USER + String.raw`
+chown -R -h ` + BUILD_USER + String.raw`: ` + DOCS_ROOT + String.raw`
 
 # Until the first build there is a holding page, never nginx's own.
 [ -n "$(ls -A /var/www/site)" ] || printf '%s\n' '` + HOLDING_PAGE + String.raw`' > /var/www/site/index.html

@@ -119,8 +119,57 @@ const normal = (s: Shot & { clip?: unknown }): Shot => {
 
 export interface PageShots { slug: string; title: string; shots: Shot[]; problems: string[] }
 
+export interface ShotPolicy { base: string; baseHost: string; hosts: string[]; explicit: string[] }
+
+/** Which hosts the screenshot browser may visit, from src/data/release.json: the host of "base", and the hosts in "shotHosts". */
+export function shotPolicy(rel: unknown): ShotPolicy {
+  const out: ShotPolicy = { base: '', baseHost: '', hosts: [], explicit: [] }
+  if (!isObj(rel)) return out
+  if (typeof rel.base === 'string' && rel.base.length <= 300 && /^https?:\/\/[^\s@\\]+$/i.test(rel.base)) {
+    try {
+      const u = new URL(rel.base)
+      out.base = u.origin + u.pathname.replace(/\/+$/, '')
+      out.baseHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    } catch { /* not an address: no base */ }
+  }
+  for (const h of (Array.isArray(rel.shotHosts) ? rel.shotHosts : []).slice(0, 20)) {
+    if (typeof h !== 'string') continue
+    const x = h.trim().toLowerCase()
+    if (x && x.length <= 253 && /^[a-z0-9.:-]+$/.test(x) && !out.explicit.includes(x)) out.explicit.push(x)
+  }
+  out.hosts = out.explicit.slice()
+  if (out.baseHost && !out.hosts.includes(out.baseHost)) out.hosts.unshift(out.baseHost)
+  return out
+}
+export function hostOf(url: string): string { try { return new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '') } catch { return '' } }
+/** The reason a shot's address is not allowed, or ''. A path goes to the base; a full address must be on a host the site names. */
+export function shotHostProblem(url: unknown, policy: ShotPolicy | undefined): string {
+  if (!policy || typeof url !== 'string') return ''
+  if (url.startsWith('/')) return policy.base ? '' : 'url is a path, and src/data/release.json has no "base" address to put it on.'
+  const h = hostOf(url)
+  if (!h || !policy.hosts.includes(h)) return `url goes to ${h || 'an unknown host'}, which src/data/release.json does not name as "base" or list in "shotHosts".`
+  return ''
+}
+/** True for an address that is not a public one: this machine, a private network, link-local (cloud metadata), multicast; anything unreadable counts. */
+export function isPrivateAddress(input: string): boolean {
+  const ip = String(input).toLowerCase().replace(/^\[|\]$/g, '')
+  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(ip)
+  if (mapped) return isPrivateAddress(mapped[1])
+  const hexm = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip)
+  if (hexm) { const a = parseInt(hexm[1], 16), b = parseInt(hexm[2], 16); return isPrivateAddress([a >> 8, a & 255, b >> 8, b & 255].join('.')) }
+  const m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+  if (m4) {
+    const o = m4.slice(1).map(Number)
+    if (o.some(n => n > 255)) return true
+    return o[0] === 0 || o[0] === 10 || o[0] === 127 || (o[0] === 169 && o[1] === 254) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
+      (o[0] === 192 && o[1] === 168) || (o[0] === 100 && o[1] >= 64 && o[1] <= 127) || (o[0] === 192 && o[1] === 0 && o[2] === 0) || o[0] >= 224
+  }
+  if (ip.includes(':') && /^[0-9a-f:]+$/.test(ip)) return ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip)
+  return true
+}
+
 /** What one page lists: its slug, title, valid shots, and the problems with the rest. */
-export function pageShots(text: string, rel: string): PageShots {
+export function pageShots(text: string, rel: string, policy?: ShotPolicy): PageShots {
   const fm = frontMatter(text), slug = pageSlug(rel), problems: string[] = [], shots: Shot[] = [], seen = new Set<string>()
   if (fm.error) problems.push(fm.error)
   const raw = fm.data.shots
@@ -130,6 +179,7 @@ export function pageShots(text: string, rel: string): PageShots {
       if (raw.length > MAX_SHOTS) problems.push(`A page can list up to ${MAX_SHOTS} shots.`)
       raw.slice(0, MAX_SHOTS).forEach((s, i) => {
         const p = shotProblems(s)
+        if (!p.length) { const hp = shotHostProblem((s as Shot).url, policy); if (hp) p.push(hp) }
         if (!p.length && seen.has((s as Shot).id)) p.push(`id "${(s as Shot).id}" is used twice on this page.`)
         if (p.length) for (const m of p) problems.push(`Shot ${i + 1}: ${m}`)
         else { seen.add((s as Shot).id); shots.push(normal(s as Shot)) }

@@ -9,7 +9,7 @@
 //  only when the build worked); one that is not builds /opt/docs/site and publishes only a good build.
 //
 //  Re-take screenshots: a headless browser in the container visits the addresses the pages list (docs/docs-site.md) and saves
-//  new pictures. A site served from GitLab then gets them as a commit on its own branch, made with a write key that exists
+//  new pictures. A site served from GitLab then gets them as a commit on its own branch, made with a write token that exists
 //  only for the push: created through GitLab's API, used once, removed in a `finally`. The push starts the webhook (or the
 //  next poll), and HyperProx also asks for the deploy at once. A site not in GitLab folds the pictures into its project and builds.
 //  Both paths audit before they act.
@@ -17,7 +17,7 @@
 
 import type { SiteRecord } from '../sites'
 import type { GitlabClient } from '../gitlab/service'
-import { generateDeployKey, shq, BUILD_TIMEOUT_MS, type StaticGit } from '../static-git'
+import { shq, BUILD_TIMEOUT_MS, type StaticGit } from '../static-git'
 import { parseStatus, viewOf, type DocsSiteView, type DocsStatus } from './docs'
 import { STARLIGHT_RECIPE_ID } from './recipe'
 import { DOCS_ROOT } from './scaffold'
@@ -149,26 +149,31 @@ export class DocsService {
     } finally { this.forget() }
   }
 
-  /** Commit the last capture to the site's branch with a write key that lives only for the push. */
+  /** Commit the last capture to the site's branch with a write token that lives only for the push. */
   private async commit(site: SiteRecord, who: string): Promise<void> {
     const g = site.git!
     const c = await this.d.gitlab()
     if (!c) throw new DocsRefusal(409, 'not_connected', 'GitLab is not connected, so the new pictures cannot be committed. They were taken but not saved.')
-    const tmp = generateDeployKey(`hyperprox-screenshots-${site.id}`)
-    const added = await c.client.post(`/api/v4/projects/${g.projectId}/deploy_keys`, { title: 'HyperProx screenshots (temporary)', key: tmp.publicKey, can_push: true })
-      .catch((e: any) => { throw new DocsRefusal(502, 'gitlab_refused', `GitLab would not take a write key for the push (${String(e?.message ?? e).slice(0, 120)}). The pictures were taken but not saved.`) })
-    const keyId = Number(added?.id)
+    const name = `hyperprox-screenshots-${site.id}`.slice(0, 100)
+    const added = await c.client.post(`/api/v4/projects/${g.projectId}/deploy_tokens`, { name, username: name.slice(0, 60), scopes: ['read_repository', 'write_repository'] })
+      .catch((e: any) => { throw new DocsRefusal(502, 'gitlab_refused', `GitLab would not make a write token for the push (${String(e?.message ?? e).slice(0, 120)}). The pictures were taken but not saved.`) })
+    const tokenId = Number(added?.id), token = String(added?.token ?? ''), user = String(added?.username ?? '')
+    if (!tokenId) throw new DocsRefusal(502, 'gitlab_refused', 'GitLab did not return a write token. The pictures were taken but not saved.')
     let pushed: { code: number | null; output: string }
     try {
+      if (!/^[A-Za-z0-9._-]{1,100}$/.test(user) || !token || /[\s'"]/.test(token)) throw new DocsRefusal(502, 'gitlab_refused', 'GitLab returned a write token this feature cannot use. The pictures were taken but not saved.')
       pushed = await this.d.run(site, `set -e
 umask 077
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-cat > "$W/key" <<'HPXKEY'
-${tmp.privateKey.trimEnd()}
+cat > "$W/tok" <<'HPXKEY'
+${token}
 HPXKEY
-chmod 600 "$W/key"
-export GIT_TERMINAL_PROMPT=0
-export GIT_SSH_COMMAND="ssh -i $W/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$W/kh -o BatchMode=yes -o ConnectTimeout=15"
+cat > "$W/ask" <<'HPXASK'
+#!/bin/sh
+case "$1" in Username*) printf '%s' '${user}' ;; *) cat "$(dirname "$0")/tok" ;; esac
+HPXASK
+chmod 600 "$W/tok"; chmod 700 "$W/ask"
+export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$W/ask"
 git clone -q --depth 1 -b ${shq(g.branch)} ${shq(g.sshUrl)} "$W/repo"
 /usr/local/bin/docs-shots merge "$W/repo${g.dir ? `/${g.dir}` : ''}"
 cd "$W/repo"
@@ -177,9 +182,9 @@ if git diff --cached --quiet; then echo HPX_NOCHANGE; exit 0; fi
 git -c user.name=HyperProx -c user.email=hyperprox@localhost commit -q -m "Re-take screenshots, by HyperProx"
 git push -q origin HEAD:refs/heads/${g.branch}
 echo "HPX_PUSHED $(git rev-parse --short HEAD)"`, 64 * 1024, 10 * 60_000)
-    } finally { await c.client.del(`/api/v4/projects/${g.projectId}/deploy_keys/${keyId}`).catch(() => {}) }
+    } finally { await c.client.del(`/api/v4/projects/${g.projectId}/deploy_tokens/${tokenId}`).catch(() => {}) }
     if (pushed.code !== 0 || !/^HPX_(PUSHED|NOCHANGE)/m.test(pushed.output)) {
-      throw new DocsRefusal(502, 'push_failed', `The pictures were taken, but the commit to GitLab failed: ${lastLines(pushed.output)} The write key was removed.`)
+      throw new DocsRefusal(502, 'push_failed', `The pictures were taken, but the commit to GitLab failed: ${lastLines(pushed.output)} The write token was removed.`)
     }
     await this.d.audit('docs.shots.commit', `site:${site.id}`, { by: who, branch: g.branch, pushed: /HPX_PUSHED/.test(pushed.output) })
     // Do not wait for the webhook or the next poll: build now. A deploy already running (the webhook was quicker) is fine.

@@ -57,7 +57,7 @@ format is strict, and the Docs page shows a page whose list does not pass instea
 | Key | Rule |
 |---|---|
 | `id` | Required. Lower-case letters, digits and dashes, starting with a letter or digit, up to 40 characters. Unique on the page. |
-| `url` | Required. An `http://` or `https://` address, or a path that starts with one slash (`/backups`). Up to 500 characters, no spaces, no user name or password. A path is put on the `base` address in `src/data/release.json`. |
+| `url` | Required. An `http://` or `https://` address, or a path that starts with one slash (`/backups`). Up to 500 characters, no spaces, no user name or password. A path is put on the `base` address in `src/data/release.json`, and a full address must be on an allowed host (see below). |
 | `file` | Optional. Where the picture is saved, inside `src/assets/shots`: a relative name such as `backups-jobs.webp`, with no `..`, no leading slash and no backslash, ending in `.png`, `.jpg`, `.jpeg` or `.webp`. Default `<page>-<id>.png`. A picture two pages list is taken once. |
 | `selector` | Optional. One CSS selector, up to 200 characters: the picture is cropped to that element. Default: the page's `main` element. |
 | `crop` | Optional. `[x, y, width, height]` in pixels of the window (x, y 0 to 10000; width, height 1 to 4000) in place of `selector`. `clip` is the older name, and also takes `{ x, y, width, height }`. Not together with `selector`, and not both `crop` and `clip`. |
@@ -71,8 +71,15 @@ At most 20 shots per page. Any other key is an error. The browser only loads `ht
 **How a picture is taken.** The window is `viewport` with reduced motion. HyperProx opens the address, waits for the page to go
 quiet and a further 2.5 seconds, waits for `wait`, does each `click` (1.2 seconds apart), outlines `mark`, then captures `crop`
 if there is one, otherwise `selector`, otherwise the `main` element. The file type follows the name: PNG, or JPEG and WebP at
-quality 80. In a site that lists a path, put the address of the app to photograph in `src/data/release.json` as `"base":
-"https://demo.example.com"`; a shot with a path and no `base` fails with a plain message and changes nothing.
+quality 80. A shot with a path and no `base` is refused with a plain message and changes nothing.
+
+**Where a capture may go.** The browser opens addresses the repository chose, so it is kept to the hosts the site names in
+`src/data/release.json`: the host of `"base"` (for example `"base": "https://demo.example.com"`), and any hosts listed in
+`"shotHosts"`. A page that lists a shot for any other host is shown as a problem and not taken. Every name is looked up first and
+the browser is held to exactly those answers; each request the page makes, a redirect included, must be to an allowed host, so a
+redirect to somewhere else is stopped. A host that resolves to this machine, a private network, a link-local or cloud metadata
+address, or a multicast address is refused unless it is listed in `shotHosts` on purpose (the starter lists `127.0.0.1`, because it
+photographs its own site). Listing a host there is a decision about your own network, so list only what you mean to photograph.
 
 **Where the picture goes.** With no `file`, it is `src/assets/shots/<page>-<id>.png`, where `<page>` is the page's path under
 `src/content/docs` without its extension, in lower case, with every run of other characters turned into one dash; the home
@@ -89,3 +96,17 @@ lists the pages to re-take.
 
 The in-container tools are the same rules in JavaScript (`docs-status`, `docs-shots`), checked against HyperProx's own copy
 by a test, so the page, the card and a re-take always agree.
+
+## What runs where, and who you are trusting
+
+**The build runs the repository's own code inside this container.** `npm ci` and the site generator run whatever the project
+says they should, so anyone who can push to the repository can run code in that container. HyperProx narrows what that code can
+reach: the install, the build and the screenshot browser run as their own account (`hpxbuild`), in a working copy that account
+owns, with a clean environment, and not as root. The folder that holds the deploy token (`/etc/hyperprox`) is closed to every
+other account, so the build cannot read the token; it cannot change the checkout the deploy tool updates; package install scripts
+are turned off; and a build that leaves a link where its output should be is refused. The browser keeps Chromium's own sandbox
+when the container allows it, and otherwise runs without it but still as that account, never as root.
+
+That limits the damage; it does not make an untrusted repository safe. The container is still where the code runs, so give a Docs
+site's repository only to people you would let work in that container, and keep nothing in the container that you would not give
+them. Pushing to GitLab uses a write token that exists for that one push and is deleted straight after.

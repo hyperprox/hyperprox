@@ -22,7 +22,7 @@ cannot use any of them.
 - **Re-take screenshots** (admin), for every page that lists some or for one page. A headless browser in the site's
   container visits each address the pages list and saves a new picture. The first time, the browser (Chromium from the
   container's own package sources) and its driver are installed in the container, a few hundred MB. A site kept in GitLab
-  then gets the pictures as a commit on its own branch, made with a write key that is created for the push and removed
+  then gets the pictures as a commit on its own branch, made with a write token that is created for the push and removed
   straight after, whatever happens; the site rebuilds from it. A site not in GitLab folds the pictures into its project
   and builds. A picture that could not be taken keeps its old one, and is said.
 - **Open site** and **Open in GitLab** (operator) open the address HyperProx has on record in a new tab.

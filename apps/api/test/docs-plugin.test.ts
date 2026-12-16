@@ -1,5 +1,5 @@
 // Docs plug-in: the gate (roles, confirmation, API tokens refused), the card and page numbers, the service that reads each
-// site's container and rebuilds it or takes its screenshots again (the short-lived write key, audit before action, a failed
+// site's container and rebuilds it or takes its screenshots again (the short-lived write token, audit before action, a failed
 // build or capture changing nothing), and the routes. A made-up container and GitLab stand in; names are invented.
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -27,7 +27,7 @@ const STATUS = (o: any = {}) => `HPX_DOCS ${JSON.stringify({
 
 const site = (o: Partial<SiteRecord> = {}): SiteRecord => ({
   id: "d1", recipeId: "starlight-docs", name: "Atlas handbook", vmid: 151, node: "node-a", url: "https://docs.example.com", jobId: "j", owner: "o", createdAt: 2,
-  git: { repoPath: "team/handbook", projectId: 31, sshUrl: "git@git.example.com:team/handbook.git", branch: "main", dir: "", webRoot: "/var/www/site", keyId: 5, hookId: 6, mode: "webhook", modeReason: "", releases: [] },
+  git: { repoPath: "team/handbook", projectId: 31, sshUrl: "https://git.example.com/team/handbook.git", branch: "main", dir: "", webRoot: "/var/www/site", keyId: 5, hookId: 6, mode: "webhook", modeReason: "", releases: [] },
   ...o,
 })
 const plain = site({ id: "d2", name: "Field notes", git: undefined })
@@ -37,7 +37,7 @@ function world(over: { sites?: SiteRecord[]; run?: (s: SiteRecord, script: strin
   const log: string[] = [], scripts: string[] = [], audits: Array<{ a: string; d: any }> = [], keys = new Map<number, any>(), deploys: string[] = []
   let nextKey = 900
   const client: any = {
-    async post(path: string, body: any) { log.push(`POST ${path}`); if (over.keyFails) throw new Error("GitLab returned HTTP 403"); const id = nextKey++; keys.set(id, body); return { id } },
+    async post(path: string, body: any) { log.push(`POST ${path}`); if (over.keyFails) throw new Error("GitLab returned HTTP 403"); const id = nextKey++; keys.set(id, body); return { id, token: "glpat-example", username: String(body?.username ?? "u") } },
     async del(path: string) { log.push(`DELETE ${path}`); keys.delete(Number(path.split("/").pop())) },
     async get() { return null }, async put() { return null }, async text() { return "" }, async bytes() { return { contentType: "", body: Buffer.alloc(0) } },
   }
@@ -67,7 +67,7 @@ test("gate: reads are operator, rebuild and screenshots are admin, every change 
   for (const r of ["overview", "detail", "open", "rebuild", "shots"]) assert.equal(tokenForbidden(r === "overview" || r === "detail" ? "GET" : "POST", `${P}/${r}`), true, r)
   assert.equal(tokenForbidden("GET", `${P}/data`), false)
   assert.match(describeAction("POST", `${P}/rebuild`, `${P}/rebuild`, {}, {}), /^Rebuild this docs site now\?.*earlier site|^Rebuild this docs site now\?.*keeps being served/)
-  assert.match(describeAction("POST", `${P}/shots`, `${P}/shots`, {}, {}), /every page that lists some.*short-lived write key/)
+  assert.match(describeAction("POST", `${P}/shots`, `${P}/shots`, {}, {}), /every page that lists some.*short-lived write token/)
   assert.match(describeAction("POST", `${P}/shots`, `${P}/shots`, {}, { page: "guides-a" }), /of the page guides-a/)
   assert.doesNotMatch(describeAction("POST", `${P}/shots`, `${P}/shots`, {}, { page: "x; rm -rf /" }), /rm -rf/)
   assert.match(describeAction("POST", `${P}/open`, `${P}/open`, {}, { target: "gitlab" }), /GitLab project/)
@@ -124,24 +124,24 @@ test("rebuild: audited first; a GitLab site goes through the deploy engine, a lo
 
 const CAPTURED = "HPX_SHOT ok guides-a-x\nHPX_SHOT ok guides-a-y\nHPX_SHOT fail guides-b-z the page did not load\nHPX_CAPTURED 2\n"
 
-test("screenshots, GitLab site: capture, a write key made and removed around one push, the commit audited, then a deploy", async () => {
+test("screenshots, GitLab site: capture, a write token made and removed around one push, the commit audited, then a deploy", async () => {
   const w = world({ run: (_s, script) => /docs-shots capture/.test(script) ? { code: 0, output: CAPTURED } : /git push/.test(script) ? { code: 0, output: "HPX_PUSHED abc1234\n" } : { code: 0, output: STATUS() } })
   const r = await w.svc.retake("d1", undefined, "admin@example.com")
   assert.equal(r.ok, 2); assert.deepEqual(r.failed, [{ key: "guides-b-z", why: "the page did not load" }])
   assert.match(r.message, /2 screenshots taken again and committed.*1 could not be taken \(guides-b-z\)/)
-  assert.deepEqual(w.log, ["POST /api/v4/projects/31/deploy_keys", "DELETE /api/v4/projects/31/deploy_keys/900"])
-  assert.equal(w.keys.size, 0, "no key is left")
+  assert.deepEqual(w.log, ["POST /api/v4/projects/31/deploy_tokens", "DELETE /api/v4/projects/31/deploy_tokens/900"])
+  assert.equal(w.keys.size, 0, "no token is left")
   assert.deepEqual([w.audits[0].a, w.audits[0].d.page, w.audits[1].a], ["docs.shots.retake", "all", "docs.shots.commit"])
   assert.deepEqual(w.deploys, ["d1|manual|admin@example.com"])
   const push = w.scripts.find(s => /git push/.test(s))!
-  assert.match(push, /git clone -q --depth 1 -b 'main' 'git@git\.example\.com:team\/handbook\.git'/); assert.match(push, /docs-shots merge "\$W\/repo"/)
-  assert.match(push, /StrictHostKeyChecking=accept-new/); assert.match(push, /push -q origin HEAD:refs\/heads\/main/)
+  assert.match(push, /git clone -q --depth 1 -b 'main' 'https:\/\/git\.example\.com\/team\/handbook\.git'/); assert.match(push, /docs-shots merge "\$W\/repo"/)
+  assert.match(push, /GIT_ASKPASS=/); assert.ok(!/ssh -i|deploy_key/.test(push)); assert.match(push, /push -q origin HEAD:refs\/heads\/main/)
   assert.match(w.scripts.find(s => /docs-shots capture/.test(s))!, /docs-shots capture ''$/)
 })
 
 test("screenshots, GitLab site: a refused or failed push still removes the key, and nothing is published", async () => {
   const pushFail = world({ run: (_s, script) => /docs-shots capture/.test(script) ? { code: 0, output: CAPTURED } : /git push/.test(script) ? { code: 1, output: "remote: you are not allowed to push" } : { code: 0, output: STATUS() } })
-  await assert.rejects(() => pushFail.svc.retake("d1", "guides-a", "a@example.com"), (e: any) => e.code === "push_failed" && /write key was removed/.test(e.message))
+  await assert.rejects(() => pushFail.svc.retake("d1", "guides-a", "a@example.com"), (e: any) => e.code === "push_failed" && /write token was removed/.test(e.message))
   assert.equal(pushFail.keys.size, 0); assert.deepEqual(pushFail.deploys, []); assert.match(pushFail.scripts.find(s => /docs-shots capture/.test(s))!, /capture 'guides-a'$/)
   const thrown = world({ run: (_s, script) => /docs-shots capture/.test(script) ? { code: 0, output: CAPTURED } : /git push/.test(script) ? new Error("the container stopped") : { code: 0, output: STATUS() } })
   await assert.rejects(() => thrown.svc.retake("d1", undefined, "a@example.com"), /container stopped/)

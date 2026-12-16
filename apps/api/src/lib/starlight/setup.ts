@@ -18,6 +18,7 @@
 
 import { ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION } from './versions'
 import { DOCS_ROOT } from './scaffold'
+import { BUILD_USER } from './tools'
 import { parseStatus } from './docs'
 import type { Shell } from '../ghost/setup'
 
@@ -96,7 +97,8 @@ const secs = (n: number) => `${n} second${n === 1 ? '' : 's'}`
 export async function runStarlightSetup(step: (id: string) => StepRef, d: StarlightSetupDeps): Promise<void> {
   // 1. The packages.
   let s = step('docs-scaffold')
-  const inst = await d.sh(`set -e\n${ENV}\ncd ${DOCS_ROOT}\nnpm install --ignore-scripts --no-audit --no-fund 2>&1 | tail -n 15`, 15 * 60_000).catch(() => null)
+  // As the build account: the install fetches code the project chose, and it must not run as root.
+  const inst = await d.sh(`set -eo pipefail\ncd ${DOCS_ROOT}\nrunuser -u ${BUILD_USER} -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/${BUILD_USER} npm_config_cache=/var/lib/${BUILD_USER}/npm-cache ASTRO_TELEMETRY_DISABLED=1 npm_config_update_notifier=false npm install --ignore-scripts --no-audit --no-fund 2>&1 | tail -n 15`, 15 * 60_000).catch(() => null)
   if (!inst || inst.code !== 0) throw new Error(`npm could not install the site's packages${inst ? `: ${lastLines(inst.output)}` : ' (the container did not answer)'}.`)
   const pk = parsePackages((await d.sh(PACKAGES_SCRIPT, 60_000).catch(() => null))?.output ?? '')
   const pkProblem = packageProblem(pk)

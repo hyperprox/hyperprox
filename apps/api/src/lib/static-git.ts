@@ -157,9 +157,26 @@ case "$cmd" in
     case "$realfrom" in "$realsrc"|"$realsrc"/*) ;; *) fail "The folder $GIT_DIR_SERVED points outside the repository, so the old site is still being served." ;; esac
     BUILT=""
     if [ -n "$GIT_BUILD" ]; then
-      export npm_config_cache="$STATE/npm-cache" ASTRO_TELEMETRY_DISABLED=1 CI=1
       bstart=$(date +%s)
-      bout=$(cd "$FROM" && timeout 1200 bash -c "$GIT_BUILD" 2>&1); brc=$?
+      BOUT="$GIT_BUILD_OUT"; [ -n "$BOUT" ] || BOUT=dist
+      if [ -n "$GIT_BUILD_USER" ]; then
+        # The build runs the repository's own code. It runs as its own account, in a copy of the checkout that account owns, with
+        # a clean environment: it cannot read the deploy token or anything else of root's, and it cannot change the checkout.
+        id "$GIT_BUILD_USER" >/dev/null 2>&1 || useradd --system --create-home --home-dir "/var/lib/$GIT_BUILD_USER" --shell /usr/sbin/nologin "$GIT_BUILD_USER" || fail "The build account could not be made, so the old site is still being served."
+        BH="/var/lib/$GIT_BUILD_USER"; BT="$STATE/build-tree"
+        install -d -o "$GIT_BUILD_USER" -g "$GIT_BUILD_USER" -m 700 "$BH"
+        rm -rf "$BT"; mkdir -p "$BT"
+        rsync -a --exclude .git --chown="$GIT_BUILD_USER:$GIT_BUILD_USER" "$SRC/" "$BT/" || fail "The build folder could not be prepared, so the old site is still being served."
+        BFROM="$BT"; [ -n "$GIT_DIR_SERVED" ] && BFROM="$BT/$GIT_DIR_SERVED"
+        realbt=$(realpath "$BT")
+        bout=$(cd "$BFROM" && timeout 1200 runuser -u "$GIT_BUILD_USER" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$BH" npm_config_cache="$BH/npm-cache" ASTRO_TELEMETRY_DISABLED=1 CI=1 bash -c "$GIT_BUILD" 2>&1); brc=$?
+        pkill -u "$GIT_BUILD_USER" 2>/dev/null
+        OUTDIR="$BFROM/$BOUT"; CHECKROOT="$realbt"
+      else
+        export npm_config_cache="$STATE/npm-cache" ASTRO_TELEMETRY_DISABLED=1 CI=1
+        bout=$(cd "$FROM" && timeout 1200 bash -c "$GIT_BUILD" 2>&1); brc=$?
+        OUTDIR="$FROM/$BOUT"; CHECKROOT="$realsrc"
+      fi
       bsecs=$(( $(date +%s) - bstart ))
       if [ "$brc" -ne 0 ]; then
         clean=$(printf '%s' "$bout" | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*\(at \|$\)' | grep -Ev '^(npm (warn|notice)|added [0-9]+ |up to date|[0-9]+ packages )' | grep -v '^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] \[' | grep -v 'Stack trace')
@@ -169,10 +186,8 @@ case "$cmd" in
         record_build failed "$bsecs" "$sha" "$msg" 0
         fail "The build failed, so the old site is still being served: $msg"
       fi
-      BOUT="$GIT_BUILD_OUT"; [ -n "$BOUT" ] || BOUT=dist
-      OUTDIR="$FROM/$BOUT"
       realout=$(realpath "$OUTDIR" 2>/dev/null)
-      case "$realout" in "$realsrc"/*) ;; *) record_build failed "$bsecs" "$sha" "The build made no output folder." 0; fail "The build made no $BOUT folder inside the repository, so the old site is still being served." ;; esac
+      case "$realout" in "$CHECKROOT"/*) ;; *) record_build failed "$bsecs" "$sha" "The build made no output folder." 0; fail "The build made no $BOUT folder inside the repository, so the old site is still being served." ;; esac
       [ -d "$OUTDIR" ] || fail "The build made no $BOUT folder, so the old site is still being served."
       BUILT="$bsecs"; FROM="$OUTDIR"
     fi
@@ -242,6 +257,7 @@ umask 077
 export DEBIAN_FRONTEND=noninteractive
 command -v git >/dev/null && command -v rsync >/dev/null && command -v ssh >/dev/null || { apt-get update -qq; apt-get install -y -qq git rsync openssh-client ca-certificates; }
 mkdir -p /etc/hyperprox /var/lib/site
+chmod 700 /etc/hyperprox
 rm -f /etc/hyperprox/deploy_key
 cat > /etc/hyperprox/deploy_token <<'HPXKEY'
 ${o.token.trim()}
@@ -257,7 +273,8 @@ chmod 700 /etc/hyperprox/git-askpass
   printf 'GIT_DIR_SERVED=%q\\n' ${shq(o.dir)}
   printf 'WEB_ROOT=%q\\n' ${shq(o.webRoot)}${o.build ? `
   printf 'GIT_BUILD=%q\\n' ${shq(o.build.command)}
-  printf 'GIT_BUILD_OUT=%q\\n' ${shq(o.build.out)}` : ''}
+  printf 'GIT_BUILD_OUT=%q\\n' ${shq(o.build.out)}${o.build.user ? `
+  printf 'GIT_BUILD_USER=%q\\n' ${shq(o.build.user)}` : ''}` : ''}
 } > /etc/hyperprox/site-git.env
 ${siteDeployInstall()}
 # The older pull command now runs the same deploy, so nothing can overwrite the symlink.
@@ -287,10 +304,10 @@ export function readOutput(code: number | null, output: string): Reading {
 
 // ── the service ──────────────────────────────────────────────────────────────
 export const STATIC_KINDS = new Set(['static-site', 'adopted-static', 'starlight-docs'])
-export interface BuildSpec { command: string; out: string }
+export interface BuildSpec { command: string; out: string; /** The account the build runs as (made if missing); without one it runs as the deploy tool's own. */ user?: string }
 /** Kinds whose repository holds source, not the finished site: site-deploy builds it in the container and serves the output. */
 export const BUILD_KINDS: Record<string, BuildSpec> = {
-  'starlight-docs': { command: '/usr/local/bin/docs-build build', out: 'dist' },
+  'starlight-docs': { command: '/usr/local/bin/docs-build build', out: 'dist', user: 'hpxbuild' },
 }
 /** Where such a site's source lives in its container until it is in GitLab (the first commit is made from here). */
 export const SOURCE_DIRS: Record<string, string> = { 'starlight-docs': '/opt/docs/site' }

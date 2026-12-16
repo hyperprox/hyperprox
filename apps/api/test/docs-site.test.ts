@@ -10,9 +10,9 @@ import { STARLIGHT_SCRIPT, STARLIGHT_OPTIONS, checkStarlightOptions, DOCS_NGINX 
 import { NODE_VERSION, ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION, NODE_SHA256, FONTSOURCE_VERSIONS } from "../src/lib/starlight/versions"
 import { scaffoldFiles, constantScaffoldFiles, placeholderPng, FIRST_GUIDE, THEME_CSS, ASTRO_CONFIG } from "../src/lib/starlight/scaffold"
 import {
-  shotProblems, frontMatter, pageSlug, pageShots, shotKey, shotFile, shotPath, readRelease, shotState, parseStatus, viewOf, MAX_SHOTS,
+  shotProblems, frontMatter, pageSlug, pageShots, shotKey, shotFile, shotPath, shotPolicy, shotHostProblem, isPrivateAddress, hostOf, readRelease, shotState, parseStatus, viewOf, MAX_SHOTS,
 } from "../src/lib/starlight/docs"
-import { DOCS_LIB_FACTORY, DOCS_STATUS_MJS, DOCS_SHOTS_MJS, DOCS_BUILD_SH, toolsInstallScript } from "../src/lib/starlight/tools"
+import { DOCS_LIB_FACTORY, DOCS_STATUS_MJS, DOCS_SHOTS_MJS, DOCS_SHOTS_SH, DOCS_BUILD_SH, toolsInstallScript } from "../src/lib/starlight/tools"
 import {
   STARLIGHT_SETUP_STEPS, runStarlightSetup, parsePackages, packageProblem, parseServe, serveProblem, PACKAGES_SCRIPT, SERVE_SCRIPT,
 } from "../src/lib/starlight/setup"
@@ -73,7 +73,7 @@ test("starter: a home page of tiles, one guide with steps and a shot list that p
   const p = pageShots(FIRST_GUIDE, "guides/first-guide.mdx")
   assert.deepEqual(p.problems, []); assert.equal(p.shots.length, 1); assert.equal(p.slug, "guides-first-guide")
   assert.equal(shotFile(p.slug, p.shots[0].id), "guides-first-guide-home.png")
-  assert.deepEqual(JSON.parse(files["src/data/release.json"]), { version: "1.0.0", date: "2026-12-01" })
+  assert.deepEqual(JSON.parse(files["src/data/release.json"]), { version: "1.0.0", date: "2026-12-01", base: "http://127.0.0.1", shotHosts: ["127.0.0.1"] })
   assert.deepEqual(Object.keys(JSON.parse(files["src/data/shots.json"])), ["guides-first-guide-home"])
   const png = placeholderPng()
   assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -149,6 +149,29 @@ test("page lists: unknown keys are errors, ids are unique, at most twenty, bad Y
   assert.equal(pageShots("---\nshots:\n---\n", "a.md").shots.length, 0)
 })
 
+// ── Where a capture may go ───────────────────────────────────────────────────
+
+test("shot hosts: only the host of base and the hosts listed in shotHosts; a path needs a base; nothing else is visited", () => {
+  const pol = shotPolicy({ base: "https://demo.example.com/app/", shotHosts: ["Preview.Example.com", "10.0.0.5", 7, ""] })
+  assert.deepEqual([pol.base, pol.baseHost, pol.hosts, pol.explicit], ["https://demo.example.com/app", "demo.example.com", ["demo.example.com", "preview.example.com", "10.0.0.5"], ["preview.example.com", "10.0.0.5"]])
+  assert.equal(shotHostProblem("/dashboard", pol), ""); assert.equal(shotHostProblem("https://demo.example.com:8443/x", pol), ""); assert.equal(shotHostProblem("https://preview.example.com/", pol), "")
+  assert.match(shotHostProblem("https://evil.example.net/", pol), /evil\.example\.net.*does not name/); assert.match(shotHostProblem("http://169.254.169.254/latest/meta-data/", pol), /does not name/)
+  assert.match(shotHostProblem("http://127.0.0.1:3000/", pol), /does not name/); assert.match(shotHostProblem("http://[::1]/", pol), /does not name/)
+  assert.match(shotHostProblem("/x", shotPolicy({})), /no "base"/); assert.match(shotHostProblem("https://demo.example.com/", shotPolicy(null)), /does not name/)
+  assert.equal(shotHostProblem("https://anything.example/", undefined), "", "with no policy only the format is checked")
+  for (const bad of [{ base: "ftp://x" }, { base: "https://u:p@x.example/" }, { base: "not a url" }, { base: 5 }, "x"]) assert.equal(shotPolicy(bad as any).base, "", JSON.stringify(bad))
+  assert.equal(shotPolicy({ shotHosts: Array.from({ length: 30 }, (_, i) => "h" + i + ".example.com") }).explicit.length, 20)
+  assert.equal(hostOf("https://User@Demo.Example.com:99/p"), "demo.example.com"); assert.equal(hostOf("http://[::1]:80/"), "::1")
+  const page = pageShots("---\nshots:\n  - id: a\n    url: /x\n  - id: b\n    url: https://evil.example.net/\n---\n", "p.md", pol)
+  assert.deepEqual(page.shots.map(s => s.id), ["a"]); assert.match(page.problems.join(" "), /Shot 2: url goes to evil\.example\.net/)
+  assert.equal(pageShots("---\nshots:\n  - id: a\n    url: https://evil.example.net/\n---\n", "p.md").shots.length, 1, "no policy, no host check")
+})
+
+test("private addresses: this machine, private networks, link-local and metadata, multicast, and anything unreadable", () => {
+  for (const ip of ["127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.10", "169.254.169.254", "0.0.0.0", "100.64.0.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fc00::5", "fd12::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "[::1]", "999.1.1.1", "not-an-ip", ""]) assert.equal(isPrivateAddress(ip), true, ip)
+  for (const ip of ["8.8.8.8", "1.1.1.1", "172.15.0.1", "172.32.0.1", "192.169.0.1", "100.63.0.1", "203.0.113.9", "2606:4700:4700::1111", "::ffff:8.8.8.8"]) assert.equal(isPrivateAddress(ip), false, ip)
+})
+
 // ── The HyperProx guides' own pages (their `shots:` headers, copied as they are) ──
 
 const REAL = join(__dirname, "fixtures", "hyperprox-docs")
@@ -193,6 +216,10 @@ test("parity: the copy the container runs gives the same answer as HyperProx's f
   assert.equal(typeof L.pageShots, "function")
   const shots: any[] = [good, { ...good, id: "Home" }, { ...good, url: "ftp://x/" }, { ...good, clip: { x: 1, y: 1, width: 1, height: 1 }, selector: "a" }, { ...good, extra: 1 }, { ...good, viewport: { width: 10, height: 10 } }, "x", null, { id: "a", url: "https://u:p@e.com/" }, { id: "a", url: "/p", file: "x/y.webp", crop: [1, 2, 3, 4], click: ["a", "b"], mark: "c" }, { ...good, file: "../x.png" }, { ...good, crop: [1, 2, 3], click: [] }, { ...good, clip: [1, 2, 3, 4], crop: [1, 2, 3, 4] }, { ...good, url: "//x" }]
   for (const s of shots) assert.deepEqual(L.shotProblems(s), shotProblems(s), JSON.stringify(s))
+  const pols = [{ base: "https://demo.example.com/app/", shotHosts: ["10.0.0.5", "Preview.Example.com"] }, {}, null, { base: "ftp://x" }]
+  for (const p of pols) assert.deepEqual(L.shotPolicy(p), shotPolicy(p))
+  for (const u of ["/x", "https://demo.example.com/", "http://127.0.0.1/", "https://10.0.0.5/", "//x", "mailto:x"]) for (const p of pols) assert.equal(L.shotHostProblem(u, L.shotPolicy(p)), shotHostProblem(u, shotPolicy(p)), u)
+  for (const ip of ["127.0.0.1", "8.8.8.8", "::1", "::ffff:7f00:1", "fd00::1", "2606:4700::1", "x", "169.254.169.254"]) assert.equal(L.isPrivateAddress(ip), isPrivateAddress(ip), ip)
   for (const rel of ["index.mdx", "guides/index.md", "Guides/Add A Site.mdx", "a\\b.md", "---.md"]) assert.equal(L.pageSlug(rel), pageSlug(rel), rel)
   const real3 = ["remote-access", "proxy", "backups"].map(n => readFileSync(join(REAL, n + ".md"), "utf8"))
   const pages = [...real3, FIRST_GUIDE, "---\ntitle: T\nshots:\n  - id: a\n    url: http://127.0.0.1/\n  - id: a\n    url: http://127.0.0.1/\n---\n", "---\ntitle: [x\n---\n", "plain", "---\nshots: 3\n---\n"]
@@ -308,15 +335,32 @@ test("read-backs: the serve and package parsers refuse what is not exactly right
 // ── The build hook in the static-site engine ────────────────────────────────
 
 test("engine: a plain static site is unchanged, a Docs site gets a build command, and the deploy script builds before it switches", () => {
-  const plain = gitInstallScript({ url: "git@git.example.com:t/s.git", branch: "main", dir: "", webRoot: "/var/www/site", privateKey: "KEY" })
+  const plain = gitInstallScript({ url: "https://git.example.com/t/s.git", branch: "main", dir: "", webRoot: "/var/www/site", user: "u", token: "tok" })
   assert.doesNotMatch(plain, /printf 'GIT_BUILD/)
-  const docs = gitInstallScript({ url: "git@git.example.com:t/s.git", branch: "main", dir: "", webRoot: "/var/www/site", privateKey: "KEY", build: { command: "npm ci && npx astro build", out: "dist" } })
-  assert.match(docs, /printf 'GIT_BUILD=%q\\n' 'npm ci && npx astro build'/); assert.match(docs, /printf 'GIT_BUILD_OUT=%q\\n' 'dist'/)
+  assert.match(plain, /chmod 700 \/etc\/hyperprox/, "the folder with the deploy token is closed to every other account")
+  const docs = gitInstallScript({ url: "https://git.example.com/t/s.git", branch: "main", dir: "", webRoot: "/var/www/site", user: "u", token: "tok", build: { command: "npm ci && npx astro build", out: "dist", user: "hpxbuild" } })
+  assert.match(docs, /printf 'GIT_BUILD=%q\\n' 'npm ci && npx astro build'/); assert.match(docs, /printf 'GIT_BUILD_OUT=%q\\n' 'dist'/); assert.match(docs, /printf 'GIT_BUILD_USER=%q\\n' 'hpxbuild'/)
   const deploy = siteDeployInstall()
   assert.ok(!deploy.includes("${"), "the script holds no template substitution")
   assert.match(deploy, /record_build/); assert.match(deploy, /timeout 1200/); assert.match(deploy, /npm_config_cache/)
   assert.ok(deploy.indexOf("GIT_BUILD") < deploy.lastIndexOf("ln -sfn") || /mv -T|ln -sfn/.test(deploy))
   assert.ok(BUILD_KINDS && SOURCE_DIRS)
+  assert.equal(BUILD_KINDS["starlight-docs"].user, "hpxbuild")
+})
+
+test("build isolation: the repository's own code runs as its own account, in a copy, with a clean environment, and cannot reach the deploy token", () => {
+  const deploy = siteDeployInstall()
+  // Run as the account, in a copy it owns, nothing of root's carried in; the output is checked inside the copy; stray processes are ended.
+  assert.match(deploy, /rsync -a --exclude \.git --chown="\$GIT_BUILD_USER:\$GIT_BUILD_USER" "\$SRC\/" "\$BT\/"/)
+  assert.match(deploy, /runuser -u "\$GIT_BUILD_USER" -- env -i PATH=[^ ]+ HOME="\$BH" npm_config_cache="\$BH\/npm-cache"/)
+  assert.match(deploy, /pkill -u "\$GIT_BUILD_USER"/); assert.match(deploy, /CHECKROOT="\$realbt"/)
+  assert.doesNotMatch(deploy.slice(deploy.indexOf("runuser"), deploy.indexOf("runuser") + 400), /deploy_token|askpass|GIT_ASKPASS/)
+  // The wrapper scripts do the same for the local build and the screenshot browser, and the copy-out never follows a link.
+  const shots = DOCS_SHOTS_SH, build = DOCS_BUILD_SH
+  assert.match(shots, /exec runuser -u hpxbuild -- env -i /); assert.match(build, /runuser -u hpxbuild -- env -i /)
+  assert.match(build, /rsync -a --no-links --delete/); assert.match(build, /\[ -L "\$SRC\/dist" \]/)
+  assert.match(STARLIGHT_SCRIPT, /chmod 700 \/etc\/hyperprox/); assert.match(STARLIGHT_SCRIPT, /chown -R -h hpxbuild: \/opt\/docs\/site/)
+  assert.match(DOCS_SHOTS_MJS, /--no-sandbox/); assert.doesNotMatch(DOCS_SHOTS_MJS, /args: \['--no-sandbox', '--disable-gpu'/, "the browser's own sandbox is tried first")
 })
 
 // ── The install through the wizard ──────────────────────────────────────────

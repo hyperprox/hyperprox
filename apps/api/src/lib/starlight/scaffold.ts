@@ -237,7 +237,7 @@ title: Your first guide
 description: A short guide that shows the step cards, a screenshot in each, and where to change things.
 shots:
   - id: home
-    url: http://127.0.0.1/
+    url: /
     viewport: { width: 1280, height: 800 }
     wait: ".hero"
 ---
@@ -272,7 +272,8 @@ This page is the example to copy. Each numbered step is a card, and the screensh
 `
 
 /** Today's release record: the version and the day it came out. Pages whose screenshots are older than this are flagged. */
-export function releaseJson(version: string, date: string): string { return JSON.stringify({ version, date }, null, 2) + '\n' }
+/** The release, and where screenshots are taken from: this site itself, on purpose (it is a loopback address, so it is listed in shotHosts). */
+export function releaseJson(version: string, date: string): string { return JSON.stringify({ version, date, base: 'http://127.0.0.1', shotHosts: ['127.0.0.1'] }, null, 2) + '\n' }
 export function shotsJson(entries: Record<string, { takenAt: string; release: string }>): string { return JSON.stringify(entries, null, 2) + '\n' }
 
 // ── a placeholder screenshot ─────────────────────────────────────────────────
