@@ -246,4 +246,8 @@ fresh-install:
   timeout: 40m
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $FRESH_INSTALL == "1" && $PVE_TOKEN_SECRET
-  script: bash scripts/ci-fresh-install.sh
+  script:
+    - bash scripts/test-ci-fresh-install.sh
+    - bash scripts/ci-fresh-install.sh
+  after_script:
+    - bash scripts/ci-fresh-install.sh cleanup
