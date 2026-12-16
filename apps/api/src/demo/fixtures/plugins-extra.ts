@@ -3,6 +3,7 @@
 import type { FixtureRoute } from './types'
 import { iso, HOUR, MIN, DAY, wobble, GiB, TiB, DOMAIN, PEOPLE, seeded } from './data'
 import { CROWDSEC_PLUGIN, CROWDSEC_TILE } from './crowdsec'
+import { DOCS_PLUGIN, DOCS_TILE } from './docs'
 
 const ok = (data: unknown) => ({ success: true, data })
 
@@ -11,6 +12,7 @@ const base = (id: string, name: string, icon: string, description: string) =>
 
 export const EXTRA_PLUGINS = [
   CROWDSEC_PLUGIN,
+  DOCS_PLUGIN,
   base('homepage', 'Homepage', '🧭', 'Fills your Homepage dashboard from what HyperProx knows: guests, proxy hosts, plug-ins and websites, grouped and kept in sync, without touching what you wrote yourself.'),
   base('nextcloud', 'Nextcloud', '☁️', 'Nextcloud’s own setup checks with a fix behind each, version and app updates with a database dump first, Talk and its signalling server, and who has two-factor on.'),
   { ...base('pbs', 'Proxmox Backup Server', '🛡️', 'Whether last night actually ran: datastore fullness, every backup group’s newest snapshot, verify and prune jobs, and guests with no backup at all.'), refreshSeconds: 0 },
@@ -244,6 +246,7 @@ export const PLUGIN_EXTRA_ROUTES: FixtureRoute[] = [
 // -- tiles for /plugins and the switcher ----------------------------------------------------------
 export const EXTRA_DATA: Record<string, unknown> = {
   crowdsec: CROWDSEC_TILE,
+  docs: DOCS_TILE,
   get homepage() { return { ok: true, headline: 'In sync', tone: 'good', rows: [{ label: 'Entries', value: '21 in 6 groups' }, { label: 'Last write', value: '47 min ago' }, { label: 'Problems', value: '1', tone: 'warn' }] } },
   get nextcloud() { return { ok: true, headline: '2 warnings · update 30.0.4', tone: 'warn', rows: [{ label: 'Version', value: '30.0.2 (30.0.4 available)', tone: 'warn' }, { label: 'People online', value: String(Math.round(wobble(2, 2, 'nc5'))) }, { label: 'Talk calls', value: String(Math.round(wobble(0.6, 0.6, 'nccall'))) }] } },
   get pbs() { return { ok: true, headline: 'Needs attention', tone: 'warn', rows: [{ label: 'main', value: '33% used · 19 groups' }, { label: 'Stale', value: '1 group', tone: 'warn' }, { label: 'Offsite sync', value: 'failed last night', tone: 'bad' }] } },
@@ -251,6 +254,7 @@ export const EXTRA_DATA: Record<string, unknown> = {
 }
 export const EXTRA_DETAIL: Record<string, () => unknown> = {
   crowdsec: () => ({ ok: true, stats: CROWDSEC_TILE.rows, tables: [] }),
+  docs: () => ({ ok: true, stats: DOCS_TILE.rows, tables: [] }),
   homepage: () => ({ ok: true, stats: (EXTRA_DATA.homepage as any).rows, tables: [] }),
   nextcloud: () => ({ ok: true, stats: (EXTRA_DATA.nextcloud as any).rows, tables: [] }),
   pbs: () => ({ ok: true, stats: (EXTRA_DATA.pbs as any).rows, tables: [] }),

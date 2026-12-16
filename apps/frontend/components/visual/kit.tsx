@@ -74,6 +74,7 @@ export function niceMax(v: number, floor = 10): number {
 
 const PATHS: Record<string, string> = {
   home: 'M3 11 12 3l9 8v10H3zM9 21v-6h6v6',
+  docs: 'M4 4h12l4 4v12H4zM16 4v4h4M8 12h8M8 16h6',
   play: 'M8 4l10 8-10 8z',
   arr: 'M12 3v12M6 9l6 6 6-6M4 21h16',
   encode: 'M3 5h18v14H3zM7 9h10M7 13h6',

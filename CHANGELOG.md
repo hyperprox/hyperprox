@@ -21,6 +21,13 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-16 — Docs sites
+### New
+- **A Docs site recipe.** The New website wizard can make a documentation site: Starlight with search that runs from the site itself, a home page of feature tiles and a first guide with numbered steps and screenshots. It uses the HyperProx look (navy, teal, Barlow and IBM Plex Mono, all copied into the site) or Starlight's plain one, and the container builds it, so nothing is needed on your own machine.
+- **Keep it in GitLab.** Choose a private GitLab project at install, or later from the site's card, and the site rebuilds on every push. A build that fails never replaces the site you have: the old pages keep being served and the reason is recorded.
+- **A Docs plug-in.** Each docs site shows whether its last build worked, how many pages it has, when its search was last built, broken links between pages, and pages whose screenshots are older than the current release. **Rebuild** and **Re-take screenshots** sit behind the confirm step. Re-taking opens each address a page lists in a headless browser in the site's container and, for a site in GitLab, commits the new pictures with a write key that exists only for that push.
+    - Technical: the recipe is `starlight-docs`; pinned Node, Astro, Starlight and Pagefind versions are in `lib/starlight/versions.ts`. The static-site deploy script gained an optional build command (`GIT_BUILD`, `GIT_BUILD_OUT`). A page lists its shots in its header; the format is in `docs/docs-site.md`.
+
 ## 2026-12-15 — HyperProx 0.10.0-beta
 ### New
 - **Resize a disk from the guest.** A wizard grows a disk, and for a container it can also shrink one. It checks what is on the disk first, takes a safety copy, and offers **Restore original** if something goes wrong. Every step is recorded and you are told through each notification route you use.
