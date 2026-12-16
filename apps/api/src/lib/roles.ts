@@ -338,7 +338,7 @@ const APP_PLUGINS = /^\/api\/plugins\/((immich|openwebui|lldap|authelia|authenti
 // names are not a viewer's to see; deploy options and a deploy's progress are admin. Every fix is an operator's act and a
 // deploy an admin's, both confirmed on the page, audited by the route, and refused to API tokens. The gallery card
 // (/api/plugins/gitlab/data) stays a viewer read.
-const GITLAB_READ = /^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|artifact)$/
+const GITLAB_READ = /^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|ci-proposal\/\d+|artifact)$/
 const GITLAB_ADMIN_READ = /^\/api\/plugins\/gitlab\/deploy\/(options|jobs\/[A-Za-z0-9-]+)$/
 const GITLAB_ACT = /^\/api\/plugins\/gitlab\/actions$/
 const GITLAB_FIX = /^\/api\/plugins\/gitlab\/(actions|deploy)$/

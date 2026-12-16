@@ -11,6 +11,8 @@
 //  back after. The token never appears in an answer, and job logs are masked for anything that looks like a secret.
 // =============================================================================
 
+import { createSetupMr } from './ci-setup'
+
 export interface GitlabClient {
   get(path: string, timeoutMs?: number): Promise<any>
   text(path: string, timeoutMs?: number, maxBytes?: number): Promise<string>
@@ -28,7 +30,8 @@ export interface JobView { id: number; name: string; stage: string; state: JobSt
   /** Seconds since a running job started (read at the same moment as the rest), else null. */
   elapsedSec: number | null }
 export interface PipelineView { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: JobView[] }> }
-export interface ProjectView { id: number; name: string; priv: boolean; pipelines: PipelineView[] }
+/** `hasCi` is whether the default branch holds a .gitlab-ci.yml; null when it could not be told (no default branch, GitLab did not answer). */
+export interface ProjectView { id: number; name: string; priv: boolean; hasCi: boolean | null; pipelines: PipelineView[] }
 /** A job a runner is running now, with the project and pipeline it belongs to. */
 export interface RunnerJobView { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null
   /** How long this job last took to pass in the same project, from pipelines already read; null when there is no history. */
@@ -251,7 +254,11 @@ export async function readOverview(c: GitlabClient, readings: ClusterReading[], 
         else if (Number.isFinite(j?.queued_duration) && created >= dayAgo) queued.push(Math.round(j.queued_duration))
       }
     }
-    projects.push({ id: pid, name: str(p.path ?? p.name, 80), priv: p.visibility !== 'public', pipelines })
+    let hasCi: boolean | null = null
+    if (typeof p.default_branch === 'string' && p.default_branch) {
+      try { await c.get(`/api/v4/projects/${pid}/repository/files/.gitlab-ci.yml?ref=${encodeURIComponent(p.default_branch)}`, 10_000); hasCi = true } catch (e) { hasCi = /HTTP 404/.test(String((e as any)?.message ?? e)) ? false : null }
+    }
+    projects.push({ id: pid, name: str(p.path ?? p.name, 80), priv: p.visibility !== 'public', hasCi, pipelines })
   })
   projects.sort((a, b) => a.name.localeCompare(b.name))
   // A job's typical time: the latest passed run of the same name in the same project (its duration, from pipelines already read).
@@ -367,7 +374,7 @@ export async function readJobDetail(c: GitlabClient, project: number, job: numbe
 }
 
 // ── Actions ──────────────────────────────────────────────────────────────────
-export const ACTIONS = ['play-job', 'retry-job', 'cancel-job', 'clear-stuck', 'cancel-pipeline', 'pause-runner', 'resume-runner', 'run-pipeline'] as const
+export const ACTIONS = ['play-job', 'retry-job', 'cancel-job', 'clear-stuck', 'cancel-pipeline', 'pause-runner', 'resume-runner', 'setup-ci', 'run-pipeline'] as const
 export type GitlabAction = typeof ACTIONS[number]
 
 export class GitlabRefusal extends Error {
@@ -390,6 +397,7 @@ export function parseAction(b: unknown): ParsedAction {
   if (!(ACTIONS as readonly string[]).includes(o.action as string)) throw new GitlabRefusal('bad_request', 'Unknown action.')
   const action = o.action as GitlabAction
   if (action === 'play-job' || action === 'retry-job' || action === 'cancel-job' || action === 'clear-stuck') return { action, project: id(o.project, 'project'), job: id(o.job, 'job') }
+  if (action === 'setup-ci') return { action, project: id(o.project, 'project') }
   if (action === 'cancel-pipeline') return { action, project: id(o.project, 'project'), pipeline: id(o.pipeline, 'pipeline') }
   if (action === 'pause-runner' || action === 'resume-runner') return { action, runner: id(o.runner, 'runner') }
   const ref = o.ref
@@ -443,6 +451,17 @@ export async function runAction(raw: unknown, actor: string, d: ActionDeps): Pro
     const after = await c.get(`/api/v4/runners/${a.runner}`, 15_000)
     if ((after?.paused === true || after?.active === false) === want) throw new GitlabRefusal('not_applied', `GitLab still shows the runner as ${want ? 'paused' : 'running'}.`, 502)
     return { message: want ? 'The runner takes jobs again.' : 'The runner is paused: running jobs finish, no new ones start.' }
+  }
+  if (a.action === 'setup-ci') {
+    await d.audit('gitlab.setup-ci', { by: actor, project: a.project })
+    try {
+      const r = await createSetupMr(c, a.project!)
+      await d.audit('gitlab.setup-ci.done', { by: actor, project: a.project, mergeRequest: r.iid, branch: r.branch }).catch(() => undefined)
+      return { message: `Merge request !${r.iid} is open with the new pipeline: ${r.url}` }
+    } catch (e) {
+      await d.audit('gitlab.setup-ci.failed', { by: actor, project: a.project, error: logTail(String((e as any)?.message ?? e), 3, 300) }).catch(() => undefined)
+      throw e
+    }
   }
   // run-pipeline: the branch must exist in GitLab's own list.
   const branch = await c.get(`/api/v4/projects/${a.project}/repository/branches/${encodeURIComponent(a.ref!)}`, 15_000).catch(() => null)

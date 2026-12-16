@@ -119,6 +119,7 @@ function gitlabSentence(b: any): string {
     case 'cancel-pipeline': return `Cancel GitLab pipeline ${n(b.pipeline)}? Running and waiting jobs stop; finished jobs are kept.`
     case 'pause-runner': return `Pause GitLab runner ${n(b.runner)}? Jobs it is running finish; it takes no new ones until resumed.`
     case 'resume-runner': return `Resume GitLab runner ${n(b.runner)}? It starts taking jobs again.`
+    case 'setup-ci': return `Set up CI for GitLab project ${n(b.project)}? A new branch gets a .gitlab-ci.yml and a merge request is opened for you to review. The default branch is not changed.`
     case 'run-pipeline': return `Run a new GitLab pipeline on ${GL_REF.test(String(b?.ref ?? '')) ? b.ref : 'the chosen branch'}? It uses runner time and starts at once.`
     default: return 'Run this GitLab action?'
   }
