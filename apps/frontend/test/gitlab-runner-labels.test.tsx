@@ -4,6 +4,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { runnerLabels } from '../../api/src/lib/gitlab/deploy'
 import { jobAsks, labelWords, runnerWarnings } from '../components/plugins/gitlab/netmap'
 import { fixState, type Job, type Overview, type Runner } from '../components/plugins/gitlab/logic'
 import { LabelChips, RunnerWarnings } from '../components/plugins/gitlab/NetMap'
@@ -51,4 +52,14 @@ test('online without cpu warns, and its button sets the labels with a confirm-ab
   assert.doesNotMatch(html, /disabled/)
   assert.match(renderToStaticMarkup(<RunnerWarnings r={r} asks={[]} f={fixState(false, true)} act={async () => {}} />), /disabled/)
   assert.equal(renderToStaticMarkup(<RunnerWarnings r={runner(['cpu'])} asks={[]} f={fixState(true, true)} act={async () => {}} />), '')
+})
+
+test('a wizard proposing an 8 GB runner shows cpu, big and slots-N, each with its plain words', () => {
+  const tags = runnerLabels({ memoryMb: 8192, concurrency: 4 }, 'home')
+  for (const t of ['cpu', 'big', 'slots-4']) assert.ok(tags.includes(t), t)
+  const html = renderToStaticMarkup(<LabelChips tags={tags} />)
+  assert.match(html, /cpu<\/b><span>builds on the processor/)
+  assert.match(html, /big<\/b><span>8 GB\+, can take heavy test runs/)
+  assert.match(html, /slots-4<\/b><span>4 jobs at once/)
+  assert.doesNotMatch(html, /a label jobs can ask for/)
 })
