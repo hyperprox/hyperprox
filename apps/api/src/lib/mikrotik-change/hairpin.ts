@@ -70,6 +70,7 @@ function masqFits(m: Row, f: Row, c: Ctx): boolean {
   if (s(m['dst-port']) && s(m['dst-port']) !== toPortOf(f)) return false
   const out = outScope(m)
   if (out && (c.wan.includes(out) || out.toUpperCase() === 'WAN')) return false
+  if (!(s(m.protocol) && s(m['dst-port'])) && !srcInLan(m, c) && !s(m['src-address-list'])) return false // too broad to be this forward's twin
   return !s(m['src-address']) || srcInLan(m, c) || !!out
 }
 
@@ -88,7 +89,9 @@ export function pairHairpins(nat: Row[], c: Ctx): HairpinMap {
     const masq = masqs.find(m => masqFits(m, f, c)) ?? null
     if (!twin && !masq) continue
     if (twin) usedTwins.add(s(twin['.id']))
-    groups.set(s(f['.id']), { twin, masq, masqShared: false })
+    // Another forward to the same host means the masquerade may serve it too: shown, but never removed.
+    const otherFwd = rows.some(r => isDstnat(r) && r !== f && r !== twin && s(r['to-addresses']) === s(f['to-addresses']) && !sameTarget(f, r))
+    groups.set(s(f['.id']), { twin, masq, masqShared: !!masq && otherFwd })
   }
   const users = new Map<string, number>()
   for (const g of groups.values()) if (g.masq) users.set(s(g.masq['.id']), (users.get(s(g.masq['.id'])) ?? 0) + 1)

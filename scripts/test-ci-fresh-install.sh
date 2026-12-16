@@ -17,8 +17,8 @@ while [ $# -gt 0 ]; do case "$1" in
   http*) url="$1"; shift;; *) shift;; esac; done
 d="$FAKE_DIR"; echo "$m $url" >>"$d/calls"
 case "$m $url" in
-  "GET "*/pools/*) printf '{"data":{"members":[%s]}}' "$(for f in "$d"/ct/*; do case "$f" in *.meta) continue;; esac; [ -e "$f" ] && ! grep -q '^nopool' "$f.meta" 2>/dev/null && printf '{"type":"lxc","vmid":%s},' "$(basename "$f")"; done | sed 's/,$//')";;
-  "GET "*/lxc/*/config) f="$d/ct/$(sed 's|.*/lxc/\([0-9]*\)/config|\1|' <<<"$url")"; [ -e "$f" ] || exit 22; jq -n --arg x "$(cat "$f")" '{data:{description:$x}}';;
+  "GET "*/pools/*) printf '{"data":{"members":[%s]}}' "$(for f in "$d"/ct/*; do case "$f" in *.meta|*.host) continue;; esac; [ -e "$f" ] && ! grep -q '^nopool' "$f.meta" 2>/dev/null && printf '{"type":"lxc","vmid":%s},' "$(basename "$f")"; done | sed 's/,$//')";;
+  "GET "*/lxc/*/config) f="$d/ct/$(sed 's|.*/lxc/\([0-9]*\)/config|\1|' <<<"$url")"; [ -e "$f" ] || exit 22; h=hpx-ci-install; [ -e "$f.host" ] && h="$(cat "$f.host")"; jq -n --arg x "$(cat "$f")" --arg h "$h" '{data:{description:$x,hostname:$h}}';;
   "GET "*/tasks/*) echo '{"data":{"status":"stopped","exitstatus":"OK"}}';;
   "POST "*/status/stop) echo '{"data":"UPID:stop"}';;
   "DELETE "*/lxc/*) id="$(sed 's|.*/lxc/\([0-9]*\).*|\1|' <<<"$url")"; rm -f "$d/ct/$id"; echo "deleted $id" >>"$d/calls"; echo '{"data":"UPID:del"}';;
@@ -66,5 +66,15 @@ check "stale marked container swept" no "$(has 260)"
 check "recent marked container kept" yes "$(has 261)"
 check "unmarked pool guest kept" yes "$(has 262)"
 check "marked but outside the pool kept" yes "$(has 263)"
+echo "x hpx-ci-fresh-install uniq=4-4 created=$old ; d" >"$t/ct/264"; echo other-host >"$t/ct/264.host"
+CI_JOB_ID=14 run >/dev/null
+check "marked, old, but another hostname kept" yes "$(has 264)"
+rm -f "$t/ct/264" "$t/ct/264.host"
+
+# 5. A non-numeric PVE_VMID_BASE fails closed: nothing swept, nothing created.
+echo "x hpx-ci-fresh-install uniq=5-5 created=$old ; d" >"$t/ct/265"
+check "non-numeric VMID base refused" 1 "$(PVE_VMID_BASE='250/../x' CI_JOB_ID=15 run)"
+check "nothing swept when refused" yes "$(has 265)"
+grep -q 'must be a number' "$t/out"; check "says why" 0 $?
 
 [ "$fails" = 0 ] && echo "all passed"; exit "$fails"

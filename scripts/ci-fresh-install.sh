@@ -13,6 +13,7 @@ set -euo pipefail
 
 : "${PVE_API_URL:?}" "${PVE_TOKEN_ID:?}" "${PVE_TOKEN_SECRET:?}" "${PVE_NODE:?}" "${PVE_STORAGE:?}" "${PVE_TEMPLATE:?}" "${PVE_POOL:?}" "${PVE_VMID_BASE:?}"
 BRIDGE="${PVE_BRIDGE:-vmbr0}"
+[[ "$PVE_VMID_BASE" =~ ^[0-9]+$ ]] || { echo "PVE_VMID_BASE must be a number; refusing" >&2; exit 1; }
 VMID="${PVE_VMID_BASE}"
 INSTALL_URL="${HYPERPROX_INSTALL_URL:-https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh}"
 API="${PVE_API_URL%/}/api2/json/nodes/${PVE_NODE}"
@@ -41,6 +42,7 @@ STATE="${FRESH_INSTALL_STATE:-.fresh-install-state}"
 STALE_AFTER="${FRESH_INSTALL_STALE_AFTER:-7200}"
 CREATED=0
 
+host_of() { api "${API}/lxc/${1}/config" 2>/dev/null | jq -r '.data.hostname // empty'; }
 desc_of() { api "${API}/lxc/${1}/config" 2>/dev/null | jq -r '.data.description // empty'; }
 
 destroy_ct() { # VMID  (caller has already checked ownership)
@@ -65,6 +67,7 @@ cleanup_recorded() { # [UNIQ]
 sweep_stale() {
   local now id d c; now="$(date +%s)"
   for id in $(api "${API%/nodes/*}/pools/${PVE_POOL}" 2>/dev/null | jq -r '.data.members[]?|select(.type=="lxc")|.vmid'); do
+    [[ "$(host_of "$id")" == hpx-ci-install ]] || continue
     d="$(desc_of "$id")"
     [[ "$d" == *"${MARK}"* ]] || continue
     c="$(sed -n 's/.*created=\([0-9][0-9]*\).*/\1/p' <<<"$d" | head -1)"

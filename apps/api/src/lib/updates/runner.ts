@@ -782,6 +782,8 @@ export class UpdatesRunner {
         await this.finish(job.id, 'failed', `HyperProx restarted in the middle of ${stray[0].action} on ${stray[0].target}`)
         return
       }
+      // A Cancel pressed before the restart died with the process (the flag is in memory): clear its banner so Cancel can be pressed again.
+      if (job.pauseReason === CANCELLING_REASON) await this.transition(job.id, ['running'], { pauseReason: null })
       this.log(`automatic reboot run ${job.id} carries on once HyperProx is unlocked`)
       return
     }

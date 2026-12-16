@@ -87,6 +87,25 @@ test('Remove with its shortcut leaves a masquerade another forward still needs',
   assert.ok(p.warnings.some(w => /also used by another forward/.test(w)))
 })
 
+test('a broad masquerade to the host (no protocol, port or inside source) does not pair and is never removed', async () => {
+  const broad = { '.id': '*b1', chain: 'srcnat', action: 'masquerade', 'dst-address': '10.0.0.20', comment: 'everything to that host', disabled: 'false' }
+  const i = await inputsOf(routerWith(TWIN, broad))
+  assert.equal(forwardViews(i)[0].hairpin?.masqId, null, 'not paired')
+  const p = planForward(i, { action: 'remove', id: '*f1', withHairpin: true })
+  assert.ok(!p.steps.some(s => (s.forward as any).where.chain === 'srcnat'), 'the broad masquerade is left alone')
+  const pr = planForward(i, { action: 'remove', id: '*f1' })
+  assert.equal(pr.steps.length, 1)
+})
+
+test('a proper twin masquerade pairs, and is shared (left alone) when another forward targets the same host', async () => {
+  const i = await inputsOf()
+  assert.equal(forwardViews(i)[0].hairpin?.masqId, '*h2'); assert.equal(forwardViews(i)[0].hairpin?.shared, false)
+  const other = { ...FORWARD, '.id': '*f6', protocol: 'udp', 'dst-port': '5000', 'to-ports': '5000' }
+  const j = await inputsOf(routerWith(TWIN, MASQ, other))
+  assert.equal(forwardViews(j).find(v => v.id === '*f1')?.hairpin?.shared, true)
+  assert.ok(!planForward(j, { action: 'remove', id: '*f1', withHairpin: true }).steps.some(s => (s.forward as any).where.chain === 'srcnat'))
+})
+
 test('applied through the engine, Remove with its shortcut takes all three rows and Undo puts all three back', async () => {
   const r = routerWith(TWIN, MASQ); const d = engine(r)
   const done = await applyPlan(d, planForward(await inputsOf(r), { action: 'remove', id: '*f1', withHairpin: true }))
