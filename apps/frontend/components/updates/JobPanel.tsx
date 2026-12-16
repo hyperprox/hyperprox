@@ -29,7 +29,7 @@ export function StepList({ steps, onRollback }: { steps: UpdatesStep[]; onRollba
               <span className="w-24 shrink-0 truncate font-mono text-xs" style={{ color: 'var(--text-bright)' }} title={s.target}>{s.target}</span>
               <span className="w-32 shrink-0 text-xs" style={{ color: 'var(--accent)' }}>{ACTION_LABEL[s.action] ?? s.action}</span>
               <span className="min-w-0 flex-1 truncate text-xs" style={{ color: s.status === 'failed' ? 'var(--crit-soft)' : 'var(--text-muted)' }} title={s.reason ?? s.detail}>
-                {s.reason ?? s.detail}
+                {s.status === 'skipped' && s.reason === 'cancelled' ? 'skipped (cancelled)' : s.reason ?? s.detail}
               </span>
               {onRollback && s.status === 'failed' && (s.action === 'app' || s.action === 'app-config') && (
                 <Btn small kind="danger" onClick={() => onRollback(s.target)}>Roll back {s.target}</Btn>

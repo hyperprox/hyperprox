@@ -58,7 +58,7 @@ import { handoffNodeOf, handoffTag, readHandoff, selfGuestScript, selfNodeReboot
 import { type AppEnv, APPROVAL_ID, runAppStep, restoreApp } from './apps'
 import { selfMayUpdate } from './self-apps'
 import { registerLongJob, endLongJob } from '../long-jobs'
-import { ActiveJobError, TERMINAL, jobView, stepView, type JobRecord, type StepRecord, type UpdatesStore } from './store'
+import { ActiveJobError, CANCELLING_REASON, TERMINAL, jobView, stepView, type JobRecord, type StepRecord, type UpdatesStore } from './store'
 import type { UpdatesJobStatus } from './types'
 import type { NotifyEventInput, Severity } from '../notify/types'
 import { leftLine, parseLeft, leftSentence, isBehind, splitHeld, type LeftBehind } from './behind'
@@ -347,7 +347,8 @@ export class UpdatesRunner {
   async cancel(id: string, actor?: string): Promise<JobRecord> {
     const job = await this.mustGet(id)
     if (TERMINAL.includes(job.status)) throw new JobStateError(`Job ${id} has already finished (${job.status})`)
-    await this.store.audit('updates.job.cancel', id, { ...auditBy(actor) })
+    const busyStep = job.status === 'running' ? (await this.store.getSteps(id)).find(s => s.status === 'running') : undefined
+    await this.store.audit('updates.job.cancel', id, { ...auditBy(actor), ...(busyStep ? { finishing: `${busyStep.action} on ${busyStep.target}` } : {}) })
     if (job.status !== 'running') {
       const done = await this.finish(id, 'cancelled', 'Cancelled before it ran further', undefined, ['planned', 'awaiting-confirm', 'paused'])
       if (done) return done
@@ -355,9 +356,10 @@ export class UpdatesRunner {
     }
     const now = await this.mustGet(id)
     if (TERMINAL.includes(now.status)) return now
-    // Stops after the step in progress; a half-run apt is worse than a finished one.
+    // Stops after the step in progress; a half-run apt is worse than a finished one. The page is told at once
+    // (pauseReason carries it, so a reload shows it too) and sees the job end as cancelled when the step is over.
     this.cancelRequested.add(id)
-    return now
+    return (await this.transition(id, ['running'], { pauseReason: CANCELLING_REASON })) ?? (await this.mustGet(id))
   }
 
   /**
@@ -753,6 +755,7 @@ export class UpdatesRunner {
     if (!/HP_REBOOT_REQUIRED/.test(r.output)) return { status: 'skipped', reason: 'no reboot needed any more' }
     const quiet = await this.waitForQuiet(jobId, step, policy, log)
     if (!quiet.ok) return { status: 'skipped', reason: `${quiet.reason} — it waits for the next window` }
+    if (this.cancelRequested.has(jobId)) return { status: 'skipped', reason: 'cancelled before the restart started — it waits for the next window' }
     const t0 = this.exec.now()
     const back = await this.rebootGuest(guest, log)
     if (!back.ok) return { status: 'failed', reason: back.reason }
@@ -1074,6 +1077,8 @@ export class UpdatesRunner {
         return this.pause(jobId, `The app update failed in ${[...failedApps].join(', ')}. Nothing was rolled back: the snapshot taken before it is kept. Roll the guest back to it from the failed step, or press Cancel to leave it as it is.`)
       }
     }
+    // Cancel pressed during the last step: if nothing is left to run, the run is simply done.
+    if (this.cancelRequested.has(jobId) && (await this.store.getSteps(jobId)).some(s => s.status === 'pending')) return this.cancelNow(jobId)
     await this.finish(jobId, 'done', undefined, undefined, ['running'])
   }
 
@@ -1449,14 +1454,17 @@ export class UpdatesRunner {
     const isUp = async () => (await this.exec.listGuests()).some(g => g.vmid === now.vmid && g.running)
     log(`starting ${sid}${ha ? ' through ha-manager' : ''}`)
     await this.mustExec(now.node, ha ? haSetState(sid, 'started') : `${now.type === 'qemu' ? 'qm' : 'pct'} start ${now.vmid}`, log)
+    // HA may start the guest on another node than the one it was stopped on (the same trap rebootGuest asks about): ask where it is each time.
+    const where = async () => (await this.exec.listGuests()).find(g => g.vmid === now.vmid && g.type === now.type) ?? now
     let result: Outcome
     try {
-      const up = await this.waitFor(async () => (await this.exec.guestExec(now, 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0, this.timing.guestBootMs)
+      const up = await this.waitFor(async () => (await this.exec.guestExec(await where(), 'true', undefined, 30_000).catch(() => ({ code: 1 }))).code === 0, this.timing.guestBootMs)
       if (!up) result = { status: 'failed', reason: `${sid} was started but did not answer in time${now.type === 'qemu' ? ' (is its guest agent installed?)' : ''}; it is being shut down again` }
       else {
-        const r = await this.exec.guestExec(now, GUEST_REFRESH_SCRIPT, undefined, 10 * 60_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false }))
+        const here = await where()
+        const r = await this.exec.guestExec(here, GUEST_REFRESH_SCRIPT, undefined, 10 * 60_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false }))
         if (r.code !== 0) log(`apt update failed (${tail(r.output, 200).trim()}); upgrading from the lists it has`)
-        result = await this.guestApt(now, noReboot, log, snapshot)
+        result = await this.guestApt(here, noReboot, log, snapshot)
       }
     } catch (e: any) {
       result = { status: 'failed', reason: `${e?.message ?? e}` }
@@ -1913,6 +1921,7 @@ export class UpdatesRunner {
     // The wait can be hours; the cluster that passed the gates before it is not the cluster now.
     const again = await this.clusterGates(jobId, policy)
     if (!again.ok) return { status: 'failed', reason: `after waiting for viewers: ${again.reason}` }
+    if (this.cancelRequested.has(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: 'cancelled before the reboot started — reboot pending' } }
     const first = await this.rebootSafety(jobId, node, log)
     if (first.stop) return first.stop
 
@@ -2156,6 +2165,7 @@ export class UpdatesRunner {
       if (!quiet.ok) { this.rebootPending.add(node); return { status: 'skipped', reason: `${quiet.reason} — reboot pending` } }
       const again = await this.clusterGates(jobId, policy)
       if (!again.ok) return { status: 'failed', reason: `after waiting for viewers: ${again.reason}` }
+      if (this.cancelRequested.has(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: 'cancelled before the reboot started — reboot pending' } }
       const first = await this.rebootSafety(jobId, node, log)
       if (first.stop) return first.stop
       const peer = await this.peerOf(node)
@@ -2311,6 +2321,8 @@ export class UpdatesRunner {
   }
 
   private async pause(jobId: string, reason: string): Promise<void> {
+    // Cancel was pressed: whatever stopped the run now, it ends cancelled (its steps keep what happened), never paused.
+    if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
     // An automatic reboot run never waits half-done for a person: it stops, safe, and says what to do.
     if (await this.rebootRunOf(jobId).catch(() => null)) { await this.finish(jobId, 'failed', reason, undefined, ['running']); return }
     if (!await this.transition(jobId, ['running'], { status: 'paused', pauseReason: reason })) return

@@ -85,9 +85,13 @@ export function stepView(s: StepRecord): UpdatesStep {
   return v
 }
 
+/** The pause reason a running job carries from the moment Cancel is pressed until it stops (see UpdatesRunner.cancel). */
+export const CANCELLING_REASON = 'Cancelling: finishing the step in progress first'
+
 export function jobView(j: JobRecord, steps: StepRecord[] = []): UpdatesJob {
   return {
     id: j.id, trigger: j.trigger, status: j.status, pauseReason: j.pauseReason,
+    ...(j.status === 'running' && j.pauseReason === CANCELLING_REASON ? { cancelling: true } : {}),
     plan: j.plan, report: j.report, startedAt: j.startedAt.toISOString(), finishedAt: iso(j.finishedAt),
     steps: [...steps].sort((a, b) => a.seq - b.seq).map(stepView),
   }
