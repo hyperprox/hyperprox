@@ -3,7 +3,8 @@
 export type JobState = 'running' | 'passed' | 'failed' | 'pending' | 'skipped' | 'canceled' | 'manual'
 export interface Job { id: number; name: string; stage: string; state: JobState; stuck: boolean; durationSec: number | null; runner: string | null; runnerId: number | null; tags: string[]; elapsedSec: number | null }
 export interface Pipeline { id: number; ref: string; state: 'running' | 'pending' | 'passed' | 'failed' | 'canceled' | 'other'; ageSec: number | null; durationSec: number | null; stuck: boolean; stages: Array<{ name: string; jobs: Job[] }> }
-export interface Project { id: number; name: string; priv: boolean; pipelines: Pipeline[] }
+export interface Project { id: number; name: string; priv: boolean; hasCi?: boolean | null; pipelines: Pipeline[] }
+export interface CiProposal { stack: string; stackName: string; defaultBranch: string; plain: string[]; yaml: string }
 export interface GuestFacts { vmid: number; name: string; kind: 'lxc' | 'qemu'; cores: number | null; memMb: number | null; gpu: boolean }
 export interface RunnerJob { id: number; name: string; project: { id: number; name: string }; pipeline: number | null; ref: string; elapsedSec: number | null; typicalSec: number | null }
 export interface QueuedJob { id: number; name: string; project: string; tags: string[]; ageSec: number }
@@ -95,3 +96,6 @@ export function jobProgress(elapsed: number | null, typical: number | null): { p
   const left = typical - elapsed
   return { pct, left: left > 0 ? `~${duration(Math.max(left, 1)).replace(/ (\d+)s$/, '')} left` : 'longer than usual' }
 }
+
+/** The "Set up CI" button is offered only when GitLab said, for certain, that the default branch has no .gitlab-ci.yml. */
+export const needsCi = (p: Pick<Project, 'hasCi'>): boolean => p.hasCi === false

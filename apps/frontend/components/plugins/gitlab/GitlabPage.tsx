@@ -22,8 +22,8 @@ import s from './gitlab.module.css'
 import { LabelChips, NetMap, RunnerWarnings } from './NetMap'
 import { jobAsks } from './netmap'
 import {
-  chipClass, duration, fixState, liveElapsed, pct, pipelineFix, runnerLabel,
-  type Job, type Overview, type Pipeline, type Project, type RunnerJob,
+  chipClass, duration, fixState, liveElapsed, needsCi, pct, pipelineFix, runnerLabel,
+  type CiProposal, type Job, type Overview, type Pipeline, type Project, type RunnerJob,
 } from './logic'
 
 const API = '/api/plugins/gitlab'
@@ -110,7 +110,7 @@ function PipelineRow({ p, project, canFix, actionsAllowed, act, onOpen, onRun, r
   )
 }
 
-function Pipelines({ o, canFix, act, onOpen, onRun }: { o: Overview; canFix: boolean; act: Doer; onOpen: (p: Project, j: Job) => void; onRun: (p: Project) => void }) {
+function Pipelines({ o, canFix, act, onOpen, onRun, onSetupCi }: { o: Overview; canFix: boolean; act: Doer; onOpen: (p: Project, j: Job) => void; onRun: (p: Project) => void; onSetupCi: (p: Project) => void }) {
   return (
     <div className={s.sec}>
       <div className={s.hd}><h2 className={s.h2}>Pipelines</h2><span className={s.lbl}>click a job for logs</span></div>
@@ -118,8 +118,10 @@ function Pipelines({ o, canFix, act, onOpen, onRun }: { o: Overview; canFix: boo
       {o.projects.length === 0 && <p className={s.sub}>No projects with pipelines were found for this token.</p>}
       {o.projects.map(p => (
         <div className={`${s.panel} ${s.proj}`} key={p.id}>
-          <div className={s.ph}><h2 className={s.h2} style={{ fontSize: 19 }}>{p.name}</h2><span className={s.tag}>{p.priv ? 'private' : 'public'}</span></div>
-          {p.pipelines.length === 0 && <p className={s.sub} style={{ fontSize: 13 }}>No pipelines yet.</p>}
+          <div className={s.ph}><h2 className={s.h2} style={{ fontSize: 19 }}>{p.name}</h2><span className={s.tag}>{p.priv ? 'private' : 'public'}</span>
+            {needsCi(p) && <button type="button" className={`${s.btn} ${s.sm}`} disabled={!fixState(o.actionsAllowed, canFix).enabled} title={fixState(o.actionsAllowed, canFix).why ?? undefined} onClick={() => onSetupCi(p)}>Set up CI for this project</button>}</div>
+          {needsCi(p) && p.pipelines.length === 0 && <p className={s.sub} style={{ fontSize: 13 }}>This project has no .gitlab-ci.yml, so nothing can run yet.</p>}
+          {!needsCi(p) && p.pipelines.length === 0 && <p className={s.sub} style={{ fontSize: 13 }}>No pipelines yet.</p>}
           {p.pipelines.map(pl => <PipelineRow key={pl.id} p={pl} project={p} canFix={canFix} actionsAllowed={o.actionsAllowed} act={act} onOpen={j => onOpen(p, j)} onRun={onRun} runnerOf={j => runnerLabel(o, j.runnerId, j.runner)} />)}
         </div>
       ))}
@@ -184,6 +186,30 @@ function RunDialog({ project, onClose, act }: { project: Project; onClose: () =>
       {branches && !branches.length && <p className={s.sub}>No branches could be read for this project.</p>}
       {branches && <div className={s.opt}>{branches.map(b => <button type="button" key={b} className={`${s.o} ${pick === b ? s.sel : ''}`} onClick={() => setPick(b)}><b>{b}</b></button>)}</div>}
       <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>Cancel</button><button type="button" className={`${s.btn} ${s.fill}`} disabled={!pick} onClick={() => { void act({ action: 'run-pipeline', project: project.id, ref: pick }); onClose() }}>Run it</button></div>
+    </div></div>
+  )
+}
+
+function SetupCiDialog({ project, onClose, act }: { project: Project; onClose: () => void; act: Doer }) {
+  const [prop, setProp] = useState<CiProposal | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    let off = false
+    void apiJson<{ data: CiProposal }>(`${API}/ci-proposal/${project.id}`).then(r => { if (off) return; if (r.ok) setProp(r.body!.data); else setErr(r.error ?? 'The repository could not be read.') })
+    return () => { off = true }
+  }, [project.id])
+  return (
+    <div className={s.modal} role="dialog" aria-label="Set up CI"><div className={s.panel}>
+      <div className={s.lbl}>Set up CI · {project.name}</div><h2 className={s.h2} style={{ marginTop: 6 }}>Review the pipeline</h2>
+      {!prop && !err && <BusyNote>Reading the repository…</BusyNote>}
+      {err && <Notice kind="error">{err}</Notice>}
+      {prop && <>
+        <ul className={s.sub} style={{ paddingLeft: 18, margin: '8px 0' }} data-ci-plain>{prop.plain.map(l => <li key={l}>{l}</li>)}</ul>
+        <div className={s.lbl}>.gitlab-ci.yml</div>
+        <pre className={s.mono} data-ci-yaml style={{ fontSize: 12, overflow: 'auto', maxHeight: 260, margin: '6px 0 10px', padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>{prop.yaml}</pre>
+      </>}
+      <div className={s.row}><button type="button" className={s.btn} onClick={onClose}>Cancel</button>
+        <button type="button" className={`${s.btn} ${s.fill}`} disabled={!prop} onClick={() => { void act({ action: 'setup-ci', project: project.id }); onClose() }}>Open merge request</button></div>
     </div></div>
   )
 }
@@ -317,6 +343,7 @@ export function GitlabPage() {
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const [open, setOpen] = useState<{ project: Project; job: Job } | null>(null)
   const [runFor, setRunFor] = useState<Project | null>(null)
+  const [ciFor, setCiFor] = useState<Project | null>(null)
   const [wizard, setWizard] = useState(false)
   const setup = useSetupState('gitlab')
   const load = useCallback(async () => {
@@ -371,9 +398,10 @@ export function GitlabPage() {
       {o && <>
         <Hero o={o} />
         <RunnerMap o={o} canFix={operator} act={act} onDeploy={() => setWizard(true)} onOpen={openRunnerJob} />
-        <Pipelines o={o} canFix={operator} act={act} onOpen={(project, job) => setOpen({ project, job })} onRun={setRunFor} />
+        <Pipelines o={o} canFix={operator} act={act} onOpen={(project, job) => setOpen({ project, job })} onRun={setRunFor} onSetupCi={setCiFor} />
       </>}
       {open && o && <JobDrawer project={open.project} job={open.job} onClose={() => setOpen(null)} canFix={operator} actionsAllowed={o.actionsAllowed} act={act} />}
+      {ciFor && <SetupCiDialog project={ciFor} onClose={() => setCiFor(null)} act={act} />}
       {runFor && <RunDialog project={runFor} onClose={() => setRunFor(null)} act={act} />}
       {wizard && <DeployWizard onClose={() => setWizard(false)} onDone={() => void load()} overview={o} act={act} />}
     </div>

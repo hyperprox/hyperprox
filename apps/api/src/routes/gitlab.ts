@@ -9,6 +9,7 @@
 //    GET  /overview              hero numbers, runners placed on nodes with live load, pipelines per project
 //    GET  /jobs/:project/:job    one job: log tail (secrets masked) and the screenshots among its artifacts
 //    GET  /branches/:project     the branches a pipeline can be run on
+//    GET  /ci-proposal/:project  the pipeline "Set up CI" would add (stack found, plain words, YAML); nothing is written
 //    GET  /artifact              one screenshot, proxied (the token stays here)
 //    POST /actions               retry, cancel, clear stuck, pause or resume a runner, set a runner's labels, run a pipeline; only when "actions" is on
 //    GET  /deploy/options        nodes with free capacity and a suggested runner size, home and each remote cluster (with why not)
@@ -20,6 +21,7 @@ import { auditOrThrow } from '../lib/audit'
 import { hasRole } from '../lib/roles'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { imageType } from '../lib/plugin-host'
+import { readProposal } from '../lib/gitlab/ci-setup'
 import { realConnection, type Connection } from '../lib/gitlab/client'
 import { readClusters } from '../lib/gitlab/cluster'
 import { GitlabRefusal, MAX_ARCHIVE, readJobDetail, readOverview, runAction, safeArtifactPath, type ClusterReading } from '../lib/gitlab/service'
@@ -97,6 +99,14 @@ export function buildGitlabRoutes(deps: GitlabRouteDeps = {}): FastifyPluginAsyn
         const names = (Array.isArray(raw) ? raw : []).map((b: any) => String(b?.name ?? '')).filter(n => /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,199}$/.test(n))
         return { success: true, data: { branches: names, default: (Array.isArray(raw) ? raw : []).find((b: any) => b?.default)?.name ?? names[0] ?? null } }
       } catch (e) { return fail(reply, e) }
+    })
+
+    fastify.get<{ Params: { project: string } }>('/ci-proposal/:project', async (req, reply) => {
+      if (!who(req, reply, 'operator')) return
+      const project = num(req.params.project)
+      if (!project) return sendRefusal(reply, 400, 'bad_request', 'Name a project.')
+      const c = await connect(reply); if (!c) return
+      try { return { success: true, data: await readProposal(c.client, project) } } catch (e) { return fail(reply, e) }
     })
 
     fastify.get<{ Querystring: { project?: string; job?: string; path?: string } }>('/artifact', async (req, reply) => {
