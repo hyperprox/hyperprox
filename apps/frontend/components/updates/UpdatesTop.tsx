@@ -69,13 +69,13 @@ export function StatusTop({ eyebrow, tag, headline, sub, auto, last, held, notic
 }
 
 /** The slim bar while a run is live. The raw output is under "Show output". */
-export function RunBar({ bar, canStop, stopping, onStopAfter, output }: { bar: RunBarModel; canStop: boolean; stopping: boolean; onStopAfter: () => void; output: ReactNode }) {
+export function RunBar({ bar, canStop, stopping, onCancel, output }: { bar: RunBarModel; canStop: boolean; stopping: boolean; onCancel: () => void; output: ReactNode }) {
   const pct = bar.total ? Math.round((bar.done / bar.total) * 100) : 0
   return (
     <section aria-label="Update progress" className="space-y-2 rounded-xl border p-3" style={{ background: 'var(--surface-raised)', borderColor: 'var(--accent)' }}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p className="min-w-0 flex-1 basis-60 text-sm font-semibold" style={{ color: 'var(--text-bright)', overflowWrap: 'anywhere' }} role="status">{bar.text}</p>
-        {canStop && <Btn small onClick={onStopAfter} disabled={stopping}>{stopping ? 'Stopping after this machine…' : 'Stop after this machine'}</Btn>}
+        {canStop && <Btn small kind="danger" onClick={onCancel} disabled={stopping}>{stopping ? 'Cancelling…' : 'Cancel run'}</Btn>}
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--border-dim)' }} aria-hidden>
         <div className="h-full rounded-full" style={{ width: `${pct}%`, background: 'var(--accent)', transition: 'width 300ms' }} />

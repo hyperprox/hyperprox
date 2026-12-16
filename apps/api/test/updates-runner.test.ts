@@ -369,6 +369,22 @@ test('a listGuests failure while waiting for the restarted guest is retried on t
   assert.equal(thrown, 2, 'the failures happened and were waited out')
 })
 
+test('a stopped HA guest that HA starts on another node for its update is found there, then shut down again', async () => {
+  const fake = new FakeCluster({
+    nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [] })],
+    guests: [guest(302, 'node-a', { running: false, pending: [pkg('curl', '8.1-2')] })],
+  })
+  fake.haSids = ['ct:302']
+  fake.haServices = [{ sid: 'ct:302', node: 'node-a', state: 'stopped' }]
+  fake.inject = (_w, c) => { if (/ha-manager set 'ct:302' --state started/.test(c)) fake.guests[0].node = 'node-b'; return undefined }
+  const { runner, store } = setup(fake, POLICY.replace('  exclude: [110]\n', '  exclude: [110]\n  "302": { update_while_stopped: true }\n'))
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  const steps = await store.getSteps(job.id)
+  const apt = steps.find(x => x.target === '302' && x.action === 'apt')!
+  assert.equal(apt.status, 'ok', apt.reason ?? '')
+  assert.equal(fake.guests[0].running, false, 'shut down again')
+})
+
 test('cancel while running stops after the current step', async () => {
   const fake = cluster()
   const { runner, store } = setup(fake)

@@ -108,6 +108,7 @@ export default function UpdatesPage() {
   const [choosing, setChoosing] = useState(false)
   const [pickedKeys, setPickedKeys] = useState<Set<string>>(new Set())
   const [stopping, setStopping] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
   // One source of truth: the numbers on top and the rows below are both worked out from this one inventory. The server
   // replaces a machine's row the moment it has read it again (after a check, after each guest a run finishes, after a cancel)
   // and pushes it here, so nothing on the page is ever older than the rest of it.
@@ -560,7 +561,7 @@ export default function UpdatesPage() {
   const retryMachine = (m: Machine) => void confirmAndStart(idsFor(new Set([m.key])))
   const runPicked = () => void confirmAndStart(idsFor(pickedKeys))
   const togglePicked = (key: string) => setPickedKeys(p => { const n = new Set(p); if (n.has(key)) n.delete(key); else n.add(key); return n })
-  const stopAfter = async () => { setStopping(true); await jobAction('cancel') }
+  const cancelRun = async () => { setConfirmStop(false); setStopping(true); await jobAction('cancel') }
   const openRestartAll = async () => {
     setNotice(null)
     const r = await apiJson<UpdatesRestartPlan>('/api/updates/reboots/plan')
@@ -714,14 +715,14 @@ export default function UpdatesPage() {
                       onConfirm={() => jobAction('confirm')} onCancel={() => jobAction('cancel')} onResume={() => jobAction('resume')}
                       onRollback={setRollback} />
           ) : (
-            <RunBar bar={bar} canStop={active.status === 'running'} stopping={stopping} onStopAfter={() => void stopAfter()}
+            <RunBar bar={bar} canStop={active.status === 'running'} stopping={stopping || !!active.cancelling} onCancel={() => setConfirmStop(true)}
                     output={<><LogTail lines={logs} steps={active.steps} selected={null} onClear={() => undefined} /><div className="mt-2"><StepList steps={active.steps} onRollback={undefined} /></div></>} />
           )}
         </>
       )}
       {after && (
         <AfterRunCard after={after} remaining={after.left} canContinue={!jobActive && !busy && !!tree && !!policy?.loaded} onContinue={continueRemaining}
-          lead={lastJob?.status === 'cancelled' ? 'Stopped.' : lastJob?.status === 'failed' ? 'It stopped on a problem.' : undefined} />
+          lead={lastJob?.status === 'cancelled' ? 'Cancelled.' : lastJob?.status === 'failed' ? 'It stopped on a problem.' : undefined} />
       )}
       <RestartCard machines={restarts} reboots={reboots} canAct={canReboot} windowText={reboots?.available ? windowText(reboots.settings.window) : null}
         onRestartNode={m => m.node_ && void openReboot(m.node_)} onRestartGuest={m => m.vmid !== undefined && void rebootGuest(m.vmid)}
@@ -847,6 +848,19 @@ export default function UpdatesPage() {
           <div className="flex justify-end gap-2">
             <Btn kind="primary" onClick={() => void runRestartAll()} disabled={!restartPlan.nodes.length && !restartPlan.guests.length}>{restartWhen === 'now' ? 'Restart now' : 'Restart in the quiet window'}</Btn>
             <Btn onClick={() => setRestartPlan(null)}>Cancel</Btn>
+          </div>
+        </ConfirmDialog>
+      )}
+
+      {confirmStop && active && (
+        <ConfirmDialog title="Cancel this run?" onClose={() => setConfirmStop(false)}>
+          <p className="text-sm" style={{ color: 'var(--text-soft)' }}>
+            It finishes the step it is on first, and never stops in the middle of a package install, a restart or a guest move.
+            Everything after that is skipped (cancelled). Nothing already done is rolled back.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Btn kind="danger" onClick={() => void cancelRun()}>Cancel the run</Btn>
+            <Btn onClick={() => setConfirmStop(false)}>Keep running</Btn>
           </div>
         </ConfirmDialog>
       )}

@@ -250,7 +250,7 @@ export interface RunBar {
 }
 
 /** The slim bar over the list while a run is live. */
-export function runBar(job: Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason'> | null, names: (key: string) => string): RunBar | null {
+export function runBar(job: Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason' | 'cancelling'> | null, names: (key: string) => string): RunBar | null {
   if (!job) return null
   const rows = runRows(job as Pick<UpdatesJob, 'steps' | 'report'>)
   const total = rows.size
@@ -262,6 +262,8 @@ export function runBar(job: Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason'>
   if (pre && !total) return { text: pre.action === 'refresh' ? 'Refreshing package lists…' : 'Checking the cluster is ready…', done: 0, total: 0, failed }
   if (pre?.action === 'refresh') return { text: 'Refreshing package lists…', done: 0, total, failed }
   const now = [...rows.entries()].find(([, r]) => r.state === 'running')
+  // Cancel pressed: said at once and kept live until the step in progress is over and the run stops.
+  if (job.cancelling) return { text: `Cancelling… finishing ${now ? names(now[0]) : 'the step in progress'} first`, done, total, failed }
   const where = now ? ` · ${names(now[0])}: ${(now[1] as { step: string }).step}` : ''
   return { text: total ? `Updating ${Math.min(done + (now ? 1 : 0), total)} of ${total}${where}` : 'Starting…', done, total, failed }
 }
