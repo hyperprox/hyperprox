@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Nightly fresh-install test, run by the `fresh-install` CI job.
 # Makes a throwaway container through the Proxmox API, runs the public installer in it with no questions, checks
-# the API /health and the login page, then destroys the container (always, even on failure).
+# the API /health and the login page, then destroys the container (always: success, failure, timeout; only one it created, and
+# stale ones of its own older than 2 h are swept at the start).
 #
 # Needs CI variables (masked/protected): PVE_API_URL (https://host:8006), PVE_TOKEN_ID ("user@realm!id"), PVE_TOKEN_SECRET (masked),
 # PVE_NODE, PVE_STORAGE (rootdir storage), PVE_TEMPLATE (e.g. "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"),
@@ -31,27 +32,69 @@ wait_task() { # UPID
   return 1
 }
 
+# Everything this job creates carries MARK and a unique UNIQ in its description, and the ID it created is recorded in
+# STATE. Nothing is ever destroyed unless its description holds this job's UNIQ (cleanup) or MARK plus an age over
+# two hours and it sits in the CI pool (sweep), so a container someone else owns is never touched.
+MARK="hpx-ci-fresh-install"
+UNIQ="${CI_PIPELINE_ID:-local}-${CI_JOB_ID:-$$}"
+STATE="${FRESH_INSTALL_STATE:-.fresh-install-state}"
+STALE_AFTER="${FRESH_INSTALL_STALE_AFTER:-7200}"
+CREATED=0
+
+desc_of() { api "${API}/lxc/${1}/config" 2>/dev/null | jq -r '.data.description // empty'; }
+
+destroy_ct() { # VMID  (caller has already checked ownership)
+  local r
+  r="$(api -X POST "${API}/lxc/${1}/status/stop" 2>/dev/null)" && [[ -n "$r" ]] && wait_task "$(jq -r .data <<<"$r")" || true
+  r="$(api -X DELETE "${API}/lxc/${1}?purge=1&destroy-unreferenced-disks=1" 2>/dev/null)" || { echo "could not destroy ${1}" >&2; return 1; }
+  [[ -n "$r" ]] && wait_task "$(jq -r .data <<<"$r")" || true
+  echo "container ${1} destroyed"
+}
+
+# Destroy the container recorded in STATE, only if its description still names this job.
+cleanup_recorded() { # [UNIQ]
+  local id u d
+  [[ -s "$STATE" ]] || return 0
+  read -r id u <"$STATE" || true
+  [[ "$id" =~ ^[0-9]+$ ]] || return 0
+  d="$(desc_of "$id")"
+  if [[ "$d" == *"${MARK}"* && "$d" == *"uniq=${1:-$u} "* ]]; then destroy_ct "$id" && rm -f "$STATE"; fi
+}
+
+# Destroy leftovers of earlier runs: in the CI pool, named hpx-ci-install, marked, and older than STALE_AFTER.
+sweep_stale() {
+  local now id d c; now="$(date +%s)"
+  for id in $(api "${API%/nodes/*}/pools/${PVE_POOL}" 2>/dev/null | jq -r '.data.members[]?|select(.type=="lxc")|.vmid'); do
+    d="$(desc_of "$id")"
+    [[ "$d" == *"${MARK}"* ]] || continue
+    c="$(sed -n 's/.*created=\([0-9][0-9]*\).*/\1/p' <<<"$d" | head -1)"
+    [[ -n "$c" ]] || continue
+    if (( now - c > STALE_AFTER )); then echo "sweeping stale container ${id}"; destroy_ct "$id" || true; fi
+  done
+}
+
 cleanup() {
   local rc=$?
   set +e
-  # Refuse to touch anything that is not in the CI pool.
-  if api "${API}/lxc/${VMID}/config" >/dev/null 2>&1; then
-    api -X POST "${API}/lxc/${VMID}/status/stop" >/dev/null 2>&1; sleep 5
-    local r; r="$(api -X DELETE "${API}/lxc/${VMID}?purge=1&destroy-unreferenced-disks=1")"
-    [[ -n "$r" ]] && wait_task "$(jq -r .data <<<"$r")"
-    echo "container ${VMID} destroyed"
-  fi
+  [[ "$CREATED" == 1 ]] && cleanup_recorded "$UNIQ"
   rm -rf "$KEY_DIR"
   exit $rc
 }
-trap cleanup EXIT
 
+# `ci-fresh-install.sh cleanup` is the job's after_script: it runs even after a timeout or a cancel.
+if [[ "${1:-}" == cleanup ]]; then cleanup_recorded || true; rm -rf "$KEY_DIR"; exit 0; fi
+
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+
+sweep_stale
 if api "${API}/lxc/${VMID}/config" >/dev/null 2>&1; then echo "ID ${VMID} already exists; refusing" >&2; exit 1; fi
 
 ssh-keygen -q -t ed25519 -N '' -f "${KEY_DIR}/k"
 PUB="$(cat "${KEY_DIR}/k.pub")"
 
 echo "creating container ${VMID}"
+echo "${VMID} ${UNIQ}" >"$STATE"; CREATED=1
 r="$(api -X POST "${API}/lxc" \
   --data-urlencode "vmid=${VMID}" --data-urlencode "hostname=hpx-ci-install" \
   --data-urlencode "ostemplate=${PVE_TEMPLATE}" --data-urlencode "storage=${PVE_STORAGE}" \
@@ -59,7 +102,7 @@ r="$(api -X POST "${API}/lxc" \
   --data-urlencode "net0=name=eth0,bridge=${BRIDGE},ip=dhcp" \
   --data-urlencode "features=nesting=1" --data-urlencode "unprivileged=1" \
   --data-urlencode "pool=${PVE_POOL}" --data-urlencode "ssh-public-keys=${PUB}" --data-urlencode "start=1" \
-  --data-urlencode "description=HyperProx CI fresh-install test (pipeline ${CI_PIPELINE_ID:-local}); destroyed by the job")"
+  --data-urlencode "description=HyperProx CI fresh-install test ${MARK} uniq=${UNIQ} created=$(date +%s) ; destroyed by the job")"
 wait_task "$(jq -r .data <<<"$r")"
 
 echo "waiting for an address"
