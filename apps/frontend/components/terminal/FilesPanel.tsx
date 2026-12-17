@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { askConfirm, confirmAsked, CONFIRM_HEADER } from '@/lib/confirm-bus'
 import { failureText } from '@/lib/api'
 import { styles } from '@/components/visual/kit'
-import { crumbs, downloadUrl, filterRows, humanSize, joinPath, parentOf, percent, when, type FileRow, type Transfer } from '@/lib/deck/files'
+import { collectDropped, dirsToMake, progressText, crumbs, downloadUrl, filterRows, humanSize, joinPath, parentOf, percent, when, type FileRow, type Picked, type Transfer } from '@/lib/deck/files'
 
 const ACCENT = 'var(--accent)'
 const base = (id: string) => `/api/terminal/sftp/${encodeURIComponent(id)}`
@@ -28,9 +28,16 @@ function Icon({ kind }: { kind: FileRow['kind'] }) {
     : <svg {...common} style={{ color: 'var(--text-dim)' }}><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" strokeLinejoin="round" /></svg>
 }
 
-export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
+export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, incoming, onIncomingTaken }: {
   hostId: string; hostName: string; initialPath?: string; onPath: (p: string) => void; onClose: () => void
+  /** Files dropped on the terminal: held until the person has seen where they will go. */
+  incoming?: { id: number; picked: Promise<Picked[]>; dir?: string } | null
+  /** Called once the dropped files have been taken, so reopening the panel does not ask again. */
+  onIncomingTaken?: () => void
 }) {
+  const [overFolder, setOverFolder] = useState<string | null>(null)
+  const [pending, setPending] = useState<{ picked: Picked[]; dir: string; shellDir: boolean } | null>(null)
+  const [, setTick] = useState(0)
   const [list, setList] = useState<Listing | null>(null)
   const [loading, setLoading] = useState(true)
   const [problem, setProblem] = useState<Problem | null>(null)
@@ -119,7 +126,7 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
       try { body = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
       if (xhr.status === 200 && body.success) { patchT(id, { state: 'done', sent: file.size }); if (current.current === dir) void load(dir); return }
       // The name is taken: ask to replace it. The server then asks for the page's confirmation of that exact replace.
-      if (xhr.status === 409 && body.code === 'exists') { patchT(id, { state: 'sending', sent: 0, error: undefined }); return send(id, file, dir, true) }
+      if (xhr.status === 409 && body.code === 'exists') { patchT(id, { state: 'sending', sent: 0, error: undefined, startedAt: Date.now() }); return send(id, file, dir, true) }
       const ask = confirmAsked(xhr.status, body)
       if (ask) {
         if (await askConfirm({ summary: ask.summary })) { patchT(id, { state: 'sending', sent: 0, error: undefined }); return send(id, file, dir, true, ask.token) }
@@ -136,20 +143,41 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
   useEffect(() => {
     const running = transfers.filter(t => t.state === 'sending').length
     const next = transfers.filter(t => t.state === 'queued').slice(0, Math.max(0, MAX_PARALLEL - running))
-    for (const t of next) { const f = files.current.get(t.id); if (f) { patchT(t.id, { state: 'sending' }); send(t.id, f, t.dir, false) } }
+    for (const t of next) { const f = files.current.get(t.id); if (f) { patchT(t.id, { state: 'sending', startedAt: Date.now() }); send(t.id, f, t.dir, false) } }
   }, [transfers, send])
 
-  const enqueue = (list: FileList | File[]) => {
-    const dir = current.current
+  // Files (and folders, with their insides) go to `dir`; the folders inside a dropped folder are made first.
+  const enqueue = async (input: FileList | File[] | Picked[], into?: string) => {
+    const dir = into ?? current.current
     if (!dir) return
+    const picked: Picked[] = Array.from(input as any).map((x: any) => ('file' in x && 'rel' in x ? x : { file: x as File, rel: '' }))
+    for (const rel of dirsToMake(picked)) {
+      const r = await post('mkdir', { path: joinPath(dir, rel) })
+      if (!r.success && !/exists|could not do that/i.test(r.error ?? '')) { setNotice(r.error ?? `The folder ${rel} could not be made.`); return }
+    }
     const added: Transfer[] = []
-    for (const f of Array.from(list)) {
+    for (const { file, rel } of picked) {
       const id = ++seq.current
-      files.current.set(id, f)
-      added.push({ id, name: f.name, dir, size: f.size, sent: 0, state: 'queued' })
+      files.current.set(id, file)
+      added.push({ id, name: rel ? `${rel}/${file.name}` : file.name, dir: rel ? joinPath(dir, rel) : dir, size: file.size, sent: 0, state: 'queued' })
     }
     setTransfers(prev => [...prev, ...added])
   }
+  const dropOn = (e: React.DragEvent, into?: string) => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault(); e.stopPropagation(); dragDepth.current = 0; setDragging(false); setOverFolder(null)
+    void collectDropped(e.dataTransfer).then(p => { if (p.length) void enqueue(p, into) })
+  }
+  // Files dropped on the terminal arrive here: show the target and wait for a yes.
+  useEffect(() => {
+    if (!incoming) return
+    let live = true
+    void incoming.picked.then(p => { if (!live) return; onIncomingTaken?.(); if (p.length) setPending({ picked: p, dir: incoming.dir ?? current.current, shellDir: !!incoming.dir }) })
+    return () => { live = false }
+  }, [incoming?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The transfer speed moves while a file is sending.
+  const sendingNow = transfers.some(t => t.state === 'sending')
+  useEffect(() => { if (!sendingNow) return; const t = setInterval(() => setTick(n => n + 1), 700); return () => clearInterval(t) }, [sendingNow])
   const cancel = (id: number) => { const x = xhrs.current.get(id); if (x) x.abort(); else patchT(id, { state: 'cancelled', error: 'Cancelled.' }) }
   const retry = (t: Transfer) => { patchT(t.id, { state: 'queued', sent: 0, error: undefined }) }
   const clearDone = () => setTransfers(prev => prev.filter(t => t.state === 'queued' || t.state === 'sending'))
@@ -177,7 +205,7 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
       onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) { dragDepth.current++; setDragging(true) } }}
       onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false) }}
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
-      onDrop={e => { e.preventDefault(); dragDepth.current = 0; setDragging(false); if (e.dataTransfer.files.length) enqueue(e.dataTransfer.files) }}>
+      onDrop={e => dropOn(e)}>
       <div className="flex flex-shrink-0 items-center gap-1 border-b px-2 py-1.5" style={{ borderColor: 'var(--border)' }}>
         <span className="font-display text-[12px] font-semibold uppercase" style={{ letterSpacing: '.14em', color: 'var(--text-muted)' }}>Files</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{hostName}</span>
@@ -210,11 +238,28 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
 
       <div className="flex flex-shrink-0 items-center gap-1 border-b px-2 py-1.5" style={{ borderColor: 'var(--border)' }}>
         <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => fileInput.current?.click()} disabled={!list}>Upload</button>
-        <input ref={fileInput} type="file" multiple hidden onChange={e => { if (e.target.files?.length) enqueue(e.target.files); e.target.value = '' }} />
+        <input ref={fileInput} type="file" multiple hidden onChange={e => { if (e.target.files?.length) void enqueue(e.target.files); e.target.value = '' }} />
         <button className={styles.btn} onClick={() => setMaking('')} disabled={!list}>New folder</button>
         <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter" aria-label="Filter this folder" spellCheck={false}
           className="ml-auto w-20 min-w-0 flex-1 rounded border bg-transparent px-1.5 py-1 font-mono text-[11.5px] outline-none focus:border-[var(--accent)]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
       </div>
+
+      <div data-dropzone className="mx-2 my-1.5 flex flex-shrink-0 items-center gap-2 rounded border border-dashed px-2.5 py-1.5 text-[11.5px] transition-colors"
+        style={dragging ? { borderColor: ACCENT, background: 'color-mix(in srgb, var(--accent) 12%, transparent)', color: ACCENT } : { borderColor: 'var(--border-strong)', color: 'var(--text-dim)' }}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden><path d="M8 11V2.5M4.5 6L8 2.5 11.5 6M2.5 10.5v2a1 1 0 001 1h9a1 1 0 001-1v-2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <span className="min-w-0 flex-1 truncate">{dragging ? `Release to upload to ${overFolder ? joinPath(here, overFolder) : here}` : <>Drop files to upload <span className="font-mono">to {here || '…'}</span> · or drag onto a folder</>}</span>
+      </div>
+
+      {pending && (
+        <div role="alertdialog" aria-label="Upload dropped files" className="flex-shrink-0 border-b px-3 py-2 text-[12.5px]" style={{ borderColor: 'var(--border)', background: 'var(--surface-notice)', color: 'var(--text-soft)' }}>
+          Upload {pending.picked.length} file{pending.picked.length === 1 ? '' : 's'} ({humanSize(pending.picked.reduce((n, p) => n + p.file.size, 0))}) to <span className="font-mono" style={{ color: 'var(--text)' }}>{pending.dir}</span>
+          {pending.shellDir ? ' (where the shell is)' : ' (the folder open here; the shell did not say where it is)'}?
+          <div className="mt-1.5 flex gap-2">
+            <button className={`${styles.btn} ${styles.btnPri}`} autoFocus onClick={() => { const p = pending; setPending(null); void enqueue(p.picked, p.dir) }}>Upload</button>
+            <button className={styles.btn} onClick={() => setPending(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div role="status" className="flex flex-shrink-0 items-center gap-2 border-b px-2.5 py-1.5 text-[12px]" style={{ borderColor: 'var(--border)', background: 'var(--surface-notice)', color: 'var(--text-soft)' }}>
@@ -250,7 +295,13 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
           </p>
         )}
         {rows.map(r => (
-          <div key={r.name} data-row role="listitem" className="group relative flex items-center" style={sel === r.name ? { background: 'color-mix(in srgb, var(--accent) 9%, transparent)' } : undefined}>
+          <div key={r.name} data-row role="listitem" className="group relative flex items-center"
+            draggable={r.kind === 'file'}
+            onDragStart={e => { if (r.kind === 'file') e.dataTransfer.setData('DownloadURL', `application/octet-stream:${r.name}:${window.location.origin}${downloadUrl(hostId, joinPath(here, r.name))}`) }}
+            onDragOver={e => { if (r.kind === 'dir' && e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); setOverFolder(r.name) } }}
+            onDragLeave={() => { if (overFolder === r.name) setOverFolder(null) }}
+            onDrop={e => { if (r.kind === 'dir') dropOn(e, joinPath(here, r.name)) }}
+            style={overFolder === r.name ? { background: 'color-mix(in srgb, var(--accent) 18%, transparent)', outline: `1px dashed ${ACCENT}`, outlineOffset: -1 } : sel === r.name ? { background: 'color-mix(in srgb, var(--accent) 9%, transparent)' } : undefined}>
             {renaming?.name === r.name ? (
               <div className="flex w-full items-center gap-2 px-3 py-1.5"><Icon kind={r.kind} />
                 <input autoFocus value={renaming.text} onChange={e => setRenaming({ name: r.name, text: e.target.value })} aria-label={`New name for ${r.name}`}
@@ -261,7 +312,7 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
             ) : (
               <>
                 <button data-open onClick={() => setSel(r.name)} onDoubleClick={() => open(r)} onKeyDown={e => onKey(e, r)}
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left focus-visible:bg-hover focus-visible:outline-none" title={`${r.name}   (Enter ${r.kind === 'dir' ? 'opens' : 'downloads'}, F2 renames, Delete deletes)`}>
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left focus-visible:bg-hover focus-visible:outline-none" title={`${r.name}   (Enter ${r.kind === 'dir' ? 'opens' : 'downloads'}, F2 renames, Delete deletes${r.kind === 'file' ? '; drag to your desktop to download in Chrome or Edge' : '; drop files on it to upload into it'})`}>
                   <Icon kind={r.kind} />
                   <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]" style={{ color: 'var(--text)' }}>{r.name}</span>
                   <span className="flex-shrink-0 font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{r.kind === 'dir' ? when(r.mtime) : `${humanSize(r.size)} · ${when(r.mtime)}`}</span>
@@ -278,9 +329,9 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
       </div>
 
       {transfers.length > 0 && (
-        <div className="max-h-[38%] flex-shrink-0 overflow-y-auto border-t" style={{ borderColor: 'var(--border-strong)' }} aria-label="Transfers">
+        <div className="max-h-[38%] flex-shrink-0 overflow-y-auto border-t pb-14 md:pb-0" style={{ borderColor: 'var(--border-strong)' }} aria-label="Transfers">
           <div className="flex items-center px-3 py-1 font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>
-            {active ? `${active} sending` : 'Transfers'}
+            {active ? `${transfers.filter(t => t.state === 'sending').length} sending${transfers.some(t => t.state === 'queued') ? ` · ${transfers.filter(t => t.state === 'queued').length} waiting` : ''}` : 'Transfers'}
             <button className="ml-auto hover:underline" onClick={clearDone} style={{ color: 'var(--text-dim)' }}>Clear finished</button>
           </div>
           {transfers.map(t => (
@@ -288,11 +339,12 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
               <div className="flex items-center gap-2 text-[12px]">
                 <span className="min-w-0 flex-1 truncate font-mono" style={{ color: t.state === 'failed' ? 'var(--crit)' : 'var(--text)' }}>{t.name}</span>
                 <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>
-                  {t.state === 'done' ? 'done' : t.state === 'queued' ? 'waiting' : t.state === 'sending' ? `${percent(t)}% of ${humanSize(t.size)}` : t.state}
+                  {t.state === 'done' ? 'done' : t.state === 'queued' ? 'waiting' : t.state === 'sending' ? `${percent(t)}%` : t.state}
                 </span>
                 {(t.state === 'queued' || t.state === 'sending') && <button onClick={() => cancel(t.id)} aria-label={`Cancel ${t.name}`} style={{ color: 'var(--text-dim)' }}>×</button>}
                 {(t.state === 'failed' || t.state === 'cancelled') && <button onClick={() => retry(t)} className="text-[11px] underline" style={{ color: ACCENT }}>Retry</button>}
               </div>
+              {t.state === 'sending' && <p className="font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{progressText(t, t.startedAt)}</p>}
               {(t.state === 'sending' || t.state === 'queued' || t.state === 'done') && (
                 <div role="progressbar" aria-valuenow={percent(t)} aria-valuemin={0} aria-valuemax={100} aria-label={`Uploading ${t.name}`} className="mt-1 h-1 overflow-hidden rounded" style={{ background: 'var(--surface-hi)' }}>
                   <div className="h-full" style={{ width: `${percent(t)}%`, background: t.state === 'done' ? 'var(--good)' : ACCENT, transition: 'width .15s' }} />
@@ -305,9 +357,10 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
       )}
 
       {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4 text-center" style={{ background: 'color-mix(in srgb, var(--ground) 82%, transparent)', outline: `2px dashed ${ACCENT}`, outlineOffset: -6 }}>
-          <div><p className="font-display text-[18px] font-semibold uppercase" style={{ color: ACCENT, letterSpacing: '.08em' }}>Drop to upload</p>
-            <p className="mt-1 font-mono text-[11.5px]" style={{ color: 'var(--text-soft)' }}>to {here}</p></div>
+        // A frame, not a veil: the folder rows stay visible so a drop can aim at one.
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-end justify-center p-3" style={{ outline: `2px dashed ${ACCENT}`, outlineOffset: -4 }}>
+          <p className="max-w-full truncate rounded px-2.5 py-1 font-mono text-[11.5px] shadow" style={{ background: ACCENT, color: 'var(--ground)' }}>
+            Drop to upload to {overFolder ? joinPath(here, overFolder) : here}</p>
         </div>
       )}
     </aside>

@@ -20,6 +20,7 @@ import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
 import { alpha } from '@/lib/theme'
 import { styles } from '@/components/visual/kit'
+import { collectDropped, ctrlOf, type Picked } from '@/lib/deck/files'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
@@ -185,7 +186,17 @@ export default function TerminalPage() {
   const [sidePanel, setSidePanel] = useState<'files' | 'snippets' | null>(null)
   const filesOpen = sidePanel === 'files'
   const setFilesOpen = (f: boolean | ((v: boolean) => boolean)) => setSidePanel(cur => ((typeof f === 'function' ? f(cur === 'files') : f) ? 'files' : cur === 'files' ? null : cur))
-  const sends = useRef<Record<string, (text: string, enter: boolean) => void>>({})
+  const sends = useRef<Record<string, (text: string, enter: boolean, raw?: boolean) => void>>({})
+  // Broadcast: what is typed in the active pane also goes to the other panes on screen. Off by default, and amber while on.
+  const [broadcast, setBroadcast] = useState(false)
+  const [ctrlArmed, setCtrlArmed] = useState(false)
+  const ctrlRef = useRef(false); ctrlRef.current = ctrlArmed
+  const [coarse, setCoarse] = useState(false)
+  useEffect(() => { const m = window.matchMedia('(pointer: coarse)'); const f = () => setCoarse(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, [])
+  // Files dropped on a pane, and the folder each shell last reported (OSC 7).
+  const [incoming, setIncoming] = useState<{ id: number; picked: Promise<Picked[]>; dir?: string } | null>(null)
+  const [paneDrag, setPaneDrag] = useState<string | null>(null)
+  const cwds = useRef<Record<string, string>>({})
   const [hostSettings, setHostSettings] = useState<{ id: string; data: HostSettings } | null>(null)
   const filePaths = useRef<Record<string, string>>({})
 
@@ -701,7 +712,15 @@ export default function TerminalPage() {
             </svg>
                       </button>
 
-          <div className="ml-auto flex flex-shrink-0 items-center px-3 font-mono text-[10px]" style={{ color: 'var(--text-faint)' }}>
+          {sessions.length > 1 && (
+            <button onClick={() => setBroadcast(v => !v)} aria-pressed={broadcast} disabled={narrow || view === 'tabs'}
+              title={narrow || view === 'tabs' ? 'Broadcast types into several panes at once: switch to side-by-side, rows or grid first' : 'Type into every pane on screen at once'}
+              className="ml-auto mr-2 flex flex-shrink-0 items-center gap-1.5 self-center rounded border px-2 py-0.5 font-mono text-[10.5px] disabled:opacity-40"
+              style={broadcast ? { borderColor: 'var(--warn)', color: 'var(--warn)', background: 'color-mix(in srgb, var(--warn) 10%, transparent)' } : { borderColor: 'var(--border-strong)', color: 'var(--text-dim)' }}>
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: broadcast ? 'var(--warn)' : 'var(--text-faint)' }} />Broadcast {broadcast ? 'on' : 'off'}
+            </button>
+          )}
+          <div className={`${sessions.length > 1 ? '' : 'ml-auto '}flex flex-shrink-0 items-center px-3 font-mono text-[10px]`} style={{ color: 'var(--text-faint)' }}>
             {loading ? 'loading…' : `${hosts.length} hosts · ${sessions.length} open`}
           </div>
         </div>
@@ -915,10 +934,18 @@ export default function TerminalPage() {
             <div
               key={sess.key}
               onClick={() => setActiveKey(sess.key)}
+              onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); if (paneDrag !== sess.key) setPaneDrag(sess.key) } }}
+              onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPaneDrag(null) }}
+              onDrop={e => {
+                if (!e.dataTransfer.types.includes('Files') || sess.host.source === 'remote') return
+                e.preventDefault(); setPaneDrag(null); setActiveKey(sess.key)
+                setIncoming({ id: Date.now(), picked: collectDropped(e.dataTransfer), dir: cwds.current[sess.key] })
+                setSidePanel('files')
+              }}
               className={(narrow || view === 'tabs') ? 'absolute inset-0 flex-col' : 'flex min-h-0 min-w-0 flex-col overflow-hidden'}
               style={{
                 display: (!narrow && view !== 'tabs') || sess.key === activeKey ? 'flex' : 'none',
-                outline: !narrow && view !== 'tabs' && sess.key === activeKey ? `1px solid ${alpha(ACCENT, 25)}` : 'none',
+                outline: broadcast && !narrow && view !== 'tabs' ? '2px solid var(--warn)' : paneDrag === sess.key ? `2px dashed ${ACCENT}` : !narrow && view !== 'tabs' && sess.key === activeKey ? `1px solid ${alpha(ACCENT, 25)}` : 'none',
                 outlineOffset: -1,
               }}
             >
@@ -950,6 +977,13 @@ export default function TerminalPage() {
                 appearance={appearance}
                 onAppearance={changeAppearance}
                 focused={sess.key === activeKey && !detailsEntry}
+                onCwd={p => { cwds.current[sess.key] = p }}
+                onInput={d => {
+                  const out = ctrlRef.current ? ctrlOf(d) : d
+                  if (ctrlRef.current) setCtrlArmed(false)
+                  if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(out, false, true)
+                  return out
+                }}
                 registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
@@ -1010,13 +1044,25 @@ export default function TerminalPage() {
             </div>
           )}
         </div>
+              {(narrow || coarse) && active && !detailsEntry && (
+          <div role="toolbar" aria-label="Keys" className="flex flex-shrink-0 items-center gap-1 overflow-x-auto border-t py-1.5 pl-2 pr-16 md:pr-2" style={{ borderColor: BORDER, background: 'var(--surface-raised)' }}>
+            {([['Esc', '\x1b'], ['Tab', '\t']] as const).map(([l, k]) => (
+              <button key={l} onMouseDown={e => e.preventDefault()} onClick={() => sends.current[active.key]?.(k, false, true)} className={`${styles.btn} !h-9 !min-w-[2.75rem] flex-shrink-0`}>{l}</button>
+            ))}
+            <button onMouseDown={e => e.preventDefault()} onClick={() => setCtrlArmed(v => !v)} aria-pressed={ctrlArmed} title="Ctrl: the next key you type is sent as Ctrl+key"
+              className={`${styles.btn} !h-9 !min-w-[2.75rem] flex-shrink-0`} style={ctrlArmed ? { color: ACCENT, borderColor: ACCENT } : undefined}>Ctrl</button>
+            {([['\u2190', '\x1b[D'], ['\u2191', '\x1b[A'], ['\u2193', '\x1b[B'], ['\u2192', '\x1b[C'], ['|', '|'], ['/', '/'], ['~', '~'], ['-', '-']] as const).map(([l, k]) => (
+              <button key={l} onMouseDown={e => e.preventDefault()} onClick={() => sends.current[active.key]?.(k, false, true)} aria-label={l === '|' ? 'pipe' : l} className={`${styles.btn} !h-9 !min-w-[2.5rem] flex-shrink-0`}>{l}</button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* ---- Files (SFTP) ---------------------------------------------------- */}
       {filesOpen && active && active.host.source !== 'remote' && !detailsEntry && (
         <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
           <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
-            initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
+            incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
             onClose={() => setFilesOpen(false)} />
         </div>
       )}

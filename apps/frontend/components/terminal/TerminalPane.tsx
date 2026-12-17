@@ -8,6 +8,7 @@
 //  socket and leaves the work running.
 // =============================================================================
 
+import { cwdFromOsc7 } from '@/lib/deck/files'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Terminal as XTerm } from '@xterm/xterm'
 import type { SearchAddon } from '@xterm/addon-search'
@@ -43,7 +44,11 @@ export interface TerminalPaneProps {
   /** Whether this is the pane that has the keyboard: only that one answers Ctrl-F. */
   focused?: boolean
   /** Hands the page a function that types text into this pane (the snippets panel), or null when the pane goes away. */
-  registerSend?: (send: ((text: string, enter: boolean) => void) | null) => void
+  registerSend?: (send: ((text: string, enter: boolean, raw?: boolean) => void) | null) => void
+  /** The folder the shell reports with OSC 7, when it does. */
+  onCwd?: (path: string) => void
+  /** Every typed chunk passes through this before it is sent (the touch Ctrl key, broadcast). */
+  onInput?: (d: string) => string
 }
 
 const PLEX_STACK = FONTS.plex.stack
@@ -65,7 +70,7 @@ async function fontReady(): Promise<void> {
   } catch { /* a font that never loads must not block the terminal */ }
 }
 
-export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend }: TerminalPaneProps) {
+export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend, onCwd, onInput }: TerminalPaneProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [fatal, setFatal] = useState<string | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -75,6 +80,8 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
   const onAppearanceRef = useRef(onAppearance); onAppearanceRef.current = onAppearance
   const focusedRef = useRef(focused); focusedRef.current = focused
   const registerSendRef = useRef(registerSend); registerSendRef.current = registerSend
+  const onCwdRef = useRef(onCwd); onCwdRef.current = onCwd
+  const onInputRef = useRef(onInput); onInputRef.current = onInput
   const attemptRef = useRef(attempt); attemptRef.current = attempt
   const [findOpen, setFindOpen] = useState(false)
   const [findText, setFindText] = useState('')
@@ -189,8 +196,11 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       socket.onclose = () => { if (!disposed && !ended) onStateRef.current('dropped') }
 
       term.onData(d => {
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'data', d }))
+        const out = onInputRef.current ? onInputRef.current(d) : d
+        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'data', d: out }))
       })
+      // A shell that reports its folder (OSC 7) lets a drop go to where the person is.
+      term.parser.registerOscHandler(7, data => { const c = cwdFromOsc7(data); if (c) onCwdRef.current?.(c); return true })
 
       // PuTTY habits. Copy on select; right click pastes when chosen; Ctrl-Shift-C/V always copy and paste; Ctrl-F finds.
       const paste = async () => {
@@ -230,8 +240,9 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       host_el.addEventListener('wheel', onWheel, { passive: false })
 
       // Text for the pane from outside (snippets): pasted as a paste, so a multi-line one is not run line by line.
-      registerSendRef.current?.((text, enter) => {
+      registerSendRef.current?.((text, enter, raw) => {
         if (socket?.readyState !== WebSocket.OPEN) return
+        if (raw) { socket.send(JSON.stringify({ t: 'data', d: text })); return }
         term.paste(text)
         if (enter) socket.send(JSON.stringify({ t: 'data', d: '\r' }))
         term.focus()
