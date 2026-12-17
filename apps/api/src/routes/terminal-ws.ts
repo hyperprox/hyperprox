@@ -8,11 +8,12 @@
 // =============================================================================
 
 import { FastifyPluginAsync } from 'fastify'
-import { connect, loadCredentials, isAuthRefusal, HostKeyChangedError } from '../lib/ssh-broker'
+import { connect, isAuthRefusal, HostKeyChangedError } from '../lib/ssh-broker'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { trackSocket } from '../lib/session-sockets'
 import { isRemoteTerminalId, resolveRemoteConnect } from '../lib/clusters/deck'
 import { auditCredentialUse } from '../lib/audit'
+import { loadHostSettings, loginsFor, resolveJump, type HostSettings } from '../lib/terminal-host-settings'
 import { ClusterRefusal } from '../lib/clusters/registry'
 
 interface TermQuery {
@@ -25,6 +26,8 @@ interface TermQuery {
   cols?:  string
   rows?:  string
   session?: string
+  /** '1' on the first open of a pane (not an automatic reconnect): the host's startup command runs then. */
+  startup?: string
 }
 
 /** Server -> client frames. Kept small and explicit; no binary muxing. */
@@ -136,8 +139,10 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     if (refused) return bail(refused)
 
     let creds
+    let settings: HostSettings = {}
     try {
-      creds = await loadCredentials(id)
+      settings = await loadHostSettings(id)
+      creds = await loginsFor(id, settings)
     } catch (e: any) {
       fastify.log.error({ err: e, id }, '[terminal] could not read the saved login')
       return bail(e?.name === 'VaultLockedError' ? 'HyperProx is locked. Sign in again, then reconnect.' : 'The saved login could not be read. The details are in the log.')
@@ -147,9 +152,13 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
 
     // Where the login goes is HyperProx's to decide, never the browser's: the address the client sent is ignored.
     let target
-    try { target = await resolveTerminalTarget(id, cred.port, terminalTargetDeps()) }
+    try { target = await resolveTerminalTarget(id, settings.port ?? cred.port, terminalTargetDeps()) }
     catch (e: any) { return bail(e.message) }
     const { host, port } = target
+    let jump
+    if (settings.jump) {
+      try { jump = await resolveJump(settings.jump) } catch (e: any) { return bail(e?.message ?? 'The jump host could not be prepared.') }
+    }
     send({ t: 'status', state: 'connecting', detail: `${host}:${port}` })
 
     const started = Date.now()
@@ -159,7 +168,7 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     const tried: string[] = []
     for (const c of creds) {
       try {
-        result = await connect({ host, port, cred: c, cols, rows, session: q.session, useTmux: target.tmux && q.tmux !== '0' })
+        result = await connect({ host, port, cred: c, cols, rows, session: q.session, useTmux: target.tmux && q.tmux !== '0', ...(jump ? { jump } : {}) })
         break
       } catch (e: any) {
         fastify.log.warn({ host, port, user: c.username, err: e }, '[terminal] connect failed')
@@ -189,6 +198,8 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
 
     channel.on('data',  (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
     channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
+    // The host's startup command, once, when the person opens the pane (not on each automatic reconnect).
+    if (settings.startup && q.startup === '1') setTimeout(() => { try { channel.write(settings.startup + '\n') } catch { /* closed already */ } }, 400)
 
     const teardown = (why: string) => {
       fastify.log.info(

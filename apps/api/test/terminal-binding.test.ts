@@ -14,7 +14,8 @@ import { setBroker } from '../src/lib/vault/broker'
 import { lock, isUnlocked } from '../src/lib/vault/state'
 import { setCredentialTable, getCredential, setCredential } from '../src/lib/credentials'
 import { requestContext } from '../src/lib/auth'
-import { loadCredential, loadCredentials, saveCredential, runCommand, CredentialIdRefused, fingerprintOf } from '../src/lib/ssh-broker'
+import { loadCredential, loadCredentials, saveCredential, runCommand, connect, CredentialIdRefused, fingerprintOf } from '../src/lib/ssh-broker'
+import net from 'node:net'
 import { resolveTerminalTarget, setTerminalTargetDeps, terminalIdProblem, type TargetDeps } from '../src/lib/terminal-targets'
 import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
@@ -215,4 +216,43 @@ test('a changed host key is refused, and the socket tells the pane both keys so 
   assert.ok(frames.some(f => f.t === 'error' && /has changed/.test(f.m)))
   assert.equal(authTried, tried, 'no login went to the host')
   await asOwner(async () => assert.equal(await getCredential('deck', 'hostkey', `127.0.0.1:${sshPort}`), wrong, 'the pin is unchanged'))
+})
+
+test('a host is reached through a jump host: the jump signs in with its own login, its key is pinned, and the target sees the connection', async () => {
+  const mod: any = await import('ssh2')
+  const { Server, utils } = mod.default ?? mod
+  const kp = readableKeyPair(utils)
+  let forwarded = 0
+  const jump = new Server({ hostKeys: [kp.private] }, (client: any) => {
+    client.on('authentication', (ctx: any) => (ctx.method === 'password' && ctx.password === 'jump-password' ? ctx.accept() : ctx.reject()))
+    client.on('ready', () => client.on('tcpip', (accept: any, _rej: any, info: any) => {
+      forwarded++
+      const out = accept()
+      const sock = net.connect(info.destPort, info.destIP)
+      out.pipe(sock).pipe(out)
+      sock.on('error', () => out.end())
+    }))
+    client.on('error', () => undefined)
+  })
+  await new Promise<void>(r => jump.listen(0, '127.0.0.1', r))
+  const jumpPort = jump.address().port
+  try {
+    await asOwner(() => setCredential('deck', 'hostkey', `127.0.0.1:${sshPort}`, hostFp, false))
+    const before = authTried
+    const r = await asOwner(() => connect({
+      host: '127.0.0.1', port: sshPort, cred: { username: 'admin', password: PW, port: 22 }, cols: 80, rows: 24, useTmux: false, command: 'true',
+      jump: { host: '127.0.0.1', port: jumpPort, cred: { username: 'hop', password: 'jump-password', port: 22 } },
+    }))
+    assert.equal(forwarded, 1, 'the connection went through the jump host')
+    assert.ok(authTried > before, 'the target was signed in to')
+    r.client.end()
+    await asOwner(async () => assert.match((await getCredential('deck', 'hostkey', `127.0.0.1:${jumpPort}`)) ?? '', /^SHA256:/, 'the jump host key was learned and pinned'))
+    // A wrong jump login is refused before the target is touched.
+    const after2 = authTried
+    await assert.rejects(asOwner(() => connect({
+      host: '127.0.0.1', port: sshPort, cred: { username: 'admin', password: PW, port: 22 }, cols: 80, rows: 24, useTmux: false, command: 'true',
+      jump: { host: '127.0.0.1', port: jumpPort, cred: { username: 'hop', password: 'wrong', port: 22 } },
+    })))
+    assert.equal(authTried, after2, 'the target saw nothing')
+  } finally { jump.close() }
 })

@@ -145,6 +145,7 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/hostkey\/(verify|trust)$/],
   ['PUT',    /^\/api\/terminal\/layouts$/],
   ['PUT',    /^\/api\/terminal\/session-meta$/],
+  ['PUT',    /^\/api\/terminal\/snippets$/],
   // Files on a host (routes/terminal-sftp.ts): the same saved login as the terminal. Delete asks for an in-page confirmation.
   ['POST',   /^\/api\/terminal\/sftp\/[^/]+\/(upload|mkdir|rename|delete)$/],
   ['DELETE', /^\/api\/terminal\/layouts\/[^/]+$/],
@@ -601,6 +602,8 @@ export function requiredRole(method: string, path: string): Role | null {
     if (p === '/ws/terminal' || p.startsWith('/ws/terminal/')) return 'operator'
     // Reading a host's files is as sensitive as a shell on it.
     if (p.startsWith('/api/terminal/sftp/')) return 'operator'
+    // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.
+    if (p.startsWith('/api/terminal/host-settings/')) return 'operator'
     // Plug-in probes that reach out on the network (a discovery scan of every guest, a downloader's stuck-import
     // scan): admin, though they are reads.
     if (p === '/api/plugins/discover' || /^\/api\/plugins\/[^/]+\/stuck$/.test(p)) return 'admin'

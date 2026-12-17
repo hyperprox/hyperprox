@@ -211,6 +211,8 @@ export interface ConnectOptions {
   strictPin?: (fingerprint: string) => Promise<void>
   /** Open an SFTP subsystem instead of a shell: same login, same host key pin, no pty. The result has `sftp`, not a usable `channel`. */
   sftp?: boolean
+  /** Reach the host through this one (a bastion): its own saved login and pinned key. One hop only. */
+  jump?: { host: string; port: number; cred: TerminalCredential }
 }
 
 /**
@@ -289,36 +291,41 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
       })
     })
 
+    // Checks a host's key against its pin, learning it on first sight. Used for the target and for a jump host.
+    const verifier = (h: string, pt: number, pinK: string, onFp: (fp: string) => void, onLearned: () => void,
+      strict?: (fingerprint: string) => Promise<void>) => (key: Buffer, verified: (ok: boolean) => void) => {
+      const fp = fingerprintOf(key)
+      onFp(fp)
+      if (strict) {
+        strict(fp).then(() => verified(true)).catch(e => { fail(e as Error); verified(false) })
+        return
+      }
+      getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinK)
+        .then(async pinned => {
+          if (!pinned) {
+            // Learned on first connection. The Terminal shows it, but nobody has accepted it, so it is NOT a
+            // confirmed pin: requirePin callers refuse it until an admin confirms it (Setup checklist).
+            await setCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinK, fp, false)
+            await setCredential(CREDENTIAL_CATEGORY, 'hostkey-source', pinK, 'terminal-auto', false)
+            onLearned()
+            return verified(true)
+          }
+          if (pinned !== fp) {
+            fail(new HostKeyChangedError(h, pt, pinned, fp, keyTypeOf(key)))
+            return verified(false)
+          }
+          verified(true)
+        })
+        .catch(e => { fail(e as Error); verified(false) })
+    }
+
     const config: ConnectConfig = {
       host,
       port,
       username:         cred.username,
       readyTimeout:     15_000,
       keepaliveInterval: 20_000,
-      hostVerifier: (key: Buffer, verified: (ok: boolean) => void) => {
-        fingerprint = fingerprintOf(key)
-        if (opts.strictPin) {
-          opts.strictPin(fingerprint).then(() => verified(true)).catch(e => { fail(e as Error); verified(false) })
-          return
-        }
-        getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinKey)
-          .then(async pinned => {
-            if (!pinned) {
-              // Learned on first connection. The Terminal shows it, but nobody has accepted it, so it is NOT a
-              // confirmed pin: requirePin callers refuse it until an admin confirms it (Setup checklist).
-              await setCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinKey, fingerprint, false)
-              await setCredential(CREDENTIAL_CATEGORY, 'hostkey-source', pinKey, 'terminal-auto', false)
-              hostKeyLearned = true
-              return verified(true)
-            }
-            if (pinned !== fingerprint) {
-              fail(new HostKeyChangedError(host, port, pinned, fingerprint, keyTypeOf(key)))
-              return verified(false)
-            }
-            verified(true)
-          })
-          .catch(e => { fail(e as Error); verified(false) })
-      },
+      hostVerifier: verifier(host, port, pinKey, fp => { fingerprint = fp }, () => { hostKeyLearned = true }, opts.strictPin),
     }
 
     if (cred.privateKey) {
@@ -330,6 +337,29 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
       return fail(new Error('Credential has neither a password nor a private key'))
     }
 
+    if (opts.jump) {
+      // One hop: sign in to the jump host first (its own login and pin), then open the target through it.
+      const j = opts.jump
+      const hop = new Client()
+      const jumpConfig: ConnectConfig = {
+        host: j.host, port: j.port, username: j.cred.username, readyTimeout: 15_000, keepaliveInterval: 20_000,
+        hostVerifier: verifier(j.host, j.port, credentialId(`${j.host}:${j.port}`), () => {}, () => {}),
+      }
+      if (j.cred.privateKey) { jumpConfig.privateKey = j.cred.privateKey; if (j.cred.passphrase) jumpConfig.passphrase = j.cred.passphrase }
+      else if (j.cred.password) jumpConfig.password = j.cred.password
+      else return fail(new Error('The jump host login has neither a password nor a private key'))
+      hop.on('error', err => fail(err as Error))
+      client.on('close', () => { try { hop.end() } catch { /* already gone */ } })
+      hop.on('ready', () => {
+        hop.forwardOut('127.0.0.1', 0, host, port, (err, stream) => {
+          if (err) return fail(err)
+          config.sock = stream
+          try { client.connect(config) } catch (e: any) { fail(e) }
+        })
+      })
+      try { hop.connect(jumpConfig) } catch (e: any) { fail(e) }
+      return
+    }
     try { client.connect(config) }
     catch (e: any) { fail(e) }
   })

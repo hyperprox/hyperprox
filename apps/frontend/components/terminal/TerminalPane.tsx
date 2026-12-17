@@ -42,6 +42,8 @@ export interface TerminalPaneProps {
   onAppearance?: (patch: Partial<Appearance>) => void
   /** Whether this is the pane that has the keyboard: only that one answers Ctrl-F. */
   focused?: boolean
+  /** Hands the page a function that types text into this pane (the snippets panel), or null when the pane goes away. */
+  registerSend?: (send: ((text: string, enter: boolean) => void) | null) => void
 }
 
 const PLEX_STACK = FONTS.plex.stack
@@ -63,7 +65,7 @@ async function fontReady(): Promise<void> {
   } catch { /* a font that never loads must not block the terminal */ }
 }
 
-export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true }: TerminalPaneProps) {
+export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend }: TerminalPaneProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [fatal, setFatal] = useState<string | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -72,6 +74,8 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
   const appearanceRef = useRef(appearance); appearanceRef.current = appearance
   const onAppearanceRef = useRef(onAppearance); onAppearanceRef.current = onAppearance
   const focusedRef = useRef(focused); focusedRef.current = focused
+  const registerSendRef = useRef(registerSend); registerSendRef.current = registerSend
+  const attemptRef = useRef(attempt); attemptRef.current = attempt
   const [findOpen, setFindOpen] = useState(false)
   const [findText, setFindText] = useState('')
   const [findCase, setFindCase] = useState(false)
@@ -140,7 +144,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
 
       const params = new URLSearchParams({
         host, id: hostId, port: String(port), session, tmux: tmux ? '1' : '0',
-        cols: String(term.cols), rows: String(term.rows),
+        cols: String(term.cols), rows: String(term.rows), startup: attemptRef.current === 1 ? '1' : '0',
       })
       socket = new WebSocket(`${wsBase()}/terminal/term?${params}`)
       let ended = false   // the server said the session is over (shell exit or refusal), so this is not a drop
@@ -225,6 +229,14 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       host_el.addEventListener('contextmenu', onContext)
       host_el.addEventListener('wheel', onWheel, { passive: false })
 
+      // Text for the pane from outside (snippets): pasted as a paste, so a multi-line one is not run line by line.
+      registerSendRef.current?.((text, enter) => {
+        if (socket?.readyState !== WebSocket.OPEN) return
+        term.paste(text)
+        if (enter) socket.send(JSON.stringify({ t: 'data', d: '\r' }))
+        term.focus()
+      })
+
       function sendResize() {
         if (socket?.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ t: 'resize', cols: term.cols, rows: term.rows }))
@@ -253,6 +265,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         observer.disconnect()
         host_el.removeEventListener('contextmenu', onContext)
         host_el.removeEventListener('wheel', onWheel)
+        registerSendRef.current?.(null)
         termRef.current = null
         searchRef.current = null
         refit.current = () => {}

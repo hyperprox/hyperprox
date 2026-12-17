@@ -26,6 +26,8 @@ import { SessionTree } from '@/components/terminal/SessionTree'
 import { SessionDetails } from '@/components/terminal/SessionDetails'
 import { AppearanceMenu } from '@/components/terminal/AppearanceMenu'
 import { FilesPanel } from '@/components/terminal/FilesPanel'
+import { SnippetsPanel } from '@/components/terminal/SnippetsPanel'
+import type { HostSettings } from '@/components/terminal/SessionDetails'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
@@ -180,7 +182,11 @@ export default function TerminalPage() {
   const [treeOpen,   setTreeOpen]   = useState(true)
   const searchRef = useRef<HTMLInputElement>(null)
   // The file panel: open or closed, and the folder last shown for each host (so switching tabs keeps your place).
-  const [filesOpen, setFilesOpen] = useState(false)
+  const [sidePanel, setSidePanel] = useState<'files' | 'snippets' | null>(null)
+  const filesOpen = sidePanel === 'files'
+  const setFilesOpen = (f: boolean | ((v: boolean) => boolean)) => setSidePanel(cur => ((typeof f === 'function' ? f(cur === 'files') : f) ? 'files' : cur === 'files' ? null : cur))
+  const sends = useRef<Record<string, (text: string, enter: boolean) => void>>({})
+  const [hostSettings, setHostSettings] = useState<{ id: string; data: HostSettings } | null>(null)
   const filePaths = useRef<Record<string, string>>({})
 
   // Terminal look and mouse habits: remembered in this browser, applied to every open pane at once.
@@ -612,6 +618,20 @@ export default function TerminalPage() {
   const sessionsRef = useRef<Session[]>([]); sessionsRef.current = sessions
   const openIds = new Set(sessions.map(s => s.host.id))
   const detailsEntry = findEntry(sources, detailsId)
+  const detailsId2 = detailsEntry && detailsEntry.sourceId !== 'remote' ? detailsEntry.id : null
+  useEffect(() => {
+    if (!detailsId2) return
+    let live = true
+    fetch(`/api/terminal/host-settings/${encodeURIComponent(detailsId2)}`).then(r => r.json())
+      .then(r => { if (live && r.success) setHostSettings({ id: detailsId2, data: r.data }) }).catch(() => {})
+    return () => { live = false }
+  }, [detailsId2])
+  const saveHostSettings = async (id: string, data: HostSettings): Promise<string | null> => {
+    const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).then(r => r.json())
+    if (!res.success) return res.error ?? 'The settings could not be saved.'
+    setHostSettings({ id, data: res.data })
+    return null
+  }
   const s = active ? STATE_STYLE[active.state] : null
 
   return (
@@ -787,6 +807,10 @@ export default function TerminalPage() {
                     Files
                   </button>
                 )}
+                <button onClick={() => setSidePanel(v => (v === 'snippets' ? null : 'snippets'))} aria-pressed={sidePanel === 'snippets'} title="Saved commands to send to this terminal" className={styles.btn}
+                  style={sidePanel === 'snippets' ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                  Snippets
+                </button>
                 <button onClick={() => splitActive(active)} title="Open a second shell on this host next to this one" className={styles.btn}>
                   Split
                 </button>
@@ -953,6 +977,7 @@ export default function TerminalPage() {
                 appearance={appearance}
                 onAppearance={changeAppearance}
                 focused={sess.key === activeKey && !detailsEntry}
+                registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
                 overlay={sess.hostKey ? (
@@ -971,6 +996,10 @@ export default function TerminalPage() {
             <SessionDetails
               entry={detailsEntry} meta={meta} isOpen={openIds.has(detailsEntry.id)}
               sourceLabel={sources.find(x => x.id === detailsEntry.sourceId)?.label ?? ''}
+              settings={hostSettings?.id === detailsEntry.id ? hostSettings.data : null}
+              canEditSettings={admin}
+              others={sources.filter(x => x.id !== 'remote').flatMap(x => x.entries).filter(x => x.id !== detailsEntry.id && x.kind !== 'node')}
+              onSaveSettings={saveHostSettings}
               folders={[...new Set(Object.values(meta.folders))].sort()}
               onAction={(e, a) => { sources.find(x => x.id === e.sourceId)?.open(e, a) }}
               onFolder={(id, f) => updateMeta(m => setFolder(m, id, f))}
@@ -1016,6 +1045,12 @@ export default function TerminalPage() {
           <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
             initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
             onClose={() => setFilesOpen(false)} />
+        </div>
+      )}
+
+      {sidePanel === 'snippets' && !detailsEntry && (
+        <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
+          <SnippetsPanel target={active ? { name: active.host.name, send: (t, e) => sends.current[active.key]?.(t, e) } : null} onClose={() => setSidePanel(null)} />
         </div>
       )}
 

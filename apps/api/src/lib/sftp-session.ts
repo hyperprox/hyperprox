@@ -12,7 +12,8 @@
 import type { SFTPWrapper, FileEntry } from 'ssh2'
 import type { Client } from 'ssh2'
 import { posix } from 'node:path'
-import { connect, loadCredentials, isAuthRefusal, HostKeyChangedError } from './ssh-broker'
+import { connect, isAuthRefusal, HostKeyChangedError } from './ssh-broker'
+import { loadHostSettings, loginsFor, resolveJump } from './terminal-host-settings'
 import { onSessionEnd } from './auth'
 import { onLock } from './vault/state'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from './terminal-targets'
@@ -54,17 +55,20 @@ async function open(id: string, key: string): Promise<Live> {
   const refused = terminalIdProblem(id)
   if (refused) throw new SftpRefusal(refused, 400)
   let creds
-  try { creds = await loadCredentials(id) }
+  const settings = await loadHostSettings(id).catch(() => ({} as Awaited<ReturnType<typeof loadHostSettings>>))
+  try { creds = await loginsFor(id, settings) }
   catch (e: any) { throw new SftpRefusal(e?.name === 'VaultLockedError' ? 'HyperProx is locked. Sign in again.' : 'The saved login could not be read.', e?.name === 'VaultLockedError' ? 423 : 500) }
   if (!creds.length) throw new SftpRefusal(`No saved login for ${id}. Open its terminal and save one first.`, 409, 'no_login')
   let target
-  try { target = await resolveTerminalTarget(id, creds[0].port, terminalTargetDeps()) }
+  try { target = await resolveTerminalTarget(id, settings.port ?? creds[0].port, terminalTargetDeps()) }
   catch (e: any) { throw new SftpRefusal(e.message, 400) }
 
+  let jump
+  if (settings.jump) { try { jump = await resolveJump(settings.jump) } catch (e: any) { throw new SftpRefusal(e?.message ?? 'The jump host could not be prepared.', 502, 'jump') } }
   let result
   const tried: string[] = []
   for (const c of creds) {
-    try { result = await connect({ host: target.host, port: target.port, cred: c, cols: 80, rows: 24, sftp: true }); break }
+    try { result = await connect({ host: target.host, port: target.port, cred: c, cols: 80, rows: 24, sftp: true, ...(jump ? { jump } : {}) }); break }
     catch (e: any) {
       if (e instanceof HostKeyChangedError) throw new SftpRefusal(`The key ${target.host} offered is not the one pinned for it. Open its terminal to check the key with Proxmox before using files.`, 409, 'host_key_changed')
       if (!isAuthRefusal(e)) throw new SftpRefusal(/ECONNREFUSED/.test(String(e?.message)) ? `Nothing is accepting SSH at ${target.host}:${target.port}.` : `Could not connect to ${target.host}:${target.port}.`, 502, 'unreachable')

@@ -13,14 +13,23 @@ const ACCENT = 'var(--accent)'
 const ACTION_LABEL: Record<DeckAction, string> = { terminal: 'Open terminal', files: 'Browse files', desktop: 'Open desktop' }
 const TYPE_LABEL: Record<DeckEntry['kind'], string> = { node: 'Proxmox node', lxc: 'Container', qemu: 'Virtual machine', manual: 'Added by hand', device: 'Device' }
 
+export interface HostSettings { username?: string; port?: number; keyFrom?: string; jump?: string; startup?: string }
+
 export function SessionDetails({
-  entry, sourceLabel, meta, isOpen, folders, onAction, onFolder, onTags, onToggleFavourite, onRemove, onClose,
+  entry, sourceLabel, meta, isOpen, folders, settings, canEditSettings, others, onSaveSettings, onAction, onFolder, onTags, onToggleFavourite, onRemove, onClose,
 }: {
   entry: DeckEntry
   sourceLabel: string
   meta: SessionMeta
   isOpen: boolean
   folders: string[]
+  /** This host's connection settings, once read. */
+  settings: HostSettings | null
+  canEditSettings: boolean
+  /** Other hosts that can be a jump host or lend a key. */
+  others: DeckEntry[]
+  /** Resolves to an error message, or null when saved. */
+  onSaveSettings: (id: string, s: HostSettings) => Promise<string | null>
   onAction: (e: DeckEntry, a: DeckAction) => void
   onFolder: (id: string, folder: string) => void
   onTags: (id: string, tags: string[]) => void
@@ -90,12 +99,66 @@ export function SessionDetails({
         </div>
         <p className="mt-2 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Folder and tags save when you leave the field. They only organise the list; nothing changes on the host.</p>
 
+        <h2 className="mt-9 font-display text-[12px] font-semibold uppercase" style={{ letterSpacing: '.14em', color: 'var(--text-muted)' }}>Connection settings</h2>
+        <ConnectionSettings key={entry.id} entry={entry} settings={settings} canEdit={canEditSettings} others={others} onSave={onSaveSettings} />
+
         {onRemove && (
           <div className="mt-8 border-t pt-4" style={{ borderColor: 'var(--border)' }}>
             <button onClick={() => onRemove(entry)} className={styles.btn} style={{ color: 'var(--crit)' }}>Remove from the list…</button>
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
+  entry: DeckEntry; settings: HostSettings | null; canEdit: boolean; others: DeckEntry[]; onSave: (id: string, s: HostSettings) => Promise<string | null>
+}) {
+  const [draft, setDraft] = useState<{ username: string; port: string; keyFrom: string; jump: string; startup: string }>({ username: '', port: '', keyFrom: '', jump: '', startup: '' })
+  const [state, setState] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'error'; text?: string }>({ kind: 'idle' })
+  useEffect(() => {
+    setDraft({ username: settings?.username ?? '', port: settings?.port ? String(settings.port) : '', keyFrom: settings?.keyFrom ?? '', jump: settings?.jump ?? '', startup: settings?.startup ?? '' })
+  }, [settings])
+  if (!settings) return <p className="mt-2 text-[12.5px]" style={{ color: 'var(--text-dimmer)' }}>Reading settings…</p>
+
+  const commit = async (next = draft) => {
+    const body: HostSettings = {
+      ...(next.username.trim() ? { username: next.username.trim() } : {}), ...(next.port.trim() ? { port: Number(next.port) } : {}),
+      ...(next.keyFrom ? { keyFrom: next.keyFrom } : {}), ...(next.jump ? { jump: next.jump } : {}), ...(next.startup.trim() ? { startup: next.startup.trim() } : {}),
+    }
+    if (JSON.stringify(body) === JSON.stringify(settings)) return
+    setState({ kind: 'saving' })
+    const err = await onSave(entry.id, body)
+    setState(err ? { kind: 'error', text: err } : { kind: 'saved' })
+  }
+  const input = 'w-full rounded border bg-transparent px-2.5 py-1.5 font-mono text-[12.5px] outline-none transition-colors focus:border-[var(--accent)] disabled:opacity-60'
+  const st = { borderColor: 'var(--border-strong)', color: 'var(--text)' } as const
+  const lab = 'mb-1 block text-[12.5px]'
+  return (
+    <div className="mt-3">
+      {!canEdit && <p className="mb-3 text-[12.5px]" style={{ color: 'var(--text-dimmer)' }}>An admin sets these, because they decide where and how the saved login is used.</p>}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>User</span>
+          <input disabled={!canEdit} value={draft.username} onChange={e => setDraft({ ...draft, username: e.target.value })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="As saved with the login" className={input} style={st} /></label>
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Port</span>
+          <input disabled={!canEdit} inputMode="numeric" value={draft.port} onChange={e => setDraft({ ...draft, port: e.target.value.replace(/\D/g, '').slice(0, 5) })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="22" className={input} style={st} /></label>
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Use the key saved for</span>
+          <select disabled={!canEdit} value={draft.keyFrom} onChange={e => { const n = { ...draft, keyFrom: e.target.value }; setDraft(n); void commit(n) }} className={input} style={st}>
+            <option value="" style={{ background: 'var(--surface)' }}>This host's own login</option>
+            {others.map(o => <option key={o.id} value={o.id} style={{ background: 'var(--surface)' }}>{o.name}</option>)}
+          </select></label>
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Go through jump host</span>
+          <select disabled={!canEdit} value={draft.jump} onChange={e => { const n = { ...draft, jump: e.target.value }; setDraft(n); void commit(n) }} className={input} style={st}>
+            <option value="" style={{ background: 'var(--surface)' }}>Connect directly</option>
+            {others.map(o => <option key={o.id} value={o.id} style={{ background: 'var(--surface)' }}>{o.name}</option>)}
+          </select></label>
+      </div>
+      <label className="mt-4 block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Run when a new shell opens</span>
+        <input disabled={!canEdit} value={draft.startup} onChange={e => setDraft({ ...draft, startup: e.target.value })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="cd /srv/app && ls" spellCheck={false} maxLength={500} className={input} style={st} /></label>
+      <p className="mt-2 min-h-[1.25rem] text-[12px]" role="status" style={{ color: state.kind === 'error' ? 'var(--crit)' : 'var(--text-dimmer)' }}>
+        {state.kind === 'saving' ? 'Saving…' : state.kind === 'saved' ? 'Saved. It applies the next time this host connects.' : state.kind === 'error' ? state.text : 'Saved when you leave a field. The login itself stays in the vault.'}
+      </p>
     </div>
   )
 }

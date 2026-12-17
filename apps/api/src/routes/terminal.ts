@@ -26,7 +26,9 @@ import { auditOrThrow } from '../lib/audit'
 import { isTokenContext } from '../lib/auth'
 import { sendFailure } from '../lib/failure'
 import { machineId } from '../lib/guest-id'
-import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta } from '../lib/terminal-session-meta'
+import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta, loadSnippets, saveSnippets, normaliseSnippets } from '../lib/terminal-session-meta'
+import { loadHostSettings, saveHostSettings, normaliseHostSettings } from '../lib/terminal-host-settings'
+import { terminalIdKind } from '../lib/terminal-targets'
 
 
 export interface TerminalHost {
@@ -386,6 +388,41 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) {
       return sendFailure(reply.request, reply, e)
     }
+  })
+
+  // -- Snippets: a person's saved commands -------------------------------------------------------------------------
+  fastify.get('/snippets', async (req, reply) => {
+    try { return { success: true, data: await loadSnippets(String(req.session?.email ?? '')) } }
+    catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  fastify.put<{ Body: unknown }>('/snippets', async (req, reply) => {
+    try {
+      const list = normaliseSnippets((req.body as any)?.snippets)
+      await saveSnippets(String(req.session?.email ?? ''), list)
+      return { success: true, data: list }
+    } catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  // -- Per-host settings: user, port, borrowed key, jump host, startup command --------------------------------------
+  // Read by operators (the details pane shows them), changed by admins only and audited: they decide where and how a
+  // saved login is used. No secret is stored here.
+  fastify.get<{ Params: { id: string } }>('/host-settings/:id', async (req, reply) => {
+    if (!terminalIdKind(req.params.id)) return reply.status(404).send({ success: false, error: 'No such host.' })
+    try { return { success: true, data: await loadHostSettings(req.params.id) } }
+    catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  fastify.put<{ Params: { id: string }; Body: unknown }>('/host-settings/:id', async (req, reply) => {
+    const id = req.params.id
+    if (!terminalIdKind(id)) return reply.status(404).send({ success: false, error: 'No such host.' })
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot change host settings.' })
+    try {
+      const settings = normaliseHostSettings(req.body, id)
+      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), ...settings })
+      await saveHostSettings(id, settings)
+      return { success: true, data: settings }
+    } catch (e: any) { return sendFailure(reply.request, reply, e) }
   })
 
   // -- Saved layouts ----------------------------------------------------------
