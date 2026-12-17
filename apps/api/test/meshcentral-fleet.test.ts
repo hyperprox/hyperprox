@@ -35,12 +35,16 @@ function fake(behaviour: 'ok' | 'http401' | 'closeNoAuth' | 'html') {
     if (behaviour === 'closeNoAuth') { socket.write(frame(JSON.stringify({ action: 'close', cause: 'noauth' }))); return }
     socket.write(frame(JSON.stringify({ action: 'serverinfo', serverinfo: {} })))
     socket.on('data', d => {
-      // client frames are masked; unmask the text to see which action was asked for
-      const len = d[1] & 0x7f, off = len === 126 ? 4 : 2, mask = d.subarray(off, off + 4), body = Buffer.from(d.subarray(off + 4))
-      for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4]
-      const m = JSON.parse(body.toString())
-      if (m.action === 'meshes') socket.write(frame(JSON.stringify({ action: 'meshes', meshes })))
-      if (m.action === 'nodes') socket.write(frame(JSON.stringify({ action: 'nodes', nodes })))
+      // client frames are masked and several can arrive in one chunk: unmask each to see which action was asked for
+      for (let at = 0; at < d.length;) {
+        const len = d[at + 1] & 0x7f, off = at + (len === 126 ? 4 : 2), size = len === 126 ? d.readUInt16BE(at + 2) : len
+        const mask = d.subarray(off, off + 4), body = Buffer.from(d.subarray(off + 4, off + 4 + size))
+        for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4]
+        at = off + 4 + size
+        const m = JSON.parse(body.toString())
+        if (m.action === 'meshes') socket.write(frame(JSON.stringify({ action: 'meshes', meshes })))
+        if (m.action === 'nodes') socket.write(frame(JSON.stringify({ action: 'nodes', nodes })))
+      }
     })
   })
   return new Promise<{ url: string; seen: typeof seen; close: () => void }>(r => srv.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${(srv.address() as any).port}`, seen, close: () => srv.close() })))
