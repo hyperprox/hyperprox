@@ -144,7 +144,7 @@ test('the gpu label is explained, and flagged when the container has no GPU', ()
 })
 
 test('names fit their node: a short name is never cut, a long one wraps or grows the node, and every node carries both figure lines', () => {
-  for (const [name, cores] of [["Dad's Server", 8], ['titan7', 16], ['n1', 2], ['Workshop Annex Server', 8]] as const) {
+  for (const [name, cores] of [['Old Server', 8], ['node-seven', 16], ['n1', 2], ['Workshop Annex Server', 8]] as const) {
     const r = nodeRadius(cores, name), f = fitName(name, r)
     assert.ok(f.fits, name); assert.equal(f.lines.join('').replace(/ /g, '').includes('…'), false)
     assert.equal(f.lines.join(' ').replace(/\s+/g, ' ').replace(/ /g, '') , name.toUpperCase().replace(/ /g, ''))
