@@ -255,7 +255,6 @@ export default function TerminalPage() {
   const [savingLayout,  setSavingLayout]  = useState(false)
   const [layoutMenu,    setLayoutMenu]    = useState(false)
   const layoutBtn = useRef<HTMLButtonElement>(null)
-  const tmuxBtn = useRef<HTMLButtonElement>(null)
   const loginBtn = useRef<HTMLButtonElement>(null)
   const [loginMenu, setLoginMenu] = useState(false)
 
@@ -713,33 +712,61 @@ export default function TerminalPage() {
           style={{ minHeight: 52, borderColor: 'var(--border-strong)', background: 'linear-gradient(135deg, var(--surface), var(--surface-hi))' }}>
           {active && s ? (
             <>
-              <div className="min-w-0">
-                <div className="flex items-baseline gap-2">
-                  <span className="truncate font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>{active.host.name}</span>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--text-dimmer)' }}>
-                    {active.address}:{active.port}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 pt-0.5">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: s.dot }} />
-                  <span className="font-mono text-[11px]" style={{ color: s.color }}>{s.label}</span>
-                  {active.detail && <span className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>· {active.detail}</span>}
-                  {active.attach?.persistent && (
-                    <span className="font-mono text-[11px]" style={{ color: ACCENT }} title="The shell runs in tmux on the host. Close this tab and it keeps running.">· tmux {active.attach.session}</span>
-                  )}
-                </div>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: s.dot }} title={s.label} />
+                <span className="max-w-[11rem] flex-shrink-0 truncate font-display text-[17px] font-semibold" style={{ color: 'var(--text-bright)' }}>{active.host.name}</span>
+                <span className="hidden truncate font-mono text-[11px] min-[1700px]:inline" style={{ color: 'var(--text-dimmer)' }}>{active.address}:{active.port}</span>
+                <span className="hidden flex-shrink-0 font-mono text-[11px] sm:inline" style={{ color: s.color }}>{s.label}</span>
+                {active.detail && <span className="hidden truncate text-[12px] min-[1700px]:inline" style={{ color: 'var(--text-dimmer)' }}>· {active.detail}</span>}
+                {active.attach?.persistent && (
+                  <span className="hidden flex-shrink-0 font-mono text-[11px] min-[1700px]:inline" style={{ color: ACCENT }} title="The shell runs in tmux on the host. Close this tab and it keeps running.">· tmux {active.attach.session}</span>
+                )}
               </div>
 
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {active.attach?.persistent && active.host.source !== 'remote' && (
-                  <div className="relative">
-                    <button ref={tmuxBtn} onClick={() => listTmux(active)}
-                      title="Sessions already running on this host. Opening one attaches it in its own pane, so tmux is never nested."
-                      className={styles.btn}>
-                      Sessions
-                    </button>
-                    {tmuxMenu?.key === active.key && (
-                      <PopPanel anchor={tmuxBtn} onClose={() => setTmuxMenu(null)} role="group" label="tmux sessions" className="w-72 rounded border p-1 shadow-lg"
+              <div className="flex flex-shrink-0 items-center gap-1">
+                {active.host.source !== 'remote' && (
+                  <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} aria-label="Files" title="Files: browse, upload and download on this host" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><path d="M1.5 4.5v8a1 1 0 001 1h11a1 1 0 001-1v-6a1 1 0 00-1-1H8l-1.5-2h-4a1 1 0 00-1 1z" strokeLinejoin="round" /></svg>
+                  </button>
+                )}
+                <button onClick={() => setSidePanel(v => (v === 'snippets' ? null : 'snippets'))} aria-pressed={sidePanel === 'snippets'} aria-label="Snippets" title="Snippets: saved commands to send to this terminal" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                  style={sidePanel === 'snippets' ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><path d="M5 4L1.5 8 5 12M11 4l3.5 4L11 12M9.5 3l-3 10" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                <button onClick={() => splitActive(active)} aria-label="Split" title="Split: open a second shell on this host next to this one" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                  <ViewIcon mode="cols" />
+                </button>
+                <div className="relative">
+                  <button ref={loginBtn} onClick={() => setLoginMenu(v => !v)} aria-haspopup="menu" aria-expanded={loginMenu} aria-label="More" title="More: tmux sessions, login, host key" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13" cy="8" r="1.4" /></svg>
+                  </button>
+                  {loginMenu && (
+                    <PopPanel anchor={loginBtn} onClose={() => setLoginMenu(false)} role="menu" label="More" className="w-64 rounded border p-1 shadow-lg"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
+                      {active.attach?.persistent && active.host.source !== 'remote' && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); listTmux(active) }}
+                          title="Sessions already running on this host. Opening one attaches it in its own pane, so tmux is never nested."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>tmux sessions on this host…</button>
+                      )}
+                      {active.attach && !active.attach.persistent && active.host.source !== 'remote' && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); enablePersistence(active) }} disabled={enabling}
+                          title="This host has no tmux, so closing the pane ends the session. This installs it."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--warn)' }}>{enabling ? 'Installing tmux…' : 'Not persistent: install tmux…'}</button>
+                      )}
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); setCredentialFor(active.host) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Change login…</button>
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetCredential(active.host) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Forget the saved login…</button>
+                      {admin && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetHostKey(active) }}
+                          title="The next connect accepts whatever key answers, unchecked"
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--warn)' }}>Clear the pinned host key…</button>
+                      )}
+                    </PopPanel>
+                  )}
+                  {tmuxMenu?.key === active.key && (
+                      <PopPanel anchor={loginBtn} onClose={() => setTmuxMenu(null)} role="group" label="tmux sessions" className="w-72 rounded border p-1 shadow-lg"
                         style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
                         {tmuxMenu.loading && <div className="px-2 py-1.5 text-[13px]" style={{ color: 'var(--text-dim)' }}>reading sessions…</div>}
                         {tmuxMenu.error && <div className="px-2 py-1.5 text-[13px]" style={{ color: 'var(--warn-2)' }}>{tmuxMenu.error}</div>}
@@ -769,54 +796,10 @@ export default function TerminalPage() {
                           )
                         })}
                       </PopPanel>
-                    )}
-                  </div>
-                )}
-                {active.attach && !active.attach.persistent && active.host.source !== 'remote' && (
-                  <button
-                    onClick={() => enablePersistence(active)}
-                    disabled={enabling}
-                    title="This host has no tmux, so closing the pane ends the session. This installs it."
-                    className="rounded px-2.5 py-1 text-[12px] transition-colors hover:opacity-80 disabled:opacity-50"
-                    style={{ background: 'color-mix(in srgb, var(--warn) 7%, transparent)', color: 'var(--warn)', border: '1px solid color-mix(in srgb, var(--warn) 16%, transparent)' }}>
-                    {enabling ? 'installing tmux…' : 'not persistent — fix'}
-                  </button>
-                )}
-                <div className="relative">
-                  <button ref={loginBtn} onClick={() => setLoginMenu(v => !v)} aria-haspopup="menu" aria-expanded={loginMenu} className={styles.btn}>
-                    Login ▾
-                  </button>
-                  {loginMenu && (
-                    <PopPanel anchor={loginBtn} onClose={() => setLoginMenu(false)} role="menu" label="Login and host key" className="w-64 rounded border p-1 shadow-lg"
-                      style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
-                      <button role="menuitem" onClick={() => { setLoginMenu(false); setCredentialFor(active.host) }}
-                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Change login…</button>
-                      <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetCredential(active.host) }}
-                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Forget the saved login…</button>
-                      {admin && (
-                        <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetHostKey(active) }}
-                          title="The next connect accepts whatever key answers, unchecked"
-                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--warn)' }}>Clear the pinned host key…</button>
-                      )}
-                    </PopPanel>
                   )}
                 </div>
-                {active.host.source !== 'remote' && (
-                  <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} title="Browse, upload and download files on this host" className={styles.btn}
-                    style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
-                    Files
-                  </button>
-                )}
-                <button onClick={() => setSidePanel(v => (v === 'snippets' ? null : 'snippets'))} aria-pressed={sidePanel === 'snippets'} title="Saved commands to send to this terminal" className={styles.btn}
-                  style={sidePanel === 'snippets' ? { color: ACCENT, borderColor: ACCENT } : undefined}>
-                  Snippets
-                </button>
-                <button onClick={() => splitActive(active)} title="Open a second shell on this host next to this one" className={styles.btn}>
-                  Split
-                </button>
-                <button onClick={() => reconnectNow(active)}
-                  className={`${styles.btn} ${styles.btnPri}`}>
-                  Reconnect
+                <button onClick={() => reconnectNow(active)} aria-label="Reconnect" title="Reconnect" className={`${styles.btn} ${styles.btnPri} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.7}><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2v3h-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
               </div>
             </>
@@ -833,65 +816,55 @@ export default function TerminalPage() {
             </button></>
           )}
 
-          <div className={`flex items-center gap-2 ${active ? '' : 'ml-auto'}`}>
-            {/* View. Every pane stays connected in all four; only `tabs` hides
-                the inactive ones. */}
-            <AppearanceMenu value={appearance} onChange={changeAppearance} />
+          <div className={`flex flex-shrink-0 items-center gap-1 ${active ? '' : 'ml-auto'}`}>
+                        <AppearanceMenu value={appearance} onChange={changeAppearance} />
             <div className="hidden rounded border md:flex" style={{ borderColor: 'var(--border-strong)' }}>
               {(['tabs', 'cols', 'rows', 'grid'] as ViewMode[]).map(m => (
-                <button key={m} onClick={() => setView(m)} title={VIEW_LABEL[m]}
+                <button key={m} onClick={() => setView(m)} title={`View: ${VIEW_LABEL[m]}`} aria-label={`View: ${VIEW_LABEL[m]}`}
                   className="flex h-7 w-7 items-center justify-center transition-colors first:rounded-l last:rounded-r hover:bg-hover"
                   style={view === m ? { background: 'color-mix(in srgb, var(--accent) 8%, transparent)', color: ACCENT } : { color: 'var(--text-dim)' }}>
                   <ViewIcon mode={m} />
                 </button>
               ))}
             </div>
-
             <div className="relative">
-              <button ref={layoutBtn} onClick={() => setLayoutMenu(v => !v)} aria-haspopup="true" aria-expanded={layoutMenu}
-                className={styles.btn} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                Layouts
-                <svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <path d="M3 6l5 5 5-5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+              <button ref={layoutBtn} onClick={() => setLayoutMenu(v => !v)} aria-haspopup="true" aria-expanded={layoutMenu} aria-label="Layouts" title="Layouts: save and restore an arrangement of panes" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M6 2.5v11M6 8h8.5" /></svg>
               </button>
-
               {layoutMenu && (
-                <>
-                  <PopPanel anchor={layoutBtn} onClose={() => setLayoutMenu(false)} role="group" label="Layouts" className="w-60 rounded border shadow-2xl"
-                    style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
-                    {layouts.length === 0 && (
-                      <p className="px-3 py-3 text-[13px]" style={{ color: 'var(--text-dim)' }}>
-                        No saved layouts yet.
-                      </p>
-                    )}
-                    {layouts.map(l => (
-                      <div key={l.id} className="group flex items-center border-b last:border-b-0"
-                        style={{ borderColor: 'var(--border)' }}>
-                        <button onClick={() => applyLayout(l)} className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left">
-                          <span className="truncate font-mono text-[12px]" style={{ color: 'var(--text)' }}>{l.name}</span>
-                          <span className="font-mono text-[10px]" style={{ color: 'var(--text-dimmer)' }}>
-                            {l.panes.length} pane{l.panes.length === 1 ? '' : 's'} · {VIEW_LABEL[l.view] ?? l.view}
-                          </span>
-                        </button>
-                        <button onClick={() => deleteLayout(l.name)} title={`Delete "${l.name}"`}
-                          className="mr-2 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-hover group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                          style={{ color: 'var(--text-dim)' }}>
-                          <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={2}>
-                            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-                          </svg>
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      onClick={() => { setLayoutMenu(false); setSavingLayout(true) }}
-                      disabled={!sessions.length}
-                      className="w-full border-t px-3 py-2 text-left text-[13px] transition-colors hover:bg-hover disabled:opacity-40"
-                      style={{ borderColor: 'var(--border)', color: ACCENT }}>
-                      Save current arrangement…
+              <PopPanel anchor={layoutBtn} onClose={() => setLayoutMenu(false)} role="group" label="Layouts" className="w-60 rounded border shadow-2xl"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
+                {layouts.length === 0 && (
+                  <p className="px-3 py-3 text-[13px]" style={{ color: 'var(--text-dim)' }}>
+                    No saved layouts yet.
+                  </p>
+                )}
+                {layouts.map(l => (
+                  <div key={l.id} className="group flex items-center border-b last:border-b-0"
+                    style={{ borderColor: 'var(--border)' }}>
+                    <button onClick={() => applyLayout(l)} className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left">
+                      <span className="truncate font-mono text-[12px]" style={{ color: 'var(--text)' }}>{l.name}</span>
+                      <span className="font-mono text-[10px]" style={{ color: 'var(--text-dimmer)' }}>
+                        {l.panes.length} pane{l.panes.length === 1 ? '' : 's'} · {VIEW_LABEL[l.view] ?? l.view}
+                      </span>
                     </button>
-                  </PopPanel>
-                </>
+                    <button onClick={() => deleteLayout(l.name)} title={`Delete "${l.name}"`}
+                      className="mr-2 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-hover group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+                      style={{ color: 'var(--text-dim)' }}>
+                      <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={2}>
+                        <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  </div>
+                ))}
+                <button
+                  onClick={() => { setLayoutMenu(false); setSavingLayout(true) }}
+                  disabled={!sessions.length}
+                  className="w-full border-t px-3 py-2 text-left text-[13px] transition-colors hover:bg-hover disabled:opacity-40"
+                  style={{ borderColor: 'var(--border)', color: ACCENT }}>
+                  Save current arrangement…
+                </button>
+              </PopPanel>
               )}
             </div>
           </div>
