@@ -63,7 +63,19 @@ function jobs() {
       output: p.action === 'apt' ? 'Reading package lists... Done\nCalculating upgrade... Done\n3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nSetting up libssl3 ... Done' : null,
       startedAt: iso(d * 7 * DAY - p.seq * MIN), endedAt: iso(d * 7 * DAY - p.seq * MIN - 30_000) })),
   })
-  return [done(1), done(2), done(3)]
+  // A run someone cancelled: the step in progress finished, then the rest were skipped.
+  const cancelled = () => {
+    const base = plan(), cut = 7
+    return {
+      id: 'job-cancelled', trigger: 'manual', status: 'cancelled', plan: base,
+      report: { summary: `Cancelled: ${cut} steps ran, ${base.steps.length - cut} were skipped.`, changed: GUESTS.slice(0, 3).map(x => ({ target: String(x.vmid), packages: 2 + (x.vmid % 4) })), skipped: [], rebootsPending: [] },
+      startedAt: iso(3 * HOUR), finishedAt: iso(3 * HOUR - 11 * MIN),
+      steps: base.steps.map(p => p.seq <= cut
+        ? { id: `job-cancelled-s${p.seq}`, seq: p.seq, target: p.target, action: p.action, status: 'ok', detail: p.detail, reason: null, output: null, startedAt: iso(3 * HOUR - p.seq * MIN), endedAt: iso(3 * HOUR - p.seq * MIN - 30_000) }
+        : { id: `job-cancelled-s${p.seq}`, seq: p.seq, target: p.target, action: p.action, status: 'skipped', detail: p.detail, reason: 'cancelled', output: null, startedAt: null, endedAt: null }),
+    }
+  }
+  return [cancelled(), done(1), done(2), done(3)]
 }
 const policy = () => ({
   loaded: true, path: 'config/updates.yaml', cluster: HOME,

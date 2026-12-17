@@ -225,11 +225,13 @@ const MIKROTIK_CONTROL = () => {
     canWrite: true, wans: ['WAN1-Primary', 'WAN2-Home'], devices,
     leases: devices.filter(d => d.fixed).map((d, i) => ({ id: `*${i + 1}`, address: d.address, mac: d.mac, name: d.name ?? d.address, comment: '', words: `${d.name} always gets ${d.address}` })),
     forwards: [
-      { id: '*A', name: 'Plex', words: 'Plex: outside port 32400 (TCP) goes to media-server:32400', disabled: false, mine: true, risky: null, proto: 'tcp', port: '32400', toAddress: '10.0.10.11', toPort: '32400' },
-      { id: '*B', name: 'Web', words: 'Web: outside port 443 (TCP) goes to proxy:443', disabled: false, mine: true, risky: null, proto: 'tcp', port: '443', toAddress: '10.0.10.20', toPort: '443' },
+      { id: '*A', name: 'Plex', words: 'Plex: outside port 32400 (TCP) goes to media-server:32400', disabled: false, mine: true, risky: null, proto: 'tcp', port: '32400', toAddress: '10.20.0.11', toPort: '32400',
+        hairpin: { twinId: '*A2', masqId: '*A3', shared: false, words: 'Devices inside your network that use the public address reach media-server:32400 too (shortcut rules *A2 and *A3).' } },
+      { id: '*B', name: 'Web', words: 'Web: outside port 443 (TCP) goes to proxy:443', disabled: false, mine: true, risky: null, proto: 'tcp', port: '443', toAddress: '10.20.0.20', toPort: '443',
+        hairpin: { twinId: '*B2', masqId: '*A3', shared: true, words: 'Devices inside your network that use the public address reach proxy:443 too (the masquerade rule is shared and stays when this forward goes).' } },
     ],
     blocks: [{ id: '*C', name: 'Kids tablet at night', target: '10.0.10.15', schedule: '22:00-07:00', disabled: false, words: 'Kids tablet at night: no internet from 22:00 to 07:00' }],
-    hairpin: { present: true, note: null }, risky: [],
+    hairpin: { present: true, note: null }, shortcuts: [], risky: [],
     history: [
       { id: 'ch1', at: iso(2 * DAY), by: 'alex@example.com', title: 'Fixed address for media-server', steps: ['Give 10.0.10.11 to media-server'], status: 'applied' as const, canUndo: true },
       { id: 'ch2', at: iso(9 * DAY), by: 'alex@example.com', title: 'Open port 32400 for Plex', steps: ['Forward TCP 32400 to 10.0.10.11'], status: 'applied' as const, canUndo: true },

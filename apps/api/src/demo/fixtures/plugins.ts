@@ -173,7 +173,7 @@ function routerDetail() {
   const talkers = [['plex', '10.0.3.11', 31e6, 1.2e6, 'cluster'], ['Living Room TV', '10.0.10.42', 12e6, 0.3e6, 'router'], ['arr-stack', '10.0.3.12', 6e6, 0.9e6, 'cluster'], ['iPad', '10.0.10.57', 3.1e6, 0.2e6, 'router'], ['nextcloud', '10.0.2.12', 0.8e6, 2.4e6, 'cluster']]
     .map(([name, ip, d, u, source]) => ({ name, ip, downBps: d, upBps: u, source }))
   const forwards = [['WireGuard', 'udp', '51820', '10.0.2.15:51820', 'wireguard'], ['Reverse proxy HTTPS', 'tcp', '443', '10.0.1.11:443', 'proxy'], ['Reverse proxy HTTP', 'tcp', '80', '10.0.1.11:80', 'proxy'], ['Minecraft', 'tcp', '25565', '10.0.3.15:25565', 'minecraft'], ['Nextcloud Talk signalling', 'tcp', '8443', '10.0.2.12:8443', 'nextcloud'], ['Remote management agent relay', 'tcp', '4433', '10.0.2.20:4433', 'meshcentral'], ['HTTPS to reverse proxy (secondary host)', 'tcp', '8444', '10.0.1.11:8444', 'proxy']]
-    .map(([name, proto, port, to, toName], i) => ({ name, proto, port, to, toName, active: true, bytes: Math.round(Math.max(0.4, 4 - i * 0.5) * 3.1 * GiB) }))
+    .map(([name, proto, port, to, toName], i) => ({ name, proto, port, to, toName, active: true, bytes: Math.round(Math.max(0.4, 4 - i * 0.5) * 3.1 * GiB), ...(i === 1 || i === 3 ? { insideToo: true } : {}) }))
   return {
     ok: true,
     visual: { kind: 'mikrotik', router: { name: 'core-router', model: 'hEX S', version: '7.20.4', uptime: '3w 1d' },
