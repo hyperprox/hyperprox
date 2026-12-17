@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { TOP_CLEAR, nodeReach, boundLabel, hubCaption, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import { TOP_CLEAR, ZONE_PAD, nodeReach, boundLabel, hubCaption, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
 import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
 import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
 
@@ -229,13 +229,28 @@ const ownerMap = (): Overview => {
     cabin([tile('lab-1', [runner(9, { guest: g(201, 4), remote: { id: 'cabin', name: 'Remote Lab' } })], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' })])], [], { hero: { running: 1, slots: 10, queueByProject: [], runners: 4, queue: 4, waitingForTag: 0, medianWaitSec: null, failures24h: 0, jobs24h: 0, stuck: 0, busiest: null } })
 }
 
-test('legend margin: the highest ring, with its halo and ports, keeps TOP_CLEAR below the legend, wide and narrow', () => {
-  for (const [name, o] of [['owner', ownerMap()], ['home only', mk([home([tile('node-a', [runner(1, { guest: { vmid: 1, name: 'g', kind: 'lxc', cores: 12, memMb: 1, gpu: false } })]), tile('node-b', [runner(2)]), tile('node-c', [runner(3)])])])]] as const) {
-    for (const narrow of [false, true]) {
-      const nodes = placeNodes(o), L = layout(nodes, narrow)
-      for (const n of nodes) { const P = L.pos.get(n.key)!; assert.ok(P.y - nodeReach(n) * P.k >= TOP_CLEAR - 0.5, `${name} ${narrow ? 'narrow' : 'wide'} ${n.key} reaches ${Math.round(P.y - nodeReach(n) * P.k)}`) }
-      assert.ok(L.home[1] >= 0 && L.vb[1] > L.home[1] + L.home[3], 'the zone stays inside the map')
+test('every node, with its halo, ports and leader lines, sits inside its zone box with ZONE_PAD to spare; the highest box keeps TOP_CLEAR below the legend', () => {
+  const g = (c: number): GuestFacts => ({ vmid: 1, name: 'g', kind: 'lxc', cores: c, memMb: 1, gpu: false })
+  const many = runner(7, { guest: g(12), slots: 12, running: 0 }) // more than 8 ports: the "more slots" note counts too
+  const cases: Array<[string, Overview]> = [
+    ['owner', ownerMap()],
+    ['home only', mk([home([tile('node-a', [runner(1, { guest: g(12) })]), tile('node-b', [runner(2)]), tile('node-c', [runner(3)])])])],
+    ['one big', mk([home([tile('node-a', [runner(1, { guest: g(32) })])])])],
+    ['two remotes + elsewhere + many ports', mk([home([tile('node-a', [many]), tile('node-b', [runner(2, { guest: g(16) })])]), cabin([tile('lab-1', [runner(9, { guest: g(12) })], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' }), tile('lab-2', [runner(10)], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' })])], [runner(5)])],
+  ]
+  for (const [name, o] of cases) for (const narrow of [false, true]) {
+    const nodes = placeNodes(o), L = layout(nodes, narrow), tag = `${name} ${narrow ? 'narrow' : 'wide'}`
+    for (const n of nodes) {
+      const P = L.pos.get(n.key)!, z = n.zone === 'remote' ? L.remote! : L.home, R = nodeReach(n) * P.k, e = 0.5
+      assert.ok(P.x - R - z[0] >= ZONE_PAD - e && P.y - R - z[1] >= ZONE_PAD - e && z[0] + z[2] - (P.x + R) >= ZONE_PAD - e && z[1] + z[3] - (P.y + R) >= ZONE_PAD - e, `${tag}: ${n.key} is not ${ZONE_PAD} clear of its box`)
+      assert.ok(P.y - R >= TOP_CLEAR - e, `${tag}: ${n.key} reaches ${Math.round(P.y - R)}, under the legend`)
     }
+    for (const z of [L.home, L.remote]) if (z) assert.ok(z[1] >= TOP_CLEAR - 0.5 && z[0] >= 0 && z[0] + z[2] <= L.vb[0] && z[1] + z[3] <= L.vb[1], `${tag}: a box leaves the map`)
+    assert.deepEqual(crossings(nodes, L), [], `${tag}: a link crosses a node`)
+    // ports and their leader lines: each port disc (r 9.5, centre r+25 out) stays inside the box and clear of every other port of any node
+    const discs: Array<{ x: number; y: number; n: string }> = []
+    for (const n of nodes) { const P = L.pos.get(n.key)!, z = n.zone === 'remote' ? L.remote! : L.home, r = nodeRadius(n.cores, n.label); for (let i = 0; i < Math.min(n.ports, 8); i++) { const sp = portSpot(r, { dx: P.x - L.hub.x, dy: P.y - L.hub.y }, i, Math.min(n.ports, 8)); const x = P.x + P.k * sp.x, y = P.y + P.k * sp.y; assert.ok(x - 9.5 * P.k >= z[0] + 8 && x + 9.5 * P.k <= z[0] + z[2] - 8 && y - 9.5 * P.k >= z[1] + 8 && y + 9.5 * P.k <= z[1] + z[3] - 8, `${tag}: port ${i} of ${n.key} touches the box border`); discs.push({ x, y, n: `${n.key}#${i}` }) } }
+    for (let i = 0; i < discs.length; i++) for (let j = i + 1; j < discs.length; j++) assert.ok(Math.hypot(discs[i].x - discs[j].x, discs[i].y - discs[j].y) >= 22, `${tag}: ports ${discs[i].n} and ${discs[j].n} touch`)
   }
 })
 

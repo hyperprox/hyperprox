@@ -229,20 +229,33 @@ export function crossings(nodes: NetNode[], l: Layout): Array<{ link: string; no
   return out
 }
 
-/** Clear space kept between the top of the map (just under the legend row) and the top of any ring, counting its halo, ports and the PAUSED tag. */
+/** Clear space kept between the top of the map (just under the legend row) and the top of any zone box or ring. */
 export const TOP_CLEAR = 30
-/** How far above its centre a node's drawing reaches: ring, halo, job ports and the paused tag. */
-export const nodeReach = (n: Pick<NetNode, 'cores' | 'label'>): number => nodeRadius(n.cores, n.label) + 38
-/** Move the whole drawing down so the highest ring (with its ports) is TOP_CLEAR below the legend. */
+/** Room kept between a node's drawing (ring, halo, ports, their leader lines) and the border of its zone box. */
+export const ZONE_PAD = 24
+/** How far from its centre a node's drawing reaches: ring, halo, job ports with their leader lines, the PAUSED tag and the "more slots" note. */
+export const nodeReach = (n: Pick<NetNode, 'cores' | 'label' | 'ports'>): number => nodeRadius(n.cores, n.label) + (n.ports > 8 ? 56 : 38)
+/** Every zone box grown to hold each of its nodes with ZONE_PAD to spare, and the map grown to hold the boxes. Nodes are never moved or shrunk. */
+function fitZones(nodes: NetNode[], l: Layout): Layout {
+  const grow = (z: Layout['home'], list: NetNode[]): Layout['home'] => {
+    let x0 = z[0], y0 = z[1], x1 = z[0] + z[2], y1 = z[1] + z[3]
+    for (const n of list) { const P = l.pos.get(n.key); if (!P) continue; const R = nodeReach(n) * P.k; x0 = Math.min(x0, P.x - R - ZONE_PAD); y0 = Math.min(y0, P.y - R - ZONE_PAD); x1 = Math.max(x1, P.x + R + ZONE_PAD); y1 = Math.max(y1, P.y + R + ZONE_PAD) }
+    return [Math.floor(x0), Math.floor(y0), Math.ceil(x1 - x0), Math.ceil(y1 - y0)]
+  }
+  const home = grow(l.home, nodes.filter(n => n.zone !== 'remote')), remote = l.remote ? grow(l.remote, nodes.filter(n => n.zone === 'remote')) : null
+  const bottom = Math.max(l.vb[1], home[1] + home[3] + 14, remote ? remote[1] + remote[3] + 14 : 0)
+  return { ...l, home, remote, vb: [l.vb[0], bottom] }
+}
+/** Move the whole drawing down so the highest zone box or ring is TOP_CLEAR below the legend. */
 function clearTop(nodes: NetNode[], l: Layout): Layout {
-  const top = Math.min(...nodes.map(n => { const P = l.pos.get(n.key); return P ? P.y - nodeReach(n) * P.k : Infinity }), l.hub.y - 80 * l.hub.k)
+  const top = Math.min(l.home[1], l.remote ? l.remote[1] : Infinity, ...nodes.map(n => { const P = l.pos.get(n.key); return P ? P.y - nodeReach(n) * P.k : Infinity }), l.hub.y - 80 * l.hub.k)
   const dy = Math.max(0, Math.ceil(TOP_CLEAR - top))
   if (!dy) return l
   const pos = new Map<string, Pos>(); l.pos.forEach((P, k) => pos.set(k, { ...P, y: P.y + dy }))
   const mv = (z: Layout['home']): Layout['home'] => [z[0], z[1] + dy, z[2], z[3]]
   return { ...l, vb: [l.vb[0], l.vb[1] + dy], hub: { ...l.hub, y: l.hub.y + dy }, amber: { ...l.amber, y: l.amber.y + dy }, pos, home: mv(l.home), remote: l.remote ? mv(l.remote) : null, bound: l.bound && !l.bound.vert ? { ...l.bound, y: l.bound.y + dy } : l.bound }
 }
-export function layout(nodes: NetNode[], narrow: boolean): Layout { return clearTop(nodes, rawLayout(nodes, narrow)) }
+export function layout(nodes: NetNode[], narrow: boolean): Layout { return clearTop(nodes, fitZones(nodes, rawLayout(nodes, narrow))) }
 function rawLayout(nodes: NetNode[], narrow: boolean): Layout {
   const homeish = nodes.filter(n => n.zone !== 'remote'), rem = nodes.filter(n => n.zone === 'remote')
   const pos = new Map<string, Pos>()
@@ -267,12 +280,14 @@ function rawLayout(nodes: NetNode[], narrow: boolean): Layout {
     return { vb: [W, H], hub, orbit: 114, amber: { x: hub.x - 215, y: hub.y + 70 }, pos, home: [30, 40, 835, 520], remote, bound: rem.length ? { vert: true, x: 892 } : null }
   }
   const K = 0.9, ROW = 200
+  // A side column sits at 100 / 300, or further in when a big node's drawing would come nearer than ZONE_PAD to the zone's edge (4 / 396: the zone box grows out to there).
+  const side = (nd: NetNode, left: boolean) => (left ? Math.max(100, 4 + ZONE_PAD + nodeReach(nd) * K) : Math.min(300, 396 - ZONE_PAD - nodeReach(nd) * K))
   // With a remote, every home node sits above the core, so the link down to the remote row crosses none of them.
   const above = homeish.filter((_, i) => rem.length || i % 2 === 0), below = rem.length ? [] : homeish.filter((_, i) => i % 2 === 1)
   // With a remote the odd one out goes in the row farthest from the core, so no link to a nearer row passes it.
   const row = (list: NetNode[], y0: number) => list.forEach((nd, i) => {
     const off = rem.length && list.length % 2 ? 1 : 0, j = i + off, r = Math.floor(j / 2), inRow = off ? (r === 0 ? 1 : 2) : Math.min(2, list.length - r * 2)
-    pos.set(nd.key, { x: inRow === 1 ? 200 : j % 2 === 0 ? 100 : 300, y: y0 + r * ROW, k: K })
+    pos.set(nd.key, { x: inRow === 1 ? 200 : side(nd, j % 2 === 0), y: y0 + r * ROW, k: K })
   })
   const ar = Math.ceil(above.length / 2), br = Math.ceil(below.length / 2)
   const y0 = 160, hubY = ar ? y0 + (ar - 1) * ROW + 160 : 120
@@ -282,7 +297,7 @@ function rawLayout(nodes: NetNode[], narrow: boolean): Layout {
   let bound: Layout['bound'] = null, remote: Layout['remote'] = null, H = homeBottom + 14
   if (rem.length) {
     const by = homeBottom + 22, ry = by + 14
-    rem.forEach((nd, i) => { const r = Math.floor(i / 2), inRow = Math.min(2, rem.length - r * 2); pos.set(nd.key, { x: inRow === 1 ? 200 : i % 2 === 0 ? 100 : 300, y: ry + 110 + r * ROW, k: K }) })
+    rem.forEach((nd, i) => { const r = Math.floor(i / 2), inRow = Math.min(2, rem.length - r * 2); pos.set(nd.key, { x: inRow === 1 ? 200 : side(nd, i % 2 === 0), y: ry + 110 + r * ROW, k: K }) })
     const rr = Math.ceil(rem.length / 2), rh = 150 + rr * ROW - 40
     bound = { vert: false, y: by }; remote = [14, ry, 372, rh]; H = ry + rh + 14
   }
