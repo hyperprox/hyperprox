@@ -73,6 +73,7 @@ import { templatesRoutes }       from './routes/templates'
 import { immichRoutes }         from './routes/immich'
 import { gitlabRoutes }         from './routes/gitlab'
 import { crowdsecRoutes }       from './routes/crowdsec'
+import { docsRoutes }           from './routes/docs'
 import { openWebuiRoutes }      from './routes/openwebui'
 import { ollamaRoutes as ollamaPluginRoutes } from './routes/ollama-plugin'
 import { pluginGuestRoutes } from './routes/plugin-guest'
@@ -289,6 +290,7 @@ async function main() {
   await server.register(immichRoutes,          { prefix: '/api/plugins/immich' })
   await server.register(gitlabRoutes,          { prefix: '/api/plugins/gitlab' })
   await server.register(crowdsecRoutes,        { prefix: '/api/plugins/crowdsec' })
+  await server.register(docsRoutes,            { prefix: '/api/plugins/docs' })
   await server.register(openWebuiRoutes,       { prefix: '/api/plugins/openwebui' })
   await server.register(ollamaPluginRoutes,    { prefix: '/api/plugins/ollama' })
   await server.register(pluginGuestRoutes,     { prefix: '/api/plugins' })

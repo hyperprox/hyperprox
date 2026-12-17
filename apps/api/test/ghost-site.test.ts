@@ -34,7 +34,7 @@ const COOKIE = "ghost-admin-api-session=s%3AsessionSECRETvalue.abcdef"
 // ── Recipe ──────────────────────────────────────────────────────────────────
 
 test("recipe: a first-class website next to WordPress, sized like it, env-admin with both database passwords, never for the AI", () => {
-  assert.deepEqual(CATALOGUE.filter(r => r.category === "web").map(r => r.id), ["static-site", "wordpress", "ghost"])
+  assert.deepEqual(CATALOGUE.filter(r => r.category === "web").map(r => r.id), ["static-site", "wordpress", "ghost", "starlight-docs"])
   const g = findRecipe("ghost")!
   assert.equal(g.name, "Ghost")
   assert.equal(g.port, 80, "the site's nginx answers, never Ghost itself")

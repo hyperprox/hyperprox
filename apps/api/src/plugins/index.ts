@@ -35,6 +35,7 @@ import { autheliaPlugin } from './authelia'
 import { authentikPlugin } from './authentik'
 import { gitlabPlugin }   from './gitlab'
 import { crowdsecPlugin } from './crowdsec'
+import { docsPlugin } from './docs'
 
 export const PLUGINS: Plugin[] = [
   arrstackPlugin,
@@ -61,6 +62,7 @@ export const PLUGINS: Plugin[] = [
   immichPlugin,
   gitlabPlugin,
   crowdsecPlugin,
+  docsPlugin,
   openWebuiPlugin,
   ollamaPlugin,
   lldapPlugin,

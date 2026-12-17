@@ -183,6 +183,15 @@ export const DETECT: Record<string, Fingerprint[]> = {
       },
     },
   ],
+  // A Starlight docs site: the generator tag every one of its pages carries, with its version.
+  'starlight-docs': [{
+    path: '/',
+    match: a => {
+      if (a.status !== 200) return null
+      const m = /<meta name="generator" content="Starlight v(\d+\.\d+(?:\.\d+)?)"/.exec(a.body)
+      return m ? { version: m[1] } : null
+    },
+  }],
   // The proxy itself, answering on its own address: the Server header it sends on every answer (an app behind it
   // sends its own). Caddy's is "Caddy"; Envoy's is "envoy" unless its server_name was changed. Too many apps answer
   // as nginx (the web recipes among them) for that header alone to say "a proxy", so NGINX is found by the health

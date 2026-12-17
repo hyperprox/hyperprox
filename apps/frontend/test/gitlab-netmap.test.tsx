@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import { boundLabel, hubCaption, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
 import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
 import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
 
@@ -202,5 +202,20 @@ test('no link to the core passes over a node it does not belong to, wide or narr
     const rs = ['Cabin Lab', 'Annex Server'].slice(0, remotes).map((n, i) => ({ ...cabin([tile(`r${i}`, [runner(50 + i)], { cluster: `c${i}`, remote: true })]), id: `c${i}`, name: n }))
     const nodes = placeNodes(mk([home(hs), ...rs])), l = layout(nodes, narrow)
     assert.deepEqual(crossings(nodes, l), [], `${homes} home + ${remotes} remote, ${narrow ? 'narrow' : 'wide'}`)
+  }
+})
+
+test('the core caption and the divider label never sit on a link, whatever the mix of nodes, wide or narrow', () => {
+  for (const narrow of [false, true]) for (const homes of [1, 2, 3, 4, 5]) for (const withRemote of [false, true]) {
+    const hs = Array.from({ length: homes }, (_, i) => tile(`node-${i}`, [runner(10 + i)]))
+    const nodes = placeNodes(mk([home(hs), ...(withRemote ? [cabin([tile('lab', [runner(40)], { cluster: 'cabin', remote: true, clusterName: 'Lab' })])] : [])]))
+    const L = layout(nodes, narrow), bl = boundLabel(nodes, L), cap = hubCaption(nodes, L, bl ? [bl.box] : [])
+    const where = `${narrow ? 'narrow' : 'wide'} ${homes} home ${withRemote ? 'with' : 'no'} remote`
+    for (const sg of linkSegs(nodes, L, 0)) {
+      assert.equal(segHitsBox(sg, cap.box, 4), false, `caption on a link: ${where}`)
+      if (bl) assert.equal(segHitsBox(sg, bl.box, 2), false, `divider label on a link: ${where}`)
+    }
+    assert.equal(!!bl, withRemote, where)
+    if (bl) { assert.ok(bl.box.x >= 0 && bl.box.y >= 0 && bl.box.x + bl.box.w <= L.vb[0] && bl.box.y + bl.box.h <= L.vb[1], `divider label inside the map: ${where}`) }
   }
 })

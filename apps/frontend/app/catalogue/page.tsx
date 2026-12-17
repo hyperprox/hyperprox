@@ -18,6 +18,7 @@ import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson } from '@/lib/api'
 import { InstallWizard, type WizardRecipe } from '@/components/catalogue/InstallWizard'
 import { matchesSearch } from '@/components/catalogue/search'
+import { categoryLabel, withKnownCategory } from '@/components/catalogue/browse'
 import { RecipeBrowser } from '@/components/catalogue/RecipeBrowser'
 import { Page, HudHeader, Panel, Pill, Tiles, styles } from '@/components/visual/kit'
 import { RunningInstalls } from '@/components/catalogue/RunningInstalls'
@@ -60,12 +61,6 @@ interface Job {
   /** What to offer next on a finished install (Unmanic, Tdarr, K3s): another worker or node, with its options filled in. */
   tcFollowUp?: { recipeId: string; label: string; url: string; options?: Record<string, string> }
 }
-
-/** Category names, matching the API's labels; the API's own label wins when it sends one. */
-const CATEGORY_LABEL: Record<string, string> = {
-  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', web: 'Web hosting', identity: 'Sign-in',
-}
-const categoryLabel = (r: { category: string; categoryLabel?: string }) => r.categoryLabel ?? CATEGORY_LABEL[r.category] ?? r.category
 
 /** "CT 425 nextcloud · cloud.example.com", or the address when it is not a guest. */
 const where = (x: Running) => [x.guest ? `${x.guest.type === 'lxc' ? 'CT' : 'VM'} ${x.guest.vmid} ${x.guest.name}` : x.target, x.domains.find(d => !d.includes('*'))].filter(Boolean).join(' · ')
@@ -110,7 +105,7 @@ export default function CataloguePage() {
     void apiJson<{ data: { jobs: typeof seerrJobs } }>('/api/catalogue/wizard/arr/seerr').then(r => { if (r.ok) setSeerrJobs(r.body?.data.jobs ?? []) })
     const res = await fetch('/api/catalogue').then(r => r.json()).catch(() => null)
     if (res?.success) {
-      setRecipes(res.data.recipes)
+      setRecipes(res.data.recipes.map(withKnownCategory))
       setNodes(res.data.nodes)
       setCanInstall(res.data.canInstall)
     }

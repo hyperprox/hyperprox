@@ -44,3 +44,14 @@ export function matchesFilter(r: Browsable, filter: string, isHere: boolean): bo
   if (filter === 'installed') return isHere
   return r.category === filter
 }
+
+/** Category names, matching the API's labels; the API's own label wins when it sends one. */
+export const CATEGORY_LABEL: Record<string, string> = {
+  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', network: 'DNS and network', identity: 'Sign-in',
+}
+export const categoryLabel = (r: { category: string; categoryLabel?: string }) => r.categoryLabel ?? CATEGORY_LABEL[r.category] ?? 'Other'
+
+/** A recipe in a category nobody named (no label from the API, none here) joins "Other", so a new category can never hide an app. */
+export function withKnownCategory<T extends { category: string; categoryLabel?: string }>(r: T): T {
+  return r.categoryLabel || CATEGORY_LABEL[r.category] ? r : { ...r, category: 'other', categoryLabel: 'Other' }
+}
