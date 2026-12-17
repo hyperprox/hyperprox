@@ -26,6 +26,7 @@ import { auditOrThrow } from '../lib/audit'
 import { isTokenContext } from '../lib/auth'
 import { sendFailure } from '../lib/failure'
 import { machineId } from '../lib/guest-id'
+import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta } from '../lib/terminal-session-meta'
 
 
 export interface TerminalHost {
@@ -366,6 +367,26 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       }
     },
   )
+
+  // -- Saved sessions: favourites, recent, folders, tags -----------------------
+  // The session tree's bookkeeping, one document per person. It names hosts by id only; no login passes through it.
+  fastify.get('/session-meta', async (req, reply) => {
+    try {
+      return { success: true, data: await loadSessionMeta(String(req.session?.email ?? '')) }
+    } catch (e: any) {
+      return sendFailure(reply.request, reply, e)
+    }
+  })
+
+  fastify.put<{ Body: unknown }>('/session-meta', async (req, reply) => {
+    try {
+      const meta = normaliseSessionMeta(req.body)
+      await saveSessionMeta(String(req.session?.email ?? ''), meta)
+      return { success: true, data: meta }
+    } catch (e: any) {
+      return sendFailure(reply.request, reply, e)
+    }
+  })
 
   // -- Saved layouts ----------------------------------------------------------
   // A layout is a named set of panes plus how they are arranged. Stored server

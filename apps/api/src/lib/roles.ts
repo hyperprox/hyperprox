@@ -144,6 +144,7 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   // A changed host key: the check, and trusting a key Proxmox verified (anything else needs admin, checked in the route).
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/hostkey\/(verify|trust)$/],
   ['PUT',    /^\/api\/terminal\/layouts$/],
+  ['PUT',    /^\/api\/terminal\/session-meta$/],
   ['DELETE', /^\/api\/terminal\/layouts\/[^/]+$/],
 ]
 // Guest destroy.

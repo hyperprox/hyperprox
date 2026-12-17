@@ -1,0 +1,101 @@
+'use client'
+
+// The details pane: what a session is, before you connect to it. Folder and tags save as you leave the field; there
+// is no separate Save step to forget.
+
+import { useEffect, useState } from 'react'
+import { parseTags, type SessionMeta } from '@/lib/deck/meta'
+import type { DeckAction, DeckEntry } from '@/lib/deck/sources'
+import { StatusDot } from './SessionTree'
+import { styles } from '@/components/visual/kit'
+
+const ACCENT = 'var(--accent)'
+const ACTION_LABEL: Record<DeckAction, string> = { terminal: 'Open terminal', files: 'Browse files', desktop: 'Open desktop' }
+const TYPE_LABEL: Record<DeckEntry['kind'], string> = { node: 'Proxmox node', lxc: 'Container', qemu: 'Virtual machine', manual: 'Added by hand', device: 'Device' }
+
+export function SessionDetails({
+  entry, sourceLabel, meta, isOpen, folders, onAction, onFolder, onTags, onToggleFavourite, onRemove, onClose,
+}: {
+  entry: DeckEntry
+  sourceLabel: string
+  meta: SessionMeta
+  isOpen: boolean
+  folders: string[]
+  onAction: (e: DeckEntry, a: DeckAction) => void
+  onFolder: (id: string, folder: string) => void
+  onTags: (id: string, tags: string[]) => void
+  onToggleFavourite: (e: DeckEntry) => void
+  onRemove?: (e: DeckEntry) => void
+  onClose: () => void
+}) {
+  const [folder, setFolderText] = useState(meta.folders[entry.id] ?? '')
+  const [tags, setTagsText] = useState((meta.tags[entry.id] ?? []).join(', '))
+  useEffect(() => { setFolderText(meta.folders[entry.id] ?? ''); setTagsText((meta.tags[entry.id] ?? []).join(', ')) }, [entry.id, meta.folders, meta.tags])
+  const fav = meta.favourites.includes(entry.id)
+  const inputCls = 'w-full rounded border bg-transparent px-2.5 py-1.5 font-mono text-[12.5px] outline-none transition-colors focus:border-[var(--accent)]'
+  const rows: Array<[string, string]> = [
+    ['Type', TYPE_LABEL[entry.kind]],
+    ['Source', sourceLabel],
+    ['Where', entry.group],
+    ['Address', entry.address ? `${entry.address}:${entry.port}` : 'not known yet'],
+    ['Login', entry.needsSetup ? 'not saved: you will be asked' : 'saved in the vault'],
+  ]
+
+  return (
+    <div className="absolute inset-0 z-10 overflow-y-auto" style={{ background: 'var(--ground)' }}>
+      <div className="mx-auto max-w-2xl px-4 py-6 sm:px-8 sm:py-10">
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2"><StatusDot status={entry.status} open={isOpen} />
+              <span className="font-mono text-[11px] uppercase" style={{ color: 'var(--text-dim)', letterSpacing: '.08em' }}>{entry.status}{isOpen ? ' · open in a tab' : ''}</span>
+            </div>
+            <h1 className="mt-1 break-words font-display text-[30px] font-bold leading-tight" style={{ color: 'var(--text-bright)' }}>{entry.name}</h1>
+            {entry.subtitle && <p className="font-mono text-[12px]" style={{ color: 'var(--text-dimmer)' }}>{entry.subtitle}</p>}
+          </div>
+          <button onClick={() => onToggleFavourite(entry)} aria-pressed={fav} title={fav ? 'Remove from favourites' : 'Add to favourites'}
+            className={`${styles.btn}`} style={fav ? { color: 'var(--warn)' } : undefined}>{fav ? '★ Favourite' : '☆ Favourite'}</button>
+          <button onClick={onClose} aria-label="Close details" title="Close (Esc)" className={styles.btn}>×</button>
+        </div>
+
+        <div className="mt-5 flex flex-wrap gap-2">
+          {entry.actions.map((a, i) => (
+            <button key={a} autoFocus={i === 0} onClick={() => onAction(entry, a)} className={`${styles.btn} ${i === 0 ? styles.btnPri : ''}`}>
+              {ACTION_LABEL[a]}
+            </button>
+          ))}
+        </div>
+
+        <dl className="mt-7 grid grid-cols-[110px_minmax(0,1fr)] gap-y-2 text-[13.5px]">
+          {rows.map(([k, v]) => (
+            <div key={k} className="contents"><dt style={{ color: 'var(--text-dim)' }}>{k}</dt><dd className="break-words font-mono text-[12.5px]" style={{ color: 'var(--text)' }}>{v}</dd></div>
+          ))}
+        </dl>
+
+        <div className="mt-7 grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block font-display text-[12px] font-semibold uppercase" style={{ letterSpacing: '.14em', color: 'var(--text-muted)' }}>Folder</span>
+            <input list="deck-folders" value={folder} onChange={e => setFolderText(e.target.value)} placeholder="No folder"
+              onBlur={() => folder.trim() !== (meta.folders[entry.id] ?? '') && onFolder(entry.id, folder)}
+              onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()}
+              className={inputCls} style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} maxLength={40} />
+            <datalist id="deck-folders">{folders.map(f => <option key={f} value={f} />)}</datalist>
+          </label>
+          <label className="block">
+            <span className="mb-1 block font-display text-[12px] font-semibold uppercase" style={{ letterSpacing: '.14em', color: 'var(--text-muted)' }}>Tags</span>
+            <input value={tags} onChange={e => setTagsText(e.target.value)} placeholder="prod, database"
+              onBlur={() => { const t = parseTags(tags); if (t.join(',') !== (meta.tags[entry.id] ?? []).join(',')) onTags(entry.id, t) }}
+              onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()}
+              className={inputCls} style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
+          </label>
+        </div>
+        <p className="mt-2 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Folder and tags save when you leave the field. They only organise the list; nothing changes on the host.</p>
+
+        {onRemove && (
+          <div className="mt-8 border-t pt-4" style={{ borderColor: 'var(--border)' }}>
+            <button onClick={() => onRemove(entry)} className={styles.btn} style={{ color: 'var(--crit)' }}>Remove from the list…</button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

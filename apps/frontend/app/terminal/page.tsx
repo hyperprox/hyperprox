@@ -22,6 +22,10 @@ import { alpha } from '@/lib/theme'
 import { styles } from '@/components/visual/kit'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
+import { SessionTree } from '@/components/terminal/SessionTree'
+import { SessionDetails } from '@/components/terminal/SessionDetails'
+import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
+import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
 
 interface TerminalHost {
   id: string; name: string; vmid: number; node: string
@@ -111,6 +115,20 @@ function ViewIcon({ mode }: { mode: ViewMode }) {
   return <svg {...common}><rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M8 2.5v11M1.5 8h13" /></svg>
 }
 
+function TreeToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button onClick={onClick} aria-pressed={open} aria-label={open ? 'Hide the session list' : 'Show the session list'}
+      title={open ? 'Hide sessions ( / to search )' : 'Show sessions ( / to search )'}
+      className="flex flex-shrink-0 items-center gap-1.5 self-stretch px-3 transition-colors hover:bg-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)]"
+      style={{ color: open ? ACCENT : 'var(--text-dim)' }}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden>
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M6 2.5v11" />
+      </svg>
+      <span className="hidden font-display text-[12px] font-semibold uppercase sm:inline" style={{ letterSpacing: '.12em' }}>Sessions</span>
+    </button>
+  )
+}
+
 let tabSeq = 0
 
 export default function TerminalPage() {
@@ -148,6 +166,63 @@ export default function TerminalPage() {
   }))), [remotes])
   const allHosts = useMemo(() => [...hosts, ...remoteHosts], [hosts, remoteHosts])
   useEffect(() => { if (palette) void loadRemotes() }, [palette, loadRemotes])
+
+  // -- Session tree -----------------------------------------------------------
+  const [meta,       setMeta]       = useState<SessionMeta>(emptyMeta)
+  const metaRef = useRef<SessionMeta>(meta)
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [query,      setQuery]      = useState('')
+  const [detailsId,  setDetailsId]  = useState<string | null>(null)
+  const [treeOpen,   setTreeOpen]   = useState(true)
+  const searchRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    fetch('/api/terminal/session-meta').then(r => r.json()).then(res => {
+      if (res.success) { metaRef.current = normaliseMeta(res.data); setMeta(metaRef.current) }
+    }).catch(() => { /* favourites and folders are a convenience; the hosts still list */ })
+  }, [])
+
+  // Change the saved-session bookkeeping now, write it to the server a moment later (one write for a burst).
+  const updateMeta = useCallback((fn: (m: SessionMeta) => SessionMeta) => {
+    const next = fn(metaRef.current)
+    metaRef.current = next
+    setMeta(next)
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      fetch('/api/terminal/session-meta', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metaRef.current) })
+        .then(r => r.json()).then(res => { if (!res.success) setNotice(`Your favourites and folders could not be saved: ${res.error}`) })
+        .catch(e => setNotice(`Your favourites and folders could not be saved: ${failureText(e)}`))
+    }, 400)
+  }, [])
+
+  const entryOf = (h: TerminalHost): DeckEntry => ({
+    id: h.id, sourceId: h.source === 'remote' ? 'remote' : h.source === 'manual' ? 'manual' : 'cluster', name: h.name,
+    group: h.source === 'manual' ? 'Hosts' : h.source === 'remote' ? (h.remote?.clusterName ?? 'Remote server') : h.source === 'plugin' ? 'From plug-ins' : h.node,
+    kind: h.type, status: h.status || 'unknown', address: h.ip, port: h.port ?? 22,
+    subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
+      : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
+    needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
+    actions: ['terminal'],
+  })
+
+  // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
+  // shape; the tree and the details pane do not change.
+  const sources: SessionSource[] = useMemo(() => {
+    const pick = (f: (h: TerminalHost) => boolean) => allHosts.filter(f).map(entryOf)
+    const openHost = (entry: DeckEntry, action: DeckAction) => {
+      if (action !== 'terminal') return false
+      const host = allHosts.find(h => h.id === entry.id)
+      if (host) openRef.current(host)
+      return !!host
+    }
+    return [
+      { id: 'cluster', label: 'Proxmox cluster',  order: 0, loading, entries: pick(h => h.source === 'cluster' || h.source === 'plugin'), open: openHost },
+      { id: 'manual',  label: 'Added by hand',    order: 1, loading, emptyHint: 'A router, a NAS, a VPS: add one with the plus above.', entries: pick(h => h.source === 'manual'), open: openHost },
+      { id: 'remote',  label: 'Remote servers',   order: 2, entries: pick(h => h.source === 'remote'), open: openHost },
+    ]
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allHosts, loading])
+  const openRef = useRef<(h: TerminalHost) => void>(() => {})
 
   const [sessions,  setSessions]  = useState<Session[]>([])
   const [activeKey, setActiveKey] = useState<string | null>(null)
@@ -233,6 +308,9 @@ export default function TerminalPage() {
 
   const openSession = (host: TerminalHost, address: string, port: number, tmuxName?: string) => {
     const key = `${host.id}#${++tabSeq}`
+    updateMeta(m => touchRecent(m, host.id))
+    setDetailsId(null)
+    if (window.matchMedia('(max-width: 767px)').matches) setTreeOpen(false)
     setSessions(prev => [...prev, {
       key, tmux: tmuxName ?? nextTmuxName(host.id, prev), host, address, port,
       attempt: 1, state: 'connecting', attach: null,
@@ -268,6 +346,8 @@ export default function TerminalPage() {
       return next
     })
   }
+
+  openRef.current = open
 
   // -- Credentials & hosts ----------------------------------------------------
   const saveCredential = async (draft: CredentialDraft) => {
@@ -465,17 +545,44 @@ export default function TerminalPage() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPalette(v => !v)
+        return
       }
+      const t = e.target as HTMLElement
+      const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable
+      if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        setTreeOpen(true)
+        setTimeout(() => searchRef.current?.focus(), 0)
+      }
+      if (e.key === 'Escape' && !typing) setDetailsId(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
   const openIds = new Set(sessions.map(s => s.host.id))
+  const detailsEntry = findEntry(sources, detailsId)
   const s = active ? STATE_STYLE[active.state] : null
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full">
+      {/* ---- Session tree --------------------------------------------------- */}
+      {treeOpen && (
+        <aside aria-label="Sessions"
+          className="absolute inset-y-0 left-0 z-20 flex w-full flex-shrink-0 flex-col border-r md:static md:z-auto md:w-[280px]"
+          style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)' }}>
+          <SessionTree
+            sources={sources} meta={meta} query={query} onQuery={setQuery} searchRef={searchRef}
+            selectedId={detailsId ?? active?.host.id ?? null}
+            openIds={openIds} loading={loading} error={sources.every(x => !x.entries.length) ? notice : null} onRetry={load}
+            onSelect={e => { setDetailsId(e.id); if (narrow) setTreeOpen(false) }}
+            onConnect={e => { const h = allHosts.find(x => x.id === e.id); if (h) open(h) }}
+            onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
+            onAddManual={() => setAddingHost(true)}
+          />
+        </aside>
+      )}
+
       {/* ---- Panes ---------------------------------------------------------- */}
       <section className="flex min-w-0 flex-1 flex-col">
         {/* Tab bar, once a pane is open: it is also where hosts are opened
@@ -484,6 +591,7 @@ export default function TerminalPage() {
         {sessions.length > 0 && (
         <div className="flex flex-shrink-0 items-stretch overflow-x-auto border-b"
           style={{ borderColor: 'var(--border-strong)', background: 'linear-gradient(180deg, var(--surface-hi), var(--ground-deep))', height: 40 }}>
+          <TreeToggle open={treeOpen} onClick={() => setTreeOpen(v => !v)} />
           {sessions.map(sess => {
               const isActive = sess.key === activeKey
               const st = STATE_STYLE[sess.state]
@@ -495,7 +603,7 @@ export default function TerminalPage() {
                     background:  isActive ? 'var(--surface)' : 'transparent',
                     boxShadow:   isActive ? `inset 0 -2px 0 ${ACCENT}, 0 0 14px -6px ${ACCENT}` : 'none',
                   }}>
-                  <button onClick={() => setActiveKey(sess.key)} className="flex items-center gap-2 py-2">
+                  <button onClick={() => { setActiveKey(sess.key); setDetailsId(null) }} className="flex items-center gap-2 py-2">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: st.dot }} />
                     <span className="sr-only">{st.label}</span>
                     <span className="font-mono text-[12px]" style={{ color: isActive ? ACCENT : 'var(--text-muted)' }}>
@@ -630,7 +738,7 @@ export default function TerminalPage() {
             </>
           ) : (
             // With nothing open there is no tab strip (below), so this bar carries the one "open" control.
-            <button onClick={() => setPalette(true)} title="Open a terminal   (Ctrl/⌘ K)"
+            <><TreeToggle open={treeOpen} onClick={() => setTreeOpen(v => !v)} /><button onClick={() => setPalette(true)} title="Open a terminal   (Ctrl/⌘ K)"
               className="flex min-w-0 items-center gap-2 text-[14px] transition-colors hover:text-[var(--text)]"
               style={{ color: 'var(--text-dimmer)' }}>
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.8} className="flex-shrink-0">
@@ -638,7 +746,7 @@ export default function TerminalPage() {
               </svg>
               <span className="truncate">Open a terminal</span>
               <span className="hidden sm:inline" style={{ color: 'var(--text-faint)' }}>Ctrl / ⌘ K</span>
-            </button>
+            </button></>
           )}
 
           <div className={`flex items-center gap-2 ${active ? '' : 'ml-auto'}`}>
@@ -787,7 +895,21 @@ export default function TerminalPage() {
             </div>
           ))}
 
-          {!sessions.length && (
+          {detailsEntry && (
+            <SessionDetails
+              entry={detailsEntry} meta={meta} isOpen={openIds.has(detailsEntry.id)}
+              sourceLabel={sources.find(x => x.id === detailsEntry.sourceId)?.label ?? ''}
+              folders={[...new Set(Object.values(meta.folders))].sort()}
+              onAction={(e, a) => { sources.find(x => x.id === e.sourceId)?.open(e, a) }}
+              onFolder={(id, f) => updateMeta(m => setFolder(m, id, f))}
+              onTags={(id, t) => updateMeta(m => setTags(m, id, t))}
+              onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
+              onRemove={detailsEntry.sourceId === 'manual' && admin ? e => { const h = allHosts.find(x => x.id === e.id); if (h) { setDetailsId(null); void removeHost(h) } } : undefined}
+              onClose={() => setDetailsId(null)}
+            />
+          )}
+
+          {!sessions.length && !detailsEntry && (
             <div className="absolute inset-0 flex items-center justify-center">
               <div className="max-w-sm px-6 text-center">
                 <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-xl border"
