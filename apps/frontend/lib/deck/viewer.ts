@@ -129,8 +129,19 @@ export function isPrivateAddress(a: string): boolean {
 /** Links for a phone SSH app. No password or key ever goes in them: the app uses its own saved identity or asks. */
 export function sshLinks(user: string | undefined, host: string, port: number) {
   const who = user ? `${encodeURIComponent(user)}@` : ''
-  const hostPart = host.includes(':') ? `[${host}]` : host
+  // Encoded so a host cannot add intent fields (`#Intent;package=...`) or a path; a plain IPv6 address keeps its brackets.
+  const hostPart = /^[0-9a-f:.]+$/i.test(host) && host.includes(':') ? `[${host}]` : encodeURIComponent(host)
   const plain = `ssh://${who}${hostPart}${port === 22 ? '' : `:${port}`}`
   const juice = `intent://${who}${hostPart}:${port}#Intent;scheme=ssh;package=com.sonelli.juicessh;S.browser_fallback_url=${encodeURIComponent(plain)};end`
   return { plain, juice }
+}
+
+/** fetch, trying again with growing waits while the server answers 429 (busy converting other photos). */
+export async function fetchWhileBusy(url: string, o: { tries?: number; baseMs?: number; signal?: AbortSignal; fetchFn?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {}): Promise<Response> {
+  const { tries = 6, baseMs = 500, fetchFn = fetch, sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms)) } = o
+  for (let n = 0; ; n++) {
+    const r = await fetchFn(url, { signal: o.signal })
+    if (r.status !== 429 || n >= tries - 1) return r
+    await sleep(Math.max(Number(r.headers.get('Retry-After')) * 1000 || 0, baseMs * 2 ** n))
+  }
 }

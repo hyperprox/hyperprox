@@ -479,3 +479,111 @@ test('saving or removing a login, and clearing a pinned host key, drop held SFTP
   assert.equal(heldSftp().length, 0, 'after a pinned key is cleared')
   await asOwner(() => saveCredential('ssh-box', BOX_LOGIN))
 })
+
+// A TIFF whose second IFD points at a small JPEG: the EXIF thumbnail a camera RAW carries.
+function tiffWithThumb(jpg: Buffer): Buffer {
+  const h = Buffer.alloc(56)
+  h.write('II', 0); h.writeUInt16LE(42, 2); h.writeUInt32LE(8, 4)
+  h.writeUInt16LE(1, 8); h.writeUInt16LE(0x0100, 10); h.writeUInt16LE(3, 12); h.writeUInt32LE(1, 14); h.writeUInt32LE(1, 18); h.writeUInt32LE(26, 22)
+  h.writeUInt16LE(2, 26)
+  h.writeUInt16LE(0x0201, 28); h.writeUInt16LE(4, 30); h.writeUInt32LE(1, 32); h.writeUInt32LE(56, 36)
+  h.writeUInt16LE(0x0202, 40); h.writeUInt16LE(4, 42); h.writeUInt32LE(1, 44); h.writeUInt32LE(jpg.length, 48)
+  h.writeUInt32LE(0, 52)
+  return Buffer.concat([h, jpg, Buffer.alloc(4096, 7)])
+}
+
+test('photo previews: two conversions at a time and a third gets 429; size capped; gallery thumbnails never convert', async () => {
+  const { default: jpegJs } = await import('jpeg-js')
+  const small = Buffer.from(jpegJs.encode({ data: Buffer.alloc(8 * 8 * 4, 0x80), width: 8, height: 8 }, 80).data)
+  const withThumb = tiffWithThumb(small)
+  const data: Record<string, Buffer> = { '/home/u/a.cr2': Buffer.alloc(4096, 7), '/home/u/b.cr2': Buffer.alloc(4096, 7), '/home/u/c.cr2': Buffer.alloc(4096, 7), '/home/u/t.cr2': withThumb }
+  const sizes: Record<string, number> = { ...Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.length])), '/home/u/huge.heic': 65 * 1024 ** 2 }
+  const reads: Array<{ p: string; end: number }> = []
+  const gates: Array<() => void> = []
+  let hold = false
+  const sftp: any = {
+    stat: (p: string, cb: any) => (p in sizes ? cb(null, { mode: 0o100644, size: sizes[p] }) : cb(Object.assign(new Error('no'), { code: 2 }))),
+    createReadStream: (p: string, o: any) => {
+      reads.push({ p, end: o.end })
+      const r = new Readable({ read() {} })
+      const go = () => { r.push(data[p].subarray(o.start, o.end + 1)); r.push(null) }
+      hold ? gates.push(go) : go()
+      return r
+    },
+  }
+  setSftpOpenerForTest(() => ({ sftp, home: '/home/u', host: '192.0.2.9:22' }))
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  const get = (q: string) => app.inject({ method: 'GET', url: `/api/terminal/sftp/ssh-box/preview?${q}`, headers: { cookie: op.cookie } })
+
+  hold = true
+  const a = get('path=/home/u/a.cr2'), b = get('path=/home/u/b.cr2')
+  for (let n = 0; gates.length < 2 && n < 200; n++) await new Promise(r => setTimeout(r, 5))
+  assert.equal(gates.length, 2, 'both conversions are reading')
+  const busy = await get('path=/home/u/c.cr2')
+  assert.equal(busy.statusCode, 429, busy.body); assert.equal(busy.json().code, 'busy'); assert.equal(busy.headers['retry-after'], '1')
+  assert.ok(!reads.some(r => r.p === '/home/u/c.cr2'), 'a refused conversion reads nothing')
+
+  // Thumbnails are not conversions: served while both slots are taken, from the first 2 MB only.
+  hold = false
+  const thumb = await get('path=/home/u/t.cr2&thumb=1')
+  assert.equal(thumb.statusCode, 200, thumb.body); assert.equal(thumb.headers['content-type'], 'image/jpeg')
+  assert.equal(Buffer.compare(thumb.rawPayload, small), 0)
+  const none = await get('path=/home/u/c.cr2&thumb=1')
+  assert.equal(none.statusCode, 404); assert.equal(none.json().code, 'no_thumbnail')
+  const huge = await get('path=/home/u/huge.heic')
+  assert.equal(huge.statusCode, 413); assert.equal(huge.json().code, 'too_large')
+  assert.ok(!reads.some(r => r.p === '/home/u/huge.heic'), 'an oversized photo is never read')
+
+  for (const g of gates) g()
+  for (const r of await Promise.all([a, b])) { assert.equal(r.statusCode, 422, r.body); assert.equal(r.json().code, 'no_preview') }
+  const after = await get('path=/home/u/c.cr2')
+  assert.equal(after.statusCode, 422, 'slots are given back after each conversion')
+  const thumbReads = reads.filter(r => r.p === '/home/u/t.cr2')
+  assert.equal(thumbReads.length, 1); assert.ok(thumbReads[0].end < 2 * 1024 ** 2)
+  setSftpOpenerForTest(null)
+})
+
+test('an hpx-open offer is refused when another user wrote it, when it is dated in the future, or when it cannot be used up', async () => {
+  const nonce = '0123456789abcdef0123456789abcdef'
+  const at = `/home/u/.cache/hpx-offers/${nonce}`
+  const text = 'open\n/home/u/a.pdf\n'
+  let offer: { uid: number; mtime: number } | null = null
+  let unlinkFails = false
+  const unlinked: string[] = []
+  const sftp: any = {
+    lstat: (p: string, cb: any) => (p === at && offer ? cb(null, { mode: 0o100600, size: text.length, ...offer }) : cb(Object.assign(new Error('no'), { code: 2 }))),
+    stat: (p: string, cb: any) => (p === '/home/u' ? cb(null, { mode: 0o040700, uid: 1000 }) : p === '/home/u/a.pdf' ? cb(null, { mode: 0o100644, size: 3 }) : cb(Object.assign(new Error('no'), { code: 2 }))),
+    createReadStream: () => Readable.from([Buffer.from(text)]),
+    unlink: (p: string, cb: any) => { if (unlinkFails) return cb(Object.assign(new Error('denied'), { code: 3 })); unlinked.push(p); cb() },
+  }
+  setSftpOpenerForTest(() => ({ sftp, home: '/home/u', host: '192.0.2.9:22' }))
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  const take = () => app.inject({ method: 'POST', url: '/api/terminal/sftp/ssh-box/offer', headers: { cookie: op.cookie }, payload: { nonce } })
+  const now = Math.floor(Date.now() / 1000)
+
+  offer = { uid: 0, mtime: now }
+  const foreign = await take()
+  assert.equal(foreign.statusCode, 403, foreign.body); assert.equal(foreign.json().code, 'foreign_offer'); assert.deepEqual(unlinked, [])
+  offer = { uid: 1000, mtime: now + 120 }
+  const future = await take()
+  assert.equal(future.statusCode, 400, future.body); assert.equal(future.json().code, 'future_offer')
+  offer = { uid: 1000, mtime: now }; unlinkFails = true
+  const stuck = await take()
+  assert.equal(stuck.statusCode, 409, stuck.body); assert.equal(stuck.json().code, 'offer_not_removed')
+  unlinkFails = false
+  const ok = await take()
+  assert.equal(ok.statusCode, 200, ok.body); assert.equal(ok.json().data.path, '/home/u/a.pdf')
+  setSftpOpenerForTest(null)
+})
+
+test('a host address must be an IP address or a host name: anything that could smuggle link fields is refused at save', async () => {
+  const owner = await signIn(app, 'owner@example.com', 'owner master password')
+  const evil = 'x#Intent;package=evil;end'
+  const add = await app.inject({ method: 'POST', url: '/api/terminal/manual-hosts', headers: { cookie: owner.cookie }, payload: { name: 'evil', address: evil } })
+  assert.equal(add.statusCode, 400, add.body)
+  const cred = await app.inject({ method: 'PUT', url: '/api/terminal/credentials/ssh-box', headers: { cookie: owner.cookie }, payload: { username: 'u', password: 'p', address: evil } })
+  assert.equal(cred.statusCode, 400, cred.body)
+  const { isHostAddress } = await import('../src/lib/terminal-targets')
+  for (const a of ['192.0.2.7', '2001:db8::1', 'box-1.example.com', 'localhost']) assert.ok(isHostAddress(a), a)
+  for (const a of [evil, 'a b', 'host/path', 'u@host', '-lead.example', 'x'.repeat(64) + '.example', '', '[2001:db8::1]']) assert.ok(!isHostAddress(a), a)
+})

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { styles } from '@/components/visual/kit'
 import 'highlight.js/styles/github-dark.css'
 import { downloadUrl, humanSize, joinPath, parentOf } from '@/lib/deck/files'
-import { MEDIA_TYPE, extOf, languageOf, parsedInBrowser, viewKind, type ViewKind } from '@/lib/deck/viewer'
+import { MEDIA_TYPE, extOf, fetchWhileBusy, languageOf, parsedInBrowser, viewKind, type ViewKind } from '@/lib/deck/viewer'
 
 export interface ViewTarget {
   hostId: string
@@ -108,9 +108,23 @@ function Gallery({ target, onPick }: { target: ViewTarget; onPick: (t: ViewTarge
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
   const dir = target.path ? parentOf(target.path) : null
   const isPhoto = viewKind(target.name) === 'photo'
-  const src = target.blob ? null : isPhoto ? previewUrl(target.hostId, target.path!) : viewUrl(target.hostId, target.path!)
+  const src = target.blob || isPhoto ? null : viewUrl(target.hostId, target.path!)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   useEffect(() => { if (!target.blob) return; const u = URL.createObjectURL(target.blob); setBlobUrl(u); return () => URL.revokeObjectURL(u) }, [target.blob])
+  // A converted photo is fetched here, not by <img>: the server converts two at a time and says 429 when busy, so this
+  // waits and tries again while a placeholder shows.
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null)
+  useEffect(() => {
+    setPhotoUrl(null)
+    if (target.blob || !isPhoto || !target.path) return
+    const ac = new AbortController()
+    let u: string | null = null
+    fetchWhileBusy(previewUrl(target.hostId, target.path), { signal: ac.signal }).then(async r => {
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? 'This photo could not be converted for the browser. Download it to open it in your photo app.')
+      u = URL.createObjectURL(await r.blob()); setPhotoUrl(u)
+    }).catch(e => { if (!ac.signal.aborted) setErr(String(e?.message ?? e)) })
+    return () => { ac.abort(); if (u) URL.revokeObjectURL(u) }
+  }, [target.blob, isPhoto, target.hostId, target.path])
 
   useEffect(() => {
     if (!dir) return
@@ -145,7 +159,8 @@ function Gallery({ target, onPick }: { target: ViewTarget; onPick: (t: ViewTarge
     ? { maxWidth: '100%', maxHeight: '100%', transform: `rotate(${rot}deg)` }
     : { maxWidth: 'none', transform: `translate(${pan.x}px, ${pan.y}px) rotate(${rot}deg) scale(${scale})`, cursor: 'grab' }
   const toggleGps = () => { const v = !hideGps; setHideGps(v); localStorage.setItem('hpx.deck.hideGps', v ? '1' : '0') }
-  const thumbUrl = (n: string) => (viewKind(n) === 'photo' ? previewUrl(target.hostId, joinPath(dir!, n)) : viewUrl(target.hostId, joinPath(dir!, n)))
+  // A HEIC/RAW thumbnail is the small one in the file's EXIF, never a full conversion; without one, a placeholder.
+  const thumbUrl = (n: string) => (viewKind(n) === 'photo' ? `${previewUrl(target.hostId, joinPath(dir!, n))}&thumb=1` : viewUrl(target.hostId, joinPath(dir!, n)))
 
   return (
     <div className="flex h-full flex-col">
@@ -167,9 +182,9 @@ function Gallery({ target, onPick }: { target: ViewTarget; onPick: (t: ViewTarge
           onPointerDown={e => { if (zoom !== 'fit') { drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId) } }}
           onPointerMove={e => { const d = drag.current; if (d) setPan({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y }) }}
           onPointerUp={() => { drag.current = null }}>
-          {err ? <Notice text={err} /> : (
+          {err ? <Notice text={err} /> : isPhoto && !target.blob && !photoUrl ? <Notice text="Converting the photo…" /> : (
             // eslint-disable-next-line @next/next/no-img-element -- bytes from the host, shown as an image only (an SVG in <img> cannot run script)
-            <img key={src ?? blobUrl ?? ''} src={src ?? blobUrl ?? undefined} alt={target.name} draggable={false} style={imgStyle} className="select-none object-contain transition-transform"
+            <img key={src ?? photoUrl ?? blobUrl ?? ''} src={src ?? photoUrl ?? blobUrl ?? undefined} alt={target.name} draggable={false} style={imgStyle} className="select-none object-contain transition-transform"
               onError={() => setErr(isPhoto ? 'This photo could not be converted for the browser. Download it to open it in your photo app.' : 'The browser could not show this picture. Download it to open it in your own app.')} />
           )}
         </div>
@@ -195,14 +210,20 @@ function Gallery({ target, onPick }: { target: ViewTarget; onPick: (t: ViewTarge
           {list.map(f => (
             <button key={f.name} onClick={() => onPick({ hostId: target.hostId, path: joinPath(dir, f.name), name: f.name, size: f.size })} title={f.name}
               className="h-14 w-20 flex-shrink-0 overflow-hidden rounded border" style={{ borderColor: f.name === target.name ? 'var(--accent)' : 'var(--border)', borderWidth: f.name === target.name ? 2 : 1 }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={thumbUrl(f.name)} alt="" loading="lazy" className="h-full w-full object-cover" />
+              <Thumb src={thumbUrl(f.name)} />
             </button>
           ))}
         </div>
       )}
     </div>
   )
+}
+function Thumb({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [src])
+  if (failed) return <span className="flex h-full w-full items-center justify-center text-lg" style={{ color: 'var(--text-dimmer)' }} aria-hidden>🖼</span>
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt="" loading="lazy" className="h-full w-full object-cover" onError={() => setFailed(true)} />
 }
 const Row = ({ k, v }: { k: string; v: string }) => <><dt style={{ color: 'var(--text-dimmer)' }}>{k}</dt><dd className="min-w-0 break-words font-mono text-[11.5px]">{v}</dd></>
 

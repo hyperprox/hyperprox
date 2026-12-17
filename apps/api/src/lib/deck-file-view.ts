@@ -127,18 +127,26 @@ export const HEIC_EXT = new Set(['heic', 'heif'])
  * preview). Found by scanning for JPEG start-of-image markers and walking each one's segments to its end, so no RAW
  * decoder runs on untrusted data.
  */
-export function largestEmbeddedJpeg(buf: Buffer): Buffer | null {
+export function largestEmbeddedJpeg(buf: Buffer, budgetMs = 100): Buffer | null {
+  // A crafted file can put a start-of-image marker every few bytes: the scan resumes after each JPEG found, tries at
+  // most MAX_SOI starts, and gives up at a deadline, so it never runs long on the API's main thread.
+  const deadline = Date.now() + budgetMs
   let best: { s: number; e: number } | null = null
-  for (let i = buf.indexOf(Buffer.from([0xff, 0xd8, 0xff])); i !== -1; i = buf.indexOf(Buffer.from([0xff, 0xd8, 0xff]), i + 3)) {
-    const e = jpegEnd(buf, i)
+  let tries = 0
+  for (let i = buf.indexOf(SOI); i !== -1 && tries < MAX_SOI && Date.now() < deadline; tries++) {
+    const e = jpegEnd(buf, i, deadline)
     if (e > 0 && (!best || e - i > best.e - best.s)) best = { s: i, e }
+    i = buf.indexOf(SOI, e > 0 ? e : i + 3)
   }
   return best && best.e - best.s > 1024 ? buf.subarray(best.s, best.e) : null
 }
+const SOI = Buffer.from([0xff, 0xd8, 0xff])
+const MAX_SOI = 64
 
-function jpegEnd(b: Buffer, s: number): number {
+function jpegEnd(b: Buffer, s: number, deadline: number): number {
   let i = s + 2
-  while (i + 4 <= b.length) {
+  for (let n = 0; i + 4 <= b.length; n++) {
+    if ((n & 1023) === 1023 && Date.now() > deadline) return -1
     if (b[i] !== 0xff) return -1
     const marker = b[i + 1]
     if (marker === 0xd9) return i + 2
@@ -147,8 +155,12 @@ function jpegEnd(b: Buffer, s: number): number {
     if (len < 2) return -1
     if (marker === 0xda) {
       // Entropy-coded data: runs to the next marker that is not a stuffed 0xFF00 or a restart marker.
-      let j = i + 2 + len
-      while (j + 1 < b.length && !(b[j] === 0xff && b[j + 1] !== 0 && !(b[j + 1] >= 0xd0 && b[j + 1] <= 0xd7))) j++
+      let j = b.indexOf(0xff, i + 2 + len)
+      for (let k = 0; j !== -1 && j + 1 < b.length && (b[j + 1] === 0 || (b[j + 1] >= 0xd0 && b[j + 1] <= 0xd7)); k++) {
+        if ((k & 1023) === 1023 && Date.now() > deadline) return -1
+        j = b.indexOf(0xff, j + 1)
+      }
+      if (j === -1 || j + 1 >= b.length) return -1
       i = j; continue
     }
     i += 2 + len
@@ -165,7 +177,7 @@ try {
   const img = new libheif.HeifDecoder().decode(new Uint8Array(workerData.buf))[0]
   if (!img) throw new Error('No picture in that file.')
   const w = img.get_width(), h = img.get_height()
-  if (w * h > 80e6) throw new Error('That photo is too large to preview.')
+  if (w * h > workerData.maxPixels) throw new Error('That photo is too large to preview (over ' + workerData.maxPixels / 1e6 + ' megapixels).')
   const out = { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }
   img.display(out, d => {
     if (!d) return parentPort.postMessage({ error: 'The photo could not be decoded.' })
@@ -185,11 +197,12 @@ try {
 `
 
 /** HEIC/HEIF to a JPEG, in a worker that is stopped if it takes longer than `ms`. */
-export function heicToJpeg(buf: Buffer, ms = 20_000): Promise<Buffer> {
+export const MAX_PREVIEW_PIXELS = 50e6
+export function heicToJpeg(buf: Buffer, ms = 20_000, maxPixels = MAX_PREVIEW_PIXELS): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const w = new Worker(HEIC_WORKER, {
       eval: true, resourceLimits: { maxOldGenerationSizeMb: 768 },
-      workerData: { buf, heif: require.resolve('libheif-js/wasm-bundle'), jpeg: require.resolve('jpeg-js') },
+      workerData: { buf, maxPixels, heif: require.resolve('libheif-js/wasm-bundle'), jpeg: require.resolve('jpeg-js') },
     })
     const t = setTimeout(() => { void w.terminate(); reject(new Error('The photo took too long to convert.')) }, ms)
     w.once('message', (m: { jpeg?: Uint8Array; error?: string }) => { clearTimeout(t); void w.terminate(); m.jpeg ? resolve(Buffer.from(m.jpeg)) : reject(new Error(m.error ?? 'The photo could not be converted.')) })

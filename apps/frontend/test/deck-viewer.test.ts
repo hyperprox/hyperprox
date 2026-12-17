@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { viewKind, isRisky, parseHpxOsc, parseItermFile, rateLimiter, offerDecision, isPrivateAddress, sshLinks, languageOf } from '../lib/deck/viewer'
+import { viewKind, isRisky, parseHpxOsc, parseItermFile, rateLimiter, offerDecision, isPrivateAddress, sshLinks, languageOf, fetchWhileBusy } from '../lib/deck/viewer'
 
 test('photos and documents open in the Deck; PowerPoint, archives and MKV download', () => {
   for (const [n, k] of [['a.JPG', 'image'], ['b.svg', 'image'], ['c.HEIC', 'photo'], ['d.cr3', 'photo'], ['e.dng', 'photo'], ['r.pdf', 'pdf'], ['w.docx', 'docx'],
@@ -69,4 +69,23 @@ test('code gets the right highlighter', () => {
   assert.equal(languageOf('x.py'), 'python')
   assert.equal(languageOf('Dockerfile'), 'dockerfile')
   assert.equal(languageOf('a.unknown'), 'plaintext')
+})
+
+test('SSH links encode the host and user, so a host cannot add intent fields; IPv6 keeps its brackets', () => {
+  const l = sshLinks('a#b', 'x#Intent;package=evil;end', 22)
+  assert.ok(l.juice.startsWith('intent://a%23b@x%23Intent%3Bpackage%3Devil%3Bend:22#Intent;scheme=ssh;package=com.sonelli.juicessh;'), l.juice)
+  assert.equal((l.juice.match(/#Intent;/g) ?? []).length, 1)
+  assert.equal(l.plain, 'ssh://a%23b@x%23Intent%3Bpackage%3Devil%3Bend')
+  assert.equal(sshLinks(undefined, '2001:db8::1', 2222).plain, 'ssh://[2001:db8::1]:2222')
+})
+
+test('a busy photo conversion (429) is tried again with growing waits, then given up', async () => {
+  const waits: number[] = []
+  let calls = 0
+  const busyThen = (n: number) => (async () => { calls++; return new Response(calls > n ? 'ok' : null, { status: calls > n ? 200 : 429 }) }) as unknown as typeof fetch
+  const r = await fetchWhileBusy('/x', { fetchFn: busyThen(2), sleep: async ms => { waits.push(ms) }, baseMs: 100 })
+  assert.equal(r.status, 200); assert.deepEqual(waits, [100, 200])
+  calls = 0; waits.length = 0
+  const gave = await fetchWhileBusy('/x', { fetchFn: busyThen(99), sleep: async ms => { waits.push(ms) }, tries: 3, baseMs: 100 })
+  assert.equal(gave.status, 429); assert.equal(calls, 3); assert.deepEqual(waits, [100, 200])
 })

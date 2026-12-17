@@ -25,8 +25,15 @@ import {
 } from '../lib/sftp-session'
 
 const MAX_UPLOAD = 8 * 1024 ** 3
-// A photo converted on this server (HEIC, camera RAW) is read whole into memory: capped.
-const MAX_PREVIEW = 160 * 1024 ** 2
+// A photo converted on this server (HEIC, camera RAW) is read whole into memory: capped, and at most two at a time
+// across the whole API; a third gets 429 and the browser tries again shortly.
+const MAX_PREVIEW = 64 * 1024 ** 2
+export const MAX_DECODES = 2
+let decoding = 0
+// Where EXIF (and its thumbnail) lives in JPEG, HEIC, TIFF and RAW files.
+const EXIF_HEAD = 2 * 1024 ** 2
+// An offer file dated this far ahead of this server's clock is refused.
+const OFFER_MAX_SKEW_MS = 60_000
 
 /** Bytes `start`..`end` (inclusive) of a remote file, in memory. Callers cap the size. */
 async function readBytes(sftp: any, path: string, start: number, end: number): Promise<Buffer> {
@@ -183,9 +190,10 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
   })
 
   // A JPEG preview of a photo the browser cannot show: HEIC/HEIF (decoded by libheif in a worker, time-capped) or
-  // camera RAW (the JPEG the camera embedded; no RAW decoder runs on the file).
-  fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/preview', async (req, reply) => {
-    let path = ''
+  // camera RAW (the JPEG the camera embedded; no RAW decoder runs on the file). `thumb=1` is for the gallery strip: only
+  // the small thumbnail in the file's EXIF, read from its first 2 MB, never a full decode; 404 when there is none.
+  fastify.get<{ Params: { id: string }; Querystring: { path?: string; thumb?: string } }>('/:id/preview', async (req, reply) => {
+    let path = '', held = false
     try {
       const s = await sftpFor(who(req), req.params.id)
       path = cleanPath(req.query.path, s.home)
@@ -193,18 +201,30 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       if (!RAW_EXT.has(ext) && !HEIC_EXT.has(ext)) throw new SftpRefusal('Only HEIC and camera RAW photos get a converted preview.')
       const st = await statPath(s.sftp, path)
       if ((st.mode & 0o170000) !== 0o100000) throw new SftpRefusal('Only a file can be shown.')
-      if (Number(st.size) > MAX_PREVIEW) throw new SftpRefusal(`That photo is over ${MAX_PREVIEW / 1024 ** 2} MB: download it instead.`, 413, 'too_large')
-      await audit(req, 'view', req.params.id, { path, size: Number(st.size), preview: true })
-      const buf = await readBytes(s.sftp, path, 0, Math.max(0, Number(st.size) - 1))
+      const size = Number(st.size)
+      if (req.query.thumb === '1') {
+        const head = size ? await readBytes(s.sftp, path, 0, Math.min(size, EXIF_HEAD) - 1) : Buffer.alloc(0)
+        const t = await exifr.thumbnail(head).catch(() => undefined)
+        if (!t?.length) throw new SftpRefusal('That photo carries no thumbnail.', 404, 'no_thumbnail')
+        for (const [k, v] of Object.entries(VIEW_HEADERS)) reply.header(k, v)
+        reply.header('Content-Type', 'image/jpeg')
+        return reply.send(Buffer.from(t))
+      }
+      if (size > MAX_PREVIEW) throw new SftpRefusal(`That photo is over ${MAX_PREVIEW / 1024 ** 2} MB: download it instead.`, 413, 'too_large')
+      if (decoding >= MAX_DECODES) { reply.header('Retry-After', '1'); throw new SftpRefusal('Other photos are being converted. Trying again shortly.', 429, 'busy') }
+      decoding++; held = true
+      await audit(req, 'view', req.params.id, { path, size, preview: true })
+      const buf = await readBytes(s.sftp, path, 0, Math.max(0, size - 1))
       const jpeg = RAW_EXT.has(ext) ? largestEmbeddedJpeg(buf) : await heicToJpeg(buf)
       if (!jpeg) throw new SftpRefusal('That RAW file carries no preview picture. Download it to open it in your photo editor.', 422, 'no_preview')
       for (const [k, v] of Object.entries(VIEW_HEADERS)) reply.header(k, v)
       reply.header('Content-Type', 'image/jpeg')
       return reply.send(jpeg)
     } catch (e: any) {
+      if (!(e instanceof SftpRefusal) && /megapixels/.test(String(e?.message))) return reply.status(413).send({ success: false, error: String(e.message), code: 'too_large' })
       if (!(e instanceof SftpRefusal) && /convert|decode|picture|too large|too long/i.test(String(e?.message))) return reply.status(422).send({ success: false, error: String(e.message), code: 'no_preview' })
       return fail(reply, e, path)
-    }
+    } finally { if (held) decoding-- }
   })
 
   // A photo's EXIF: camera, date, size, and GPS when the file has it (the viewer hides it on request). Reads the
@@ -217,7 +237,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const st = await statPath(s.sftp, path)
       if ((st.mode & 0o170000) !== 0o100000) throw new SftpRefusal('Only a file has photo details.')
       const size = Number(st.size)
-      const head = await readBytes(s.sftp, path, 0, Math.min(size, 2 * 1024 ** 2) - 1)
+      const head = await readBytes(s.sftp, path, 0, Math.min(size, EXIF_HEAD) - 1)
       const x = await exifr.parse(head, { gps: true, tiff: true, exif: true, xmp: false, icc: false, iptc: false, jfif: false }).catch(() => null)
       return { success: true, data: exifSummary(x, size) }
     } catch (e: any) { return fail(reply, e, path) }
@@ -235,9 +255,16 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const at = posix.join(s.home, OFFER_DIR, nonce)
       const lst = await lstatPath(s.sftp, at).catch(() => null)
       if (!lst || (lst.mode & 0o170000) !== 0o100000 || Number(lst.size) > 4200) throw new SftpRefusal('The server did not really ask to send a file (no matching offer). Ignored.', 404, 'no_offer')
+      // Written by the signed-in user (the owner of their home folder), not by someone else who could write there.
+      const home = await statPath(s.sftp, s.home).catch(() => null)
+      if (!home || lst.uid !== home.uid) throw new SftpRefusal('That request to send a file was not written by you. Ignored.', 403, 'foreign_offer')
       const text = (await readBytes(s.sftp, at, 0, Math.max(0, Number(lst.size) - 1))).toString('utf8')
-      await new Promise<void>(r => s.sftp.unlink(at, () => r()))
-      if (Date.now() - Number(lst.mtime) * 1000 > OFFER_MAX_AGE_MS) throw new SftpRefusal('That request to send a file is too old. Run the command again.', 410, 'stale_offer')
+      // Used up before it is trusted: an offer that cannot be removed could be replayed, so it is refused.
+      const gone = await new Promise<boolean>(r => s.sftp.unlink(at, (e: any) => r(!e)))
+      if (!gone) throw new SftpRefusal('That request to send a file could not be used up on the server. Ignored.', 409, 'offer_not_removed')
+      const age = Date.now() - Number(lst.mtime) * 1000
+      if (age < -OFFER_MAX_SKEW_MS) throw new SftpRefusal('That request to send a file is dated in the future. Check the server clock.', 400, 'future_offer')
+      if (age > OFFER_MAX_AGE_MS) throw new SftpRefusal('That request to send a file is too old. Run the command again.', 410, 'stale_offer')
       const offer = parseOffer(text)
       if (!offer) throw new SftpRefusal('That request to send a file is not valid.')
       const st = await statPath(s.sftp, offer.path)

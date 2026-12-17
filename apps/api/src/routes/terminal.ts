@@ -20,7 +20,7 @@ import {
 import { remoteDeckClusters, forgetDeckList } from '../lib/clusters/deck'
 import { PLUGINS }    from '../plugins'
 import { getSettings } from '../lib/plugin-host'
-import { ipFromLxcNet, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
+import { ipFromLxcNet, isHostAddress, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { verifyForPane, trustVerdict, hostKeyCheckDeps, HostKeyCheckRefusal } from '../lib/terminal-hostkey'
 import { auditOrThrow } from '../lib/audit'
 import { isTokenContext } from '../lib/auth'
@@ -206,6 +206,9 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       if (!password && !privateKey) {
         return reply.status(400).send({ success: false, error: 'Enter a password or paste a private key' })
       }
+      if (address && !isHostAddress(String(address).trim())) {
+        return reply.status(400).send({ success: false, error: 'The address must be an IPv4 or IPv6 address or a host name' })
+      }
 
       const cred: TerminalCredential = {
         username: username.trim(),
@@ -215,7 +218,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
 
       try {
         await saveCredential(req.params.id, cred)
-        if (address) await saveHostAddress(req.params.id, address)
+        if (address) await saveHostAddress(req.params.id, String(address).trim())
         if (alsoShared) await saveCredential(SHARED_CREDENTIAL_ID, cred)
         // Held file connections signed in with the old login: closed, so the next use signs in with this one.
         closeAllSftp()
@@ -249,6 +252,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
 
       if (!name)    return reply.status(400).send({ success: false, error: 'A name is required' })
       if (!address) return reply.status(400).send({ success: false, error: 'An address is required' })
+      if (!isHostAddress(address)) return reply.status(400).send({ success: false, error: 'The address must be an IPv4 or IPv6 address or a host name' })
 
       try {
         const host = await saveManualHost({ name, address, port })

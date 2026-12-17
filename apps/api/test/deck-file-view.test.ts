@@ -101,6 +101,22 @@ test('a RAW preview is the largest JPEG inside the file', () => {
   assert.equal(largestEmbeddedJpeg(Buffer.alloc(5000, 3)), null)
 })
 
+test('a crafted RAW full of start-of-image markers is scanned quickly, not quadratically', () => {
+  const unit = Buffer.from([0xff, 0xe0, 0x00, 0x04, 0xff, 0xd8])
+  const evil = Buffer.alloc(2 * 1024 ** 2)
+  for (let i = 0; i + unit.length <= evil.length; i += unit.length) unit.copy(evil, i)
+  const t = process.hrtime.bigint()
+  assert.equal(largestEmbeddedJpeg(evil), null)
+  const ms = Number(process.hrtime.bigint() - t) / 1e6
+  assert.ok(ms < 200, `took ${ms} ms`)
+  // Entropy data that is all stuffed bytes is bounded too.
+  const sos = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]), Buffer.alloc(2 * 1024 ** 2, 0)])
+  for (let i = 6; i + 1 < sos.length; i += 2) sos[i] = 0xff
+  const t2 = process.hrtime.bigint()
+  assert.equal(largestEmbeddedJpeg(Buffer.concat(Array(8).fill(sos))), null)
+  assert.ok(Number(process.hrtime.bigint() - t2) / 1e6 < 1000)
+})
+
 test('EXIF summary: GPS only when present, rounded', () => {
   assert.deepEqual(exifSummary(null, 5), { size: 5 })
   const s = exifSummary({ Make: 'Acme', Model: 'C1', DateTimeOriginal: new Date('2026-01-02T03:04:05Z'), ISO: 200, latitude: 45.1234567, longitude: -75.7654321 }, 9) as any
