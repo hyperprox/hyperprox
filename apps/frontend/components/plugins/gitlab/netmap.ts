@@ -275,6 +275,65 @@ export function layout(nodes: NetNode[], narrow: boolean): Layout {
   return { vb: [400, H], hub: { x: 200, y: hubY, k: 0.8 }, orbit: 80, amber: { x: 296, y: hubY + 70 }, pos, home: [14, 36, 372, homeBottom - 36], remote, bound }
 }
 
+/** Every link from the core to a node, as a segment the labels must keep clear of. */
+export function linkSegs(nodes: NetNode[], l: Layout, pad = 5): Seg[] {
+  return nodes.flatMap(n => { const P = l.pos.get(n.key); return P ? [{ x1: l.hub.x, y1: l.hub.y, x2: P.x, y2: P.y, pad }] : [] })
+}
+
+/** The "GITLAB / n waiting" caption is 116 x 36 in the core's own units. */
+export const CAP_W = 116, CAP_H = 36
+export interface Caption { box: Box; /** Centre of the caption's top edge, where its drawing group is anchored. */ cx: number; top: number }
+/** Where the core's caption goes: outside the orbit of waiting-job pips, in the widest gap between links, clear of every node, the zone caption and the "+n" pill. Falls back to the ring between core and orbit when nothing outside is clear. */
+export function hubCaption(nodes: NetNode[], l: Layout, extra: Box[] = []): Caption {
+  const h = l.hub, k = h.k, w = CAP_W * k, ht = CAP_H * k, segs = linkSegs(nodes, l, 0)
+  const zone: Box = { x: l.home[0] + 8, y: l.home[1] + 8, w: l.home[2] - 16, h: l.home[3] - 16 }
+  const more: Box = { x: h.x + (l.orbit + 24) * k * Math.cos((-48 * Math.PI) / 180) - 19, y: h.y + (l.orbit + 24) * k * Math.sin((-48 * Math.PI) / 180) - 10.5, w: 38, h: 21 }
+  const keep: Box[] = [more, { x: l.home[0] + 14, y: l.home[1] + 8, w: 130, h: 26 }, ...extra]
+  const discs = nodes.flatMap(n => { const P = l.pos.get(n.key); return P ? [{ x: P.x, y: P.y, r: (nodeRadius(n.cores, n.label) + 42) * P.k }] : [] })
+  type Cand = { box: Box; ok: boolean; gap: number; pref: number }
+  const cands: Cand[] = []
+  for (const clear of [(l.orbit + 12) * k, 78 * k]) for (let deg = 0; deg < 360; deg += 6) {
+    const a = (deg * Math.PI) / 180, ux = Math.cos(a), uy = Math.sin(a)
+    let d = clear
+    const at = (dd: number): Box => ({ x: h.x + ux * dd - w / 2, y: h.y + uy * dd - ht / 2, w, h: ht })
+    // nearest centre distance at which the box clears the circle of radius `clear`
+    for (; d < 400; d += 2) { const b = at(d), cx = Math.max(b.x, Math.min(h.x, b.x + b.w)), cy = Math.max(b.y, Math.min(h.y, b.y + b.h)); if (Math.hypot(cx - h.x, cy - h.y) >= clear) break }
+    const box = at(d), gap = Math.min(...segs.map(sg => segGap(sg, box)), 60)
+    const inZone = box.x >= zone.x && box.y >= zone.y && box.x + box.w <= zone.x + zone.w && box.y + box.h <= zone.y + zone.h
+    const free = !discs.some(c => shapeHit(box, c)) && !keep.some(kb => boxHit(box, kb, 4))
+    // prefer straight below, then to either side, over above
+    const pref = -Math.abs(((deg - 90 + 540) % 360) - 180) / 180
+    cands.push({ box, ok: inZone && free && gap >= 8, gap, pref: pref + (clear === 78 * k ? -2 : 0) })
+  }
+  const pick = (list: Cand[]) => list.reduce((b, c) => (c.pref + Math.min(c.gap, 24) / 24 > b.pref + Math.min(b.gap, 24) / 24 ? c : b))
+  const best = cands.some(c => c.ok) ? pick(cands.filter(c => c.ok)) : pick(cands)
+  return { box: best.box, cx: best.box.x + w / 2, top: best.box.y }
+}
+
+/** The "INTERNET / TUNNEL" label: centred in the longest stretch of the divider that no link crosses, kept inside the map, short form when only a short stretch is free. */
+export interface BoundLabel { text: string; /** Anchor (centre of the text's baseline) in map units. */ x: number; y: number; vert: boolean; box: Box }
+export function boundLabel(nodes: NetNode[], l: Layout): BoundLabel | null {
+  const b = l.bound; if (!b) return null
+  const h = l.hub, rem = nodes.filter(n => n.zone === 'remote').flatMap(n => { const P = l.pos.get(n.key); return P ? [P] : [] })
+  const lo = b.vert ? 34 : 18, hi = b.vert ? l.vb[1] - 34 : l.vb[0] - 18, G = 12
+  const cuts = rem.flatMap(P => {
+    const t = b.vert ? (b.x - h.x) / (P.x - h.x || 1) : (b.y - h.y) / (P.y - h.y || 1)
+    return t > 0 && t < 1 ? [b.vert ? h.y + t * (P.y - h.y) : h.x + t * (P.x - h.x)] : []
+  }).sort((p, q) => p - q)
+  const spans: Array<[number, number]> = []; let from = lo
+  for (const c of cuts) { if (c - G > from) spans.push([from, c - G]); from = Math.max(from, c + G) }
+  if (hi > from) spans.push([from, hi])
+  const FULL = 'INTERNET / TUNNEL', SHORT = 'TUNNEL', per = 6.7
+  const fit = (text: string) => spans.filter(([a, z]) => z - a >= text.length * per + 8)
+  const text = fit(FULL).length ? FULL : fit(SHORT).length ? SHORT : null
+  if (!text) return null
+  const len = text.length * per, pool = fit(text)
+  const [a, z] = pool.reduce((m, s) => (s[1] - s[0] > m[1] - m[0] ? s : m)), mid = (a + z) / 2
+  return b.vert
+    ? { text, x: b.x - 10, y: mid, vert: true, box: { x: b.x - 20, y: mid - len / 2, w: 16, h: len } }
+    : { text, x: mid - len / 2, y: b.y - 8, vert: false, box: { x: mid - len / 2, y: b.y - 19, w: len, h: 14 } }
+}
+
 /** Where a job port sits on a node's circle: spread evenly round the ring, leaving a gap where the link to the core arrives (angles in radians, node-local). */
 export function portSpot(r: number, towardHub: { dx: number; dy: number }, i: number, count: number): { x: number; y: number; ca: number; sa: number } {
   const GAP = 40, arc = 360 - 2 * GAP, base = Math.atan2(towardHub.dy, towardHub.dx) // base points away from the core
@@ -305,9 +364,29 @@ export function abbrevJob(name: string, max = 16): string {
 }
 
 export interface Box { x: number; y: number; w: number; h: number }
-export type Shape = (Box & { r?: undefined }) | { x: number; y: number; r: number; w?: undefined; h?: undefined }
+export type Seg = { x1: number; y1: number; x2: number; y2: number; pad: number }
+export type Shape = (Box & { r?: undefined }) | { x: number; y: number; r: number; w?: undefined; h?: undefined } | Seg
+/** True when any point of the segment lies within `pad` of the box. Sampled every 3 units, which is finer than any pad used. */
+export function segHitsBox(g: Seg, b: Box, pad = g.pad): boolean {
+  const n = Math.max(1, Math.ceil(Math.hypot(g.x2 - g.x1, g.y2 - g.y1) / 3))
+  for (let i = 0; i <= n; i++) {
+    const x = g.x1 + ((g.x2 - g.x1) * i) / n, y = g.y1 + ((g.y2 - g.y1) * i) / n
+    if (x > b.x - pad && x < b.x + b.w + pad && y > b.y - pad && y < b.y + b.h + pad) return true
+  }
+  return false
+}
+/** The nearest any point of the segment comes to the box (0 when it touches), capped at `cap`. */
+const segGap = (g: Seg, b: Box, cap = 60): number => {
+  const n = Math.max(1, Math.ceil(Math.hypot(g.x2 - g.x1, g.y2 - g.y1) / 3)); let best = cap
+  for (let i = 0; i <= n; i++) {
+    const x = g.x1 + ((g.x2 - g.x1) * i) / n, y = g.y1 + ((g.y2 - g.y1) * i) / n
+    best = Math.min(best, Math.hypot(Math.max(b.x - x, 0, x - b.x - b.w), Math.max(b.y - y, 0, y - b.y - b.h)))
+  }
+  return best
+}
 const boxHit = (a: Box, b: Box, pad = 2) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad
 const shapeHit = (b: Box, s: Shape): boolean => {
+  if ('x2' in s) return segHitsBox(s, b)
   if (s.r === undefined) return boxHit(b, s as Box)
   const cx = Math.max(b.x, Math.min(s.x, b.x + b.w)), cy = Math.max(b.y, Math.min(s.y, b.y + b.h))
   return (cx - s.x) ** 2 + (cy - s.y) ** 2 < s.r * s.r

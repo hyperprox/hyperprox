@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import s from './netmap.module.css'
 import { busyWord, duration, fixState, jobProgress, liveElapsed, pct, runnerWord, type Overview, type Runner, type RunnerJob } from './logic'
-import { abbrevJob, assignPorts, chord, diffRuns, fitName, labelWidth, jobAsks, labelWords, layout, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
+import { abbrevJob, assignPorts, boundLabel, chord, diffRuns, fitName, hubCaption, labelWidth, jobAsks, labelWords, layout, linkSegs, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
 
 type Doer = (body: Record<string, unknown>) => Promise<void>
 interface Packet { id: number; name: string; kind: 'out' | 'back'; ok: boolean; d: string; ms: number; pulse: boolean }
@@ -87,14 +87,19 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
     return { P, r, dx, dy, spot: (i: number) => portSpot(r, { dx, dy }, i, Math.min(n.ports, 8)) }
   }
 
+  // The divider's label and the core's caption each take the clearest spot; everything else keeps away from them and from every link.
+  const ab = (name: string) => abbrevJob(name, narrow ? 12 : 16) // a phone has less room beside each port
+  const bl = useMemo(() => boundLabel(nodes, L), [nodes, L])
+  const cap = useMemo(() => hubCaption(nodes, L, bl ? [bl.box] : []), [nodes, L, bl])
+
   // Where each running job's name goes: greedy among a few spots, with the core, the nodes, the ports and the captions reserved.
   const labels = useMemo(() => {
     const { hub: h } = L, reserved: Shape[] = [
-      { x: h.x, y: h.y, r: (L.orbit + 16) * h.k }, { x: h.x - 64 * h.k, y: h.y - 72 * h.k, w: 128 * h.k, h: 176 * h.k },
+      { x: h.x, y: h.y, r: (L.orbit + 16) * h.k }, { ...cap.box }, ...linkSegs(nodes, L),
       { x: L.home[0] + 14, y: L.home[1] + 8, w: 130, h: 26 },
     ]
     if (L.remote) reserved.push({ x: L.remote[0] + 14, y: L.remote[1] + 8, w: 90, h: 26 })
-    if (L.bound) reserved.push(L.bound.vert ? { x: L.bound.x - 24, y: L.vb[1] - 190, w: 26, h: 140 } : { x: 10, y: L.bound.y - 20, w: 130, h: 18 })
+    if (bl) reserved.push(bl.box)
     const reqs: LabelReq[] = []
     for (const n of nodes) {
       const g = geom(n), a = assigned.get(n.key) ?? new Map<number, number>(), k = g.P.k, cnt = Math.min(n.ports, MAX_PIPS)
@@ -105,13 +110,13 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
       for (let i = 0; i < cnt; i++) { const sp = g.spot(i); reserved.push({ x: g.P.x + k * sp.x, y: g.P.y + k * sp.y, r: 11 * k }) }
       const byPort = new Map<number, RunnerJob>(); for (const j of n.runners.flatMap(r2 => r2.jobs ?? [])) { const p = a.get(j.id); if (p !== undefined && p < cnt) byPort.set(p, j) }
       for (const [i, j] of [...byPort].sort((x, y) => x[0] - y[0])) {
-        const sp = g.spot(i), text = abbrevJob(j.name), w = labelWidth(text)
+        const sp = g.spot(i), text = ab(j.name), w = labelWidth(text)
         reqs.push({ id: String(j.id), w, h: LH, ax: g.P.x + k * sp.x, ay: g.P.y + k * sp.y, cands: portLabelCands(w, LH, sp.ca, sp.sa), bounds })
       }
     }
     return placeLabels(reqs, reserved)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, L, assigned])
+  }, [nodes, L, assigned, cap, bl, narrow])
 
   // Packets and the ticker come only from a real change between two polls.
   const prev = useRef<Snapshot | null>(null)
@@ -183,8 +188,8 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
           <text x={L.home[0] + 22} y={L.home[1] + 28} className={s.zl}>HOME CLUSTER</text>
           {L.remote && <><rect x={L.remote[0]} y={L.remote[1]} width={L.remote[2]} height={L.remote[3]} rx={22} className={s.zone} /><text x={L.remote[0] + 22} y={L.remote[1] + 28} className={s.zl}>REMOTE</text></>}
           {L.bound && (L.bound.vert
-            ? <><line x1={L.bound.x} y1={30} x2={L.bound.x} y2={H - 30} className={s.bound} /><text transform={`translate(${L.bound.x - 10} ${H - 60}) rotate(-90)`} textAnchor="middle" className={s.zs}>INTERNET / TUNNEL</text></>
-            : <><line x1={10} y1={L.bound.y} x2={390} y2={L.bound.y} className={s.bound} /><text x={20} y={L.bound.y - 8} className={s.zs}>INTERNET / TUNNEL</text></>)}
+            ? <><line x1={L.bound.x} y1={30} x2={L.bound.x} y2={H - 30} className={s.bound} />{bl && <text transform={`translate(${bl.x.toFixed(1)} ${bl.y.toFixed(1)}) rotate(-90)`} textAnchor="middle" className={s.zs} data-bound-label>{bl.text}</text>}</>
+            : <><line x1={10} y1={L.bound.y} x2={390} y2={L.bound.y} className={s.bound} />{bl && <text x={bl.x.toFixed(1)} y={bl.y.toFixed(1)} className={s.zs} data-bound-label>{bl.text}</text>}</>)}
           {/* links */}
           {nodes.map(n => {
             const P = L.pos.get(n.key)!, busy = n.runners.some(r => r.running > 0)
@@ -198,8 +203,10 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
             <polygon key={flash} points={hex(50)} className={`${s.hubBody} ${flash ? s.hubHit : ''}`} />
             <text y={10} className={s.hc}>{o.hero.queue}</text>
             <text y={27} className={s.hq}>QUEUED</text>
-            <text y={78} className={s.hn}>GITLAB</text>
-            <text y={95} className={s.hs}>{o.hero.queue ? `${o.hero.queue} waiting` : 'nothing waiting'}</text>
+          </g>
+          <g transform={`translate(${cap.cx.toFixed(1)} ${cap.top.toFixed(1)}) scale(${hub.k})`} aria-hidden="true" data-caption>
+            <text y={13} className={s.hn}>GITLAB</text>
+            <text y={30} className={s.hs}>{o.hero.queue ? `${o.hero.queue} waiting` : 'nothing waiting'}</text>
           </g>
           {/* waiting jobs orbit the core */}
           {Array.from({ length: orbitN }, (_, i) => {
@@ -252,7 +259,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
             )
           })}
           {/* job names, placed clear of everything else */}
-          {nodes.flatMap(n => n.runners.flatMap(r2 => r2.jobs ?? [])).map(j => { const b = labels.get(String(j.id)); return b ? <Lbl key={j.id} b={b} text={abbrevJob(j.name)} tip={`${j.name} · ${j.project.name}`} /> : null })}
+          {nodes.flatMap(n => n.runners.flatMap(r2 => r2.jobs ?? [])).map(j => { const b = labels.get(String(j.id)); return b ? <Lbl key={j.id} b={b} text={ab(j.name)} tip={`${j.name} · ${j.project.name}`} /> : null })}
           {/* packets: only on a real change */}
           {packets.map(p => (
             <g key={p.id} className={s.packet} style={{ offsetPath: `path('${p.d}')`, animationDuration: `${p.ms}ms` }} data-packet={p.kind} data-ok={p.kind === 'back' ? (p.ok ? '1' : '0') : ''}>
