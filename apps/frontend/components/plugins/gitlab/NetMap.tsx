@@ -231,7 +231,6 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
           </g>
           <g transform={`translate(${cap.cx.toFixed(1)} ${cap.top.toFixed(1)}) scale(${hub.k})`} aria-hidden="true" data-caption>
             <text y={13} className={s.hn}>GITLAB</text>
-            <text y={30} className={s.hs}>{o.hero.queue ? `${o.hero.queue} waiting` : 'nothing waiting'}</text>
           </g>
           {/* waiting jobs orbit the core */}
           {Array.from({ length: orbitN }, (_, i) => {

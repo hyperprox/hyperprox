@@ -154,7 +154,7 @@ test('names fit their node: a short name is never cut, a long one wraps or grows
   const [n] = placeNodes(mk([home([tile('atlas', [runner(1)])])]))
   const html = renderToStaticMarkup(<NetMap o={mk([home([tile('atlas', [runner(1)]), tile('b', [runner(2)], { cpu: null })])])} clock={{ recvAt: 1, now: 1 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
   assert.equal((html.match(/data-stat="runner"/g) ?? []).length, 2); assert.equal((html.match(/data-stat="node"/g) ?? []).length, 2); void n
-  assert.match(html, /nothing waiting/); assert.match(html, /processor cores/)
+  assert.match(html, /data-caption[^>]*>.{0,80}GITLAB/); assert.doesNotMatch(html, /nothing waiting|\d+ waiting/); assert.match(html, /processor cores/)
 })
 
 test('ports sit evenly round the node and keep clear of the link to the core', () => {
@@ -266,5 +266,20 @@ test('node text: the name and both figure lines are stacked with a gap, centred 
     const boxes = ys.map((y, i) => (i < size ? { top: y - fs[i] * 0.8, bottom: y + fs[i] * 0.2 } : { top: y - 8, bottom: y + 2 }))
     for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].top >= boxes[i - 1].bottom + 1, `${cores}/${label}: line ${i} sits on line ${i - 1}`)
     assert.ok(Math.abs((boxes[0].top + boxes[boxes.length - 1].bottom) / 2) <= 6, `${cores}/${label}: block centred`)
+  }
+})
+
+test('the queue count appears once, inside the core; the name GITLAB sits under or over it, centred, with no second count', () => {
+  const o = ownerMap()
+  const html = renderToStaticMarkup(<NetMap o={o} clock={{ recvAt: 0, now: 0 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  const svg = html.slice(html.indexOf('<svg class'), html.lastIndexOf('</svg>'))
+  assert.equal([...svg.matchAll(/<text[^>]*class="hc"[^>]*>4<\/text>/g)].length, 1, 'the count of 4 is drawn once, in the core')
+  assert.doesNotMatch(svg, /4 waiting|waiting<\/text>/)
+  assert.equal([...svg.matchAll(/>GITLAB<\/text>/g)].length, 1)
+  for (const narrow of [false, true]) {
+    const nodes = placeNodes(o), L = layout(nodes, narrow), cap = hubCaption(nodes, L)
+    assert.ok(Math.abs(cap.cx - L.hub.x) <= 62 * L.hub.k + 0.5, `${narrow ? 'narrow' : 'wide'}: the name is centred on the core`)
+    assert.ok(Math.abs(cap.box.y + cap.box.h / 2 - L.hub.y) <= 100 * L.hub.k, 'and is right beside it, not off to the side')
+    for (const sg of linkSegs(nodes, L, 0)) assert.ok(!segHitsBox(sg, cap.box, 3), 'no link runs through it')
   }
 })
