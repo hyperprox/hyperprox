@@ -27,8 +27,9 @@ import { isTokenContext } from '../lib/auth'
 import { sendFailure } from '../lib/failure'
 import { machineId } from '../lib/guest-id'
 import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta, loadSnippets, saveSnippets, normaliseSnippets } from '../lib/terminal-session-meta'
-import { loadHostSettings, saveHostSettings, normaliseHostSettings } from '../lib/terminal-host-settings'
+import { loadHostSettings, saveHostSettings, normaliseHostSettings, startupFingerprint } from '../lib/terminal-host-settings'
 import { terminalIdKind } from '../lib/terminal-targets'
+import { closeAllSftp } from '../lib/sftp-session'
 
 
 export interface TerminalHost {
@@ -373,6 +374,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
   // -- Saved sessions: favourites, recent, folders, tags -----------------------
   // The session tree's bookkeeping, one document per person. It names hosts by id only; no login passes through it.
   fastify.get('/session-meta', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
     try {
       return { success: true, data: await loadSessionMeta(String(req.session?.email ?? '')) }
     } catch (e: any) {
@@ -381,6 +383,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
   })
 
   fastify.put<{ Body: unknown }>('/session-meta', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
     try {
       const meta = normaliseSessionMeta(req.body)
       await saveSessionMeta(String(req.session?.email ?? ''), meta)
@@ -392,11 +395,13 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
 
   // -- Snippets: a person's saved commands -------------------------------------------------------------------------
   fastify.get('/snippets', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
     try { return { success: true, data: await loadSnippets(String(req.session?.email ?? '')) } }
     catch (e: any) { return sendFailure(reply.request, reply, e) }
   })
 
   fastify.put<{ Body: unknown }>('/snippets', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
     try {
       const list = normaliseSnippets((req.body as any)?.snippets)
       await saveSnippets(String(req.session?.email ?? ''), list)
@@ -419,8 +424,9 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot change host settings.' })
     try {
       const settings = normaliseHostSettings(req.body, id)
-      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), ...settings })
+      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), username: settings.username, port: settings.port, keyFrom: settings.keyFrom, jump: settings.jump, ...startupFingerprint(settings.startup) })
       await saveHostSettings(id, settings)
+      closeAllSftp()
       return { success: true, data: settings }
     } catch (e: any) { return sendFailure(reply.request, reply, e) }
   })

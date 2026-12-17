@@ -9,12 +9,13 @@
 
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { posix } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { actorOf, auditBy } from '../lib/http/request-actor'
 import { auditCredentialUse, auditOrThrow } from '../lib/audit'
 import { requireConfirm } from '../lib/confirm'
 import {
-  sftpFor, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, lstatPath, renamePath, makeDir, removeTree,
+  sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, lstatPath, renamePath, makeDir, removeTree,
 } from '../lib/sftp-session'
 
 const MAX_UPLOAD = 8 * 1024 ** 3
@@ -23,6 +24,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
   // An upload is the raw file as the request body: no multipart parsing, nothing buffered in memory.
   fastify.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload))
 
+  // The same request, seen without its body: for a stream the confirmation cannot hash.
+  const noBody = (req: FastifyRequest): FastifyRequest => new Proxy(req, { get: (t, k) => (k === 'body' ? undefined : Reflect.get(t, k, t)) })
   const who = (req: FastifyRequest) => String(req.session?.email ?? '').toLowerCase()
   const audit = (req: FastifyRequest, action: string, id: string, details: Record<string, unknown>) =>
     auditCredentialUse(`deck.sftp.${action}`, `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), ...details })
@@ -69,14 +72,18 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
         target = posix.join(dir, cleanName(req.query.name))
         const exists = await statPath(s.sftp, target).then(() => true, () => false)
         if (exists && req.query.overwrite !== '1') throw new SftpRefusal(`${posix.basename(target)} already exists there.`, 409, 'exists')
-        const part = `${target}.hpx-part`
+        // Replacing a file is a decision about someone's data: confirmed on the page. The body is a stream, so the
+        // confirmation is bound to the request without it (the path, the name and the host are in the URL).
+        if (exists && !(await requireConfirm(noBody(req), reply, `Replace ${target} on ${s.host} with the file you chose? The old one is gone afterwards.`))) return
+        const suffix = randomBytes(6).toString('hex')
+        const part = `${target}.hpx-${suffix}.part`
         let bytes = 0
         const body = req.body as NodeJS.ReadableStream
         body.on('data', (c: Buffer) => { bytes += c.length })
         try {
-          await pipeline(body, s.sftp.createWriteStream(part, { flags: 'w', mode: 0o644 }))
-          if (exists) await new Promise<void>(res => s.sftp.unlink(target, () => res()))
-          await renamePath(s.sftp, part, target)
+          await pipeline(body, s.sftp.createWriteStream(part, { flags: 'wx', mode: 0o644 }))
+          if (exists) await replaceFile(s.sftp, part, target, suffix)
+          else await renamePath(s.sftp, part, target)
         } catch (e) {
           await new Promise<void>(res => s.sftp.unlink(part, () => res()))
           throw e
@@ -105,6 +112,9 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const to = cleanPath(req.body?.to, s.home)
       if (to === from) return { success: true, data: { path: to } }
       if (await statPath(s.sftp, to).then(() => true, () => false)) throw new SftpRefusal(`${posix.basename(to)} already exists there.`, 409, 'exists')
+      // Moving a folder moves everything in it (and whatever points at it): confirmed on the page. A file is not.
+      const st = await lstatPath(s.sftp, from)
+      if ((st.mode & 0o170000) === 0o040000 && !(await requireConfirm(req, reply, `Move the folder ${from} to ${to} on ${s.host}? Everything inside it moves too.`))) return
       await renamePath(s.sftp, from, to)
       await audit(req, 'rename', req.params.id, { from, to })
       return { success: true, data: { path: to } }
@@ -116,7 +126,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const s = await sftpFor(who(req), req.params.id)
       path = cleanPath(req.body?.path, s.home)
-      if (path === '/' || path === s.home) throw new SftpRefusal('HyperProx will not delete the root or the home folder.')
+      const refused = deleteRefusal(path, await deleteLands(s.sftp, path), s.home)
+      if (refused) throw new SftpRefusal(refused)
       const st = await lstatPath(s.sftp, path)
       const isDir = (st.mode & 0o170000) === 0o040000
       if (!(await requireConfirm(req, reply, `Delete ${isDir ? 'the folder' : ''} ${path} on ${s.host}${isDir ? ' and everything inside it' : ''}? This cannot be undone.`))) return

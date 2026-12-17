@@ -8,7 +8,7 @@
 // =============================================================================
 
 import { FastifyPluginAsync } from 'fastify'
-import { connect, isAuthRefusal, HostKeyChangedError } from '../lib/ssh-broker'
+import { connect, isAuthRefusal, HostKeyChangedError, JumpError } from '../lib/ssh-broker'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { trackSocket } from '../lib/session-sockets'
 import { isRemoteTerminalId, resolveRemoteConnect } from '../lib/clusters/deck'
@@ -172,17 +172,20 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
         break
       } catch (e: any) {
         fastify.log.warn({ host, port, user: c.username, err: e }, '[terminal] connect failed')
-        if (e instanceof HostKeyChangedError) {
-          send({ t: 'hostkey', host: e.host, port: e.port, pinned: e.pinned, offered: e.offered, offeredType: e.offeredType })
-          return bail(e.message)
+        // A failure on the jump host is reported as the jump host's, and never retried with the target's other logins.
+        const inner = e instanceof JumpError ? e.inner : e
+        if (inner instanceof HostKeyChangedError) {
+          send({ t: 'hostkey', host: inner.host, port: inner.port, pinned: inner.pinned, offered: inner.offered, offeredType: inner.offeredType })
+          return bail(e instanceof JumpError ? `The jump host's key has changed. ${inner.message}` : e.message)
         }
+        if (e instanceof JumpError) return bail(isAuthRefusal(inner) ? `The jump host ${e.host}:${e.port} refused its saved login.` : `Could not reach the jump host ${e.host}:${e.port}.`)
         if (!isAuthRefusal(e)) return bail(terminalConnectText(e, host, port))
         tried.push(c.privateKey ? 'a saved key' : 'a saved password')
       }
     }
     if (!result) return bail(terminalRefusedText(tried, creds.some(c => !!c.privateKey), host, port, cred.username))
 
-    const { channel, client, persistent, session, hostKeyLearned, fingerprint } = result
+    const { channel, client, persistent, created, session, hostKeyLearned, fingerprint } = result
 
     // Audit: who opened what, and for how long. Deliberately not the credential.
     fastify.log.info({ host, port, user: cred.username, persistent }, '[terminal] session opened')
@@ -198,8 +201,9 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
 
     channel.on('data',  (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
     channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
-    // The host's startup command, once, when the person opens the pane (not on each automatic reconnect).
-    if (settings.startup && q.startup === '1') setTimeout(() => { try { channel.write(settings.startup + '\n') } catch { /* closed already */ } }, 400)
+    // The host's startup command: once, when the person opens the pane (not on an automatic reconnect), and only in a
+    // shell this connect created. A reattached tmux session is already running something; typing into it is not wanted.
+    if (settings.startup && q.startup === '1' && created) setTimeout(() => { try { channel.write(settings.startup + '\n') } catch { /* closed already */ } }, 400)
 
     const teardown = (why: string) => {
       fastify.log.info(

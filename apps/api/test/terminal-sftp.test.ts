@@ -2,7 +2,8 @@
 // use the routes. The network side is the terminal's own connect(), covered by terminal-binding.test.ts.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanPath, cleanName, listDir, removeTree, sftpText, SftpRefusal } from '../src/lib/sftp-session'
+import { cleanPath, cleanName, listDir, removeTree, sftpText, SftpRefusal, deleteRefusal, deleteLands, replaceFile, holdForTest, heldSftp } from '../src/lib/sftp-session'
+import { emitSessionEndForTest } from '../src/lib/auth'
 import { requiredRole } from '../src/lib/roles'
 
 const D = 0o040755, F = 0o100644, L = 0o120777
@@ -57,4 +58,51 @@ test('only an operator or above may touch files, reads included', () => {
   assert.equal(requiredRole('GET', '/api/terminal/sftp/lxc-100/list'), 'operator')
   assert.equal(requiredRole('GET', '/api/terminal/sftp/lxc-100/download'), 'operator')
   for (const op of ['upload', 'mkdir', 'rename', 'delete']) assert.equal(requiredRole('POST', `/api/terminal/sftp/lxc-100/${op}`), 'operator')
+})
+
+test('the delete guard refuses shallow paths, the home folder and anything that holds it, by path and by where it leads', () => {
+  const home = '/home/u'
+  for (const p of ['/', '/etc', '/home', '/home/u', '/home/u/']) assert.ok(deleteRefusal(p, p, home), p)
+  assert.ok(deleteRefusal('/home/u/link', '/', home), 'a path that really leads to the root')
+  assert.ok(deleteRefusal('/srv/data', '/home', home), 'a path that really leads to a folder above home')
+  assert.equal(deleteRefusal('/home/u/docs', '/home/u/docs', home), null)
+  assert.equal(deleteRefusal('/srv/app/cache', '/srv/app/cache', home), null)
+  assert.equal(deleteRefusal('/home/other/x', '/home/other/x', home), null)
+})
+
+test('a delete lands where it really leads: a link is judged by its own place, not by its target', async () => {
+  const sftp: any = {
+    lstat: (p: string, cb: any) => cb(null, { mode: p === '/srv/ln' ? L : D }),
+    realpath: (p: string, cb: any) => cb(null, p === '/srv' ? '/srv' : p === '/real/dir' ? '/' : p),
+  }
+  assert.equal(await deleteLands(sftp, '/srv/ln'), '/srv/ln')
+  assert.equal(await deleteLands(sftp, '/real/dir'), '/')
+})
+
+test('replacing a file is atomic where the host can, and loses nothing where it cannot', async () => {
+  const files = new Map<string, string>([['/d/t', 'old'], ['/d/t.part', 'new']])
+  const mv = (a: string, b: string, cb: any) => { if (!files.has(a)) return cb(new Error('no such')); files.set(b, files.get(a)!); files.delete(a); cb() }
+  // OpenSSH posix-rename: one step.
+  await replaceFile({ ext_openssh_rename: mv } as any, '/d/t.part', '/d/t', 'x')
+  assert.deepEqual([...files], [['/d/t', 'new']])
+  // No such extension: the old file is set aside, the new one moved in, the old one removed.
+  files.set('/d/t.part', 'newer')
+  const plain: any = { ext_openssh_rename: (_a: any, _b: any, cb: any) => cb(new Error('Server does not support this extended request')), rename: mv, unlink: (p: string, cb: any) => { files.delete(p); cb() } }
+  await replaceFile(plain, '/d/t.part', '/d/t', 'x')
+  assert.deepEqual([...files], [['/d/t', 'newer']])
+  // The move fails: the old file is put back.
+  files.set('/d/t.part', 'lost')
+  const failing: any = { ...plain, rename: (a: string, b: string, cb: any) => (a === '/d/t.part' ? cb(new Error('disk full')) : mv(a, b, cb)) }
+  await assert.rejects(replaceFile(failing, '/d/t.part', '/d/t', 'x'), /disk full/)
+  assert.equal(files.get('/d/t'), 'newer', 'the file that was there is still there')
+})
+
+test('a session ending closes only the connections that session opened', () => {
+  const c: any = { end: () => undefined }
+  holdForTest('a\u0000h1', { sftp: {} as any, client: c, home: '/', host: 'x', sid: 'sid-a' })
+  holdForTest('b\u0000h1', { sftp: {} as any, client: c, home: '/', host: 'x', sid: 'sid-b' })
+  emitSessionEndForTest('sid-a')
+  assert.deepEqual(heldSftp(), ['sid-b'])
+  emitSessionEndForTest(null)
+  assert.deepEqual(heldSftp(), [])
 })

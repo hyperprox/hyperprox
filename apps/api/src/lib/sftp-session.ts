@@ -12,9 +12,9 @@
 import type { SFTPWrapper, FileEntry } from 'ssh2'
 import type { Client } from 'ssh2'
 import { posix } from 'node:path'
-import { connect, isAuthRefusal, HostKeyChangedError } from './ssh-broker'
+import { connect, isAuthRefusal, HostKeyChangedError, JumpError } from './ssh-broker'
 import { loadHostSettings, loginsFor, resolveJump } from './terminal-host-settings'
-import { onSessionEnd } from './auth'
+import { onSessionEnd, currentContext } from './auth'
 import { onLock } from './vault/state'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from './terminal-targets'
 
@@ -24,7 +24,7 @@ export class SftpRefusal extends Error {
 
 export interface Entry { name: string; kind: 'dir' | 'file' | 'link' | 'other'; size: number; mtime: number; mode: number }
 
-interface Live { sftp: SFTPWrapper; client: Client; home: string; timer: ReturnType<typeof setTimeout>; host: string }
+interface Live { sftp: SFTPWrapper; client: Client; home: string; sid: string; timer: ReturnType<typeof setTimeout>; host: string }
 const live = new Map<string, Live>()
 const opening = new Map<string, Promise<Live>>()
 export const IDLE_MS = 90_000
@@ -39,7 +39,8 @@ function drop(key: string) {
 
 // A sign-out or a lock ends the held connections: files are as sensitive as a shell, and a shell ends with its session.
 // Any session ending closes all of them; the next use reconnects (a second or so).
-onSessionEnd(() => closeAllSftp())
+// A session ending closes only the connections it opened; a lock ends every session, so it closes them all.
+onSessionEnd(sid => { if (sid === null) closeAllSftp(); else for (const [k, l] of [...live]) if (l.sid === sid) drop(k) })
 onLock(() => closeAllSftp())
 
 /** Close everything held for one person (they signed out, or the vault locked). */
@@ -70,6 +71,10 @@ async function open(id: string, key: string): Promise<Live> {
   for (const c of creds) {
     try { result = await connect({ host: target.host, port: target.port, cred: c, cols: 80, rows: 24, sftp: true, ...(jump ? { jump } : {}) }); break }
     catch (e: any) {
+      if (e instanceof JumpError) {
+        if (e.inner instanceof HostKeyChangedError) throw new SftpRefusal(`The key the jump host ${e.host}:${e.port} offered is not the one pinned for it. Open its terminal to check the key with Proxmox before using files.`, 409, 'host_key_changed')
+        throw new SftpRefusal(isAuthRefusal(e.inner) ? `The jump host ${e.host}:${e.port} refused its saved login.` : `Could not reach the jump host ${e.host}:${e.port}.`, isAuthRefusal(e.inner) ? 401 : 502, 'jump')
+      }
       if (e instanceof HostKeyChangedError) throw new SftpRefusal(`The key ${target.host} offered is not the one pinned for it. Open its terminal to check the key with Proxmox before using files.`, 409, 'host_key_changed')
       if (!isAuthRefusal(e)) throw new SftpRefusal(/ECONNREFUSED/.test(String(e?.message)) ? `Nothing is accepting SSH at ${target.host}:${target.port}.` : `Could not connect to ${target.host}:${target.port}.`, 502, 'unreachable')
       tried.push(c.privateKey ? 'a saved key' : 'a saved password')
@@ -78,15 +83,23 @@ async function open(id: string, key: string): Promise<Live> {
   if (!result?.sftp) throw new SftpRefusal(`${target.host}:${target.port} refused ${[...new Set(tried)].join(' and ')} for ${creds[0].username}.`, 401, 'refused')
   const { sftp, client } = result
   const home = await new Promise<string>(res => sftp.realpath('.', (err, p) => res(err ? '/' : p)))
-  const l: Live = { sftp, client, home, host: `${target.host}:${target.port}`, timer: setTimeout(() => drop(key), IDLE_MS) }
+  const l: Live = { sftp, client, home, sid: currentContext()?.sid ?? '', host: `${target.host}:${target.port}`, timer: setTimeout(() => drop(key), IDLE_MS) }
   client.on('close', () => { if (live.get(key) === l) { clearTimeout(l.timer); live.delete(key) } })
   client.on('error', () => drop(key))
   live.set(key, l)
   return l
 }
 
+/** Test hook: serve this instead of opening a connection (an in-memory SFTP). */
+let fakeOpener: ((id: string) => Live) | null = null
+export function setSftpOpenerForTest(fn: ((id: string) => Pick<Live, 'sftp' | 'home' | 'host'>) | null): void { fakeOpener = fn as any }
+/** Test hook: how many connections are held, and for which session ids. */
+export function heldSftp(): string[] { return [...live.values()].map(l => l.sid) }
+export function holdForTest(key: string, l: Pick<Live, 'sftp' | 'client' | 'home' | 'host' | 'sid'>): void { live.set(key, { ...l, timer: setTimeout(() => undefined, 0) }) }
+
 /** The held SFTP connection for this person and host, opened on first use. */
 export async function sftpFor(who: string, id: string): Promise<Live> {
+  if (fakeOpener) return fakeOpener(id)
   const key = `${who}\u0000${id}`
   const l = live.get(key)
   if (l) { clearTimeout(l.timer); l.timer = setTimeout(() => drop(key), IDLE_MS); return l }
@@ -156,4 +169,47 @@ export async function removeTree(sftp: SFTPWrapper, path: string, depth = 0): Pr
   }
   await pv(cb => sftp.rmdir(path, cb))
   return n + 1
+}
+
+const segments = (p: string) => p.split('/').filter(Boolean)
+/** true when `p` is `home` or a folder above it. */
+const holdsHome = (p: string, home: string) => p === '/' || home === p || home.startsWith(p.endsWith('/') ? p : `${p}/`)
+
+/**
+ * Why a delete must be refused, or null. A shallow path (/, /etc, /home) and any folder that holds the home folder
+ * go, judged on the path as typed AND on where it really leads (a link to / must not be a way round).
+ */
+export function deleteRefusal(path: string, real: string, home: string): string | null {
+  for (const q of new Set([path, real].map(x => posix.normalize(x).replace(/(.)\/+$/, '$1')))) {
+    if (segments(q).length <= 1) return 'HyperProx will not delete the root or a top-level folder such as /etc or /home.'
+    if (holdsHome(q, home)) return 'HyperProx will not delete the home folder or a folder that contains it.'
+  }
+  return null
+}
+
+/** Where a delete really lands: the path itself, or for a link the link's own place (the link is what goes, not its target). */
+export async function deleteLands(sftp: SFTPWrapper, path: string): Promise<string> {
+  const st = await lstatPath(sftp, path)
+  const target = kindOf(st.mode) === 'link' ? posix.dirname(path) : path
+  const real = await p<string>(cb => sftp.realpath(target, cb))
+  return kindOf(st.mode) === 'link' ? posix.join(real, posix.basename(path)) : real
+}
+
+/**
+ * Move `part` onto `target`, replacing it, without a moment when the target is gone. OpenSSH's posix-rename does it in
+ * one step. A server without it gets the careful way: the old file is set aside, the new one moved in, and the old one
+ * put back if that fails.
+ */
+export async function replaceFile(sftp: SFTPWrapper, part: string, target: string, suffix: string): Promise<void> {
+  try {
+    await pv(cb => (sftp as any).ext_openssh_rename(part, target, cb))
+    return
+  } catch (e: any) {
+    if (!/does not support|not supported|unsupported/i.test(String(e?.message))) throw e
+  }
+  const aside = `${target}.hpx-old-${suffix}`
+  await renamePath(sftp, target, aside)
+  try { await renamePath(sftp, part, target) }
+  catch (e) { await renamePath(sftp, aside, target).catch(() => undefined); throw e }
+  await pv(cb => sftp.unlink(aside, cb)).catch(() => undefined)
 }

@@ -7,6 +7,7 @@
 //  it is an admin action and is audited, because it changes where and how a saved login is used.
 // =============================================================================
 
+import { createHash } from 'node:crypto'
 import { getCredential, setCredential, deleteCredential } from './credentials'
 import { CREDENTIAL_CATEGORY } from './terminal-hosts'
 import { credentialId, loadCredentials, type TerminalCredential } from './ssh-broker'
@@ -64,10 +65,16 @@ export async function loginsFor(id: string, settings: HostSettings): Promise<Ter
   return [...borrowed.map(c => ({ ...c, username: user ?? c.username })), ...own.map(c => ({ ...c, username: settings.username ?? c.username }))]
 }
 
-/** Where a jump host is and how to sign in to it; one hop, never chained. */
+/** Where a jump host is and how to sign in to it, using the jump host's own settings (user, port); one hop, never chained. */
 export async function resolveJump(jumpId: string): Promise<{ host: string; port: number; cred: TerminalCredential }> {
-  const creds = await loadCredentials(jumpId)
+  const own = await loadHostSettings(jumpId)
+  const creds = await loginsFor(jumpId, { username: own.username, keyFrom: own.keyFrom })
   if (!creds.length) throw new Error(`No saved login for the jump host ${jumpId}.`)
-  const target = await resolveTerminalTarget(jumpId, creds[0].port, terminalTargetDeps())
+  const target = await resolveTerminalTarget(jumpId, own.port ?? creds[0].port, terminalTargetDeps())
   return { host: target.host, port: target.port, cred: creds[0] }
+}
+
+/** What the audit log keeps of a startup command: how long it is and a short hash, never the text. */
+export function startupFingerprint(cmd: string | undefined): { startupLength: number; startupHash: string } | {} {
+  return cmd ? { startupLength: cmd.length, startupHash: createHash('sha256').update(cmd).digest('hex').slice(0, 12) } : {}
 }

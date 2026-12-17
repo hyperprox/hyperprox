@@ -16,6 +16,12 @@ import { setCredentialTable, getCredential, setCredential } from '../src/lib/cre
 import { requestContext } from '../src/lib/auth'
 import { loadCredential, loadCredentials, saveCredential, runCommand, connect, CredentialIdRefused, fingerprintOf } from '../src/lib/ssh-broker'
 import net from 'node:net'
+import { Writable } from 'node:stream'
+import { terminalSftpRoutes } from '../src/routes/terminal-sftp'
+import { setSftpOpenerForTest, closeAllSftp } from '../src/lib/sftp-session'
+import { setAuditSink } from '../src/lib/audit'
+import { saveHostSettings, resolveJump } from '../src/lib/terminal-host-settings'
+import { MemoryApiTokenStore, setApiTokenStore, createApiToken } from '../src/lib/api-tokens'
 import { resolveTerminalTarget, setTerminalTargetDeps, terminalIdProblem, type TargetDeps } from '../src/lib/terminal-targets'
 import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
@@ -42,6 +48,9 @@ let app: FastifyInstance
 let server: any
 let sshPort = 0
 let authTried = 0
+let tmuxExisting = false
+const typed: string[] = []
+const auditRows: Array<{ action: string; resource: string; details?: Record<string, unknown> }> = []
 let hostFp = ''
 const PW = 'box-password'
 
@@ -58,6 +67,7 @@ const deps: TargetDeps = {
 
 before(async () => {
   setBroker(broker)
+  setAuditSink({ async write(row) { auditRows.push(row) } })
   setCredentialTable({ credential: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) } })
   process.env.ENV_FILE_PATH = '/nonexistent/hyperprox-test.env'
   setTerminalTargetDeps(deps)
@@ -67,7 +77,13 @@ before(async () => {
   hostFp = fingerprintOf(utils.parseKey(kp.public).getPublicSSH())
   server = new Server({ hostKeys: [kp.private] }, (client: any) => {
     client.on('authentication', (ctx: any) => { authTried++; ctx.method === 'password' && ctx.password === PW ? ctx.accept() : ctx.reject() })
-    client.on('ready', () => client.on('session', (accept: any) => { const sess = accept(); sess.on('pty', (a: any) => a?.()); sess.on('exec', (acc: any) => { const s = acc(); s.write('main|1|0|1|2\n'); s.exit(0); s.end() }) }))
+    client.on('ready', () => client.on('session', (accept: any) => { const sess = accept(); sess.on('pty', (a: any) => a?.()); sess.on('exec', (acc: any, _rej: any, info: any) => {
+      const s = acc()
+      if (/^command -v tmux/.test(info.command)) { s.write('/usr/bin/tmux\n' + (tmuxExisting ? 'hpx-existing-session\n' : '')); s.exit(0); s.end(); return }
+      // The pane's own tmux attach stays open and records what is typed into it.
+      if (/^tmux new-session/.test(info.command)) { s.on('data', (d: Buffer) => typed.push(d.toString())); s.write('attached\n'); return }
+      s.write('main|1|0|1|2\n'); s.exit(0); s.end()
+    }) }))
     client.on('error', () => undefined)
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -78,11 +94,12 @@ before(async () => {
   await registerGate(app)
   await app.register(authRoutes, { prefix: '/api/auth' })
   await app.register(terminalRoutes, { prefix: '/api/terminal' })
+  await app.register(terminalSftpRoutes, { prefix: '/api/terminal/sftp' })
   await app.register(terminalWsRoutes, { prefix: '/ws/terminal' })
   await app.listen({ port: 0, host: '127.0.0.1' })
   base = `ws://127.0.0.1:${(app.server.address() as any).port}`
 })
-after(async () => { setTerminalTargetDeps(null); server?.close(); if (isUnlocked()) await lock('manual'); await app.close() })
+after(async () => { setSftpOpenerForTest(null); setAuditSink(null); setApiTokenStore(null); setTerminalTargetDeps(null); server?.close(); if (isUnlocked()) await lock('manual'); await app.close() })
 
 async function asOwner<T>(fn: () => Promise<T>): Promise<T> {
   const sid = [...broker.sessions.values()].find(s => s.email === 'owner@example.com')!.sid
@@ -255,4 +272,166 @@ test('a host is reached through a jump host: the jump signs in with its own logi
     })))
     assert.equal(authTried, after2, 'the target saw nothing')
   } finally { jump.close() }
+})
+
+// ---------------------------------------------------------------------------------------------------------------------
+//  Review fixes: created flag, startup command, jump errors, SFTP confirmations and guards, tokens, audit.
+// ---------------------------------------------------------------------------------------------------------------------
+
+test('connect says whether it created the tmux session or reattached to a running one', async () => {
+  await asOwner(() => setCredential('deck', 'hostkey', `127.0.0.1:${sshPort}`, hostFp, false))
+  const cred = { username: 'admin', password: PW, port: 22 }
+  tmuxExisting = false
+  const fresh = await asOwner(() => connect({ host: '127.0.0.1', port: sshPort, cred, cols: 80, rows: 24, useTmux: true }))
+  assert.equal(fresh.persistent, true); assert.equal(fresh.created, true); fresh.client.end()
+  tmuxExisting = true
+  const again = await asOwner(() => connect({ host: '127.0.0.1', port: sshPort, cred, cols: 80, rows: 24, useTmux: true }))
+  assert.equal(again.persistent, true); assert.equal(again.created, false); again.client.end()
+  tmuxExisting = false
+})
+
+test('the startup command is typed into a new session only: not a reattached one, not an automatic reconnect', async () => {
+  const owner = await signIn(app, 'owner@example.com', 'owner master password')
+  await asOwner(async () => {
+    await saveCredential('ssh-box', BOX_LOGIN)
+    await setCredential('deck', 'hostkey', `127.0.0.1:${sshPort}`, hostFp, false)
+    await saveHostSettings('ssh-box', { startup: 'cd /srv/app' })
+  })
+  const run = async (query: string, existing: boolean) => {
+    tmuxExisting = existing; typed.length = 0
+    const { ws, frames, closed } = openWs(`/ws/terminal/term?id=ssh-box&${query}`, owner.cookie)
+    for (let i = 0; i < 40 && !frames.some(f => f.t === 'status' && f.state === 'ready'); i++) await new Promise(r => setTimeout(r, 100))
+    await new Promise(r => setTimeout(r, 900))
+    ws.close(); await closed
+    return typed.join('')
+  }
+  assert.match(await run('startup=1', false), /cd \/srv\/app\n/, 'a new session gets it')
+  assert.equal(await run('startup=1', true), '', 'a reattached session does not')
+  assert.equal(await run('startup=0', false), '', 'an automatic reconnect does not')
+  tmuxExisting = false
+})
+
+test('a jump host failure is reported as the jump host\'s: its login refused, its key changed, and nothing reaches the target', async () => {
+  const mod: any = await import('ssh2')
+  const { Server, utils } = mod.default ?? mod
+  const kp = readableKeyPair(utils)
+  const jump = new Server({ hostKeys: [kp.private] }, (client: any) => {
+    client.on('authentication', (ctx: any) => ctx.reject())
+    client.on('error', () => undefined)
+  })
+  await new Promise<void>(r => jump.listen(0, '127.0.0.1', r))
+  const jumpPort = jump.address().port
+  const { JumpError, HostKeyChangedError } = await import('../src/lib/ssh-broker')
+  try {
+    const before = authTried
+    const opts = { host: '127.0.0.1', port: sshPort, cred: BOX_LOGIN, cols: 80, rows: 24, useTmux: false, command: 'true' }
+    const refused = await asOwner(() => connect({ ...opts, jump: { host: '127.0.0.1', port: jumpPort, cred: { username: 'hop', password: 'x', port: 22 } } })).catch(e => e)
+    assert.ok(refused instanceof JumpError, String(refused)); assert.equal(refused.port, jumpPort)
+    await asOwner(() => setCredential('deck', 'hostkey', `127.0.0.1:${jumpPort}`, 'SHA256:' + 'B'.repeat(43), false))
+    const changed = await asOwner(() => connect({ ...opts, jump: { host: '127.0.0.1', port: jumpPort, cred: { username: 'hop', password: 'x', port: 22 } } })).catch(e => e)
+    assert.ok(changed instanceof JumpError && changed.inner instanceof HostKeyChangedError, String(changed))
+    assert.equal(changed.inner.port, jumpPort, 'the key that changed is the jump host\'s')
+    assert.equal(authTried, before, 'the target was never contacted')
+  } finally { jump.close() }
+})
+
+test('a jump host is signed in to with its own user and port settings', async () => {
+  await asOwner(async () => {
+    await saveCredential('ssh-box', BOX_LOGIN)
+    await saveHostSettings('ssh-box', { username: 'hopper', port: sshPort })
+    const j = await resolveJump('ssh-box')
+    assert.equal(j.cred.username, 'hopper'); assert.equal(j.port, sshPort); assert.equal(j.host, '127.0.0.1')
+    await saveHostSettings('ssh-box', {})
+  })
+})
+
+function memorySftp() {
+  const files = new Map<string, string>([['/home/u/a.txt', 'old']])
+  const dirs = new Set<string>(['/', '/home', '/home/u', '/home/u/d', '/srv'])
+  const calls: string[] = []
+  const nf = (cb: any) => cb(Object.assign(new Error('no'), { code: 2 }))
+  const st = (p: string, cb: any) => (dirs.has(p) ? cb(null, { mode: 0o040755, size: 0 }) : files.has(p) ? cb(null, { mode: 0o100644, size: files.get(p)!.length }) : nf(cb))
+  const sftp: any = {
+    stat: st, lstat: st, realpath: (p: string, cb: any) => cb(null, p),
+    createWriteStream: (p: string, o: any) => { calls.push(`write ${p} ${o.flags}`); let buf = ''; return new Writable({ write(c, _e, cb) { buf += c; cb() }, final(cb) { files.set(p, buf); cb() } }) },
+    ext_openssh_rename: (a: string, b: string, cb: any) => { calls.push(`posix-rename ${a} ${b}`); files.set(b, files.get(a)!); files.delete(a); cb() },
+    rename: (a: string, b: string, cb: any) => { calls.push(`rename ${a} ${b}`); if (dirs.has(a)) { dirs.delete(a); dirs.add(b) } else { files.set(b, files.get(a)!); files.delete(a) } cb() },
+    unlink: (p: string, cb: any) => { calls.push(`unlink ${p}`); files.delete(p); cb() },
+    readdir: (_p: string, cb: any) => cb(null, []), rmdir: (p: string, cb: any) => { calls.push(`rmdir ${p}`); dirs.delete(p); cb() },
+  }
+  return { sftp, files, dirs, calls }
+}
+
+test('SFTP: replacing a file asks for the page\'s confirmation and is one atomic rename; a new file needs none', async () => {
+  const m = memorySftp()
+  setSftpOpenerForTest(() => ({ sftp: m.sftp, home: '/home/u', host: '10.20.0.9:22' }))
+  closeAllSftp()
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  const up = (q: string, headers: Record<string, string> = {}) => app.inject({ method: 'POST', url: `/api/terminal/sftp/ssh-box/upload?${q}`, headers: { cookie: op.cookie, 'content-type': 'application/octet-stream', ...headers }, payload: Buffer.from('new') })
+  const fresh = await up('dir=/home/u&name=b.txt')
+  assert.equal(fresh.statusCode, 200, fresh.body)
+  assert.ok(m.calls.some(c => /^write \/home\/u\/b\.txt\.hpx-[0-9a-f]{12}\.part wx$/.test(c)), 'a random part name, never overwriting an existing one: ' + m.calls)
+  const noConfirm = await up('dir=/home/u&name=a.txt&overwrite=1')
+  assert.equal(noConfirm.statusCode, 403); assert.equal(noConfirm.json().code, 'confirm_required')
+  assert.equal(m.files.get('/home/u/a.txt'), 'old', 'nothing was replaced yet')
+  const ok = await up('dir=/home/u&name=a.txt&overwrite=1', { 'x-hyperprox-confirm': noConfirm.json().confirm.token })
+  assert.equal(ok.statusCode, 200, ok.body)
+  assert.equal(m.files.get('/home/u/a.txt'), 'new')
+  assert.ok(m.calls.some(c => /^posix-rename .*\.part \/home\/u\/a\.txt$/.test(c)))
+  assert.ok(!m.calls.includes('unlink /home/u/a.txt'), 'the old file is never unlinked first')
+  const stale = await up('dir=/home/u&name=a.txt&overwrite=1', { 'x-hyperprox-confirm': noConfirm.json().confirm.token })
+  assert.equal(stale.statusCode, 403, 'a confirmation is used once')
+})
+
+test('SFTP: moving a folder asks for confirmation; moving a file does not', async () => {
+  const m = memorySftp()
+  setSftpOpenerForTest(() => ({ sftp: m.sftp, home: '/home/u', host: '10.20.0.9:22' }))
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  const mv = (from: string, to: string, headers: Record<string, string> = {}) => app.inject({ method: 'POST', url: '/api/terminal/sftp/ssh-box/rename', headers: { cookie: op.cookie, ...headers }, payload: { from, to } })
+  assert.equal((await mv('/home/u/a.txt', '/home/u/c.txt')).statusCode, 200)
+  const dir = await mv('/home/u/d', '/home/u/e')
+  assert.equal(dir.statusCode, 403); assert.equal(dir.json().code, 'confirm_required'); assert.ok(m.dirs.has('/home/u/d'))
+  assert.equal((await mv('/home/u/d', '/home/u/e', { 'x-hyperprox-confirm': dir.json().confirm.token })).statusCode, 200)
+  assert.ok(m.dirs.has('/home/u/e'))
+})
+
+test('SFTP: the delete guard refuses the root, top-level folders and the folders above home, before any confirmation', async () => {
+  const m = memorySftp()
+  setSftpOpenerForTest(() => ({ sftp: m.sftp, home: '/home/u', host: '10.20.0.9:22' }))
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  for (const p of ['/', '/srv', '/home', '/home/u']) {
+    const r = await app.inject({ method: 'POST', url: '/api/terminal/sftp/ssh-box/delete', headers: { cookie: op.cookie }, payload: { path: p } })
+    assert.equal(r.statusCode, 400, `${p}: ${r.body}`)
+    assert.notEqual(r.json().code, 'confirm_required')
+  }
+  const fine = await app.inject({ method: 'POST', url: '/api/terminal/sftp/ssh-box/delete', headers: { cookie: op.cookie }, payload: { path: '/home/u/a.txt' } })
+  assert.equal(fine.statusCode, 403); assert.equal(fine.json().code, 'confirm_required')
+})
+
+test('session meta and snippets belong to a person: an API token gets none', async () => {
+  const store = new MemoryApiTokenStore(); setApiTokenStore(store)
+  const tok = (await createApiToken({ name: 't-op', role: 'operator' }, 'test', store)).token
+  const h = { authorization: `Bearer ${tok}` }
+  for (const [method, url, payload] of [['GET', '/api/terminal/session-meta'], ['PUT', '/api/terminal/session-meta', {}], ['GET', '/api/terminal/snippets'], ['PUT', '/api/terminal/snippets', { snippets: [] }]] as const) {
+    const r = await app.inject({ method, url, headers: h, payload: payload as any })
+    assert.equal(r.statusCode, 403, `${method} ${url}: ${r.body}`)
+    assert.match(r.body, /API token/, `${method} ${url}: ${r.body}`)
+  }
+})
+
+test('saving host settings drops held SFTP connections, and the audit keeps a hash of the startup command, not the command', async () => {
+  const owner = await signIn(app, 'owner@example.com', 'owner master password')
+  const { holdForTest, heldSftp } = await import('../src/lib/sftp-session')
+  holdForTest('x\u0000ssh-box', { sftp: {} as any, client: { end() {} } as any, home: '/', host: 'x', sid: 's' })
+  assert.equal(heldSftp().length, 1)
+  auditRows.length = 0
+  const r = await app.inject({ method: 'PUT', url: '/api/terminal/host-settings/ssh-box', headers: { cookie: owner.cookie }, payload: { username: 'deploy', startup: 'export TOKEN=hunter2-secret' } })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal(heldSftp().length, 0)
+  const row = auditRows.find(a => a.action === 'deck.host_settings.set')!
+  assert.ok(row, JSON.stringify(auditRows))
+  assert.equal(JSON.stringify(row).includes('hunter2'), false)
+  assert.equal((row.details as any).startupLength, 'export TOKEN=hunter2-secret'.length)
+  assert.match(String((row.details as any).startupHash), /^[0-9a-f]{12}$/)
+  await asOwner(() => saveHostSettings('ssh-box', {}))
 })

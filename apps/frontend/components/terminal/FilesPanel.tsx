@@ -9,7 +9,7 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { askConfirm } from '@/lib/confirm-bus'
+import { askConfirm, confirmAsked, CONFIRM_HEADER } from '@/lib/confirm-bus'
 import { failureText } from '@/lib/api'
 import { styles } from '@/components/visual/kit'
 import { crumbs, downloadUrl, filterRows, humanSize, joinPath, parentOf, percent, when, type FileRow, type Transfer } from '@/lib/deck/files'
@@ -106,19 +106,23 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose }: {
   // -- Uploads ----------------------------------------------------------------
   const patchT = (id: number, p: Partial<Transfer>) => setTransfers(prev => prev.map(t => (t.id === id ? { ...t, ...p } : t)))
 
-  const send = useCallback((id: number, file: File, dir: string, overwrite: boolean) => {
+  const send = useCallback((id: number, file: File, dir: string, overwrite: boolean, token?: string) => {
     const xhr = new XMLHttpRequest()
     xhrs.current.set(id, xhr)
     xhr.open('POST', `${base(hostId)}/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}${overwrite ? '&overwrite=1' : ''}`)
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    if (token) xhr.setRequestHeader(CONFIRM_HEADER, token)
     xhr.upload.onprogress = e => patchT(id, { sent: e.loaded, size: e.total || file.size })
     xhr.onload = async () => {
       xhrs.current.delete(id)
       let body: any = {}
       try { body = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
       if (xhr.status === 200 && body.success) { patchT(id, { state: 'done', sent: file.size }); if (current.current === dir) void load(dir); return }
-      if (xhr.status === 409 && body.code === 'exists') {
-        if (await askConfirm({ summary: `${file.name} already exists in ${dir}. Replace it with the one you chose?` })) { patchT(id, { state: 'sending', sent: 0, error: undefined }); return send(id, file, dir, true) }
+      // The name is taken: ask to replace it. The server then asks for the page's confirmation of that exact replace.
+      if (xhr.status === 409 && body.code === 'exists') { patchT(id, { state: 'sending', sent: 0, error: undefined }); return send(id, file, dir, true) }
+      const ask = confirmAsked(xhr.status, body)
+      if (ask) {
+        if (await askConfirm({ summary: ask.summary })) { patchT(id, { state: 'sending', sent: 0, error: undefined }); return send(id, file, dir, true, ask.token) }
         return patchT(id, { state: 'cancelled', error: 'Not replaced.' })
       }
       patchT(id, { state: 'failed', error: body.error ?? (xhr.status === 403 ? 'You are not allowed to upload here.' : 'The upload did not finish.') })
