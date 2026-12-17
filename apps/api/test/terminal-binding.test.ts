@@ -16,7 +16,7 @@ import { setCredentialTable, getCredential, setCredential } from '../src/lib/cre
 import { requestContext } from '../src/lib/auth'
 import { loadCredential, loadCredentials, saveCredential, runCommand, connect, CredentialIdRefused, fingerprintOf } from '../src/lib/ssh-broker'
 import net from 'node:net'
-import { Writable } from 'node:stream'
+import { Writable, Readable } from 'node:stream'
 import { terminalSftpRoutes } from '../src/routes/terminal-sftp'
 import { setSftpOpenerForTest, closeAllSftp } from '../src/lib/sftp-session'
 import { setAuditSink } from '../src/lib/audit'
@@ -357,7 +357,9 @@ function memorySftp() {
     ext_openssh_rename: (a: string, b: string, cb: any) => { calls.push(`posix-rename ${a} ${b}`); files.set(b, files.get(a)!); files.delete(a); cb() },
     rename: (a: string, b: string, cb: any) => { calls.push(`rename ${a} ${b}`); if (dirs.has(a)) { dirs.delete(a); dirs.add(b) } else { files.set(b, files.get(a)!); files.delete(a) } cb() },
     unlink: (p: string, cb: any) => { calls.push(`unlink ${p}`); files.delete(p); cb() },
-    readdir: (_p: string, cb: any) => cb(null, []), rmdir: (p: string, cb: any) => { calls.push(`rmdir ${p}`); dirs.delete(p); cb() },
+    opendir: (p: string, cb: any) => cb(null, Buffer.from(p)), close: (_h: any, cb: any) => cb(),
+    readdir: (_h: any, cb: any) => cb(Object.assign(new Error('EOF'), { code: 1 })),
+    createReadStream: (p: string) => Readable.from([Buffer.from(files.get(p) ?? '')]), rmdir: (p: string, cb: any) => { calls.push(`rmdir ${p}`); dirs.delete(p); cb() },
   }
   return { sftp, files, dirs, calls }
 }
@@ -434,4 +436,46 @@ test('saving host settings drops held SFTP connections, and the audit keeps a ha
   assert.equal((row.details as any).startupLength, 'export TOKEN=hunter2-secret'.length)
   assert.match(String((row.details as any).startupHash), /^[0-9a-f]{12}$/)
   await asOwner(() => saveHostSettings('ssh-box', {}))
+})
+
+test('SFTP: a download of a file with a strange name sends valid headers, and is audited once', async () => {
+  const m = memorySftp()
+  const name = 'r\u00e9sum\u00e9 \u65e5\u672c\u0007"x\\.txt'
+  m.files.set(`/home/u/${name}`, 'hello')
+  setSftpOpenerForTest(() => ({ sftp: m.sftp, home: '/home/u', host: '10.20.0.9:22' }))
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  auditRows.length = 0
+  const r = await app.inject({ method: 'GET', url: `/api/terminal/sftp/ssh-box/download?path=${encodeURIComponent('/home/u/' + name)}`, headers: { cookie: op.cookie } })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal(r.body, 'hello')
+  assert.match(String(r.headers['content-disposition']), /^attachment; filename="r_sum_ ____x_\.txt"; filename\*=UTF-8''/)
+  assert.equal(auditRows.filter(a => a.action === 'deck.sftp.download').length, 1)
+})
+
+test('SFTP: a listing says when it was cut short', async () => {
+  const m = memorySftp()
+  setSftpOpenerForTest(() => ({ sftp: m.sftp, home: '/home/u', host: '10.20.0.9:22' }))
+  const op = await signIn(app, 'op@example.com', 'operator master password')
+  const r = await app.inject({ method: 'GET', url: '/api/terminal/sftp/ssh-box/list?path=/home/u', headers: { cookie: op.cookie } })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal(r.json().data.truncated, false)
+})
+
+test('saving or removing a login, and clearing a pinned host key, drop held SFTP connections', async () => {
+  const owner = await signIn(app, 'owner@example.com', 'owner master password')
+  const { holdForTest, heldSftp } = await import('../src/lib/sftp-session')
+  const hold = () => { holdForTest('x\u0000ssh-box', { sftp: {} as any, client: { end() {} } as any, home: '/', host: 'x', sid: 's' }); assert.equal(heldSftp().length, 1) }
+  hold()
+  const put = await app.inject({ method: 'PUT', url: '/api/terminal/credentials/ssh-box', headers: { cookie: owner.cookie }, payload: BOX_LOGIN })
+  assert.equal(put.statusCode, 200, put.body)
+  assert.equal(heldSftp().length, 0, 'after a login is saved')
+  hold()
+  const del = await app.inject({ method: 'DELETE', url: '/api/terminal/credentials/ssh-box', headers: { cookie: owner.cookie } })
+  assert.equal(del.statusCode, 200, del.body)
+  assert.equal(heldSftp().length, 0, 'after a login is removed')
+  hold()
+  const clear = await app.inject({ method: 'DELETE', url: '/api/terminal/hostkeys/127.0.0.1', headers: { cookie: owner.cookie } })
+  assert.equal(clear.statusCode, 200, clear.body)
+  assert.equal(heldSftp().length, 0, 'after a pinned key is cleared')
+  await asOwner(() => saveCredential('ssh-box', BOX_LOGIN))
 })
