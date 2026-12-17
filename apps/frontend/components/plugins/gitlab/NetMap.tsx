@@ -12,7 +12,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import s from './netmap.module.css'
 import { busyWord, duration, fixState, jobProgress, liveElapsed, pct, runnerWord, type Overview, type Runner, type RunnerJob } from './logic'
-import { STATS_H, abbrevJob, assignPorts, boundLabel, chord, diffRuns, fitName, hubCaption, labelWidth, jobAsks, labelWords, layout, linkSegs, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
+import { STATS_H, abbrevJob, assignPorts, boundLabel, chord, diffRuns, fitName, labelWidth, jobAsks, labelWords, layout, linkSegs, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
 
 type Doer = (body: Record<string, unknown>) => Promise<void>
 interface Packet { id: number; name: string; kind: 'out' | 'back'; ok: boolean; d: string; ms: number; pulse: boolean }
@@ -112,15 +112,14 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
     return { P, r, dx, dy, spot: (i: number) => portSpot(r, { dx, dy }, i, Math.min(n.ports, 8)) }
   }
 
-  // The divider's label and the core's caption each take the clearest spot; everything else keeps away from them and from every link.
+  // The divider's label takes the clearest spot; everything else keeps away from it and from every link.
   const ab = (name: string) => abbrevJob(name, narrow ? 12 : 16) // a phone has less room beside each port
   const bl = useMemo(() => boundLabel(nodes, L), [nodes, L])
-  const cap = useMemo(() => hubCaption(nodes, L, bl ? [bl.box] : []), [nodes, L, bl])
 
   // Where each running job's name goes: greedy among a few spots, with the core, the nodes, the ports and the captions reserved.
   const labels = useMemo(() => {
     const { hub: h } = L, reserved: Shape[] = [
-      { x: h.x, y: h.y, r: (L.orbit + 16) * h.k }, { ...cap.box }, ...linkSegs(nodes, L),
+      { x: h.x, y: h.y, r: (L.orbit + 16) * h.k }, ...linkSegs(nodes, L),
       { x: L.home[0] + 14, y: L.home[1] + 8, w: 130, h: 26 },
     ]
     if (L.remote) reserved.push({ x: L.remote[0] + 14, y: L.remote[1] + 8, w: 90, h: 26 })
@@ -141,7 +140,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
     }
     return placeLabels(reqs, reserved)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, L, assigned, cap, bl, narrow])
+  }, [nodes, L, assigned, bl, narrow])
 
   // Packets and the ticker come only from a real change between two polls.
   const prev = useRef<Snapshot | null>(null)
@@ -228,9 +227,6 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
             <polygon key={flash} points={hex(50)} className={`${s.hubBody} ${flash ? s.hubHit : ''}`} />
             <text y={10} className={s.hc}>{o.hero.queue}</text>
             <text y={27} className={s.hq}>QUEUED</text>
-          </g>
-          <g transform={`translate(${cap.cx.toFixed(1)} ${cap.top.toFixed(1)}) scale(${hub.k})`} aria-hidden="true" data-caption>
-            <text y={13} className={s.hn}>GITLAB</text>
           </g>
           {/* waiting jobs orbit the core */}
           {Array.from({ length: orbitN }, (_, i) => {
