@@ -24,6 +24,8 @@ import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
 import { SessionDetails } from '@/components/terminal/SessionDetails'
+import { AppearanceMenu } from '@/components/terminal/AppearanceMenu'
+import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
 
@@ -81,6 +83,7 @@ const STATE_STYLE: Record<PaneState, { label: string; color: string; dot: string
   connecting: { label: 'Connecting',   color: 'var(--warn)', dot: 'var(--warn)' },
   ready:      { label: 'Connected',    color: 'var(--good)', dot: 'var(--good)' },
   closed:     { label: 'Disconnected', color: 'var(--text-muted)', dot: 'var(--text-dim)' },
+  dropped:    { label: 'Connection lost', color: 'var(--warn)', dot: 'var(--warn)' },
   error:      { label: 'Failed',       color: 'var(--crit)', dot: 'var(--crit)' },
 }
 
@@ -176,6 +179,13 @@ export default function TerminalPage() {
   const [treeOpen,   setTreeOpen]   = useState(true)
   const searchRef = useRef<HTMLInputElement>(null)
 
+  // Terminal look and mouse habits: remembered in this browser, applied to every open pane at once.
+  const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
+  useEffect(() => { setAppearance(loadAppearance()) }, [])
+  const changeAppearance = useCallback((patch: Partial<Appearance>) => {
+    setAppearance(prev => { const next = { ...prev, ...patch }; saveAppearance(next); return next })
+  }, [])
+
   useEffect(() => {
     fetch('/api/terminal/session-meta').then(r => r.json()).then(res => {
       if (res.success) { metaRef.current = normaliseMeta(res.data); setMeta(metaRef.current) }
@@ -236,6 +246,8 @@ export default function TerminalPage() {
   const [layoutMenu,    setLayoutMenu]    = useState(false)
   const layoutBtn = useRef<HTMLButtonElement>(null)
   const tmuxBtn = useRef<HTMLButtonElement>(null)
+  const loginBtn = useRef<HTMLButtonElement>(null)
+  const [loginMenu, setLoginMenu] = useState(false)
 
   const active = sessions.find(s => s.key === activeKey) ?? null
 
@@ -294,6 +306,27 @@ export default function TerminalPage() {
     setSessions(prev => prev.map(s => (s.key === key ? { ...s, ...fields } : s)))
   }, [])
 
+  // A connection that drops under a live session (network blip, API restart) is retried by itself, with a growing wait.
+  // The work is in tmux on the host, so reconnecting lands back in it. A shell that ended or a refusal is not retried.
+  const retries = useRef<Record<string, number>>({})
+  const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const stopRetry = (key: string) => { clearTimeout(timers.current[key]); delete timers.current[key]; delete retries.current[key] }
+  const onPaneState = (key: string, state: PaneState, detail?: string) => {
+    if (state === 'ready') { stopRetry(key); return patch(key, { state, detail }) }
+    if (state !== 'dropped') return patch(key, { state, detail })
+    const n = (retries.current[key] ?? 0) + 1
+    if (n > RECONNECT_MAX) { stopRetry(key); return patch(key, { state: 'closed', detail: 'The connection could not be restored. Press Reconnect to try again.' }) }
+    retries.current[key] = n
+    const wait = reconnectDelay(n)
+    patch(key, { state: 'dropped', detail: `Reconnecting in ${Math.round(wait / 1000)} s (try ${n} of ${RECONNECT_MAX})` })
+    clearTimeout(timers.current[key])
+    timers.current[key] = setTimeout(() => {
+      setSessions(prev => prev.map(x => (x.key === key ? { ...x, attempt: x.attempt + 1, attach: null } : x)))
+    }, wait)
+  }
+  const reconnectNow = (sess: Session) => { stopRetry(sess.key); patch(sess.key, { attempt: sess.attempt + 1, attach: null, hostKey: null }) }
+  useEffect(() => () => { Object.values(timers.current).forEach(clearTimeout) }, [])
+
   // Two panes on one host must not share a tmux session — tmux mirrors every
   // attached client and sizes to the smallest, so they would show the same
   // shell and fight over the window.
@@ -340,6 +373,7 @@ export default function TerminalPage() {
   }
 
   const closeSession = (key: string) => {
+    stopRetry(key)
     setSessions(prev => {
       const next = prev.filter(s => s.key !== key)
       if (key === activeKey) setActiveKey(next.length ? next[next.length - 1].key : null)
@@ -472,6 +506,13 @@ export default function TerminalPage() {
     setView(total > 2 ? 'grid' : 'cols')
   }
 
+  // Split: a second shell on the same host beside this one (its own tmux session, so the two do not mirror).
+  const splitActive = (sess: Session) => {
+    openSession(sess.host, sess.address, sess.port)
+    const total = sessions.length + 1
+    setView(total > 2 ? 'grid' : 'cols')
+  }
+
   // -- Layouts ----------------------------------------------------------------
   const saveLayout = async (name: string) => {
     setSavingLayout(false)
@@ -555,11 +596,16 @@ export default function TerminalPage() {
         setTimeout(() => searchRef.current?.focus(), 0)
       }
       if (e.key === 'Escape' && !typing) setDetailsId(null)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+        const target = sessionsRef.current[Number(e.key) - 1]
+        if (target) { e.preventDefault(); setActiveKey(target.key); setDetailsId(null) }
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const sessionsRef = useRef<Session[]>([]); sessionsRef.current = sessions
   const openIds = new Set(sessions.map(s => s.host.id))
   const detailsEntry = findEntry(sources, detailsId)
   const s = active ? STATE_STYLE[active.state] : null
@@ -603,7 +649,8 @@ export default function TerminalPage() {
                     background:  isActive ? 'var(--surface)' : 'transparent',
                     boxShadow:   isActive ? `inset 0 -2px 0 ${ACCENT}, 0 0 14px -6px ${ACCENT}` : 'none',
                   }}>
-                  <button onClick={() => { setActiveKey(sess.key); setDetailsId(null) }} className="flex items-center gap-2 py-2">
+                  <button onClick={() => { setActiveKey(sess.key); setDetailsId(null) }} onAuxClick={e => { if (e.button === 1) { e.preventDefault(); closeSession(sess.key) } }}
+                    title={`${sess.host.name}  (Alt+${sessions.indexOf(sess) + 1}, middle-click to close)`} className="flex items-center gap-2 py-2">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: st.dot }} />
                     <span className="sr-only">{st.label}</span>
                     <span className="font-mono text-[12px]" style={{ color: isActive ? ACCENT : 'var(--text-muted)' }}>
@@ -715,22 +762,29 @@ export default function TerminalPage() {
                     {enabling ? 'installing tmux…' : 'not persistent — fix'}
                   </button>
                 )}
-                {admin && (
-                  <button onClick={() => forgetHostKey(active)}
-                    title="Clear the pinned host key: the next connect accepts whatever key answers, unchecked"
-                    className={styles.btn}>
-                    Clear host key
+                <div className="relative">
+                  <button ref={loginBtn} onClick={() => setLoginMenu(v => !v)} aria-haspopup="menu" aria-expanded={loginMenu} className={styles.btn}>
+                    Login ▾
                   </button>
-                )}
-                <button onClick={() => forgetCredential(active.host)}
-                  className={styles.btn}>
-                  Forget login
+                  {loginMenu && (
+                    <PopPanel anchor={loginBtn} onClose={() => setLoginMenu(false)} role="menu" label="Login and host key" className="w-64 rounded border p-1 shadow-lg"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); setCredentialFor(active.host) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Change login…</button>
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetCredential(active.host) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Forget the saved login…</button>
+                      {admin && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetHostKey(active) }}
+                          title="The next connect accepts whatever key answers, unchecked"
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--warn)' }}>Clear the pinned host key…</button>
+                      )}
+                    </PopPanel>
+                  )}
+                </div>
+                <button onClick={() => splitActive(active)} title="Open a second shell on this host next to this one" className={styles.btn}>
+                  Split
                 </button>
-                <button onClick={() => setCredentialFor(active.host)}
-                  className={styles.btn}>
-                  Change login
-                </button>
-                <button onClick={() => patch(active.key, { attempt: active.attempt + 1, attach: null, hostKey: null })}
+                <button onClick={() => reconnectNow(active)}
                   className={`${styles.btn} ${styles.btnPri}`}>
                   Reconnect
                 </button>
@@ -752,6 +806,7 @@ export default function TerminalPage() {
           <div className={`flex items-center gap-2 ${active ? '' : 'ml-auto'}`}>
             {/* View. Every pane stays connected in all four; only `tabs` hides
                 the inactive ones. */}
+            <AppearanceMenu value={appearance} onChange={changeAppearance} />
             <div className="hidden rounded border md:flex" style={{ borderColor: 'var(--border-strong)' }}>
               {(['tabs', 'cols', 'rows', 'grid'] as ViewMode[]).map(m => (
                 <button key={m} onClick={() => setView(m)} title={VIEW_LABEL[m]}
@@ -811,6 +866,14 @@ export default function TerminalPage() {
             </div>
           </div>
         </header>
+
+        {active?.state === 'dropped' && (
+          <div role="status" className="flex flex-shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2 text-[13px]"
+            style={{ borderColor: BORDER, background: 'color-mix(in srgb, var(--warn) 8%, var(--surface))', color: 'var(--text-soft)' }}>
+            <span className="flex-1" style={{ minWidth: 200 }}>Connection lost. {active.detail}. Your work keeps running on the host.</span>
+            <button onClick={() => reconnectNow(active)} className={styles.btn}>Reconnect now</button>
+          </div>
+        )}
 
         {active?.attach?.hostKeyLearned && (
           <div className="flex-shrink-0 border-b px-4 py-2 text-[13px]"
@@ -880,7 +943,10 @@ export default function TerminalPage() {
                 session={sess.tmux}
                 tmux={sess.host.tmux !== false}
                 attempt={sess.attempt}
-                onState={(state, detail) => patch(sess.key, { state, detail })}
+                onState={(state, detail) => onPaneState(sess.key, state, detail)}
+                appearance={appearance}
+                onAppearance={changeAppearance}
+                focused={sess.key === activeKey && !detailsEntry}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
                 overlay={sess.hostKey ? (
