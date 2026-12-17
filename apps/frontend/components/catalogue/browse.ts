@@ -47,7 +47,7 @@ export function matchesFilter(r: Browsable, filter: string, isHere: boolean): bo
 
 /** Category names, matching the API's labels; the API's own label wins when it sends one. */
 export const CATEGORY_LABEL: Record<string, string> = {
-  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', web: 'Web hosting', network: 'DNS and network', identity: 'Sign-in',
+  proxy: 'Reverse proxy', 'forward-proxy': 'Forward proxy', ai: 'AI', media: 'Media', monitoring: 'Monitoring', apps: 'Apps', network: 'DNS and network', identity: 'Sign-in',
 }
 export const categoryLabel = (r: { category: string; categoryLabel?: string }) => r.categoryLabel ?? CATEGORY_LABEL[r.category] ?? 'Other'
 

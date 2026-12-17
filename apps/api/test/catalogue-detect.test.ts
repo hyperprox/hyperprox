@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import Fastify from 'fastify'
 import { DETECT, detectApps, probeTargets, DetectionCache, type ProbeAnswer, type Getter } from '../src/lib/catalogue-detect'
 import type { Candidate, DiscoveryResult } from '../src/lib/site-metrics/discovery'
-import { buildCatalogueRoutes, catalogueFingerprints, isWebsite } from '../src/routes/catalogue'
+import { buildCatalogueRoutes, catalogueFingerprints, isCatalogueListed } from '../src/routes/catalogue'
 import { CATALOGUE, findRecipe, wizardRecipes } from '../src/lib/catalogue'
 import { requiredRole } from '../src/lib/roles'
 import { resolvePageMeta } from '../../frontend/lib/page-title'
@@ -123,8 +123,7 @@ test('catalogue: the list leaves out the website recipes (sent apart for the Web
   a.register(buildCatalogueRoutes({ whoami: () => 'a@example.com', detected: async () => ({ apps: { nextcloud: [] }, builtAt: 1, probed: 0, errors: [] }) }))
   const list = (await a.inject({ url: '/' })).json().data
   assert.ok(list.recipes.length > 0)
-  assert.deepEqual(list.recipes.filter((r: any) => r.category === 'web').map((r: any) => r.id).sort(), ['ghost', 'starlight-docs', 'static-site', 'wordpress'], 'every web recipe is in the catalogue list')
-  assert.equal(list.recipes.length, CATALOGUE.length, 'nothing is dropped from the list')
+  assert.ok(list.recipes.every((r: any) => r.category !== 'web'), 'no web recipe in the catalogue')
   assert.deepEqual(list.websites.map((r: any) => r.id).sort(), ['ghost', 'starlight-docs', 'static-site', 'wordpress'])
   assert.equal(list.recipes.find((r: any) => r.id === 'nextcloud').detectable, true)
   assert.equal((await a.inject({ url: '/detected' })).statusCode, 200)
@@ -132,7 +131,7 @@ test('catalogue: the list leaves out the website recipes (sent apart for the Web
   assert.equal((await a.inject({ url: '/detected' })).statusCode, 403)
   // The engine is untouched: both web recipes are still recipes, offered to the wizard and the AI.
   assert.equal(findRecipe('wordpress')?.category, 'web'); assert.equal(findRecipe('static-site')?.category, 'web')
-  assert.ok(CATALOGUE.filter(isWebsite).every(r => wizardRecipes().includes(r) || !r.wizard))
+  assert.ok(CATALOGUE.filter(r => !isCatalogueListed(r)).every(r => wizardRecipes().includes(r) || !r.wizard))
   assert.ok(CATALOGUE.filter(r => r.category !== 'web').every(r => r.id === 'static-site' || r.detect?.length
     // An extra Unmanic worker or Tdarr node looks like the app it joins: the main entry is what is detected.
     || (r.stack === 'transcode' && /-(worker|node)$/.test(r.id))

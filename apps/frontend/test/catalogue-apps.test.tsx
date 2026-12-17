@@ -125,14 +125,11 @@ test("catalogue rows: one mono line of needs, one line of summary, groups, Insta
   assert.ok(matchesFilter(mk("a", "media"), "media", false) && !matchesFilter(mk("a", "media"), "ai", false))
 })
 
-test('a web-hosting app is found by search, has its own friendly group, and an unknown category falls into Other', () => {
-  const docs = { ...recipe('starlight-docs', 'Docs site (Starlight)', 'A documentation site on Astro.', ['documentation', 'docs', 'wiki'], 'web'), categoryLabel: 'Web hosting' }
+test('an unknown category falls into Other, and nothing is dropped', () => {
   const odd = recipe('odd', 'Odd app', 'From a category added later.', [], 'brand-new')
-  const all = [immich, docs, odd].map(withKnownCategory)
-  assert.deepEqual(all.filter(r => matchesSearch(r, 'docs')).map(r => r.id), ['starlight-docs'])
-  assert.deepEqual(all.filter(r => matchesSearch(r, 'starlight')).map(r => r.id), ['starlight-docs'])
-  assert.equal(categoryLabel({ category: 'web' }), 'Web hosting', 'a friendly label even when the API sends none')
+  const all = [immich, odd].map(withKnownCategory)
+  assert.equal(categoryLabel({ category: 'brand-new' }), 'Other')
   const groups = groupByCategory(all.map(r => ({ ...r, port: 80, defaults: { cores: 1, memoryMb: 512, diskGb: 4 } })), categoryLabel)
-  assert.deepEqual(groups.map(g => [g.category, g.label]), [['media', 'Media'], ['web', 'Web hosting'], ['other', 'Other']])
-  assert.equal(all.length, 3, 'nothing is dropped')
+  assert.deepEqual(groups.map(g => [g.category, g.label]), [['media', 'Media'], ['other', 'Other']])
+  assert.equal(all.length, 2, 'nothing is dropped')
 })
