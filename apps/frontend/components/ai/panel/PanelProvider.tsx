@@ -92,7 +92,12 @@ const write = (store: 'local' | 'session', key: string, value: string) => {
 export function AiPanelProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const { email, role } = useSession()
-  const [prefs, setPrefs] = useState<PanelPrefs>({ open: true, width: PANEL_DEFAULT })
+  const [stored, setPrefs] = useState<PanelPrefs>({ open: true, width: PANEL_DEFAULT })
+  // The Deck wants every pixel for the terminal, so on that page the panel starts closed and its own open/closed choice is
+  // remembered separately. The setting every other page uses is left alone.
+  const onDeck = pathname === '/terminal'
+  const [deckOpen, setDeckOpen] = useState(false)
+  const prefs = useMemo<PanelPrefs>(() => (onDeck ? { ...stored, open: deckOpen } : stored), [onDeck, stored, deckOpen])
   const [isPhone, setIsPhone] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [tab, setTab] = useState<PanelTab>('ask')
@@ -112,6 +117,7 @@ export function AiPanelProvider({ children }: { children: ReactNode }) {
     if (!email || loadedFor.current === email) return
     loadedFor.current = email
     setPrefs(parsePrefs(read('local', prefsKey(email))))
+    setDeckOpen(read('local', prefsKey(email) + ':deck-open') === '1')
     try {
       const kept = JSON.parse(read('session', prefsKey(email) + ':chat') ?? '[]')
       if (Array.isArray(kept)) setMessages(kept.filter((m: any) => m && typeof m.id === 'string' && (m.role === 'user' || m.role === 'assistant')).slice(-MAX_KEPT))
@@ -119,9 +125,15 @@ export function AiPanelProvider({ children }: { children: ReactNode }) {
   }, [email])
 
   const savePrefs = useCallback((next: PanelPrefs) => {
+    if (onDeck) {
+      setDeckOpen(next.open)
+      if (email) write('local', prefsKey(email) + ':deck-open', next.open ? '1' : '0')
+      if (next.width !== stored.width) { setPrefs({ ...stored, width: next.width }); if (email) write('local', prefsKey(email), JSON.stringify({ ...stored, width: next.width })) }
+      return
+    }
     setPrefs(next)
     if (email) write('local', prefsKey(email), JSON.stringify(next))
-  }, [email])
+  }, [email, onDeck, stored])
   const setOpen = useCallback((open: boolean) => savePrefs({ ...prefs, open }), [prefs, savePrefs])
   const setWidth = useCallback((w: number) => savePrefs({ ...prefs, width: clampWidth(w, window.innerWidth) }), [prefs, savePrefs])
 

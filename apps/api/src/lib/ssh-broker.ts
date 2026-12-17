@@ -13,7 +13,7 @@
 // =============================================================================
 
 import { Client } from 'ssh2'
-import type { ClientChannel, ConnectConfig } from 'ssh2'
+import type { ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2'
 import { createHash } from 'crypto'
 import { getCredential, setCredential, deleteCredential, listCredentialKeys } from './credentials'
 import type { PinEvidence, PinSource } from './hostkey-pins'
@@ -50,6 +50,8 @@ export interface TerminalCredential {
 }
 
 export interface ConnectResult {
+  /** Present only for an `sftp` connect. */
+  sftp?:          SFTPWrapper
   channel:        ClientChannel
   client:         Client
   /** true when tmux was found and the session persists across disconnects. */
@@ -207,6 +209,8 @@ export interface ConnectOptions {
    * (the error reaches the caller). A remote server's pins are kept per server and only confirmed ones count.
    */
   strictPin?: (fingerprint: string) => Promise<void>
+  /** Open an SFTP subsystem instead of a shell: same login, same host key pin, no pty. The result has `sftp`, not a usable `channel`. */
+  sftp?: boolean
 }
 
 /**
@@ -239,6 +243,14 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
     client.on('close', () => { if (!settled) fail(new Error('Connection closed before a shell opened')) })
 
     client.on('ready', () => {
+      if (opts.sftp) {
+        client.sftp((err, sftp) => {
+          if (err) return fail(err)
+          settled = true
+          resolve({ channel: undefined as unknown as ClientChannel, sftp, client, persistent: false, session: '', hostKeyLearned, fingerprint })
+        })
+        return
+      }
       // tmux is what makes a pane survive a closed browser. Probe rather than
       // assume — plenty of containers ship without it, and a missing binary
       // must degrade to a plain shell, not to a hang.

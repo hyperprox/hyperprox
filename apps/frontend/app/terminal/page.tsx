@@ -25,6 +25,7 @@ import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
 import { SessionDetails } from '@/components/terminal/SessionDetails'
 import { AppearanceMenu } from '@/components/terminal/AppearanceMenu'
+import { FilesPanel } from '@/components/terminal/FilesPanel'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
@@ -178,6 +179,9 @@ export default function TerminalPage() {
   const [detailsId,  setDetailsId]  = useState<string | null>(null)
   const [treeOpen,   setTreeOpen]   = useState(true)
   const searchRef = useRef<HTMLInputElement>(null)
+  // The file panel: open or closed, and the folder last shown for each host (so switching tabs keeps your place).
+  const [filesOpen, setFilesOpen] = useState(false)
+  const filePaths = useRef<Record<string, string>>({})
 
   // Terminal look and mouse habits: remembered in this browser, applied to every open pane at once.
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
@@ -685,7 +689,7 @@ export default function TerminalPage() {
         )}
 
         {/* Header for the active pane */}
-        <header className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 sm:gap-3 sm:px-4"
+        <header className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 sm:gap-3 sm:px-4 2xl:flex-nowrap"
           style={{ minHeight: 52, borderColor: 'var(--border-strong)', background: 'linear-gradient(135deg, var(--surface), var(--surface-hi))' }}>
           {active && s ? (
             <>
@@ -700,17 +704,13 @@ export default function TerminalPage() {
                   <span className="h-1.5 w-1.5 rounded-full" style={{ background: s.dot }} />
                   <span className="font-mono text-[11px]" style={{ color: s.color }}>{s.label}</span>
                   {active.detail && <span className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>· {active.detail}</span>}
+                  {active.attach?.persistent && (
+                    <span className="font-mono text-[11px]" style={{ color: ACCENT }} title="The shell runs in tmux on the host. Close this tab and it keeps running.">· tmux {active.attach.session}</span>
+                  )}
                 </div>
               </div>
 
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                {active.attach?.persistent && (
-                  <span className="rounded px-2 py-1 font-mono text-[10.5px]"
-                    style={{ background: 'color-mix(in srgb, var(--accent) 7%, transparent)', color: ACCENT, border: '1px solid color-mix(in srgb, var(--accent) 16%, transparent)' }}
-                    title="The shell runs in tmux on the host. Close this tab and it keeps running.">
-                    tmux · {active.attach.session}
-                  </span>
-                )}
                 {active.attach?.persistent && active.host.source !== 'remote' && (
                   <div className="relative">
                     <button ref={tmuxBtn} onClick={() => listTmux(active)}
@@ -781,6 +781,12 @@ export default function TerminalPage() {
                     </PopPanel>
                   )}
                 </div>
+                {active.host.source !== 'remote' && (
+                  <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} title="Browse, upload and download files on this host" className={styles.btn}
+                    style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                    Files
+                  </button>
+                )}
                 <button onClick={() => splitActive(active)} title="Open a second shell on this host next to this one" className={styles.btn}>
                   Split
                 </button>
@@ -1003,6 +1009,15 @@ export default function TerminalPage() {
           )}
         </div>
       </section>
+
+      {/* ---- Files (SFTP) ---------------------------------------------------- */}
+      {filesOpen && active && active.host.source !== 'remote' && !detailsEntry && (
+        <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
+          <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
+            initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
+            onClose={() => setFilesOpen(false)} />
+        </div>
+      )}
 
       {credentialFor && (
         <ConnectDialog
