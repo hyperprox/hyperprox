@@ -30,13 +30,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const openPalette = () => { setDrawer(false); setPalette(true) }
   // Ctrl/Cmd+K from anywhere; "/" when nobody is typing. Not on the sign-in pages.
   useEffect(() => {
-    if (bare) return
+    // The Deck owns these keys on its own page: Ctrl/Cmd+K opens its host quick-open and "/" searches its session list.
+    // The top bar's search stays one click away there.
+    if (bare || pathname === '/terminal') return
     const onKey = (e: KeyboardEvent) => {
       if (isPaletteChord(e) || isSlashChord(e, e.target as HTMLElement | null)) { e.preventDefault(); setDrawer(false); setPalette(true) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [bare])
+  }, [bare, pathname])
   if (bare) {
     return (
       <SessionProvider>

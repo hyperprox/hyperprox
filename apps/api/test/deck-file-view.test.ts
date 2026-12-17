@@ -1,0 +1,138 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import jpeg from 'jpeg-js'
+import {
+  HELPER_SCRIPT, NONCE, OFFER_DIR, parseOffer, parseRange, viewContentType, VIEW_HEADERS, largestEmbeddedJpeg, exifSummary,
+} from '../src/lib/deck-file-view'
+import { normaliseHostSettings } from '../src/lib/terminal-host-settings'
+import { requiredRole } from '../src/lib/roles'
+
+const helper = () => {
+  const home = mkdtempSync(join(tmpdir(), 'hpx-helper-'))
+  const bin = join(home, 'hpx-open')
+  writeFileSync(bin, HELPER_SCRIPT, { mode: 0o755 })
+  writeFileSync(join(home, 'hpx-get'), HELPER_SCRIPT, { mode: 0o755 })
+  return { home, bin }
+}
+// No controlling terminal in a test: setsid makes /dev/tty unopenable, so the sequence goes to stdout.
+const run = (home: string, cmd: string, args: string[], env: Record<string, string> = {}) =>
+  spawnSync('setsid', ['-w', join(home, cmd), ...args], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home, ...env }, encoding: 'utf8' })
+
+test('hpx-open writes a one-time offer with the absolute path and prints only a nonce', () => {
+  const { home } = helper()
+  writeFileSync(join(home, 'report.pdf'), 'x')
+  const r = run(home, 'hpx-open', ['report.pdf'])
+  assert.equal(r.status, 0, r.stderr)
+  const m = /\x1b\]5113;hpx;v=1;n=([0-9a-f]+)\x07/.exec(r.stdout)
+  assert.ok(m, JSON.stringify(r.stdout))
+  assert.match(m![1], NONCE)
+  assert.ok(!r.stdout.includes('report.pdf'), 'the path never goes through the terminal')
+  const offers = readdirSync(join(home, OFFER_DIR))
+  assert.deepEqual(offers, [m![1]])
+  const text = readFileSync(join(home, OFFER_DIR, offers[0]), 'utf8')
+  assert.deepEqual(parseOffer(text), { action: 'open', path: join(home, 'report.pdf') })
+  assert.equal(statSync(join(home, OFFER_DIR, offers[0])).mode & 0o777, 0o600)
+  assert.match(r.stderr, /Sent report\.pdf/)
+})
+
+test('hpx-get asks for a save; inside tmux the sequence is wrapped for passthrough', () => {
+  const { home } = helper()
+  writeFileSync(join(home, 'a.txt'), 'x')
+  const r = run(home, 'hpx-get', [join(home, 'a.txt')], { TMUX: '/tmp/none,1,0' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /^\x1bPtmux;\x1b\x1b\]5113;hpx;v=1;n=[0-9a-f]{32}\x07\x1b\\$/)
+  const [n] = readdirSync(join(home, OFFER_DIR))
+  assert.equal(parseOffer(readFileSync(join(home, OFFER_DIR, n), 'utf8'))?.action, 'save')
+})
+
+test('hpx-open --help explains itself; a missing file or no argument fails without an offer', () => {
+  const { home } = helper()
+  const h = run(home, 'hpx-open', ['--help'])
+  assert.equal(h.status, 0)
+  assert.match(h.stdout, /Usage: hpx-open FILE/)
+  assert.match(h.stdout, /Nothing runs on your computer/)
+  assert.equal(run(home, 'hpx-open', []).status, 2)
+  const r = run(home, 'hpx-open', ['nope.pdf'])
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /not a file/)
+  assert.ok(!r.stdout.includes('\x1b'))
+})
+
+test('the helper is plain POSIX sh', () => {
+  execFileSync('sh', ['-n', '-c', HELPER_SCRIPT])
+})
+
+test('an offer file is two lines: open or save, then an absolute path', () => {
+  assert.deepEqual(parseOffer('open\n/home/a/b.pdf\n'), { action: 'open', path: '/home/a/b.pdf' })
+  assert.deepEqual(parseOffer('save\n/x/../etc/hosts\n'), { action: 'save', path: '/etc/hosts' })
+  for (const bad of ['run\n/a\n', 'open\nrelative\n', 'open\n/a\nextra\n', 'open\n/a\0b\n', 'open\n' + '/a'.repeat(3000)]) assert.equal(parseOffer(bad), null, bad)
+})
+
+test('viewer responses are never HTML and never run anything', () => {
+  assert.equal(viewContentType('a.PDF', false), 'application/pdf')
+  assert.equal(viewContentType('a.html', true), 'text/plain; charset=utf-8')
+  assert.equal(viewContentType('a.html', false), 'application/octet-stream')
+  assert.equal(viewContentType('x.svg', false), 'image/svg+xml')
+  assert.match(VIEW_HEADERS['Content-Security-Policy'], /sandbox/)
+  assert.match(VIEW_HEADERS['Content-Security-Policy'], /default-src 'none'/)
+  assert.equal(VIEW_HEADERS['X-Content-Type-Options'], 'nosniff')
+})
+
+test('byte ranges: one range only, clamped, and bad ones refused', () => {
+  assert.equal(parseRange(undefined, 100), null)
+  assert.deepEqual(parseRange('bytes=0-', 100), { start: 0, end: 99 })
+  assert.deepEqual(parseRange('bytes=10-19', 100), { start: 10, end: 19 })
+  assert.deepEqual(parseRange('bytes=90-500', 100), { start: 90, end: 99 })
+  assert.deepEqual(parseRange('bytes=-10', 100), { start: 90, end: 99 })
+  for (const bad of ['bytes=100-', 'bytes=5-1', 'bytes=0-1,5-6', 'items=0-1', 'bytes=-']) assert.equal(parseRange(bad, 100), 'bad', bad)
+})
+
+test('a RAW preview is the largest JPEG inside the file', () => {
+  const pic = (w: number, h: number) => Buffer.from(jpeg.encode({ data: Buffer.alloc(w * h * 4, 0x80), width: w, height: h }, 80).data)
+  const thumb = pic(16, 12), big = pic(320, 240)
+  const raw = Buffer.concat([Buffer.from('II*\0'), Buffer.alloc(500, 7), thumb, Buffer.alloc(300, 0xff), big, Buffer.alloc(200, 1)])
+  const got = largestEmbeddedJpeg(raw)
+  assert.ok(got)
+  assert.equal(Buffer.compare(got!, big), 0)
+  assert.equal(largestEmbeddedJpeg(Buffer.alloc(5000, 3)), null)
+})
+
+test('a crafted RAW full of start-of-image markers is scanned quickly, not quadratically', () => {
+  const unit = Buffer.from([0xff, 0xe0, 0x00, 0x04, 0xff, 0xd8])
+  const evil = Buffer.alloc(2 * 1024 ** 2)
+  for (let i = 0; i + unit.length <= evil.length; i += unit.length) unit.copy(evil, i)
+  const t = process.hrtime.bigint()
+  assert.equal(largestEmbeddedJpeg(evil), null)
+  const ms = Number(process.hrtime.bigint() - t) / 1e6
+  assert.ok(ms < 200, `took ${ms} ms`)
+  // Entropy data that is all stuffed bytes is bounded too.
+  const sos = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]), Buffer.alloc(2 * 1024 ** 2, 0)])
+  for (let i = 6; i + 1 < sos.length; i += 2) sos[i] = 0xff
+  const t2 = process.hrtime.bigint()
+  assert.equal(largestEmbeddedJpeg(Buffer.concat(Array(8).fill(sos))), null)
+  assert.ok(Number(process.hrtime.bigint() - t2) / 1e6 < 1000)
+})
+
+test('EXIF summary: GPS only when present, rounded', () => {
+  assert.deepEqual(exifSummary(null, 5), { size: 5 })
+  const s = exifSummary({ Make: 'Acme', Model: 'C1', DateTimeOriginal: new Date('2026-01-02T03:04:05Z'), ISO: 200, latitude: 45.1234567, longitude: -75.7654321 }, 9) as any
+  assert.equal(s.camera, 'Acme C1')
+  assert.equal(s.taken, '2026-01-02T03:04:05.000Z')
+  assert.deepEqual(s.gps, { lat: 45.12346, lon: -75.76543 })
+  assert.equal((exifSummary({ Make: 'Acme' }, 1) as any).gps, undefined)
+})
+
+test('per-host file settings keep only known values', () => {
+  assert.deepEqual(normaliseHostSettings({ fileOffers: 'always', unknownFiles: 'download', viewMaxMB: 200 }, 'ct-1'), { fileOffers: 'always', unknownFiles: 'download', viewMaxMB: 200 })
+  assert.deepEqual(normaliseHostSettings({ fileOffers: 'yes', unknownFiles: 'run', viewMaxMB: 5000 }, 'ct-1'), {})
+})
+
+test('file offers, viewers and the helper install are operator actions; changing the per-host file settings is admin', () => {
+  for (const p of ['/api/terminal/sftp/ct-1/view', '/api/terminal/sftp/ct-1/preview', '/api/terminal/sftp/ct-1/exif']) assert.equal(requiredRole('GET', p), 'operator')
+  for (const p of ['/api/terminal/sftp/ct-1/offer', '/api/terminal/sftp/ct-1/helper']) assert.equal(requiredRole('POST', p), 'operator')
+  assert.equal(requiredRole('PUT', '/api/terminal/host-settings/ct-1'), 'admin')
+})

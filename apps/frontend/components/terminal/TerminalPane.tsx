@@ -8,12 +8,17 @@
 //  socket and leaves the work running.
 // =============================================================================
 
+import { cwdFromOsc7 } from '@/lib/deck/files'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { Terminal as XTerm } from '@xterm/xterm'
+import type { SearchAddon } from '@xterm/addon-search'
+import { FONTS, xtermTheme, clampSize, type Appearance } from '@/lib/deck/appearance'
 import '@xterm/xterm/css/xterm.css'
 import { wsBase } from '@/lib/ws'
 import type { HostKeyChange } from './HostKeyPanel'
 
-export type PaneState = 'idle' | 'connecting' | 'ready' | 'closed' | 'error'
+/** 'dropped' is the connection going away under a live session (network, API restart), as opposed to the shell ending. */
+export type PaneState = 'idle' | 'connecting' | 'ready' | 'closed' | 'dropped' | 'error'
 
 export interface TerminalPaneProps {
   host:     string
@@ -33,24 +38,22 @@ export interface TerminalPaneProps {
   onHostKey?: (change: HostKeyChange) => void
   /** Drawn over the pane instead of the error box (the host key panel). */
   overlay?: ReactNode
+  appearance: Appearance
+  /** The pane changes a setting itself (Ctrl-wheel and Ctrl +/- zoom). */
+  onAppearance?: (patch: Partial<Appearance>) => void
+  /** Whether this is the pane that has the keyboard: only that one answers Ctrl-F. */
+  focused?: boolean
+  /** Hands the page a function that types text into this pane (the snippets panel), or null when the pane goes away. */
+  registerSend?: (send: ((text: string, enter: boolean, raw?: boolean) => void) | null) => void
+  /** The folder the shell reports with OSC 7, when it does. */
+  onCwd?: (path: string) => void
+  /** A host asked to send a file to the screen: hpx-open's OSC 5113 (data is the sequence body) or iTerm2's OSC 1337 File=. */
+  onFileOffer?: (kind: 'hpx' | 'iterm', data: string) => void
+  /** Every typed chunk passes through this before it is sent (the touch Ctrl key, broadcast). */
+  onInput?: (d: string) => string
 }
 
-const FONT_STACK = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace'
-
-// Terminal colours are the HyperProx palette, not xterm's defaults — a stock
-// terminal theme inside this shell looks like a foreign object.
-const THEME = {
-  background:          'var(--ground)',
-  foreground:          'var(--text)',
-  cursor:              'var(--accent)',
-  cursorAccent:        'var(--ground)',
-  selectionBackground: 'rgba(0,229,255,0.24)',
-  black:   'var(--surface)', red:     'var(--crit)', green:   'var(--good)', yellow:  'var(--warn)',
-  blue:    'var(--accent-2)', magenta: 'var(--violet)', cyan:    'var(--accent)', white:   'var(--text)',
-  brightBlack:   'var(--text-dim)', brightRed:     'var(--crit-soft)', brightGreen:   'var(--good)',
-  brightYellow:  'var(--warn)', brightBlue:    'var(--accent-2)', brightMagenta: 'var(--violet)',
-  brightCyan:    'var(--accent-2)', brightWhite:   'var(--text-bright)',
-}
+const PLEX_STACK = FONTS.plex.stack
 
 /**
  * Wait for the terminal font before measuring a character cell.
@@ -64,14 +67,31 @@ async function fontReady(): Promise<void> {
   const fonts = (document as any).fonts
   if (!fonts) return
   try {
-    await fonts.load(`13px ${FONT_STACK}`)
+    await fonts.load(`13px ${PLEX_STACK}`)
     await fonts.ready
   } catch { /* a font that never loads must not block the terminal */ }
 }
 
-export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay }: TerminalPaneProps) {
+export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend, onCwd, onInput, onFileOffer }: TerminalPaneProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [fatal, setFatal] = useState<string | null>(null)
+  const termRef = useRef<XTerm | null>(null)
+  const searchRef = useRef<SearchAddon | null>(null)
+  const refit = useRef<() => void>(() => {})
+  const appearanceRef = useRef(appearance); appearanceRef.current = appearance
+  const onAppearanceRef = useRef(onAppearance); onAppearanceRef.current = onAppearance
+  const focusedRef = useRef(focused); focusedRef.current = focused
+  const registerSendRef = useRef(registerSend); registerSendRef.current = registerSend
+  const onCwdRef = useRef(onCwd); onCwdRef.current = onCwd
+  const onInputRef = useRef(onInput); onInputRef.current = onInput
+  const onOfferRef = useRef(onFileOffer); onOfferRef.current = onFileOffer
+  const attemptRef = useRef(attempt); attemptRef.current = attempt
+  const [findOpen, setFindOpen] = useState(false)
+  const [findText, setFindText] = useState('')
+  const [findCase, setFindCase] = useState(false)
+  const [findMiss, setFindMiss] = useState(false)
+  const findInput = useRef<HTMLInputElement>(null)
+  const [pasteNote, setPasteNote] = useState<string | null>(null)
 
   // Keep the callbacks out of the effect's dependency list — they are recreated
   // on every parent render, and a re-run here would tear down a live session.
@@ -87,26 +107,32 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
     let cleanup: (() => void) | null = null
 
     ;(async () => {
-      const [{ Terminal }, { FitAddon }] = await Promise.all([
+      const [{ Terminal }, { FitAddon }, { SearchAddon }] = await Promise.all([
         import('@xterm/xterm'),
         import('@xterm/addon-fit'),
+        import('@xterm/addon-search'),
       ])
       await fontReady()
       if (disposed || !mountRef.current) return
 
+      const ap = appearanceRef.current
       const term = new Terminal({
-        theme:            THEME,
-        fontFamily:       FONT_STACK,
-        fontSize:         13,
+        theme:            xtermTheme(ap.theme),
+        fontFamily:       FONTS[ap.font].stack,
+        fontSize:         ap.size,
         lineHeight:       1.35,
         cursorBlink:      true,
-        cursorStyle:      'bar',
+        cursorStyle:      ap.cursor,
         scrollback:       10_000,
         allowProposedApi: true,
       })
       const fit = new FitAddon()
       term.loadAddon(fit)
+      const search = new SearchAddon()
+      term.loadAddon(search)
       term.open(mountRef.current)
+      termRef.current = term
+      searchRef.current = search
 
       // A fit against a zero-height container yields a 1-row grid that never
       // recovers, so refuse to measure until the pane has been laid out.
@@ -117,6 +143,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         return true
       }
 
+      refit.current = () => { if (safeFit()) sendResize() }
       safeFit()
       // One more pass after the browser has painted: web fonts can settle a
       // frame late even once fonts.ready has resolved.
@@ -127,9 +154,10 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
 
       const params = new URLSearchParams({
         host, id: hostId, port: String(port), session, tmux: tmux ? '1' : '0',
-        cols: String(term.cols), rows: String(term.rows),
+        cols: String(term.cols), rows: String(term.rows), startup: attemptRef.current === 1 ? '1' : '0',
       })
       socket = new WebSocket(`${wsBase()}/terminal/term?${params}`)
+      let ended = false   // the server said the session is over (shell exit or refusal), so this is not a drop
 
       socket.onmessage = (ev) => {
         let frame: any
@@ -151,24 +179,79 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
             sendResize()
             term.focus()
           } else if (frame.state === 'closed') {
+            ended = true
             onStateRef.current('closed', frame.detail)
           }
         } else if (frame.t === 'hostkey') {
           onHostKeyRef.current?.({ host: frame.host, port: frame.port, pinned: frame.pinned, offered: frame.offered, offeredType: frame.offeredType })
         } else if (frame.t === 'error') {
+          ended = true
           setFatal(frame.m)
           onStateRef.current('error', frame.m)
         }
       }
 
       socket.onerror = () => {
+        ended = true
         setFatal('The terminal connection failed. Check that the API is running.')
         onStateRef.current('error')
       }
-      socket.onclose = () => { if (!disposed) onStateRef.current('closed') }
+      socket.onclose = () => { if (!disposed && !ended) onStateRef.current('dropped') }
 
       term.onData(d => {
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'data', d }))
+        const out = onInputRef.current ? onInputRef.current(d) : d
+        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'data', d: out }))
+      })
+      // A shell that reports its folder (OSC 7) lets a drop go to where the person is.
+      term.parser.registerOscHandler(7, data => { const c = cwdFromOsc7(data); if (c) onCwdRef.current?.(c); return true })
+      // A host sending a file to the screen. Handled (and so never printed) whatever the page then decides to do with it.
+      term.parser.registerOscHandler(5113, data => { onOfferRef.current?.('hpx', data); return true })
+      term.parser.registerOscHandler(1337, data => { if (data.startsWith('File=')) { onOfferRef.current?.('iterm', data); return true } return false })
+
+      // PuTTY habits. Copy on select; right click pastes when chosen; Ctrl-Shift-C/V always copy and paste; Ctrl-F finds.
+      const paste = async () => {
+        try {
+          const text = await navigator.clipboard.readText()
+          if (text) term.paste(text)
+        } catch {
+          setPasteNote('The browser blocked reading the clipboard. Press Ctrl-Shift-V, or allow clipboard access for this site.')
+          window.setTimeout(() => setPasteNote(null), 6000)
+        }
+      }
+      const copy = () => { const t = term.getSelection(); if (t) void navigator.clipboard?.writeText(t).catch(() => {}) }
+      term.onSelectionChange(() => { if (appearanceRef.current.copyOnSelect && term.hasSelection()) copy() })
+      term.attachCustomKeyEventHandler(ev => {
+        if (ev.type !== 'keydown') return true
+        const mod = ev.ctrlKey || ev.metaKey
+        const k = ev.key.toLowerCase()
+        if (mod && ev.shiftKey && k === 'c') { copy(); return false }
+        if (mod && ev.shiftKey && k === 'v') { void paste(); return false }
+        if (mod && (k === 'f') && !ev.altKey) { ev.preventDefault(); setFindOpen(true); window.setTimeout(() => findInput.current?.select(), 0); return false }
+        if (mod && !ev.altKey && (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0')) {
+          ev.preventDefault()
+          const cur = appearanceRef.current.size
+          onAppearanceRef.current?.({ size: ev.key === '0' ? 13 : clampSize(cur + (ev.key === '-' ? -1 : 1)) })
+          return false
+        }
+        return true
+      })
+      const host_el = mountRef.current
+      const onContext = (ev: MouseEvent) => { if (appearanceRef.current.rightClick === 'paste') { ev.preventDefault(); void paste() } }
+      const onWheel = (ev: WheelEvent) => {
+        if (!(ev.ctrlKey || ev.metaKey)) return
+        ev.preventDefault()
+        onAppearanceRef.current?.({ size: clampSize(appearanceRef.current.size + (ev.deltaY < 0 ? 1 : -1)) })
+      }
+      host_el.addEventListener('contextmenu', onContext)
+      host_el.addEventListener('wheel', onWheel, { passive: false })
+
+      // Text for the pane from outside (snippets): pasted as a paste, so a multi-line one is not run line by line.
+      registerSendRef.current?.((text, enter, raw) => {
+        if (socket?.readyState !== WebSocket.OPEN) return
+        if (raw) { socket.send(JSON.stringify({ t: 'data', d: text })); return }
+        term.paste(text)
+        if (enter) socket.send(JSON.stringify({ t: 'data', d: '\r' }))
+        term.focus()
       })
 
       function sendResize() {
@@ -197,6 +280,12 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         if (pending) window.clearTimeout(pending)
         window.removeEventListener('resize', onResize)
         observer.disconnect()
+        host_el.removeEventListener('contextmenu', onContext)
+        host_el.removeEventListener('wheel', onWheel)
+        registerSendRef.current?.(null)
+        termRef.current = null
+        searchRef.current = null
+        refit.current = () => {}
         term.dispose()
       }
     })()
@@ -208,8 +297,41 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
     }
   }, [host, hostId, port, session, attempt])
 
+  // Appearance changes apply to the running terminal, with no reconnect.
+  useEffect(() => {
+    const term = termRef.current
+    if (!term) return
+    term.options.theme = xtermTheme(appearance.theme)
+    term.options.fontFamily = FONTS[appearance.font].stack
+    term.options.fontSize = appearance.size
+    term.options.cursorStyle = appearance.cursor
+    window.setTimeout(() => refit.current(), 0)
+  }, [appearance.theme, appearance.font, appearance.size, appearance.cursor])
+
+  // Ctrl-F from anywhere on the page while this pane is the active one.
+  useEffect(() => {
+    if (!focused) return
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !e.altKey && !(e.target as HTMLElement).closest?.('[role=tree], input, textarea:not(.xterm-helper-textarea)')) {
+        e.preventDefault(); setFindOpen(true); window.setTimeout(() => findInput.current?.select(), 0)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [focused])
+
+  const decorations = { matchOverviewRuler: '#2fd6e8', activeMatchColorOverviewRuler: '#f0b64a', matchBackground: '#2fd6e855', activeMatchBackground: '#f0b64acc' }
+  const find = (dir: 'next' | 'prev', text = findText) => {
+    const s = searchRef.current
+    if (!s || !text) { setFindMiss(false); return }
+    const opts = { caseSensitive: findCase, decorations }
+    const hit = dir === 'next' ? s.findNext(text, opts) : s.findPrevious(text, opts)
+    setFindMiss(!hit)
+  }
+  const closeFind = () => { setFindOpen(false); setFindMiss(false); searchRef.current?.clearDecorations(); termRef.current?.focus() }
+
   return (
-    <div className="relative flex-1 min-h-0" style={{ background: 'var(--ground)' }}>
+    <div className="relative flex-1 min-h-0" style={{ background: xtermTheme(appearance.theme).background }}>
       {/* The padding lives on this wrapper, never on the element xterm mounts
           into: FitAddon subtracts the padding of the terminal element itself,
           not of its parent, so padding on the mount node is counted as usable
@@ -218,6 +340,27 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       <div className="absolute inset-0 px-3 py-2">
         <div ref={mountRef} className="h-full w-full" />
       </div>
+      {findOpen && (
+        <div role="search" className="absolute right-3 top-2 z-10 flex items-center gap-1 rounded-md border px-1.5 py-1 shadow-lg"
+          style={{ background: 'var(--surface)', borderColor: findMiss ? 'var(--crit)' : 'var(--border-strong)' }}>
+          <input ref={findInput} autoFocus value={findText} placeholder="Find in scrollback" aria-label="Find in scrollback" spellCheck={false}
+            onChange={e => { setFindText(e.target.value); find('next', e.target.value) }}
+            onKeyDown={e => {
+              if (e.key === 'Escape') { e.preventDefault(); closeFind() }
+              else if (e.key === 'Enter') { e.preventDefault(); find(e.shiftKey ? 'prev' : 'next') }
+            }}
+            className="w-44 bg-transparent px-1.5 py-0.5 font-mono text-[12px] outline-none sm:w-56" style={{ color: 'var(--text)' }} />
+          {findMiss && <span className="px-1 font-mono text-[10.5px]" style={{ color: 'var(--crit)' }}>no match</span>}
+          <button onClick={() => find('prev')} title="Previous (Shift+Enter)" aria-label="Previous match" className="flex h-6 w-6 items-center justify-center rounded hover:bg-hover" style={{ color: 'var(--text-dim)' }}>↑</button>
+          <button onClick={() => find('next')} title="Next (Enter)" aria-label="Next match" className="flex h-6 w-6 items-center justify-center rounded hover:bg-hover" style={{ color: 'var(--text-dim)' }}>↓</button>
+          <button onClick={() => { setFindCase(v => !v); window.setTimeout(() => find('next'), 0) }} aria-pressed={findCase} title="Match case"
+            className="flex h-6 w-6 items-center justify-center rounded font-mono text-[11px] hover:bg-hover" style={{ color: findCase ? 'var(--accent)' : 'var(--text-dim)' }}>Aa</button>
+          <button onClick={closeFind} title="Close (Esc)" aria-label="Close find" className="flex h-6 w-6 items-center justify-center rounded hover:bg-hover" style={{ color: 'var(--text-dim)' }}>×</button>
+        </div>
+      )}
+      {pasteNote && (
+        <div role="status" className="absolute bottom-3 left-3 right-3 rounded border px-3 py-2 text-[12.5px]" style={{ background: 'var(--surface)', borderColor: 'var(--warn)', color: 'var(--text-soft)' }}>{pasteNote}</div>
+      )}
       {overlay}
       {fatal && !overlay && (
         <div

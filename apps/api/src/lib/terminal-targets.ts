@@ -12,6 +12,7 @@
 
 import { listManualHosts, listHostAddresses, type ManualHost } from './terminal-hosts'
 import { credentialId } from './ssh-broker'
+import { isIP } from 'node:net'
 
 /** The ids a Terminal pane can open: a cluster guest, a hand-added host, a plug-in's device. */
 export const GUEST_TERMINAL_ID = /^(lxc|qemu)-\d{1,9}$/
@@ -42,6 +43,12 @@ export function terminalIdProblem(raw: string): string | null {
 }
 
 /** Pull an IPv4 out of an LXC netN line: name=eth0,...,ip=10.0.0.11/24,... */
+/** An address a person may save for a host: an IPv4 or IPv6 address, or an RFC 1123 host name. Nothing else. */
+export function isHostAddress(a: string): boolean {
+  if (isIP(a)) return true
+  return a.length <= 253 && a.split('.').every(l => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(l))
+}
+
 export function ipFromLxcNet(config: Record<string, any>): string | null {
   for (const [k, v] of Object.entries(config)) {
     if (!/^net\d+$/.test(k) || typeof v !== 'string') continue

@@ -8,11 +8,13 @@
 // =============================================================================
 
 import { FastifyPluginAsync } from 'fastify'
-import { connect, loadCredentials, isAuthRefusal, HostKeyChangedError } from '../lib/ssh-broker'
+import { connect, isAuthRefusal, HostKeyChangedError, JumpError } from '../lib/ssh-broker'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { trackSocket } from '../lib/session-sockets'
 import { isRemoteTerminalId, resolveRemoteConnect } from '../lib/clusters/deck'
 import { auditCredentialUse } from '../lib/audit'
+import { codecFor } from '../lib/terminal-charset'
+import { loadHostSettings, loginsFor, resolveJump, type HostSettings } from '../lib/terminal-host-settings'
 import { ClusterRefusal } from '../lib/clusters/registry'
 
 interface TermQuery {
@@ -25,6 +27,8 @@ interface TermQuery {
   cols?:  string
   rows?:  string
   session?: string
+  /** '1' on the first open of a pane (not an automatic reconnect): the host's startup command runs then. */
+  startup?: string
 }
 
 /** Server -> client frames. Kept small and explicit; no binary muxing. */
@@ -101,8 +105,10 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       const audited = { ...who, server: t.clusterName, host: t.label, node: t.node, kind: t.command ? 'guest' : 'node' }
       await auditCredentialUse('deck.remote.session.start', `cluster:${t.clusterId}`, { ...audited, startedAt: new Date(started).toISOString() })
       send({ t: 'status', state: 'ready', persistent, session: persistent ? session : undefined })
-      channel.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
-      channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
+      // Streaming UTF-8 decoders (one per stream), so a character split across packets arrives whole.
+      const out = codecFor('UTF-8'), err = codecFor('UTF-8')
+      channel.on('data', (d: Buffer) => send({ t: 'data', d: out.decode(d) }))
+      channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: err.decode(d) }))
       let ended = false
       const teardown = (why: string) => {
         if (!ended) {
@@ -136,8 +142,10 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     if (refused) return bail(refused)
 
     let creds
+    let settings: HostSettings = {}
     try {
-      creds = await loadCredentials(id)
+      settings = await loadHostSettings(id)
+      creds = await loginsFor(id, settings)
     } catch (e: any) {
       fastify.log.error({ err: e, id }, '[terminal] could not read the saved login')
       return bail(e?.name === 'VaultLockedError' ? 'HyperProx is locked. Sign in again, then reconnect.' : 'The saved login could not be read. The details are in the log.')
@@ -147,9 +155,13 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
 
     // Where the login goes is HyperProx's to decide, never the browser's: the address the client sent is ignored.
     let target
-    try { target = await resolveTerminalTarget(id, cred.port, terminalTargetDeps()) }
+    try { target = await resolveTerminalTarget(id, settings.port ?? cred.port, terminalTargetDeps()) }
     catch (e: any) { return bail(e.message) }
     const { host, port } = target
+    let jump
+    if (settings.jump) {
+      try { jump = await resolveJump(settings.jump) } catch (e: any) { return bail(e?.message ?? 'The jump host could not be prepared.') }
+    }
     send({ t: 'status', state: 'connecting', detail: `${host}:${port}` })
 
     const started = Date.now()
@@ -159,21 +171,24 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     const tried: string[] = []
     for (const c of creds) {
       try {
-        result = await connect({ host, port, cred: c, cols, rows, session: q.session, useTmux: target.tmux && q.tmux !== '0' })
+        result = await connect({ host, port, cred: c, cols, rows, session: q.session, useTmux: target.tmux && q.tmux !== '0', ...(jump ? { jump } : {}) })
         break
       } catch (e: any) {
         fastify.log.warn({ host, port, user: c.username, err: e }, '[terminal] connect failed')
-        if (e instanceof HostKeyChangedError) {
-          send({ t: 'hostkey', host: e.host, port: e.port, pinned: e.pinned, offered: e.offered, offeredType: e.offeredType })
-          return bail(e.message)
+        // A failure on the jump host is reported as the jump host's, and never retried with the target's other logins.
+        const inner = e instanceof JumpError ? e.inner : e
+        if (inner instanceof HostKeyChangedError) {
+          send({ t: 'hostkey', host: inner.host, port: inner.port, pinned: inner.pinned, offered: inner.offered, offeredType: inner.offeredType })
+          return bail(e instanceof JumpError ? `The jump host's key has changed. ${inner.message}` : e.message)
         }
+        if (e instanceof JumpError) return bail(isAuthRefusal(inner) ? `The jump host ${e.host}:${e.port} refused its saved login.` : `Could not reach the jump host ${e.host}:${e.port}.`)
         if (!isAuthRefusal(e)) return bail(terminalConnectText(e, host, port))
         tried.push(c.privateKey ? 'a saved key' : 'a saved password')
       }
     }
     if (!result) return bail(terminalRefusedText(tried, creds.some(c => !!c.privateKey), host, port, cred.username))
 
-    const { channel, client, persistent, session, hostKeyLearned, fingerprint } = result
+    const { channel, client, persistent, created, session, hostKeyLearned, fingerprint } = result
 
     // Audit: who opened what, and for how long. Deliberately not the credential.
     fastify.log.info({ host, port, user: cred.username, persistent }, '[terminal] session opened')
@@ -187,8 +202,13 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       fingerprint,
     })
 
-    channel.on('data',  (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
-    channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
+    // The host's character set (per-host setting, UTF-8 unless set): output decoded from it, keys encoded into it.
+    const codec = codecFor(settings.charset), errCodec = codecFor(settings.charset)
+    channel.on('data',  (d: Buffer) => send({ t: 'data', d: codec.decode(d) }))
+    channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: errCodec.decode(d) }))
+    // The host's startup command: once, when the person opens the pane (not on an automatic reconnect), and only in a
+    // shell this connect created. A reattached tmux session is already running something; typing into it is not wanted.
+    if (settings.startup && q.startup === '1' && created) setTimeout(() => { try { channel.write(codec.encode(settings.startup + '\n')) } catch { /* closed already */ } }, 400)
 
     const teardown = (why: string) => {
       fastify.log.info(
@@ -215,7 +235,7 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       try { msg = JSON.parse(raw.toString()) } catch { return }
 
       if (msg.t === 'data' && typeof msg.d === 'string') {
-        channel.write(msg.d)
+        channel.write(codec.encode(msg.d))
       } else if (msg.t === 'resize') {
         const c = Math.min(Math.max(Number(msg.cols) || cols, 20), 500)
         const r = Math.min(Math.max(Number(msg.rows) || rows, 5),  200)

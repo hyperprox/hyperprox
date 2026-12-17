@@ -1,0 +1,106 @@
+# Threat note: a host sends a file to your screen
+
+`hpx-open` lets a program on a host ask the Deck to show a file. Terminal output is untrusted, as it can come
+from a log, a `cat` of someone else's file, or a compromised program. So this note lists what that output
+can and cannot make the Deck do.
+
+## What crosses the terminal
+
+Only a nonce: `ESC ] 5113 ; hpx ; v=1 ; n=<32 hex> BEL`. The path, the name and the bytes never go through
+the terminal.
+
+## Why printed text cannot fetch files
+
+`hpx-open` first writes a one-time offer file, `~/.cache/hpx-offers/<nonce>` (mode 600), holding the action
+and the absolute path. When the Deck sees the sequence, it asks the HyperProx API to take the offer. The API
+reads that file over the Deck's own SFTP connection, as the same login, and only accepts it if all of these
+hold:
+
+- it is a regular file, not a link;
+- it is under 4 KB;
+- it is less than 10 minutes old;
+- it is well formed;
+- it names a regular file.
+
+The offer file is deleted as soon as it is read, so a sequence replayed from a log or scrollback finds
+nothing. Something that only prints text cannot create the offer file. A process that can create it is
+already running as that login and could read the file anyway.
+
+## Why nothing happens without the person
+
+The Deck shows a prompt and waits: **Open / Save / Ignore**. Two exceptions, both off by default, are set by
+an admin per host and audited:
+
+- **Always open:** only for types the Deck can show, within the size limit.
+- **Always download:** only for types it cannot show.
+
+Programs, scripts, macro documents and disk images never open or download automatically. Even with these
+settings on, they get a warning first.
+
+## Limits on prompts
+
+The Deck ignores offers in these cases:
+
+- while broadcast typing is on, since the sequence could come from any pane;
+- from a pane other than the one in use;
+- from remote-cluster panes.
+
+Each pane gets at most 3 prompts in 10 seconds, and the rest are dropped. The iTerm2 inline-file sequence
+(`OSC 1337 File=`) carries the bytes itself, so it is capped at 8 MB (or the host's smaller limit), and the
+Deck strips path parts from the name it gives.
+
+## Why nothing runs in the browser
+
+The viewer endpoints (`/view`, `/preview`) serve only types from a fixed list. Text of any kind is served as
+`text/plain`, and HTML never is. Every response carries these headers:
+
+- `Content-Security-Policy: default-src 'none'; …; sandbox`
+- `X-Content-Type-Options: nosniff`
+- `Cross-Origin-Resource-Policy: same-origin`
+
+So even opening the URL directly cannot run script. How each kind of file is shown:
+
+- **SVG** is shown only through `<img>`, where scripts do not run.
+- **PDFs** are rendered by pdf.js to a canvas, with `isEvalSupported: false` and XFA off.
+- **Word and Markdown** are converted to HTML, which DOMPurify sanitises. Forms, frames, styles and
+  meta/base tags are removed. Images are kept only as embedded `data:` images, and anything remote is
+  replaced by a note. The result goes in an `<iframe sandbox="">`, with no scripts and no same origin, behind
+  a CSP that allows only `data:` images. The document cannot run code, reach the page, or load a tracking
+  pixel.
+- **Spreadsheets** are read by SheetJS with macros and formulas off and shown as a read-only table of
+  plain text.
+- **Code** is highlighted by highlight.js, which escapes the text it is given.
+
+All parsing libraries are pinned in the lockfile and bundled with HyperProx. None loads from a CDN. SheetJS
+is vendored as `vendor/xlsx-0.20.3.tgz`.
+
+## Server-side photo conversion
+
+A HEIC file is decoded by libheif (WebAssembly) in a worker thread. The worker has a 768 MB heap cap, an
+80-megapixel image cap and a 20-second time limit, and is terminated when it ends. A camera RAW file is
+never decoded: HyperProx scans it for the camera's embedded JPEG, walking the JPEG segment structure only.
+Files over 160 MB are refused.
+
+## Audit
+
+The audit log records each of these with who did it, the host and the path:
+
+- each offer taken (`deck.sftp.offer`);
+- each file opened in a viewer (`deck.sftp.view`, once per opening);
+- each helper install (`deck.sftp.helper_install`);
+- each change to the per-host settings.
+
+## The helper itself
+
+The helper is a POSIX `sh` script of about 60 lines, written to `~/.local/bin` with no root. It reads no
+other files, and makes no network connections.
+
+Inside tmux, it turns on `allow-passthrough` for its own pane only (`tmux set -p`) so the sequence reaches
+the Deck.
+
+## Out of scope
+
+Someone who controls the host as that login can offer any file that login can read. Nothing opens until the
+person clicks, and that login could already read those files.
+
+A file you download and then open on your computer is as safe as your own apps make it.

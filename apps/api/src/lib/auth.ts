@@ -28,6 +28,8 @@ const sessions = new Map<string, ActiveSession>()
 // Told when a session ends (its sid), or when every session does (null): lib/session-sockets.ts closes their sockets.
 const endListeners: Array<(sid: string | null) => void> = []
 export function onSessionEnd(fn: (sid: string | null) => void): void { endListeners.push(fn) }
+/** Test hook. */
+export function emitSessionEndForTest(sid: string | null): void { ended(sid) }
 function ended(sid: string | null): void {
   for (const fn of endListeners) { try { fn(sid) } catch { /* a listener must not stop the others */ } }
 }

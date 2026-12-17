@@ -144,6 +144,11 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   // A changed host key: the check, and trusting a key Proxmox verified (anything else needs admin, checked in the route).
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/hostkey\/(verify|trust)$/],
   ['PUT',    /^\/api\/terminal\/layouts$/],
+  ['PUT',    /^\/api\/terminal\/session-meta$/],
+  ['PUT',    /^\/api\/terminal\/snippets$/],
+  // Files on a host (routes/terminal-sftp.ts): the same saved login as the terminal. Delete asks for an in-page confirmation.
+  ['POST',   /^\/api\/terminal\/sftp\/[^/]+\/(upload|mkdir|rename|delete|offer|helper)$/],
+  // offer: hpx-open's one-time request to send a file to the screen; helper: installs hpx-open/hpx-get in the user's ~/.local/bin.
   ['DELETE', /^\/api\/terminal\/layouts\/[^/]+$/],
 ]
 // Guest destroy.
@@ -596,6 +601,10 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'GET' || m === 'HEAD') {
     // Interactive shells on guests and nodes.
     if (p === '/ws/terminal' || p.startsWith('/ws/terminal/')) return 'operator'
+    // Reading a host's files is as sensitive as a shell on it.
+    if (p.startsWith('/api/terminal/sftp/')) return 'operator'
+    // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.
+    if (p.startsWith('/api/terminal/host-settings/')) return 'operator'
     // Plug-in probes that reach out on the network (a discovery scan of every guest, a downloader's stuck-import
     // scan): admin, though they are reads.
     if (p === '/api/plugins/discover' || /^\/api\/plugins\/[^/]+\/stuck$/.test(p)) return 'admin'

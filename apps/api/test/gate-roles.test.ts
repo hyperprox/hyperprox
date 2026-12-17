@@ -28,6 +28,7 @@ test('requiredRole: viewer reads, operator power/terminal, admin the rest, owner
     ['POST',   '/api/proxmox/vms/n1/100/lxc/stop',        'operator'],
     ['POST',   '/api/infra/vms/n1/100/qemu/vnc',          'admin'],     // no such route; no operator grant either
     ['POST',   '/api/terminal/hosts/abc/tmux-sessions',   'operator'],
+    ['PUT',    '/api/terminal/session-meta',              'operator'],
     ['PUT',    '/api/terminal/layouts',                   'operator'],
     ['DELETE', '/api/terminal/layouts/main',              'operator'],
     ['PUT',    '/api/terminal/credentials/abc',           'admin'],

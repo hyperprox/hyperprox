@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { TOP_CLEAR, ZONE_PAD, nodeReach, boundLabel, hubCaption, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import { TOP_CLEAR, ZONE_PAD, nodeReach, boundLabel, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
 import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
 import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
 
@@ -154,7 +154,7 @@ test('names fit their node: a short name is never cut, a long one wraps or grows
   const [n] = placeNodes(mk([home([tile('atlas', [runner(1)])])]))
   const html = renderToStaticMarkup(<NetMap o={mk([home([tile('atlas', [runner(1)]), tile('b', [runner(2)], { cpu: null })])])} clock={{ recvAt: 1, now: 1 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
   assert.equal((html.match(/data-stat="runner"/g) ?? []).length, 2); assert.equal((html.match(/data-stat="node"/g) ?? []).length, 2); void n
-  assert.match(html, /data-caption[^>]*>.{0,80}GITLAB/); assert.doesNotMatch(html, /nothing waiting|\d+ waiting/); assert.match(html, /processor cores/)
+  assert.doesNotMatch(html, /data-caption|GITLAB|nothing waiting|\d+ waiting/); assert.match(html, /processor cores/)
 })
 
 test('ports sit evenly round the node and keep clear of the link to the core', () => {
@@ -205,14 +205,13 @@ test('no link to the core passes over a node it does not belong to, wide or narr
   }
 })
 
-test('the core caption and the divider label never sit on a link, whatever the mix of nodes, wide or narrow', () => {
+test('the divider label never sits on a link, whatever the mix of nodes, wide or narrow', () => {
   for (const narrow of [false, true]) for (const homes of [1, 2, 3, 4, 5]) for (const withRemote of [false, true]) {
     const hs = Array.from({ length: homes }, (_, i) => tile(`node-${i}`, [runner(10 + i)]))
     const nodes = placeNodes(mk([home(hs), ...(withRemote ? [cabin([tile('lab', [runner(40)], { cluster: 'cabin', remote: true, clusterName: 'Lab' })])] : [])]))
-    const L = layout(nodes, narrow), bl = boundLabel(nodes, L), cap = hubCaption(nodes, L, bl ? [bl.box] : [])
+    const L = layout(nodes, narrow), bl = boundLabel(nodes, L)
     const where = `${narrow ? 'narrow' : 'wide'} ${homes} home ${withRemote ? 'with' : 'no'} remote`
     for (const sg of linkSegs(nodes, L, 0)) {
-      assert.equal(segHitsBox(sg, cap.box, 4), false, `caption on a link: ${where}`)
       if (bl) assert.equal(segHitsBox(sg, bl.box, 2), false, `divider label on a link: ${where}`)
     }
     assert.equal(!!bl, withRemote, where)
@@ -269,17 +268,11 @@ test('node text: the name and both figure lines are stacked with a gap, centred 
   }
 })
 
-test('the queue count appears once, inside the core; the name GITLAB sits under or over it, centred, with no second count', () => {
+test('the queue count appears once, inside the core, and the map carries no GITLAB text or second count', () => {
   const o = ownerMap()
   const html = renderToStaticMarkup(<NetMap o={o} clock={{ recvAt: 0, now: 0 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
   const svg = html.slice(html.indexOf('<svg class'), html.lastIndexOf('</svg>'))
   assert.equal([...svg.matchAll(/<text[^>]*class="hc"[^>]*>4<\/text>/g)].length, 1, 'the count of 4 is drawn once, in the core')
-  assert.doesNotMatch(svg, /4 waiting|waiting<\/text>/)
-  assert.equal([...svg.matchAll(/>GITLAB<\/text>/g)].length, 1)
-  for (const narrow of [false, true]) {
-    const nodes = placeNodes(o), L = layout(nodes, narrow), cap = hubCaption(nodes, L)
-    assert.ok(Math.abs(cap.cx - L.hub.x) <= 62 * L.hub.k + 0.5, `${narrow ? 'narrow' : 'wide'}: the name is centred on the core`)
-    assert.ok(Math.abs(cap.box.y + cap.box.h / 2 - L.hub.y) <= 100 * L.hub.k, 'and is right beside it, not off to the side')
-    for (const sg of linkSegs(nodes, L, 0)) assert.ok(!segHitsBox(sg, cap.box, 3), 'no link runs through it')
-  }
+  assert.doesNotMatch(svg, /GITLAB|data-caption|4 waiting|waiting<\/text>/)
+  assert.match(svg, /aria-label="GitLab queue: 4 jobs waiting/, 'the core keeps its accessible name')
 })

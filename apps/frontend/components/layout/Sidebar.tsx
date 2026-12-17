@@ -45,7 +45,12 @@ function ScopeBadge({ id, collapsed }: { id: string; collapsed: boolean }) {
 export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: () => void; menuBtn: RefObject<HTMLButtonElement | null> }) {
   const pathname = usePathname()
   const { email } = useSession()
-  const [collapsed, setCollapsed] = useState(false)
+  // The Terminal wants the width, so there the menu starts folded to icons. That choice is its own (opening it there is
+  // remembered for the Terminal only); every other page keeps the person's usual choice.
+  const onDeck = pathname === '/terminal'
+  const [collapsedGlobal, setCollapsed] = useState(false)
+  const [deckFolded, setDeckFolded] = useState(true)
+  const collapsed = onDeck ? deckFolded : collapsedGlobal
   const [folds, setFolds] = useState<Folds>({})
   const railRef = useRef<HTMLElement>(null)
   const plugins = useMenuPlugins(true)
@@ -57,12 +62,16 @@ export function Sidebar({ open, onClose, menuBtn }: { open: boolean; onClose: ()
   // What this person chose last time. Before it is read, the defaults stand.
   useEffect(() => {
     try {
+      setDeckFolded(localStorage.getItem(`${railKey(email)}:deck`) !== '0')
       setCollapsed(localStorage.getItem(railKey(email)) === '1' || (!email && localStorage.getItem('hyperprox-rail') === '1'))
       setFolds(parseFolds(localStorage.getItem(foldKey(email))))
     } catch { /* private mode: nothing is remembered */ }
   }, [email])
   const remember = (next: Folds) => { setFolds(next); try { localStorage.setItem(foldKey(email), JSON.stringify(next)) } catch { /* private mode */ } }
-  const setFold = (v: boolean) => { setCollapsed(v); try { localStorage.setItem(railKey(email), v ? '1' : '0') } catch { /* private mode */ } }
+  const setFold = (v: boolean) => {
+    if (onDeck) { setDeckFolded(v); try { localStorage.setItem(`${railKey(email)}:deck`, v ? '1' : '0') } catch { /* private mode */ } return }
+    setCollapsed(v); try { localStorage.setItem(railKey(email), v ? '1' : '0') } catch { /* private mode */ }
+  }
 
   const main = NAV.slice(0, -1)
   const pinned = NAV[NAV.length - 1]

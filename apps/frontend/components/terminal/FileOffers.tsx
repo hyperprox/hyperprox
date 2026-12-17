@@ -1,0 +1,135 @@
+'use client'
+// "The server wants to send report.pdf": the prompt, the help that explains hpx-open, and the phone host card.
+
+import { useEffect, useState } from 'react'
+import { styles } from '@/components/visual/kit'
+import { humanSize } from '@/lib/deck/files'
+import { isPrivateAddress, sshLinks, type ViewKind } from '@/lib/deck/viewer'
+
+export interface PendingOffer {
+  id: number
+  hostId: string
+  hostName: string
+  name: string
+  size: number
+  path?: string
+  blob?: Blob
+  action: 'open' | 'save'
+  kind: ViewKind
+  canOpen: boolean
+  risky: boolean
+}
+
+/** Non-blocking prompts, bottom right of the terminal: the terminal keeps working while they wait. */
+export function OfferCards({ offers, onOpen, onSave, onIgnore }: { offers: PendingOffer[]; onOpen: (o: PendingOffer) => void; onSave: (o: PendingOffer) => void; onIgnore: (o: PendingOffer) => void }) {
+  if (!offers.length) return null
+  return (
+    <div className="pointer-events-none absolute bottom-3 right-3 z-30 flex w-[22rem] max-w-[calc(100%-1.5rem)] flex-col gap-2" aria-live="polite">
+      {offers.map(o => (
+        <div key={o.id} role="alertdialog" aria-label={`${o.hostName} wants to send ${o.name}`} className="pointer-events-auto rounded-md border p-3 text-[12.5px] shadow-lg"
+          style={{ borderColor: o.risky ? 'var(--warn)' : 'var(--border-strong)', background: 'var(--surface-raised, var(--surface))', color: 'var(--text-soft)' }}>
+          <p><span className="font-mono" style={{ color: 'var(--text-dim)' }}>{o.hostName}</span> wants to send</p>
+          <p className="mt-0.5 truncate font-mono text-[13px]" style={{ color: 'var(--text-bright)' }} title={o.path ?? o.name}>{o.name} <span style={{ color: 'var(--text-dimmer)' }}>({humanSize(o.size)})</span></p>
+          {o.risky && <p className="mt-1.5 text-[12px]" style={{ color: 'var(--warn)' }}>This is a program, script, macro document or disk image. Only download it if you trust the host and know what it is; it can change your computer when opened.</p>}
+          {!o.risky && !o.canOpen && <p className="mt-1.5 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>The Deck cannot show this type{o.kind !== 'download' ? ' at this size' : ''}: download it and your computer opens it in its own app.</p>}
+          <div className="mt-2 flex gap-2">
+            {o.canOpen && <button className={`${styles.btn} ${o.risky ? '' : styles.btnPri}`} onClick={() => onOpen(o)}>Open</button>}
+            <button className={`${styles.btn} ${!o.canOpen && !o.risky ? styles.btnPri : ''}`} onClick={() => onSave(o)} style={o.risky ? { color: 'var(--warn)', borderColor: 'var(--warn)' } : undefined}>{o.risky ? 'Download anyway' : o.canOpen ? 'Save' : 'Download'}</button>
+            <button className={`${styles.btn} ml-auto`} onClick={() => onIgnore(o)}>Ignore</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** The help for hpx-open: what to type, what it needs, what opens in the Deck, and what to do without the helper. */
+export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onClose: () => void; onInstall?: () => void; installing?: boolean; hostName?: string }) {
+  const code = 'rounded px-1.5 py-0.5 font-mono text-[12.5px]'
+  const cs = { background: 'var(--surface-hi)', color: 'var(--text-bright)' }
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3" style={{ background: 'color-mix(in srgb, var(--ground) 70%, transparent)' }} onClick={onClose}>
+      <div role="dialog" aria-label="How do I send a file to my screen?" onClick={e => e.stopPropagation()} className="max-h-full w-[36rem] max-w-full overflow-y-auto rounded-lg border p-5 text-[13px] shadow-2xl" style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)', color: 'var(--text-soft)' }}>
+        <h2 className="font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>How do I send a file to my screen?</h2>
+        <p className="mt-2">In a Deck terminal, type:</p>
+        <p className="mt-1.5"><code className={code} style={cs}>hpx-open report.pdf</code></p>
+        <p className="mt-2">The Deck asks <em>Open / Save / Ignore</em>. <strong>Open</strong> shows it right here; <strong>Save</strong> downloads it to this computer. <code className={code} style={cs}>hpx-get file</code> goes straight to Save. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
+        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>It needs the file helper, once per host</h3>
+        <p className="mt-1">More (⋯) → <strong>Install file helper</strong> puts <code className={code} style={cs}>hpx-open</code> and <code className={code} style={cs}>hpx-get</code> in <code className={code} style={cs}>~/.local/bin</code> for your login on that host. No root, nothing else changes, and it is written to the audit log. If the shell says <em>command not found</em>, open a new shell (or add <code className={code} style={cs}>~/.local/bin</code> to your PATH). <code className={code} style={cs}>hpx-open --help</code> explains it on the host.</p>
+        {onInstall && <button className={`${styles.btn} ${styles.btnPri} mt-2`} onClick={onInstall} disabled={installing}>{installing ? 'Installing…' : `Install file helper${hostName ? ` on ${hostName}` : ''}`}</button>}
+        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>What opens in the Deck</h3>
+        <ul className="mt-1 list-disc pl-5">
+          <li><strong>Photos</strong>: JPEG, PNG, GIF, WebP, AVIF, BMP, SVG (shown as a picture only), and HEIC and camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2) as a converted preview. A gallery through the folder, zoom, rotate, and the photo&apos;s details (location only if the photo has it, with Hide location).</li>
+          <li><strong>Documents</strong>: PDF (pages, search, zoom), Word .docx, Excel .xlsx/.xls/.ods and CSV (read-only, one tab per sheet), Markdown, text and code (highlighted, line numbers, wrap), JSON and YAML.</li>
+          <li><strong>Video and audio</strong> the browser can play (MP4/H.264, WebM, MP3, AAC, FLAC, WAV…), streamed so they start at once and seek.</li>
+        </ul>
+        <p className="mt-2"><strong>Everything else downloads</strong> to this computer, which opens it in its usual app: PowerPoint, archives, MKV or HEVC video, and files over the size set for the host (50 MB unless an admin changed it). Programs and scripts (.exe, .msi, .bat, .ps1, .js, macro Office files, disk images) are never opened, and download only after a warning.</p>
+        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>No helper on the host?</h3>
+        <p className="mt-1">Double-click a file in <strong>Files</strong> to open it, or use its ↓ to download. A host can also send a small file (up to 8 MB) with the iTerm2 inline-file sequence, for example with the <code className={code} style={cs}>imgcat</code> or <code className={code} style={cs}>it2dl</code> scripts.</p>
+        <p className="mt-3 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Nothing a host sends runs in your browser or on your computer, and a host can only ask: you decide. An admin can set a host to open or download without asking (host details → Files this host sends to your screen).</p>
+        <div className="mt-4 flex justify-end"><button className={`${styles.btn} ${styles.btnPri}`} onClick={onClose} autoFocus>Got it</button></div>
+      </div>
+    </div>
+  )
+}
+
+/** First time in the Deck: one line about hpx-open, dismissed for good. */
+export function SendFileTip({ onHelp }: { onHelp: () => void }) {
+  const [show, setShow] = useState(false)
+  useEffect(() => { setShow(localStorage.getItem('hpx.deck.sendTipSeen') !== '1') }, [])
+  if (!show) return null
+  const done = () => { localStorage.setItem('hpx.deck.sendTipSeen', '1'); setShow(false) }
+  return (
+    <div role="note" aria-label="Tip: send a file to your screen" className="absolute bottom-3 left-3 z-20 flex max-w-[26rem] items-start gap-2 rounded-md border p-2.5 text-[12.5px] shadow-lg" style={{ borderColor: 'var(--accent)', background: 'var(--surface)', color: 'var(--text-soft)' }}>
+      <span>New: type <code className="rounded px-1 font-mono" style={{ background: 'var(--surface-hi)', color: 'var(--text-bright)' }}>hpx-open report.pdf</code> on a host to see the file here: photos, PDFs, Word, Excel. Needs the one-click file helper.</span>
+      <div className="flex flex-shrink-0 flex-col gap-1">
+        <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => { done(); onHelp() }}>How</button>
+        <button className={styles.btn} onClick={done} aria-label="Dismiss the tip">×</button>
+      </div>
+    </div>
+  )
+}
+
+export type SshApp = 'juicessh' | 'termius' | 'other'
+
+/** On a phone the Deck has no terminal: it hands the host to the person's SSH app, and keeps Files and the viewers. */
+export function PhoneHostCard({ address, port, user, jumpName, onFiles }: { address: string | null; port: number; user?: string; jumpName?: string; onFiles?: () => void }) {
+  const [app, setApp] = useState<SshApp>('other')
+  const [android, setAndroid] = useState(false)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    setApp((localStorage.getItem('hpx.deck.sshApp') as SshApp) || (/Android/i.test(navigator.userAgent) ? 'juicessh' : 'other'))
+    setAndroid(/Android/i.test(navigator.userAgent))
+  }, [])
+  const pick = (a: SshApp) => { setApp(a); localStorage.setItem('hpx.deck.sshApp', a) }
+  const links = address ? sshLinks(user, address, port) : null
+  const priv = address ? isPrivateAddress(address) : false
+  const addr = address ? `${user ? `${user}@` : ''}${address}${port !== 22 ? ` -p ${port}` : ''}` : ''
+  const copy = async () => { try { await navigator.clipboard.writeText(addr); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { /* the address is on screen */ } }
+  const linkBtn = `${styles.btn} !inline-flex !h-10 items-center justify-center no-underline`
+  return (
+    <div className="mt-5 rounded-md border p-3 text-[13px]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }} aria-label="Connect from this phone">
+      {!links ? <p>This host has no address the Deck knows, so an SSH app cannot be pointed at it.</p> : (
+        <>
+          <p className="font-mono text-[12.5px]" style={{ color: 'var(--text-bright)' }}>{addr}</p>
+          <div className="mt-2 grid gap-2">
+            {android && app === 'juicessh' && <a className={`${linkBtn} ${styles.btnPri}`} href={links.juice}>Open in JuiceSSH</a>}
+            <a className={`${linkBtn} ${!(android && app === 'juicessh') ? styles.btnPri : ''}`} href={links.plain}>{app === 'termius' ? 'Open in Termius' : android && app === 'juicessh' ? 'Open in another SSH app' : 'Open in SSH app'}</a>
+            <button className={`${styles.btn} !h-10`} onClick={copy}>{copied ? 'Copied' : 'Copy address'}</button>
+          </div>
+          {priv && <p className="mt-2 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>A private address: works on your home network or VPN.</p>}
+          {jumpName && <p className="mt-1 text-[12px]" style={{ color: 'var(--warn)' }}>The Deck reaches this host through {jumpName}. An SSH-app link cannot carry a jump host: set it up in the app.</p>}
+          <p className="mt-1 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>No password or key is in the link: the app uses its own saved login or asks.</p>
+          <label className="mt-2 flex items-center gap-2 text-[12px]"><span style={{ color: 'var(--text-dim)' }}>Preferred SSH app</span>
+            <select value={app} onChange={e => pick(e.target.value as SshApp)} className="rounded border bg-transparent px-1.5 py-1" style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }}>
+              <option value="juicessh" style={{ background: 'var(--surface)' }}>JuiceSSH</option>
+              <option value="termius" style={{ background: 'var(--surface)' }}>Termius</option>
+              <option value="other" style={{ background: 'var(--surface)' }}>Other (plain ssh://)</option>
+            </select></label>
+        </>
+      )}
+      {onFiles && <button className={`${styles.btn} !h-10 mt-3 w-full`} onClick={onFiles}>Files</button>}
+      <p className="mt-3 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>The terminal is on desktop and tablet.</p>
+    </div>
+  )
+}
