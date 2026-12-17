@@ -6,12 +6,12 @@
 //  of them is an upgrade, made on purpose, and the recipe's notes name them so a site's owner can see what it runs.
 // =============================================================================
 
-/** Node.js 26 "Lithium", the current LTS line. Astro 7 needs 22.23.4 or newer. */
-export const NODE_VERSION = '26.15.0'
-/** The SHA-256 of each tarball, from https://nodejs.org/dist/v26.15.0/SHASUMS256.txt. */
+/** Node.js 24 "Krypton", an LTS line that Astro 7 supports (it needs 22.23.4 or newer). */
+export const NODE_VERSION = '24.24.0'
+/** The SHA-256 of each tarball, from https://nodejs.org/dist/v24.24.0/SHASUMS256.txt. */
 export const NODE_SHA256 = {
-  x64: '8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6',
-  arm64: '9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af',
+  x64: 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17',
+  arm64: '1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31',
 } as const
 
 export const ASTRO_VERSION = '7.5.2'

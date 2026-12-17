@@ -118,9 +118,9 @@ function scaffoldScript(): string {
 export const STARLIGHT_SCRIPT = String.raw`# The installer runs scripts under umask 077; nginx must be able to read what is written here.
 umask 022
 apt-get update -qq
-apt-get install -y -qq nginx git rsync ca-certificates curl xz-utils openssh-client
+apt-get install -y -qq nginx git rsync ca-certificates curl xz-utils openssh-client libatomic1
 
-# Node.js ` + NODE_VERSION + String.raw` (the current LTS line), checked against the SHA-256 nodejs.org publishes for it.
+# Node.js ` + NODE_VERSION + String.raw` (an LTS line), checked against the SHA-256 nodejs.org publishes for it.
 NV=` + NODE_VERSION + String.raw`
 case "$(dpkg --print-architecture)" in
   amd64) NA=x64; NSUM=` + NODE_SHA256.x64 + String.raw` ;;

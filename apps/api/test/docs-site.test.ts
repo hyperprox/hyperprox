@@ -440,3 +440,13 @@ test("cancel: stops at the next safe point before the Docs steps and rolls the c
   assert.equal(job.steps.find(s => s.id === "docs-scaffold")!.status, "skipped")
   assert.deepEqual(f.deletes, ["163"])
 })
+
+test("install script: node, npm and npx resolve before any step runs them, and Node's own library is installed", () => {
+  const lines = STARLIGHT_SCRIPT.split("\n")
+  const link = lines.findIndex(l => /ln -sfn \/opt\/node-v\$NV\/bin\/\$b \/usr\/local\/bin\/\$b/.test(l) && /for b in node npm npx/.test(l))
+  assert.ok(link >= 0, "node, npm and npx are linked into /usr/local/bin")
+  assert.ok(lines.slice(link, link + 3).some(l => /^export PATH=\/usr\/local\/bin:\$PATH/.test(l)), "PATH names /usr/local/bin for the later steps")
+  const early = lines.slice(0, link).filter(l => !l.startsWith("#") && /(^|[\s;&|(])(node|npm|npx)\s/.test(l))
+  assert.deepEqual(early, [], "nothing runs node, npm or npx before they are linked")
+  assert.match(STARLIGHT_SCRIPT, /apt-get install[^\n]*\blibatomic1\b/, "the Node binary needs libatomic.so.1, which a minimal Debian lacks")
+})
