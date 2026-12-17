@@ -20,8 +20,21 @@ import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
 import { alpha } from '@/lib/theme'
 import { styles } from '@/components/visual/kit'
+import { collectDropped, downloadUrl, broadcastable, forgetsCwd, type Picked } from '@/lib/deck/files'
+import { FileViewer, type ViewTarget } from '@/components/terminal/FileViewer'
+import { OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, type PendingOffer } from '@/components/terminal/FileOffers'
+import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/deck/viewer'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
+import { SessionTree } from '@/components/terminal/SessionTree'
+import { SessionDetails } from '@/components/terminal/SessionDetails'
+import { AppearanceMenu } from '@/components/terminal/AppearanceMenu'
+import { FilesPanel } from '@/components/terminal/FilesPanel'
+import { SnippetsPanel } from '@/components/terminal/SnippetsPanel'
+import type { HostSettings } from '@/components/terminal/SessionDetails'
+import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
+import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
+import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
 
 interface TerminalHost {
   id: string; name: string; vmid: number; node: string
@@ -77,6 +90,7 @@ const STATE_STYLE: Record<PaneState, { label: string; color: string; dot: string
   connecting: { label: 'Connecting',   color: 'var(--warn)', dot: 'var(--warn)' },
   ready:      { label: 'Connected',    color: 'var(--good)', dot: 'var(--good)' },
   closed:     { label: 'Disconnected', color: 'var(--text-muted)', dot: 'var(--text-dim)' },
+  dropped:    { label: 'Connection lost', color: 'var(--warn)', dot: 'var(--warn)' },
   error:      { label: 'Failed',       color: 'var(--crit)', dot: 'var(--crit)' },
 }
 
@@ -109,6 +123,20 @@ function ViewIcon({ mode }: { mode: ViewMode }) {
   if (mode === 'cols') return <svg {...common}><rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M8 2.5v11" /></svg>
   if (mode === 'rows') return <svg {...common}><rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M1.5 8h13" /></svg>
   return <svg {...common}><rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M8 2.5v11M1.5 8h13" /></svg>
+}
+
+function TreeToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button onClick={onClick} aria-pressed={open} aria-label={open ? 'Hide the session list' : 'Show the session list'}
+      title={open ? 'Hide sessions ( / to search )' : 'Show sessions ( / to search )'}
+      className="flex flex-shrink-0 items-center gap-1.5 self-stretch px-3 transition-colors hover:bg-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)]"
+      style={{ color: open ? ACCENT : 'var(--text-dim)' }}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden>
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M6 2.5v11" />
+      </svg>
+      <span className="hidden font-display text-[12px] font-semibold uppercase sm:inline" style={{ letterSpacing: '.12em' }}>Sessions</span>
+    </button>
+  )
 }
 
 let tabSeq = 0
@@ -149,6 +177,155 @@ export default function TerminalPage() {
   const allHosts = useMemo(() => [...hosts, ...remoteHosts], [hosts, remoteHosts])
   useEffect(() => { if (palette) void loadRemotes() }, [palette, loadRemotes])
 
+  // -- Session tree -----------------------------------------------------------
+  const [meta,       setMeta]       = useState<SessionMeta>(emptyMeta)
+  const metaRef = useRef<SessionMeta>(meta)
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [query,      setQuery]      = useState('')
+  const [detailsId,  setDetailsId]  = useState<string | null>(null)
+  const [treeOpen,   setTreeOpen]   = useState(true)
+  const searchRef = useRef<HTMLInputElement>(null)
+  // The file panel: open or closed, and the folder last shown for each host (so switching tabs keeps your place).
+  const [sidePanel, setSidePanel] = useState<'files' | 'snippets' | null>(null)
+  const filesOpen = sidePanel === 'files'
+  const setFilesOpen = (f: boolean | ((v: boolean) => boolean)) => setSidePanel(cur => ((typeof f === 'function' ? f(cur === 'files') : f) ? 'files' : cur === 'files' ? null : cur))
+  const sends = useRef<Record<string, (text: string, enter: boolean, raw?: boolean) => void>>({})
+  // Broadcast: what is typed in the active pane also goes to the other panes on screen. Off by default, and amber while on.
+  const [broadcast, setBroadcast] = useState(false)
+  const [coarse, setCoarse] = useState(false)
+  useEffect(() => { const m = window.matchMedia('(pointer: coarse)'); const f = () => setCoarse(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, [])
+  // Phones get no terminal (an SSH app does that better): the session tree, a host card that hands off to the SSH app,
+  // and Files with the viewers. A phone is under 640 px, or a touch screen under 768 px. Tablets and desktops are unchanged.
+  const [small, setSmall] = useState(false)
+  useEffect(() => { const m = window.matchMedia('(max-width: 639px)'); const f = () => setSmall(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, [])
+  const phone = small || (coarse && narrow)
+  const [phoneFiles, setPhoneFiles] = useState<{ id: string; name: string } | null>(null)
+
+  // Files a host sends to the screen (hpx-open, or iTerm2's inline file), the viewer, and the help for it.
+  const [offers, setOffers] = useState<PendingOffer[]>([])
+  const [viewer, setViewer] = useState<{ target: ViewTarget; maxMB: number } | null>(null)
+  const [sendHelp, setSendHelp] = useState(false)
+  const [installing, setInstalling] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 9000); return () => clearTimeout(t) }, [toast])
+  const offerLimits = useRef<Record<string, () => boolean>>({})
+  const fileSettings = useRef<Record<string, Promise<HostSettings>>>({})
+  const settingsFor = (hostId: string): Promise<HostSettings> =>
+    (fileSettings.current[hostId] ??= fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`).then(r => r.json()).then(r => (r.success ? r.data : {})).catch(() => ({})))
+  // Files dropped on a pane, and the folder each shell last reported (OSC 7).
+  const [incoming, setIncoming] = useState<{ id: number; picked: Promise<Picked[]>; dir?: string } | null>(null)
+  const [paneDrag, setPaneDrag] = useState<string | null>(null)
+  const cwds = useRef<Record<string, string>>({})
+
+  // A host asked to send a file. Ignored while broadcast is on (the sequence could come from any pane) and from a pane
+  // that is not the one being worked in; at most 3 prompts per pane per 10 s. hpx-open's nonce is checked against the
+  // one-time offer file on the host before anything is shown, so text that merely contains the sequence does nothing.
+  const handleOffer = async (sess: Session, kind: 'hpx' | 'iterm', data: string) => {
+    if (broadcast || sess.key !== activeKey || sess.host.source === 'remote') return
+    const allow = (offerLimits.current[sess.key] ??= rateLimiter(3, 10_000))
+    if (!allow()) return
+    const hostId = sess.host.id
+    const st = await settingsFor(hostId)
+    let o: Omit<PendingOffer, 'kind' | 'canOpen' | 'risky'>
+    if (kind === 'hpx') {
+      const nonce = parseHpxOsc(data)
+      if (!nonce) return
+      const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(hostId)}/offer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce }) }).then(x => x.json()).catch(() => null)
+      if (!r?.success) { if (r?.error) setNotice(r.error); return }
+      o = { id: Date.now() + Math.random(), hostId, hostName: sess.host.name, name: r.data.name, size: r.data.size, path: r.data.path, action: r.data.action }
+    } else {
+      const f = parseItermFile(data, Math.min(st.viewMaxMB ?? 50, 8) * 1024 * 1024)
+      if (f === 'too-big') { setNotice(`${sess.host.name} tried to send a file through the terminal that is over the 8 MB limit for that. Use hpx-open, or Files.`); return }
+      if (!f) return
+      o = { id: Date.now() + Math.random(), hostId, hostName: sess.host.name, name: f.name, size: f.bytes.length, blob: new Blob([f.bytes as BlobPart]), action: 'open' }
+    }
+    const d = offerDecision(o.name, o.size, st, o.action)
+    const full: PendingOffer = { ...o, kind: d.kind, canOpen: d.canOpen, risky: d.risky }
+    if (d.auto === 'open') return openOffer(full, st)
+    if (d.auto === 'download') return saveOffer(full)
+    setOffers(prev => [...prev.slice(-3), full])
+  }
+  const dropOffer = (o: PendingOffer) => setOffers(prev => prev.filter(x => x.id !== o.id))
+  const openOffer = (o: PendingOffer, st?: HostSettings) => {
+    dropOffer(o)
+    void (st ? Promise.resolve(st) : settingsFor(o.hostId)).then(s => setViewer({ target: { hostId: o.hostId, path: o.path, name: o.name, size: o.size, blob: o.blob }, maxMB: s.viewMaxMB ?? 50 }))
+  }
+  const saveOffer = (o: PendingOffer) => {
+    dropOffer(o)
+    const a = document.createElement('a')
+    if (o.blob) { a.href = URL.createObjectURL(o.blob); a.download = o.name; setTimeout(() => URL.revokeObjectURL(a.href), 10_000) }
+    else if (o.path) a.href = downloadUrl(o.hostId, o.path)
+    a.click()
+  }
+  const viewFile = (hostId: string, path: string, name: string, size: number) =>
+    void settingsFor(hostId).then(s => setViewer({ target: { hostId, path, name, size }, maxMB: s.viewMaxMB ?? 50 }))
+  const installHelper = async (host: TerminalHost) => {
+    setInstalling(true)
+    try {
+      const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`, { method: 'POST' }).then(x => x.json())
+      if (!r.success) return setNotice(`The file helper could not be installed on ${host.name}: ${r.error}`)
+      setSendHelp(false)
+      setToast(`File helper installed on ${host.name}. Try: hpx-open report.pdf`)
+    } catch (e) { setNotice(`The file helper could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
+  }
+  const [hostSettings, setHostSettings] = useState<{ id: string; data: HostSettings } | null>(null)
+  const filePaths = useRef<Record<string, string>>({})
+
+  // Terminal look and mouse habits: remembered in this browser, applied to every open pane at once.
+  const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
+  useEffect(() => { setAppearance(loadAppearance()) }, [])
+  const changeAppearance = useCallback((patch: Partial<Appearance>) => {
+    setAppearance(prev => { const next = { ...prev, ...patch }; saveAppearance(next); return next })
+  }, [])
+
+  useEffect(() => {
+    fetch('/api/terminal/session-meta').then(r => r.json()).then(res => {
+      if (res.success) { metaRef.current = normaliseMeta(res.data); setMeta(metaRef.current) }
+    }).catch(() => { /* favourites and folders are a convenience; the hosts still list */ })
+  }, [])
+
+  // Change the saved-session bookkeeping now, write it to the server a moment later (one write for a burst).
+  const updateMeta = useCallback((fn: (m: SessionMeta) => SessionMeta) => {
+    const next = fn(metaRef.current)
+    metaRef.current = next
+    setMeta(next)
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      fetch('/api/terminal/session-meta', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metaRef.current) })
+        .then(r => r.json()).then(res => { if (!res.success) setNotice(`Your favourites and folders could not be saved: ${res.error}`) })
+        .catch(e => setNotice(`Your favourites and folders could not be saved: ${failureText(e)}`))
+    }, 400)
+  }, [])
+
+  const entryOf = (h: TerminalHost): DeckEntry => ({
+    id: h.id, sourceId: h.source === 'remote' ? 'remote' : h.source === 'manual' ? 'manual' : 'cluster', name: h.name,
+    group: h.source === 'manual' ? 'Hosts' : h.source === 'remote' ? (h.remote?.clusterName ?? 'Remote server') : h.source === 'plugin' ? 'From plug-ins' : h.node,
+    kind: h.type, status: h.status || 'unknown', address: h.ip, port: h.port ?? 22,
+    subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
+      : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
+    needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
+    actions: ['terminal'],
+  })
+
+  // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
+  // shape; the tree and the details pane do not change.
+  const sources: SessionSource[] = useMemo(() => {
+    const pick = (f: (h: TerminalHost) => boolean) => allHosts.filter(f).map(entryOf)
+    const openHost = (entry: DeckEntry, action: DeckAction) => {
+      if (action !== 'terminal') return false
+      const host = allHosts.find(h => h.id === entry.id)
+      if (host) openRef.current(host)
+      return !!host
+    }
+    return [
+      { id: 'cluster', label: 'Proxmox cluster',  order: 0, loading, entries: pick(h => h.source === 'cluster' || h.source === 'plugin'), open: openHost },
+      { id: 'manual',  label: 'Added by hand',    order: 1, loading, emptyHint: 'A router, a NAS, a VPS: add one with the plus above.', entries: pick(h => h.source === 'manual'), open: openHost },
+      { id: 'remote',  label: 'Remote servers',   order: 2, entries: pick(h => h.source === 'remote'), open: openHost },
+    ]
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allHosts, loading])
+  const openRef = useRef<(h: TerminalHost) => void>(() => {})
+
   const [sessions,  setSessions]  = useState<Session[]>([])
   const [activeKey, setActiveKey] = useState<string | null>(null)
 
@@ -160,7 +337,8 @@ export default function TerminalPage() {
   const [savingLayout,  setSavingLayout]  = useState(false)
   const [layoutMenu,    setLayoutMenu]    = useState(false)
   const layoutBtn = useRef<HTMLButtonElement>(null)
-  const tmuxBtn = useRef<HTMLButtonElement>(null)
+  const loginBtn = useRef<HTMLButtonElement>(null)
+  const [loginMenu, setLoginMenu] = useState(false)
 
   const active = sessions.find(s => s.key === activeKey) ?? null
 
@@ -219,6 +397,29 @@ export default function TerminalPage() {
     setSessions(prev => prev.map(s => (s.key === key ? { ...s, ...fields } : s)))
   }, [])
 
+  // A connection that drops under a live session (network blip, API restart) is retried by itself, with a growing wait.
+  // The work is in tmux on the host, so reconnecting lands back in it. A shell that ended or a refusal is not retried.
+  const retries = useRef<Record<string, number>>({})
+  const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const stopRetry = (key: string) => { clearTimeout(timers.current[key]); delete timers.current[key]; delete retries.current[key] }
+  const onPaneState = (key: string, state: PaneState, detail?: string) => {
+    // A new connection may land in a different shell: the folder the old one reported no longer holds.
+    if (forgetsCwd(state)) delete cwds.current[key]
+    if (state === 'ready') { stopRetry(key); return patch(key, { state, detail }) }
+    if (state !== 'dropped') return patch(key, { state, detail })
+    const n = (retries.current[key] ?? 0) + 1
+    if (n > RECONNECT_MAX) { stopRetry(key); return patch(key, { state: 'closed', detail: 'The connection could not be restored. Press Reconnect to try again.' }) }
+    retries.current[key] = n
+    const wait = reconnectDelay(n)
+    patch(key, { state: 'dropped', detail: `Reconnecting in ${Math.round(wait / 1000)} s (try ${n} of ${RECONNECT_MAX})` })
+    clearTimeout(timers.current[key])
+    timers.current[key] = setTimeout(() => {
+      setSessions(prev => prev.map(x => (x.key === key ? { ...x, attempt: x.attempt + 1, attach: null } : x)))
+    }, wait)
+  }
+  const reconnectNow = (sess: Session) => { stopRetry(sess.key); patch(sess.key, { attempt: sess.attempt + 1, attach: null, hostKey: null }) }
+  useEffect(() => () => { Object.values(timers.current).forEach(clearTimeout) }, [])
+
   // Two panes on one host must not share a tmux session — tmux mirrors every
   // attached client and sizes to the smallest, so they would show the same
   // shell and fight over the window.
@@ -233,6 +434,9 @@ export default function TerminalPage() {
 
   const openSession = (host: TerminalHost, address: string, port: number, tmuxName?: string) => {
     const key = `${host.id}#${++tabSeq}`
+    updateMeta(m => touchRecent(m, host.id))
+    setDetailsId(null)
+    if (window.matchMedia('(max-width: 767px)').matches) setTreeOpen(false)
     setSessions(prev => [...prev, {
       key, tmux: tmuxName ?? nextTmuxName(host.id, prev), host, address, port,
       attempt: 1, state: 'connecting', attach: null,
@@ -262,12 +466,17 @@ export default function TerminalPage() {
   }
 
   const closeSession = (key: string) => {
+    stopRetry(key)
     setSessions(prev => {
       const next = prev.filter(s => s.key !== key)
       if (key === activeKey) setActiveKey(next.length ? next[next.length - 1].key : null)
       return next
     })
   }
+
+  // On a phone, opening a host shows its card (SSH app, Files) instead of a terminal.
+  const openOrCard = (h: TerminalHost) => { if (phone) { setDetailsId(h.id); setTreeOpen(false) } else open(h) }
+  openRef.current = openOrCard
 
   // -- Credentials & hosts ----------------------------------------------------
   const saveCredential = async (draft: CredentialDraft) => {
@@ -392,6 +601,13 @@ export default function TerminalPage() {
     setView(total > 2 ? 'grid' : 'cols')
   }
 
+  // Split: a second shell on the same host beside this one (its own tmux session, so the two do not mirror).
+  const splitActive = (sess: Session) => {
+    openSession(sess.host, sess.address, sess.port)
+    const total = sessions.length + 1
+    setView(total > 2 ? 'grid' : 'cols')
+  }
+
   // -- Layouts ----------------------------------------------------------------
   const saveLayout = async (name: string) => {
     setSavingLayout(false)
@@ -465,17 +681,64 @@ export default function TerminalPage() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPalette(v => !v)
+        return
+      }
+      const t = e.target as HTMLElement
+      const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable
+      if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        setTreeOpen(true)
+        setTimeout(() => searchRef.current?.focus(), 0)
+      }
+      if (e.key === 'Escape' && !typing) setDetailsId(null)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+        const target = sessionsRef.current[Number(e.key) - 1]
+        if (target) { e.preventDefault(); setActiveKey(target.key); setDetailsId(null) }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const sessionsRef = useRef<Session[]>([]); sessionsRef.current = sessions
   const openIds = new Set(sessions.map(s => s.host.id))
+  const detailsEntry = findEntry(sources, detailsId)
+  const detailsId2 = detailsEntry && detailsEntry.sourceId !== 'remote' ? detailsEntry.id : null
+  useEffect(() => {
+    if (!detailsId2) return
+    let live = true
+    fetch(`/api/terminal/host-settings/${encodeURIComponent(detailsId2)}`).then(r => r.json())
+      .then(r => { if (live && r.success) setHostSettings({ id: detailsId2, data: r.data }) }).catch(() => {})
+    return () => { live = false }
+  }, [detailsId2])
+  const saveHostSettings = async (id: string, data: HostSettings): Promise<string | null> => {
+    const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).then(r => r.json())
+    if (!res.success) return res.error ?? 'The settings could not be saved.'
+    setHostSettings({ id, data: res.data })
+    delete fileSettings.current[id]
+    return null
+  }
   const s = active ? STATE_STYLE[active.state] : null
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full">
+      {/* ---- Session tree --------------------------------------------------- */}
+      {treeOpen && (
+        <aside aria-label="Sessions"
+          className="absolute inset-y-0 left-0 z-20 flex w-full flex-shrink-0 flex-col border-r md:static md:z-auto md:w-[280px]"
+          style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)' }}>
+          <SessionTree
+            sources={sources} meta={meta} query={query} onQuery={setQuery} searchRef={searchRef}
+            selectedId={detailsId ?? active?.host.id ?? null}
+            openIds={openIds} loading={loading} error={sources.every(x => !x.entries.length) ? notice : null} onRetry={load}
+            onSelect={e => { setDetailsId(e.id); if (narrow) setTreeOpen(false) }}
+            onConnect={e => { const h = allHosts.find(x => x.id === e.id); if (h) openOrCard(h) }}
+            onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
+            onAddManual={() => setAddingHost(true)}
+          />
+        </aside>
+      )}
+
       {/* ---- Panes ---------------------------------------------------------- */}
       <section className="flex min-w-0 flex-1 flex-col">
         {/* Tab bar, once a pane is open: it is also where hosts are opened
@@ -484,6 +747,7 @@ export default function TerminalPage() {
         {sessions.length > 0 && (
         <div className="flex flex-shrink-0 items-stretch overflow-x-auto border-b"
           style={{ borderColor: 'var(--border-strong)', background: 'linear-gradient(180deg, var(--surface-hi), var(--ground-deep))', height: 40 }}>
+          <TreeToggle open={treeOpen} onClick={() => setTreeOpen(v => !v)} />
           {sessions.map(sess => {
               const isActive = sess.key === activeKey
               const st = STATE_STYLE[sess.state]
@@ -495,7 +759,8 @@ export default function TerminalPage() {
                     background:  isActive ? 'var(--surface)' : 'transparent',
                     boxShadow:   isActive ? `inset 0 -2px 0 ${ACCENT}, 0 0 14px -6px ${ACCENT}` : 'none',
                   }}>
-                  <button onClick={() => setActiveKey(sess.key)} className="flex items-center gap-2 py-2">
+                  <button onClick={() => { setActiveKey(sess.key); setDetailsId(null) }} onAuxClick={e => { if (e.button === 1) { e.preventDefault(); closeSession(sess.key) } }}
+                    title={`${sess.host.name}  (Alt+${sessions.indexOf(sess) + 1}, middle-click to close)`} className="flex items-center gap-2 py-2">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: st.dot }} />
                     <span className="sr-only">{st.label}</span>
                     <span className="font-mono text-[12px]" style={{ color: isActive ? ACCENT : 'var(--text-muted)' }}>
@@ -523,48 +788,87 @@ export default function TerminalPage() {
             </svg>
                       </button>
 
-          <div className="ml-auto flex flex-shrink-0 items-center px-3 font-mono text-[10px]" style={{ color: 'var(--text-faint)' }}>
+          {sessions.length > 1 && (
+            <button onClick={() => setBroadcast(v => !v)} aria-pressed={broadcast} disabled={narrow || view === 'tabs'}
+              title={narrow || view === 'tabs' ? 'Broadcast types into several panes at once: switch to side-by-side, rows or grid first' : 'Type into every pane on screen at once'}
+              className="ml-auto mr-2 flex flex-shrink-0 items-center gap-1.5 self-center rounded border px-2 py-0.5 font-mono text-[10.5px] disabled:opacity-40"
+              style={broadcast ? { borderColor: 'var(--warn)', color: 'var(--warn)', background: 'color-mix(in srgb, var(--warn) 10%, transparent)' } : { borderColor: 'var(--border-strong)', color: 'var(--text-dim)' }}>
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: broadcast ? 'var(--warn)' : 'var(--text-faint)' }} />Broadcast {broadcast ? 'on' : 'off'}
+            </button>
+          )}
+          <div className={`${sessions.length > 1 ? '' : 'ml-auto '}flex flex-shrink-0 items-center px-3 font-mono text-[10px]`} style={{ color: 'var(--text-faint)' }}>
             {loading ? 'loading…' : `${hosts.length} hosts · ${sessions.length} open`}
           </div>
         </div>
         )}
 
         {/* Header for the active pane */}
-        <header className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 sm:gap-3 sm:px-4"
+        <header className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 sm:gap-3 sm:px-4 2xl:flex-nowrap"
           style={{ minHeight: 52, borderColor: 'var(--border-strong)', background: 'linear-gradient(135deg, var(--surface), var(--surface-hi))' }}>
           {active && s ? (
             <>
-              <div className="min-w-0">
-                <div className="flex items-baseline gap-2">
-                  <span className="truncate font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>{active.host.name}</span>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--text-dimmer)' }}>
-                    {active.address}:{active.port}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 pt-0.5">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: s.dot }} />
-                  <span className="font-mono text-[11px]" style={{ color: s.color }}>{s.label}</span>
-                  {active.detail && <span className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>· {active.detail}</span>}
-                </div>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: s.dot }} title={s.label} />
+                <span className="max-w-[11rem] flex-shrink-0 truncate font-display text-[17px] font-semibold" style={{ color: 'var(--text-bright)' }}>{active.host.name}</span>
+                <span className="hidden truncate font-mono text-[11px] min-[1700px]:inline" style={{ color: 'var(--text-dimmer)' }}>{active.address}:{active.port}</span>
+                <span className="hidden flex-shrink-0 font-mono text-[11px] sm:inline" style={{ color: s.color }}>{s.label}</span>
+                {active.detail && <span className="hidden truncate text-[12px] min-[1700px]:inline" style={{ color: 'var(--text-dimmer)' }}>· {active.detail}</span>}
+                {active.attach?.persistent && (
+                  <span className="hidden flex-shrink-0 font-mono text-[11px] min-[1700px]:inline" style={{ color: ACCENT }} title="The shell runs in tmux on the host. Close this tab and it keeps running.">· tmux {active.attach.session}</span>
+                )}
               </div>
 
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {active.attach?.persistent && (
-                  <span className="rounded px-2 py-1 font-mono text-[10.5px]"
-                    style={{ background: 'color-mix(in srgb, var(--accent) 7%, transparent)', color: ACCENT, border: '1px solid color-mix(in srgb, var(--accent) 16%, transparent)' }}
-                    title="The shell runs in tmux on the host. Close this tab and it keeps running.">
-                    tmux · {active.attach.session}
-                  </span>
+              <div className="flex flex-shrink-0 items-center gap-1">
+                {active.host.source !== 'remote' && (
+                  <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} aria-label="Files" title="Files: browse, upload and download on this host" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><path d="M1.5 4.5v8a1 1 0 001 1h11a1 1 0 001-1v-6a1 1 0 00-1-1H8l-1.5-2h-4a1 1 0 00-1 1z" strokeLinejoin="round" /></svg>
+                  </button>
                 )}
-                {active.attach?.persistent && active.host.source !== 'remote' && (
-                  <div className="relative">
-                    <button ref={tmuxBtn} onClick={() => listTmux(active)}
-                      title="Sessions already running on this host. Opening one attaches it in its own pane, so tmux is never nested."
-                      className={styles.btn}>
-                      Sessions
-                    </button>
-                    {tmuxMenu?.key === active.key && (
-                      <PopPanel anchor={tmuxBtn} onClose={() => setTmuxMenu(null)} role="group" label="tmux sessions" className="w-72 rounded border p-1 shadow-lg"
+                <button onClick={() => setSidePanel(v => (v === 'snippets' ? null : 'snippets'))} aria-pressed={sidePanel === 'snippets'} aria-label="Snippets" title="Snippets: saved commands to send to this terminal" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                  style={sidePanel === 'snippets' ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><path d="M5 4L1.5 8 5 12M11 4l3.5 4L11 12M9.5 3l-3 10" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                <button onClick={() => splitActive(active)} aria-label="Split" title="Split: open a second shell on this host next to this one" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                  <ViewIcon mode="cols" />
+                </button>
+                <div className="relative">
+                  <button ref={loginBtn} onClick={() => setLoginMenu(v => !v)} aria-haspopup="menu" aria-expanded={loginMenu} aria-label="More" title="More: tmux sessions, login, host key" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13" cy="8" r="1.4" /></svg>
+                  </button>
+                  {loginMenu && (
+                    <PopPanel anchor={loginBtn} onClose={() => setLoginMenu(false)} role="menu" label="More" className="w-64 rounded border p-1 shadow-lg"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
+                      {active.attach?.persistent && active.host.source !== 'remote' && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); listTmux(active) }}
+                          title="Sessions already running on this host. Opening one attaches it in its own pane, so tmux is never nested."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>tmux sessions on this host…</button>
+                      )}
+                      {active.attach && !active.attach.persistent && active.host.source !== 'remote' && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); enablePersistence(active) }} disabled={enabling}
+                          title="This host has no tmux, so closing the pane ends the session. This installs it."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--warn)' }}>{enabling ? 'Installing tmux…' : 'Not persistent: install tmux…'}</button>
+                      )}
+                      {active.host.source !== 'remote' && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); void installHelper(active.host) }} disabled={installing}
+                          title="Puts hpx-open and hpx-get in ~/.local/bin for this login. No root. Audited."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--text)' }}>{installing ? 'Installing the file helper…' : 'Install file helper'}</button>
+                      )}
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); setSendHelp(true) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>How do I send a file to my screen?</button>
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); setCredentialFor(active.host) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Change login…</button>
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetCredential(active.host) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Forget the saved login…</button>
+                      {admin && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetHostKey(active) }}
+                          title="The next connect accepts whatever key answers, unchecked"
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--warn)' }}>Clear the pinned host key…</button>
+                      )}
+                    </PopPanel>
+                  )}
+                  {tmuxMenu?.key === active.key && (
+                      <PopPanel anchor={loginBtn} onClose={() => setTmuxMenu(null)} role="group" label="tmux sessions" className="w-72 rounded border p-1 shadow-lg"
                         style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
                         {tmuxMenu.loading && <div className="px-2 py-1.5 text-[13px]" style={{ color: 'var(--text-dim)' }}>reading sessions…</div>}
                         {tmuxMenu.error && <div className="px-2 py-1.5 text-[13px]" style={{ color: 'var(--warn-2)' }}>{tmuxMenu.error}</div>}
@@ -594,43 +898,16 @@ export default function TerminalPage() {
                           )
                         })}
                       </PopPanel>
-                    )}
-                  </div>
-                )}
-                {active.attach && !active.attach.persistent && active.host.source !== 'remote' && (
-                  <button
-                    onClick={() => enablePersistence(active)}
-                    disabled={enabling}
-                    title="This host has no tmux, so closing the pane ends the session. This installs it."
-                    className="rounded px-2.5 py-1 text-[12px] transition-colors hover:opacity-80 disabled:opacity-50"
-                    style={{ background: 'color-mix(in srgb, var(--warn) 7%, transparent)', color: 'var(--warn)', border: '1px solid color-mix(in srgb, var(--warn) 16%, transparent)' }}>
-                    {enabling ? 'installing tmux…' : 'not persistent — fix'}
-                  </button>
-                )}
-                {admin && (
-                  <button onClick={() => forgetHostKey(active)}
-                    title="Clear the pinned host key: the next connect accepts whatever key answers, unchecked"
-                    className={styles.btn}>
-                    Clear host key
-                  </button>
-                )}
-                <button onClick={() => forgetCredential(active.host)}
-                  className={styles.btn}>
-                  Forget login
-                </button>
-                <button onClick={() => setCredentialFor(active.host)}
-                  className={styles.btn}>
-                  Change login
-                </button>
-                <button onClick={() => patch(active.key, { attempt: active.attempt + 1, attach: null, hostKey: null })}
-                  className={`${styles.btn} ${styles.btnPri}`}>
-                  Reconnect
+                  )}
+                </div>
+                <button onClick={() => reconnectNow(active)} aria-label="Reconnect" title="Reconnect" className={`${styles.btn} ${styles.btnPri} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.7}><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2v3h-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
               </div>
             </>
           ) : (
             // With nothing open there is no tab strip (below), so this bar carries the one "open" control.
-            <button onClick={() => setPalette(true)} title="Open a terminal   (Ctrl/⌘ K)"
+            <><TreeToggle open={treeOpen} onClick={() => setTreeOpen(v => !v)} /><button onClick={() => setPalette(true)} title="Open a terminal   (Ctrl/⌘ K)"
               className="flex min-w-0 items-center gap-2 text-[14px] transition-colors hover:text-[var(--text)]"
               style={{ color: 'var(--text-dimmer)' }}>
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.8} className="flex-shrink-0">
@@ -638,71 +915,70 @@ export default function TerminalPage() {
               </svg>
               <span className="truncate">Open a terminal</span>
               <span className="hidden sm:inline" style={{ color: 'var(--text-faint)' }}>Ctrl / ⌘ K</span>
-            </button>
+            </button></>
           )}
 
-          <div className={`flex items-center gap-2 ${active ? '' : 'ml-auto'}`}>
-            {/* View. Every pane stays connected in all four; only `tabs` hides
-                the inactive ones. */}
+          <div className={`flex flex-shrink-0 items-center gap-1 ${active ? '' : 'ml-auto'}`}>
+                        <AppearanceMenu value={appearance} onChange={changeAppearance} />
             <div className="hidden rounded border md:flex" style={{ borderColor: 'var(--border-strong)' }}>
               {(['tabs', 'cols', 'rows', 'grid'] as ViewMode[]).map(m => (
-                <button key={m} onClick={() => setView(m)} title={VIEW_LABEL[m]}
+                <button key={m} onClick={() => setView(m)} title={`View: ${VIEW_LABEL[m]}`} aria-label={`View: ${VIEW_LABEL[m]}`}
                   className="flex h-7 w-7 items-center justify-center transition-colors first:rounded-l last:rounded-r hover:bg-hover"
                   style={view === m ? { background: 'color-mix(in srgb, var(--accent) 8%, transparent)', color: ACCENT } : { color: 'var(--text-dim)' }}>
                   <ViewIcon mode={m} />
                 </button>
               ))}
             </div>
-
             <div className="relative">
-              <button ref={layoutBtn} onClick={() => setLayoutMenu(v => !v)} aria-haspopup="true" aria-expanded={layoutMenu}
-                className={styles.btn} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                Layouts
-                <svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <path d="M3 6l5 5 5-5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+              <button ref={layoutBtn} onClick={() => setLayoutMenu(v => !v)} aria-haspopup="true" aria-expanded={layoutMenu} aria-label="Layouts" title="Layouts: save and restore an arrangement of panes" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="11" rx="1" /><path d="M6 2.5v11M6 8h8.5" /></svg>
               </button>
-
               {layoutMenu && (
-                <>
-                  <PopPanel anchor={layoutBtn} onClose={() => setLayoutMenu(false)} role="group" label="Layouts" className="w-60 rounded border shadow-2xl"
-                    style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
-                    {layouts.length === 0 && (
-                      <p className="px-3 py-3 text-[13px]" style={{ color: 'var(--text-dim)' }}>
-                        No saved layouts yet.
-                      </p>
-                    )}
-                    {layouts.map(l => (
-                      <div key={l.id} className="group flex items-center border-b last:border-b-0"
-                        style={{ borderColor: 'var(--border)' }}>
-                        <button onClick={() => applyLayout(l)} className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left">
-                          <span className="truncate font-mono text-[12px]" style={{ color: 'var(--text)' }}>{l.name}</span>
-                          <span className="font-mono text-[10px]" style={{ color: 'var(--text-dimmer)' }}>
-                            {l.panes.length} pane{l.panes.length === 1 ? '' : 's'} · {VIEW_LABEL[l.view] ?? l.view}
-                          </span>
-                        </button>
-                        <button onClick={() => deleteLayout(l.name)} title={`Delete "${l.name}"`}
-                          className="mr-2 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-hover group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                          style={{ color: 'var(--text-dim)' }}>
-                          <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={2}>
-                            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-                          </svg>
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      onClick={() => { setLayoutMenu(false); setSavingLayout(true) }}
-                      disabled={!sessions.length}
-                      className="w-full border-t px-3 py-2 text-left text-[13px] transition-colors hover:bg-hover disabled:opacity-40"
-                      style={{ borderColor: 'var(--border)', color: ACCENT }}>
-                      Save current arrangement…
+              <PopPanel anchor={layoutBtn} onClose={() => setLayoutMenu(false)} role="group" label="Layouts" className="w-60 rounded border shadow-2xl"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)' }}>
+                {layouts.length === 0 && (
+                  <p className="px-3 py-3 text-[13px]" style={{ color: 'var(--text-dim)' }}>
+                    No saved layouts yet.
+                  </p>
+                )}
+                {layouts.map(l => (
+                  <div key={l.id} className="group flex items-center border-b last:border-b-0"
+                    style={{ borderColor: 'var(--border)' }}>
+                    <button onClick={() => applyLayout(l)} className="flex min-w-0 flex-1 flex-col px-3 py-2 text-left">
+                      <span className="truncate font-mono text-[12px]" style={{ color: 'var(--text)' }}>{l.name}</span>
+                      <span className="font-mono text-[10px]" style={{ color: 'var(--text-dimmer)' }}>
+                        {l.panes.length} pane{l.panes.length === 1 ? '' : 's'} · {VIEW_LABEL[l.view] ?? l.view}
+                      </span>
                     </button>
-                  </PopPanel>
-                </>
+                    <button onClick={() => deleteLayout(l.name)} title={`Delete "${l.name}"`}
+                      className="mr-2 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-hover group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+                      style={{ color: 'var(--text-dim)' }}>
+                      <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={2}>
+                        <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  </div>
+                ))}
+                <button
+                  onClick={() => { setLayoutMenu(false); setSavingLayout(true) }}
+                  disabled={!sessions.length}
+                  className="w-full border-t px-3 py-2 text-left text-[13px] transition-colors hover:bg-hover disabled:opacity-40"
+                  style={{ borderColor: 'var(--border)', color: ACCENT }}>
+                  Save current arrangement…
+                </button>
+              </PopPanel>
               )}
             </div>
           </div>
         </header>
+
+        {active?.state === 'dropped' && (
+          <div role="status" className="flex flex-shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2 text-[13px]"
+            style={{ borderColor: BORDER, background: 'color-mix(in srgb, var(--warn) 8%, var(--surface))', color: 'var(--text-soft)' }}>
+            <span className="flex-1" style={{ minWidth: 200 }}>Connection lost. {active.detail}. Your work keeps running on the host.</span>
+            <button onClick={() => reconnectNow(active)} className={styles.btn}>Reconnect now</button>
+          </div>
+        )}
 
         {active?.attach?.hostKeyLearned && (
           <div className="flex-shrink-0 border-b px-4 py-2 text-[13px]"
@@ -741,10 +1017,18 @@ export default function TerminalPage() {
             <div
               key={sess.key}
               onClick={() => setActiveKey(sess.key)}
+              onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); if (paneDrag !== sess.key) setPaneDrag(sess.key) } }}
+              onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPaneDrag(null) }}
+              onDrop={e => {
+                if (!e.dataTransfer.types.includes('Files') || sess.host.source === 'remote') return
+                e.preventDefault(); setPaneDrag(null); setActiveKey(sess.key)
+                setIncoming({ id: Date.now(), picked: collectDropped(e.dataTransfer), dir: cwds.current[sess.key] })
+                setSidePanel('files')
+              }}
               className={(narrow || view === 'tabs') ? 'absolute inset-0 flex-col' : 'flex min-h-0 min-w-0 flex-col overflow-hidden'}
               style={{
                 display: (!narrow && view !== 'tabs') || sess.key === activeKey ? 'flex' : 'none',
-                outline: !narrow && view !== 'tabs' && sess.key === activeKey ? `1px solid ${alpha(ACCENT, 25)}` : 'none',
+                outline: broadcast && !narrow && view !== 'tabs' ? '2px solid var(--warn)' : paneDrag === sess.key ? `2px dashed ${ACCENT}` : !narrow && view !== 'tabs' && sess.key === activeKey ? `1px solid ${alpha(ACCENT, 25)}` : 'none',
                 outlineOffset: -1,
               }}
             >
@@ -772,7 +1056,17 @@ export default function TerminalPage() {
                 session={sess.tmux}
                 tmux={sess.host.tmux !== false}
                 attempt={sess.attempt}
-                onState={(state, detail) => patch(sess.key, { state, detail })}
+                onState={(state, detail) => onPaneState(sess.key, state, detail)}
+                appearance={appearance}
+                onAppearance={changeAppearance}
+                focused={sess.key === activeKey && !detailsEntry}
+                onCwd={p => { cwds.current[sess.key] = p }}
+                onInput={d => {
+                  if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey && broadcastable(d)) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(d, false, true)
+                  return d
+                }}
+                onFileOffer={(k, data) => { void handleOffer(sess, k, data) }}
+                registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
                 overlay={sess.hostKey ? (
@@ -787,7 +1081,31 @@ export default function TerminalPage() {
             </div>
           ))}
 
-          {!sessions.length && (
+          {detailsEntry && (
+            <SessionDetails
+              entry={detailsEntry} meta={meta} isOpen={openIds.has(detailsEntry.id)}
+              sourceLabel={sources.find(x => x.id === detailsEntry.sourceId)?.label ?? ''}
+              settings={hostSettings?.id === detailsEntry.id ? hostSettings.data : null}
+              canEditSettings={admin}
+              others={sources.filter(x => x.id !== 'remote').flatMap(x => x.entries).filter(x => x.id !== detailsEntry.id && x.kind !== 'node')}
+              onSaveSettings={saveHostSettings}
+              folders={[...new Set(Object.values(meta.folders))].sort()}
+              onAction={(e, a) => { sources.find(x => x.id === e.sourceId)?.open(e, a) }}
+              phoneCard={phone ? (() => {
+                const hs = hostSettings?.id === detailsEntry.id ? hostSettings.data : null
+                const jump = hs?.jump ? findEntry(sources, hs.jump)?.name ?? hs.jump : undefined
+                return <PhoneHostCard address={detailsEntry.address} port={hs?.port ?? detailsEntry.port} user={hs?.username} jumpName={jump}
+                  onFiles={detailsEntry.sourceId !== 'remote' ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined} />
+              })() : undefined}
+              onFolder={(id, f) => updateMeta(m => setFolder(m, id, f))}
+              onTags={(id, t) => updateMeta(m => setTags(m, id, t))}
+              onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
+              onRemove={detailsEntry.sourceId === 'manual' && admin ? e => { const h = allHosts.find(x => x.id === e.id); if (h) { setDetailsId(null); void removeHost(h) } } : undefined}
+              onClose={() => setDetailsId(null)}
+            />
+          )}
+
+          {!sessions.length && !detailsEntry && (
             <div className="absolute inset-0 flex items-center justify-center">
               <div className="max-w-sm px-6 text-center">
                 <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-xl border"
@@ -813,8 +1131,37 @@ export default function TerminalPage() {
               </div>
             </div>
           )}
+          {!phone && <OfferCards offers={offers} onOpen={o => openOffer(o)} onSave={saveOffer} onIgnore={dropOffer} />}
+          {!phone && active && !detailsEntry && !offers.length && <SendFileTip onHelp={() => setSendHelp(true)} />}
+          {toast && <div role="status" className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-md border px-3 py-2 font-mono text-[12.5px] shadow-lg" style={{ borderColor: 'var(--accent)', background: 'var(--surface)', color: 'var(--text-bright)' }}>{toast}</div>}
         </div>
       </section>
+
+      {/* ---- Files (SFTP) ---------------------------------------------------- */}
+      {filesOpen && active && active.host.source !== 'remote' && !detailsEntry && (
+        <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
+          <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
+            onView={(path, name, size) => viewFile(active.host.id, path, name, size)} incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
+            onClose={() => setFilesOpen(false)} />
+        </div>
+      )}
+
+      {/* Phones: Files without a terminal, over the whole page. */}
+      {phone && phoneFiles && (
+        <div className="fixed inset-0 z-40 flex" style={{ background: 'var(--ground)' }}>
+          <FilesPanel key={phoneFiles.id} hostId={phoneFiles.id} hostName={phoneFiles.name} onView={(path, name, size) => viewFile(phoneFiles.id, path, name, size)}
+            initialPath={filePaths.current[phoneFiles.id]} onPath={p => { filePaths.current[phoneFiles.id] = p }} onClose={() => setPhoneFiles(null)} />
+        </div>
+      )}
+      {viewer && <FileViewer target={viewer.target} viewMaxMB={viewer.maxMB} onClose={() => setViewer(null)} />}
+      {sendHelp && <SendFileHelp onClose={() => setSendHelp(false)} hostName={active?.host.name} installing={installing}
+        onInstall={active && active.host.source !== 'remote' ? () => void installHelper(active.host) : undefined} />}
+
+      {sidePanel === 'snippets' && !detailsEntry && (
+        <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
+          <SnippetsPanel target={active ? { name: active.host.name, send: (t, e) => sends.current[active.key]?.(t, e) } : null} onClose={() => setSidePanel(null)} />
+        </div>
+      )}
 
       {credentialFor && (
         <ConnectDialog
@@ -837,7 +1184,7 @@ export default function TerminalPage() {
           openIds={openIds}
           activeHostId={active?.host.id ?? null}
           loading={loading}
-          onOpen={open}
+          onOpen={openOrCard}
           onRemove={removeHost}
           onAddManual={() => setAddingHost(true)}
           onClose={() => setPalette(false)}

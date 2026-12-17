@@ -20,12 +20,16 @@ import {
 import { remoteDeckClusters, forgetDeckList } from '../lib/clusters/deck'
 import { PLUGINS }    from '../plugins'
 import { getSettings } from '../lib/plugin-host'
-import { ipFromLxcNet, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
+import { ipFromLxcNet, isHostAddress, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { verifyForPane, trustVerdict, hostKeyCheckDeps, HostKeyCheckRefusal } from '../lib/terminal-hostkey'
 import { auditOrThrow } from '../lib/audit'
 import { isTokenContext } from '../lib/auth'
 import { sendFailure } from '../lib/failure'
 import { machineId } from '../lib/guest-id'
+import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta, loadSnippets, saveSnippets, normaliseSnippets } from '../lib/terminal-session-meta'
+import { loadHostSettings, saveHostSettings, normaliseHostSettings, startupFingerprint } from '../lib/terminal-host-settings'
+import { terminalIdKind } from '../lib/terminal-targets'
+import { closeAllSftp } from '../lib/sftp-session'
 
 
 export interface TerminalHost {
@@ -202,6 +206,9 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       if (!password && !privateKey) {
         return reply.status(400).send({ success: false, error: 'Enter a password or paste a private key' })
       }
+      if (address && !isHostAddress(String(address).trim())) {
+        return reply.status(400).send({ success: false, error: 'The address must be an IPv4 or IPv6 address or a host name' })
+      }
 
       const cred: TerminalCredential = {
         username: username.trim(),
@@ -211,8 +218,10 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
 
       try {
         await saveCredential(req.params.id, cred)
-        if (address) await saveHostAddress(req.params.id, address)
+        if (address) await saveHostAddress(req.params.id, String(address).trim())
         if (alsoShared) await saveCredential(SHARED_CREDENTIAL_ID, cred)
+        // Held file connections signed in with the old login: closed, so the next use signs in with this one.
+        closeAllSftp()
         fastify.log.info({ host: req.params.id, shared: !!alsoShared }, '[terminal] credential saved')
         return { success: true }
       } catch (e: any) {
@@ -226,6 +235,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
     try {
       await removeCredential(req.params.id)
+      closeAllSftp()
       return { success: true }
     } catch (e: any) {
       return sendFailure(reply.request, reply, e)
@@ -242,6 +252,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
 
       if (!name)    return reply.status(400).send({ success: false, error: 'A name is required' })
       if (!address) return reply.status(400).send({ success: false, error: 'An address is required' })
+      if (!isHostAddress(address)) return reply.status(400).send({ success: false, error: 'The address must be an IPv4 or IPv6 address or a host name' })
 
       try {
         const host = await saveManualHost({ name, address, port })
@@ -257,6 +268,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       await removeManualHost(req.params.id)
       await removeCredential(req.params.id)
+      closeAllSftp()
       return { success: true }
     } catch (e: any) {
       return sendFailure(reply.request, reply, e)
@@ -367,6 +379,66 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     },
   )
 
+  // -- Saved sessions: favourites, recent, folders, tags -----------------------
+  // The session tree's bookkeeping, one document per person. It names hosts by id only; no login passes through it.
+  fastify.get('/session-meta', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
+    try {
+      return { success: true, data: await loadSessionMeta(String(req.session?.email ?? '')) }
+    } catch (e: any) {
+      return sendFailure(reply.request, reply, e)
+    }
+  })
+
+  fastify.put<{ Body: unknown }>('/session-meta', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
+    try {
+      const meta = normaliseSessionMeta(req.body)
+      await saveSessionMeta(String(req.session?.email ?? ''), meta)
+      return { success: true, data: meta }
+    } catch (e: any) {
+      return sendFailure(reply.request, reply, e)
+    }
+  })
+
+  // -- Snippets: a person's saved commands -------------------------------------------------------------------------
+  fastify.get('/snippets', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
+    try { return { success: true, data: await loadSnippets(String(req.session?.email ?? '')) } }
+    catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  fastify.put<{ Body: unknown }>('/snippets', async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'These are a person\'s own; an API token has none.' })
+    try {
+      const list = normaliseSnippets((req.body as any)?.snippets)
+      await saveSnippets(String(req.session?.email ?? ''), list)
+      return { success: true, data: list }
+    } catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  // -- Per-host settings: user, port, borrowed key, jump host, startup command --------------------------------------
+  // Read by operators (the details pane shows them), changed by admins only and audited: they decide where and how a
+  // saved login is used. No secret is stored here.
+  fastify.get<{ Params: { id: string } }>('/host-settings/:id', async (req, reply) => {
+    if (!terminalIdKind(req.params.id)) return reply.status(404).send({ success: false, error: 'No such host.' })
+    try { return { success: true, data: await loadHostSettings(req.params.id) } }
+    catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  fastify.put<{ Params: { id: string }; Body: unknown }>('/host-settings/:id', async (req, reply) => {
+    const id = req.params.id
+    if (!terminalIdKind(id)) return reply.status(404).send({ success: false, error: 'No such host.' })
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot change host settings.' })
+    try {
+      const settings = normaliseHostSettings(req.body, id)
+      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), username: settings.username, port: settings.port, keyFrom: settings.keyFrom, jump: settings.jump, fileOffers: settings.fileOffers, unknownFiles: settings.unknownFiles, viewMaxMB: settings.viewMaxMB, charset: settings.charset, ...startupFingerprint(settings.startup) })
+      await saveHostSettings(id, settings)
+      closeAllSftp()
+      return { success: true, data: settings }
+    } catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
   // -- Saved layouts ----------------------------------------------------------
   // A layout is a named set of panes plus how they are arranged. Stored server
   // side rather than in the browser so the same arrangement is there from any
@@ -438,6 +510,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       await auditOrThrow('host_key.clear', `host:${req.params.host}`, { ...auditBy(req.session ? actorOf(req) : null) })
       await forgetHostKey(req.params.host)
+      closeAllSftp()
       fastify.log.warn({ host: req.params.host }, '[terminal] pinned host key cleared')
       return { success: true }
     } catch (e: any) {
@@ -481,6 +554,8 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const body = req.body ?? {}
       const data = await trustVerdict(req.params.id, target, { verdictId: String(body.verdictId ?? ''), confirmed: body.confirmed === true, phrase: typeof body.phrase === 'string' ? body.phrase : undefined }, hostKeyCheckDeps())
+      // A held file connection was made against the old pin: closed, so the next use checks the new one.
+      closeAllSftp()
       fastify.log.warn({ host: target.host, port: target.port, state: data.state }, '[terminal] host key re-pinned')
       return { success: true, data }
     } catch (e: any) { return refusal(reply, e) }

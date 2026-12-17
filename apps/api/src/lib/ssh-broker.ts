@@ -13,7 +13,7 @@
 // =============================================================================
 
 import { Client } from 'ssh2'
-import type { ClientChannel, ConnectConfig } from 'ssh2'
+import type { ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2'
 import { createHash } from 'crypto'
 import { getCredential, setCredential, deleteCredential, listCredentialKeys } from './credentials'
 import type { PinEvidence, PinSource } from './hostkey-pins'
@@ -50,10 +50,14 @@ export interface TerminalCredential {
 }
 
 export interface ConnectResult {
+  /** Present only for an `sftp` connect. */
+  sftp?:          SFTPWrapper
   channel:        ClientChannel
   client:         Client
   /** true when tmux was found and the session persists across disconnects. */
   persistent:     boolean
+  /** true when this connect started a new shell: a plain shell, or a tmux session that did not exist yet. false when it reattached to a running tmux session. */
+  created:        boolean
   /** The tmux session actually attached to, when persistent. */
   session:        string
   /** true when this connect learned the host key rather than matching a pinned one. */
@@ -171,6 +175,14 @@ export function keyTypeOf(key: Buffer): string {
 }
 
 /** A pinned key that differs from the one offered. The Deck turns this into a check with Proxmox. */
+/** A failure on the jump host, not the target: its key changed, its login was refused, or it could not be reached. */
+export class JumpError extends Error {
+  constructor(readonly inner: Error, readonly host: string, readonly port: number) {
+    super(`Jump host ${host}:${port}: ${inner.message}`)
+    this.name = 'JumpError'
+  }
+}
+
 export class HostKeyChangedError extends Error {
   constructor(readonly host: string, readonly port: number, readonly pinned: string, readonly offered: string, readonly offeredType: string) {
     super(
@@ -207,6 +219,10 @@ export interface ConnectOptions {
    * (the error reaches the caller). A remote server's pins are kept per server and only confirmed ones count.
    */
   strictPin?: (fingerprint: string) => Promise<void>
+  /** Open an SFTP subsystem instead of a shell: same login, same host key pin, no pty. The result has `sftp`, not a usable `channel`. */
+  sftp?: boolean
+  /** Reach the host through this one (a bastion): its own saved login and pinned key. One hop only. */
+  jump?: { host: string; port: number; cred: TerminalCredential }
 }
 
 /**
@@ -227,11 +243,13 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
     let fingerprint    = ''
     let hostKeyLearned = false
     let settled        = false
+    let hop: Client | null = null
 
     const fail = (err: Error) => {
       if (settled) return
       settled = true
       try { client.end() } catch { /* already gone */ }
+      try { hop?.end() } catch { /* already gone */ }
       reject(err)
     }
 
@@ -239,14 +257,22 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
     client.on('close', () => { if (!settled) fail(new Error('Connection closed before a shell opened')) })
 
     client.on('ready', () => {
+      if (opts.sftp) {
+        client.sftp((err, sftp) => {
+          if (err) return fail(err)
+          settled = true
+          resolve({ channel: undefined as unknown as ClientChannel, sftp, client, persistent: false, created: true, session: '', hostKeyLearned, fingerprint })
+        })
+        return
+      }
       // tmux is what makes a pane survive a closed browser. Probe rather than
       // assume — plenty of containers ship without it, and a missing binary
       // must degrade to a plain shell, not to a hang.
-      const openShell = (persistent: boolean) => {
+      const openShell = (persistent: boolean, existing = false) => {
         const done = (err: Error | undefined, channel: ClientChannel) => {
           if (err) return fail(err)
           settled = true
-          resolve({ channel, client, persistent, session: tmuxName, hostKeyLearned, fingerprint })
+          resolve({ channel, client, persistent, created: !(persistent && existing), session: tmuxName, hostKeyLearned, fingerprint })
         }
 
         const pty = { term: 'xterm-256color', cols, rows }
@@ -267,15 +293,44 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
       // over: a shell prints "not found" to stdout on some systems, and an
       // appliance CLI answers an unknown command with a syntax error. Require a
       // zero exit AND something that looks like a path to a binary named tmux.
-      client.exec('command -v tmux', (err, probe) => {
+      // The same probe says whether the named session is already running, so the caller knows if this attach created it.
+      client.exec(`command -v tmux && { tmux has-session -t ${tmuxName} 2>/dev/null && echo hpx-existing-session; true; }`, (err, probe) => {
         if (err) return openShell(false)
         let out = ''
         let exitCode: number | null = null
         probe.on('data', (d: Buffer) => { out += d.toString() })
         probe.on('exit', (code: number) => { exitCode = code })
-        probe.on('close', () => openShell(exitCode === 0 && /^\/\S*\/tmux\s*$/m.test(out)))
+        probe.on('close', () => openShell(exitCode === 0 && /^\/\S*\/tmux\s*$/m.test(out), /^hpx-existing-session\s*$/m.test(out)))
       })
     })
+
+    // Checks a host's key against its pin, learning it on first sight. Used for the target and for a jump host.
+    const verifier = (h: string, pt: number, pinK: string, onFp: (fp: string) => void, onLearned: () => void,
+      strict?: (fingerprint: string) => Promise<void>, failer: (e: Error) => void = fail) => (key: Buffer, verified: (ok: boolean) => void) => {
+      const fp = fingerprintOf(key)
+      onFp(fp)
+      if (strict) {
+        strict(fp).then(() => verified(true)).catch(e => { failer(e as Error); verified(false) })
+        return
+      }
+      getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinK)
+        .then(async pinned => {
+          if (!pinned) {
+            // Learned on first connection. The Terminal shows it, but nobody has accepted it, so it is NOT a
+            // confirmed pin: requirePin callers refuse it until an admin confirms it (Setup checklist).
+            await setCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinK, fp, false)
+            await setCredential(CREDENTIAL_CATEGORY, 'hostkey-source', pinK, 'terminal-auto', false)
+            onLearned()
+            return verified(true)
+          }
+          if (pinned !== fp) {
+            failer(new HostKeyChangedError(h, pt, pinned, fp, keyTypeOf(key)))
+            return verified(false)
+          }
+          verified(true)
+        })
+        .catch(e => { failer(e as Error); verified(false) })
+    }
 
     const config: ConnectConfig = {
       host,
@@ -283,30 +338,7 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
       username:         cred.username,
       readyTimeout:     15_000,
       keepaliveInterval: 20_000,
-      hostVerifier: (key: Buffer, verified: (ok: boolean) => void) => {
-        fingerprint = fingerprintOf(key)
-        if (opts.strictPin) {
-          opts.strictPin(fingerprint).then(() => verified(true)).catch(e => { fail(e as Error); verified(false) })
-          return
-        }
-        getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinKey)
-          .then(async pinned => {
-            if (!pinned) {
-              // Learned on first connection. The Terminal shows it, but nobody has accepted it, so it is NOT a
-              // confirmed pin: requirePin callers refuse it until an admin confirms it (Setup checklist).
-              await setCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, pinKey, fingerprint, false)
-              await setCredential(CREDENTIAL_CATEGORY, 'hostkey-source', pinKey, 'terminal-auto', false)
-              hostKeyLearned = true
-              return verified(true)
-            }
-            if (pinned !== fingerprint) {
-              fail(new HostKeyChangedError(host, port, pinned, fingerprint, keyTypeOf(key)))
-              return verified(false)
-            }
-            verified(true)
-          })
-          .catch(e => { fail(e as Error); verified(false) })
-      },
+      hostVerifier: verifier(host, port, pinKey, fp => { fingerprint = fp }, () => { hostKeyLearned = true }, opts.strictPin),
     }
 
     if (cred.privateKey) {
@@ -318,6 +350,31 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
       return fail(new Error('Credential has neither a password nor a private key'))
     }
 
+    if (opts.jump) {
+      // One hop: sign in to the jump host first (its own login and pin), then open the target through it.
+      const j = opts.jump
+      const h = new Client()
+      hop = h
+      const failHop = (e: Error) => fail(e instanceof JumpError ? e : new JumpError(e, j.host, j.port))
+      const jumpConfig: ConnectConfig = {
+        host: j.host, port: j.port, username: j.cred.username, readyTimeout: 15_000, keepaliveInterval: 20_000,
+        hostVerifier: verifier(j.host, j.port, credentialId(`${j.host}:${j.port}`), () => {}, () => {}, undefined, failHop),
+      }
+      if (j.cred.privateKey) { jumpConfig.privateKey = j.cred.privateKey; if (j.cred.passphrase) jumpConfig.passphrase = j.cred.passphrase }
+      else if (j.cred.password) jumpConfig.password = j.cred.password
+      else return fail(new Error('The jump host login has neither a password nor a private key'))
+      h.on('error', err => failHop(err as Error))
+      client.on('close', () => { try { h.end() } catch { /* already gone */ } })
+      h.on('ready', () => {
+        h.forwardOut('127.0.0.1', 0, host, port, (err, stream) => {
+          if (err) return fail(err)
+          config.sock = stream
+          try { client.connect(config) } catch (e: any) { fail(e) }
+        })
+      })
+      try { h.connect(jumpConfig) } catch (e: any) { fail(e) }
+      return
+    }
     try { client.connect(config) }
     catch (e: any) { fail(e) }
   })
