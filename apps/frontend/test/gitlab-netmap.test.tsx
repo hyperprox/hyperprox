@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { boundLabel, hubCaption, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import { TOP_CLEAR, nodeReach, boundLabel, hubCaption, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
 import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
 import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
 
@@ -217,5 +217,39 @@ test('the core caption and the divider label never sit on a link, whatever the m
     }
     assert.equal(!!bl, withRemote, where)
     if (bl) { assert.ok(bl.box.x >= 0 && bl.box.y >= 0 && bl.box.x + bl.box.w <= L.vb[0] && bl.box.y + bl.box.h <= L.vb[1], `divider label inside the map: ${where}`) }
+  }
+})
+
+// ── The owner's layout: one 12-core node on top with 4 ports and a job, two 4-core nodes left and bottom, one remote on the right.
+const ownerMap = (): Overview => {
+  const g = (vmid: number, cores: number): GuestFacts => ({ vmid, name: `ci-${vmid}`, kind: 'lxc', cores, memMb: 8192, gpu: false })
+  const big = runner(1, { slots: 4, running: 1, jobs: [rj(11, { name: 'test-api 4/4' })], guest: g(101, 12), cpu: 0 })
+  return mk([
+    home([tile('node-b', [runner(2, { guest: g(102, 4) })]), tile('node-c', [runner(3, { guest: g(103, 4) })]), tile('node-a', [big])]),
+    cabin([tile('lab-1', [runner(9, { guest: g(201, 4), remote: { id: 'cabin', name: 'Remote Lab' } })], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' })])], [], { hero: { running: 1, slots: 10, queueByProject: [], runners: 4, queue: 4, waitingForTag: 0, medianWaitSec: null, failures24h: 0, jobs24h: 0, stuck: 0, busiest: null } })
+}
+
+test('legend margin: the highest ring, with its halo and ports, keeps TOP_CLEAR below the legend, wide and narrow', () => {
+  for (const [name, o] of [['owner', ownerMap()], ['home only', mk([home([tile('node-a', [runner(1, { guest: { vmid: 1, name: 'g', kind: 'lxc', cores: 12, memMb: 1, gpu: false } })]), tile('node-b', [runner(2)]), tile('node-c', [runner(3)])])])]] as const) {
+    for (const narrow of [false, true]) {
+      const nodes = placeNodes(o), L = layout(nodes, narrow)
+      for (const n of nodes) { const P = L.pos.get(n.key)!; assert.ok(P.y - nodeReach(n) * P.k >= TOP_CLEAR - 0.5, `${name} ${narrow ? 'narrow' : 'wide'} ${n.key} reaches ${Math.round(P.y - nodeReach(n) * P.k)}`) }
+      assert.ok(L.home[1] >= 0 && L.vb[1] > L.home[1] + L.home[3], 'the zone stays inside the map')
+    }
+  }
+})
+
+test('node text: the name and both figure lines are stacked with a gap, centred as one block, at every ring size', () => {
+  const html = (cores: number, label: string) => {
+    const g = (c: number): GuestFacts => ({ vmid: 1, name: 'g', kind: 'lxc', cores: c, memMb: 1, gpu: false })
+    return renderToStaticMarkup(<NetMap o={mk([home([tile(label, [runner(1, { guest: g(cores) })])])])} clock={{ recvAt: 0, now: 0 }} canFix act={async () => {}} onDeploy={() => {}} onOpen={() => {}} />)
+  }
+  for (const cores of [2, 4, 8, 12, 16, 32]) for (const label of ['node-a', 'titan', 'a-rather-long-node-name']) {
+    const h = html(cores, label), ys = [...h.matchAll(/<text[^>]*?\sy="(-?[\d.]+)"[^>]*?data-(?:name-line|stat)/g)].map(m => Number(m[1])), size = [...h.matchAll(/data-name-line/g)].length
+    const fs = [...h.matchAll(/<text[^>]*?font-size:([\d.]+)px[^>]*?data-name-line/g)].map(m => Number(m[1]))
+    assert.ok(ys.length >= 3 && size >= 1, `${cores}/${label}: lines found`)
+    const boxes = ys.map((y, i) => (i < size ? { top: y - fs[i] * 0.8, bottom: y + fs[i] * 0.2 } : { top: y - 8, bottom: y + 2 }))
+    for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].top >= boxes[i - 1].bottom + 1, `${cores}/${label}: line ${i} sits on line ${i - 1}`)
+    assert.ok(Math.abs((boxes[0].top + boxes[boxes.length - 1].bottom) / 2) <= 6, `${cores}/${label}: block centred`)
   }
 })

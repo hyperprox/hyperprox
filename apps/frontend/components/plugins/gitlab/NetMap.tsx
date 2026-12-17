@@ -9,10 +9,10 @@
 //  with a tick or a cross. Nothing changes, nothing moves (apart from the slow ambient orbit of the queue pips).
 // =============================================================================
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import s from './netmap.module.css'
 import { busyWord, duration, fixState, jobProgress, liveElapsed, pct, runnerWord, type Overview, type Runner, type RunnerJob } from './logic'
-import { abbrevJob, assignPorts, boundLabel, chord, diffRuns, fitName, hubCaption, labelWidth, jobAsks, labelWords, layout, linkSegs, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
+import { STATS_H, abbrevJob, assignPorts, boundLabel, chord, diffRuns, fitName, hubCaption, labelWidth, jobAsks, labelWords, layout, linkSegs, nodeRadius, nodeStats, placeLabels, placeNodes, portLabelCands, portSpot, queueView, recentFinished, runnerWarnings, snapshotOf, type Box, type LabelReq, type NetNode, type PacketEvent, type Shape, type Snapshot } from './netmap'
 
 type Doer = (body: Record<string, unknown>) => Promise<void>
 interface Packet { id: number; name: string; kind: 'out' | 'back'; ok: boolean; d: string; ms: number; pulse: boolean }
@@ -22,16 +22,41 @@ type Sel = { kind: 'node'; key: string } | { kind: 'queue' } | null
 const PACKET_MS = 1700
 const LH = 15 // a label pill's height
 const MAX_PIPS = 8
-/** One line of a node's name. The estimate in fitName assumes a face; if the real one is wider, the line is measured and shrunk until it sits inside the circle. */
-function FitLine({ y, size, room, text }: { y: number; size: number; room: number; text: string }) {
-  const ref = useRef<SVGTextElement>(null)
-  const [k, setK] = useState(1)
-  useEffect(() => {
-    const el = ref.current; if (!el) return
-    const fit = () => { setK(1); requestAnimationFrame(() => { const w = el.getComputedTextLength?.() ?? 0; if (w > room && w > 0) setK(Math.max(0.5, room / w)) }) }
-    fit(); void document.fonts?.ready.then(fit)
-  }, [text, size, room])
-  return <text ref={ref} y={y} className={s.nm} style={{ fontSize: size * k }} data-name-line>{text}</text>
+/**
+ * The text inside a node: its name (one or two lines) and the two figure lines, laid out as ONE block from the heights the browser
+ * really gives them (so a bigger ring, a wider face or a larger minimum font size cannot push one line onto another) and centred
+ * on the ring. A name line wider than the room at its height is shrunk until it fits. Without a browser's text metrics (tests) the
+ * estimates in fitName and STATS_H are used.
+ */
+const GAP = 4
+function NodeText({ label, r, stats, col }: { label: string; r: number; stats: [string, string]; col: string }) {
+  const f = fitName(label, r), lh = f.size + 3, estBlock = f.lines.length * lh + STATS_H
+  const refs = useRef<Array<SVGTextElement | null>>([])
+  const [fit, setFit] = useState<{ ys: number[]; ks: number[] } | null>(null)
+  useLayoutEffect(() => {
+    const els = refs.current.slice(0, f.lines.length + 2)
+    const measure = () => {
+      if (els.some(e => !e || typeof e.getBBox !== 'function')) return
+      els.forEach((e, i) => { e!.style.fontSize = ''; if (i < f.lines.length) e!.style.fontSize = `${f.size}px` })
+      const bb = els.map(e => e!.getBBox())
+      if (bb.some(b => !(b.height > 0))) return
+      const ks = bb.map((b, i) => (i < f.lines.length && b.width > 0 ? Math.min(1, Math.max(0.5, (chord(r, estBlock, lh, i)) / b.width)) : 1))
+      const hs = bb.map((b, i) => b.height * ks[i]), total = hs.reduce((t, h) => t + h, 0) + GAP * (bb.length - 1)
+      let y = -total / 2
+      const ys = bb.map((b, i) => { const base = y - b.y * ks[i]; y += hs[i] + GAP; return base })
+      els.forEach((e, i) => { if (i < f.lines.length) e!.style.fontSize = `${f.size * ks[i]}px` })
+      setFit({ ys, ks })
+    }
+    measure(); void document.fonts?.ready.then(measure)
+  }, [label, r, f.size, f.lines.length, estBlock, lh])
+  const top = -estBlock / 2, est = [...f.lines.map((_, i) => top + (i + 1) * lh - 3), top + f.lines.length * lh + 11, top + f.lines.length * lh + 23]
+  const y = (i: number) => fit?.ys[i] ?? est[i], k = (i: number) => fit?.ks[i] ?? 1
+  const n = f.lines.length
+  return <>
+    {f.lines.map((l, i) => <text key={i} ref={e => { refs.current[i] = e }} y={y(i)} className={s.nm} style={{ fontSize: f.size * k(i) }} data-name-line>{l}</text>)}
+    <text ref={e => { refs.current[n] = e }} y={y(n)} className={s.nc} style={{ fill: col }} data-stat="runner">{stats[0]}</text>
+    <text ref={e => { refs.current[n + 1] = e }} y={y(n + 1)} className={`${s.nc} ${s.sec}`} data-stat="node">{stats[1]}</text>
+  </>
 }
 /** A label on a dark pill with a dark halo, so no link or dash ever shows through the letters. */
 function Lbl({ b, text, tip, cls }: { b: Box; text: string; tip: string; cls?: string }) {
@@ -233,14 +258,7 @@ export function NetMap({ o, clock, canFix, act, onDeploy, onOpen }: { o: Overvie
                 <circle r={r + 7} className={s.track} />
                 <circle r={r + 7} className={s.ring} style={{ stroke: col }} pathLength={100} strokeDasharray={`${Math.max(0, Math.min(100, (own ?? 0) * 100)) * 0.995} 100`} data-ring={own === null ? '' : Math.round(own * 100)} />
                 <circle r={r} className={s.body} style={{ stroke: n.zone === 'elsewhere' ? '#56697c' : col, strokeDasharray: n.zone === 'elsewhere' ? '5 5' : undefined }} />
-                {(() => {
-                  const f = fitName(n.label, r), lh = f.size + 3, block = f.lines.length * lh + 25, top = -block / 2, st = nodeStats(n)
-                  return <>
-                    {f.lines.map((l, i) => <FitLine key={i} y={top + (i + 1) * lh - 3} size={f.size} room={chord(r, block, lh, i)} text={l} />)}
-                    <text y={top + f.lines.length * lh + 9} className={s.nc} style={{ fill: col }} data-stat="runner">{st[0]}</text>
-                    <text y={top + f.lines.length * lh + 21} className={`${s.nc} ${s.sec}`} data-stat="node">{st[1]}</text>
-                  </>
-                })()}
+                <NodeText label={n.label} r={r} stats={nodeStats(n)} col={col} />
                 {allPaused && <text y={-r - 30} className={s.paused}>PAUSED</text>}
                 {Array.from({ length: shownPorts }, (_, i) => {
                   const sp = g.spot(i), j = byPort.get(i), run = j ? jobProgress(liveElapsed(j.elapsedSec, clock.recvAt, clock.now), j.typicalSec) : null

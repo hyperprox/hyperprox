@@ -169,7 +169,7 @@ export const coreRadius = (cores: number | null): number => (cores === null ? 44
 
 export interface NameFit { lines: string[]; size: number; fits: boolean }
 const CHAR = 0.52 // width of one capital in the name face, in em, letter spacing included
-const STATS_H = 25 // the two figure lines under the name
+export const STATS_H = 27 // the two figure lines under the name
 /** Split a name into two balanced lines at a space, or through the middle when it is one word. */
 function splitTwo(name: string): string[] {
   const words = name.split(/\s+/).filter(Boolean)
@@ -229,7 +229,21 @@ export function crossings(nodes: NetNode[], l: Layout): Array<{ link: string; no
   return out
 }
 
-export function layout(nodes: NetNode[], narrow: boolean): Layout {
+/** Clear space kept between the top of the map (just under the legend row) and the top of any ring, counting its halo, ports and the PAUSED tag. */
+export const TOP_CLEAR = 30
+/** How far above its centre a node's drawing reaches: ring, halo, job ports and the paused tag. */
+export const nodeReach = (n: Pick<NetNode, 'cores' | 'label'>): number => nodeRadius(n.cores, n.label) + 38
+/** Move the whole drawing down so the highest ring (with its ports) is TOP_CLEAR below the legend. */
+function clearTop(nodes: NetNode[], l: Layout): Layout {
+  const top = Math.min(...nodes.map(n => { const P = l.pos.get(n.key); return P ? P.y - nodeReach(n) * P.k : Infinity }), l.hub.y - 80 * l.hub.k)
+  const dy = Math.max(0, Math.ceil(TOP_CLEAR - top))
+  if (!dy) return l
+  const pos = new Map<string, Pos>(); l.pos.forEach((P, k) => pos.set(k, { ...P, y: P.y + dy }))
+  const mv = (z: Layout['home']): Layout['home'] => [z[0], z[1] + dy, z[2], z[3]]
+  return { ...l, vb: [l.vb[0], l.vb[1] + dy], hub: { ...l.hub, y: l.hub.y + dy }, amber: { ...l.amber, y: l.amber.y + dy }, pos, home: mv(l.home), remote: l.remote ? mv(l.remote) : null, bound: l.bound && !l.bound.vert ? { ...l.bound, y: l.bound.y + dy } : l.bound }
+}
+export function layout(nodes: NetNode[], narrow: boolean): Layout { return clearTop(nodes, rawLayout(nodes, narrow)) }
+function rawLayout(nodes: NetNode[], narrow: boolean): Layout {
   const homeish = nodes.filter(n => n.zone !== 'remote'), rem = nodes.filter(n => n.zone === 'remote')
   const pos = new Map<string, Pos>()
   const rad = (n: NetNode) => nodeRadius(n.cores, n.label)
