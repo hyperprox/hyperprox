@@ -143,7 +143,7 @@ export interface MeshVisual {
   /** What is needed before devices can be shown, in plain words. */
   needs:     string[]
   /** One tile per device once connected. `id` is MeshCentral's node id, for the remote-desktop action to come. */
-  devices?:  Array<{ id: string; name: string; os: string | null; online: boolean; group: string | null }>
+  devices?:  Array<{ id: string; name: string; os: string | null; online: boolean; group: string | null; osFamily?: 'windows' | 'linux' | 'mac' | 'other'; lastSeen?: number | null }>
 }
 
 export interface JellyfinSessionVisual {

@@ -1,0 +1,189 @@
+// =============================================================================
+//  MeshCentral — the fleet, read through its control websocket.
+//
+//  Read-only: it logs in (a MeshCentral login token, or an account, sent as the
+//  x-meshauth header — never in the URL), asks for the device groups and the
+//  devices, and closes. The credential is read from the vault by the route and
+//  handed here for one call; it is never returned, logged or put in an error.
+// =============================================================================
+
+import http from 'node:http'
+import https from 'node:https'
+import { randomBytes } from 'node:crypto'
+import { parseFrame } from '../app-updates/net'
+
+export type FleetProblemId = 'not-connected' | 'unreachable' | 'auth' | 'origin' | 'protocol'
+
+export class FleetError extends Error {
+  constructor(readonly id: Exclude<FleetProblemId, 'not-connected'>, message: string) { super(message); this.name = 'FleetError' }
+}
+
+export interface FleetConn { url: string; user: string; pass: string; insecureTLS?: boolean; timeoutMs?: number }
+
+export type OsFamily = 'windows' | 'linux' | 'mac' | 'other'
+
+export interface FleetDevice {
+  /** MeshCentral's node id (node/<domain>/<hash>): what a later Desktop, Terminal or Files action names. */
+  id:       string
+  name:     string
+  os:       string | null
+  osFamily: OsFamily
+  /** The agent is connected: the only state in which a session can be opened. */
+  online:   boolean
+  group:    string
+  groupId:  string
+  /** Milliseconds since the epoch of the last agent connection, when MeshCentral says; else null. */
+  lastSeen: number | null
+}
+
+export interface Fleet { at: number; groups: Array<{ id: string; name: string; total: number; online: number }>; devices: FleetDevice[] }
+
+const NODE_ID = /^node\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
+const MESH_ID = /^mesh\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
+
+const norm = (id: unknown) => typeof id === 'string' ? id : ''
+
+export function osFamily(desc: unknown): OsFamily {
+  const d = typeof desc === 'string' ? desc.toLowerCase() : ''
+  if (/windows/.test(d)) return 'windows'
+  if (/mac ?os|darwin|osx/.test(d)) return 'mac'
+  if (/linux|ubuntu|debian|fedora|centos|red ?hat|alpine|arch|suse|raspbian|freebsd/.test(d)) return 'linux'
+  return 'other'
+}
+
+const clean = (v: unknown, max = 120) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
+
+/** The two replies, shaped for the page. Tolerant: a node or group that does not look right is skipped, not guessed at. */
+export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): Fleet {
+  const groupName = new Map<string, string>()
+  if (Array.isArray(meshes)) for (const m of meshes) {
+    const id = norm((m as any)?._id)
+    if (MESH_ID.test(id)) groupName.set(id, clean((m as any).name) || 'Unnamed group')
+  }
+  const devices: FleetDevice[] = []
+  if (nodes && typeof nodes === 'object') for (const [meshId, list] of Object.entries(nodes as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue
+    const groupId = norm(meshId)
+    for (const n of list) {
+      const id = norm((n as any)?._id)
+      if (!NODE_ID.test(id)) continue
+      const conn = Number((n as any).conn)
+      const last = Number((n as any).lastconnect)
+      const os = clean((n as any).osdesc) || null
+      devices.push({
+        id, name: clean((n as any).name) || 'Unnamed device', os, osFamily: osFamily(os),
+        online: Number.isFinite(conn) && (conn & 1) === 1,
+        group: groupName.get(groupId) ?? 'Devices', groupId,
+        lastSeen: Number.isFinite(last) && last > 0 ? last : null,
+      })
+    }
+  }
+  devices.sort((a, b) => a.group.localeCompare(b.group) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+  const byGroup = new Map<string, { id: string; name: string; total: number; online: number }>()
+  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0 })
+  for (const d of devices) {
+    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0 }
+    g.total++; if (d.online) g.online++
+    byGroup.set(d.groupId, g)
+  }
+  return { at: now, groups: [...byGroup.values()], devices }
+}
+
+const wsFrame = (text: string): Buffer => {
+  const body = Buffer.from(text)
+  const mask = randomBytes(4)
+  const head = body.length < 126 ? Buffer.from([0x81, 0x80 | body.length]) : Buffer.from([0x81, 0x80 | 126, body.length >> 8, body.length & 255])
+  const m = Buffer.from(body)
+  for (let i = 0; i < m.length; i++) m[i] ^= mask[i % 4]
+  return Buffer.concat([head, mask, m])
+}
+
+/** A MeshCentral login rejected, in the words a person needs. */
+const AUTH_TEXT = 'MeshCentral refused the login. The token may have been revoked or may have expired: create a new login token in MeshCentral and save it here.'
+
+export function fleetUrl(base: string): URL {
+  const u = new URL(base)
+  if (!u.pathname.endsWith('/')) u.pathname += '/'
+  return new URL('control.ashx', u)
+}
+
+/** Log in, read the groups and the devices, close. Rejects with a FleetError whose id is the problem to show. */
+export function readFleet(c: FleetConn): Promise<Fleet> {
+  return new Promise((resolve, reject) => {
+    let u: URL
+    try { u = fleetUrl(c.url) } catch { return reject(new FleetError('unreachable', 'The MeshCentral address is not a valid web address.')) }
+    const secure = u.protocol === 'https:'
+    if (!secure && u.protocol !== 'http:') return reject(new FleetError('unreachable', 'The MeshCentral address must start with https:// or http://.'))
+    const auth = `${Buffer.from(c.user).toString('base64')},${Buffer.from(c.pass).toString('base64')}`
+    const timeoutMs = c.timeoutMs ?? 20_000
+    let done = false
+    let meshes: unknown, nodes: unknown, gotMeshes = false, gotNodes = false
+    let buf = Buffer.alloc(0), frag: Buffer[] = []
+    const finish = (err: FleetError | null, f?: Fleet) => {
+      if (done) return
+      done = true; clearTimeout(timer)
+      try { req.destroy() } catch { /* gone */ }
+      if (err) reject(err); else resolve(f!)
+    }
+    const req = (secure ? https : http).request(u, {
+      headers: {
+        Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+        'x-meshauth': auth, 'User-Agent': 'HyperProx',
+      },
+      ...(secure ? { rejectUnauthorized: !c.insecureTLS } : {}),
+    })
+    const timer = setTimeout(() => finish(new FleetError('unreachable', `MeshCentral did not answer within ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs)
+    req.on('response', res => {
+      res.resume()
+      const s = res.statusCode ?? 0
+      finish(s === 401 || s === 403 ? new FleetError('auth', AUTH_TEXT) : new FleetError('protocol', `MeshCentral answered HTTP ${s} instead of opening its control channel. Is this the MeshCentral address?`))
+    })
+    req.on('error', (e: any) => {
+      const m = `${e?.code ?? ''} ${e?.message ?? ''}`
+      finish(new FleetError('unreachable', /CERT|SELF_SIGNED|certificate/i.test(m)
+        ? 'MeshCentral uses a certificate HyperProx does not trust. Turn on "Accept a self-signed certificate" if you run it yourself.'
+        : /ENOTFOUND|EAI_AGAIN/.test(m) ? 'The MeshCentral address could not be found.'
+        : /ECONNREFUSED/.test(m) ? 'Nothing is accepting connections at the MeshCentral address.'
+        : 'MeshCentral could not be reached.'))
+    })
+    req.on('upgrade', (_res, socket, head) => {
+      buf = Buffer.from(head)
+      const handle = (text: string) => {
+        let m: any
+        try { m = JSON.parse(text) } catch { return }
+        if (m?.action === 'close' || m?.action === 'noauth') {
+          const why = String(m.cause ?? m.msg ?? '')
+          return finish(/origin/i.test(why) ? new FleetError('origin', 'MeshCentral refused this origin. Add HyperProx to allowedOrigin in its config.json.') : new FleetError('auth', AUTH_TEXT))
+        }
+        if (m?.action === 'serverinfo' && !gotMeshes) {
+          socket.write(wsFrame(JSON.stringify({ action: 'meshes', responseid: 'hp-meshes' })))
+          socket.write(wsFrame(JSON.stringify({ action: 'nodes', responseid: 'hp-nodes' })))
+        } else if (m?.action === 'meshes') { meshes = m.meshes; gotMeshes = true }
+        else if (m?.action === 'nodes') { nodes = m.nodes; gotNodes = true }
+        if (gotMeshes && gotNodes) {
+          try { finish(null, parseFleet(meshes, nodes)) } catch { finish(new FleetError('protocol', 'MeshCentral sent a device list HyperProx could not read.')) }
+        }
+      }
+      const take = () => {
+        for (;;) {
+          const f = parseFrame(buf)
+          if (!f) return
+          buf = buf.subarray(f.length)
+          if (f.opcode === 0x8) return finish(new FleetError('auth', AUTH_TEXT))
+          if (f.opcode === 0x9) continue
+          if (f.opcode === 0x1 || f.opcode === 0x0) {
+            frag.push(f.payload)
+            if (f.fin) { const t = Buffer.concat(frag).toString('utf8'); frag = []; handle(t) }
+            if (frag.reduce((n, b) => n + b.length, 0) > 16 * 1024 * 1024) return finish(new FleetError('protocol', 'MeshCentral sent more than 16 MB.'))
+          }
+        }
+      }
+      socket.on('data', (d: Buffer) => { buf = Buffer.concat([buf, d]); take() })
+      socket.on('close', () => finish(new FleetError('protocol', 'MeshCentral closed the control channel before sending the device list.')))
+      socket.on('error', () => finish(new FleetError('unreachable', 'The connection to MeshCentral dropped.')))
+      take()
+    })
+    req.end()
+  })
+}
