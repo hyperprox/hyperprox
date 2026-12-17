@@ -16,6 +16,25 @@ Open hosts from the palette (**+** or **Ctrl+K** on Windows and Linux, **Cmd+K**
 be tabs, columns, rows or a grid, and layouts can be saved by name. Host keys are pinned on first
 connect, and a changed key is refused: no login is sent.
 
+## The workspace
+
+- **Session tree.** Saved sessions run down the left edge: search, Favourites, Recent, your own folders, then
+  one section per source. Hosts can have tags. It is kept per person on the server. Keyboard: `/` or
+  Ctrl+F searches, Up and Down move, Enter connects, Left and Right fold a section, F stars a host.
+- **Split panes.** Show panes as tabs, columns, rows or a grid, and save a layout by name.
+- **Broadcast.** With panes side by side, in rows or in a grid, the broadcast button sends what you type in
+  the active pane to every pane on screen. It is off by default and shows amber while on.
+- **Snippets.** Named commands, in folders, kept per person on the server. **Insert** puts the text at the
+  prompt; **Run** also presses Enter. Do not keep passwords in them: that is what the vault is for.
+- **Per-host settings** (host details): the login name, the port, a jump host to go through, another host
+  whose saved key is tried first, a command typed into each new shell, and the host's character set.
+  UTF-8 is the default; ISO-8859-1 to -16, KOI8-R, KOI8-U, the Windows code pages 1250 to 1258, CP437,
+  CP850, CP866, HP-ROMAN8 and DEC-MCS are also there, for older systems.
+- **Files.** A panel that browses the host over SFTP: upload with the button or by dragging files and
+  folders onto it, download with ↓ (or drag a file out to your desktop in Chrome or Edge), rename, make a
+  folder and delete. Files dropped on the terminal open the panel first, so you see where they will go;
+  if the shell reports its folder, that is where they go.
+
 When a guest's key has changed, you do not have to compare fingerprints. HyperProx works out which guest
 uses that address (a container from its network settings, a VM from what its guest agent reports) and
 asks Proxmox for that guest's own SSH keys, read on its node, never over the network from the address
