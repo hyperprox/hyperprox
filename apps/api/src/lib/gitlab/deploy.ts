@@ -36,8 +36,18 @@ export function suggestSize(n: DeployNode): Suggestion {
   return { fits: true, reason: null, cores, memoryMb, diskGb, concurrency: cores, freeCores: Math.round(freeCores * 10) / 10, freeMemMb, usableMemMb }
 }
 
+/** A runner whose guest has this much RAM or more is labelled `big`. */
+export const BIG_RUNNER_MB = 8192
+
+/** The labels (GitLab tags) a deployed runner carries: always `cpu`, `big` from 8 GB, `slots-N` from its concurrency, and the
+ *  cluster tag (`home`, or `remote-<id>`). The one place these are decided: the wizard shows them and the deploy sets them. */
+export function runnerLabels(size: Pick<Suggestion, 'memoryMb' | 'concurrency'>, clusterTag: string): string[] {
+  return ['hyperprox', clusterTag, 'cpu', ...(size.memoryMb >= BIG_RUNNER_MB ? ['big'] : []), `slots-${size.concurrency}`]
+}
+
 export const SAFE_URL = /^https?:\/\/[A-Za-z0-9.:\[\]_-]+(\/[A-Za-z0-9._~\/-]*)?$/
-const TOKEN = /^glrt-[A-Za-z0-9_-]{8,200}$/
+/** GitLab 18+ gives routable tokens such as glrt-t1_abc.01.xyz, so the dots count. */
+export const TOKEN = /^glrt-[A-Za-z0-9_.-]{8,300}$/
 
 /** The script run inside the new container. The token is in the script text, which goes on stdin and is never echoed.
  *  Lines starting `::stage::` and `::total::` are read by the deploy for its progress; apt's own output gives the package counts. */
@@ -94,7 +104,7 @@ export const LOG_LINES = 20
 
 /** A line safe to show: the runner token (the real one and anything shaped like one) is replaced. */
 export function redact(line: string, secret?: string): string {
-  let out = line.replace(/glrt-[A-Za-z0-9_-]{6,}/g, '[token]').replace(/glpat-[A-Za-z0-9_-]{6,}/g, '[token]')
+  let out = line.replace(/glrt-[A-Za-z0-9_.-]{6,}/g, '[token]').replace(/glpat-[A-Za-z0-9_-]{6,}/g, '[token]')
   if (secret && secret.length >= 6) out = out.split(secret).join('[token]')
   return out.slice(0, 300)
 }
@@ -121,16 +131,19 @@ export function makeOutputReader(job: DeployJob, stepId: string, secret: () => s
   let buf = ''
   let total = 0
   let setUp = 0
+  // Output from apt can reach us after the script has moved on (dpkg writes to a pipe in blocks), so a late
+  // "Setting up" line must not pull the stage back. Once a later stage is shown, apt lines only feed the count and log.
+  let passedApt = false
   const line = (raw: string) => {
     const l = redact(raw.replace(/\r/g, '').trimEnd(), secret())
     if (!l.trim()) return
     const s = job.steps.find(x => x.id === stepId)!
     const st = /^::stage::\s*(.+)$/.exec(l)
-    if (st) { s.stage = st[1]; job.stage = st[1]; return }
+    if (st) { if (total > 0) passedApt = true; s.stage = st[1]; job.stage = st[1]; return }
     const t = /^::total::\s*(\d+)$/.exec(l)
     if (t) { total = Number(t[1]); if (total > 0) { s.sub = { done: 0, total }; s.stage = `apt: installing ${total} packages`; job.stage = s.stage }; return }
     const m = /^Setting up (\S+)/.exec(l)
-    if (m && total > 0) { setUp = Math.min(total, setUp + 1); s.sub = { done: setUp, total }; s.stage = `apt: installing ${m[1].replace(/:.*$/, '')} (${setUp} of ${total} packages)`; job.stage = s.stage }
+    if (m && total > 0) { setUp = Math.min(total, setUp + 1); s.sub = { done: setUp, total }; if (!passedApt) { s.stage = `apt: installing ${m[1].replace(/:.*$/, '')} (${setUp} of ${total} packages)`; job.stage = s.stage } }
     job.log.push(l)
     if (job.log.length > LOG_LINES) job.log.splice(0, job.log.length - LOG_LINES)
     job.percent = recomputePercent(job)
@@ -197,9 +210,11 @@ async function run(job: DeployJob, a: { node: string; name: string; size: Sugges
     await withTimeout(d.audit('gitlab.deploy-runner', { by: a.actor, node: a.node, name: a.name, cores: a.size.cores, memoryMb: a.size.memoryMb, diskGb: a.size.diskGb }), 20_000, 'The audit record could not be written, so nothing was started.')
     if (d.reach) await step('reach', async () => { const why = await d.reach!(a.node); if (why) throw new Error(why) })
     await step('token', async () => {
-      const r = await d.gitlab.post('/api/v4/user/runners', { runner_type: 'instance_type', description: a.name, tag_list: ['hyperprox', a.clusterTag, `slots-${a.size.concurrency}`], run_untagged: false }, 20_000)
-      if (!Number.isInteger(r?.id) || typeof r?.token !== 'string') throw new Error('GitLab did not create a runner. The token needs permission to create runners (an administrator).')
-      runnerId = r.id; token = r.token
+      const r = await d.gitlab.post('/api/v4/user/runners', { runner_type: 'instance_type', description: a.name, tag_list: runnerLabels(a.size, a.clusterTag), run_untagged: false }, 20_000)
+      if (!Number.isInteger(r?.id)) throw new Error('GitLab did not create a runner. The token needs permission to create runners (an administrator).')
+      runnerId = r.id
+      if (typeof r?.token !== 'string' || !TOKEN.test(r.token)) throw new Error('GitLab made a runner but did not give a usable runner token, so it was removed.')
+      token = r.token
     })
     guest = await step('create', s => d.createGuest(a.node, a.name, a.size, text => { s.stage = text; job.stage = text }))
     if (guest.steps?.length) job.steps.find(x => x.id === 'create')!.note = logTail(guest.steps.join(' '), 6, 600)

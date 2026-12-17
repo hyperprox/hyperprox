@@ -6,6 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 export PRIVATE_NAME_PATTERNS="$(printf '%s\n' 'zq-secret-[0-9]+' 'bad-file-name' | base64 -w0)"
 export CI_DEFAULT_BRANCH=main
+unset CI_COMMIT_BRANCH CI_COMMIT_BEFORE_SHA # the job runs this inside a real push to main; the test builds its own repository
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (wanted exit $2, got $3)"; fails=$((fails+1)); fi; }
 

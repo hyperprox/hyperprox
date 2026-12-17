@@ -127,8 +127,11 @@ export interface RouterVisual {
   }
   /** Busiest first. `source` says where the name came from. */
   talkers: Array<{ name: string | null; ip: string; downBps: number; upBps: number; source: 'router' | 'cluster' | 'none' }>
-  forwards: Array<{ name: string; proto: string; port: string; to: string; toName: string | null; active: boolean; bytes: number }>
+  /** `insideToo`: its inside-network twin and masquerade are on the router, so your own devices can use the public address too. */
+  forwards: Array<{ name: string; proto: string; port: string; to: string; toName: string | null; active: boolean; bytes: number; insideToo?: boolean }>
   forwardsActive: number
+  /** Inside-network shortcut rules with no forward behind them, in words. */
+  shortcuts?: string[]
   log:     Array<{ time: string; message: string; level: 'error' | 'warning' | 'info'; /** RouterOS topics, e.g. "system,error". */ topic?: string }>
 }
 

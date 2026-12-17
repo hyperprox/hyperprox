@@ -22,7 +22,7 @@ import {
 import pg from './pages.module.css'
 import { PlexSignIn } from '@/components/plugins/plex/SignIn'
 import { LanGuard } from './LanGuard'
-import { RouterControlProvider, RouterFolds, RouterNotices, matchForward, useRouterControl } from './RouterControl'
+import { INSIDE_BADGE, RouterControlProvider, RouterFolds, RouterNotices, matchForward, removeParams, useRouterControl } from './RouterControl'
 
 // ── Plex ─────────────────────────────────────────────────────────────────────
 
@@ -398,17 +398,23 @@ function RouterBody({ v, onChanged }: { v: RouterVisual; onChanged?: () => void 
                   <li key={`${f.name}-${i}`} className={pg.port} data-active={f.active}>
                     <em>{bytes(f.bytes)}</em><b title={f.name}>{f.name}</b>
                     <span title={f.to}>{f.proto} {f.port} → {f.toName ?? f.to}{f.active ? '' : ' (off)'}</span>
+                    {f.insideToo && <small style={{ display: 'block', color: 'var(--text-soft)', marginTop: 2 }}>{INSIDE_BADGE}</small>}
                     {mine?.risky && <small style={{ display: 'block', color: 'var(--warn)', marginTop: 4 }}>{mine.risky}</small>}
                     {mine && (
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                         <button type="button" className={s.btn} disabled={!can} onClick={() => rc!.plan('forward.toggle', { id: mine.id, disabled: !mine.disabled })}>{mine.disabled ? 'Switch on' : 'Switch off'}</button>
-                        <button type="button" className={s.btn} disabled={!can} onClick={() => rc!.plan('forward.remove', { id: mine.id })}>Remove</button>
+                        <button type="button" className={s.btn} disabled={!can} onClick={() => rc!.plan('forward.remove', removeParams(mine, true))}>{mine.hairpin ? 'Remove (with its inside shortcut)' : 'Remove'}</button>
                       </div>
                     )}
                   </li>
                 )
               })}
             </ul>
+          )}
+          {!!v.shortcuts?.length && (
+            <div aria-label="Inside-network shortcuts with no matching forward" style={{ marginTop: 8 }}>
+              {v.shortcuts.map((w, i) => <small key={i} style={{ display: 'block', color: 'var(--text-muted)' }}>{w}</small>)}
+            </div>
           )}
         </Panel>
         <Panel title="Live log" sub={v.log.some(l => l.level === 'error') ? `${v.log.filter(l => l.level === 'error').length} ERRORS` : undefined}

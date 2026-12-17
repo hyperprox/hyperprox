@@ -35,7 +35,7 @@ const backupWhen = (j: any): string => `${str(j?.schedule, 40) || 'its schedule'
 const PLUGIN: Record<string, string> = {
   'home-assistant': 'Home Assistant', qnap: 'QNAP NAS', pihole: 'Pi-hole', adguard: 'AdGuard Home', asus: 'ASUS router',
   pbs: 'Proxmox Backup Server', nextcloud: 'Nextcloud', k3s: 'K3s cluster', homepage: 'Homepage', '3proxy': '3proxy',
-  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab', crowdsec: 'CrowdSec',
+  'apt-cacher-ng': 'package cache', plex: 'Plex', immich: 'Immich', openwebui: 'Open WebUI', ollama: 'Ollama', arrstack: 'the Arr Stack', lldap: 'LLDAP', authelia: 'Authelia', authentik: 'Authentik', gitlab: 'GitLab', crowdsec: 'CrowdSec', docs: 'Docs',
 }
 const pluginName = (id: string) => PLUGIN[id] ?? id
 
@@ -119,6 +119,8 @@ function gitlabSentence(b: any): string {
     case 'cancel-pipeline': return `Cancel GitLab pipeline ${n(b.pipeline)}? Running and waiting jobs stop; finished jobs are kept.`
     case 'pause-runner': return `Pause GitLab runner ${n(b.runner)}? Jobs it is running finish; it takes no new ones until resumed.`
     case 'resume-runner': return `Resume GitLab runner ${n(b.runner)}? It starts taking jobs again.`
+    case 'set-labels': return `Set the labels of GitLab runner ${n(b.runner)} to ${Array.isArray(b.tags) && b.tags.length <= 20 && b.tags.every((t: unknown) => typeof t === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._:\/+-]{0,59}$/.test(t)) ? b.tags.join(', ') : 'the list you chose'}? Jobs only go to a runner whose labels cover what they ask for; the runner's running jobs are not affected.`
+    case 'setup-ci': return `Set up CI for GitLab project ${n(b.project)}? A new branch gets a .gitlab-ci.yml and a merge request is opened for you to review. The default branch is not changed.`
     case 'run-pipeline': return `Run a new GitLab pipeline on ${GL_REF.test(String(b?.ref ?? '')) ? b.ref : 'the chosen branch'}? It uses runner time and starts at once.`
     default: return 'Run this GitLab action?'
   }
@@ -272,6 +274,8 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/self-update\/install$/, () => 'Update HyperProx now? It restarts and you will need to sign in again.'],
   ['POST', /^\/api\/self-update\/rollback$/, () => 'Roll HyperProx back to the previous version? It restarts and you will need to sign in again. The database is not changed.'],
   ['PUT', /^\/api\/self-update\/settings$/, () => 'Save how HyperProx updates itself?'],
+  ['PUT', /^\/api\/settings\/monitoring-history$/, (_m, _p, b) => `Keep ${Number(b?.days) || '?'} days of monitoring history, up to ${Number(b?.maxGb) || '?'} GB? Prometheus restarts, so graphs blink for a few seconds. Anything older than that is deleted by Prometheus and cannot be brought back.`],
+  ['POST', /^\/api\/settings\/monitoring-history\/purge$/, (_m, _p, b) => `Delete monitoring history older than ${Number(b?.days) || '?'} days? Prometheus restarts, so graphs blink for a few seconds, then removes the older data itself. It cannot be brought back.`],
   // ── Guests ──
   ['DELETE', /^\/api\/proxmox\/nodes\/([^/]+)\/(lxc|qemu)\/(\d+)$/, m =>
     `Delete ${guest(m[2], m[3])} on ${m[1]}? Its disks are destroyed. This cannot be undone.`],
@@ -415,6 +419,9 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/plugins\/crowdsec\/actions$/, (_m, _p, b) => crowdsecSentence(b)],
   ['POST', /^\/api\/plugins\/crowdsec\/sites$/, (_m, _p, b) => `Save the name "${String(b?.name ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 60) || 'this site'}" for this CrowdSec machine${String(b?.method ?? '').trim() ? ', and record what protects it' : ''}? This only changes how the page labels the site. It does not change what CrowdSec blocks.`],
   ['POST', /^\/api\/plugins\/crowdsec\/install\/apply$/, () => 'Install CrowdSec in this website\'s container, or make HyperProx\'s login for an existing install again? An install adds CrowdSec\'s package repository (its key is checked against a fixed fingerprint), installs the engine and the nginx bouncer, opens its Local API to HyperProx\'s address only, and reloads nginx once it passes its test. If a step fails, every file it changed is put back and nginx is left as it was, but the packages stay installed. Only this container changes: nothing on the proxy, the router or any other guest. Take a container snapshot first; the new login is kept in the container until HyperProx has stored it.'],
+  ['POST', /^\/api\/plugins\/docs\/rebuild$/, () => 'Rebuild this docs site now? The container builds it again from its source and publishes the result only if the build works; if it fails, the site you see now keeps being served and the error is recorded. Nothing else changes.'],
+  ['POST', /^\/api\/plugins\/docs\/shots$/, (_m, _p, b) => `Take the screenshots ${typeof b?.page === 'string' && /^[a-z0-9-]{1,100}$/.test(b.page) ? `of the page ${b.page}` : 'of every page that lists some'} again? A headless browser in the site's container opens each address the pages list and saves a new picture. If the site is kept in GitLab, HyperProx then commits the new pictures to its branch with a short-lived write token (removed again straight after), and the site rebuilds. The first time, the browser is installed in the container (a few hundred MB).`],
+  ['POST', /^\/api\/plugins\/docs\/open$/, (_m, _p, b) => b?.target === 'gitlab' ? 'Open this site\'s GitLab project in a new tab? Nothing is changed; the link is made from the project HyperProx has on record.' : 'Open this docs site in a new tab? Nothing is changed.'],
   ['POST', /^\/api\/plugins\/gitlab\/actions$/, (_m, _p, b) => gitlabSentence(b)],
   ['POST', /^\/api\/plugins\/gitlab\/deploy$/, (_m, _p, b) => `Deploy a GitLab runner${/^[a-z0-9-]{1,41}$/.test(String(b?.name ?? '')) ? ` named ${b.name}` : ''} on ${/^[A-Za-z0-9.-]{1,63}$/.test(String(b?.node ?? '')) ? `node ${b.node}` : 'a node'}${b?.cluster && b.cluster !== 'home' ? ' of a remote cluster' : ''}? HyperProx ${b?.cluster && b.cluster !== 'home' ? 'first checks the remote can reach GitLab, then ' : ''}creates a container, installs the runner and registers it with GitLab using a one-time token. If any step fails the container and the new runner are removed.`],
   ['PUT', /^\/api\/plugins\/(ollama|authelia|arrstack)\/guest$/, (m, _p, b) => b?.vmid === null

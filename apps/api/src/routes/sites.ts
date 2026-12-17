@@ -76,14 +76,32 @@ async function loadDeletion(): Promise<SiteDeleteDeps> {
   return (deletionDeps ??= (await import('../lib/site-delete-deps')).realSiteDeleteDeps())
 }
 
-export async function realRun(site: SiteRecord, script: string) {
-  const cred = await nodeCredential(site.node).catch(() => null)
-  if (!cred) throw new Error(`No node login is stored for ${site.node}.`)
+/**
+ * The node a site's container is on right now. The record keeps the node it was built on, and HA can move the container
+ * since. Throws a plain message when the container is gone or stopped.
+ */
+export function liveSiteGuest(resources: any[] | null | undefined, site: Pick<SiteRecord, 'vmid' | 'node'>): { node: string; moved: boolean } {
+  if (!Array.isArray(resources)) return { node: site.node, moved: false }
+  const r = resources.find((x: any) => x?.type === 'lxc' && Number(x.vmid) === Number(site.vmid) && typeof x.node === 'string' && x.node)
+  if (!r) throw new Error(`Container ${site.vmid} was not found on the cluster.`)
+  if (r.status && r.status !== 'running') throw new Error(`Container ${site.vmid} is stopped. Start it and try again.`)
+  return { node: r.node, moved: r.node !== site.node }
+}
+
+export async function realRun(site: SiteRecord, script: string, timeoutMs = 5 * 60_000) {
   const pve = new ProxmoxClient(process.env.PROXMOX_HOST!, Number(process.env.PROXMOX_PORT ?? 8006),
     `${process.env.PROXMOX_USER}!${process.env.PROXMOX_TOKEN_ID}`, process.env.PROXMOX_TOKEN_SECRET!)
+  const live = liveSiteGuest(await pve.fetchStrict<any[]>('/cluster/resources?type=vm').catch(() => null), site)
+  if (live.moved) {
+    const fresh = await getSite(site.id).catch(() => undefined)
+    if (fresh) await recordSite({ ...fresh, node: live.node }).catch(() => {})
+    site = { ...site, node: live.node }
+  }
+  const cred = await nodeCredential(site.node).catch(() => null)
+  if (!cred) throw new Error(`No node login is stored for ${site.node}.`)
   const row = ((await pve.fetchNode<any[]>('/cluster/status').catch(() => [])) ?? []).find((r: any) => r.type === 'node' && r.name === site.node)
   if (!row?.ip) throw new Error(`Could not find an address for node ${site.node}.`)
-  const r = await execInGuest({ host: row.ip, cred, vmid: site.vmid, script, timeoutMs: 5 * 60_000 })
+  const r = await execInGuest({ host: row.ip, cred, vmid: site.vmid, script, timeoutMs })
   return { code: r.code, output: r.output }
 }
 
@@ -124,7 +142,7 @@ function view(s: SiteRecord, ids: Set<number> | null = null) {
     vaultItem: s.vault ? itemName(s.vault.category, s.vault.provider) : null,
     adminUrl: adminUrlOf(s),
     jobId: s.jobId,
-    git: s.git ? { ...s.git, sshUrl: undefined, keyId: undefined, hookId: undefined } : null,
+    git: s.git ? { ...s.git, sshUrl: undefined, keyId: undefined, tokenId: undefined, hookId: undefined } : null,
     createdAt: s.createdAt,
   }
 }

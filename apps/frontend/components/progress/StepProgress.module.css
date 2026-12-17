@@ -16,9 +16,9 @@
 .row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap }
 .label { overflow-wrap: anywhere }
 .state { font-family: var(--font-mono, monospace); font-size: 11px; color: var(--text-dim); white-space: nowrap }
-.stage { font-size: 12px; color: var(--accent); overflow-wrap: anywhere }
+.stage { font-size: 12px; line-height: 16px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .sub { display: block; height: 3px; background: var(--surface-hi); border-radius: 2px; overflow: hidden }
 .sub > span { display: block; height: 100%; background: var(--accent) }
 .note { font-size: 12px; color: var(--warn); overflow-wrap: anywhere }
 .toggle { justify-self: start; background: none; border: 1px solid var(--border-strong); color: inherit; border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer }
-.log { margin: 0; max-height: 220px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 8px; font-family: var(--font-mono, monospace); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere }
+.log { margin: 0; max-height: 220px; overflow: auto; scrollbar-gutter: stable; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 8px; font-family: var(--font-mono, monospace); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere }

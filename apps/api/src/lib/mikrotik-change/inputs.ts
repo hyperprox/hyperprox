@@ -1,6 +1,7 @@
 // What the plan builders and the page read from the router, and the plain-English views of it. Reads only.
 
 import { inSubnet, networkOf, ownSubnets } from '../mikrotik-lan'
+import { HAIRPIN_BADGE, hairpinContext, pairHairpins, type HairpinMap } from './hairpin'
 import { arr, isTrue } from './rows'
 import type { ChangeRouter, Row } from './types'
 
@@ -190,13 +191,21 @@ export function scopeOf(r: Row): string { return String(r['in-interface'] || r['
 export interface ForwardView {
   id: string; name: string; proto: string; port: string; toAddress: string; toPort: string; toName: string | null; disabled: boolean
   wan: string; mine: boolean; words: string; risky: string | null
+  /** The inside-network twin and masquerade that go with this forward (see hairpin.ts), or null when it has none. */
+  hairpin: { twinId: string | null; masqId: string | null; shared: boolean; words: string } | null
 }
 
 export const HYPERPROX_FORWARD = 'HyperProx forward:'
 
+/** The hairpin pairs and strays of this router's NAT table. */
+export const hairpinsOf = (i: RouterInputs): HairpinMap => pairHairpins(i.nat, hairpinContext(i.addresses, i.wan))
+
+/** The forwards, one row each: a hairpin twin is part of its forward, not a forward of its own. */
 export function forwardViews(i: RouterInputs): ForwardView[] {
   const devs = devicesOf(i)
-  return i.nat.filter(isForward).map(r => {
+  const hp = hairpinsOf(i)
+  return i.nat.filter(r => isForward(r) && !hp.hidden.has(String(r['.id']))).map(r => {
+    const g = hp.groups.get(String(r['.id']))
     const proto = String(r.protocol || 'tcp').toUpperCase()
     const port = String(r['dst-port'] ?? '')
     const toAddress = String(r['to-addresses'] ?? '')
@@ -210,6 +219,7 @@ export function forwardViews(i: RouterInputs): ForwardView[] {
       proto, port, toAddress, toPort, toName, disabled, wan: scopeOf(r), mine: comment.startsWith(HYPERPROX_FORWARD),
       words: `Outside port ${port || 'any'} → ${toName ? `${toName} (${toAddress})` : toAddress} port ${toPort || 'any'}, ${proto}${disabled ? ' (switched off)' : ''}`,
       risky: risk.length && !disabled ? riskText(risk) : null,
+      hairpin: g ? { twinId: g.twin ? String(g.twin['.id']) : null, masqId: g.masq ? String(g.masq['.id']) : null, shared: g.masqShared, words: HAIRPIN_BADGE } : null,
     }
   })
 }

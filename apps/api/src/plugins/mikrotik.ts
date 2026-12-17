@@ -14,6 +14,7 @@
 
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric, PluginLink } from '../lib/plugin-host'
 import type { RouterVisual } from '../lib/plugin-visual-types'
+import { hairpinContext, pairHairpins, type HairpinMap } from '../lib/mikrotik-change/hairpin'
 import {
   GUARD_LIST, GUARD_RULE_COMMENT, guardView, isSoftwareMac, isStrayAddress, neighbourIndex, overlaps, ownSubnets, routedSubnets,
   portIndex, portText, type GuardView,
@@ -344,6 +345,8 @@ export function buildRouterVisual(input: {
   routerNames: Map<string, string>
   guestNames: Map<string, string>
   lan?: RouterVisual['lan']
+  /** The router's hairpin pairs (lib/mikrotik-change/hairpin.ts): a twin rule is part of its forward, not a forward of its own. */
+  hairpins?: HairpinMap
 }): RouterVisual {
   const { resource, identity, board, health } = input
   const sensor = (...names: string[]) => names.map(n => health.find(h => h?.name === n)?.value).find(v => v !== undefined)
@@ -354,8 +357,9 @@ export function buildRouterVisual(input: {
     const g = input.guestNames.get(ip)
     return g ? { name: g, source: 'cluster' } : { name: null, source: 'none' }
   }
+  const hp = input.hairpins
   const forwards = input.nat
-    .filter(n => n?.action === 'dst-nat')
+    .filter(n => n?.action === 'dst-nat' && !hp?.hidden.has(String(n['.id'])))
     .map(n => {
       const to = String(n['to-addresses'] ?? '')
       const toPort = n['to-ports'] ? `:${n['to-ports']}` : ''
@@ -367,6 +371,7 @@ export function buildRouterVisual(input: {
         toName: to ? (input.guestNames.get(to) ?? input.routerNames.get(to) ?? null) : null,
         active: n.disabled !== 'true',
         bytes: numOr(n.bytes) as number,
+        ...(hp?.groups.has(String(n['.id'])) ? { insideToo: true } : {}),
       }
     })
     .sort((a, b) => Number(b.active) - Number(a.active) || b.bytes - a.bytes)
@@ -401,6 +406,7 @@ export function buildRouterVisual(input: {
     ...(input.lan ? { lan: input.lan } : {}),
     forwards: forwards.slice(0, 24),
     forwardsActive: forwards.filter(f => f.active).length,
+    ...(hp?.strays.length ? { shortcuts: hp.strays.map(x => x.words) } : {}),
     log: [...input.log].reverse().slice(0, 30).map(l => ({
       time: String(l.time ?? '').slice(0, 40), message: String(l.message ?? '').trim().slice(0, 300), level: logLevel(l.topics),
       topic: String(l.topics ?? '').slice(0, 60),
@@ -865,14 +871,15 @@ export const mikrotikPlugin: Plugin = {
                ...subnetCounts.map(([n, c]) => `${c} on ${n}`)].join(' · ') },
     ]
 
+    const hairpins = pairHairpins(nat, hairpinContext(addresses, wan))
     const forwards = nat
-      .filter(n => n.action === 'dst-nat')
+      .filter(n => n.action === 'dst-nat' && !hairpins.hidden.has(String(n['.id'])))
       .map(n => ({
         comment: n.comment || '—',
         proto:   n.protocol ?? 'any',
         port:    n['dst-port'] ?? n['dst-address'] ?? 'any',
         to:      `${n['to-addresses'] ?? '—'}${n['to-ports'] ? ':' + n['to-ports'] : ''}`,
-        iface:   n['in-interface'] ?? n['in-interface-list'] ?? 'any',
+        iface:   `${n['in-interface'] ?? n['in-interface-list'] ?? 'any'}${hairpins.groups.has(String(n['.id'])) ? ' · also works from inside your network' : ''}`,
         state:   n.disabled === 'true' ? 'disabled' : 'active',
         hits:    bytes(n.bytes),
       }))
@@ -916,7 +923,7 @@ export const mikrotikPlugin: Plugin = {
     const visual = buildRouterVisual({
       resource, identity, board, health, wanRates: perWanRates,
       subnets: subnets.map(sn => ({ ...sn, own: isOwnNet(sn.net) })), traffic, nat, log,
-      routerNames: namesByIp, guestNames,
+      routerNames: namesByIp, guestNames, hairpins,
       lan: { strays, guard: guardForPage(guard) },
     })
 

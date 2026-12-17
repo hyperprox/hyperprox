@@ -18,11 +18,14 @@ const BASE = '/api/plugins/mikrotik'
 
 export interface Device { mac: string; address: string; name: string | null; fixed: boolean }
 export interface Lease { id: string; address: string; mac: string; name: string; comment: string; words: string }
-export interface Forward { id: string; name: string; words: string; disabled: boolean; mine: boolean; risky: string | null; proto: string; port: string; toAddress: string; toPort: string }
+export interface Hairpin { twinId: string | null; masqId: string | null; shared: boolean; words: string }
+export interface Forward { id: string; name: string; words: string; disabled: boolean; mine: boolean; risky: string | null; proto: string; port: string; toAddress: string; toPort: string; hairpin?: Hairpin | null }
 export interface Block { id: string; name: string; target: string; schedule: string | null; disabled: boolean; words: string }
 export interface Change { id: string; at: string; by: string; title: string; steps: string[]; status: 'applied' | 'undone' | 'rolled-back' | 'failed'; canUndo: boolean; undoOf?: string; note?: string; backup?: { bytes: number; truncated: boolean } }
 export interface Control {
   canWrite: boolean | null; wans: string[]; devices: Device[]; leases: Lease[]; forwards: Forward[]; blocks: Block[]
+  /** Inside-network shortcut rules with no forward behind them. */
+  shortcuts?: Array<{ id: string; words: string }>
   hairpin: { present: boolean; note: string | null }; risky: Array<{ port: number; why: string }>; history: Change[]
 }
 export interface Plan { hash: string; title: string; steps: string[]; warnings: string[]; needsTick: string | null }
@@ -145,8 +148,17 @@ export function FixedAddresses({ c, canAct, busy, onPlan }: { c: Control; canAct
   )
 }
 
+/** The badge on a forward whose inside-network twin is on the router. */
+export const INSIDE_BADGE = 'Also works from inside your network'
+
+/** What Remove asks for: with the forward's inside-network shortcut too, unless the person unticked it. */
+export function removeParams(x: Pick<Forward, 'id' | 'hairpin'>, together: boolean): Record<string, unknown> {
+  return { id: x.id, ...(x.hairpin && together ? { withHairpin: true } : {}) }
+}
+
 export function Forwards({ c, canAct, busy, onPlan }: { c: Control; canAct: boolean; busy: boolean; onPlan: (action: string, params: Record<string, unknown>) => void }) {
   const [f, setF] = useState({ address: '', proto: 'tcp', extPort: '', toPort: '', name: '' })
+  const [apart, setApart] = useState<Record<string, boolean>>({})
   const params = forwardParams(f)
   return (
     <Panel title="Port forwards" sub={`${c.forwards.filter(x => !x.disabled).length} ON`} label="Port forwards">
@@ -157,15 +169,28 @@ export function Forwards({ c, canAct, busy, onPlan }: { c: Control; canAct: bool
               <div style={row}>
                 <Pill tone={x.disabled ? 'warn' : 'good'}>{x.disabled ? 'Off' : 'On'}</Pill>
                 <b>{x.words}</b>
-                <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                {x.hairpin && <span title={x.hairpin.words} style={{ fontSize: 11, padding: '1px 7px', borderRadius: 999, border: '1px solid var(--border-soft)', color: 'var(--text-soft)' }}>{INSIDE_BADGE}</span>}
+                <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {x.hairpin && (
+                    <label className={s.note} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                      <input type="checkbox" checked={!apart[x.id]} onChange={e => setApart({ ...apart, [x.id]: !e.target.checked })} aria-label={`Remove or change ${x.name} together with its inside-network shortcut`} />
+                      with its inside shortcut
+                    </label>
+                  )}
                   <button type="button" className={s.btn} disabled={!canAct || busy} onClick={() => onPlan('forward.toggle', { id: x.id, disabled: !x.disabled })}>{x.disabled ? 'Switch on' : 'Switch off'}</button>
-                  <button type="button" className={s.btn} disabled={!canAct || busy} onClick={() => onPlan('forward.remove', { id: x.id })}>Remove</button>
+                  <button type="button" className={s.btn} disabled={!canAct || busy} onClick={() => onPlan('forward.remove', removeParams(x, !apart[x.id]))}>Remove</button>
                 </span>
               </div>
               {x.risky && <small style={{ display: 'block', color: 'var(--warn)', marginTop: 4 }}>{x.risky}</small>}
             </li>
           ))}
         </ul>
+      )}
+      {!!c.shortcuts?.length && (
+        <div style={{ marginTop: 10 }} aria-label="Inside-network shortcuts with no matching forward">
+          <p className={s.note} style={{ color: 'var(--text-muted)' }}>These rules let devices on your network use the public address, but no forward goes with them. Nothing here changes them.</p>
+          <ul style={list}>{c.shortcuts.map(x => <li key={x.id} style={li}>{x.words}</li>)}</ul>
+        </div>
       )}
       <form style={{ ...row, marginTop: 14 }} aria-label="Add a port forward" onSubmit={e => { e.preventDefault(); if (params) onPlan('forward.add', params) }}>
         <label>Device

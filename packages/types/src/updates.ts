@@ -438,6 +438,8 @@ export type UpdatesJob = {
   trigger:      'manual' | 'schedule' | 'dry-run'
   status:       UpdatesJobStatus
   pauseReason?: string | null
+  /** A person asked to cancel a running run: it finishes the step in progress, then stops and skips the rest. */
+  cancelling?:  boolean
   plan:         UpdatesPlan
   report?:      UpdatesReport | null
   startedAt:    string

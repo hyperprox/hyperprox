@@ -79,6 +79,7 @@ export const NOT_APPLICABLE: Record<string, Partial<Record<PointId, string>>> = 
   'proxmox-backup-server': { address: 'The backup server\'s admin page stays on the network on purpose.' },
   homepage: { vault: NO_LOGIN },
   'static-site': { vault: NO_LOGIN },
+  'starlight-docs': { vault: NO_LOGIN },
   plex:     { address: 'Plex has its own remote access; its page is kept off the proxy.', vault: 'Plex signs in with a Plex account, not a login HyperProx makes; its token is kept by the Plex plug-in.' },
   unmanic:  { address: INTERNAL_TOOL, vault: NO_LOGIN },
   'unmanic-worker': { address: NO_WEB, vault: NO_LOGIN },

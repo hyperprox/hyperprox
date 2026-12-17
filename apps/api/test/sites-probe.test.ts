@@ -16,3 +16,17 @@ test('a redirecting site is reported, not followed', async () => {
     assert.equal(targetHit, 0)
   } finally { site.close(); target.close() }
 })
+
+import { liveSiteGuest } from "../src/routes/sites"
+
+test("liveSiteGuest: a container HA moved is found on its current node", () => {
+  const res = [{ type: "lxc", vmid: 338, node: "nodeB", status: "running" }]
+  assert.deepEqual(liveSiteGuest(res, { vmid: 338, node: "nodeA" }), { node: "nodeB", moved: true })
+  assert.deepEqual(liveSiteGuest(res, { vmid: 338, node: "nodeB" }), { node: "nodeB", moved: false })
+})
+
+test("liveSiteGuest: a stopped or missing container gets a plain message; an unreadable list keeps the record", () => {
+  assert.throws(() => liveSiteGuest([{ type: "lxc", vmid: 338, node: "nodeB", status: "stopped" }], { vmid: 338, node: "nodeA" }), /is stopped\. Start it/)
+  assert.throws(() => liveSiteGuest([], { vmid: 338, node: "nodeA" }), /not found/)
+  assert.deepEqual(liveSiteGuest(null, { vmid: 338, node: "nodeA" }), { node: "nodeA", moved: false })
+})

@@ -30,6 +30,7 @@ import { AptCachePage } from '@/components/plugins/aptcache/AptCachePage'
 import { ImmichPage } from '@/components/plugins/immich/ImmichPage'
 import { GitlabPage } from '@/components/plugins/gitlab/GitlabPage'
 import { CrowdsecPage } from '@/components/plugins/crowdsec/CrowdsecPage'
+import { DocsPage } from '@/components/plugins/docs/DocsPage'
 import { OpenWebuiPage } from '@/components/plugins/openwebui/OpenWebuiPage'
 import { OllamaPage } from "@/components/plugins/ollama/OllamaPage"
 import { LldapPage } from "@/components/plugins/sso/LldapPage"
@@ -645,6 +646,7 @@ function PluginBody(props: { params: Promise<{ id: string }> }) {
   if (params.id === 'immich') return <ImmichPage />
   if (params.id === 'gitlab') return <GitlabPage />
   if (params.id === 'crowdsec') return <CrowdsecPage />
+  if (params.id === 'docs') return <DocsPage />
   if (params.id === 'openwebui') return <OpenWebuiPage />
   if (params.id === "ollama") return <OllamaPage />
   if (params.id === "lldap") return <LldapPage />

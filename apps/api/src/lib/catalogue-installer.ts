@@ -50,6 +50,8 @@ import {
   GHOST_SETUP_STEPS, ghostOverShell, runGhostSetup, ghostPreview, ghostInstallEnv, dropPendingSmtp, type GhostHttp, type Shell,
 } from './ghost/setup'
 import { mailWanted } from './ghost/recipe'
+import { runStarlightSetup, STARLIGHT_SETUP_STEPS, GIT_STEP as DOCS_GIT_STEP } from './starlight/setup'
+import { gitWanted } from './starlight/recipe'
 import { HAPROXY_SETUP_STEPS, runHaproxySetup, type HaproxySetupDeps } from './haproxy/setup'
 import { HaproxyInstanceStore } from './haproxy/instances'
 import { ownScrapers } from './haproxy/recipe'
@@ -237,6 +239,13 @@ export interface InstallDeps {
   pbsSetup?:   () => PbsSetupDeps
   /** Ghost's setup requests, given the site's address and the container's shell (default: curl over pct exec). */
   ghostHttp?:  (url: string, sh: Shell) => GhostHttp
+  /**
+   * The Docs site's optional "Put the source in GitLab": a new private project made from the site's source and served from
+   * there (lib/static-git.ts adopt). Returns the project's path. Default: the real GitLab connection and the site's container.
+   */
+  docsGit?: (siteId: string, projectName: string, by: string) => Promise<string>
+  /** Whether GitLab is connected (an address and a token saved), asked when a Docs site wants its source kept there. */
+  gitlabReady?: () => Promise<boolean>
   /** HAProxy's setup: the Proxy page, its plug-in and Prometheus (lib/haproxy/setup.ts). */
   haproxySetup?: () => HaproxySetupDeps
   /** HyperProx's own addresses, which may read HAProxy's /metrics. */
@@ -320,6 +329,8 @@ function realHaproxySetupDeps(): HaproxySetupDeps {
     deleteSecrets: (c, p) => deleteProviderCredentials(c, p),
   }
 }
+
+const realGitlabReady = async (): Promise<boolean> => !!(await (await import('./gitlab/client')).realConnection())
 
 const realDeps = (): InstallDeps => ({
   // The Catalogue standard's reach, loaded on first use (it reaches the update policy, the plug-ins and Prometheus).
@@ -641,6 +652,7 @@ const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, ba
     : isK3s(recipe) ? k3sSteps(recipe.id).map(x => ({ ...x, status: 'pending' as Phase }))
     : recipe.setup === 'aptcache' ? APTCACHE_SETUP_STEPS.map(x => ({ ...x, status: 'pending' as Phase })) : [
     ...(recipe.setup === 'ghost' ? GHOST_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase })) : []),
+    ...(recipe.setup === 'starlight' ? STARLIGHT_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase })) : []),
     ...(isEarlyPublish(recipe, publish) ? ['propagate', 'proxy', 'cert'].map(pubStep) : []),
     { id: 'verify',    label: 'Check it answers',       status: 'pending' as Phase },
     ...(isEarlyPublish(recipe, publish) ? [pubStep('public')] : []),
@@ -653,6 +665,8 @@ const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, ba
       : [{ id: 'wire',      label: 'Configure the integration', status: 'pending' as Phase }]),
     ...(recipe.registersProxy ? [{ id: 'proxy', label: 'Add it to the Proxy page', status: 'pending' as Phase }] : []),
     ...(balance && recipe.setup === 'haproxy' ? [{ ...BALANCE_STEP, status: 'pending' as Phase }] : []),
+    // The Docs site's optional step needs the site to be listed first, so it comes last; it is skipped when not asked for.
+    ...(recipe.setup === 'starlight' ? [{ ...DOCS_GIT_STEP, status: 'pending' as Phase }] : []),
   ]),
   ...(publish && !isEarlyPublish(recipe, publish) ? PUBLISH_STEPS.map(s => ({ id: s.id, label: s.label, status: 'pending' as Phase })) : []),
 ]
@@ -958,6 +972,11 @@ async function runJob(
       })
     }
 
+    // The Docs site: its packages, first build, search index and nginx, each read back (lib/starlight/setup.ts).
+    if (recipe.setup === 'starlight') {
+      await runStarlightSetup(id => step(job, id), { sh: (script, timeoutMs) => deps.exec({ host: nodeIp, cred, vmid: job.vmid!, script, timeoutMs, onData: () => {} }) })
+    }
+
     // A website's name, once the app is installed: it resolves, then the proxy host and the certificate.
     if (early) {
       if (!job.ip) throw new Error(`${recipe.name} has no address, so it cannot be published.`)
@@ -1063,6 +1082,7 @@ async function runJob(
     }
 
     await settleSite(job, recipe, ctx.publish, admin, url)
+    if (recipe.setup === 'starlight') await docsGitStep(job, options, deps)
     job.status = 'completed'
   } catch (e: any) {
     if (e instanceof InstallCancelled) await settleCancelled(job, deps)
@@ -1082,6 +1102,30 @@ async function runJob(
     }
     await Promise.resolve(onSettled()).catch(() => {})
     if (job.status === 'completed') for (const fn of INSTALL_LISTENERS) { try { fn(job) } catch { /* a listener never fails an install */ } }
+  }
+}
+
+/**
+ * The Docs site's optional last step: the source into a new private GitLab project, served from there. The site is already
+ * installed, listed and answering, so a failure here leaves it standing and says what to do, like a check that did not pass.
+ */
+async function docsGitStep(job: InstallJob, options: Record<string, string>, deps: InstallDeps): Promise<void> {
+  const s = job.steps.find(x => x.id === DOCS_GIT_STEP.id)
+  if (!s) return
+  if (!gitWanted(options)) { s.status = 'skipped'; s.detail = 'not asked for; the site\'s card can do it later'; return }
+  step(job, DOCS_GIT_STEP.id)
+  try {
+    if (!job.siteId) throw new Error('the site was not listed under Sites')
+    const make = deps.docsGit ?? (async (siteId: string, name: string, by: string) => {
+      const { StaticGit } = await import('./static-git')
+      const { realStaticGitDeps } = await import('./static-git-deps')
+      return (await new StaticGit(realStaticGitDeps()).adopt(siteId, { name, visibility: 'private' }, by)).projectPath
+    })
+    const path = await make(job.siteId, options.DOCS_GIT_NAME || 'docs', job.owner || 'HyperProx install')
+    s.status = 'done'; s.detail = `the source is in ${path}, and the site is built from it`
+  } catch (e: any) {
+    s.status = 'failed'
+    s.detail = `The site is installed and answering, but its source could not be put in GitLab: ${String(e?.message ?? e).slice(0, 300)} Do it from the site's card on the Sites page.`
   }
 }
 
@@ -1199,6 +1243,8 @@ export interface GuestView {
   vmid: number; node: string; type: 'lxc' | 'qemu'; name: string; status: string
   /** The RAM the guest may use, as configured. */
   maxmemMb?: number
+  /** Its own CPU use, 0..1 of its own cores, as PVE reports it (a stopped guest has none). */
+  cpu?: number
   config: Record<string, unknown> | null
 }
 
@@ -1397,6 +1443,7 @@ export async function readCluster(
   const guests: GuestView[] = await mapLimit(guestRows, 8, async (r: any) => ({
     vmid: Number(r.vmid), node: String(r.node), type: r.type, name: String(r.name ?? ''), status: String(r.status ?? ''),
     maxmemMb: Math.round(Number(r.maxmem ?? 0) / 1048576),
+    cpu: typeof r.cpu === 'number' ? r.cpu : undefined,
     config: await soft(`config:${Number(r.vmid)}`, client.fetchStrict<Record<string, unknown>>(`/nodes/${enc(r.node)}/${r.type}/${Number(r.vmid)}/config`)),
   }))
 
@@ -1881,6 +1928,14 @@ export async function previewInstall(
     if (g) { r.errors.push(...g.errors); r.warnings.push(...g.warnings); r.checks.push(...g.checks) }
     // The reference is the preview's own, or empty: one sent in the request is never used.
     input = { ...input, options: g?.options ?? { ...o.values, GHOST_SMTP_REF: '' } }
+  }
+  // The Docs site: keeping its source in GitLab needs GitLab connected, which is asked before anything is made.
+  if (recipe.setup === 'starlight' && !r.errors.length) {
+    const o = checkOptions(recipe, input.options)
+    if (gitWanted(o.values)) {
+      if (await (deps.gitlabReady ?? realGitlabReady)().catch(() => false)) r.checks.push(`GitLab is connected: a private project called "${o.values.DOCS_GIT_NAME}" will hold the site's source.`)
+      else r.errors.push('GitLab is not connected yet, so the source cannot be kept there. Add its address and a token in the GitLab plug-in\'s settings, or leave that choice off and do it later from the site\'s card.')
+    } else r.checks.push('The source stays in the container (/opt/docs/site); the site\'s card can move it into GitLab later.')
   }
   // Immich: the node's hardware and the photo library, looked at from the node.
   let offerOllama = false

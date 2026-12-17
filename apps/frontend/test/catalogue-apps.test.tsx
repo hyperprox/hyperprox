@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import "./css-stub"
 import { renderToStaticMarkup } from 'react-dom/server'
 import { matchesSearch } from '../components/catalogue/search'
+import { categoryLabel, withKnownCategory } from '../components/catalogue/browse'
 import { visibleOptions, type RecipeOption } from '../components/catalogue/InstallWizard'
 import { UsbPicker, usbCodes, usbValue } from '../components/catalogue/UsbPicker'
 import { ProblemList, QueueList, Bar } from '../components/plugins/immich/ImmichPage'
@@ -122,4 +123,13 @@ test("catalogue rows: one mono line of needs, one line of summary, groups, Insta
   assert.deepEqual(g.map(x => [x.category, x.items.map(i => i.id)]), [["media", ["a", "c"]], ["ai", ["b"]]])
   assert.ok(matchesFilter(mk("a", "media"), "installed", true) && !matchesFilter(mk("a", "media"), "installed", false))
   assert.ok(matchesFilter(mk("a", "media"), "media", false) && !matchesFilter(mk("a", "media"), "ai", false))
+})
+
+test('an unknown category falls into Other, and nothing is dropped', () => {
+  const odd = recipe('odd', 'Odd app', 'From a category added later.', [], 'brand-new')
+  const all = [immich, odd].map(withKnownCategory)
+  assert.equal(categoryLabel({ category: 'brand-new' }), 'Other')
+  const groups = groupByCategory(all.map(r => ({ ...r, port: 80, defaults: { cores: 1, memoryMb: 512, diskGb: 4 } })), categoryLabel)
+  assert.deepEqual(groups.map(g => [g.category, g.label]), [['media', 'Media'], ['other', 'Other']])
+  assert.equal(all.length, 2, 'nothing is dropped')
 })

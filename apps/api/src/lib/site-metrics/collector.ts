@@ -87,13 +87,20 @@ async function realLeftAlone(site: SiteRecord): Promise<string | null> {
   return guestLeftAloneReason(guardScope, () => pve.fetchStrict<any[]>('/cluster/resources?type=vm'), { kind: 'lxc', vmid })
 }
 
+/** The node a container is on right now. The site record keeps the node it was built on, and a container can move since. */
+export function liveNodeOf(resources: any[] | null | undefined, vmid: number, recorded: string): string {
+  const r = (resources ?? []).find((x: any) => x?.type === 'lxc' && Number(x.vmid) === vmid && typeof x.node === 'string' && x.node)
+  return r ? r.node : recorded
+}
+
 async function realRun(site: SiteRecord, script: string, maxBytes: number, timeoutMs = 2 * 60_000) {
   const why = await realLeftAlone(site)
   if (why) throw new GuestExcludedRefusal(String(site.vmid), why)
-  const cred = await nodeCredential(site.node).catch(() => null)
-  if (!cred) throw new Error(`No node login is stored for ${site.node}.`)
-  const row = ((await homePve().fetchNode<any[]>('/cluster/status').catch(() => [])) ?? []).find((r: any) => r.type === 'node' && r.name === site.node)
-  if (!row?.ip) throw new Error(`Could not find an address for node ${site.node}.`)
+  const node = liveNodeOf(await homePve().fetchStrict<any[]>('/cluster/resources?type=vm').catch(() => null), Number(site.vmid), site.node)
+  const cred = await nodeCredential(node).catch(() => null)
+  if (!cred) throw new Error(`No node login is stored for ${node}.`)
+  const row = ((await homePve().fetchNode<any[]>('/cluster/status').catch(() => [])) ?? []).find((r: any) => r.type === 'node' && r.name === node)
+  if (!row?.ip) throw new Error(`Could not find an address for node ${node}.`)
   const vmid = Number(site.vmid)
   if (!Number.isSafeInteger(vmid) || vmid < 100) throw new Error('This site has no valid container id.')
   const r = await execOnNode({ host: row.ip, cred, command: containerScriptCommand(vmid), input: script, timeoutMs, maxOutputBytes: maxBytes })
