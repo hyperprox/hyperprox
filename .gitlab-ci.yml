@@ -207,6 +207,7 @@ build-demo:
 
 screens:
   extends: [.pnpm, .heavy, .not-on-branches]
+  tags: [big, browser]   # only runners that carry the browser's system libraries take the label `browser`
   stage: screens
   needs: [build, build-demo]
   resource_group: demo-ports   # the demo listens on fixed ports, so two of these cannot share a runner
