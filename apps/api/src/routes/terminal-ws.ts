@@ -13,6 +13,7 @@ import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '..
 import { trackSocket } from '../lib/session-sockets'
 import { isRemoteTerminalId, resolveRemoteConnect } from '../lib/clusters/deck'
 import { auditCredentialUse } from '../lib/audit'
+import { codecFor } from '../lib/terminal-charset'
 import { loadHostSettings, loginsFor, resolveJump, type HostSettings } from '../lib/terminal-host-settings'
 import { ClusterRefusal } from '../lib/clusters/registry'
 
@@ -104,8 +105,10 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       const audited = { ...who, server: t.clusterName, host: t.label, node: t.node, kind: t.command ? 'guest' : 'node' }
       await auditCredentialUse('deck.remote.session.start', `cluster:${t.clusterId}`, { ...audited, startedAt: new Date(started).toISOString() })
       send({ t: 'status', state: 'ready', persistent, session: persistent ? session : undefined })
-      channel.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
-      channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
+      // Streaming UTF-8 decoders (one per stream), so a character split across packets arrives whole.
+      const out = codecFor('UTF-8'), err = codecFor('UTF-8')
+      channel.on('data', (d: Buffer) => send({ t: 'data', d: out.decode(d) }))
+      channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: err.decode(d) }))
       let ended = false
       const teardown = (why: string) => {
         if (!ended) {
@@ -199,11 +202,13 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       fingerprint,
     })
 
-    channel.on('data',  (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
-    channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: d.toString('utf8') }))
+    // The host's character set (per-host setting, UTF-8 unless set): output decoded from it, keys encoded into it.
+    const codec = codecFor(settings.charset), errCodec = codecFor(settings.charset)
+    channel.on('data',  (d: Buffer) => send({ t: 'data', d: codec.decode(d) }))
+    channel.stderr?.on('data', (d: Buffer) => send({ t: 'data', d: errCodec.decode(d) }))
     // The host's startup command: once, when the person opens the pane (not on an automatic reconnect), and only in a
     // shell this connect created. A reattached tmux session is already running something; typing into it is not wanted.
-    if (settings.startup && q.startup === '1' && created) setTimeout(() => { try { channel.write(settings.startup + '\n') } catch { /* closed already */ } }, 400)
+    if (settings.startup && q.startup === '1' && created) setTimeout(() => { try { channel.write(codec.encode(settings.startup + '\n')) } catch { /* closed already */ } }, 400)
 
     const teardown = (why: string) => {
       fastify.log.info(
@@ -230,7 +235,7 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       try { msg = JSON.parse(raw.toString()) } catch { return }
 
       if (msg.t === 'data' && typeof msg.d === 'string') {
-        channel.write(msg.d)
+        channel.write(codec.encode(msg.d))
       } else if (msg.t === 'resize') {
         const c = Math.min(Math.max(Number(msg.cols) || cols, 20), 500)
         const r = Math.min(Math.max(Number(msg.rows) || rows, 5),  200)

@@ -7,6 +7,9 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { parseTags, type SessionMeta } from '@/lib/deck/meta'
 import type { DeckAction, DeckEntry } from '@/lib/deck/sources'
 import { StatusDot } from './SessionTree'
+
+// The same list as the server's (apps/api/src/lib/terminal-charset-tables.ts), in PuTTY's order.
+const CHARSETS = ['UTF-8', 'ISO-8859-1', 'ISO-8859-2', 'ISO-8859-3', 'ISO-8859-4', 'ISO-8859-5', 'ISO-8859-6', 'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-9', 'ISO-8859-10', 'ISO-8859-11', 'ISO-8859-13', 'ISO-8859-14', 'ISO-8859-15', 'ISO-8859-16', 'KOI8-U', 'KOI8-R', 'HP-ROMAN8', 'DEC-MCS', 'Win1250', 'Win1251', 'Win1252', 'Win1253', 'Win1254', 'Win1255', 'Win1256', 'Win1257', 'Win1258', 'CP437', 'CP850', 'CP866']
 import { styles } from '@/components/visual/kit'
 
 const ACCENT = 'var(--accent)'
@@ -21,6 +24,8 @@ export interface HostSettings {
   unknownFiles?: 'ask' | 'download'
   /** Biggest file, in MB, parsed in the browser. */
   viewMaxMB?: number
+  /** PuTTY's remote character set. */
+  charset?: string
   [k: string]: unknown
 }
 
@@ -172,6 +177,11 @@ function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
       </div>
       <label className="mt-4 block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Run when a new shell opens</span>
         <input disabled={!canEdit} value={draft.startup} onChange={e => setDraft({ ...draft, startup: e.target.value })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="cd /srv/app && ls" spellCheck={false} maxLength={500} className={input} style={st} /></label>
+      <label className="mt-4 block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Remote character set</span>
+        <select aria-label="Remote character set" disabled={!canEdit} value={settings.charset ?? 'UTF-8'} onChange={e => void commit(draft, { charset: e.target.value === 'UTF-8' ? undefined : e.target.value })} className={input} style={st}>
+          {CHARSETS.map(c => <option key={c} value={c} style={{ background: 'var(--surface)' }}>{c === 'UTF-8' ? 'UTF-8 (default)' : c}</option>)}
+        </select>
+        <span className="mt-1 block text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>For older hosts and devices that do not speak UTF-8. Applies to new connections.</span></label>
       <h4 className="mt-5 text-[12.5px] font-semibold" style={{ color: 'var(--text-soft)' }}>Files this host sends to your screen</h4>
       <div className="mt-2 grid gap-4 sm:grid-cols-3">
         <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Files the Deck can show</span>

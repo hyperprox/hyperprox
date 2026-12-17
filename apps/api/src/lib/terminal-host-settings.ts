@@ -8,6 +8,7 @@
 // =============================================================================
 
 import { createHash } from 'node:crypto'
+import { isCharset, type Charset } from './terminal-charset'
 import { getCredential, setCredential, deleteCredential } from './credentials'
 import { CREDENTIAL_CATEGORY } from './terminal-hosts'
 import { credentialId, loadCredentials, type TerminalCredential } from './ssh-broker'
@@ -30,6 +31,8 @@ export interface HostSettings {
   unknownFiles?: 'ask' | 'download'
   /** Biggest file, in MB, parsed in the browser (PDF, Word, Excel, text, photos). Over it: download. Default 50. */
   viewMaxMB?: number
+  /** The host's character set (PuTTY's "remote character set"). Default UTF-8. */
+  charset?: Charset
 }
 
 const ID = /^[a-z0-9._-]{1,70}$/i
@@ -53,6 +56,7 @@ export function normaliseHostSettings(raw: unknown, id: string): HostSettings {
   if (r.unknownFiles === 'download') out.unknownFiles = 'download'
   const mb = Number(r.viewMaxMB)
   if (Number.isInteger(mb) && mb >= 1 && mb <= 1024 && mb !== 50) out.viewMaxMB = mb
+  if (isCharset(r.charset) && r.charset !== 'UTF-8') out.charset = r.charset
   return out
 }
 

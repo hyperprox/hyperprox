@@ -424,7 +424,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot change host settings.' })
     try {
       const settings = normaliseHostSettings(req.body, id)
-      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), username: settings.username, port: settings.port, keyFrom: settings.keyFrom, jump: settings.jump, fileOffers: settings.fileOffers, unknownFiles: settings.unknownFiles, viewMaxMB: settings.viewMaxMB, ...startupFingerprint(settings.startup) })
+      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), username: settings.username, port: settings.port, keyFrom: settings.keyFrom, jump: settings.jump, fileOffers: settings.fileOffers, unknownFiles: settings.unknownFiles, viewMaxMB: settings.viewMaxMB, charset: settings.charset, ...startupFingerprint(settings.startup) })
       await saveHostSettings(id, settings)
       closeAllSftp()
       return { success: true, data: settings }
