@@ -20,7 +20,7 @@ import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
 import { alpha } from '@/lib/theme'
 import { styles } from '@/components/visual/kit'
-import { collectDropped, ctrlOf, type Picked } from '@/lib/deck/files'
+import { collectDropped, ctrlOf, broadcastable, forgetsCwd, type Picked } from '@/lib/deck/files'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
@@ -332,6 +332,8 @@ export default function TerminalPage() {
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const stopRetry = (key: string) => { clearTimeout(timers.current[key]); delete timers.current[key]; delete retries.current[key] }
   const onPaneState = (key: string, state: PaneState, detail?: string) => {
+    // A new connection may land in a different shell: the folder the old one reported no longer holds.
+    if (forgetsCwd(state)) delete cwds.current[key]
     if (state === 'ready') { stopRetry(key); return patch(key, { state, detail }) }
     if (state !== 'dropped') return patch(key, { state, detail })
     const n = (retries.current[key] ?? 0) + 1
@@ -981,7 +983,7 @@ export default function TerminalPage() {
                 onInput={d => {
                   const out = ctrlRef.current ? ctrlOf(d) : d
                   if (ctrlRef.current) setCtrlArmed(false)
-                  if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(out, false, true)
+                  if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey && broadcastable(out)) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(out, false, true)
                   return out
                 }}
                 registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}

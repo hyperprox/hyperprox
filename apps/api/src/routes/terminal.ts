@@ -217,6 +217,8 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
         await saveCredential(req.params.id, cred)
         if (address) await saveHostAddress(req.params.id, address)
         if (alsoShared) await saveCredential(SHARED_CREDENTIAL_ID, cred)
+        // Held file connections signed in with the old login: closed, so the next use signs in with this one.
+        closeAllSftp()
         fastify.log.info({ host: req.params.id, shared: !!alsoShared }, '[terminal] credential saved')
         return { success: true }
       } catch (e: any) {
@@ -230,6 +232,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
     try {
       await removeCredential(req.params.id)
+      closeAllSftp()
       return { success: true }
     } catch (e: any) {
       return sendFailure(reply.request, reply, e)
@@ -261,6 +264,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       await removeManualHost(req.params.id)
       await removeCredential(req.params.id)
+      closeAllSftp()
       return { success: true }
     } catch (e: any) {
       return sendFailure(reply.request, reply, e)
@@ -502,6 +506,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       await auditOrThrow('host_key.clear', `host:${req.params.host}`, { ...auditBy(req.session ? actorOf(req) : null) })
       await forgetHostKey(req.params.host)
+      closeAllSftp()
       fastify.log.warn({ host: req.params.host }, '[terminal] pinned host key cleared')
       return { success: true }
     } catch (e: any) {
@@ -545,6 +550,8 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const body = req.body ?? {}
       const data = await trustVerdict(req.params.id, target, { verdictId: String(body.verdictId ?? ''), confirmed: body.confirmed === true, phrase: typeof body.phrase === 'string' ? body.phrase : undefined }, hostKeyCheckDeps())
+      // A held file connection was made against the old pin: closed, so the next use checks the new one.
+      closeAllSftp()
       fastify.log.warn({ host: target.host, port: target.port, state: data.state }, '[terminal] host key re-pinned')
       return { success: true, data }
     } catch (e: any) { return refusal(reply, e) }

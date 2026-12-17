@@ -18,7 +18,7 @@ const ACCENT = 'var(--accent)'
 const base = (id: string) => `/api/terminal/sftp/${encodeURIComponent(id)}`
 const MAX_PARALLEL = 2
 
-interface Listing { path: string; home: string; host: string; entries: FileRow[] }
+interface Listing { path: string; home: string; host: string; entries: FileRow[]; truncated?: boolean }
 interface Problem { text: string; code?: string }
 
 function Icon({ kind }: { kind: FileRow['kind'] }) {
@@ -292,6 +292,11 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
         {list && !rows.length && !problem && (
           <p className="px-4 py-6 text-center text-[12.5px]" style={{ color: 'var(--text-dim)' }}>
             {filter ? `Nothing here matches "${filter}".` : 'This folder is empty. Drop files here to upload them.'}
+          </p>
+        )}
+        {list?.truncated && (
+          <p role="note" className="px-3 py-1.5 text-[12px]" style={{ color: 'var(--warn)' }}>
+            This folder is very large: showing first 20,000. Use the terminal to see the rest.
           </p>
         )}
         {rows.map(r => (

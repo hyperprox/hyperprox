@@ -6,7 +6,8 @@
 //  the browser, and the same host key pin. The browser never sees a credential.
 //
 //  One SSH connection per person and host is kept for a short while so browsing a folder is not a handshake each
-//  time, and closed when idle, when the person's session ends or when the host key changes.
+//  time. It is closed when idle, when the session that opened it ends, when the vault locks, and (by the Terminal
+//  routes calling closeAllSftp) when a saved login, a host's settings or a pinned host key is saved, removed or re-pinned.
 // =============================================================================
 
 import type { SFTPWrapper, FileEntry } from 'ssh2'
@@ -38,8 +39,8 @@ function drop(key: string) {
 }
 
 // A sign-out or a lock ends the held connections: files are as sensitive as a shell, and a shell ends with its session.
-// Any session ending closes all of them; the next use reconnects (a second or so).
 // A session ending closes only the connections it opened; a lock ends every session, so it closes them all.
+// The next use reconnects (a second or so).
 onSessionEnd(sid => { if (sid === null) closeAllSftp(); else for (const [k, l] of [...live]) if (l.sid === sid) drop(k) })
 onLock(() => closeAllSftp())
 
@@ -48,7 +49,7 @@ export function closeSftpFor(who: string): void {
   for (const k of [...live.keys()]) if (k.startsWith(`${who}\u0000`)) drop(k)
 }
 
-/** Test hook. */
+/** Close every held connection: a saved login, host settings or a pinned host key changed, or the vault locked. */
 export function closeAllSftp(): void { for (const k of [...live.keys()]) drop(k) }
 
 async function open(id: string, key: string): Promise<Live> {
@@ -123,6 +124,17 @@ export function cleanName(raw: unknown): string {
   return s
 }
 
+/**
+ * The Content-Disposition for a download: a plain ASCII name for old clients (anything outside printable ASCII, and
+ * quotes and backslashes, become _) and the real name as RFC 5987 filename*. Never throws on a strange name.
+ */
+export function contentDisposition(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_') || 'download'
+  let real: string
+  try { real = encodeURIComponent(name) } catch { real = encodeURIComponent(ascii) } // a lone surrogate cannot be encoded
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${real.replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`
+}
+
 const p = <T>(fn: (cb: (err: Error | null | undefined, v: T) => void) => void) => new Promise<T>((res, rej) => fn((e, v) => (e ? rej(e) : res(v))))
 const pv = (fn: (cb: (err?: Error | null) => void) => void) => new Promise<void>((res, rej) => fn(e => (e ? rej(e) : res())))
 
@@ -140,16 +152,53 @@ function kindOf(mode: number): Entry['kind'] {
   return t === 0o040000 ? 'dir' : t === 0o120000 ? 'link' : t === 0o100000 ? 'file' : 'other'
 }
 
-export async function listDir(sftp: SFTPWrapper, path: string): Promise<Entry[]> {
-  const items = await p<FileEntry[]>(cb => sftp.readdir(path, cb))
-  const out = items.filter(i => i.filename !== '.' && i.filename !== '..').map(i => ({
+/** The most entries a listing returns, and the most a delete will walk. Past it the listing says so; a delete refuses. */
+export const MAX_ENTRIES = 20_000
+/** How many links are looked up at once to see whether they lead to folders. */
+export const LINK_STAT_CONCURRENCY = 16
+
+/**
+ * A folder's entries without . and .., read a batch at a time and stopped once past `cap`, so a folder with millions
+ * of files is never read to the end. `truncated` is true when there were more than `cap`.
+ */
+export async function readDirCapped(sftp: SFTPWrapper, path: string, cap = MAX_ENTRIES): Promise<{ items: FileEntry[]; truncated: boolean }> {
+  const handle = await p<Buffer>(cb => sftp.opendir(path, cb))
+  const items: FileEntry[] = []
+  let truncated = false
+  try {
+    for (;;) {
+      const batch = await new Promise<FileEntry[] | false>((res, rej) => sftp.readdir(handle, (err: any, list: any) => {
+        if (err) return err.code === 1 ? res(false) : rej(err) // 1 = end of the folder
+        res(list || false)
+      }))
+      if (!batch) break
+      for (const i of batch) if (i.filename !== '.' && i.filename !== '..') items.push(i)
+      if (items.length > cap) { truncated = true; items.length = cap; break }
+    }
+  } finally {
+    await new Promise<void>(res => sftp.close(handle, () => res()))
+  }
+  return { items, truncated }
+}
+
+/** Run `fn` over `items`, at most `limit` at a time. */
+async function eachLimited<T>(items: T[], limit: number, fn: (t: T) => Promise<void>): Promise<void> {
+  let next = 0
+  const worker = async () => { while (next < items.length) await fn(items[next++]) }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+}
+
+export async function listDir(sftp: SFTPWrapper, path: string): Promise<{ entries: Entry[]; truncated: boolean }> {
+  const { items, truncated } = await readDirCapped(sftp, path)
+  const out: Entry[] = items.map(i => ({
     name: i.filename, kind: kindOf(i.attrs.mode), size: i.attrs.size ?? 0, mtime: (i.attrs.mtime ?? 0) * 1000, mode: i.attrs.mode & 0o7777,
   }))
-  // A link to a folder is browsable as one.
-  await Promise.all(out.filter(e => e.kind === 'link').map(async e => {
+  // A link to a folder is browsable as one. Looked up a few at a time, not all at once.
+  await eachLimited(out.filter(e => e.kind === 'link'), LINK_STAT_CONCURRENCY, async e => {
     try { const st = await p<any>(cb => sftp.stat(posix.join(path, e.name), cb)); if (kindOf(st.mode) === 'dir') e.kind = 'dir' } catch { /* a dangling link stays a link */ }
-  }))
-  return out.sort((a, b) => (a.kind === 'dir' ? 0 : 1) - (b.kind === 'dir' ? 0 : 1) || a.name.localeCompare(b.name))
+  })
+  out.sort((a, b) => (a.kind === 'dir' ? 0 : 1) - (b.kind === 'dir' ? 0 : 1) || a.name.localeCompare(b.name))
+  return { entries: out, truncated }
 }
 
 export const statPath = (sftp: SFTPWrapper, path: string) => p<any>(cb => sftp.stat(path, cb))
@@ -157,18 +206,29 @@ export const lstatPath = (sftp: SFTPWrapper, path: string) => p<any>(cb => sftp.
 export const renamePath = (sftp: SFTPWrapper, from: string, to: string) => pv(cb => sftp.rename(from, to, cb))
 export const makeDir = (sftp: SFTPWrapper, path: string) => pv(cb => sftp.mkdir(path, cb))
 
-/** Delete a file, a link, or a folder and everything under it. Returns how many entries went. */
-export async function removeTree(sftp: SFTPWrapper, path: string, depth = 0): Promise<number> {
-  if (depth > 40) throw new SftpRefusal('That folder is nested too deeply to delete here.')
-  const st = await lstatPath(sftp, path)
-  if (kindOf(st.mode) !== 'dir') { await pv(cb => sftp.unlink(path, cb)); return 1 }
-  let n = 0
-  for (const e of await p<FileEntry[]>(cb => sftp.readdir(path, cb))) {
-    if (e.filename === '.' || e.filename === '..') continue
-    n += await removeTree(sftp, posix.join(path, e.filename), depth + 1)
+/**
+ * Delete a file, a link, or a folder and everything under it. Returns how many entries went.
+ * The whole tree is read first, within the same caps as a listing (MAX_ENTRIES entries, 40 levels); past either the
+ * delete is refused before anything is removed, rather than reading on without end.
+ */
+export async function removeTree(sftp: SFTPWrapper, path: string): Promise<number> {
+  const tooMany = () => new SftpRefusal(`That folder holds more than ${MAX_ENTRIES.toLocaleString('en-US')} files and folders. Delete it from the terminal instead.`, 413, 'too_many')
+  // Post-order: everything inside a folder comes before the folder.
+  const plan: Array<{ path: string; dir: boolean }> = []
+  const walk = async (q: string, depth: number): Promise<void> => {
+    if (depth > 40) throw new SftpRefusal('That folder is nested too deeply to delete here.')
+    const st = await lstatPath(sftp, q)
+    if (kindOf(st.mode) === 'dir') {
+      const { items, truncated } = await readDirCapped(sftp, q, Math.max(0, MAX_ENTRIES - plan.length))
+      if (truncated) throw tooMany()
+      for (const e of items) await walk(posix.join(q, e.filename), depth + 1)
+    }
+    plan.push({ path: q, dir: kindOf(st.mode) === 'dir' })
+    if (plan.length > MAX_ENTRIES) throw tooMany()
   }
-  await pv(cb => sftp.rmdir(path, cb))
-  return n + 1
+  await walk(path, 0)
+  for (const e of plan) await (e.dir ? pv(cb => sftp.rmdir(e.path, cb)) : pv(cb => sftp.unlink(e.path, cb)))
+  return plan.length
 }
 
 const segments = (p: string) => p.split('/').filter(Boolean)

@@ -22,7 +22,7 @@ export interface DeckEntry {
   status: string
   address: string | null
   port: number
-  /** One line under the name: "CT 130", "10.20.0.5:22". */
+  /** One line under the name: "CT 101", "10.20.0.5:22". */
   subtitle?: string
   /** True when connecting needs a login or access that is not set up yet. */
   needsSetup?: boolean

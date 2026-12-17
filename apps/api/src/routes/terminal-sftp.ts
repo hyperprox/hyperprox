@@ -11,11 +11,12 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { posix } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
+import { validateHeaderValue } from 'node:http'
 import { actorOf, auditBy } from '../lib/http/request-actor'
 import { auditCredentialUse, auditOrThrow } from '../lib/audit'
 import { requireConfirm } from '../lib/confirm'
 import {
-  sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, lstatPath, renamePath, makeDir, removeTree,
+  sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, contentDisposition, lstatPath, renamePath, makeDir, removeTree,
 } from '../lib/sftp-session'
 
 const MAX_UPLOAD = 8 * 1024 ** 3
@@ -40,8 +41,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const s = await sftpFor(who(req), req.params.id)
       const path = cleanPath(req.query.path, s.home)
-      const entries = await listDir(s.sftp, path)
-      return { success: true, data: { path, home: s.home, host: s.host, entries } }
+      const { entries, truncated } = await listDir(s.sftp, path)
+      return { success: true, data: { path, home: s.home, host: s.host, entries, truncated } }
     } catch (e: any) { return fail(reply, e, req.query.path ?? '') }
   })
 
@@ -52,11 +53,14 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       path = cleanPath(req.query.path, s.home)
       const st = await statPath(s.sftp, path)
       if ((st.mode & 0o170000) === 0o040000) throw new SftpRefusal('That is a folder. Open it, or download the files inside.')
+      // The headers are built and checked first: a name that cannot go in a header must fail before the audit row says
+      // a download happened, not after.
+      const disposition = contentDisposition(posix.basename(path))
+      validateHeaderValue('Content-Disposition', disposition)
       await audit(req, 'download', req.params.id, { path, size: st.size })
-      const name = posix.basename(path).replace(/["\\\r\n]/g, '_')
       reply.header('Content-Type', 'application/octet-stream')
       reply.header('Content-Length', String(st.size))
-      reply.header('Content-Disposition', `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(posix.basename(path))}`)
+      reply.header('Content-Disposition', disposition)
       reply.header('X-Content-Type-Options', 'nosniff')
       return reply.send(s.sftp.createReadStream(path))
     } catch (e: any) { return fail(reply, e, path) }

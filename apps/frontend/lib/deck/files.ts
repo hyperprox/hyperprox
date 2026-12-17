@@ -93,16 +93,55 @@ export function progressText(t: Pick<Transfer, 'sent' | 'size'>, startedAt: numb
   return secs > 0.5 && t.sent > 0 ? `${head} · ${humanSize(t.sent / secs)}/s` : head
 }
 
-/** The folder a terminal says it is in (OSC 7: file://host/path), or null. */
+/** The longest folder path an OSC 7 report may give; anything longer is ignored. */
+export const MAX_CWD = 1024
+
+/** Normalise a POSIX path: collapse //, drop ., resolve .. without going above /. */
+export function normalisePath(path: string): string {
+  const out: string[] = []
+  for (const part of path.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') out.pop(); else out.push(part)
+  }
+  return `/${out.join('/')}`
+}
+
+// Control characters (C0, DEL, C1) and the bidirectional controls that can make a path display as something it is not.
+const UNSAFE_IN_PATH = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+/**
+ * The folder a terminal says it is in (OSC 7: file://host/path), or null. Whatever a host prints is untrusted: the
+ * path is normalised, stripped of control and bidi characters, and refused when longer than MAX_CWD.
+ */
 export function cwdFromOsc7(data: string): string | null {
+  if (data.length > MAX_CWD * 3 + 256) return null
   const m = /^file:\/\/[^/]*(\/.*)$/.exec(data.trim())
   if (!m) return null
-  try { return decodeURIComponent(m[1]) } catch { return null }
+  let raw: string
+  try { raw = decodeURIComponent(m[1]) } catch { return null }
+  const clean = normalisePath(raw.replace(UNSAFE_IN_PATH, ''))
+  return clean.length > MAX_CWD ? null : clean
 }
+
+/** A pane going through this state may come back in a different shell, so the folder it last reported is forgotten. */
+export function forgetsCwd(state: string): boolean { return state === 'connecting' || state === 'dropped' }
 
 /** Control character for one typed character (Ctrl+C -> \x03), or the text unchanged. */
 export function ctrlOf(d: string): string {
   if (d.length !== 1) return d
   const c = d.toUpperCase().charCodeAt(0)
   return c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : d
+}
+
+/**
+ * Whether typed input may be copied to the other panes when broadcasting. xterm answers some things on its own (a
+ * device-attributes or cursor-position query, focus in and out) and reports the mouse as input; those belong to the
+ * pane they came from, and sent to another host they would arrive as stray keystrokes.
+ */
+export function broadcastable(d: string): boolean {
+  if (/^\x1b\[[?>\d;]*[cRn]$/.test(d)) return false       // device attributes, cursor position, status reports
+  if (/^\x1b\[\??[\d;]*\$y$/.test(d)) return false        // mode reports
+  if (/^\x1b\[(<|M)/.test(d)) return false                // mouse reports (SGR and X10)
+  if (d === '\x1b[I' || d === '\x1b[O') return false       // focus in and out
+  return true
 }
