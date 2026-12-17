@@ -108,8 +108,8 @@ const realDetected = async (refresh: boolean) => {
   return mergeDetection(fp, scan)
 }
 
-/** The catalogue's own list: every recipe except websites, which have their own section (/sites). */
-export const isCatalogueListed = (r: { category: string }) => r.category !== 'web'
+/** Website recipes: also sent as `websites`, for the Websites section's New website wizard. They are listed in the Catalogue too. */
+export const isWebsite = (r: { category: string }) => r.category === 'web'
 
 export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}): FastifyPluginAsync {
   const deps: CatalogueRouteDeps = {
@@ -161,9 +161,9 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       info: r.info ?? null,
     }))
     const [recipes, websites] = await Promise.all([
-      Promise.all(CATALOGUE.filter(isCatalogueListed).map(view)),
-      // The website recipes, for the Websites section's New website wizard (not listed in the catalogue).
-      Promise.all(CATALOGUE.filter(r => !isCatalogueListed(r)).map(view)),
+      Promise.all(CATALOGUE.map(view)),
+      // The website recipes again on their own, for the Websites section's New website wizard.
+      Promise.all(CATALOGUE.filter(isWebsite).map(view)),
     ])
 
     return reply.send({
