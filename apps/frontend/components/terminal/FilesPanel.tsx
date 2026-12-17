@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { askConfirm, confirmAsked, CONFIRM_HEADER } from '@/lib/confirm-bus'
 import { failureText } from '@/lib/api'
 import { styles } from '@/components/visual/kit'
+import { viewKind } from '@/lib/deck/viewer'
 import { collectDropped, dirsToMake, progressText, crumbs, downloadUrl, filterRows, humanSize, joinPath, parentOf, percent, when, type FileRow, type Picked, type Transfer } from '@/lib/deck/files'
 
 const ACCENT = 'var(--accent)'
@@ -28,12 +29,14 @@ function Icon({ kind }: { kind: FileRow['kind'] }) {
     : <svg {...common} style={{ color: 'var(--text-dim)' }}><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" strokeLinejoin="round" /></svg>
 }
 
-export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, incoming, onIncomingTaken }: {
+export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, incoming, onIncomingTaken, onView }: {
   hostId: string; hostName: string; initialPath?: string; onPath: (p: string) => void; onClose: () => void
   /** Files dropped on the terminal: held until the person has seen where they will go. */
   incoming?: { id: number; picked: Promise<Picked[]>; dir?: string } | null
   /** Called once the dropped files have been taken, so reopening the panel does not ask again. */
   onIncomingTaken?: () => void
+  /** Show a file in the Deck's viewer (photos, documents, text, media). Without it, opening a file downloads it. */
+  onView?: (path: string, name: string, size: number) => void
 }) {
   const [overFolder, setOverFolder] = useState<string | null>(null)
   const [pending, setPending] = useState<{ picked: Picked[]; dir: string; shellDir: boolean } | null>(null)
@@ -79,7 +82,8 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
     return res as { success: boolean; error?: string; code?: string; data?: any }
   }
 
-  const open = (r: FileRow) => { if (r.kind === 'dir') void load(joinPath(here, r.name)); else window.location.assign(downloadUrl(hostId, joinPath(here, r.name))) }
+  const canView = (r: FileRow) => !!onView && r.kind === 'file' && viewKind(r.name) !== 'download'
+  const open = (r: FileRow) => { if (r.kind === 'dir') void load(joinPath(here, r.name)); else if (canView(r)) onView!(joinPath(here, r.name), r.name, r.size); else window.location.assign(downloadUrl(hostId, joinPath(here, r.name))) }
 
   const doRename = async () => {
     if (!renaming) return
@@ -312,12 +316,13 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
             ) : (
               <>
                 <button data-open onClick={() => setSel(r.name)} onDoubleClick={() => open(r)} onKeyDown={e => onKey(e, r)}
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left focus-visible:bg-hover focus-visible:outline-none" title={`${r.name}   (Enter ${r.kind === 'dir' ? 'opens' : 'downloads'}, F2 renames, Delete deletes${r.kind === 'file' ? '; drag to your desktop to download in Chrome or Edge' : '; drop files on it to upload into it'})`}>
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left focus-visible:bg-hover focus-visible:outline-none" title={`${r.name}   (Enter ${r.kind === 'dir' || canView(r) ? 'opens' : 'downloads'}, F2 renames, Delete deletes${r.kind === 'file' ? '; drag to your desktop to download in Chrome or Edge' : '; drop files on it to upload into it'})`}>
                   <Icon kind={r.kind} />
                   <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]" style={{ color: 'var(--text)' }}>{r.name}</span>
                   <span className="flex-shrink-0 font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{r.kind === 'dir' ? when(r.mtime) : `${humanSize(r.size)} · ${when(r.mtime)}`}</span>
                 </button>
                 <span className="flex flex-shrink-0 items-center pr-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
+                  {canView(r) && <button onClick={() => open(r)} className={btn} title="Open in the Deck" aria-label={`Open ${r.name}`}>◉</button>}
                   {r.kind !== 'dir' && <a href={downloadUrl(hostId, joinPath(here, r.name))} download className={btn} title="Download" aria-label={`Download ${r.name}`}>↓</a>}
                   <button className={btn} onClick={() => setRenaming({ name: r.name, text: r.name })} title="Rename (F2)" aria-label={`Rename ${r.name}`}>✎</button>
                   <button className={btn} onClick={() => void doDelete(r)} title="Delete (Delete)" aria-label={`Delete ${r.name}`} style={{ color: 'var(--crit)' }}>🗑</button>

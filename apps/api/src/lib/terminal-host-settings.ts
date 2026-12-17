@@ -24,6 +24,12 @@ export interface HostSettings {
   jump?: string
   /** Typed into a new shell once it is open. */
   startup?: string
+  /** A file the server sends with hpx-open: 'always' opens what the Deck can show without asking. Default: ask. */
+  fileOffers?: 'ask' | 'always'
+  /** A sent file the Deck cannot show: 'download' saves it without asking (executables still warn). Default: ask. */
+  unknownFiles?: 'ask' | 'download'
+  /** Biggest file, in MB, parsed in the browser (PDF, Word, Excel, text, photos). Over it: download. Default 50. */
+  viewMaxMB?: number
 }
 
 const ID = /^[a-z0-9._-]{1,70}$/i
@@ -43,6 +49,10 @@ export function normaliseHostSettings(raw: unknown, id: string): HostSettings {
     const t = r.startup.replace(/\r/g, '').split('\n')[0].trim().slice(0, 500)
     if (t) out.startup = t
   }
+  if (r.fileOffers === 'always') out.fileOffers = 'always'
+  if (r.unknownFiles === 'download') out.unknownFiles = 'download'
+  const mb = Number(r.viewMaxMB)
+  if (Number.isInteger(mb) && mb >= 1 && mb <= 1024 && mb !== 50) out.viewMaxMB = mb
   return out
 }
 

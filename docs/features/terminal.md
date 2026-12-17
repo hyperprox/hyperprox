@@ -34,3 +34,58 @@ guest has not been compromised.
 
 The panel also mentions a stopped guest that is set up with the same address. Every new pin is recorded
 in the audit log with what HyperProx found, and API tokens cannot check or trust keys.
+
+## Phones
+
+On a phone (under 640 px wide, or a touch screen under 768 px) the Deck has no terminal: apps such as JuiceSSH
+and Termius do that better. The Terminal page shows the session tree, and tapping a host shows a card with
+**Open in SSH app** (an `ssh://user@host:port` link; on Android also **Open in JuiceSSH**), **Copy address**
+and **Files**, which keeps the file browser and every viewer below. Pick your preferred app on the card; the
+choice is remembered on that phone. The link never carries a password or key: the app uses its own saved login
+or asks. A private address only works on your home network or over a VPN, and a host the Deck reaches through
+a jump host needs that jump set up in the app, since a link cannot carry it. Tablets and desktops keep the
+terminal.
+
+## Send a file to your screen
+
+In a Deck terminal, type `hpx-open report.pdf`. The Deck asks **Open / Save / Ignore**; Open shows it in the
+Deck, Save downloads it to your computer. `hpx-get FILE` goes straight to Save. `hpx-open --help` explains it
+on the host.
+
+The commands come from the **file helper**, installed once per host and login: **More (⋯) → Install file
+helper**. It writes `hpx-open` and `hpx-get` (one small POSIX `sh` script) into `~/.local/bin` of the login
+the Deck uses. No root, nothing else changes, and the install is in the audit log. A toast shows the
+command to try. If the shell says *command not found*, open a new shell or put `~/.local/bin` on your PATH.
+**More → How do I send a file to my screen?** shows all of this in the Deck.
+
+What opens in the Deck:
+
+- **Photos:** JPEG, PNG, GIF, WebP, AVIF, BMP and SVG (an SVG is shown as a picture only, so nothing in it
+  runs). HEIC/HEIF and camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2) are shown as a JPEG preview made on
+  the HyperProx server: HEIC is decoded by libheif in a worker that is stopped after 20 seconds, and a RAW
+  file shows the JPEG its camera embedded. Files over 160 MB are not converted. There is a gallery through
+  the folder with thumbnails, zoom, pan, rotate and fit/100%, and the photo's details: camera, date, size,
+  and its location only if the photo has one, with **Hide location**.
+- **Documents:** PDF (pdf.js, with page thumbnails, search and zoom), Word `.docx`, Excel `.xlsx`/`.xls`/
+  `.ods` and CSV (read-only, one tab per sheet), Markdown, text and code (highlighted, with line numbers
+  and a wrap toggle), JSON (pretty view) and YAML.
+- **Video and audio** the browser can play, streamed with byte ranges so they start at once and seek. A
+  codec or container the browser cannot play (HEVC, MKV) is offered as a download instead.
+
+Everything else downloads, and your computer opens it in its usual app: PowerPoint, archives, MKV, and
+any file over the host's size limit for opening in the browser (50 MB unless an admin changes it).
+Programs, scripts, macro Office files and disk images (`.exe .msi .bat .cmd .ps1 .vbs .js .jse .wsf .scr
+.lnk .hta .cpl .reg .com .pif .docm .xlsm .pptm .iso .img`, and others) are never opened in a viewer as
+anything but text, and only download after a warning, never automatically.
+
+In **Files**, double-click a file the Deck can show (or tap its ◉) to open it in the same viewer; ↓
+downloads it.
+
+Per host, an admin can set (host details → *Files this host sends to your screen*; changes are audited):
+**Files the Deck can show:** ask each time / always open; **Other types:** ask each time / always download;
+and the largest file opened in the browser.
+
+Without the helper, a host can send a small file (up to 8 MB) with iTerm2's inline-file sequence
+(`OSC 1337 File=`), for example with the `imgcat` or `it2dl` scripts. The same prompt appears.
+
+How it is kept safe is in [the file-to-screen threat note](../security/deck-file-to-screen.md).

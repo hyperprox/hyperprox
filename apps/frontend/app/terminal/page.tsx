@@ -20,7 +20,10 @@ import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
 import { alpha } from '@/lib/theme'
 import { styles } from '@/components/visual/kit'
-import { collectDropped, ctrlOf, type Picked } from '@/lib/deck/files'
+import { collectDropped, downloadUrl, type Picked } from '@/lib/deck/files'
+import { FileViewer, type ViewTarget } from '@/components/terminal/FileViewer'
+import { OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, type PendingOffer } from '@/components/terminal/FileOffers'
+import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/deck/viewer'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
@@ -189,14 +192,82 @@ export default function TerminalPage() {
   const sends = useRef<Record<string, (text: string, enter: boolean, raw?: boolean) => void>>({})
   // Broadcast: what is typed in the active pane also goes to the other panes on screen. Off by default, and amber while on.
   const [broadcast, setBroadcast] = useState(false)
-  const [ctrlArmed, setCtrlArmed] = useState(false)
-  const ctrlRef = useRef(false); ctrlRef.current = ctrlArmed
   const [coarse, setCoarse] = useState(false)
   useEffect(() => { const m = window.matchMedia('(pointer: coarse)'); const f = () => setCoarse(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, [])
+  // Phones get no terminal (an SSH app does that better): the session tree, a host card that hands off to the SSH app,
+  // and Files with the viewers. A phone is under 640 px, or a touch screen under 768 px. Tablets and desktops are unchanged.
+  const [small, setSmall] = useState(false)
+  useEffect(() => { const m = window.matchMedia('(max-width: 639px)'); const f = () => setSmall(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, [])
+  const phone = small || (coarse && narrow)
+  const [phoneFiles, setPhoneFiles] = useState<{ id: string; name: string } | null>(null)
+
+  // Files a host sends to the screen (hpx-open, or iTerm2's inline file), the viewer, and the help for it.
+  const [offers, setOffers] = useState<PendingOffer[]>([])
+  const [viewer, setViewer] = useState<{ target: ViewTarget; maxMB: number } | null>(null)
+  const [sendHelp, setSendHelp] = useState(false)
+  const [installing, setInstalling] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 9000); return () => clearTimeout(t) }, [toast])
+  const offerLimits = useRef<Record<string, () => boolean>>({})
+  const fileSettings = useRef<Record<string, Promise<HostSettings>>>({})
+  const settingsFor = (hostId: string): Promise<HostSettings> =>
+    (fileSettings.current[hostId] ??= fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`).then(r => r.json()).then(r => (r.success ? r.data : {})).catch(() => ({})))
   // Files dropped on a pane, and the folder each shell last reported (OSC 7).
   const [incoming, setIncoming] = useState<{ id: number; picked: Promise<Picked[]>; dir?: string } | null>(null)
   const [paneDrag, setPaneDrag] = useState<string | null>(null)
   const cwds = useRef<Record<string, string>>({})
+
+  // A host asked to send a file. Ignored while broadcast is on (the sequence could come from any pane) and from a pane
+  // that is not the one being worked in; at most 3 prompts per pane per 10 s. hpx-open's nonce is checked against the
+  // one-time offer file on the host before anything is shown, so text that merely contains the sequence does nothing.
+  const handleOffer = async (sess: Session, kind: 'hpx' | 'iterm', data: string) => {
+    if (broadcast || sess.key !== activeKey || sess.host.source === 'remote') return
+    const allow = (offerLimits.current[sess.key] ??= rateLimiter(3, 10_000))
+    if (!allow()) return
+    const hostId = sess.host.id
+    const st = await settingsFor(hostId)
+    let o: Omit<PendingOffer, 'kind' | 'canOpen' | 'risky'>
+    if (kind === 'hpx') {
+      const nonce = parseHpxOsc(data)
+      if (!nonce) return
+      const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(hostId)}/offer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce }) }).then(x => x.json()).catch(() => null)
+      if (!r?.success) { if (r?.error) setNotice(r.error); return }
+      o = { id: Date.now() + Math.random(), hostId, hostName: sess.host.name, name: r.data.name, size: r.data.size, path: r.data.path, action: r.data.action }
+    } else {
+      const f = parseItermFile(data, Math.min(st.viewMaxMB ?? 50, 8) * 1024 * 1024)
+      if (f === 'too-big') { setNotice(`${sess.host.name} tried to send a file through the terminal that is over the 8 MB limit for that. Use hpx-open, or Files.`); return }
+      if (!f) return
+      o = { id: Date.now() + Math.random(), hostId, hostName: sess.host.name, name: f.name, size: f.bytes.length, blob: new Blob([f.bytes as BlobPart]), action: 'open' }
+    }
+    const d = offerDecision(o.name, o.size, st, o.action)
+    const full: PendingOffer = { ...o, kind: d.kind, canOpen: d.canOpen, risky: d.risky }
+    if (d.auto === 'open') return openOffer(full, st)
+    if (d.auto === 'download') return saveOffer(full)
+    setOffers(prev => [...prev.slice(-3), full])
+  }
+  const dropOffer = (o: PendingOffer) => setOffers(prev => prev.filter(x => x.id !== o.id))
+  const openOffer = (o: PendingOffer, st?: HostSettings) => {
+    dropOffer(o)
+    void (st ? Promise.resolve(st) : settingsFor(o.hostId)).then(s => setViewer({ target: { hostId: o.hostId, path: o.path, name: o.name, size: o.size, blob: o.blob }, maxMB: s.viewMaxMB ?? 50 }))
+  }
+  const saveOffer = (o: PendingOffer) => {
+    dropOffer(o)
+    const a = document.createElement('a')
+    if (o.blob) { a.href = URL.createObjectURL(o.blob); a.download = o.name; setTimeout(() => URL.revokeObjectURL(a.href), 10_000) }
+    else if (o.path) a.href = downloadUrl(o.hostId, o.path)
+    a.click()
+  }
+  const viewFile = (hostId: string, path: string, name: string, size: number) =>
+    void settingsFor(hostId).then(s => setViewer({ target: { hostId, path, name, size }, maxMB: s.viewMaxMB ?? 50 }))
+  const installHelper = async (host: TerminalHost) => {
+    setInstalling(true)
+    try {
+      const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`, { method: 'POST' }).then(x => x.json())
+      if (!r.success) return setNotice(`The file helper could not be installed on ${host.name}: ${r.error}`)
+      setSendHelp(false)
+      setToast(`File helper installed on ${host.name}. Try: hpx-open report.pdf`)
+    } catch (e) { setNotice(`The file helper could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
+  }
   const [hostSettings, setHostSettings] = useState<{ id: string; data: HostSettings } | null>(null)
   const filePaths = useRef<Record<string, string>>({})
 
@@ -401,7 +472,9 @@ export default function TerminalPage() {
     })
   }
 
-  openRef.current = open
+  // On a phone, opening a host shows its card (SSH app, Files) instead of a terminal.
+  const openOrCard = (h: TerminalHost) => { if (phone) { setDetailsId(h.id); setTreeOpen(false) } else open(h) }
+  openRef.current = openOrCard
 
   // -- Credentials & hosts ----------------------------------------------------
   const saveCredential = async (draft: CredentialDraft) => {
@@ -640,6 +713,7 @@ export default function TerminalPage() {
     const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).then(r => r.json())
     if (!res.success) return res.error ?? 'The settings could not be saved.'
     setHostSettings({ id, data: res.data })
+    delete fileSettings.current[id]
     return null
   }
   const s = active ? STATE_STYLE[active.state] : null
@@ -656,7 +730,7 @@ export default function TerminalPage() {
             selectedId={detailsId ?? active?.host.id ?? null}
             openIds={openIds} loading={loading} error={sources.every(x => !x.entries.length) ? notice : null} onRetry={load}
             onSelect={e => { setDetailsId(e.id); if (narrow) setTreeOpen(false) }}
-            onConnect={e => { const h = allHosts.find(x => x.id === e.id); if (h) open(h) }}
+            onConnect={e => { const h = allHosts.find(x => x.id === e.id); if (h) openOrCard(h) }}
             onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
             onAddManual={() => setAddingHost(true)}
           />
@@ -773,6 +847,13 @@ export default function TerminalPage() {
                           title="This host has no tmux, so closing the pane ends the session. This installs it."
                           className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--warn)' }}>{enabling ? 'Installing tmux…' : 'Not persistent: install tmux…'}</button>
                       )}
+                      {active.host.source !== 'remote' && (
+                        <button role="menuitem" onClick={() => { setLoginMenu(false); void installHelper(active.host) }} disabled={installing}
+                          title="Puts hpx-open and hpx-get in ~/.local/bin for this login. No root. Audited."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--text)' }}>{installing ? 'Installing the file helper…' : 'Install file helper'}</button>
+                      )}
+                      <button role="menuitem" onClick={() => { setLoginMenu(false); setSendHelp(true) }}
+                        className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>How do I send a file to my screen?</button>
                       <button role="menuitem" onClick={() => { setLoginMenu(false); setCredentialFor(active.host) }}
                         className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>Change login…</button>
                       <button role="menuitem" onClick={() => { setLoginMenu(false); void forgetCredential(active.host) }}
@@ -979,11 +1060,10 @@ export default function TerminalPage() {
                 focused={sess.key === activeKey && !detailsEntry}
                 onCwd={p => { cwds.current[sess.key] = p }}
                 onInput={d => {
-                  const out = ctrlRef.current ? ctrlOf(d) : d
-                  if (ctrlRef.current) setCtrlArmed(false)
-                  if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(out, false, true)
-                  return out
+                  if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(d, false, true)
+                  return d
                 }}
+                onFileOffer={(k, data) => { void handleOffer(sess, k, data) }}
                 registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
@@ -1009,6 +1089,12 @@ export default function TerminalPage() {
               onSaveSettings={saveHostSettings}
               folders={[...new Set(Object.values(meta.folders))].sort()}
               onAction={(e, a) => { sources.find(x => x.id === e.sourceId)?.open(e, a) }}
+              phoneCard={phone ? (() => {
+                const hs = hostSettings?.id === detailsEntry.id ? hostSettings.data : null
+                const jump = hs?.jump ? findEntry(sources, hs.jump)?.name ?? hs.jump : undefined
+                return <PhoneHostCard address={detailsEntry.address} port={hs?.port ?? detailsEntry.port} user={hs?.username} jumpName={jump}
+                  onFiles={detailsEntry.sourceId !== 'remote' ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined} />
+              })() : undefined}
               onFolder={(id, f) => updateMeta(m => setFolder(m, id, f))}
               onTags={(id, t) => updateMeta(m => setTags(m, id, t))}
               onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
@@ -1043,29 +1129,31 @@ export default function TerminalPage() {
               </div>
             </div>
           )}
+          {!phone && <OfferCards offers={offers} onOpen={o => openOffer(o)} onSave={saveOffer} onIgnore={dropOffer} />}
+          {!phone && active && !detailsEntry && !offers.length && <SendFileTip onHelp={() => setSendHelp(true)} />}
+          {toast && <div role="status" className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-md border px-3 py-2 font-mono text-[12.5px] shadow-lg" style={{ borderColor: 'var(--accent)', background: 'var(--surface)', color: 'var(--text-bright)' }}>{toast}</div>}
         </div>
-              {(narrow || coarse) && active && !detailsEntry && (
-          <div role="toolbar" aria-label="Keys" className="flex flex-shrink-0 items-center gap-1 overflow-x-auto border-t py-1.5 pl-2 pr-16 md:pr-2" style={{ borderColor: BORDER, background: 'var(--surface-raised)' }}>
-            {([['Esc', '\x1b'], ['Tab', '\t']] as const).map(([l, k]) => (
-              <button key={l} onMouseDown={e => e.preventDefault()} onClick={() => sends.current[active.key]?.(k, false, true)} className={`${styles.btn} !h-9 !min-w-[2.75rem] flex-shrink-0`}>{l}</button>
-            ))}
-            <button onMouseDown={e => e.preventDefault()} onClick={() => setCtrlArmed(v => !v)} aria-pressed={ctrlArmed} title="Ctrl: the next key you type is sent as Ctrl+key"
-              className={`${styles.btn} !h-9 !min-w-[2.75rem] flex-shrink-0`} style={ctrlArmed ? { color: ACCENT, borderColor: ACCENT } : undefined}>Ctrl</button>
-            {([['\u2190', '\x1b[D'], ['\u2191', '\x1b[A'], ['\u2193', '\x1b[B'], ['\u2192', '\x1b[C'], ['|', '|'], ['/', '/'], ['~', '~'], ['-', '-']] as const).map(([l, k]) => (
-              <button key={l} onMouseDown={e => e.preventDefault()} onClick={() => sends.current[active.key]?.(k, false, true)} aria-label={l === '|' ? 'pipe' : l} className={`${styles.btn} !h-9 !min-w-[2.5rem] flex-shrink-0`}>{l}</button>
-            ))}
-          </div>
-        )}
       </section>
 
       {/* ---- Files (SFTP) ---------------------------------------------------- */}
       {filesOpen && active && active.host.source !== 'remote' && !detailsEntry && (
         <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
           <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
-            incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
+            onView={(path, name, size) => viewFile(active.host.id, path, name, size)} incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
             onClose={() => setFilesOpen(false)} />
         </div>
       )}
+
+      {/* Phones: Files without a terminal, over the whole page. */}
+      {phone && phoneFiles && (
+        <div className="fixed inset-0 z-40 flex" style={{ background: 'var(--ground)' }}>
+          <FilesPanel key={phoneFiles.id} hostId={phoneFiles.id} hostName={phoneFiles.name} onView={(path, name, size) => viewFile(phoneFiles.id, path, name, size)}
+            initialPath={filePaths.current[phoneFiles.id]} onPath={p => { filePaths.current[phoneFiles.id] = p }} onClose={() => setPhoneFiles(null)} />
+        </div>
+      )}
+      {viewer && <FileViewer target={viewer.target} viewMaxMB={viewer.maxMB} onClose={() => setViewer(null)} />}
+      {sendHelp && <SendFileHelp onClose={() => setSendHelp(false)} hostName={active?.host.name} installing={installing}
+        onInstall={active && active.host.source !== 'remote' ? () => void installHelper(active.host) : undefined} />}
 
       {sidePanel === 'snippets' && !detailsEntry && (
         <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
@@ -1094,7 +1182,7 @@ export default function TerminalPage() {
           openIds={openIds}
           activeHostId={active?.host.id ?? null}
           loading={loading}
-          onOpen={open}
+          onOpen={openOrCard}
           onRemove={removeHost}
           onAddManual={() => setAddingHost(true)}
           onClose={() => setPalette(false)}

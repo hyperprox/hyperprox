@@ -3,7 +3,7 @@
 // The details pane: what a session is, before you connect to it. Folder and tags save as you leave the field; there
 // is no separate Save step to forget.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { parseTags, type SessionMeta } from '@/lib/deck/meta'
 import type { DeckAction, DeckEntry } from '@/lib/deck/sources'
 import { StatusDot } from './SessionTree'
@@ -13,10 +13,19 @@ const ACCENT = 'var(--accent)'
 const ACTION_LABEL: Record<DeckAction, string> = { terminal: 'Open terminal', files: 'Browse files', desktop: 'Open desktop' }
 const TYPE_LABEL: Record<DeckEntry['kind'], string> = { node: 'Proxmox node', lxc: 'Container', qemu: 'Virtual machine', manual: 'Added by hand', device: 'Device' }
 
-export interface HostSettings { username?: string; port?: number; keyFrom?: string; jump?: string; startup?: string }
+export interface HostSettings {
+  username?: string; port?: number; keyFrom?: string; jump?: string; startup?: string
+  /** Files sent with hpx-open: 'always' opens what the Deck can show without asking. */
+  fileOffers?: 'ask' | 'always'
+  /** Sent files the Deck cannot show: 'download' saves them without asking (executables still warn). */
+  unknownFiles?: 'ask' | 'download'
+  /** Biggest file, in MB, parsed in the browser. */
+  viewMaxMB?: number
+  [k: string]: unknown
+}
 
 export function SessionDetails({
-  entry, sourceLabel, meta, isOpen, folders, settings, canEditSettings, others, onSaveSettings, onAction, onFolder, onTags, onToggleFavourite, onRemove, onClose,
+  entry, sourceLabel, meta, isOpen, folders, settings, canEditSettings, others, onSaveSettings, onAction, phoneCard, onFolder, onTags, onToggleFavourite, onRemove, onClose,
 }: {
   entry: DeckEntry
   sourceLabel: string
@@ -31,6 +40,8 @@ export function SessionDetails({
   /** Resolves to an error message, or null when saved. */
   onSaveSettings: (id: string, s: HostSettings) => Promise<string | null>
   onAction: (e: DeckEntry, a: DeckAction) => void
+  /** On a phone: the SSH-app hand-off and Files, in place of the actions (there is no terminal on a phone). */
+  phoneCard?: ReactNode
   onFolder: (id: string, folder: string) => void
   onTags: (id: string, tags: string[]) => void
   onToggleFavourite: (e: DeckEntry) => void
@@ -66,13 +77,15 @@ export function SessionDetails({
           <button onClick={onClose} aria-label="Close details" title="Close (Esc)" className={styles.btn}>×</button>
         </div>
 
+        {phoneCard ?? (
         <div className="mt-5 flex flex-wrap gap-2">
-          {entry.actions.map((a, i) => (
-            <button key={a} autoFocus={i === 0} onClick={() => onAction(entry, a)} className={`${styles.btn} ${i === 0 ? styles.btnPri : ''}`}>
-              {ACTION_LABEL[a]}
-            </button>
-          ))}
-        </div>
+            {entry.actions.map((a, i) => (
+              <button key={a} autoFocus={i === 0} onClick={() => onAction(entry, a)} className={`${styles.btn} ${i === 0 ? styles.btnPri : ''}`}>
+                {ACTION_LABEL[a]}
+              </button>
+            ))}
+          </div>
+        )}
 
         <dl className="mt-7 grid grid-cols-[110px_minmax(0,1fr)] gap-y-2 text-[13.5px]">
           {rows.map(([k, v]) => (
@@ -122,8 +135,11 @@ function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
   }, [settings])
   if (!settings) return <p className="mt-2 text-[12.5px]" style={{ color: 'var(--text-dimmer)' }}>Reading settings…</p>
 
-  const commit = async (next = draft) => {
+  const commit = async (next = draft, extra: Partial<HostSettings> = {}) => {
+    // Settings this form does not edit field by field (files sent to the screen, terminal options) are kept as they are.
+    const { username: _u, port: _p, keyFrom: _k, jump: _j, startup: _s, ...rest } = settings
     const body: HostSettings = {
+      ...rest, ...extra,
       ...(next.username.trim() ? { username: next.username.trim() } : {}), ...(next.port.trim() ? { port: Number(next.port) } : {}),
       ...(next.keyFrom ? { keyFrom: next.keyFrom } : {}), ...(next.jump ? { jump: next.jump } : {}), ...(next.startup.trim() ? { startup: next.startup.trim() } : {}),
     }
@@ -156,6 +172,23 @@ function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
       </div>
       <label className="mt-4 block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Run when a new shell opens</span>
         <input disabled={!canEdit} value={draft.startup} onChange={e => setDraft({ ...draft, startup: e.target.value })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="cd /srv/app && ls" spellCheck={false} maxLength={500} className={input} style={st} /></label>
+      <h4 className="mt-5 text-[12.5px] font-semibold" style={{ color: 'var(--text-soft)' }}>Files this host sends to your screen</h4>
+      <div className="mt-2 grid gap-4 sm:grid-cols-3">
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Files the Deck can show</span>
+          <select aria-label="Files the Deck can show" disabled={!canEdit} value={settings.fileOffers ?? 'ask'} onChange={e => void commit(draft, { fileOffers: e.target.value === 'always' ? 'always' : undefined })} className={input} style={st}>
+            <option value="ask" style={{ background: 'var(--surface)' }}>Ask each time</option>
+            <option value="always" style={{ background: 'var(--surface)' }}>Always open</option>
+          </select></label>
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Other types</span>
+          <select aria-label="Other types" disabled={!canEdit} value={settings.unknownFiles ?? 'ask'} onChange={e => void commit(draft, { unknownFiles: e.target.value === 'download' ? 'download' : undefined })} className={input} style={st}>
+            <option value="ask" style={{ background: 'var(--surface)' }}>Ask each time</option>
+            <option value="download" style={{ background: 'var(--surface)' }}>Always download</option>
+          </select></label>
+        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Open in the browser up to (MB)</span>
+          <input aria-label="Open in the browser up to (MB)" disabled={!canEdit} inputMode="numeric" defaultValue={settings.viewMaxMB ?? 50} key={settings.viewMaxMB ?? 50}
+            onBlur={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 1024) void commit(draft, { viewMaxMB: n === 50 ? undefined : n }) }} className={input} style={st} /></label>
+      </div>
+      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>Programs and scripts (.exe, .msi, .bat, .ps1, .js, macro Office files, disk images) are never opened or downloaded without a warning.</p>
       <p className="mt-2 min-h-[1.25rem] text-[12px]" role="status" style={{ color: state.kind === 'error' ? 'var(--crit)' : 'var(--text-dimmer)' }}>
         {state.kind === 'saving' ? 'Saving…' : state.kind === 'saved' ? 'Saved. It applies the next time this host connects.' : state.kind === 'error' ? state.text : 'Saved when you leave a field. The login itself stays in the vault.'}
       </p>

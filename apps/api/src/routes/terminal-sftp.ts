@@ -14,11 +14,25 @@ import { pipeline } from 'node:stream/promises'
 import { actorOf, auditBy } from '../lib/http/request-actor'
 import { auditCredentialUse, auditOrThrow } from '../lib/audit'
 import { requireConfirm } from '../lib/confirm'
+import exifr from 'exifr'
+import {
+  OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
+  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary,
+} from '../lib/deck-file-view'
 import {
   sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, lstatPath, renamePath, makeDir, removeTree,
 } from '../lib/sftp-session'
 
 const MAX_UPLOAD = 8 * 1024 ** 3
+// A photo converted on this server (HEIC, camera RAW) is read whole into memory: capped.
+const MAX_PREVIEW = 160 * 1024 ** 2
+
+/** Bytes `start`..`end` (inclusive) of a remote file, in memory. Callers cap the size. */
+async function readBytes(sftp: any, path: string, start: number, end: number): Promise<Buffer> {
+  const parts: Buffer[] = []
+  for await (const c of sftp.createReadStream(path, { start, end })) parts.push(c as Buffer)
+  return Buffer.concat(parts)
+}
 
 export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
   // An upload is the raw file as the request body: no multipart parsing, nothing buffered in memory.
@@ -136,5 +150,114 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const removed = await removeTree(s.sftp, path)
       return { success: true, data: { removed } }
     } catch (e: any) { return fail(reply, e, path) }
+  })
+
+  // -- Viewers ----------------------------------------------------------------------------------------------------
+  // The bytes of one file for an in-browser viewer: an allow-listed type (text as text/plain), a sandbox CSP, and byte
+  // ranges so a video starts at once and seeks without a full download. Audited once per opening (the first range).
+  fastify.get<{ Params: { id: string }; Querystring: { path?: string; text?: string } }>('/:id/view', async (req, reply) => {
+    let path = ''
+    try {
+      const s = await sftpFor(who(req), req.params.id)
+      path = cleanPath(req.query.path, s.home)
+      const st = await statPath(s.sftp, path)
+      if ((st.mode & 0o170000) !== 0o100000) throw new SftpRefusal('Only a file can be shown.')
+      const size = Number(st.size)
+      const range = parseRange(req.headers.range, size)
+      if (range === 'bad') { reply.header('Content-Range', `bytes */${size}`); return reply.status(416).send() }
+      const start = range ? range.start : 0, end = range ? range.end : size - 1
+      if (start === 0) await audit(req, 'view', req.params.id, { path, size })
+      for (const [k, v] of Object.entries(VIEW_HEADERS)) reply.header(k, v)
+      reply.header('Content-Type', viewContentType(path, req.query.text === '1'))
+      reply.header('Accept-Ranges', 'bytes')
+      reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(posix.basename(path))}`)
+      if (size === 0) { reply.header('Content-Length', '0'); return reply.send('') }
+      reply.header('Content-Length', String(end - start + 1))
+      if (range) { reply.status(206); reply.header('Content-Range', `bytes ${start}-${end}/${size}`) }
+      return reply.send(s.sftp.createReadStream(path, { start, end }))
+    } catch (e: any) { return fail(reply, e, path) }
+  })
+
+  // A JPEG preview of a photo the browser cannot show: HEIC/HEIF (decoded by libheif in a worker, time-capped) or
+  // camera RAW (the JPEG the camera embedded; no RAW decoder runs on the file).
+  fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/preview', async (req, reply) => {
+    let path = ''
+    try {
+      const s = await sftpFor(who(req), req.params.id)
+      path = cleanPath(req.query.path, s.home)
+      const ext = posix.extname(path).slice(1).toLowerCase()
+      if (!RAW_EXT.has(ext) && !HEIC_EXT.has(ext)) throw new SftpRefusal('Only HEIC and camera RAW photos get a converted preview.')
+      const st = await statPath(s.sftp, path)
+      if ((st.mode & 0o170000) !== 0o100000) throw new SftpRefusal('Only a file can be shown.')
+      if (Number(st.size) > MAX_PREVIEW) throw new SftpRefusal(`That photo is over ${MAX_PREVIEW / 1024 ** 2} MB: download it instead.`, 413, 'too_large')
+      await audit(req, 'view', req.params.id, { path, size: Number(st.size), preview: true })
+      const buf = await readBytes(s.sftp, path, 0, Math.max(0, Number(st.size) - 1))
+      const jpeg = RAW_EXT.has(ext) ? largestEmbeddedJpeg(buf) : await heicToJpeg(buf)
+      if (!jpeg) throw new SftpRefusal('That RAW file carries no preview picture. Download it to open it in your photo editor.', 422, 'no_preview')
+      for (const [k, v] of Object.entries(VIEW_HEADERS)) reply.header(k, v)
+      reply.header('Content-Type', 'image/jpeg')
+      return reply.send(jpeg)
+    } catch (e: any) {
+      if (!(e instanceof SftpRefusal) && /convert|decode|picture|too large|too long/i.test(String(e?.message))) return reply.status(422).send({ success: false, error: String(e.message), code: 'no_preview' })
+      return fail(reply, e, path)
+    }
+  })
+
+  // A photo's EXIF: camera, date, size, and GPS when the file has it (the viewer hides it on request). Reads the
+  // first 2 MB only, where EXIF lives in JPEG, HEIC, TIFF and RAW files.
+  fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/exif', async (req, reply) => {
+    let path = ''
+    try {
+      const s = await sftpFor(who(req), req.params.id)
+      path = cleanPath(req.query.path, s.home)
+      const st = await statPath(s.sftp, path)
+      if ((st.mode & 0o170000) !== 0o100000) throw new SftpRefusal('Only a file has photo details.')
+      const size = Number(st.size)
+      const head = await readBytes(s.sftp, path, 0, Math.min(size, 2 * 1024 ** 2) - 1)
+      const x = await exifr.parse(head, { gps: true, tiff: true, exif: true, xmp: false, icc: false, iptc: false, jfif: false }).catch(() => null)
+      return { success: true, data: exifSummary(x, size) }
+    } catch (e: any) { return fail(reply, e, path) }
+  })
+
+  // -- "Send a file to my screen" -------------------------------------------------------------------------------------
+  // The Deck saw an hpx-open sequence with this nonce. The offer file must be in the user's own ~/.cache/hpx-offers,
+  // a plain file (not a link), fresh, and well formed; it is used up on the first read. Then the named file is stat'ed
+  // so the prompt can show its name and size. Nothing is fetched until the person says Open or Save.
+  fastify.post<{ Params: { id: string }; Body: { nonce?: string } }>('/:id/offer', async (req, reply) => {
+    try {
+      const nonce = String(req.body?.nonce ?? '')
+      if (!NONCE.test(nonce)) throw new SftpRefusal('That request to send a file is not valid.')
+      const s = await sftpFor(who(req), req.params.id)
+      const at = posix.join(s.home, OFFER_DIR, nonce)
+      const lst = await lstatPath(s.sftp, at).catch(() => null)
+      if (!lst || (lst.mode & 0o170000) !== 0o100000 || Number(lst.size) > 4200) throw new SftpRefusal('The server did not really ask to send a file (no matching offer). Ignored.', 404, 'no_offer')
+      const text = (await readBytes(s.sftp, at, 0, Math.max(0, Number(lst.size) - 1))).toString('utf8')
+      await new Promise<void>(r => s.sftp.unlink(at, () => r()))
+      if (Date.now() - Number(lst.mtime) * 1000 > OFFER_MAX_AGE_MS) throw new SftpRefusal('That request to send a file is too old. Run the command again.', 410, 'stale_offer')
+      const offer = parseOffer(text)
+      if (!offer) throw new SftpRefusal('That request to send a file is not valid.')
+      const st = await statPath(s.sftp, offer.path)
+      if ((st.mode & 0o170000) !== 0o100000) throw new SftpRefusal(`${offer.path} is not a file.`)
+      await audit(req, 'offer', req.params.id, { path: offer.path, size: Number(st.size), action: offer.action })
+      return { success: true, data: { action: offer.action, path: offer.path, name: posix.basename(offer.path), size: Number(st.size) } }
+    } catch (e: any) { return fail(reply, e) }
+  })
+
+  // Install hpx-open and hpx-get into ~/.local/bin of the signed-in user on the host: no root, nothing else changed.
+  fastify.post<{ Params: { id: string } }>('/:id/helper', async (req, reply) => {
+    try {
+      const s = await sftpFor(who(req), req.params.id)
+      const bin = posix.join(s.home, '.local/bin')
+      for (const d of [posix.join(s.home, '.local'), bin]) await makeDir(s.sftp, d).catch(() => undefined)
+      await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir: bin, version: HELPER_VERSION })
+      const written: string[] = []
+      for (const name of ['hpx-open', 'hpx-get']) {
+        const target = posix.join(bin, name)
+        await new Promise<void>((res, rej) => s.sftp.writeFile(target, HELPER_SCRIPT, { mode: 0o755 }, (e: any) => (e ? rej(e) : res())))
+        await new Promise<void>((res, rej) => s.sftp.chmod(target, 0o755, (e: any) => (e ? rej(e) : res())))
+        written.push(target)
+      }
+      return { success: true, data: { dir: bin, files: written, version: HELPER_VERSION } }
+    } catch (e: any) { return fail(reply, e) }
   })
 }

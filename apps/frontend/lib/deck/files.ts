@@ -99,10 +99,3 @@ export function cwdFromOsc7(data: string): string | null {
   if (!m) return null
   try { return decodeURIComponent(m[1]) } catch { return null }
 }
-
-/** Control character for one typed character (Ctrl+C -> \x03), or the text unchanged. */
-export function ctrlOf(d: string): string {
-  if (d.length !== 1) return d
-  const c = d.toUpperCase().charCodeAt(0)
-  return c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : d
-}

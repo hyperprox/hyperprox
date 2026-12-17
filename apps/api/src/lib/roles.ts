@@ -147,7 +147,8 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   ['PUT',    /^\/api\/terminal\/session-meta$/],
   ['PUT',    /^\/api\/terminal\/snippets$/],
   // Files on a host (routes/terminal-sftp.ts): the same saved login as the terminal. Delete asks for an in-page confirmation.
-  ['POST',   /^\/api\/terminal\/sftp\/[^/]+\/(upload|mkdir|rename|delete)$/],
+  ['POST',   /^\/api\/terminal\/sftp\/[^/]+\/(upload|mkdir|rename|delete|offer|helper)$/],
+  // offer: hpx-open's one-time request to send a file to the screen; helper: installs hpx-open/hpx-get in the user's ~/.local/bin.
   ['DELETE', /^\/api\/terminal\/layouts\/[^/]+$/],
 ]
 // Guest destroy.

@@ -47,6 +47,8 @@ export interface TerminalPaneProps {
   registerSend?: (send: ((text: string, enter: boolean, raw?: boolean) => void) | null) => void
   /** The folder the shell reports with OSC 7, when it does. */
   onCwd?: (path: string) => void
+  /** A host asked to send a file to the screen: hpx-open's OSC 5113 (data is the sequence body) or iTerm2's OSC 1337 File=. */
+  onFileOffer?: (kind: 'hpx' | 'iterm', data: string) => void
   /** Every typed chunk passes through this before it is sent (the touch Ctrl key, broadcast). */
   onInput?: (d: string) => string
 }
@@ -70,7 +72,7 @@ async function fontReady(): Promise<void> {
   } catch { /* a font that never loads must not block the terminal */ }
 }
 
-export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend, onCwd, onInput }: TerminalPaneProps) {
+export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend, onCwd, onInput, onFileOffer }: TerminalPaneProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [fatal, setFatal] = useState<string | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -82,6 +84,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
   const registerSendRef = useRef(registerSend); registerSendRef.current = registerSend
   const onCwdRef = useRef(onCwd); onCwdRef.current = onCwd
   const onInputRef = useRef(onInput); onInputRef.current = onInput
+  const onOfferRef = useRef(onFileOffer); onOfferRef.current = onFileOffer
   const attemptRef = useRef(attempt); attemptRef.current = attempt
   const [findOpen, setFindOpen] = useState(false)
   const [findText, setFindText] = useState('')
@@ -201,6 +204,9 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       })
       // A shell that reports its folder (OSC 7) lets a drop go to where the person is.
       term.parser.registerOscHandler(7, data => { const c = cwdFromOsc7(data); if (c) onCwdRef.current?.(c); return true })
+      // A host sending a file to the screen. Handled (and so never printed) whatever the page then decides to do with it.
+      term.parser.registerOscHandler(5113, data => { onOfferRef.current?.('hpx', data); return true })
+      term.parser.registerOscHandler(1337, data => { if (data.startsWith('File=')) { onOfferRef.current?.('iterm', data); return true } return false })
 
       // PuTTY habits. Copy on select; right click pastes when chosen; Ctrl-Shift-C/V always copy and paste; Ctrl-F finds.
       const paste = async () => {
