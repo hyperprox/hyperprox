@@ -193,7 +193,7 @@ test('an install whose Prometheus has never answered is not "down"', async () =>
 })
 
 test('the not-forwarded list: CephHealthWarning by default, editable, and never announced', async () => {
-  assert.deepEqual(notForwardedFromEnv({}), ['CephHealthWarning'])
+  assert.deepEqual(notForwardedFromEnv({}), ['CephHealthWarning', 'NodeStatsUnreadable'])
   assert.deepEqual(notForwardedFromEnv({ ALERTS_NOT_FORWARDED: ' NodeHighCPU , CephHealthWarning,' }), ['NodeHighCPU', 'CephHealthWarning'])
   assert.deepEqual(notForwardedFromEnv({ ALERTS_NOT_FORWARDED: '' }), [], 'empty forwards everything')
 

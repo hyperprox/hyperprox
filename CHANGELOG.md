@@ -21,10 +21,15 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
-## Unreleased
+## 2026-12-18 — Plug-in set-up says why a test failed
+### Improved
+- **Plug-in set-up now says exactly why a test failed** (can't reach it, wrong http/https, certificate, key refused, or which permission is missing) and offers your Tailscale address when that works instead. Immich connects with less when its key lacks an optional permission, and its key help lists exactly the permissions to tick.
+  - Technical: new `POST /api/plugins/:id/test` (admin; a fresh read, never the kept one) answering `{ ok:false, kind, error, fix, permission?, tryAddress? }` from `lib/plugin-test-reason.ts`; the broker throws `PluginHttpError` with the permission name the app or the manifest's new `permissions` list gives (never the body, never the key). Cards use the same wording. Shared `lib/reachable-address.ts` (LAN, then 100.64.0.0/10). Immich: statistics and queues are admin routes; a 403 on one is a "Limited" row, a 401 or a key that may read nothing still fails; minimum v2.4.0. The tailnet address is offered only for a machine matched on its full MagicDNS name or the guest's name, with at most 4 addresses probed; the test route refuses API tokens and is audited before it runs and with its outcome (never a key or an address); Immich with nothing read fails the test.
+
+## 2026-12-18 — No more false "node down" alarms
 ### Fixed
-- **A plug-in's failed test now says why, and what to do.** Instead of "the details are in HyperProx's log", Save and test names the problem (the address does not answer, http or https mixed up, a certificate problem, a key that was refused, a missing permission by name, the wrong app on that port, or a version it cannot read), offers the tailnet address when that one answers, and Immich connects with less when its key lacks an optional permission. The Immich key help lists exactly the permissions to tick.
-  - Technical: new `POST /api/plugins/:id/test` (admin; a fresh read, never the kept one) answering `{ ok:false, kind, error, fix, permission?, tryAddress? }` from `lib/plugin-test-reason.ts`; the broker throws `PluginHttpError` with the permission name the app or the manifest's new `permissions` list gives (never the body, never the key). Cards use the same wording. Shared `lib/reachable-address.ts` (LAN, then 100.64.0.0/10). Immich: statistics and queues are admin routes; a 403 on one is a "Limited" row, a 401 or a key that may read nothing still fails; minimum v2.4.0.
+- **No more false "node down" alarms.** A node is only reported down when it really is; a node whose live stats can't be read gets a notice with fix buttons. The Storage card now lists every storage.
+  - Technical: `NodeDown` fires when Proxmox reports the node offline (`pve_up` 0 for 1 minute), or, only when there is no Proxmox status for it, when `up{job="node"}` has been 0 for 2 minutes. A new critical `ProxmoxStatusFeedDown` alert covers every pve target of a cluster failing. Node rules group by (`hpx_cluster`, `node`), and a `NodeDown` is softened only by that cluster's own Proxmox node list. Storages with no size are skipped instead of showing NaN%. The use-address fix runs one at a time and is audited before and after. The Infrastructure page has an error boundary per section.
 
 ## 2026-12-18 — Updates work out of the box
 ### Improved
