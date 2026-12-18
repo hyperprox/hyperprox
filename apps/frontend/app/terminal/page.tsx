@@ -27,7 +27,7 @@ import { HelperPrompt, OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, typ
 import { FileDock } from '@/components/terminal/FileDock'
 import { DiscardDialog } from '@/components/terminal/FileEditor'
 import { DOCK_DEFAULT, DOCK_MIN, clampDock, offerRoute, pushDock, type DockState } from '@/lib/deck/dock'
-import { filesFor, helperNeeded, helperLaterToday, rememberHelperLater } from '@/lib/deck/helper'
+import { filesFor, checkHelperOnce, rememberHelperInstalled, rememberHelperLater } from '@/lib/deck/helper'
 import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/deck/viewer'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
@@ -225,7 +225,10 @@ export default function TerminalPage() {
   const [sendHelp, setSendHelp] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 9000); return () => clearTimeout(t) }, [toast])
+  // How long the next toast stays: 9 s, or 3 s for a quiet one ("hpx updated").
+  const toastMs = useRef(9000)
+  const quietToast = (text: string) => { toastMs.current = 3000; setToast(text) }
+  useEffect(() => { if (!toast) return; const ms = toastMs.current; toastMs.current = 9000; const t = setTimeout(() => setToast(null), ms); return () => clearTimeout(t) }, [toast])
   const offerLimits = useRef<Record<string, () => boolean>>({})
   const fileSettings = useRef<Record<string, Promise<HostSettings>>>({})
   const settingsFor = (hostId: string): Promise<HostSettings> =>
@@ -344,26 +347,31 @@ export default function TerminalPage() {
       const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`, { method: 'POST' }).then(x => x.json())
       if (!r.success) return setNotice(`hpx could not be installed on ${host.name}: ${r.error}`)
       setSendHelp(false); setHelperAsk(null)
-      helperChecked.current[host.id] = true
+      rememberHelperInstalled(host.id)
       if (r.data.verified === false || r.data.command) setNotice(`${host.name}: ${r.data.words}`)
       else setToast(`${host.name}: ${r.data.words}`)
     } catch (e) { setNotice(`hpx could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
   }
 
-  // "Enable hpx on this host?": asked once, the first time a pane on a host connects, when the helper is missing,
-  // old, or somewhere the login's shells do not look. Install / Not now (asked again tomorrow) / Never for this host.
+  // The first time a pane on a host connects in this page session, the host is probed once (lib/deck/helper.ts): an
+  // older hpx of ours is updated quietly, a missing one gets "Enable hpx on this host?" (Install / Not now, for this
+  // browser session / Never for this host). People who may not install are never asked and nothing is updated for them.
   const [helperAsk, setHelperAsk] = useState<HelperAsk | null>(null)
-  const helperChecked = useRef<Record<string, boolean>>({})
   const checkHelper = async (host: TerminalHost) => {
-    if (phone || !filesFor(host) || helperChecked.current[host.id] || helperLaterToday(host.id)) return
-    helperChecked.current[host.id] = true
-    const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`).then(x => x.json()).catch(() => null)
-    const need = r?.success ? helperNeeded(r.data) : null
-    if (need) setHelperAsk(cur => cur ?? { hostId: host.id, hostName: host.name, reason: need })
+    if (phone || !filesFor(host)) return
+    const url = `/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`
+    await checkHelperOnce(host.id, {
+      canInstall: atLeast(role, 'operator'),
+      status: () => fetch(url).then(x => x.json()).then(r => (r?.success ? r.data : null)),
+      update: () => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ update: true }) })
+        .then(x => x.json()).then(r => r?.success === true),
+      ask: reason => setHelperAsk(cur => cur ?? { hostId: host.id, hostName: host.name, reason }),
+      toast: quietToast,
+    })
   }
   const answerHelper = async (ask: HelperAsk, choice: 'install' | 'later' | 'never') => {
     setHelperAsk(null)
-    const host = allHosts.find(h => h.id === ask.hostId)
+    const host = allHosts.find(h => h.id === ask.hostId) ?? sessions.find(x => x.host.id === ask.hostId)?.host
     if (choice === 'install') { if (host) await installHelper(host); return }
     if (choice === 'later') rememberHelperLater(ask.hostId)
     const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(ask.hostId)}/helper-choice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choice }) }).then(x => x.json()).catch(() => null)

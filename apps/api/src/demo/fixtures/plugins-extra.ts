@@ -132,18 +132,26 @@ const ncJob = () => ({ id: 'job-1', action: 'update-apps', state: 'done', steps:
   lines: ['Updating calendar 5.0.8 -> 5.0.9', 'Updating spreed 20.1.2 -> 20.1.3', 'All apps updated.'], startedAt: iso(3 * DAY), endedAt: iso(3 * DAY - 2 * MIN), result: 'Updated 3 apps; the site answered afterwards.', rollback: null, by: 'alex@example.com' })
 
 // =============================================================================== PBS
-const PBS = { id: 'pbs-1', name: 'backup-server', staleHours: 26, url: 'https://10.0.1.16:8007', tokenId: 'hyperprox@pbs!readonly', hasSecret: true, manage: null, verify: ['main'], pin: { fingerprint: 'AA:BB:CC:DD:EE:FF:00:11', source: 'first-use', at: iso(60 * DAY) } }
+const PBS = { id: 'pbs-1', name: 'backup-server', staleHours: 26, url: 'https://10.0.1.16:8007', tokenId: 'hyperprox@pbs!readonly', hasSecret: true, manage: { tokenId: 'hyperprox@pbs!manage', stores: ['main'], at: iso(30 * DAY) }, verify: ['main'], pin: { fingerprint: 'AA:BB:CC:DD:EE:FF:00:11', source: 'first-use', at: iso(60 * DAY) } }
 
 function pbsReading() {
   const nowS = Math.floor(Date.now() / 1000)
-  const group = (type: 'vm' | 'ct', id: string, count: number, ageH: number, sizeGiB: number, verify: 'ok' | 'failed' | 'none' = 'ok') => ({
-    store: 'main', ns: '', type, id, count, newest: nowS - Math.round(ageH * 3600), size: Math.round(sizeGiB * GiB), verify, failedVerifies: 0, stale: ageH > 26, ageHours: ageH,
-  })
+  // Each group judged by the cluster's backup jobs (lib/pbs/job-rules.ts): nightly (daily) and a weekly job for the big VMs.
+  type St = 'scheduled' | 'unscheduled' | 'deleted' | 'deleted-listed'
+  const group = (type: 'vm' | 'ct', id: string, count: number, ageH: number, sizeGiB: number, verify: 'ok' | 'failed' | 'none' = 'ok', status: St = 'scheduled', weekly = false) => {
+    const after = status === 'scheduled' ? (weekly ? 192 : 26) : 26
+    const stale = status === 'deleted-listed' || (status === 'scheduled' && ageH > after)
+    return {
+      store: 'main', ns: '', type, id, count, newest: nowS - Math.round(ageH * 3600), size: Math.round(sizeGiB * GiB), verify, failedVerifies: 0, stale, ageHours: ageH,
+      status, cadence: status === 'scheduled' ? (weekly ? 'Weekly' : 'Daily') : null, staleAfterHours: after,
+      jobs: status === 'scheduled' ? [weekly ? 'backup-weekly' : 'backup-nightly'] : status === 'deleted-listed' ? ['backup-nightly'] : [], name: null,
+    }
+  }
   const groups = [
-    group('ct', '101', 17, 7.4, 3.1), group('ct', '102', 17, 7.4, 1.2), group('ct', '103', 17, 7.4, 2.2), group('ct', '104', 17, 7.4, 9.8), group('ct', '105', 17, 7.4, 2.9), group('vm', '106', 9, 33, 41, 'ok'),
-    group('vm', '201', 17, 7.5, 18), group('ct', '202', 17, 7.5, 31), group('ct', '203', 17, 7.5, 24), group('ct', '204', 17, 7.5, 6.4), group('ct', '205', 17, 7.4, 0.9), group('ct', '207', 17, 7.5, 1.1), group('ct', '208', 17, 7.5, 3.8),
-    group('ct', '301', 17, 7.3, 22), group('ct', '302', 17, 7.3, 15), group('ct', '303', 17, 7.3, 12), group('ct', '305', 17, 7.3, 9.5), group('vm', '306', 17, 7.3, 54, 'none'),
-    group('ct', '206', 4, 71, 2.6),
+    group('ct', '101', 17, 7.4, 3.1), group('ct', '102', 17, 7.4, 1.2), group('ct', '103', 17, 7.4, 2.2), group('ct', '104', 17, 7.4, 9.8), group('ct', '105', 17, 7.4, 2.9), group('vm', '106', 9, 5 * 24 + 3, 41, 'ok', 'scheduled', true),
+    group('vm', '201', 17, 7.5, 18), group('ct', '202', 17, 7.5, 31), group('ct', '203', 17, 7.5, 24), group('ct', '204', 17, 7.5, 6.4), group('ct', '205', 17, 7.4, 0.9), group('ct', '207', 17, 7.5, 1.1), group('ct', '208', 17, 55, 3.8),
+    group('ct', '301', 17, 7.3, 22), group('ct', '302', 17, 7.3, 15), group('ct', '303', 17, 7.3, 12), group('ct', '305', 17, 7.3, 9.5), group('vm', '306', 6, 12 * 24, 54, 'none', 'scheduled', true),
+    group('ct', '206', 4, 71, 2.6, 'ok', 'unscheduled'), group('ct', '209', 9, 12 * 24, 4.1, 'ok', 'deleted'), group('vm', '210', 5, 9 * 24, 12, 'ok', 'deleted-listed'),
   ]
   const nxt = (h: number) => nowS + Math.round(h * 3600)
   const datastore = (store: string, total: number, used: number, dedup: number | null) => ({
@@ -163,7 +171,7 @@ function pbsReading() {
     ],
     failedTasks: [{ upid: 'UPID:pbs:00001A2B:0:0:syncjob:offsite:daily:', type: 'syncjob', target: 'offsite', start: nowS - 9 * 3600, end: nowS - 9 * 3600 + 30, status: 'connection timed out' }],
     missing: [],
-    health: { state: 'attention' as const, reason: null, reasons: ['1 backup group has no snapshot in 26 h (ct/206)', 'The offsite sync failed last night'] },
+    health: { state: 'attention' as const, reason: '3 guests not backed up on schedule, sync failed', reasons: ['3 guests not backed up on schedule (ct/208, vm/306, and vm/210, deleted but still listed in job backup-nightly)', 'sync failed'] },
   }
 }
 const pbsCoverage = () => ({
@@ -273,7 +281,7 @@ export const EXTRA_DATA: Record<string, unknown> = {
   docs: DOCS_TILE,
   get homepage() { return { ok: true, headline: 'In sync', tone: 'good', rows: [{ label: 'Entries', value: '21 in 6 groups' }, { label: 'Last write', value: '47 min ago' }, { label: 'Problems', value: '1', tone: 'warn' }] } },
   get nextcloud() { return { ok: true, headline: '2 warnings · update 30.0.4', tone: 'warn', rows: [{ label: 'Version', value: '30.0.2 (30.0.4 available)', tone: 'warn' }, { label: 'People online', value: String(Math.round(wobble(2, 2, 'nc5'))) }, { label: 'Talk calls', value: String(Math.round(wobble(0.6, 0.6, 'nccall'))) }] } },
-  get pbs() { return { ok: true, headline: 'Needs attention', tone: 'warn', rows: [{ label: 'main', value: '33% used · 19 groups' }, { label: 'Stale', value: '1 group', tone: 'warn' }, { label: 'Offsite sync', value: 'failed last night', tone: 'bad' }] } },
+  get pbs() { return { ok: true, headline: '3 guests not backed up on schedule, sync failed', tone: 'bad', rows: [{ label: 'main', value: '33% used · 21 groups' }, { label: 'Not backed up on schedule', value: '3 guests', tone: 'bad' }, { label: 'Offsite sync', value: 'failed last night', tone: 'bad' }] } },
   get asus() { const bps = Math.round(wobble(46e6, 18e6, 'asd')); return { ok: true, headline: `↓ ${(bps / 1e6).toFixed(0)} Mbps · 14 devices`, tone: 'good', rows: [{ label: 'Internet', value: 'connected', tone: 'good' }, { label: 'Devices', value: '14 awake' }, { label: 'Mesh', value: '2 nodes online' }] } },
 }
 export const EXTRA_DETAIL: Record<string, () => unknown> = {

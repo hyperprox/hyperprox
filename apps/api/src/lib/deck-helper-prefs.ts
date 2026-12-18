@@ -2,7 +2,7 @@
 //  HyperProx — Deck: "Enable hpx on this host?" answers, per person
 //
 //  The Deck asks once per host whether to install the file helper. "Never for this host" is kept here so it is not
-//  asked again from any browser; "Not now" is only remembered by the browser for the day. One small JSON document per
+//  asked again from any browser; "Not now" is only remembered by the browser for its session. One small JSON document per
 //  person in the credential store (like the saved-session bookkeeping): host ids only, nothing secret.
 // =============================================================================
 

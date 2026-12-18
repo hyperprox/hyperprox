@@ -108,7 +108,7 @@ export async function removeManageToken(admin: PbsApi, _stores: string[]): Promi
 // ── previews and actions ─────────────────────────────────────────────────────
 
 export interface SnapRef { type: string; id: string; time: number }
-export interface PreviewItem extends SnapRef { protected: boolean; size: number | null }
+export interface PreviewItem extends SnapRef { protected: boolean; size: number | null; owner?: string | null }
 
 export type ManageAction = 'delete-snapshots' | 'delete-group' | 'prune'
 
@@ -130,6 +130,8 @@ export interface ManagePreview {
   /** For a prune: the keep settings, and where they came from. */
   keep?: { from: string; settings: Record<string, number> }
   warnings: string[]
+  /** "Delete old backups" of a deleted guest: refused, at preview and again at apply, while the guest exists. */
+  deletedGuest?: boolean
   createdAt: number
   expiresAt: number
   used: boolean
@@ -142,6 +144,8 @@ export interface ManagerDeps {
   login?: (url: string, pin: PbsPin, userid: string, password: string) => Promise<PbsApi>
   now?: () => number
   wait?: (ms: number) => Promise<unknown>
+  /** Does that guest still exist in a managed cluster that writes to this datastore and namespace (null: no cluster says)? */
+  deletionState?: (serverId: string, store: string, ns: string, type: string, id: string, owner: string | null) => Promise<'deleted' | 'exists' | 'unknown' | 'other-owner'>
 }
 
 const KEEP_KEYS = ['keep-last', 'keep-hourly', 'keep-daily', 'keep-weekly', 'keep-monthly', 'keep-yearly'] as const
@@ -286,7 +290,7 @@ export class PbsManager {
     return (Array.isArray(rows) ? rows : [])
       .filter((s: any) => TYPE_RE.test(String(s?.['backup-type'])) && ID_RE.test(String(s?.['backup-id'])) && Number.isInteger(s?.['backup-time']))
       .filter((s: any) => !group || (s['backup-type'] === group.type && s['backup-id'] === group.id))
-      .map((s: any) => ({ type: s['backup-type'], id: s['backup-id'], time: s['backup-time'], protected: s.protected === true, size: typeof s.size === 'number' ? s.size : null }))
+      .map((s: any) => ({ type: s['backup-type'], id: s['backup-id'], time: s['backup-time'], protected: s.protected === true, size: typeof s.size === 'number' ? s.size : null, owner: typeof s.owner === 'string' ? s.owner.slice(0, 160) : null }))
   }
 
   private async running(read: PbsApi, store: string): Promise<Set<string>> {
@@ -312,7 +316,23 @@ export class PbsManager {
   }
 
   /** Make a preview. Nothing is removed. */
-  async preview(id: string, actor: Actor, req: { action?: unknown; store?: unknown; ns?: unknown; items?: unknown; group?: unknown; job?: unknown; confirmId?: unknown }): Promise<ManagePreview> {
+  /** For "Delete old backups": the guest must be gone from every managed cluster that writes here. Refusals are audited. */
+  private async mustBeDeleted(id: string, actor: Actor, store: string, ns: string, g: { type: string; id: string }, step: string): Promise<void> {
+    // The group's owner, read now with the read-only token: only a group the cluster's own storage wrote is its deleted guest's.
+    let owner: string | null = null
+    try { const { read } = await this.both(id, store); owner = (await this.snapshots(read, store, ns, g)).map(s => s.owner).find(Boolean) ?? null } catch { owner = null }
+    const state = this.d.deletionState ? await this.d.deletionState(id, store, ns, g.type, g.id, owner).catch(() => 'unknown' as const) : 'unknown'
+    if (state === 'deleted') return
+    const code = state === 'exists' ? 'guest_exists' : state === 'other-owner' ? 'unknown_owner' : 'no_cluster'
+    await this.audit(id, actor, { action: `delete-deleted-guest.${step}`, store, ns, item: `${g.type}/${g.id}`, result: `refused:${code}` })
+    throw new ManageRefusal(code, state === 'exists'
+      ? `${g.type}/${g.id} still exists in the cluster, so its backups are not old backups of a deleted guest. Nothing was removed.`
+      : state === 'other-owner'
+        ? `${g.type}/${g.id} on ${store}${ns ? `/${ns}` : ''} is owned by ${owner ?? 'an unknown user'}, not by the cluster storage that writes here, so HyperProx cannot tell whose guest it was. Nothing was removed.`
+        : `HyperProx cannot confirm that ${g.type}/${g.id} was deleted: a cluster it manages could not be read, or none writes to ${store}${ns ? `/${ns}` : ''}. Nothing was removed.`, 409)
+  }
+
+  async preview(id: string, actor: Actor, req: { action?: unknown; store?: unknown; ns?: unknown; items?: unknown; group?: unknown; job?: unknown; confirmId?: unknown; deletedGuest?: unknown }): Promise<ManagePreview> {
     this.guard(actor)
     this.limit(actor, 'preview')
     const action = req.action as ManageAction
@@ -339,7 +359,11 @@ export class PbsManager {
       const g = req.group as any
       if (!TYPE_RE.test(String(g?.type)) || !ID_RE.test(String(g?.id))) throw new ManageRefusal('bad_input', 'Name the group, such as vm/100.')
       // The guest's ID, typed: deleting every backup of a guest is the one delete that cannot be half-undone.
-      if (String((req as any).confirmId ?? '') !== String(g.id)) throw new ManageRefusal('confirm', `Type the guest's ID (${g.id}) to delete all of its backups.`, 428)
+      if (String((req as any).confirmId ?? '') !== String(g.id)) {
+        if (req.deletedGuest === true) await this.audit(id, actor, { action: 'delete-deleted-guest.preview', store, ns, item: `${g.type}/${g.id}`, result: 'refused:confirm' })
+        throw new ManageRefusal('confirm', `Type the guest's ID (${g.id}) to delete all of its backups.`, 428)
+      }
+      if (req.deletedGuest === true) await this.mustBeDeleted(id, actor, store, ns, { type: String(g.type), id: String(g.id) }, 'preview')
       const snaps = all.filter(s => s.type === g.type && s.id === g.id)
       if (!snaps.length) throw new ManageRefusal('bad_input', `${g.type}/${g.id} has no snapshots here.`, 404)
       remove = snaps.filter(s => !s.protected)
@@ -372,7 +396,7 @@ export class PbsManager {
     const now = this.d.now()
     const p: ManagePreview = {
       id: crypto.randomUUID(), owner: actor.email, serverId: id, action, store, ns, remove, kept, lastSnapshot,
-      acks: lastSnapshot.length ? ['last-snapshot'] : [], ...(keep ? { keep } : {}), warnings, createdAt: now, expiresAt: now + PREVIEW_TTL_MS, used: false,
+      acks: lastSnapshot.length ? ['last-snapshot'] : [], ...(keep ? { keep } : {}), warnings, ...(action === 'delete-group' && req.deletedGuest === true ? { deletedGuest: true } : {}), createdAt: now, expiresAt: now + PREVIEW_TTL_MS, used: false,
     }
     this.previews.set(p.id, p)
     await this.audit(id, actor, { action: `${action}.preview`, store, ns, remove: remove.length, kept: kept.length, preview: p.id })
@@ -395,6 +419,8 @@ export class PbsManager {
       const given = Array.isArray(acks) ? acks.filter(a => typeof a === 'string') : []
       const missing = p.acks.filter(a => !given.includes(a))
       if (missing.length) throw new ManageRefusal('confirm', `This removes the last snapshot of ${p.lastSnapshot.join(', ')}. Tick the second confirmation to go ahead.`, 409, missing)
+      // Checked again now: a guest restored (or a number reused) since the preview keeps its backups.
+      if (p.deletedGuest && p.remove[0]) await this.mustBeDeleted(id, actor, p.store, p.ns, p.remove[0], 'apply')
       p.used = true
       const { read, manage } = await this.both(id, p.store)
       // Again, now: still there, still unprotected, no backup running.

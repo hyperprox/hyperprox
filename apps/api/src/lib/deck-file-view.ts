@@ -183,6 +183,33 @@ export function helperFound(output: string, name: string = HELPER_COMMAND): stri
   return m ? m[1] : null
 }
 
+/**
+ * One login-shell lookup of every name the Deck installs, run when a pane connects: where the person's next shell
+ * really finds each one (so a PATH set anywhere, not only by our line in ~/.profile, counts). Fixed text, nothing from
+ * the browser. Each found name prints `name /path`; the last line says the lookup ran.
+ */
+export function helperProbe(): string {
+  return `sh -lc 'for n in ${HELPER_NAMES.join(' ')}; do p=$(command -v "$n" 2>/dev/null) && echo "$n $p"; done; echo hpx-probed' 2>/dev/null`
+}
+
+/**
+ * The folder a login shell finds each name in, from helperProbe()'s output; null for a name it does not find (or finds
+ * as an alias or function). Null for the whole answer when the lookup did not run to the end.
+ */
+export function parseHelperProbe(output: string): Record<string, string | null> | null {
+  const lines = output.split('\n').map(l => l.trim())
+  if (!lines.includes('hpx-probed')) return null
+  const found: Record<string, string | null> = Object.fromEntries(HELPER_NAMES.map(n => [n, null]))
+  for (const line of lines) {
+    const m = /^(\S+) (\/\S*)$/.exec(line)
+    if (!m || !HELPER_NAMES.includes(m[1]) || found[m[1]] != null) continue
+    const name = m[1], path = m[2]
+    if (posix.basename(path) !== name || path.includes('/../')) continue
+    found[name] = posix.dirname(path)
+  }
+  return found
+}
+
 /** The helper's version from its text, or 0 when it is not ours. */
 export function helperVersionOf(text: string): number {
   const m = /^# HyperProx Deck file helper v(\d+)/m.exec(text.slice(0, 400))

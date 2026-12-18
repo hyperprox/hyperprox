@@ -26,6 +26,7 @@ import { cleanName, cleanSecret, cleanStaleHours, cleanTokenId, cleanUrl, PbsInp
 import { DEFAULT_STALE_HOURS } from './parse'
 import { PbsManager } from './manage'
 import { auditBy } from '../http/request-actor'
+import { applyJobRules, deletionState, type DeletionState, type JobContext } from './job-rules'
 
 export interface Actor { sid: string; email: string; role: Role; token: string | null }
 
@@ -51,6 +52,11 @@ export interface ServiceDeps {
   now?: () => number
   wait?: (ms: number) => Promise<unknown>
   limits?: Partial<Limits>
+  /**
+   * The managed clusters that write to this server (url, pinned fingerprint): their guests and backup jobs, so each
+   * group is judged by its own job's schedule (lib/pbs/job-rules.ts). Reads only. Absent or failing: the plain rule.
+   */
+  jobContexts?: (url: string, fingerprint: string | null) => Promise<JobContext[]>
 }
 
 export interface Limits { readsPerMinute: number; actionsPerMinute: number; attemptsPerMinute: number; addsPerMinute: number; signinsPerMinute: number; probesPerMinute: number }
@@ -91,7 +97,8 @@ export class PbsService {
       now: () => Date.now(), wait: ms => new Promise(r => setTimeout(r, ms)), ...deps,
       limits: { readsPerMinute: 30, actionsPerMinute: 3, attemptsPerMinute: 20, addsPerMinute: 6, signinsPerMinute: 3, probesPerMinute: 10, ...(deps.limits ?? {}) },
     }
-    this.manager = new PbsManager({ store: deps.store, audit: deps.audit, api: deps.api, login: deps.login, now: this.d.now, wait: this.d.wait })
+    this.manager = new PbsManager({ store: deps.store, audit: deps.audit, api: deps.api, login: deps.login, now: this.d.now, wait: this.d.wait,
+      deletionState: (id, store, ns, type, gid, owner) => this.deletionState(id, store, ns, type, gid, owner) })
   }
 
   get instances(): PbsInstanceStore { return this.d.store }
@@ -297,11 +304,30 @@ export class PbsService {
     return m
   }
 
-  private async client(id: string): Promise<{ client: PbsClient; meta: PbsMeta }> {
+  private async client(id: string): Promise<{ client: PbsClient; meta: PbsMeta; url: string }> {
     const c = await this.d.store.connection(id)
     if (!c) throw new PbsRefusal('not_configured', 'This backup server has no address or token yet.', 409)
     if (!c.meta.pin) throw new PbsRefusal('no_pin', 'This backup server has no pinned certificate; an admin saves it again to pin one.', 409)
-    return { client: new PbsClient(this.d.api({ url: c.url, tokenId: c.tokenId, secret: c.secret, pin: c.meta.pin })), meta: c.meta }
+    return { client: new PbsClient(this.d.api({ url: c.url, tokenId: c.tokenId, secret: c.secret, pin: c.meta.pin })), meta: c.meta, url: c.url }
+  }
+
+  private contexts = new Map<string, { at: number; list: JobContext[] }>()
+
+  /** The clusters' guests and jobs for this server, kept a minute; [] when none is known or they cannot be read. */
+  private async jobContexts(id: string, url: string, fingerprint: string | null, fresh = false): Promise<JobContext[]> {
+    if (!this.d.jobContexts) return []
+    const hit = this.contexts.get(id)
+    if (hit && !fresh && this.d.now() - hit.at < 60_000) return hit.list
+    const list = await this.d.jobContexts(url, fingerprint).catch(() => [] as JobContext[])
+    this.contexts.set(id, { at: this.d.now(), list })
+    return list
+  }
+
+  /** May that group go as a deleted guest's old backups (lib/pbs/job-rules.ts deletionState)? Read fresh. */
+  async deletionState(id: string, store: string, ns: string, type: string, gid: string, owner: string | null): Promise<DeletionState> {
+    const c = await this.d.store.connection(id)
+    if (!c) return 'unknown'
+    return deletionState(await this.jobContexts(id, c.url, c.meta.pin?.fingerprint ?? null, true), store, ns, type, gid, owner)
   }
 
   async reading(id: string, o: { actor?: Actor; fresh?: boolean } = {}): Promise<PbsReading> {
@@ -313,9 +339,10 @@ export class PbsService {
     const running = this.inflight.get(id)
     if (running) return running
     const p = (async () => {
-      const { client } = await this.client(id)
+      const { client, url, meta } = await this.client(id)
       try {
-        const reading = await client.read(new Date(this.d.now()), m.staleHours)
+        const plain = await client.read(new Date(this.d.now()), m.staleHours)
+        const reading = applyJobRules(plain, await this.jobContexts(id, url, meta.pin?.fingerprint ?? null))
         this.cache.set(id, { at: this.d.now(), reading })
         return reading
       } catch (e) { throw new PbsRefusal(e instanceof PbsUnreachableError ? e.code : 'read_failed', refusalWords(e), 502) }

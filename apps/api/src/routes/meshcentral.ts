@@ -20,11 +20,15 @@
 //    POST /install/link       operator: { groupId, hours } — MeshCentral's install page for the group, for Windows
 //                              and Mac (and any machine HyperProx cannot reach); audited.
 //
-//    POST /account/groups     admin, never an API token: where MeshCentral runs and its device groups, read inside its
-//                              guest as MeshCentral's own user (lib/meshcentral/account.ts). { vmid? }.
-//    POST /account/auto       admin, never an API token, confirmed in the page: "Connect automatically". Creates (or
-//                              resets) HyperProx's own limited `hyperprox` account in the chosen device group and keeps
-//                              its login in the vault; audited (who, account, group). { vmid, groupId, groupName? }.
+//    POST /account/groups     admin, never an API token: where MeshCentral runs, its device groups and whether the
+//                              `hyperprox` account exists, read inside its guest as MeshCentral's own user
+//                              (lib/meshcentral/account.ts). { vmid? }.
+//    POST /account/auto       admin, never an API token, confirmed in the page: "Connect automatically". An existing
+//                              `hyperprox` account keeps its rights and only gets a new password; a new one gets full
+//                              control of the device groups MeshCentral's admin account created (the default) or remote
+//                              control of one. The login goes
+//                              into the vault; audited (who, account, mode, group). Never a site administrator.
+//                              { vmid, existing, mode?: 'full' | 'limited', groupId?, groupName? }.
 //                              The password is never in the answer, a log line or the audit log.
 //
 //  The login lives in the vault (settings login_user / login_pass of this plug-in) and is read here, in core: the
@@ -47,7 +51,8 @@ import { InstallJobs, InstallRefusal, type InstallDeps } from '../lib/meshcentra
 import { listInstallTargets, resolveInstallMachine, type InstallTarget } from '../lib/meshcentral/install-machines'
 import { MESH_GROUP_ID, installBase } from '../lib/meshcentral/install'
 import {
-  ACCOUNT_USER, MeshAccountError, accountScript, errorOf, groupsScript, parseAccount, parseGroups, rightsProblem,
+  ACCOUNT_USER, MeshAccountError, accountScript, errorOf, groupsScript, parseAccount, parseExists, parseGroups, rightsProblem,
+  type AccountPlan,
 } from '../lib/meshcentral/account'
 import type { MeshServer } from '../lib/meshcentral/account-servers'
 import { requireConfirm } from '../lib/confirm'
@@ -91,7 +96,7 @@ const realAccount = (): MeshAccountDeps => ({
   servers: async vmid => (await import('../lib/meshcentral/account-servers')).findMeshServers(vmid),
   run: async (server, script) => {
     const { productionExecutor } = await import('../lib/updates/executor')
-    return productionExecutor().guestExec(server.guest, script, undefined, 120_000)
+    return productionExecutor().guestExec(server.guest, script, undefined, 300_000) // full rights: one meshctrl run per group
   },
   save: async values => {
     const p = findPlugin('meshcentral')
@@ -373,8 +378,9 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       const err = errorOf(out.output)
       if (err) return reply.status(409).send({ success: false, code: err.code, error: err.message })
       const groups = parseGroups(out.output)
-      if (out.code !== 0 || out.timedOut) return reply.status(502).send({ success: false, error: out.timedOut ? 'MeshCentral\'s tool did not finish in time.' : 'MeshCentral did not list its device groups.' })
-      return { success: true, data: { server: serverView(server), servers: [serverView(server)], groups } }
+      const exists = parseExists(out.output)
+      if (out.code !== 0 || out.timedOut || exists === null) return reply.status(502).send({ success: false, error: out.timedOut ? 'MeshCentral\'s tool did not finish in time.' : 'MeshCentral did not list its device groups and users.' })
+      return { success: true, data: { server: serverView(server), servers: [serverView(server)], groups, exists } }
     })
 
     fastify.post('/account/auto', async (req, reply) => {
@@ -382,47 +388,61 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       const no = accountAdminOnly(r)
       if (no) return reply.status(403).send(no)
       const vmid = vmidOf(r.body?.vmid)
-      const groupId = r.body?.groupId
       if (!vmid) return reply.status(400).send({ success: false, error: 'Say which guest runs MeshCentral.' })
-      if (typeof groupId !== 'string' || !MESH_GROUP_ID.test(groupId)) return reply.status(400).send({ success: false, error: 'That is not a MeshCentral device group.' })
+      // `existing` is what the page was shown; the script refuses, changing nothing, when MeshCentral says otherwise.
+      const existing = r.body?.existing
+      if (typeof existing !== 'boolean') return reply.status(400).send({ success: false, error: 'Look for MeshCentral again first.' })
+      const asked = r.body?.mode ?? 'full'
+      if (!existing && asked !== 'full' && asked !== 'limited') return reply.status(400).send({ success: false, error: 'Choose full control of all device groups or remote control of one.' })
+      const groupId = r.body?.groupId
+      if (!existing && asked === 'limited' && (typeof groupId !== 'string' || !MESH_GROUP_ID.test(groupId))) return reply.status(400).send({ success: false, error: 'That is not a MeshCentral device group.' })
+      const plan: AccountPlan = existing ? { mode: 'kept' } : asked === 'limited' ? { mode: 'limited', groupId } : { mode: 'full' }
       const shown = typeof r.body?.groupName === 'string' && r.body.groupName.trim() ? r.body.groupName.trim().slice(0, 80) : 'the chosen device group'
       let servers: MeshServer[]
       try { servers = await d.account.servers(vmid) }
       catch (e) { return reply.status(409).send({ success: false, code: e instanceof MeshAccountError ? e.code : 'not_found', error: e instanceof MeshAccountError ? e.message : NOT_FOUND }) }
       if (servers.length !== 1) return reply.status(404).send({ success: false, code: 'not_found', error: servers.length ? 'More than one MeshCentral runs in that guest.' : NOT_FOUND })
       const server = servers[0]
-      const summary = `HyperProx will create (or reset) its own MeshCentral account "${ACCOUNT_USER}" on ${server.guest.name} with a new password, `
-        + `allowed only remote control of the machines in "${shown}" (no terminal, files or admin rights), and keep its login in the vault. `
-        + 'Any old "hyperprox" account is replaced.'
+      const summary = plan.mode === 'kept'
+        ? `HyperProx's MeshCentral account "${ACCOUNT_USER}" already exists on ${server.guest.name}: it keeps its rights and device groups, `
+          + 'HyperProx renews its password and keeps the new login in the vault. Nothing else changes.'
+        : plan.mode === 'full'
+          ? `HyperProx will create its own MeshCentral account "${ACCOUNT_USER}" on ${server.guest.name} with full control of the device groups `
+            + 'the admin account created (not groups other MeshCentral users made, and not a site administrator), and keep its login in the vault.'
+          : `HyperProx will create its own MeshCentral account "${ACCOUNT_USER}" on ${server.guest.name}, allowed only remote control of the machines `
+            + `in "${shown}" (no terminal, files or admin rights), and keep its login in the vault.`
       if (!(await d.account.confirm(req, reply, summary))) return
       let out: { code: number; output: string; timedOut?: boolean }
       let script: string
-      try { script = accountScript(server.target, groupId) }
+      try { script = accountScript(server.target, plan) }
       catch (e) { return reply.status(409).send({ success: false, error: e instanceof MeshAccountError ? e.message : 'The account could not be set up.' }) }
       try { out = await d.account.run(server, script) }
       catch { return reply.status(502).send({ success: false, error: `HyperProx could not run MeshCentral's tool in ${server.guest.name}.` }) }
-      const reset = /^HPX_RESET$/m.test(out.output)
       const err = errorOf(out.output)
       const got = err ? null : parseAccount(out.output)
-      const group = (got?.groups ?? parseGroups(out.output)).find(g => g.id === groupId)
+      const listed = got?.groups ?? parseGroups(out.output)
+      const where = plan.mode === 'limited' ? { group: listed.find(g => g.id === plan.groupId)?.name ?? shown, groupId: plan.groupId }
+        : plan.mode === 'full' ? { groups: listed.length } : {}
       const by = auditBy(r.session.email)
+      const base = { ...by, user: ACCOUNT_USER, mode: plan.mode, ...where, server: server.guest.name, vmid }
       if (!got || out.code !== 0) {
         const why = err?.message ?? (out.timedOut ? 'MeshCentral\'s tool did not finish in time.' : 'MeshCentral\'s tool failed.')
-        await d.audit('meshcentral.account.failed', { ...by, user: ACCOUNT_USER, group: group?.name ?? shown, groupId, server: server.guest.name, vmid, reset, error: err?.code ?? 'failed' })
-        return reply.status(502).send({ success: false, error: reset ? `${why} The old hyperprox account was removed.` : why })
+        await d.audit('meshcentral.account.failed', { ...base, error: err?.code ?? 'failed' })
+        return reply.status(502).send({ success: false, error: why })
       }
-      const wrong = rightsProblem(got.check, groupId)
+      const wrong = plan.mode === 'kept' && !got.kept ? 'MeshCentral did not report the account as kept.' : rightsProblem(got.check, plan, listed.map(g => g.id))
       if (wrong) {
-        await d.audit('meshcentral.account.failed', { ...by, user: ACCOUNT_USER, group: group?.name ?? shown, groupId, server: server.guest.name, vmid, reset, error: 'rights' })
-        return reply.status(502).send({ success: false, error: `${wrong} Its login was not kept; remove the hyperprox account in MeshCentral.` })
+        await d.audit('meshcentral.account.failed', { ...base, error: 'rights' })
+        return reply.status(502).send({ success: false, error: `${wrong} Its login was not kept${plan.mode === 'kept' ? '' : '; remove the hyperprox account in MeshCentral'}.` })
       }
       try { await d.account.save({ login_user: ACCOUNT_USER, login_pass: got.pass }) }
-      catch { return reply.status(503).send({ success: false, error: 'The account was made, but HyperProx could not keep its login: sign in to unlock the vault and press Connect automatically again.' }) }
+      catch { return reply.status(503).send({ success: false, error: 'The account is ready, but HyperProx could not keep its login: sign in to unlock the vault and press Connect automatically again.' }) }
       memo = null
-      await d.audit('meshcentral.account.connect', { ...by, user: ACCOUNT_USER, group: group?.name ?? shown, groupId, server: server.guest.name, vmid, reset })
+      await d.audit('meshcentral.account.connect', base)
       let publicUrl = false
       try { publicUrl = !!(await d.settings()).public_url?.trim() } catch { /* locked: said below */ }
-      return { success: true, data: { user: ACCOUNT_USER, group: group?.name ?? shown, server: serverView(server), reset, publicUrl } }
+      const said = plan.mode === 'limited' ? { group: (where as { group: string }).group } : plan.mode === 'full' ? { groups: listed.length } : {}
+      return { success: true, data: { user: ACCOUNT_USER, mode: plan.mode, ...said, server: serverView(server), publicUrl } }
     })
   }
 }

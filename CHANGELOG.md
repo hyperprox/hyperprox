@@ -21,9 +21,13 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Backups: real schedules, and deleted guests shown plainly
+### Fixed
+- **Backups page reads each guest's real schedule; deleted guests shown grey with Delete old backups.**
+
 ## 2026-12-18 — Remote desktop: add machines, the Proxmox console, and Connect automatically
 ### New
-- **Connect automatically (admin).** On Plug-ins → MeshCentral, HyperProx signs itself in to MeshCentral with its own "hyperprox" account and keeps the login in the vault, with nothing to type. If the account already exists, its rights are kept and only its password is renewed. For a new account you choose "Full control of all device groups (recommended)" or "Limited: remote control only". It is never a site admin. If no public address is saved yet, it asks you to add MeshCentral's public URL in the plug-in settings first.
+- **Connect automatically (admin).** On Plug-ins → MeshCentral, HyperProx signs itself in to MeshCentral with its own "hyperprox" account and keeps the login in the vault, with nothing to type. If the account already exists, its rights are kept and only its password is renewed. For a new account you choose "Full control of the device groups the admin account created (recommended)" or "Limited: remote control only"; groups other MeshCentral users made are left out. It is never a site admin. If no public address is saved yet, it asks you to add MeshCentral's public URL in the plug-in settings first.
     - Technical: `POST /api/plugins/meshcentral/account/groups` and `/account/auto` (admin, confirmed in the page, audited without the secret, refused to API tokens). HyperProx runs `meshctrl.js` inside MeshCentral's guest as its service user (`runuser`, never root) and stores the login as the plug-in's `login_user` / `login_pass`.
 - **+ Add a machine.** Pick a device group, then a Proxmox container or VM (home or remote cluster) or another Linux machine, and HyperProx installs the MeshCentral agent on it and waits until it shows up online. Windows and Mac get an install link (and QR code) for the group. MeshCentral must be served over HTTPS with certificate checks on; anything else is refused before the installer runs.
     - Technical: operator, confirmed, audited, group key masked in the log; the installer runs through Remote access's executor (`pct exec`, the QEMU guest agent or the saved Deck login) and is fetched over https only.
@@ -58,6 +62,8 @@ know or do before they install. Newest entry at the top.
     - Technical: helper version 4 (the Deck offers the update on hosts with an older copy). Errors only, to stderr; `-v` restores the old message. The helper's list of types the panel opens at once is checked against the Deck's by a test.
 - **One command for files: hpx.** Type `hpx open FILE`, `hpx edit FILE` or `hpx get FILE`; `hpx` on its own lists what it can do. If a server already has a different program called hpx, HyperProx leaves it alone and tells you which commands to use there.
     - Technical: helper version 5 (the Deck offers the update). Installs `hpx` beside small aliases for the old dashed names; `hpx help`, `hpx version`; the install check is `command -v hpx`. When another `hpx` is in the folder or on a login shell's PATH it is neither replaced nor shadowed: the dashed names are installed as the full helper and the install message says so.
+### Fixed
+- **The Deck no longer keeps asking to install hpx on servers that already have it.** It now checks what the server really has when you connect: a current hpx is left alone, an older one HyperProx installed is updated quietly ("hpx updated"), and "Not now" lasts until you close the browser tab.
 - **A roomier Files panel.** It can be resized by dragging its edge and remembers your width. Long names keep their extension when shortened, size and date move under the name when the panel is narrow, the actions appear over the size and date on hover, and the full name shows in a tooltip.
 
 ## 2026-12-18 — CrowdSec: Protect a website installs again
