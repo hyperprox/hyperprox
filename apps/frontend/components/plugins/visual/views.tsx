@@ -24,6 +24,7 @@ import pg from './pages.module.css'
 import { PlexSignIn } from '@/components/plugins/plex/SignIn'
 import { LanGuard } from './LanGuard'
 import { AddMachine, PrivacyControl, type Privacy } from './MeshAddMachine'
+import { MeshAutoConnect } from './MeshAutoConnect'
 import { useSession } from '@/lib/session'
 import { atLeast } from '@/lib/api'
 import { INSIDE_BADGE, RouterControlProvider, RouterFolds, RouterNotices, matchForward, removeParams, useRouterControl } from './RouterControl'
@@ -503,6 +504,7 @@ export function FleetTile({ d, action, now }: { d: MeshDevice; action?: ReactNod
 export function MeshView({ v }: { v: MeshVisual }) {
   const { role } = useSession()
   const operator = atLeast(role, 'operator')
+  const admin = atLeast(role, 'admin')
   const [r, setR] = useState<MeshFleetReading | null>(null)
   const [busy, setBusy] = useState(false)
   const read = useCallback(async () => {
@@ -550,6 +552,7 @@ export function MeshView({ v }: { v: MeshVisual }) {
           ? <button key={f.id} type="button" className={s.btn} disabled={busy} onClick={() => void retest()}>{busy ? 'Testing...' : f.label}</button>
           : <span key={f.id} className={s.btn}><PluginSettingsLink id="meshcentral">{f.label}</PluginSettingsLink></span>)}
       </div>
+      {admin && (p?.id === 'not-connected' || p?.id === 'auth') && <MeshAutoConnect onConnected={() => void retest()} />}
     </section>
   )
 }

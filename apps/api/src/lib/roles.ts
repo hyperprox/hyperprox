@@ -383,6 +383,7 @@ const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
 // device group's agent, a device's "ask first / show a notice" setting. Operator; each is confirmed in the page and
 // audited, and the routes refuse API tokens themselves.
 const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link|devices\/privacy)$/
+// Its "Connect automatically" (POST /api/plugins/meshcentral/account/(groups|auto)) is admin: the default for a POST.
 const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
 const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
 // Local plug-ins (lib/local-plugins.ts): admin for every method, reads included, and every change confirmed on the page
