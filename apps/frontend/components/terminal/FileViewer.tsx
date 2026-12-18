@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { styles } from '@/components/visual/kit'
 import 'highlight.js/styles/github-dark.css'
 import { downloadUrl, humanSize, joinPath, parentOf } from '@/lib/deck/files'
-import { MEDIA_TYPE, extOf, fetchWhileBusy, languageOf, parsedInBrowser, viewKind, type ViewKind } from '@/lib/deck/viewer'
+import { MEDIA_TYPE, extOf, fetchWhileBusy, isEditableKind, languageOf, parsedInBrowser, viewKind, type ViewKind } from '@/lib/deck/viewer'
 
 export interface ViewTarget {
   hostId: string
@@ -38,7 +38,7 @@ pre{background:#8881;padding:10px;overflow:auto;border-radius:4px}a{color:#2a9fb
  * to the terminal (it is not a way to close the panel), and `lead` (the panel's back button and history) goes first in
  * the bar.
  */
-export function FileViewer({ target, viewMaxMB = 50, onClose, docked = false, lead }: { target: ViewTarget; viewMaxMB?: number; onClose: () => void; docked?: boolean; lead?: ReactNode }) {
+export function FileViewer({ target, viewMaxMB = 50, onClose, docked = false, lead, onEdit }: { target: ViewTarget; viewMaxMB?: number; onClose: () => void; docked?: boolean; lead?: ReactNode; onEdit?: (t: ViewTarget) => void }) {
   const [cur, setCur] = useState(target)
   useEffect(() => setCur(target), [target])
   const kind = viewKind(cur.name)
@@ -74,6 +74,7 @@ export function FileViewer({ target, viewMaxMB = 50, onClose, docked = false, le
         {lead}
         <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]" style={{ color: 'var(--text-bright)' }} title={cur.path ?? cur.name}>{cur.name}</span>
         <span className="hidden flex-shrink-0 font-mono text-[11px] sm:inline" style={{ color: 'var(--text-dimmer)' }}>{humanSize(cur.size)}</span>
+        {onEdit && cur.path && !cur.blob && isEditableKind(kind) && !tooBig && <button className={styles.btn} onClick={() => onEdit(cur)} title="Edit this file">Edit</button>}
         <button className={styles.btn} onClick={download}>Download</button>
         {!docked && <button className={`${styles.btn} hidden sm:inline-flex`} onClick={() => (printRef.current ? printRef.current() : window.print())} disabled={kind === 'video' || kind === 'audio' || kind === 'download' || tooBig}>Print</button>}
         <button className={styles.btn} onClick={onClose} aria-label={docked ? 'Close the file panel' : 'Close the viewer'}>{docked ? '×' : 'Close'}</button>

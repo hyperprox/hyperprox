@@ -14,7 +14,7 @@ export interface PendingOffer {
   size: number
   path?: string
   blob?: Blob
-  action: 'open' | 'save'
+  action: 'open' | 'save' | 'edit'
   kind: ViewKind
   canOpen: boolean
   risky: boolean
@@ -46,13 +46,13 @@ export function OfferCards({ offers, onOpen, onSave, onIgnore }: { offers: Pendi
       {offers.map(o => (
         <div key={o.id} role="alertdialog" aria-label={`${o.hostName} wants to send ${o.name}`} className="pointer-events-auto rounded-md border p-3 text-[12.5px] shadow-lg"
           style={{ borderColor: o.risky ? 'var(--warn)' : 'var(--border-strong)', background: 'var(--surface-raised, var(--surface))', color: 'var(--text-soft)' }}>
-          <p><span className="font-mono" style={{ color: 'var(--text-dim)' }}>{o.hostName}</span> wants to send</p>
+          <p><span className="font-mono" style={{ color: 'var(--text-dim)' }}>{o.hostName}</span> {o.action === 'edit' ? 'wants you to edit' : 'wants to send'}</p>
           <p className="mt-0.5 truncate font-mono text-[13px]" style={{ color: 'var(--text-bright)' }} title={o.path ?? o.name}>{o.name} <span style={{ color: 'var(--text-dimmer)' }}>({humanSize(o.size)})</span></p>
           {o.risky && <p className="mt-1.5 text-[12px]" style={{ color: 'var(--warn)' }}>This is a program, script, macro document or disk image. Only download it if you trust the host and know what it is; it can change your computer when opened.</p>}
           {!o.risky && !o.canOpen && <p className="mt-1.5 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>The Deck cannot show this type{o.kind !== 'download' ? ' at this size' : ''}: download it and your computer opens it in its own app.</p>}
           <div className="mt-2 flex gap-2">
-            {o.canOpen && <button className={`${styles.btn} ${o.risky ? '' : styles.btnPri}`} onClick={() => onOpen(o)}>Open</button>}
-            <button className={`${styles.btn} ${!o.canOpen && !o.risky ? styles.btnPri : ''}`} onClick={() => onSave(o)} style={o.risky ? { color: 'var(--warn)', borderColor: 'var(--warn)' } : undefined}>{o.risky ? 'Download anyway' : o.canOpen ? 'Save' : 'Download'}</button>
+            {o.canOpen && <button className={`${styles.btn} ${o.risky ? '' : styles.btnPri}`} onClick={() => onOpen(o)}>{o.action === 'edit' ? 'Edit' : 'Open'}</button>}
+            <button className={`${styles.btn} ${!o.canOpen && !o.risky ? styles.btnPri : ''}`} onClick={() => onSave(o)} style={o.risky ? { color: 'var(--warn)', borderColor: 'var(--warn)' } : undefined}>{o.risky ? 'Download anyway' : o.action === 'edit' ? 'Download' : o.canOpen ? 'Save' : 'Download'}</button>
             <button className={`${styles.btn} ml-auto`} onClick={() => onIgnore(o)}>Ignore</button>
           </div>
         </div>
@@ -71,7 +71,9 @@ export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onC
         <h2 className="font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>How do I send a file to my screen?</h2>
         <p className="mt-2">In a Deck terminal, type:</p>
         <p className="mt-1.5"><code className={code} style={cs}>hpx-open report.pdf</code></p>
-        <p className="mt-2">A photo, PDF, document, text file or video opens at once in the <strong>panel on the right</strong> of the terminal; drag its edge to make it wider, and its back arrow returns to the file before. A type the panel cannot show asks first: <strong>Save</strong> or <strong>Ignore</strong>, and nothing is saved to this computer without that click. <code className={code} style={cs}>hpx-get file</code> asks to save. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
+        <p className="mt-2">A photo, PDF, document, text file or video opens at once in the <strong>panel on the right</strong> of the terminal; drag its edge to make it wider, and its back arrow returns to the file before. A type the panel cannot show asks first: <strong>Save</strong> or <strong>Ignore</strong>, and nothing is saved to this computer without that click. <code className={code} style={cs}>hpx-get file</code> asks to save, and <code className={code} style={cs}>hpx-edit file</code> opens the editor. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
+        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>Edit a file: hpx-edit</h3>
+        <p className="mt-1"><code className={code} style={cs}>hpx-edit /etc/nginx/nginx.conf</code> opens a text file in an <strong>editor</strong> in the same panel: highlighting for its language, line numbers and search (Ctrl/Cmd+F). <strong>Ctrl/Cmd+S</strong> or the Save button writes it back over the Deck&apos;s file connection: a temporary file beside the original, then a rename, so the file is never half-written, and its permissions, owner, line endings (CRLF or LF) and character set are kept. A dot beside the name means unsaved changes, and closing asks first. If the file changed on the server after you opened it, the Deck says <em>Changed on the server since you opened it</em> and offers <strong>Reload</strong>, <strong>Show diff</strong> and <strong>Overwrite</strong>. Text only, up to 5 MB. <code className={code} style={cs}>hpx-edit</code> itself never saves anything: only your Save click does, and every save is written to the audit log. You can also right-click a file in <strong>Files</strong> and choose <strong>Edit</strong>, or press <strong>Edit</strong> in the viewer.</p>
         <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>Installing it, once per host</h3>
         <p className="mt-1">The first time you connect to a host the Deck asks <em>Enable hpx-open on this host?</em>: <strong>Install</strong>, <strong>Not now</strong> or <strong>Never for this host</strong>. Later, use More (⋯) → <strong>Install hpx-open on this host</strong>. As root it goes in <code className={code} style={cs}>/usr/local/bin</code>; for any other login in <code className={code} style={cs}>~/.local/bin</code>, which is added to PATH in <code className={code} style={cs}>~/.profile</code> and <code className={code} style={cs}>~/.bashrc</code> if your shells do not already look there. The Deck checks that a login shell finds it before it says it worked, and otherwise shows the one command to run. It is written to the audit log. <code className={code} style={cs}>hpx-open --help</code> explains it on the host.</p>
         {onInstall && <button className={`${styles.btn} ${styles.btnPri} mt-2`} onClick={onInstall} disabled={installing}>{installing ? 'Installing…' : `Install hpx-open${hostName ? ` on ${hostName}` : ''}`}</button>}

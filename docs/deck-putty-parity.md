@@ -103,6 +103,13 @@ connection. That decides what can be built.
 | Allow 256 and true colour | have | xterm.js. |
 | Use system colours | n/a | Themes follow light or dark mode instead. |
 
+## Files (beyond PuTTY: the WinSCP side)
+
+| What people reach for | Status | Notes |
+|---|---|---|
+| Edit a remote text file | have | `hpx-edit FILE` on the host, right-click **Edit** in Files, or the **Edit** button in the viewer. The editor (CodeMirror 6, bundled) opens in the right-hand panel: highlighting by file name, line numbers, search. **Ctrl/Cmd+S** saves over SFTP: a temp file beside the original, then a rename, so the file is never half-written; mode, owner, line endings (CRLF or LF) and character set are kept. A dot marks unsaved changes and closing asks first. A file that changed on the server since it was opened gets **Reload / Show diff / Overwrite**. Text only, up to 5 MB. `hpx-edit` never saves anything by itself; only the Save click does, and each save is audited with host and path. Works on your own hosts and on hosts of a connected remote cluster. |
+| Edit with an external editor | n/a | The file lives on the host, not this computer. The editor is in the panel instead. |
+
 ## Phones
 
 The Deck has no terminal on phones: a host card hands off to an SSH app (JuiceSSH, Termius, any `ssh://`
