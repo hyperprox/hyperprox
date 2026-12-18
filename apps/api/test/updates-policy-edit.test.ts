@@ -34,8 +34,9 @@ function tmp(text = FILE_TEXT) {
 }
 const etag = (file: string) => editorView(file).etag
 
-test('an edit keeps comments, writes a backup and a 0600 file, and records who and when', async () => {
+test('an edit keeps comments, writes a backup, keeps the file\'s mode, and records who and when', async () => {
   const { dir, file } = tmp()
+  fs.chmodSync(file, 0o600)
   const r = await editPolicy({ op: { kind: 'guest', vmid: 110, include: true }, etag: etag(file), by: 'admin@example.test', file })
   const out = fs.readFileSync(file, 'utf8')
   assert.match(out, /# my notes stay/)

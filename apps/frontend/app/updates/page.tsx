@@ -31,6 +31,8 @@ import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { isNoLoginText } from '@/lib/node-login'
 import { updatesPageParts } from '@/lib/updates-cluster'
 import { RebootsCard } from '@/components/updates/RebootsCard'
+import { RulesCard } from '@/components/updates/RulesCard'
+import type { Rules } from '@/lib/update-rules'
 import { nodeWaitText, rebootLikely } from '@/lib/auto-reboots'
 import { scheduleLines } from '@/lib/updates-overview'
 import { planFacts, EMPTY_SELECTION_TEXT, UP_TO_DATE_TEXT, autoInstallLine, confirmSentence, plainRefusal } from '@/lib/updates-simple'
@@ -174,6 +176,7 @@ export default function UpdatesPage() {
     setAuto(r.ok && r.body ? r.body : null)
   }, [])
 
+  const [rules, setRules] = useState<Rules | null>(null)
   const loadPolicy = useCallback(async () => {
     const r = await apiJson<UpdatesPolicyStatus>('/api/updates/policy')
     if (r.ok && r.body) { setPolicy(r.body); setErr('policy', undefined) } else setErr('policy', apiError(r, 'policy'))
@@ -753,8 +756,10 @@ export default function UpdatesPage() {
       <PolicyStrip policy={policy} error={errs.policy ?? null} busy={busy} activeJob={jobActive}
                    onRun={start} scope={scope} onScope={setScope} />
 
+      {!remote && <RulesCard tag={tag} canEdit onRules={setRules} onChanged={() => { void loadPolicy(); void loadInventory(true) }} />}
 
-      <RebootsCard status={reboots} error={rebootsErr} busy={busy} jobActive={jobActive} tag={tag}
+
+      <RebootsCard rules={remote ? null : rules} status={reboots} error={rebootsErr} busy={busy} jobActive={jobActive} tag={tag}
                    onRebootNow={all => void rebootNow(all)} onRebootGuest={v => void rebootGuest(v)} onMakeSafe={() => void makeSafe()} />
 
       <Panel title="Pick individual packages" tag={tag} edge={edge} right={
@@ -772,7 +777,7 @@ export default function UpdatesPage() {
           : !tree ? <Empty>Reading the machines…</Empty>
           : <TargetTree targets={tree.targets} clusterName={cluster.name} chosen={chosen} onChange={setChosen}
                         onUpdate={ids => void askToRun(ids)} disabled={jobActive || busy || !policy?.loaded} readAt={tree.refreshedAt} />}
-        {policy && !policy.loaded && <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>Updates are disabled until the policy file loads.</p>}
+        {policy && !policy.loaded && <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>Updates are paused until the rules file loads (see Update rules).</p>}
       </Panel>
 
       {!active && (

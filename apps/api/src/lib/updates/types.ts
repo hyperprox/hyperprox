@@ -475,11 +475,35 @@ export type UpdatesPolicyOp =
   | { kind: 'node'; node: string; upgrade?: 'upgrade' | 'dist-upgrade'; addHold?: string; removeHold?: string; requirePin?: string | null; protected?: boolean }
   | { kind: 'warnings'; accepted: string[] }
   | { kind: 'schedule'; enabled?: boolean; cron?: string; windowHours?: number }
+  | { kind: 'rules'; allowNodes?: boolean; allowGuests?: boolean; nodeUpgrade?: 'upgrade' | 'dist-upgrade'; nodeReboot?: 'auto' | 'manual'; guestReboot?: 'never' | 'if-required' | 'auto' }
+
+/** GET /api/updates/policy/rules: the Update rules card. */
+export type UpdatesRulesView = {
+  path: string
+  state: 'defaults' | 'customised' | 'error' | 'missing'
+  etag?: string
+  text: string | null
+  error?: { message: string; line?: number }
+  rules?: {
+    allowNodes: boolean; allowGuests: boolean
+    nodeUpgrade: 'upgrade' | 'dist-upgrade'; nodeReboot: 'auto' | 'manual'; guestReboot: 'never' | 'if-required' | 'auto'
+    dockerPulls: boolean; scheduleEnabled: boolean
+    protectedNodes: { node: string; holds: string[]; pin?: string }[]
+  }
+  detectPending: boolean
+  /** Each node's last read of its holds and pin: read, or failed with the reason. */
+  protection?: { node: string; state: 'read' | 'failed'; reason?: string }[]
+  edited: UpdatesPolicyEditMeta | null
+}
 
 export type UpdatesPolicyStatus = {
   loaded:   boolean
   path:     string
   error?:   string
+  /** A rejected file: the line its first problem is on. */
+  errorLine?: number
+  /** Home: how the rules read (safe defaults, customised, or a file with an error). */
+  rules?:   'defaults' | 'customised' | 'error'
   schedule: { enabled: boolean; cron: string; nextRun: string | null; windowHours: number }
   cluster?: UpdatesClusterRef
   /** Remote clusters: the policy section used (`clusters.<id or name>`), or null for the built-in remote defaults. */

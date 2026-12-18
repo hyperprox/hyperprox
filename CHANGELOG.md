@@ -21,6 +21,30 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Updates work out of the box
+### Improved
+- **Updates work out of the box.** Safe update rules are created at install, pinned kernels and held packages are found and protected, and the rules are editable on the Updates page.
+  - Technical: a new install gets `config/updates.yaml` from `config/updates.defaults.yaml` (`apt-get upgrade` only, no automatic reboots, nodes one at a time, no schedule); an install without the file gets the same on next start, audited. An existing file is never overwritten. HyperProx then reads each node's apt holds and pinned kernel into the rules it wrote (`require_holds`, `require_pin`, `protected`), only ever adding protections. Updates → Advanced → Update rules edits the file in place (comments kept, backup beside it, audited), with View as file and Reset to safe defaults, which keeps every node protection.
+
+## 2026-12-18 — HyperProx 0.11.0-beta
+### New
+- **HyperProx 0.11.0-beta.** The entries from 16 to 18 December below are in this release, together with these.
+- **Files beside the terminal.** Every host in the Deck, including hosts on a remote cluster, has a Files panel: upload and download, drag and drop, and photo and document viewers. On a phone, a file hands off to an SSH app.
+- **Bring your PuTTY and Solar-PuTTY sessions**, including .ppk keys, into a session tree with snippets, per-host connection settings and a character set per host.
+- **A steadier terminal.** It reconnects when the link drops, searches the scrollback, has copy and paste options and appearance settings, can type into several panes at once, and has a touch key row on phones.
+- **MeshCentral machines as a device map**, read with a login token kept in the vault.
+- **A per-site Updates panel for websites**, with a snapshot, checks and automatic rollback. Static sites can deploy from GitLab on every push.
+- **Cancel a running update** safely, with a confirm and live progress.
+- **Deploy a GitLab runner on a remote cluster**, with live progress and a clearer runner map.
+- **Limit and purge stored monitoring history** from a Settings card.
+### Improved
+- **Backups follow each cluster's own backup jobs**, and a guest is only called deleted when HyperProx is certain.
+- **One definition of "processor busy"** for the alert, the dashboard and Grafana.
+### Fixed
+- **After an update, a restarted HA guest is found on the node HA moved it to.**
+- **Scheduled reboots refuse to run when the reboot lock cannot be checked.**
+- **Dependencies were updated past their published security advisories**, and security checks now block a merge that fails them.
+
 ## 2026-12-18 — Remote desktop: full screen and pop out
 ### New
 - **Remote desktop: full screen, pop out, keyboard lock (hold Esc to exit), fit or 1:1.**

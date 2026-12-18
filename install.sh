@@ -1186,6 +1186,22 @@ configure_compose() {
 }
 
 # ── Prometheus + Grafana base config ──────────────────────────────────────────
+# ── Update rules ──────────────────────────────────────────────────────────────
+# config/updates.yaml holds the Updates page's rules. A new install gets the safe defaults
+# (config/updates.defaults.yaml: upgrade only, no automatic reboots, nodes one at a time) so
+# updates work from the first sign-in; the API reads each node's apt holds and pinned kernel
+# into it once it can reach them. An existing file is never replaced. 0644, root-owned like
+# the other config files, whatever umask this shell has.
+write_update_rules() {
+  local dst="${HYPERPROX_DIR}/config/updates.yaml" src="${HYPERPROX_DIR}/config/updates.defaults.yaml"
+  if [[ -e "$dst" ]]; then
+    info "Update rules: keeping ${dst}"
+    return 0
+  fi
+  [[ -f "$src" ]] || { warn "Update rules: ${src} is missing; HyperProx writes the defaults on first start"; return 0; }
+  ( umask 022; install -m 0644 "$src" "$dst" ) && ok "Update rules: safe defaults written to ${dst}"
+}
+
 write_monitoring_config() {
   step "Writing monitoring base configuration"
 
@@ -1644,6 +1660,7 @@ main() {
   ui_step "Configuring"
   configure_compose
   write_monitoring_config
+  write_update_rules
   configure_tls
   write_systemd_services
   install_cli

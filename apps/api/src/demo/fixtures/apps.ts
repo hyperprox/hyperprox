@@ -81,7 +81,39 @@ const policy = () => ({
   loaded: true, path: 'config/updates.yaml', cluster: HOME,
   schedule: { enabled: true, cron: '0 4 * * 3', nextRun: new Date(Date.now() + 2 * DAY).toISOString(), windowHours: 3 },
   check: { enabled: true, cron: '30 6 * * *', nextRun: new Date(Date.now() + 10 * HOUR).toISOString(), reminderDays: 7 },
+  rules: 'customised',
   sections: [{ cluster: HOME, section: null }, { cluster: { id: REMOTE.id, name: REMOTE.name, kind: 'remote' }, section: null }],
+})
+const RULES_TEXT = `# HyperProx update rules.
+allow:
+  nodes: true
+  guests: true
+
+nodes:
+  default:
+    upgrade: upgrade
+    reboot: manual
+  pve-c:
+    require_holds: [proxmox-default-kernel]
+    require_pin: 6.8.12-4-pve
+    protected: true
+
+guests:
+  default:
+    apt: true
+    docker: none
+    reboot: never
+
+schedule:
+  enabled: true
+  cron: 0 4 * * 3
+  window_hours: 3
+`
+const rules = () => ({
+  path: 'config/updates.yaml', state: 'customised', etag: 'demo', text: RULES_TEXT, detectPending: false,
+  rules: { allowNodes: true, allowGuests: true, nodeUpgrade: 'upgrade', nodeReboot: 'manual', guestReboot: 'never', dockerPulls: false, scheduleEnabled: true,
+    protectedNodes: [{ node: 'pve-c', holds: ['proxmox-default-kernel'], pin: '6.8.12-4-pve' }] },
+  edited: { by: DEMO_OWNER.email, at: iso(3 * DAY), summary: 'schedule changed' },
 })
 const checkStatus = () => ({
   running: false, lastRun: iso(8 * HOUR), nextRun: new Date(Date.now() + 10 * HOUR).toISOString(), lastNotified: iso(8 * HOUR), blocked: null, manualAfter: null,
@@ -232,6 +264,7 @@ const setupChecklist = () => ({
 export const APPS: FixtureRoute[] = [
   { path: '/api/updates/check', get: () => checkStatus() },
   { path: '/api/updates/policy', get: () => policy() },
+  { path: '/api/updates/policy/rules', get: () => rules() },
   { path: '/api/updates/plan', get: () => plan() },
   // The Update preview dialog: the same plan as the page shows. Running it is refused like any change.
   { path: '/api/updates/preview', post: () => plan() },

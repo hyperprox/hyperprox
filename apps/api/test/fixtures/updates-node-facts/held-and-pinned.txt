@@ -1,0 +1,22 @@
+HP_FREE 18234
+HP_KERNEL 6.8.12-4-pve
+HP_HOLDS_BEGIN
+proxmox-default-kernel
+proxmox-kernel-6.8
+proxmox-headers-6.8
+HP_HOLDS_END
+HP_PIN_BEGIN
+Manually selected kernels:
+None.
+
+Automatically selected kernels:
+6.8.12-4-pve
+6.8.12-9-pve
+
+Pinned kernel:
+6.8.12-4-pve
+HP_PIN_END
+HP_KPKG_BEGIN
+proxmox-kernel-6.8.12-4-pve-signed install ok installed
+proxmox-kernel-6.8.12-9-pve-signed install ok installed
+HP_KPKG_END

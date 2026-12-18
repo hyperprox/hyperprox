@@ -15,6 +15,7 @@
 
 import fs from 'node:fs'
 import { z } from 'zod'
+import { parseDocument, LineCounter, isMap } from 'yaml'
 import type { UpdatesNodePolicyView, UpdatesPolicyStatus } from './types'
 import { nextRun, nextRunIn, parseCron } from './cron'
 
@@ -72,6 +73,11 @@ const fileSchema = z.object({
     enabled:      z.boolean().optional(),
     cron:         cronString.optional(),
     window_hours: z.number().positive().max(48).optional(),
+  }).strict().optional(),
+  // What Updates may touch at all. Both default to true; false takes that whole kind out of every plan.
+  allow: z.object({
+    nodes:  z.boolean().optional(),
+    guests: z.boolean().optional(),
   }).strict().optional(),
   quiet: z.object({
     plex_streams_block_reboots: z.boolean().optional(),
@@ -165,6 +171,8 @@ export interface AppsPolicy {
 }
 
 export interface Policy {
+  /** Update rules: whether nodes and guests are updated at all. */
+  allow:           { nodes: boolean; guests: boolean }
   schedule:        { enabled: boolean; cron: string; windowHours: number }
   plexBlocksReboots: boolean
   acceptedWarnings: string[]
@@ -184,6 +192,38 @@ export interface Policy {
   remotes:         Record<string, Policy>
   /** True for a remote cluster's policy: a remote's own section, or the built-in remote defaults. */
   remote?:         boolean
+  /**
+   * Rules HyperProx wrote itself: which nodes' holds and pins have been read in (`<file>.seed.json`). Absent for a file
+   * a person wrote. While present, a node not read successfully is never updated or rebooted.
+   */
+  protections?:    { pending: boolean; read: string[]; unread: Record<string, string> }
+}
+
+/** Why a node may not be touched yet: its holds and pin are still being read, or could not be read. Null: go ahead. */
+export function nodeProtectionBlock(p: Policy, node: string): string | null {
+  const g = p.protections
+  if (!g) return null
+  if (g.unread[node]) return `Couldn't read protected packages on ${node}: ${g.unread[node]}`
+  // Read successfully by the last detection: go ahead. Anything else (not read yet, a node added since) waits.
+  if (g.read.includes(node)) return null
+  return `Checking protected packages on ${node}…`
+}
+
+/** Any node blocked (a rolling reboot covers every node). */
+export function anyProtectionBlock(p: Policy): string | null {
+  const g = p.protections
+  if (!g) return null
+  const bad = Object.keys(g.unread).sort()
+  if (bad.length) return nodeProtectionBlock(p, bad[0])
+  return g.pending ? 'Checking protected packages on the nodes…' : null
+}
+
+function readProtections(path: string): Policy['protections'] {
+  try {
+    const j = JSON.parse(fs.readFileSync(`${path}.seed.json`, 'utf8'))
+    if (!j || typeof j !== 'object') return undefined
+    return { pending: Boolean(j.detectPending), read: Array.isArray(j.read) ? j.read.map(String) : [], unread: j.unread && typeof j.unread === 'object' ? j.unread : {} }
+  } catch { return undefined }
 }
 
 export interface CheckPolicy { enabled: boolean; cron: string; reminderDays: number }
@@ -194,6 +234,7 @@ export const SAFE_GUEST_DEFAULT: GuestPolicy = { apt: true, docker: 'none', rebo
 
 export function defaultPolicy(): Policy {
   return {
+    allow: { nodes: true, guests: true },
     schedule: { enabled: false, cron: '0 8 * * 3', windowHours: 4 },
     plexBlocksReboots: true,
     acceptedWarnings: [],
@@ -232,6 +273,8 @@ export interface PolicyLoad {
   error?: string
   /** No policy file at all (as opposed to one that failed to load). */
   missing?: boolean
+  /** A rejected file: the line its first problem is on, when it can be found. */
+  errorLine?: number
   /** Remote clusters: the section key used, or null for the built-in remote defaults. */
   section?: string | null
   /** Plain-language notes about how this cluster's policy was chosen. */
@@ -279,7 +322,10 @@ function describeIssues(err: z.ZodError, prefix: string[] = []): string {
 /** Parse and validate policy text. Throws with every bad key's path. */
 export function parsePolicy(text: string): Policy {
   let doc: unknown
-  try { doc = yaml.load(text) } catch (e: any) { throw new Error(`not valid YAML: ${e.message}`) }
+  try { doc = yaml.load(text) } catch (e: any) {
+    const line = typeof e?.mark?.line === 'number' ? e.mark.line + 1 : undefined
+    throw new PolicyParseError(`not valid YAML: ${e?.reason ?? String(e?.message ?? e).split('\n')[0]}`, line)
+  }
   if (doc === undefined || doc === null) doc = {}
   if (typeof doc !== 'object' || Array.isArray(doc)) throw new Error('the policy must be a YAML mapping')
 
@@ -291,6 +337,8 @@ export function parsePolicy(text: string): Policy {
   const f = parsed.data
   const p = defaultPolicy()
 
+  if (f.allow?.nodes !== undefined)       p.allow.nodes = f.allow.nodes
+  if (f.allow?.guests !== undefined)      p.allow.guests = f.allow.guests
   if (f.schedule?.enabled !== undefined)   p.schedule.enabled = f.schedule.enabled
   if (f.schedule?.cron)                    p.schedule.cron = f.schedule.cron
   if (f.schedule?.window_hours)            p.schedule.windowHours = f.schedule.window_hours
@@ -351,6 +399,50 @@ export function parsePolicy(text: string): Policy {
   return p
 }
 
+/** A policy file that does not load: the message, and the line it points at when one can be found. */
+export class PolicyParseError extends Error {
+  constructor(message: string, readonly line?: number) { super(message) }
+}
+
+/**
+ * The line (1-based) a validation message points at: its first problem starts with a dotted key path
+ * (`nodes.pve1.upgrade: ...`), which is looked up in the document. Undefined when it cannot be placed.
+ */
+export function problemLine(text: string, message: string): number | undefined {
+  const m = /^([^\s:;]+): /.exec(message)
+  if (!m || m[1] === '(top level)') return undefined
+  const lc = new LineCounter()
+  const doc = parseDocument(text, { lineCounter: lc })
+  const parts = m[1].split('.')
+  let node: unknown = doc.contents
+  let at: number | undefined
+  for (let i = 0; i < parts.length; i++) {
+    if (!isMap(node)) break
+    // A key may itself hold dots (a node named pve.lan): take the longest run of parts that names a key.
+    let found: any = null, used = 0
+    for (let j = parts.length; j > i && !found; j--) {
+      const key = parts.slice(i, j).join('.')
+      found = node.items.find((it: any) => String(it.key?.value ?? it.key) === key) ?? null
+      if (found) used = j - i
+    }
+    if (!found) break
+    if (found.key?.range) at = found.key.range[0]
+    node = found.value
+    i += used - 1
+  }
+  return at === undefined ? undefined : lc.linePos(at).line
+}
+
+/** Why policy text does not load, with the failing line when it can be found; null when it loads. */
+export function policyProblem(text: string): { message: string; line?: number } | null {
+  try { parsePolicy(text); return null }
+  catch (e: any) {
+    const message = String(e?.message ?? e)
+    const line = e instanceof PolicyParseError ? e.line : problemLine(text, message)
+    return line ? { message, line } : { message }
+  }
+}
+
 function composeProblems(p: Policy, prefix: string[]): string[] {
   const out: string[] = []
   for (const [key, g] of Object.entries(p.guests)) {
@@ -406,8 +498,12 @@ export function loadPolicy(path = policyPath()): PolicyLoad {
       error: e?.code === 'ENOENT' ? 'No policy file — built-in safe defaults apply and runs are refused' : `Cannot read the policy file: ${e.message}`,
     }
   }
-  try { return { loaded: true, path, policy: parsePolicy(text) } }
-  catch (e: any) { return { loaded: false, path, policy: defaultPolicy(), error: `Policy file rejected: ${e.message}` } }
+  const bad = policyProblem(text)
+  if (bad) return { loaded: false, path, policy: defaultPolicy(), error: `Policy file rejected${bad.line ? ` (line ${bad.line})` : ''}: ${bad.message}`, ...(bad.line ? { errorLine: bad.line } : {}) }
+  const policy = parsePolicy(text)
+  const protections = readProtections(path)
+  if (protections) policy.protections = protections
+  return { loaded: true, path, policy }
 }
 
 // --- Which policy a cluster gets -------------------------------------------------------
@@ -544,6 +640,7 @@ export function policyStatus(load: PolicyLoad, now = new Date(), tz?: string): U
     schedule: { enabled, cron: s.cron, nextRun: next, windowHours: s.windowHours },
   }
   if (load.error) out.error = load.error
+  if (load.errorLine) out.errorLine = load.errorLine
   if (load.section !== undefined) out.section = load.section
   if (load.notes?.length) out.notes = load.notes
   return out
