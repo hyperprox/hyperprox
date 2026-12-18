@@ -13,11 +13,17 @@ import { GoDaddyClient } from '../lib/godaddy-client'
 import { dnsRouter, PROVIDER_LABEL, type DnsProviderId, type DnsRouter } from '../lib/dns-providers'
 import { auditCredentialUse } from '../lib/audit'
 import { auditBy, contextActor } from '../lib/http/request-actor'
+import { applySetup, checkSetup, checkedInput, currentPlan, planView, readSnapshot, undoSetup, GwsRefusal, type Lookup } from '../lib/dns-gworkspace'
+import type { WizardStore } from '../lib/catalogue-store'
 
 export interface DnsRouteDeps {
   router(): Promise<DnsRouter | null>
   wanIp(): Promise<{ ip: string; source: string }>
   audit(action: string, resource: string, details?: Record<string, unknown>): Promise<void>
+  /** Google Workspace setup: where its snapshots live (default: the catalogue's settings table). */
+  store?: WizardStore
+  /** Google Workspace Check: how a public resolver is asked (default: node:dns against 1.1.1.1, 8.8.8.8, 9.9.9.9). */
+  lookup?: Lookup
 }
 
 const defaultDeps: DnsRouteDeps = {
@@ -34,7 +40,8 @@ export class DnsNotConfigured extends Error {
 
 const wrap = (reply: FastifyReply, fn: () => Promise<unknown>) => answerData(reply, fn, {
   // 409: the request is fine, the install is not set up for it yet. The page shows its empty state.
-  refusal: e => e instanceof DnsNotConfigured ? { status: 409, code: e.code, error: e.message, extra: { configured: false } } : null,
+  refusal: e => e instanceof DnsNotConfigured ? { status: 409, code: e.code, error: e.message, extra: { configured: false } }
+    : e instanceof GwsRefusal ? { status: e.status, code: e.code, error: e.message, extra: e.extra } : null,
   friendly: 'The DNS provider did not accept that or did not answer. The details are in the log.',
   adminDetail: true,
 })
@@ -148,6 +155,51 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
           if (out.updated.length) await audited('dns.ddns', rt, req.params.domain, { updated: out.updated })
           return out
         }))
+
+    // ── Google Workspace mail in one step (lib/dns-gworkspace.ts). Every path here is refused to API tokens
+    // (lib/api-tokens.ts tokenForbidden); the preview and the writes are admin (roles.ts default for a POST); apply
+    // and undo are confirmed on the page (roles.ts needsConfirm) and audited. Reads are viewer.
+
+    // GET /api/dns/domains/:domain/google-workspace — has HyperProx set it up here, when and by whom
+    fastify.get<{ Params: { domain: string } }>('/domains/:domain/google-workspace', async (req, r) =>
+      wrap(r, async () => {
+        const rt = await router()
+        const d = (await rt.route(req.params.domain)).zone
+        const s = await readSnapshot(d, deps.store)
+        return s ? { setUp: true, at: s.at, by: s.by, sets: s.sets.map(x => `${x.type} ${x.name}`), selector: s.setup.selector } : { setUp: false }
+      }))
+
+    // POST /api/dns/domains/:domain/google-workspace/preview — what would be added, changed and removed. Writes nothing.
+    fastify.post<{ Params: { domain: string }; Body: any }>('/domains/:domain/google-workspace/preview', async (req, r) =>
+      wrap(r, async () => planView(await currentPlan(await router(), req.params.domain, checkedInput(req.body)))))
+
+    // POST /api/dns/domains/:domain/google-workspace/apply — { verification, dkim?, dmarc?, replaceMx, planId }
+    fastify.post<{ Params: { domain: string }; Body: any }>('/domains/:domain/google-workspace/apply', async (req, r) =>
+      wrap(r, async () => {
+        const rt = await router()
+        const input = checkedInput(req.body)
+        const b: any = req.body ?? {}
+        const by = contextActor().email
+        const out = await applySetup({ router: rt, store: deps.store }, req.params.domain, input, {
+          replaceMx: b.replaceMx === true, planId: typeof b.planId === 'string' ? b.planId : undefined, by })
+        if (out.written.length) {
+          await audited('dns.gworkspace.apply', rt, req.params.domain, { sets: out.written, replacedMx: out.plan.foreignMx.map(m => m.data), dkim: !!input.dkim, dmarc: !!input.dmarc })
+        }
+        return out
+      }))
+
+    // POST /api/dns/domains/:domain/google-workspace/undo — the record sets setup changed, put back as they were
+    fastify.post<{ Params: { domain: string } }>('/domains/:domain/google-workspace/undo', async (req, r) =>
+      wrap(r, async () => {
+        const rt = await router()
+        const out = await undoSetup({ router: rt, store: deps.store }, req.params.domain)
+        await audited('dns.gworkspace.undo', rt, req.params.domain, { sets: out.restored, snapshotAt: out.at })
+        return out
+      }))
+
+    // GET /api/dns/domains/:domain/google-workspace/check[?selector=] — each record at the provider and at public resolvers
+    fastify.get<{ Params: { domain: string }; Querystring: { selector?: string } }>('/domains/:domain/google-workspace/check', async (req, r) =>
+      wrap(r, async () => checkSetup(await router(), req.params.domain, { selector: req.query.selector ?? null, lookup: deps.lookup, store: deps.store })))
 
     // GET /api/dns/domains/:domain/stats
     fastify.get<{ Params: { domain: string } }>('/domains/:domain/stats', async (req, r) =>

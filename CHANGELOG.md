@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased
+### New
+- **Google Workspace mail in one step.** On the DNS page, paste the verification code (and, if you like, the DKIM key) from Google Admin, see exactly which records will be added, changed or replaced, and apply. An existing SPF record is merged, never doubled; mail going to another host is only replaced after you tick a box; a Check panel shows each record as OK, Missing or Wrong and how far it has reached public resolvers; and Undo puts the old records back.
+  - Technical: `POST /api/dns/domains/:domain/google-workspace/{preview,apply,undo}` (admin; apply and undo confirmed in page) and `GET …/google-workspace[/check]`; every path refused to API tokens. Snapshot kept in the catalogue settings table (`dns-gworkspace:<domain>`). DKIM values over 255 characters are written as several quoted strings at GoDaddy. `apps/api/src/lib/dns-gworkspace.ts`, `apps/frontend/components/dns/GoogleWorkspace.tsx`.
+
 ## Unreleased — Deck terminal: copy, paste and scrolling work
 ### Fixed
 - **Deck terminal: copying reaches your computer's clipboard, and scrolling back works,** including in tmux sessions, on plain http and on phones, with a Copy and Paste right-click menu and a "Copied" note.

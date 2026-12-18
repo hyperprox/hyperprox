@@ -9,6 +9,7 @@ import { ConfirmDialog } from '@/components/vault/ConfirmDialog'
 import { dnsLoadState, CONNECT_DNS_HREF } from '@/lib/dns-state'
 import { Details, GlowBars, HudHeader, Page, Panel, Pill, styles, type StatChip } from '@/components/visual/kit'
 import { GlobeIcon, SplitIcon, MailIcon, CheckCircleIcon, WrenchIcon, LockIcon } from '@/components/dns/icons'
+import { GoogleWorkspaceDialog, GoogleWorkspaceCheck } from '@/components/dns/GoogleWorkspace'
 
 // ---------------------------------------------------------------------------
 //  Types
@@ -761,6 +762,8 @@ export default function DNSPage() {
   const [lastSync,    setLastSync]    = useState<Date | null>(null)
   const [providers,   setProviders]   = useState<ProviderStatus[]>([])
   const [notConfigured, setNotConfigured] = useState<string | null>(null)
+  const [gwsOpen,     setGwsOpen]     = useState(false)
+  const [gwsKey,      setGwsKey]      = useState(0)
 
   // Load domains (from every provider) + the providers themselves + WAN IP
   useEffect(() => {
@@ -941,6 +944,8 @@ export default function DNSPage() {
               title="Change every A record in this domain to this network's current WAN address">
               {ddnsRunning ? '↻ Updating...' : '↻ Point A records at my WAN address'}
             </button>
+            <button onClick={() => setGwsOpen(true)} className={styles.btn}
+              title="Add the MX, SPF, verification and DKIM records Google Workspace mail needs, after a preview">Set up Google Workspace</button>
             <button onClick={() => setEditRecord(null)} className={`${styles.btn} ${styles.btnPri}`}>+ New Record</button>
           </>
         ) : undefined}
@@ -1012,6 +1017,12 @@ export default function DNSPage() {
               </div>
             )}
         </Panel>
+      )}
+
+      {activeDomain && (
+        <Details summary="Google Workspace mail" sub="check each record; undo a setup made here" open={gwsKey > 0}>
+          <GoogleWorkspaceCheck domain={activeDomain} refreshKey={gwsKey} onUndone={() => loadRecords(activeDomain)} />
+        </Details>
       )}
 
       {activeDomain && (
@@ -1126,6 +1137,11 @@ export default function DNSPage() {
           existingMx={records.filter(r => r.type === 'MX' && (r.name === '@' || r.name === activeDomain))}
           onClose={() => setEditRecord(undefined)}
           onSave={() => loadRecords(activeDomain)}/>
+      )}
+      {gwsOpen && activeDomain && (
+        <GoogleWorkspaceDialog domain={activeDomain} providerLabel={activeProvider ? PROVIDER_LABEL[activeProvider] : undefined}
+          onClose={() => setGwsOpen(false)}
+          onDone={() => { loadRecords(activeDomain); setGwsKey(k => k + 1) }}/>
       )}
       {deleteRecord && activeDomain && (
         <DeleteModal record={deleteRecord} domain={activeDomain}

@@ -333,6 +333,8 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/sites\/[^/]+\/git\/https$/, () => 'Pull this site from GitLab over https instead of plain http? The site\'s deploy token is tested on the https address first; if it fails, the site stays as it is.'],
   ['POST', /^\/api\/sites\/[^/]+\/git\/rollback$/, () => 'Roll this site back to the previous release? The site switches to the earlier copy straight away.'],
   ['POST', /^\/api\/sites\/[^/]+\/git\/adopt$/, (_m, _p, b) => `Create the GitLab project "${String(b?.name ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 60) || 'this site'}", push this site's current files into it, and serve the site from it? The served files are compared before and after, and the old folder is put back if they differ.`],
+  ['POST', /^\/api\/dns\/domains\/([^/]+)\/google-workspace\/apply$/, m => `Set up Google Workspace mail on ${str(decodeURIComponent(m[1]), 120)}? HyperProx writes the records in the preview and keeps a copy of the old ones for Undo.`],
+  ['POST', /^\/api\/dns\/domains\/([^/]+)\/google-workspace\/undo$/, m => `Undo Google Workspace setup on ${str(decodeURIComponent(m[1]), 120)}? The records HyperProx changed go back to how they were, mail routing included.`],
   ['POST', /^\/api\/sites\/[^/]+\/delete$/, () => 'Delete this website? Its DNS, proxy hosts and anything else you chose go with it.'],
   // ── Plug-ins ──
   ['POST', /^\/api\/plugins\/home-assistant\/instances\/[^/]+\/secure-actions$/, (_m, _p, b) =>
