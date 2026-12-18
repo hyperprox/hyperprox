@@ -6,13 +6,14 @@
 //    unscheduled     amber "Not scheduled" (with "Add to a backup job" when one fits);
 //    deleted         grey "Deleted guest — N old backups kept" (with "Delete old backups" for an admin);
 //    deleted-listed  red: the guest is gone but job X still lists it, which fails that job;
+//    unknown-owner   grey "Unknown owner": no such guest, but the group was not written by this cluster's storage;
 //    unknown         no cluster says: red once older than the server's stale threshold, as before.
 // =============================================================================
 
 import type { ReactNode } from 'react'
 import p from './pbs.module.css'
 
-export type GroupStatus = 'unknown' | 'scheduled' | 'unscheduled' | 'deleted' | 'deleted-listed'
+export type GroupStatus = 'unknown' | 'scheduled' | 'unscheduled' | 'deleted' | 'deleted-listed' | 'unknown-owner'
 export interface Group {
   store: string; ns: string; type: string; id: string; count: number; newest: number | null; size: number | null
   verify: 'ok' | 'failed' | 'none'; failedVerifies: number; stale: boolean; ageHours: number | null
@@ -45,6 +46,8 @@ export function tileView(g: Group, staleHours: number): TileView {
       const jobs = g.jobs?.length ? g.jobs.join(', ') : 'a backup job'
       return { state: 'stale', line: `Deleted guest, still listed in job ${jobs}: that job fails`, tag: 'Deleted', fresh: 0 }
     }
+    case 'unknown-owner':
+      return { state: 'deleted', line: `Unknown owner — not this cluster's guest · last ${age(g.ageHours)}`, tag: 'Unknown owner', fresh: 0 }
     case 'unscheduled':
       return { state: 'unscheduled', line: `Not scheduled · last ${age(g.ageHours)}`, tag: 'Not scheduled', fresh }
     case 'scheduled':

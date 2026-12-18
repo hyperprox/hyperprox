@@ -47,3 +47,11 @@ test('the tiles render each state, grouped by namespace, with the action a tile 
   assert.match(h, /main \/ lab · 1/)
   assert.equal((h.match(/Delete old backups…/g) ?? []).length, 1, 'only on the deleted guest')
 })
+
+test('unknown owner: grey, labelled, never stale, and no delete offered by the page rule (status is not "deleted")', () => {
+  const v = tileView(g({ status: 'unknown-owner', ageHours: 300 }), 26)
+  assert.deepEqual([v.state, v.tag], ['deleted', 'Unknown owner'])
+  const h = renderToStaticMarkup(<GroupTiles groups={[g({ status: 'unknown-owner' })]} staleHours={26} actions={x => (x.status === 'deleted' ? <button>Delete old backups…</button> : null)} />)
+  assert.match(h, /Unknown owner/)
+  assert.doesNotMatch(h, /Delete old backups/)
+})

@@ -26,7 +26,7 @@ import { cleanName, cleanSecret, cleanStaleHours, cleanTokenId, cleanUrl, PbsInp
 import { DEFAULT_STALE_HOURS } from './parse'
 import { PbsManager } from './manage'
 import { auditBy } from '../http/request-actor'
-import { applyJobRules, guestExists, type JobContext } from './job-rules'
+import { applyJobRules, deletionState, type DeletionState, type JobContext } from './job-rules'
 
 export interface Actor { sid: string; email: string; role: Role; token: string | null }
 
@@ -98,7 +98,7 @@ export class PbsService {
       limits: { readsPerMinute: 30, actionsPerMinute: 3, attemptsPerMinute: 20, addsPerMinute: 6, signinsPerMinute: 3, probesPerMinute: 10, ...(deps.limits ?? {}) },
     }
     this.manager = new PbsManager({ store: deps.store, audit: deps.audit, api: deps.api, login: deps.login, now: this.d.now, wait: this.d.wait,
-      guestExists: (id, store, ns, type, gid) => this.guestExists(id, store, ns, type, gid) })
+      deletionState: (id, store, ns, type, gid, owner) => this.deletionState(id, store, ns, type, gid, owner) })
   }
 
   get instances(): PbsInstanceStore { return this.d.store }
@@ -323,11 +323,11 @@ export class PbsService {
     return list
   }
 
-  /** Does that guest still exist in a managed cluster writing here? Read fresh; null when no cluster says. */
-  async guestExists(id: string, store: string, ns: string, type: string, gid: string): Promise<boolean | null> {
+  /** May that group go as a deleted guest's old backups (lib/pbs/job-rules.ts deletionState)? Read fresh. */
+  async deletionState(id: string, store: string, ns: string, type: string, gid: string, owner: string | null): Promise<DeletionState> {
     const c = await this.d.store.connection(id)
-    if (!c) return null
-    return guestExists(await this.jobContexts(id, c.url, c.meta.pin?.fingerprint ?? null, true), store, ns, type, gid)
+    if (!c) return 'unknown'
+    return deletionState(await this.jobContexts(id, c.url, c.meta.pin?.fingerprint ?? null, true), store, ns, type, gid, owner)
   }
 
   async reading(id: string, o: { actor?: Actor; fresh?: boolean } = {}): Promise<PbsReading> {

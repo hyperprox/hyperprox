@@ -22,10 +22,14 @@ export interface JobContext {
   clusterId: string
   cluster:   string
   /** The cluster's PBS storages that point at this server, with the datastore and namespace each writes to. */
-  places:    Array<{ storage: string; store: string; ns: string }>
+  places:    Array<{ storage: string; store: string; ns: string; username: string }>
   guests:    Array<{ vmid: number; kind: 'vm' | 'ct'; node: string; name: string }>
   jobs:      PveJob[]
   pools:     Record<string, number[]>
+  /** Pools whose members could not be read: a guest they might hold is never called "not scheduled". */
+  poolsFailed?: string[]
+  /** The cluster could not be read: no guest may then be called deleted (it may live there). */
+  failed?: boolean
 }
 
 // ── schedules ────────────────────────────────────────────────────────────────
@@ -47,7 +51,7 @@ function weekdays(tok: string): number[] | null {
 /** Hours between runs inside one day, from the hour part of a time ("02", "*", "0/6", "2,14"); 24 for one run a day. */
 function hourGap(h: string): number | null {
   if (h === '*') return 1
-  const step = /^(\d{1,2})?\/(\d{1,2})$/.exec(h)
+  const step = /^(\d{1,2}|\*)?\/(\d{1,2})$/.exec(h)
   if (step) { const n = Number(step[2]); return n >= 1 && n < 24 ? n : 24 }
   const list = h.split(',').map(x => Number(x)).filter(n => Number.isInteger(n) && n >= 0 && n < 24)
   if (!list.length || list.length !== h.split(',').length) return null
@@ -103,7 +107,9 @@ export function cadenceWord(interval: number): string {
 // ── the rules ────────────────────────────────────────────────────────────────
 
 const numericId = (g: PbsGroup) => (g.type === 'vm' || g.type === 'ct') && /^\d{1,9}$/.test(g.id)
-const covers = (c: JobContext, store: string, ns: string) => c.places.filter(p => p.store === store && p.ns === ns)
+const covers = (c: JobContext, store: string, ns: string) => c.failed ? [] : c.places.filter(p => p.store === store && p.ns === ns)
+/** Did a cluster writing here own this group (the PBS storage's username is the group's owner)? */
+const ownedHere = (mine: JobContext[], g: PbsGroup) => !!g.owner && mine.some(c => covers(c, g.store, g.ns).some(p => p.username === g.owner))
 
 /** One group, judged by the contexts that write to its datastore and namespace. */
 export function judgeGroup(g: PbsGroup, contexts: JobContext[], staleHours: number): PbsGroup {
@@ -114,16 +120,24 @@ export function judgeGroup(g: PbsGroup, contexts: JobContext[], staleHours: numb
   const vmid = Number(g.id)
   const home = mine.find(c => c.guests.some(x => x.vmid === vmid && x.kind === g.type))
   if (!home) {
+    // A cluster that could not be read may hold it: not known to be deleted.
+    if (contexts.some(c => c.failed)) return base
     // Gone. Still listed by number in a job of a cluster that writes here (any job: the dead number fails the whole job).
     const listed = mine.flatMap(c => deadIds(c.jobs, c.guests.map(x => x.vmid)).filter(d => d.vmid === vmid).map(d => d.jobId))
     if (listed.length) return { ...base, status: 'deleted-listed', stale: true, jobs: [...new Set(listed)] }
+    // Only a group this cluster's storage wrote is its deleted guest; another owner (another cluster, a client) is not.
+    if (!ownedHere(mine, g)) return { ...base, status: 'unknown-owner', stale: false }
     return { ...base, status: 'deleted', stale: false }
   }
   const guest = home.guests.find(x => x.vmid === vmid && x.kind === g.type)!
   const storages = new Set(covers(home, g.store, g.ns).map(p => p.storage))
   const jobs = home.jobs.filter(j => storages.has(String(j.storage ?? '')))
   const { covered } = coverageOf({ vmid, node: guest.node }, jobs, home.pools)
-  if (!covered.length) return { ...base, name: guest.name || null, status: 'unscheduled', stale: false }
+  if (!covered.length) {
+    // A job by pool whose members could not be read might cover it: unknown, never "not scheduled".
+    if (jobs.some(j => j.pool && (home.poolsFailed ?? []).includes(j.pool))) return { ...base, name: guest.name || null }
+    return { ...base, name: guest.name || null, status: 'unscheduled', stale: false }
+  }
   const intervals = covered.map(c => scheduleIntervalHours(jobs.find(j => j.id === c.id)?.schedule ?? '')).filter((n): n is number => n !== null)
   const interval = intervals.length ? Math.min(...intervals) : null
   const after = interval === null ? staleHours : allowedHours(interval)
@@ -141,36 +155,57 @@ export function applyJobRules(r: PbsReading, contexts: JobContext[]): PbsReading
   return { ...r, groups, health: healthOf({ ...r, groups }) }
 }
 
-/** Does guest `type/id` exist in a cluster that writes to this datastore and namespace? Null: no cluster says. */
-export function guestExists(contexts: JobContext[], store: string, ns: string, type: string, id: string): boolean | null {
+/**
+ * May the old backups of group `type/id` be deleted as a deleted guest's? 'deleted' only when every managed cluster
+ * was read, one writing here owns the group (`owner` is its storage's username) and no cluster has that number.
+ */
+export type DeletionState = 'deleted' | 'exists' | 'unknown' | 'other-owner'
+export function deletionState(contexts: JobContext[], store: string, ns: string, type: string, id: string, owner: string | null): DeletionState {
+  if (contexts.some(c => c.failed)) return 'unknown'
   const mine = contexts.filter(c => covers(c, store, ns).length)
-  if (!mine.length) return null
-  if ((type !== 'vm' && type !== 'ct') || !/^\d{1,9}$/.test(id)) return true
+  if (!mine.length) return 'unknown'
+  if ((type !== 'vm' && type !== 'ct') || !/^\d{1,9}$/.test(id)) return 'exists'
   // Any guest with that number counts as existing (whatever its kind): refusing is the safe side.
-  return mine.some(c => c.guests.some(x => String(x.vmid) === id))
+  if (mine.some(c => c.guests.some(x => String(x.vmid) === id))) return 'exists'
+  return ownedHere(mine, { store, ns, owner } as PbsGroup) ? 'deleted' : 'other-owner'
 }
 
 const kindOf = (t: unknown): 'vm' | 'ct' | null => (t === 'qemu' ? 'vm' : t === 'lxc' ? 'ct' : null)
 
-/** Read each managed cluster that writes to this server: its storages, guests, backup jobs and the pools those jobs name. A cluster that cannot be read is left out. */
+/** A pool id, nested ones included ("lab/web"). */
+const POOL_ID = /^[A-Za-z0-9_.-]{1,64}(\/[A-Za-z0-9_.-]{1,64}){0,7}$/
+
+/**
+ * Read each managed cluster: its storages, guests, backup jobs and the pools those jobs name. A cluster whose storage
+ * list cannot be read, or that writes here but cannot be read in full, is returned as `failed`, so no guest is then
+ * called deleted. A pool that cannot be read (or has an id it does not accept) lands in `poolsFailed`.
+ */
 export async function loadJobContexts(url: string, fingerprint: string | null, d: CoverageDeps): Promise<JobContext[]> {
   const out: JobContext[] = []
   for (const c of d.clusters()) {
+    const failed: JobContext = { clusterId: c.id, cluster: c.name, places: [], guests: [], jobs: [], pools: {}, failed: true }
     try {
       const storages = matchingStorages(await d.pve(c.id, '/storage'), url, fingerprint)
       if (!storages.length) continue
       const [res, jobsRaw] = await Promise.all([d.pve(c.id, '/cluster/resources?type=vm'), d.pve(c.id, '/cluster/backup')])
-      if (!Array.isArray(res) || !Array.isArray(jobsRaw)) continue
+      if (!Array.isArray(res) || !Array.isArray(jobsRaw)) { out.push(failed); continue }
       const guests = res.filter((x: any) => kindOf(x?.type) && Number.isInteger(Number(x?.vmid)))
         .map((x: any) => ({ vmid: Number(x.vmid), kind: kindOf(x.type)!, node: String(x.node ?? ''), name: String(x.name ?? '').slice(0, 64) }))
       const jobs: PveJob[] = jobsRaw.filter((j: any) => j && typeof j.id === 'string')
       const pools: Record<string, number[]> = {}
-      for (const p of new Set(jobs.map(j => j.pool).filter((x): x is string => !!x && /^[A-Za-z0-9_.-]{1,64}$/.test(x)))) {
-        try { const m = await d.pve(c.id, `/pools/${encodeURIComponent(p)}`); pools[p] = (m?.members ?? []).map((x: any) => Number(x?.vmid)).filter(Number.isInteger) } catch { pools[p] = [] }
+      const poolsFailed: string[] = []
+      for (const p of new Set(jobs.map(j => j.pool).filter((x): x is string => !!x))) {
+        if (!POOL_ID.test(p)) { poolsFailed.push(p); continue }
+        try {
+          // The query form reads nested pools too (PVE 8.1+); the answer is a list with the one pool.
+          const m = await d.pve(c.id, `/pools?poolid=${encodeURIComponent(p)}`)
+          const row = Array.isArray(m) ? m.find((x: any) => x?.poolid === p) : m
+          if (!row || !Array.isArray(row.members)) { poolsFailed.push(p); continue }
+          pools[p] = row.members.map((x: any) => Number(x?.vmid)).filter(Number.isInteger)
+        } catch { poolsFailed.push(p) }
       }
-      out.push({ clusterId: c.id, cluster: c.name, places: storages.map(s => ({ storage: s.storage, store: s.datastore!, ns: s.namespace ?? '' })), guests, jobs, pools })
-    } catch { /* no information from this cluster: its groups keep the plain rule */ }
+      out.push({ clusterId: c.id, cluster: c.name, places: storages.map(s => ({ storage: s.storage, store: s.datastore!, ns: s.namespace ?? '', username: String((s as any).username ?? '') })), guests, jobs, pools, ...(poolsFailed.length ? { poolsFailed } : {}) })
+    } catch { out.push(failed) }
   }
   return out
 }
-

@@ -561,7 +561,7 @@ function manageWorld(o: { running?: string[]; sneaky?: boolean; failManageRead?:
       if (p === '/status/datastore-usage') return [{ store: 'tank', total: 100, used: 10 }]
       if (p === '/admin/datastore') return [{ store: 'tank' }]
       if (p === '/admin/datastore/tank/status') { if (o.failManageRead && token === MANAGE_TOKEN_ID) throw new PbsHttpError(403, 'no'); return { total: 100, used: 10, avail: 90 } }
-      if (p === '/admin/datastore/tank/snapshots' && method === 'GET') return snaps.filter(s => !params?.['backup-type'] || (s.type === params['backup-type'] && s.id === params['backup-id'])).map(s => ({ 'backup-type': s.type, 'backup-id': s.id, 'backup-time': s.time, protected: s.protected, size: 1024 }))
+      if (p === '/admin/datastore/tank/snapshots' && method === 'GET') return snaps.filter(s => !params?.['backup-type'] || (s.type === params['backup-type'] && s.id === params['backup-id'])).map(s => ({ 'backup-type': s.type, 'backup-id': s.id, 'backup-time': s.time, protected: s.protected, size: 1024, owner: 'sync@pbs!pve' }))
       if (p === '/admin/datastore/tank/snapshots' && method === 'DELETE') { snaps = snaps.filter(s => !(s.type === params!['backup-type'] && s.id === params!['backup-id'] && s.time === params!['backup-time'] && !s.protected)); return null }
       if (p === '/admin/datastore/tank/groups' && method === 'DELETE') { snaps = snaps.filter(s => !(s.type === params!['backup-type'] && s.id === params!['backup-id'])); return null }
       if (p === '/admin/prune') return [{ id: 'daily', store: 'tank', ns: '', 'keep-last': pruneKeep }]
@@ -911,8 +911,9 @@ test('addToBackupJob: lists the guest, refuses an all-guests job, reads back, sa
 
 // ── "Delete old backups" of a deleted guest ──────────────────────────────────
 
-const ctxWith = (vmids: number[]): JobContext[] => [{ clusterId: 'c1', cluster: 'lab', places: [{ storage: 'pbs1', store: 'tank', ns: '' }],
-  guests: vmids.map(v => ({ vmid: v, kind: 'ct' as const, node: 'node-a', name: `g${v}` })), jobs: [], pools: {} }]
+const ctxWith = (vmids: number[], o: { username?: string; failed?: boolean } = {}): JobContext[] => [{ clusterId: 'c1', cluster: 'lab', places: [{ storage: 'pbs1', store: 'tank', ns: '', username: o.username ?? 'sync@pbs!pve' }],
+  guests: vmids.map(v => ({ vmid: v, kind: 'ct' as const, node: 'node-a', name: `g${v}` })), jobs: [], pools: {} },
+  ...(o.failed ? [{ clusterId: 'c2', cluster: 'other', places: [], guests: [], jobs: [], pools: {}, failed: true }] : [])]
 
 test('deleted guest: admin only, typed ID, refused while the guest exists or no cluster says, audited; then the group goes', async () => {
   const live = { ids: [101] }
@@ -950,4 +951,26 @@ test('deleted guest: with no managed cluster writing here, HyperProx cannot tell
   // The plain "delete whole group" of the sheet is unchanged.
   const p = await w.svc.manager.preview(w.id, admin, { action: 'delete-group', store: 'tank', group: { type: 'vm', id: '200' }, confirmId: '200' })
   assert.equal(p.deletedGuest, undefined)
+})
+
+test('deleted guest: refused when the group is not owned by the cluster storage, or a managed cluster could not be read; re-checked at apply', async () => {
+  const o: { username?: string; failed?: boolean } = {}
+  const m = manageWorld({ jobContexts: async () => ctxWith([101], o) })
+  const w = { ...m, id: (await m.svc.addWithLogin(signin({ manage: true }), admin)).id }
+  const req = { action: 'delete-group', store: 'tank', group: { type: 'vm', id: '200' }, confirmId: '200', deletedGuest: true }
+  o.username = 'other@pbs!client'
+  await assert.rejects(w.svc.manager.preview(w.id, admin, req), (e: any) => e.code === 'unknown_owner')
+  assert.ok(w.audit.some(a => a.details.result === 'refused:unknown_owner'))
+  o.username = undefined; o.failed = true
+  await assert.rejects(w.svc.manager.preview(w.id, admin, req), (e: any) => e.code === 'no_cluster')
+  // Previewed while certain; at apply a cluster cannot be read, then the owner differs: nothing removed either time.
+  o.failed = false
+  const p = await w.svc.manager.preview(w.id, admin, req)
+  o.failed = true
+  await assert.rejects(w.svc.manager.apply(w.id, admin, p.id, p.acks), (e: any) => e.code === 'no_cluster')
+  o.failed = false
+  const p2 = await w.svc.manager.preview(w.id, admin, req)
+  o.username = 'other@pbs!client'
+  await assert.rejects(w.svc.manager.apply(w.id, admin, p2.id, p2.acks), (e: any) => e.code === 'unknown_owner')
+  assert.ok(!w.calls.some(c => c.method === 'DELETE'))
 })

@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { allowedHours, applyJobRules, cadenceWord, guestExists, judgeGroup, loadJobContexts, scheduleIntervalHours, type JobContext } from '../src/lib/pbs/job-rules'
+import { allowedHours, applyJobRules, cadenceWord, deletionState, judgeGroup, loadJobContexts, scheduleIntervalHours, type JobContext } from '../src/lib/pbs/job-rules'
 import { buildReading, groupsFromSnapshots, type PbsReading } from '../src/lib/pbs/parse'
 import { tileOf } from '../src/plugins/pbs'
 
@@ -15,7 +15,7 @@ test('schedule intervals: daily, weekly, weekdays, several a day, keywords, date
   const cases: Array<[string, number | null]> = [
     ['02:00', 24], ['21:30', 24], ['sun 01:00', 168], ['sat 06:00', 168], ['mon..fri 21:30', 72], ['mon,thu 03:00', 96],
     ['mon..sun 02:00', 24], ['*:0/15', 1], ['0/6:00', 6], ['2,14:00', 12], ['daily', 24], ['weekly', 168], ['hourly', 1],
-    ['monthly', 744], ['*-*-01 03:00', 744], ['fri..mon 01:00', 96], ['', null], ['whenever', null], ['12-25 03:00', 8784],
+    ['monthly', 744], ['*-*-01 03:00', 744], ['fri..mon 01:00', 96], ['', null], ['whenever', null], ['12-25 03:00', 8784], ['*/2:00', 2], ['mon..fri */4:00', 72],
   ]
   for (const [s, want] of cases) assert.equal(scheduleIntervalHours(s), want, s)
   assert.equal(allowedHours(24), 26)
@@ -23,11 +23,12 @@ test('schedule intervals: daily, weekly, weekdays, several a day, keywords, date
   assert.deepEqual([24, 168, 744, 1, 6, 72].map(cadenceWord), ['Daily', 'Weekly', 'Monthly', 'Hourly', 'Every 6 h', 'Every 3 d'])
 })
 
-const snap = (type: string, id: string, ageH: number) => ({ 'backup-type': type, 'backup-id': id, 'backup-time': NOW - ageH * H })
+const OWNER = 'sync@pbs!pve'
+const snap = (type: string, id: string, ageH: number, owner = OWNER) => ({ 'backup-type': type, 'backup-id': id, 'backup-time': NOW - ageH * H, owner })
 const groups = (list: Array<[string, string, number]>, ns = '') => groupsFromSnapshots('main', ns, list.map(([t, i, a]) => snap(t, i, a)), NOW, 26)
 
 const ctx = (over: Partial<JobContext> = {}): JobContext => ({
-  clusterId: 'c1', cluster: 'lab', places: [{ storage: 'pbs-main', store: 'main', ns: '' }],
+  clusterId: 'c1', cluster: 'lab', places: [{ storage: 'pbs-main', store: 'main', ns: '', username: OWNER }],
   guests: [
     { vmid: 101, kind: 'ct', node: 'node-a', name: 'web' }, { vmid: 102, kind: 'ct', node: 'node-a', name: 'db' },
     { vmid: 103, kind: 'vm', node: 'node-b', name: 'win' }, { vmid: 104, kind: 'ct', node: 'node-b', name: 'idle' },
@@ -43,6 +44,7 @@ const ctx = (over: Partial<JobContext> = {}): JobContext => ({
   pools: { p1: [106] },
   ...over,
 })
+const FAILED: JobContext = { clusterId: 'c2', cluster: 'down', places: [], guests: [], jobs: [], pools: {}, failed: true }
 const by = (list: ReturnType<typeof groups>, k: string) => list.find(g => `${g.type}/${g.id}` === k)!
 
 test('rule 3: a guest in a job is stale only past that job\'s interval; the shortest interval wins; Daily/Weekly shown', () => {
@@ -73,6 +75,23 @@ test('rules 1 and 4: a deleted guest keeps its old backups (grey, not stale); st
   assert.equal(judgeGroup(groups([['vm', '101', 50]])[0], [ctx()], 26).status, 'deleted')
 })
 
+test('a gone guest whose group another owner wrote is "unknown-owner"; with a cluster unreadable it is unknown, never deleted', () => {
+  const other = judgeGroup(groupsFromSnapshots('main', '', [snap('vm', '150', 12 * 24, 'someone@pbs')], NOW, 26)[0], [ctx()], 26)
+  assert.deepEqual([other.status, other.stale], ['unknown-owner', false])
+  const noOwner = judgeGroup(groupsFromSnapshots('main', '', [{ 'backup-type': 'vm', 'backup-id': '150', 'backup-time': NOW - 300 * H }], NOW, 26)[0], [ctx()], 26)
+  assert.equal(noOwner.status, 'unknown-owner')
+  const down = judgeGroup(groups([['vm', '150', 12 * 24]])[0], [ctx(), FAILED], 26)
+  assert.equal(down.status, 'unknown')
+  // A guest that exists is still judged by its jobs.
+  assert.equal(judgeGroup(groups([['ct', '101', 5]])[0], [ctx(), FAILED], 26).status, 'scheduled')
+})
+
+test('a pool that could not be read makes an uncovered guest unknown, never "not scheduled"', () => {
+  const c = ctx({ pools: {}, poolsFailed: ['p1'] })
+  assert.equal(judgeGroup(groups([['ct', '106', 50]])[0], [c], 26).status, 'unknown')
+  assert.equal(judgeGroup(groups([['ct', '101', 5]])[0], [c], 26).status, 'scheduled', 'covered by another job')
+})
+
 test('rule 5: no cluster writes to this datastore or namespace: the plain 26 h rule', () => {
   const other = groups([['ct', '101', 30]], 'offsite')
   const g = judgeGroup(other[0], [ctx()], 26)
@@ -96,27 +115,34 @@ test('rule 6: the health reason and the dashboard card count only stale-in-job a
   assert.equal(ok.health.state, 'active')
 })
 
-test('guestExists: by number in a cluster writing here; null when none does; odd ids count as existing', () => {
-  assert.equal(guestExists([ctx()], 'main', '', 'vm', '101'), true)
-  assert.equal(guestExists([ctx()], 'main', '', 'vm', '150'), false)
-  assert.equal(guestExists([ctx()], 'main', 'other', 'vm', '150'), null)
-  assert.equal(guestExists([ctx()], 'main', '', 'host', 'x'), true)
+test('deletionState: deleted only when every cluster was read, the storage owns the group and no guest has the number', () => {
+  assert.equal(deletionState([ctx()], 'main', '', 'vm', '101', OWNER), 'exists')
+  assert.equal(deletionState([ctx()], 'main', '', 'vm', '150', OWNER), 'deleted')
+  assert.equal(deletionState([ctx()], 'main', '', 'vm', '150', 'other@pbs'), 'other-owner')
+  assert.equal(deletionState([ctx()], 'main', '', 'vm', '150', null), 'other-owner')
+  assert.equal(deletionState([ctx()], 'main', 'other', 'vm', '150', OWNER), 'unknown')
+  assert.equal(deletionState([ctx(), FAILED], 'main', '', 'vm', '150', OWNER), 'unknown', 'a cluster that could not be read')
+  assert.equal(deletionState([ctx()], 'main', '', 'host', 'x', OWNER), 'exists')
 })
 
 test('loadJobContexts: GETs only, matches the storage by fingerprint, reads pools, skips clusters that fail', async () => {
   const paths: string[] = []
   const answers: Record<string, any> = {
-    '/storage': [{ storage: 'pbs-main', type: 'pbs', server: '10.20.0.9', datastore: 'main', fingerprint: 'AB:CD' }, { storage: 'local', type: 'dir' }],
+    '/storage': [{ storage: 'pbs-main', type: 'pbs', server: '10.20.0.9', datastore: 'main', fingerprint: 'AB:CD', username: OWNER }, { storage: 'local', type: 'dir' }],
     '/cluster/resources?type=vm': [{ vmid: 101, type: 'lxc', node: 'node-a', name: 'web' }, { vmid: 5, type: 'storage' }],
-    '/cluster/backup': [{ id: 'j', schedule: '02:00', storage: 'pbs-main', pool: 'p1' }],
-    '/pools/p1': { members: [{ vmid: 101 }] },
+    '/cluster/backup': [{ id: 'j', schedule: '02:00', storage: 'pbs-main', pool: 'p1' }, { id: 'k', schedule: '02:00', storage: 'pbs-main', pool: 'lab/web' }, { id: 'm', schedule: '02:00', storage: 'pbs-main', pool: 'gone' }, { id: 'n', schedule: '02:00', storage: 'pbs-main', pool: 'bad pool!' }],
+    '/pools?poolid=p1': [{ poolid: 'p1', members: [{ vmid: 101 }] }],
+    '/pools?poolid=lab%2Fweb': [{ poolid: 'lab/web', members: [{ vmid: 101 }, { vmid: 7 }] }],
   }
   const list = await loadJobContexts('https://10.20.0.9:8007', 'ab:cd', {
     clusters: () => [{ id: 'c1', name: 'lab' }, { id: 'c2', name: 'broken' }],
     pve: async (c, p) => { paths.push(`${c} ${p}`); if (c === 'c2') throw new Error('down'); return answers[p] },
   })
-  assert.equal(list.length, 1)
-  assert.deepEqual(list[0].places, [{ storage: 'pbs-main', store: 'main', ns: '' }])
+  assert.equal(list.length, 2)
+  assert.deepEqual(list[1], { clusterId: 'c2', cluster: 'broken', places: [], guests: [], jobs: [], pools: {}, failed: true }, 'a cluster that fails is kept, as failed')
+  assert.deepEqual(list[0].places, [{ storage: 'pbs-main', store: 'main', ns: '', username: OWNER }])
   assert.deepEqual(list[0].guests, [{ vmid: 101, kind: 'ct', node: 'node-a', name: 'web' }])
-  assert.deepEqual(list[0].pools, { p1: [101] })
+  assert.deepEqual(list[0].pools, { p1: [101], 'lab/web': [101, 7] })
+  assert.deepEqual(list[0].poolsFailed, ['gone', 'bad pool!'])
+  assert.ok(!paths.some(p => p.includes('bad pool')), 'an id it cannot accept is not sent')
 })

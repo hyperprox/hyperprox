@@ -79,9 +79,11 @@ export interface PbsGroup {
   jobs?: string[]
   /** The guest's name, when the cluster told. */
   name?: string | null
+  /** Who owns the group on the server (the newest snapshot's owner, a user or token id), when PBS says. */
+  owner?: string | null
 }
 
-export type GroupStatus = 'unknown' | 'scheduled' | 'unscheduled' | 'deleted' | 'deleted-listed'
+export type GroupStatus = 'unknown' | 'scheduled' | 'unscheduled' | 'deleted' | 'deleted-listed' | 'unknown-owner'
 
 export type JobKind = 'prune' | 'gc' | 'verify' | 'sync'
 
@@ -198,7 +200,7 @@ export function groupsFromSnapshots(store: string, ns: string, snapshots: unknow
       store, ns, type, id: rest.join('/'), count: list.length, newest: t, size: num(newest.size),
       verify: vs(newest), failedVerifies: list.filter(s => vs(s) === 'failed').length,
       stale: ageHours !== null && ageHours > staleHours, ageHours: ageHours === null ? null : Math.round(ageHours * 10) / 10,
-      status: 'unknown', cadence: null, staleAfterHours: staleHours, jobs: [], name: null,
+      status: 'unknown', cadence: null, staleAfterHours: staleHours, jobs: [], name: null, owner: txt(newest.owner, 160),
     })
   }
   return out.sort((a, b) => a.store.localeCompare(b.store) || a.ns.localeCompare(b.ns) || a.type.localeCompare(b.type) || a.id.localeCompare(b.id, undefined, { numeric: true }))

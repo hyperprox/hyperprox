@@ -257,7 +257,7 @@ export const EXTRA_DATA: Record<string, unknown> = {
   docs: DOCS_TILE,
   get homepage() { return { ok: true, headline: 'In sync', tone: 'good', rows: [{ label: 'Entries', value: '21 in 6 groups' }, { label: 'Last write', value: '47 min ago' }, { label: 'Problems', value: '1', tone: 'warn' }] } },
   get nextcloud() { return { ok: true, headline: '2 warnings · update 30.0.4', tone: 'warn', rows: [{ label: 'Version', value: '30.0.2 (30.0.4 available)', tone: 'warn' }, { label: 'People online', value: String(Math.round(wobble(2, 2, 'nc5'))) }, { label: 'Talk calls', value: String(Math.round(wobble(0.6, 0.6, 'nccall'))) }] } },
-  get pbs() { return { ok: true, headline: 'Needs attention', tone: 'warn', rows: [{ label: 'main', value: '33% used · 19 groups' }, { label: 'Stale', value: '1 group', tone: 'warn' }, { label: 'Offsite sync', value: 'failed last night', tone: 'bad' }] } },
+  get pbs() { return { ok: true, headline: '3 guests not backed up on schedule, sync failed', tone: 'bad', rows: [{ label: 'main', value: '33% used · 21 groups' }, { label: 'Not backed up on schedule', value: '3 guests', tone: 'bad' }, { label: 'Offsite sync', value: 'failed last night', tone: 'bad' }] } },
   get asus() { const bps = Math.round(wobble(46e6, 18e6, 'asd')); return { ok: true, headline: `↓ ${(bps / 1e6).toFixed(0)} Mbps · 14 devices`, tone: 'good', rows: [{ label: 'Internet', value: 'connected', tone: 'good' }, { label: 'Devices', value: '14 awake' }, { label: 'Mesh', value: '2 nodes online' }] } },
 }
 export const EXTRA_DETAIL: Record<string, () => unknown> = {

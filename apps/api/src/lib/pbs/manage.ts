@@ -108,7 +108,7 @@ export async function removeManageToken(admin: PbsApi, _stores: string[]): Promi
 // ── previews and actions ─────────────────────────────────────────────────────
 
 export interface SnapRef { type: string; id: string; time: number }
-export interface PreviewItem extends SnapRef { protected: boolean; size: number | null }
+export interface PreviewItem extends SnapRef { protected: boolean; size: number | null; owner?: string | null }
 
 export type ManageAction = 'delete-snapshots' | 'delete-group' | 'prune'
 
@@ -145,7 +145,7 @@ export interface ManagerDeps {
   now?: () => number
   wait?: (ms: number) => Promise<unknown>
   /** Does that guest still exist in a managed cluster that writes to this datastore and namespace (null: no cluster says)? */
-  guestExists?: (serverId: string, store: string, ns: string, type: string, id: string) => Promise<boolean | null>
+  deletionState?: (serverId: string, store: string, ns: string, type: string, id: string, owner: string | null) => Promise<'deleted' | 'exists' | 'unknown' | 'other-owner'>
 }
 
 const KEEP_KEYS = ['keep-last', 'keep-hourly', 'keep-daily', 'keep-weekly', 'keep-monthly', 'keep-yearly'] as const
@@ -290,7 +290,7 @@ export class PbsManager {
     return (Array.isArray(rows) ? rows : [])
       .filter((s: any) => TYPE_RE.test(String(s?.['backup-type'])) && ID_RE.test(String(s?.['backup-id'])) && Number.isInteger(s?.['backup-time']))
       .filter((s: any) => !group || (s['backup-type'] === group.type && s['backup-id'] === group.id))
-      .map((s: any) => ({ type: s['backup-type'], id: s['backup-id'], time: s['backup-time'], protected: s.protected === true, size: typeof s.size === 'number' ? s.size : null }))
+      .map((s: any) => ({ type: s['backup-type'], id: s['backup-id'], time: s['backup-time'], protected: s.protected === true, size: typeof s.size === 'number' ? s.size : null, owner: typeof s.owner === 'string' ? s.owner.slice(0, 160) : null }))
   }
 
   private async running(read: PbsApi, store: string): Promise<Set<string>> {
@@ -318,13 +318,18 @@ export class PbsManager {
   /** Make a preview. Nothing is removed. */
   /** For "Delete old backups": the guest must be gone from every managed cluster that writes here. Refusals are audited. */
   private async mustBeDeleted(id: string, actor: Actor, store: string, ns: string, g: { type: string; id: string }, step: string): Promise<void> {
-    const exists = this.d.guestExists ? await this.d.guestExists(id, store, ns, g.type, g.id).catch(() => null) : null
-    if (exists === false) return
-    const code = exists ? 'guest_exists' : 'no_cluster'
+    // The group's owner, read now with the read-only token: only a group the cluster's own storage wrote is its deleted guest's.
+    let owner: string | null = null
+    try { const { read } = await this.both(id, store); owner = (await this.snapshots(read, store, ns, g)).map(s => s.owner).find(Boolean) ?? null } catch { owner = null }
+    const state = this.d.deletionState ? await this.d.deletionState(id, store, ns, g.type, g.id, owner).catch(() => 'unknown' as const) : 'unknown'
+    if (state === 'deleted') return
+    const code = state === 'exists' ? 'guest_exists' : state === 'other-owner' ? 'unknown_owner' : 'no_cluster'
     await this.audit(id, actor, { action: `delete-deleted-guest.${step}`, store, ns, item: `${g.type}/${g.id}`, result: `refused:${code}` })
-    throw new ManageRefusal(code, exists
+    throw new ManageRefusal(code, state === 'exists'
       ? `${g.type}/${g.id} still exists in the cluster, so its backups are not old backups of a deleted guest. Nothing was removed.`
-      : `HyperProx cannot confirm that ${g.type}/${g.id} was deleted: no cluster it manages writes to ${store}${ns ? `/${ns}` : ''}. Nothing was removed.`, 409)
+      : state === 'other-owner'
+        ? `${g.type}/${g.id} on ${store}${ns ? `/${ns}` : ''} is owned by ${owner ?? 'an unknown user'}, not by the cluster storage that writes here, so HyperProx cannot tell whose guest it was. Nothing was removed.`
+        : `HyperProx cannot confirm that ${g.type}/${g.id} was deleted: a cluster it manages could not be read, or none writes to ${store}${ns ? `/${ns}` : ''}. Nothing was removed.`, 409)
   }
 
   async preview(id: string, actor: Actor, req: { action?: unknown; store?: unknown; ns?: unknown; items?: unknown; group?: unknown; job?: unknown; confirmId?: unknown; deletedGuest?: unknown }): Promise<ManagePreview> {
