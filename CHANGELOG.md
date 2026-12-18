@@ -21,6 +21,12 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — CrowdSec: one clear picture of your protected sites
+### Improved
+- **Protected sites is one calm picture instead of three cards.** A summary strip at the top (sites protected, attacks in the last 24 hours, addresses banned now), then Internet → your proxy → one tile per website. A website seen both by the proxy and by its own CrowdSec is one tile, not two. Each tile shows which layers guard it, its attacks in the last 24 hours, bans, its top attack and when it was last attacked; quiet sites fold into "+N quiet sites".
+- **Click a site for the details.** A side drawer shows that site's latest attacks, a Show attacks button that filters the attack feed to it, Edit (or Name this site) for admins to set its name and the website names it answers to, and the technical details (container, machine id) tucked away under Details.
+    - Technical: the overview answers `domains` (one entry per website, merged server-side per domain: the larger layer's count, never the sum) beside the unchanged `sites`. New components Summary, SiteCards, SiteDrawer, NameForm; the shield hero and per-host lists are removed.
+
 ## 2026-12-18 — Faster Deck file transfers, file search, and a roomier Files panel
 ### New
 - **Search for files in the Deck.** Find files by name (a word or a pattern such as *.mkv) in the open folder and everything below it, optionally only files that contain some text, of one type, over a size or changed recently. Results appear as they are found, and Stop ends the search. Press Ctrl+Shift+F in the panel, or the magnifier.

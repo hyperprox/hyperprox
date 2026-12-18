@@ -6,9 +6,14 @@ visitors responsible, in that website's nginx only. Open **Plug-ins, CrowdSec**.
 the card on the Plug-ins page shows totals only.
 
 **What it shows**
-- **A shield** that pulses, with a dot for each recent attacker (amber when blocked, red when not yet) and the number of
-  addresses blocked now. It reads *All quiet*, *Probing* or *Under attack* from the last 15 minutes.
-- **Attack feed.** What was caught, newest first: the time, the visitor's address, the country, and what it tried, in
+- **A summary strip**: how many sites are protected, attacks in the last 24 hours, and addresses banned now.
+- **Protected sites**, drawn as Internet → your proxy → one tile per website. A website seen both by the proxy and by its
+  own CrowdSec is one tile. Each tile shows which layers guard it, its attacks in the last 24 hours (the tile warms with
+  more), bans, its top attack and its last attack. Quiet sites fold into *+N quiet sites*. Click a tile to open a side
+  drawer with that site's latest attacks, **Show attacks** (filters the attack feed to that site; **Show all sites**
+  undoes it), **Edit** (or **Name this site**, admin) to set
+  what it is called and the website names it answers to, and its technical details (container and machine id under **Details**).
+- **Attack feed.** What was caught, newest first (for one site when a tile's **Show attacks** is on): the time, the visitor's address, the country, and what it tried, in
   plain words ("WordPress login brute force", "Known-exploit (CVE) probe").
 - **Blocked now.** Each active block with its time running down, and Unblock and Allow-list buttons.
 - **Community blocklist.** How many addresses CrowdSec's free community list already blocks before they arrive.
