@@ -19,7 +19,7 @@ import { requireConfirm } from '../lib/confirm'
 import exifr from 'exifr'
 import {
   OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, HELPER_NAMES, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
-  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, helperCheck, helperFound, HELPER_COMMAND, HELPER_ALIASES, aliasScript, type HelperAlias, helperVersionOf, pathLine, PATH_TAG,
+  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, helperCheck, helperFound, helperProbe, parseHelperProbe, HELPER_COMMAND, HELPER_ALIASES, aliasScript, type HelperAlias, helperVersionOf, pathLine, PATH_TAG,
 } from '../lib/deck-file-view'
 import { loadHelperNever, setHelperNever } from '../lib/deck-helper-prefs'
 import { loadEditable, saveEditable, EditConflict, inodeByStat, type EditIdentity, type Encoding, type Eol } from '../lib/deck-file-edit'
@@ -461,20 +461,39 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     try { return helperFound((await s.run(helperCheck(name))).output, name) } catch { return undefined }
   }
   /**
-   * Where the helper stands, from file reads only (nothing is run on the host when a pane connects): its copy in the
-   * folder this login's shells use (hpx-open: the alias, or the full helper when hpx is someone else's; both carry the
-   * version), an old copy in ~/.local/bin that root's shells never look in, and, for a login
-   * other than root, whether ~/.profile has the PATH line.
+   * Where the helper stands. When the host can run a command, one login-shell lookup (helperProbe) says where the
+   * person's shells really find hpx and the dashed names, and each copy found is read for its version stamp; this is
+   * the answer whatever put the folder on PATH. Someone else's hpx (no HyperProx mark) is never counted: the dashed
+   * names are then the helper. The version is the lowest of our copies the shell finds, so one stale name still gets
+   * updated. Without a command channel the files in the folder this login's shells use are read instead.
+   * `ours` is true when what is installed carries our mark: only then is it updated without asking.
    */
   const helperState = async (s: Awaited<ReturnType<typeof sftpFor>>) => {
     const dir = helperDir(s.user, s.home)
     const local = posix.join(s.home, '.local/bin')
     const ours = async (path: string) => { const t = await readText(s.sftp, path, 64 * 1024).catch(() => null); return t == null ? 0 : helperVersionOf(t) }
+    const legacyCopy = async () => dir !== local && (await ours(posix.join(local, 'hpx-open'))) > 0
+    const probe = s.run ? await s.run(helperProbe()).then(r => parseHelperProbe(r.output), () => null) : null
+    if (probe) {
+      const v: Record<string, number> = {}
+      for (const name of HELPER_NAMES) v[name] = probe[name] ? await ours(posix.join(probe[name]!, name)) : 0
+      const clash = probe[HELPER_COMMAND] != null && v[HELPER_COMMAND] === 0
+      const main = probe[HELPER_COMMAND] != null && !clash ? HELPER_COMMAND : 'hpx-open'
+      const names = main === HELPER_COMMAND ? HELPER_NAMES : Object.keys(HELPER_ALIASES)
+      const installed = v[main] > 0
+      const version = installed ? Math.min(...names.filter(n => v[n] > 0).map(n => v[n])) : 0
+      // Ours in the folder but not found by a login shell: "command not found" today.
+      const unseen = !installed && ((await ours(posix.join(dir, HELPER_COMMAND))) > 0 || (await ours(posix.join(dir, 'hpx-open'))) > 0)
+      return {
+        dir, found: installed ? probe[main] : null, installed, version, current: installed && version >= HELPER_VERSION,
+        ours: installed, clash, legacy: !installed && (unseen || await legacyCopy()), probed: true, user: s.user,
+      }
+    }
     const version = await ours(posix.join(dir, 'hpx-open'))
     const onPath = dir !== local || (((await readText(s.sftp, posix.join(s.home, '.profile'), MAX_RC).catch(() => null)) ?? '').includes(PATH_TAG))
-    const legacy = dir !== local && version === 0 && (await ours(posix.join(local, 'hpx-open'))) > 0
+    const legacy = version === 0 && await legacyCopy()
     const installed = version > 0 && onPath
-    return { dir, found: installed ? dir : null, installed, version, current: installed && version >= HELPER_VERSION, legacy: legacy || (version > 0 && !onPath), user: s.user }
+    return { dir, found: installed ? dir : null, installed, version, current: installed && version >= HELPER_VERSION, ours: installed, clash: false, legacy: legacy || (version > 0 && !onPath), probed: false, user: s.user }
   }
 
   // Is the helper there, current, and found by a login shell? And did this person say "Never" for this host?
@@ -498,9 +517,17 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) { return fail(reply, e) }
   })
 
-  fastify.post<{ Params: { id: string } }>('/:id/helper', async (req, reply) => {
+  // Body { update: true }: the Deck's quiet update of an older copy of ours, found when a pane connected. It goes ahead
+  // only when the host still has an older HyperProx hpx (never a first install, never over anyone else's), and then
+  // through every check below, audited the same way.
+  fastify.post<{ Params: { id: string }; Body: { update?: boolean } }>('/:id/helper', async (req, reply) => {
     try {
       const s = await sftpFor(who(req), req.params.id)
+      const update = req.body?.update === true
+      if (update) {
+        const st = await helperState(s)
+        if (!st.installed || !st.ours || st.current) throw new SftpRefusal('There is no older HyperProx hpx on this host to update. Nothing was changed.', 409, 'not_needed')
+      }
       const dir = helperDir(s.user, s.home)
       const local = posix.join(s.home, '.local/bin')
       // Never over someone else's program of the same name: only a missing file, or a plain file that is ours, is written.
@@ -529,7 +556,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
         if (await whose(at) === 'theirs') throw new SftpRefusal(`${at} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
       }
       for (const d of dir === local ? [posix.join(s.home, '.local'), dir] : [dir]) await makeDir(s.sftp, d).catch(() => undefined)
-      await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, user: s.user, version: HELPER_VERSION })
+      await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, user: s.user, version: HELPER_VERSION, ...(update ? { update: true } : {}) })
       const written: string[] = []
       for (const name of names) {
         const at = posix.join(dir, name)
