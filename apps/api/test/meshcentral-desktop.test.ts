@@ -3,10 +3,12 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { createHash } from 'node:crypto'
 import Fastify from 'fastify'
-import { CMD, filterInput, hasInput, openDesktop, relayUrl } from '../src/lib/meshcentral/desktop'
-import { DesktopSessions, CLAIM_MS, PER_USER_MAX } from '../src/lib/meshcentral/desktop-sessions'
+import { CMD, filterInput, hasInput, openDesktop, relayUrl, sameOrigin } from '../src/lib/meshcentral/desktop'
+import { DesktopSessions, CLAIM_MS, PER_USER_MAX, MAX_SESSION_MS } from '../src/lib/meshcentral/desktop-sessions'
 import { macsOf, readFleet } from '../src/lib/meshcentral/fleet'
-import { buildMeshcentralRoutes } from '../src/routes/meshcentral'
+import { buildMeshcentralRoutes, buildMeshcentralDesktopWs } from '../src/routes/meshcentral'
+import fastifyWebsocket from '@fastify/websocket'
+import { createRequire } from 'node:module'
 import { macsFromConfig } from '../src/lib/terminal-targets'
 import { normaliseHostSettings } from '../src/lib/terminal-host-settings'
 
@@ -41,8 +43,31 @@ test('filterInput: a malformed command drops the rest of the message', () => {
   assert.equal(filterInput(Buffer.concat([lying]), 'control'), null)
   assert.deepEqual(filterInput(Buffer.concat([refresh, lying, refresh]), 'control'), refresh)
   assert.equal(filterInput(Buffer.from([0, 6, 0, 2]), 'control'), null, 'a size under the header is refused')
-  assert.equal(hasInput(Buffer.concat([refresh, mouse])), true)
   assert.equal(hasInput(refresh), false)
+})
+
+test('hasInput: keys and clicks count as activity; a mouse move or wheel alone does not', () => {
+  const move = cmd(CMD.MOUSE, [0, 0, 0, 10, 0, 20])
+  const click = cmd(CMD.MOUSE, [0, 0x02, 0, 10, 0, 20])
+  const release = cmd(CMD.MOUSE, [0, 0x04, 0, 10, 0, 20])
+  const wheel = cmd(CMD.MOUSE, [0, 0, 0, 10, 0, 20, 0, 120])
+  assert.equal(hasInput(move), false)
+  assert.equal(hasInput(Buffer.concat([move, move, wheel])), false)
+  assert.equal(hasInput(Buffer.concat([refresh, click])), true)
+  assert.equal(hasInput(release), true)
+  assert.equal(hasInput(Buffer.concat([move, key])), true)
+  assert.equal(hasInput(unicode), true)
+  assert.equal(hasInput(refresh), false)
+})
+
+test('sameOrigin: the desktop socket is only accepted from HyperProx\'s own address', () => {
+  assert.equal(sameOrigin({ origin: 'https://hpx.example.test', host: 'hpx.example.test' }), true)
+  assert.equal(sameOrigin({ origin: 'https://hpx.example.test:8443', 'x-forwarded-host': 'hpx.example.test:8443', host: '127.0.0.1:3001' }), true)
+  assert.equal(sameOrigin({ origin: 'https://evil.example.test', host: 'hpx.example.test' }), false)
+  assert.equal(sameOrigin({ origin: 'https://hpx.example.test.evil.test', host: 'hpx.example.test' }), false)
+  assert.equal(sameOrigin({ host: 'hpx.example.test' }), false, 'no Origin is refused')
+  assert.equal(sameOrigin({ origin: 'null', host: 'hpx.example.test' }), false)
+  assert.equal(sameOrigin({ origin: 'file://hpx.example.test', host: 'hpx.example.test' }), false)
 })
 
 test('relayUrl: MeshCentral relay path under the configured address, desktop protocol', () => {
@@ -230,4 +255,46 @@ test('desktop/open: operator only, API tokens refused, offline refused, audited 
   assert.equal(op.audits.at(-1)![0], 'meshcentral.desktop.control')
   assert.equal((await op.f.inject({ method: 'POST', url: `/desktop/${body.data.id}/close` })).statusCode, 200)
   assert.equal(op.sessions.get(body.data.id, 'S1'), null)
+})
+
+// The desktop socket on a real port: the Origin check, and the 4-hour limit enforced by a timer.
+const WS: any = createRequire(require.resolve('@fastify/websocket'))('ws')
+test('desktop socket: another site\'s Origin is refused; the 4-hour limit closes a live session on time', async () => {
+  const session = { sid: 'S9', email: 'o@example.test', role: 'operator' }
+  // Sessions are created on a clock set back 4 hours less 1.5 s, so the limit falls 1.5 s after opening.
+  let shift = 0
+  const sessions = new DesktopSessions(() => Date.now() + shift)
+  const audits: string[] = []
+  const f = Fastify()
+  await f.register(fastifyWebsocket)
+  f.addHook('onRequest', async req => { (req as any).session = session })
+  await f.register(buildMeshcentralDesktopWs({
+    settings: async () => ({ public_url: 'https://mesh.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS' }),
+    read: async () => fleet, audit: a => { audits.push(a) }, now: () => Date.now(), sessions,
+    open: async () => ({ send: () => true, close: () => undefined }),
+  }))
+  const port = await f.listen({ port: 0, host: '127.0.0.1' }).then(u => new URL(u).port)
+  const run = (origin: string | undefined) => new Promise<{ frames: any[]; ms: number }>(resolve => {
+    shift = -(MAX_SESSION_MS - 1500)
+    const s = sessions.create({ sid: 'S9', email: 'o@example.test' }, NODE, 'front-desk')!
+    shift = 0
+    const started = Date.now()
+    const ws = new WS(`ws://127.0.0.1:${port}/connect?id=${s.id}`, { headers: origin ? { origin } : {} })
+    const frames: any[] = []
+    ws.on('message', (m: Buffer, bin: boolean) => { if (!bin) frames.push(JSON.parse(m.toString())) })
+    ws.on('error', () => undefined)
+    ws.once('close', () => resolve({ frames, ms: Date.now() - started }))
+  })
+  try {
+    for (const origin of ['https://evil.example.test', undefined]) {
+      const bad = await run(origin)
+      assert.match(bad.frames.at(-1)?.detail ?? '', /only be opened from HyperProx/)
+      assert.ok(!bad.frames.some(x => x.state === 'ready'))
+    }
+    const ok = await run(`http://127.0.0.1:${port}`)
+    assert.ok(ok.frames.some(x => x.state === 'ready'), JSON.stringify(ok.frames))
+    assert.match(ok.frames.at(-1)?.detail ?? '', /4-hour limit/)
+    assert.ok(ok.ms < 5000)
+    assert.ok(audits.includes('meshcentral.desktop.close'))
+  } finally { await f.close() }
 })

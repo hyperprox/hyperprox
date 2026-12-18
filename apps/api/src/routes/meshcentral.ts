@@ -22,7 +22,7 @@ import { hasRole } from '../lib/roles'
 import { getSettings } from '../lib/plugin-host'
 import { FleetError, readFleet, type Fleet, type FleetConn, type FleetProblemId } from '../lib/meshcentral/fleet'
 import { auditBy } from '../lib/http/request-actor'
-import { openDesktop, hasInput, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
+import { openDesktop, hasInput, sameOrigin, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
 import { desktopSessions, CONTROL_IDLE_MS, type DesktopSessions } from '../lib/meshcentral/desktop-sessions'
 import { trackSocket } from '../lib/session-sockets'
 
@@ -173,6 +173,8 @@ export function buildMeshcentralDesktopWs(over: Partial<MeshRouteDeps> = {}): Fa
       const r = req as any
       const say = (f: DesktopStatus) => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(f)) }
       const bail = (detail: string) => { say({ t: 'status', state: 'closed', detail }); socket.close() }
+      // A page on another site cannot ride the session cookie into someone's desktop.
+      if (!sameOrigin(req.headers)) return bail('This desktop can only be opened from HyperProx itself.')
       if (operatorOnly(r)) return bail('Remote desktop needs the operator role.')
       const s = d.sessions.claim(String(req.query.id ?? ''), r.session.sid)
       if (!s) return bail('This desktop session has expired or was already used. Open it again.')
@@ -185,12 +187,15 @@ export function buildMeshcentralDesktopWs(over: Partial<MeshRouteDeps> = {}): Fa
         if (ended) return
         ended = true
         clearInterval(idle)
+        clearTimeout(cap)
         try { relay?.close() } catch { /* gone */ }
         d.sessions.end(s.id, why)
         void d.audit('meshcentral.desktop.close', { ...auditBy(s.owner.email), device: s.device, deviceId: s.deviceId, seconds: Math.round((d.now() - started) / 1000), why })
         bail(why === 'closed in the Deck' ? 'Closed.' : `The desktop session ended: ${why}.`)
       }
       s.close = why => finish(why)
+      // The 4-hour limit ends the session on time, not only when something next looks at the list.
+      const cap = setTimeout(() => finish('it reached the 4-hour limit'), d.sessions.timeLeft(s))
       s.onMode = mode => { lastInput = d.now(); say({ t: 'mode', mode }) }
       // Control that sits unused falls back to view, so an open pane is not a live keyboard left on someone's machine.
       const idle = setInterval(() => {

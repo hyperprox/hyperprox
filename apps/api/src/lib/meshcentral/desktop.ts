@@ -48,16 +48,33 @@ export function filterInput(data: Buffer, mode: DesktopMode): Buffer | null {
   return keep.length ? Buffer.concat(keep) : null
 }
 
-/** True when a browser message carries input (keys or mouse): what the idle timer counts as activity. */
+/**
+ * True when a browser message carries a key press or a mouse click: what keeps control from being released when idle.
+ * A mouse move or a wheel turn alone does not count, so a pointer resting on the pane cannot hold control open.
+ */
 export function hasInput(data: Buffer): boolean {
   let off = 0
   while (off + 4 <= data.length) {
     const cmd = data.readUInt16BE(off), size = data.readUInt16BE(off + 2)
-    if (size < 4) return false
-    if (CONTROL_ONLY.has(cmd)) return true
+    if (size < 4 || off + size > data.length) return false
+    if (cmd === CMD.KEY || cmd === CMD.KEYUNICODE) return true
+    // Mouse: [cmd, size, 0, button flags, x, y]; flags are 0 for a move, and size 12 is the wheel.
+    if (cmd === CMD.MOUSE && size === 10 && data[off + 5] !== 0) return true
     off += size
   }
   return false
+}
+
+/** The browser's Origin is this app's own address (as the proxy saw it asked for); anything else is refused. */
+export function sameOrigin(headers: Record<string, string | string[] | undefined>): boolean {
+  const first = (v: string | string[] | undefined) => String(Array.isArray(v) ? v[0] : v ?? '').split(',')[0].trim().toLowerCase()
+  const origin = first(headers.origin)
+  const host = first(headers['x-forwarded-host']) || first(headers.host)
+  if (!origin || !host) return false
+  try {
+    const u = new URL(origin)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.host.toLowerCase() === host
+  } catch { return false }
 }
 
 export class DesktopError extends Error {

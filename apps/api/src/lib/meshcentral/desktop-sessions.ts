@@ -69,6 +69,9 @@ export class DesktopSessions {
     return s
   }
 
+  /** Milliseconds left before the session reaches MAX_SESSION_MS (0 when it already has). */
+  timeLeft(s: DesktopSession): number { return Math.max(0, s.created + MAX_SESSION_MS - this.now()) }
+
   /** The session if this sign-in owns it. */
   get(id: string, sid: string): DesktopSession | null {
     this.sweep()
