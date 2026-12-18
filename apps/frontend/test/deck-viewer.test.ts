@@ -45,7 +45,7 @@ test('what happens to a sent file follows the per-host settings; executables nev
   assert.equal(offerDecision('a.pdf', 60e6, { fileOffers: 'always' }, 'open').canOpen, false, 'over the size cap')
   assert.equal(offerDecision('a.pdf', 60e6, { viewMaxMB: 100 }, 'open').canOpen, true)
   assert.equal(offerDecision('movie.mp4', 4e9, {}, 'open').canOpen, true, 'media streams, no cap')
-  assert.equal(offerDecision('deck.pptx', 1e6, { unknownFiles: 'download' }, 'open').auto, 'download')
+  assert.equal(offerDecision('deck.pptx', 1e6, { unknownFiles: 'download' }, 'open').auto, null, 'never downloads without a click')
   for (const st of [{ fileOffers: 'always', unknownFiles: 'download' }, {}]) {
     const d = offerDecision('setup.exe', 1e6, st, 'open')
     assert.equal(d.auto, null); assert.equal(d.risky, true); assert.equal(d.canOpen, false)

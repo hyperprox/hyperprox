@@ -18,6 +18,8 @@ import { loadHostSettings, loginsFor, resolveJump } from './terminal-host-settin
 import { onSessionEnd, currentContext } from './auth'
 import { onLock } from './vault/state'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from './terminal-targets'
+import { isRemoteTerminalId, parseRemoteTerminalId, resolveRemoteConnect, lxcSftpCommand, lxcRunCommand } from './clusters/deck'
+import { ClusterRefusal } from './clusters/registry'
 
 export class SftpRefusal extends Error {
   constructor(message: string, readonly status = 400, readonly code?: string) { super(message); this.name = 'SftpRefusal' }
@@ -25,7 +27,13 @@ export class SftpRefusal extends Error {
 
 export interface Entry { name: string; kind: 'dir' | 'file' | 'link' | 'other'; size: number; mtime: number; mode: number }
 
-interface Live { sftp: SFTPWrapper; client: Client; home: string; sid: string; timer: ReturnType<typeof setTimeout>; host: string }
+interface Live {
+  sftp: SFTPWrapper; client: Client; home: string; sid: string; timer: ReturnType<typeof setTimeout>; host: string
+  /** The login name the files are reached as (the helper goes where that user's shells look). */
+  user: string
+  /** Run one of HyperProx's own fixed commands where the files are (inside the container for a remote one). */
+  run?: (command: string) => Promise<{ code: number | null; output: string }>
+}
 const live = new Map<string, Live>()
 const opening = new Map<string, Promise<Live>>()
 export const IDLE_MS = 90_000
@@ -52,8 +60,61 @@ export function closeSftpFor(who: string): void {
 /** Close every held connection: a saved login, host settings or a pinned host key changed, or the vault locked. */
 export function closeAllSftp(): void { for (const k of [...live.keys()]) drop(k) }
 
+/** Run a command on a connected client and collect its output (stdout and stderr), capped, with a time limit. */
+export function execOn(client: Client, command: string, timeoutMs = 15_000): Promise<{ code: number | null; output: string }> {
+  return new Promise((resolve, reject) => {
+    client.exec(command, (err, ch) => {
+      if (err) return reject(err)
+      let output = '', code: number | null = null
+      const t = setTimeout(() => { try { ch.close() } catch { /* gone */ } }, timeoutMs)
+      const add = (d: Buffer) => { if (output.length < 16_384) output += d.toString('utf8') }
+      ch.on('data', add); ch.stderr?.on('data', add)
+      ch.on('exit', (c: number | null) => { code = c })
+      ch.on('close', () => { clearTimeout(t); resolve({ code, output }) })
+    })
+  })
+}
+
+/**
+ * A host on a connected remote server: the node's own files through its Deck key (root), or a container's files from
+ * an sftp-server started inside the container through its node, so every path resolves in the container and a link
+ * in it can never lead to the node's files. A VM's pane is its serial console: there is no file channel to it.
+ */
+async function openRemote(id: string, key: string): Promise<Live> {
+  const t = parseRemoteTerminalId(id)
+  if (!t) throw new SftpRefusal('That is not a host in the Deck.', 400)
+  if (t.kind === 'qemu') throw new SftpRefusal('Files are not available for a VM on a remote server: its pane is the VM\'s serial console, which carries no files. Add the VM by its own address as a host to use Files there.', 400, 'not_supported')
+  let r
+  try { r = await (remoteResolver ?? resolveRemoteConnect)(id) }
+  catch (e: any) {
+    if (e?.name === 'VaultLockedError') throw new SftpRefusal('HyperProx is locked. Sign in again.', 423)
+    if (e instanceof ClusterRefusal) throw new SftpRefusal(e.message, e.code === 'not-found' ? 404 : 400, 'remote')
+    throw e
+  }
+  const vmid = t.kind === 'lxc' ? t.vmid : null
+  let result
+  try {
+    result = await connect({ host: r.host, port: r.port, cred: r.cred, cols: 80, rows: 24, sftp: true, strictPin: r.strictPin, ...(vmid ? { sftpCommand: lxcSftpCommand(vmid) } : {}) })
+  } catch (e: any) {
+    if (/(Refusal|Refused)/.test(String(e?.name)) || /HostKey/.test(String(e?.name))) throw new SftpRefusal(String(e?.message ?? 'Refused.'), 409, 'host_key')
+    if (isAuthRefusal(e)) throw new SftpRefusal(`${r.node} on ${r.clusterName} refused HyperProx's terminal key. An admin can set terminal access up again.`, 401, 'refused')
+    if (vmid) throw new SftpRefusal(`Files could not be opened in ${r.label}: it has to be running and have an SFTP server (openssh-sftp-server or openssh-server).`, 502, 'no_sftp_server')
+    throw new SftpRefusal(`Could not connect to ${r.node} on ${r.clusterName}.`, 502, 'unreachable')
+  }
+  if (!result?.sftp) throw new SftpRefusal(`Could not open files on ${r.label}.`, 502, 'unreachable')
+  const { sftp, client } = result
+  const home = await new Promise<string>(res => sftp.realpath('.', (err, p) => res(err || !p || p === '/' ? '/root' : p)))
+  const run = (command: string) => execOn(client, vmid ? lxcRunCommand(vmid, command) : command)
+  const l: Live = { sftp, client, home, user: 'root', run, sid: currentContext()?.sid ?? '', host: `${r.clusterName} / ${r.label}`, timer: setTimeout(() => drop(key), IDLE_MS) }
+  client.on('close', () => { if (live.get(key) === l) { clearTimeout(l.timer); live.delete(key) } })
+  client.on('error', () => drop(key))
+  live.set(key, l)
+  return l
+}
+
 async function open(id: string, key: string): Promise<Live> {
-  if (/^(remote|cluster)[:-]/.test(id) || id.includes(':')) throw new SftpRefusal('Files are not available on a host of a connected remote server yet.', 400, 'not_supported')
+  if (isRemoteTerminalId(id)) return openRemote(id, key)
+  if (/^(remote|cluster)[:-]/.test(id) || id.includes(':')) throw new SftpRefusal('That is not a Terminal host.', 400, 'not_supported')
   const refused = terminalIdProblem(id)
   if (refused) throw new SftpRefusal(refused, 400)
   let creds
@@ -67,10 +128,10 @@ async function open(id: string, key: string): Promise<Live> {
 
   let jump
   if (settings.jump) { try { jump = await resolveJump(settings.jump) } catch (e: any) { throw new SftpRefusal(e?.message ?? 'The jump host could not be prepared.', 502, 'jump') } }
-  let result
+  let result, user = creds[0].username
   const tried: string[] = []
   for (const c of creds) {
-    try { result = await connect({ host: target.host, port: target.port, cred: c, cols: 80, rows: 24, sftp: true, ...(jump ? { jump } : {}) }); break }
+    try { result = await connect({ host: target.host, port: target.port, cred: c, cols: 80, rows: 24, sftp: true, ...(jump ? { jump } : {}) }); user = c.username; break }
     catch (e: any) {
       if (e instanceof JumpError) {
         if (e.inner instanceof HostKeyChangedError) throw new SftpRefusal(`The key the jump host ${e.host}:${e.port} offered is not the one pinned for it. Open its terminal to check the key with Proxmox before using files.`, 409, 'host_key_changed')
@@ -84,19 +145,23 @@ async function open(id: string, key: string): Promise<Live> {
   if (!result?.sftp) throw new SftpRefusal(`${target.host}:${target.port} refused ${[...new Set(tried)].join(' and ')} for ${creds[0].username}.`, 401, 'refused')
   const { sftp, client } = result
   const home = await new Promise<string>(res => sftp.realpath('.', (err, p) => res(err ? '/' : p)))
-  const l: Live = { sftp, client, home, sid: currentContext()?.sid ?? '', host: `${target.host}:${target.port}`, timer: setTimeout(() => drop(key), IDLE_MS) }
+  const l: Live = { sftp, client, home, user, run: (command: string) => execOn(client, command), sid: currentContext()?.sid ?? '', host: `${target.host}:${target.port}`, timer: setTimeout(() => drop(key), IDLE_MS) }
   client.on('close', () => { if (live.get(key) === l) { clearTimeout(l.timer); live.delete(key) } })
   client.on('error', () => drop(key))
   live.set(key, l)
   return l
 }
 
+/** Test hook: how a remote pane id becomes a login, address and pin rule (an in-process SSH server in a test). */
+let remoteResolver: typeof resolveRemoteConnect | null = null
+export function setRemoteResolverForTest(fn: typeof resolveRemoteConnect | null): void { remoteResolver = fn }
+
 /** Test hook: serve this instead of opening a connection (an in-memory SFTP). */
 let fakeOpener: ((id: string) => Live) | null = null
-export function setSftpOpenerForTest(fn: ((id: string) => Pick<Live, 'sftp' | 'home' | 'host'>) | null): void { fakeOpener = fn as any }
+export function setSftpOpenerForTest(fn: ((id: string) => Pick<Live, 'sftp' | 'home' | 'host'> & Partial<Pick<Live, 'user' | 'run'>>) | null): void { fakeOpener = fn as any }
 /** Test hook: how many connections are held, and for which session ids. */
 export function heldSftp(): string[] { return [...live.values()].map(l => l.sid) }
-export function holdForTest(key: string, l: Pick<Live, 'sftp' | 'client' | 'home' | 'host' | 'sid'>): void { live.set(key, { ...l, timer: setTimeout(() => undefined, 0) }) }
+export function holdForTest(key: string, l: Pick<Live, 'sftp' | 'client' | 'home' | 'host' | 'sid'>): void { live.set(key, { user: 'root', ...l, timer: setTimeout(() => undefined, 0) }) }
 
 /** The held SFTP connection for this person and host, opened on first use. */
 export async function sftpFor(who: string, id: string): Promise<Live> {

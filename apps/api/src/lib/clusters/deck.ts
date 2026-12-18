@@ -58,6 +58,23 @@ export function parseRemoteTerminalId(raw: string): RemoteTarget | null {
 export const remoteNodeId = (cluster: string, node: string) => `rc-${cluster}-node-${node}`
 export const remoteGuestId = (cluster: string, type: 'lxc' | 'qemu', vmid: number) => `rc-${cluster}-${type}-${vmid}`
 
+/**
+ * Files in a container on a remote server: an sftp-server started inside it (`pct exec`), speaking SFTP over the
+ * exec channel, in root's home. Fixed text; the only value is a validated number. Debian/Ubuntu, RHEL-like, Alpine and
+ * Arch keep the binary in one of these places.
+ */
+export function lxcSftpCommand(vmid: number): string {
+  if (!Number.isInteger(vmid) || vmid < 1) throw new Error('Not a guest id.')
+  const find = 'cd /root 2>/dev/null || cd /; for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do [ -x "$p" ] && exec "$p"; done; echo "no sftp-server" >&2; exit 127'
+  return `pct exec ${vmid} -- sh -c '${find}'`
+}
+
+/** One of HyperProx's own fixed commands, run inside a container on a remote server through its node. */
+export function lxcRunCommand(vmid: number, command: string): string {
+  if (!Number.isInteger(vmid) || vmid < 1) throw new Error('Not a guest id.')
+  return `pct exec ${vmid} -- sh -c '${command.replace(/'/g, `'\\''`)}'`
+}
+
 /** The command a pane runs on the node for a guest: its console, entered from the node. Numbers only, from HyperProx. */
 export function guestCommand(type: 'lxc' | 'qemu', vmid: number): string {
   if (!Number.isInteger(vmid) || vmid < 1) throw new Error('Not a guest id.')

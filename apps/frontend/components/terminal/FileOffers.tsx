@@ -20,7 +20,25 @@ export interface PendingOffer {
   risky: boolean
 }
 
-/** Non-blocking prompts, bottom right of the terminal: the terminal keeps working while they wait. */
+export interface HelperAsk { hostId: string; hostName: string; reason: string }
+
+/** "Enable hpx-open on this host?": asked once per host, never installed without the click. */
+export function HelperPrompt({ ask, busy, onAnswer }: { ask: HelperAsk; busy?: boolean; onAnswer: (c: 'install' | 'later' | 'never') => void }) {
+  return (
+    <div role="alertdialog" aria-label="Enable hpx-open on this host?" className="absolute bottom-3 right-3 z-30 w-[22rem] max-w-[calc(100%-1.5rem)] rounded-md border p-3 text-[12.5px] shadow-lg"
+      style={{ borderColor: 'var(--accent)', background: 'var(--surface-raised, var(--surface))', color: 'var(--text-soft)' }}>
+      <p className="font-semibold" style={{ color: 'var(--text-bright)' }}>Enable hpx-open on {ask.hostName}?</p>
+      <p className="mt-1">{ask.reason}</p>
+      <div className="mt-2 flex gap-2">
+        <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => onAnswer('install')} disabled={busy}>{busy ? 'Installing…' : 'Install'}</button>
+        <button className={styles.btn} onClick={() => onAnswer('later')}>Not now</button>
+        <button className={`${styles.btn} ml-auto`} onClick={() => onAnswer('never')}>Never for this host</button>
+      </div>
+    </div>
+  )
+}
+
+/** Non-blocking prompts, bottom right of the terminal, for a file the panel cannot show: Save or Ignore. */
 export function OfferCards({ offers, onOpen, onSave, onIgnore }: { offers: PendingOffer[]; onOpen: (o: PendingOffer) => void; onSave: (o: PendingOffer) => void; onIgnore: (o: PendingOffer) => void }) {
   if (!offers.length) return null
   return (
@@ -53,10 +71,10 @@ export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onC
         <h2 className="font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>How do I send a file to my screen?</h2>
         <p className="mt-2">In a Deck terminal, type:</p>
         <p className="mt-1.5"><code className={code} style={cs}>hpx-open report.pdf</code></p>
-        <p className="mt-2">The Deck asks <em>Open / Save / Ignore</em>. <strong>Open</strong> shows it right here; <strong>Save</strong> downloads it to this computer. <code className={code} style={cs}>hpx-get file</code> goes straight to Save. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
-        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>It needs the file helper, once per host</h3>
-        <p className="mt-1">More (⋯) → <strong>Install file helper</strong> puts <code className={code} style={cs}>hpx-open</code> and <code className={code} style={cs}>hpx-get</code> in <code className={code} style={cs}>~/.local/bin</code> for your login on that host. No root, nothing else changes, and it is written to the audit log. If the shell says <em>command not found</em>, open a new shell (or add <code className={code} style={cs}>~/.local/bin</code> to your PATH). <code className={code} style={cs}>hpx-open --help</code> explains it on the host.</p>
-        {onInstall && <button className={`${styles.btn} ${styles.btnPri} mt-2`} onClick={onInstall} disabled={installing}>{installing ? 'Installing…' : `Install file helper${hostName ? ` on ${hostName}` : ''}`}</button>}
+        <p className="mt-2">A photo, PDF, document, text file or video opens at once in the <strong>panel on the right</strong> of the terminal; drag its edge to make it wider, and its back arrow returns to the file before. A type the panel cannot show asks first: <strong>Save</strong> or <strong>Ignore</strong>, and nothing is saved to this computer without that click. <code className={code} style={cs}>hpx-get file</code> asks to save. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
+        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>Installing it, once per host</h3>
+        <p className="mt-1">The first time you connect to a host the Deck asks <em>Enable hpx-open on this host?</em>: <strong>Install</strong>, <strong>Not now</strong> or <strong>Never for this host</strong>. Later, use More (⋯) → <strong>Install hpx-open on this host</strong>. As root it goes in <code className={code} style={cs}>/usr/local/bin</code>; for any other login in <code className={code} style={cs}>~/.local/bin</code>, which is added to PATH in <code className={code} style={cs}>~/.profile</code> and <code className={code} style={cs}>~/.bashrc</code> if your shells do not already look there. The Deck checks that a login shell finds it before it says it worked, and otherwise shows the one command to run. It is written to the audit log. <code className={code} style={cs}>hpx-open --help</code> explains it on the host.</p>
+        {onInstall && <button className={`${styles.btn} ${styles.btnPri} mt-2`} onClick={onInstall} disabled={installing}>{installing ? 'Installing…' : `Install hpx-open${hostName ? ` on ${hostName}` : ''}`}</button>}
         <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>What opens in the Deck</h3>
         <ul className="mt-1 list-disc pl-5">
           <li><strong>Photos</strong>: JPEG, PNG, GIF, WebP, AVIF, BMP, SVG (shown as a picture only), and HEIC and camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2) as a converted preview. A gallery through the folder, zoom, rotate, and the photo&apos;s details (location only if the photo has it, with Hide location).</li>
@@ -66,7 +84,7 @@ export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onC
         <p className="mt-2"><strong>Everything else downloads</strong> to this computer, which opens it in its usual app: PowerPoint, archives, MKV or HEVC video, and files over the size set for the host (50 MB unless an admin changed it). Programs and scripts (.exe, .msi, .bat, .ps1, .js, macro Office files, disk images) are never opened, and download only after a warning.</p>
         <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>No helper on the host?</h3>
         <p className="mt-1">Double-click a file in <strong>Files</strong> to open it, or use its ↓ to download. A host can also send a small file (up to 8 MB) with the iTerm2 inline-file sequence, for example with the <code className={code} style={cs}>imgcat</code> or <code className={code} style={cs}>it2dl</code> scripts.</p>
-        <p className="mt-3 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Nothing a host sends runs in your browser or on your computer, and a host can only ask: you decide. An admin can set a host to open or download without asking (host details → Files this host sends to your screen).</p>
+        <p className="mt-3 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Nothing a host sends runs in your browser or on your computer. Only the pane you are working in can open a file, never while broadcast typing is on, and at most three a pane every ten seconds.</p>
         <div className="mt-4 flex justify-end"><button className={`${styles.btn} ${styles.btnPri}`} onClick={onClose} autoFocus>Got it</button></div>
       </div>
     </div>
@@ -81,7 +99,7 @@ export function SendFileTip({ onHelp }: { onHelp: () => void }) {
   const done = () => { localStorage.setItem('hpx.deck.sendTipSeen', '1'); setShow(false) }
   return (
     <div role="note" aria-label="Tip: send a file to your screen" className="absolute bottom-3 left-3 z-20 flex max-w-[26rem] items-start gap-2 rounded-md border p-2.5 text-[12.5px] shadow-lg" style={{ borderColor: 'var(--accent)', background: 'var(--surface)', color: 'var(--text-soft)' }}>
-      <span>New: type <code className="rounded px-1 font-mono" style={{ background: 'var(--surface-hi)', color: 'var(--text-bright)' }}>hpx-open report.pdf</code> on a host to see the file here: photos, PDFs, Word, Excel. Needs the one-click file helper.</span>
+      <span>New: type <code className="rounded px-1 font-mono" style={{ background: 'var(--surface-hi)', color: 'var(--text-bright)' }}>hpx-open report.pdf</code> on a host to see the file here: photos, PDFs, Word, Excel. It opens in a panel beside the terminal.</span>
       <div className="flex flex-shrink-0 flex-col gap-1">
         <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => { done(); onHelp() }}>How</button>
         <button className={styles.btn} onClick={done} aria-label="Dismiss the tip">×</button>
