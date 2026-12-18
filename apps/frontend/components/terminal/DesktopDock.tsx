@@ -6,9 +6,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clampDock } from '@/lib/deck/dock'
 import { DCMD, DesktopStream, compressionMsg, keyMsg, mouseMsg, refreshMsg, screenPoint, unicodeMsg, unpauseMsg, type DesktopMatch, type MeshDevice } from '@/lib/deck/desktop'
+import { typingSteps, type Scale } from '@/lib/deck/fullscreen'
 import { wsBase } from '@/lib/ws'
 import { desktopChoices, type DesktopVia } from '@/lib/deck/console'
 import { ConsoleView } from './ConsoleView'
+import { RemoteFrame, type FrameState } from './RemoteFrame'
 
 export interface DesktopTarget {
   /** The Deck host this pane belongs to, or null for a machine picked from the MeshCentral list. */
@@ -17,14 +19,14 @@ export interface DesktopTarget {
   match: DesktopMatch
 }
 
-type State = 'opening' | 'ready' | 'closed' | 'error'
-
 const btn = 'rounded border px-2 py-1 text-[12px] disabled:opacity-40'
 const btnStyle = { borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }
 
-export function DesktopDock({ target, devices, width, onWidth, onClose, canControl, onLink }: {
+export function DesktopDock({ target, devices, width, onWidth, onClose, canControl, onLink, overlay }: {
   target: DesktopTarget; devices: MeshDevice[]; width: number; onWidth: (w: number) => void; onClose: () => void
   canControl: boolean; onLink: (hostId: string, deviceId: string) => Promise<void>
+  /** On a phone: the panel covers the screen instead of sitting beside a terminal. */
+  overlay?: boolean
 }) {
   const drag = useRef<{ x: number; w: number } | null>(null)
   useEffect(() => {
@@ -39,11 +41,12 @@ export function DesktopDock({ target, devices, width, onWidth, onClose, canContr
   const shown = via && choices.options.includes(via) ? via : choices.preferred
   const switcher = choices.options.length > 1 ? <ViaSwitch via={shown!} onVia={setVia} /> : undefined
   return (
-    <aside aria-label="Desktop panel" className="relative hidden flex-shrink-0 flex-col border-l md:flex" style={{ width, borderColor: 'var(--border-strong)', background: 'var(--ground)' }}>
-      <div role="separator" aria-orientation="vertical" aria-label="Resize the desktop panel" tabIndex={0}
+    <aside aria-label="Desktop panel" className={overlay ? 'fixed inset-0 z-40 flex flex-col' : 'relative hidden flex-shrink-0 flex-col border-l md:flex'}
+      style={overlay ? { background: 'var(--ground)' } : { width, borderColor: 'var(--border-strong)', background: 'var(--ground)' }}>
+      {!overlay && <div role="separator" aria-orientation="vertical" aria-label="Resize the desktop panel" tabIndex={0}
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize"
         onPointerDown={e => { drag.current = { x: e.clientX, w: width }; document.body.style.cursor = 'col-resize'; e.preventDefault() }}
-        onKeyDown={e => { if (e.key === 'ArrowLeft') onWidth(clampDock(width + 32, window.innerWidth)); if (e.key === 'ArrowRight') onWidth(clampDock(width - 32, window.innerWidth)) }} />
+        onKeyDown={e => { if (e.key === 'ArrowLeft') onWidth(clampDock(width + 32, window.innerWidth)); if (e.key === 'ArrowRight') onWidth(clampDock(width - 32, window.innerWidth)) }} />}
       {shown === 'mesh' && device
         ? <DesktopView key={device.id} device={device} canControl={canControl} onClose={onClose} switcher={switcher} />
         : shown === 'console' && target.hostId
@@ -137,17 +140,35 @@ async function post(url: string, body?: unknown): Promise<any> {
 }
 
 function DesktopView({ device, canControl, onClose, switcher }: { device: MeshDevice; canControl: boolean; onClose: () => void; switcher?: React.ReactNode }) {
-  const canvas = useRef<HTMLCanvasElement>(null)
+  // The machine's screen is drawn into this canvas. It is made once and moved (panel, full screen, pop-out), never
+  // re-created, so the session and what is on screen survive the move.
+  const [canvas] = useState<HTMLCanvasElement | null>(() => (typeof document === 'undefined' ? null : document.createElement('canvas')))
   const ws = useRef<WebSocket | null>(null)
   const sid = useRef<string | null>(null)
   const size = useRef({ w: 0, h: 0 })
-  const [state, setState] = useState<State>('opening')
+  const scale = useRef<Scale>('fit')
+  const [state, setState] = useState<FrameState>('opening')
   const [detail, setDetail] = useState<string | null>(null)
   const [mode, setMode] = useState<'view' | 'control'>('view')
-  const [confirm, setConfirm] = useState(false)
   const [screen, setScreen] = useState<string | null>(null)
 
   const send = useCallback((m: Uint8Array) => { if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(m) }, [])
+
+  // Fit: the whole screen, aspect kept. 1:1: actual pixels; the frame scrolls.
+  const styleCanvas = useCallback(() => {
+    if (!canvas) return
+    const { w, h } = size.current
+    canvas.style.display = 'block'
+    if (scale.current === 'native' && w && h) { canvas.style.width = `${w}px`; canvas.style.height = `${h}px`; canvas.style.objectFit = '' }
+    else { canvas.style.width = '100%'; canvas.style.height = '100%'; canvas.style.objectFit = 'contain' }
+  }, [canvas])
+  const doc = useRef<Document | null>(null)
+  const onLayout = useCallback((s: Scale) => {
+    scale.current = s; styleCanvas()
+    // Moved to another window: ask for a full picture rather than trust the copied one.
+    if (canvas && doc.current && canvas.ownerDocument !== doc.current) send(refreshMsg())
+    if (canvas) doc.current = canvas.ownerDocument
+  }, [canvas, styleCanvas, send])
 
   useEffect(() => {
     let gone = false
@@ -174,11 +195,12 @@ function DesktopView({ device, canControl, onClose, switcher }: { device: MeshDe
             return
           }
           for (const c of stream.push(ev.data as ArrayBuffer)) {
-            const cv = canvas.current
+            const cv = canvas
             if (!cv) continue
             if (c.cmd === DCMD.SCREEN && 'width' in c) {
               size.current = { w: c.width, h: c.height }
               cv.width = c.width; cv.height = c.height
+              styleCanvas()
               setScreen(`${c.width} × ${c.height}`)
             } else if (c.cmd === DCMD.TILE && 'image' in c) {
               const blob = new Blob([c.image.slice()], { type: 'image/jpeg' })
@@ -197,68 +219,59 @@ function DesktopView({ device, canControl, onClose, switcher }: { device: MeshDe
       try { ws.current?.close() } catch { /* gone */ }
       if (sid.current) void post(`/api/plugins/meshcentral/desktop/${sid.current}/close`).catch(() => {})
     }
-  }, [device.id])
+  }, [device.id, canvas, styleCanvas])
 
   const setRemoteMode = async (m: 'view' | 'control') => {
     if (!sid.current) return
-    try { const r = await post(`/api/plugins/meshcentral/desktop/${sid.current}/mode`, { mode: m }); setMode(r.mode); if (r.mode === 'control') canvas.current?.focus() }
+    try { const r = await post(`/api/plugins/meshcentral/desktop/${sid.current}/mode`, { mode: m }); setMode(r.mode); if (r.mode === 'control') canvas?.focus() }
     catch (e: any) { setDetail(e?.message ?? 'That did not work.') }
   }
 
   // Input reaches the machine only in control mode; the server enforces the same rule.
   const live = mode === 'control' && state === 'ready'
-  const lastMove = useRef(0)
-  const at = (e: { clientX: number; clientY: number }) => canvas.current ? screenPoint(e.clientX, e.clientY, canvas.current.getBoundingClientRect(), size.current.w, size.current.h) : null
-  const buttonOf = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left') as 'left' | 'right' | 'middle'
+  const liveRef = useRef(live)
+  liveRef.current = live
+  useEffect(() => {
+    if (!canvas) return
+    canvas.tabIndex = live ? 0 : -1
+    canvas.setAttribute('aria-label', `Screen of ${device.name}`)
+    canvas.style.cursor = live ? 'default' : 'not-allowed'
+    canvas.style.outline = 'none'
+  }, [canvas, live, device.name])
+  // Native listeners on the canvas itself, so they keep working when it moves to the pop-out window.
+  useEffect(() => {
+    if (!canvas) return
+    let lastMove = 0
+    const at = (e: { clientX: number; clientY: number }) => screenPoint(e.clientX, e.clientY, canvas.getBoundingClientRect(), size.current.w, size.current.h)
+    const buttonOf = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left') as 'left' | 'right' | 'middle'
+    const plain = (e: KeyboardEvent) => e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey
+    const on: Record<string, (e: any) => void> = {
+      contextmenu: (e: MouseEvent) => { if (liveRef.current) e.preventDefault() },
+      pointermove: (e: PointerEvent) => { if (!liveRef.current) return; const t = performance.now(); if (t - lastMove < 33) return; lastMove = t; const p = at(e); if (p) send(mouseMsg('move', p.x, p.y)) },
+      pointerdown: (e: PointerEvent) => { if (!liveRef.current) return; canvas.focus(); const p = at(e); if (p) send(mouseMsg('down', p.x, p.y, buttonOf(e.button))) },
+      pointerup: (e: PointerEvent) => { if (!liveRef.current) return; const p = at(e); if (p) send(mouseMsg('up', p.x, p.y, buttonOf(e.button))) },
+      wheel: (e: WheelEvent) => { if (!liveRef.current) return; const p = at(e); if (p) send(mouseMsg('wheel', p.x, p.y, 'left', -Math.sign(e.deltaY) * 120)) },
+      keydown: (e: KeyboardEvent) => { if (!liveRef.current) return; e.preventDefault(); send(plain(e) ? unicodeMsg(false, e.key.charCodeAt(0)) : keyMsg(false, e.keyCode)) },
+      keyup: (e: KeyboardEvent) => { if (!liveRef.current) return; e.preventDefault(); send(plain(e) ? unicodeMsg(true, e.key.charCodeAt(0)) : keyMsg(true, e.keyCode)) },
+    }
+    for (const [k, f] of Object.entries(on)) canvas.addEventListener(k, f)
+    return () => { for (const [k, f] of Object.entries(on)) canvas.removeEventListener(k, f) }
+  }, [canvas, send])
 
-  const dot = state === 'ready' ? 'var(--good)' : state === 'opening' ? 'var(--warn)' : state === 'error' ? 'var(--crit)' : 'var(--text-dim)'
+  const typeText = (text: string) => {
+    if (!live) return
+    for (const st of typingSteps(text)) {
+      if ('key' in st) { const k = st.key === 'Enter' ? 13 : 9; send(keyMsg(false, k)); send(keyMsg(true, k)) }
+      else if (st.cp <= 0xffff) { send(unicodeMsg(false, st.cp)); send(unicodeMsg(true, st.cp)) }
+    }
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <Bar title={device.name} onClose={onClose}
-        sub={<span className="inline-flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full" style={{ background: dot }} />
-          {state === 'opening' ? 'Connecting…' : state === 'ready' ? (live ? 'You are in control' : 'View only') : state === 'error' ? 'Failed' : 'Disconnected'}
-          {screen && state === 'ready' ? ` · ${screen}` : ''}</span>}>
-        {switcher}
-        {state === 'ready' && canControl && (live
-          ? <button className={btn} style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={() => void setRemoteMode('view')}>Stop control</button>
-          : <button className={btn} style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} onClick={() => setConfirm(true)}>Take control</button>)}
-      </Bar>
-      {confirm && (
-        <div role="dialog" aria-label="Take control" className="m-3 rounded border p-3 text-[13px]" style={{ borderColor: 'var(--warn)', color: 'var(--text-soft)', background: 'var(--surface)' }}>
-          <p>Take control of <b>{device.name}</b>? Your mouse and keyboard will act on that machine, as whoever is signed in there. This is recorded in the audit log.</p>
-          <div className="mt-2 flex gap-2">
-            <button className={btn} style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={() => { setConfirm(false); void setRemoteMode('control') }}>Take control</button>
-            <button className={btn} style={btnStyle} onClick={() => setConfirm(false)}>Cancel</button>
-          </div>
-        </div>
-      )}
-      <div className="relative min-h-0 flex-1" style={{ background: '#000' }}>
-        <canvas ref={canvas} tabIndex={live ? 0 : -1} aria-label={`Screen of ${device.name}`}
-          className="h-full w-full object-contain outline-none" style={{ cursor: live ? 'default' : 'not-allowed', outline: live ? '2px solid var(--warn)' : undefined, outlineOffset: -2 }}
-          onContextMenu={e => { if (live) e.preventDefault() }}
-          onPointerMove={e => { if (!live) return; const t = performance.now(); if (t - lastMove.current < 33) return; lastMove.current = t; const p = at(e); if (p) send(mouseMsg('move', p.x, p.y)) }}
-          onPointerDown={e => { if (!live) return; canvas.current?.focus(); const p = at(e); if (p) send(mouseMsg('down', p.x, p.y, buttonOf(e.button))) }}
-          onPointerUp={e => { if (!live) return; const p = at(e); if (p) send(mouseMsg('up', p.x, p.y, buttonOf(e.button))) }}
-          onWheel={e => { if (!live) return; const p = at(e); if (p) send(mouseMsg('wheel', p.x, p.y, 'left', -Math.sign(e.deltaY) * 120)) }}
-          onKeyDown={e => {
-            if (!live) return
-            e.preventDefault()
-            if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) send(unicodeMsg(false, e.key.charCodeAt(0)))
-            else send(keyMsg(false, e.keyCode))
-          }}
-          onKeyUp={e => {
-            if (!live) return
-            e.preventDefault()
-            if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) send(unicodeMsg(true, e.key.charCodeAt(0)))
-            else send(keyMsg(true, e.keyCode))
-          }} />
-        {state !== 'ready' && (
-          <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-[13px]" style={{ color: 'var(--text-soft)' }}>
-            {state === 'opening' ? `Connecting to ${device.name}…` : detail ?? 'The desktop session ended.'}
-          </div>
-        )}
-        {state === 'ready' && detail && <div className="absolute bottom-2 left-2 right-2 rounded px-2 py-1 text-[12px]" style={{ background: 'var(--surface)', color: 'var(--text-soft)' }}>{detail}</div>}
-      </div>
-    </div>
+    <RemoteFrame name={device.name} extra={screen} state={state} live={live} canControl={canControl} screen={canvas}
+      waiting={`Connecting to ${device.name}…`} detail={detail}
+      confirmText={<>Take control of <b>{device.name}</b>? Your mouse and keyboard will act on that machine, as whoever is signed in there. This is recorded in the audit log.</>}
+      onMode={m => void setRemoteMode(m)}
+      onCtrlAltDel={null} cadNote="Not over MeshCentral: HyperProx's relay never passes Ctrl+Alt+Del to the machine."
+      onType={typeText} onLayout={onLayout} switcher={switcher} onClose={onClose} />
   )
 }

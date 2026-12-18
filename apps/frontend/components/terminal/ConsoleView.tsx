@@ -4,14 +4,11 @@
 // sees a Proxmox ticket or needs a Proxmox login. View-only until Take control, which is confirmed and audited; the
 // server drops keys and mouse until then, whatever this page sends.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { wsBase } from '@/lib/ws'
 import { vncChannel } from '@/lib/deck/console'
-
-type State = 'opening' | 'ready' | 'closed' | 'error'
-
-const btn = 'rounded border px-2 py-1 text-[12px] disabled:opacity-40'
-const btnStyle = { borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }
+import { typingSteps, vncKeysym, type Scale } from '@/lib/deck/fullscreen'
+import { RemoteFrame, type FrameState } from './RemoteFrame'
 
 async function post(url: string, body?: unknown): Promise<any> {
   const r = await fetch(url, { method: 'POST', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
@@ -23,13 +20,19 @@ async function post(url: string, body?: unknown): Promise<any> {
 export function ConsoleView({ guestId, guestName, canControl, onClose, switcher }: {
   guestId: string; guestName: string; canControl: boolean; onClose: () => void; switcher?: React.ReactNode
 }) {
-  const screen = useRef<HTMLDivElement>(null)
+  // noVNC draws into this element. It is made once and moved (panel, full screen, pop-out), never re-created.
+  const [screen] = useState<HTMLDivElement | null>(() => {
+    if (typeof document === 'undefined') return null
+    const d = document.createElement('div'); d.setAttribute('aria-label', `Console of ${guestName}`); d.style.cssText = 'position:absolute;inset:0'
+    return d
+  })
   const rfb = useRef<any>(null)
   const sid = useRef<string | null>(null)
-  const [state, setState] = useState<State>('opening')
+  const scale = useRef<Scale>('fit')
+  const [state, setState] = useState<FrameState>('opening')
   const [detail, setDetail] = useState<string | null>(null)
   const [mode, setMode] = useState<'view' | 'control'>('view')
-  const [confirm, setConfirm] = useState(false)
+  const [remoteClip, setRemoteClip] = useState<string | null>(null)
 
   useEffect(() => {
     let gone = false
@@ -47,15 +50,16 @@ export function ConsoleView({ guestId, guestName, canControl, onClose, switcher 
           if (typeof ev.data !== 'string') { ch.deliver(ev.data as ArrayBuffer); return }
           let f: any
           try { f = JSON.parse(ev.data) } catch { return }
-          if (f.t === 'status' && f.state === 'ready' && !rfb.current && screen.current) {
+          if (f.t === 'status' && f.state === 'ready' && !rfb.current && screen) {
             const { default: RFB } = await import('@novnc/novnc')
-            if (gone || !screen.current) return
-            const r = new RFB(screen.current, ch.channel as any, { shared: true })
+            if (gone) return
+            const r = new RFB(screen, ch.channel as any, { shared: true })
             r.viewOnly = true
-            r.scaleViewport = true
+            r.scaleViewport = scale.current === 'fit'
             r.background = '#000'
             r.addEventListener('connect', () => setState('ready'))
             r.addEventListener('disconnect', () => setState(s0 => (s0 === 'error' ? s0 : 'closed')))
+            r.addEventListener('clipboard', (e: any) => { if (typeof e?.detail?.text === 'string') setRemoteClip(e.detail.text) })
             rfb.current = r
             sock.send(JSON.stringify({ t: 'start' }))
           } else if (f.t === 'status' && f.state === 'closed') {
@@ -77,7 +81,7 @@ export function ConsoleView({ guestId, guestName, canControl, onClose, switcher 
       try { ws?.close() } catch { /* gone */ }
       if (sid.current) void post(`/api/console/${sid.current}/close`).catch(() => {})
     }
-  }, [guestId])
+  }, [guestId, screen])
 
   const setRemoteMode = async (m: 'view' | 'control') => {
     if (!sid.current) return
@@ -89,41 +93,16 @@ export function ConsoleView({ guestId, guestName, canControl, onClose, switcher 
   }
 
   const live = mode === 'control' && state === 'ready'
-  const dot = state === 'ready' ? 'var(--good)' : state === 'opening' ? 'var(--warn)' : state === 'error' ? 'var(--crit)' : 'var(--text-dim)'
+  useEffect(() => { if (screen) screen.style.cursor = live ? '' : 'not-allowed' }, [screen, live])
+  // Setting scaleViewport again makes noVNC measure its element afresh (after a move, a resize or a scale change).
+  const onLayout = useCallback((s: Scale) => { scale.current = s; if (rfb.current) rfb.current.scaleViewport = s === 'fit' }, [])
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-shrink-0 items-center gap-2 border-b px-3 py-2" style={{ borderColor: 'var(--border-strong)' }}>
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-mono text-[12px]" style={{ color: 'var(--text)' }}>{guestName}</div>
-          <div className="truncate text-[11px]" style={{ color: 'var(--text-dim)' }}>
-            <span className="inline-flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full" style={{ background: dot }} />
-              Proxmox console · {state === 'opening' ? 'Connecting…' : state === 'ready' ? (live ? 'You are in control' : 'View only') : state === 'error' ? 'Failed' : 'Disconnected'}</span>
-          </div>
-        </div>
-        {switcher}
-        {state === 'ready' && canControl && (live
-          ? <button className={btn} style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={() => void setRemoteMode('view')}>Stop control</button>
-          : <button className={btn} style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} onClick={() => setConfirm(true)}>Take control</button>)}
-        <button className={btn} style={btnStyle} onClick={onClose} aria-label="Close the desktop">Close</button>
-      </div>
-      {confirm && (
-        <div role="dialog" aria-label="Take control" className="m-3 rounded border p-3 text-[13px]" style={{ borderColor: 'var(--warn)', color: 'var(--text-soft)', background: 'var(--surface)' }}>
-          <p>Take control of <b>{guestName}</b>’s console? Your keyboard and mouse will act on it, as whoever is signed in on that console. This is recorded in the audit log.</p>
-          <div className="mt-2 flex gap-2">
-            <button className={btn} style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={() => { setConfirm(false); void setRemoteMode('control') }}>Take control</button>
-            <button className={btn} style={btnStyle} onClick={() => setConfirm(false)}>Cancel</button>
-          </div>
-        </div>
-      )}
-      <div className="relative min-h-0 flex-1" style={{ background: '#000', outline: live ? '2px solid var(--warn)' : undefined, outlineOffset: -2 }}>
-        <div ref={screen} aria-label={`Console of ${guestName}`} className="absolute inset-0" style={{ cursor: live ? undefined : 'not-allowed' }} />
-        {state !== 'ready' && (
-          <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-[13px]" style={{ color: 'var(--text-soft)' }}>
-            {state === 'opening' ? `Opening the console of ${guestName}…` : detail ?? 'The console session ended.'}
-          </div>
-        )}
-        {state === 'ready' && detail && <div className="absolute bottom-2 left-2 right-2 rounded px-2 py-1 text-[12px]" style={{ background: 'var(--surface)', color: 'var(--text-soft)' }}>{detail}</div>}
-      </div>
-    </div>
+    <RemoteFrame name={guestName} label="Proxmox console" state={state} live={live} canControl={canControl} screen={screen}
+      waiting={`Opening the console of ${guestName}…`} detail={detail}
+      confirmText={<>Take control of <b>{guestName}</b>’s console? Your keyboard and mouse will act on it, as whoever is signed in on that console. This is recorded in the audit log.</>}
+      onMode={m => void setRemoteMode(m)}
+      onCtrlAltDel={() => rfb.current?.sendCtrlAltDel()}
+      onType={text => { const r = rfb.current; if (!r || !live) return; for (const st of typingSteps(text)) r.sendKey(vncKeysym(st), null) }}
+      remoteClip={remoteClip} onLayout={onLayout} switcher={switcher} onClose={onClose} />
   )
 }
