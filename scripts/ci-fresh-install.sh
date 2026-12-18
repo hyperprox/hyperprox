@@ -15,6 +15,8 @@
 set -euo pipefail
 
 : "${PVE_API_URL:?}" "${PVE_TOKEN_ID:?}" "${PVE_TOKEN_SECRET:?}" "${PVE_NODE:?}" "${PVE_STORAGE:?}" "${PVE_TEMPLATE:?}" "${PVE_POOL:?}" "${PVE_VMID_BASE:?}"
+# Checked before anything is made: without jq the script cannot read the Proxmox API, so it could not destroy its container either.
+for t in curl jq ssh ssh-keygen; do command -v "$t" >/dev/null || { echo "this runner has no $t; install it on the runner. Refusing before anything is made" >&2; exit 1; }; done
 BRIDGE="${PVE_BRIDGE:-vmbr0}"
 [[ "$PVE_VMID_BASE" =~ ^[0-9]+$ ]] || { echo "PVE_VMID_BASE must be a number; refusing" >&2; exit 1; }
 [[ "${CI_VMID_OFFSET:-0}" =~ ^[0-9]+$ ]] || { echo "CI_VMID_OFFSET must be a number; refusing" >&2; exit 1; }

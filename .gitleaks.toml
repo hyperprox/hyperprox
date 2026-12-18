@@ -40,3 +40,8 @@ paths = ['''^apps/api/test/gitlab-plugin\.test\.ts$''']
 description = "throwaway kubeconfig fixture for the K3s plug-in tests"
 targetRules = ["private-key"]
 paths = ['''^apps/api/test/fixtures/k3s/kubeconfig\.yaml$''']
+
+[[allowlists]]
+description = "invented password in the Solar-PuTTY export fixture (the importer must ignore passwords)"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/api/test/fixtures/deck-import/solar-sample-plain\.json$''']

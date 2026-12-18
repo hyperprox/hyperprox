@@ -10,8 +10,11 @@
 //    POST /sites             name a site (a machine that reports here) and say what blocks for it; admin, confirmed, audited
 //    POST /actions           block an address for a set time, lift a block, allow-list an address
 //    GET  /install/options   the websites HyperProx knows (Sites) that CrowdSec could protect
+//    POST /install/proxy     the proxy in front of one website, found by HyperProx (its proxy list, then the website's
+//                            nginx access log), so the page can fill the field in; read-only, null when not found
 //    POST /install/preview   read-only look inside one website container, and the plan (it also says when only HyperProx's
-//                            login needs making again: a "Reconnect"). Takes the address the container sees HyperProx at.
+//                            login needs making again: a "Reconnect"). Takes the address the container sees HyperProx at,
+//                            and the proxy's address; without one, the proxy is found as /install/proxy does.
 //    POST /install/apply     do that plan (needs a preview; optional, never done by itself)
 // =============================================================================
 
@@ -27,7 +30,9 @@ import { realCollectorDeps, type CollectorDeps } from '../lib/site-metrics/colle
 import { localAddresses } from '../lib/site-metrics/own-addresses'
 import { realConnection, makeClient, type Connection } from '../lib/crowdsec/client'
 import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, parseHosts, readOverview, runAction, isLocalAddress, serializeSiteLabels } from '../lib/crowdsec/service'
-import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, reconnectScript, type InstallPlan } from '../lib/crowdsec/install'
+import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, proxyFromPeers, reconnectScript, type InstallPlan, type ProxyHint } from '../lib/crowdsec/install'
+import { proxyAddressOf, proxyFromList, type ProxyListEntry } from '../lib/crowdsec/proxy-detect'
+import { proxyService } from '../lib/proxy'
 
 export interface CrowdsecRouteDeps {
   connection?: () => Promise<Connection | null>
@@ -41,6 +46,8 @@ export interface CrowdsecRouteDeps {
   prove?: (url: string, login: string, password: string) => Promise<void>
   /** The plug-in's saved settings (tests stand in). */
   settings?: () => Promise<Record<string, string>>
+  /** HyperProx's proxy list: every Nginx Proxy Manager host, with that NPM's LAN address (tests stand in). */
+  proxyList?: () => Promise<ProxyListEntry[]>
   now?: () => number
 }
 
@@ -61,6 +68,11 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
     await saveSettings(p.manifest, v)
   })
   const prove = deps.prove ?? (async (url: string, login: string, password: string) => { await makeClient(url, login, password).get('/v1/alerts?limit=1', 20_000) })
+  const proxyList = deps.proxyList ?? productionProxyList
+  // The proxy list is a hint: a proxy that is down, locked or slow means "not found there", never a failed page.
+  const fromList = async (site: SiteRecord, guestIp: string | null): Promise<ProxyHint | null> => {
+    try { return proxyFromList({ ...site, ip: guestIp ?? site.ip ?? null }, await proxyList()) } catch { return null }
+  }
   const plans = new Map<string, { siteId: string; plan: InstallPlan; expires: number }>()
   const fail = (reply: any, e: unknown) => {
     if (e instanceof CrowdsecRefusal) return sendRefusal(reply, e.status, e.code, e.message)
@@ -127,6 +139,27 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       } catch (e) { return fail(reply, e) }
     })
 
+    // Fills the page's proxy field in. Never an error for "not found": the page then asks, quietly.
+    fastify.post<{ Body: { site?: unknown } }>('/install/proxy', async (req, reply) => {
+      if (!who(req, reply, 'admin')) return
+      const site = (await sites()).find(s => s.id === req.body?.site)
+      if (!site) return sendRefusal(reply, 404, 'no_such_site', 'Pick one of your websites.')
+      const none = (needed: boolean) => ({ success: true, data: { address: null, source: null, detail: null, needed } })
+      const listed = await fromList(site, null)
+      if (listed) return { success: true, data: { ...listed, needed: true } }
+      try {
+        const r = await run(site, inspectScript(), 64 * 1024)
+        const seen = parseInspect(r.output, r.code ?? 0)
+        if (seen.realIpHeader && seen.realIpFrom.length > 0) return none(false)
+        const fromIp = await fromList(site, seen.ip)
+        const hint = fromIp ?? proxyFromPeers(seen)
+        return hint ? { success: true, data: { ...hint, needed: true } } : none(true)
+      } catch (e) {
+        req.log.info({ err: e, site: site.id }, '[crowdsec] proxy detection could not look inside the container')
+        return none(true)
+      }
+    })
+
     fastify.post<{ Body: { site?: unknown; proxyAddress?: unknown; hyperproxAddress?: unknown } }>('/install/preview', async (req, reply) => {
       if (!who(req, reply, 'admin')) return
       const b = req.body ?? {}
@@ -143,10 +176,12 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
         try { seen = parseInspect(r.output, r.code ?? 0) } catch (e) {
           return sendRefusal(reply, 502, 'inspect_failed', `${(e as Error).message}${r.code ? ` (the shell exited with code ${r.code})` : ''}`)
         }
-        const plan = planInstall(seen, { proxyAddress: proxy, hyperproxAddress: mine ?? ownAddress() })
+        const trusted = seen.realIpHeader && seen.realIpFrom.length > 0
+        const detected = proxy || trusted ? null : await fromList(site, seen.ip)
+        const plan = planInstall(seen, { proxyAddress: proxy, hyperproxAddress: mine ?? ownAddress(), detectedProxy: detected })
         const id = randomBytes(12).toString('hex')
         if (!plan.refusal) plans.set(id, { siteId: site.id, plan, expires: now() + PLAN_TTL_MS })
-        return { success: true, data: { planId: plan.refusal ? null : id, refusal: plan.refusal ?? null, reconnect: plan.reconnect, hyperproxAddress: plan.hyperproxAddress || null, steps: plan.steps, site: { id: site.id, name: site.name, vmid: site.vmid, node: site.node } } }
+        return { success: true, data: { planId: plan.refusal ? null : id, refusal: plan.refusal ?? null, needsProxy: !!plan.needsProxy, reconnect: plan.reconnect, hyperproxAddress: plan.hyperproxAddress || null, proxyAddress: plan.addRealIp, proxySource: plan.proxySource ?? null, steps: plan.steps, site: { id: site.id, name: site.name, vmid: site.vmid, node: site.node } } }
       } catch (e) { return fail(reply, e) }
     })
 
@@ -182,6 +217,16 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       } catch (e) { return fail(reply, e) }
     })
   }
+}
+
+/** Every Nginx Proxy Manager host HyperProx knows, with that NPM's LAN address (from the URL HyperProx reaches it at). */
+async function productionProxyList(): Promise<ProxyListEntry[]> {
+  const svc = proxyService()
+  const npm = (await svc.listInstances()).filter(i => i.kind === 'npm' && i.url)
+  if (!npm.length) return []
+  const address = new Map(await Promise.all(npm.map(async i => [i.id, await proxyAddressOf(i.url)] as const)))
+  const { hosts } = await svc.allHosts()
+  return hosts.filter(h => address.has(h.instanceId)).map(h => ({ domains: h.domains, forwardHost: h.forwardHost, proxyAddress: address.get(h.instanceId) ?? null, proxyName: h.instanceName }))
 }
 
 export const crowdsecRoutes: FastifyPluginAsync = buildCrowdsecRoutes()

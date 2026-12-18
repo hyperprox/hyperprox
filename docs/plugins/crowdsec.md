@@ -27,8 +27,10 @@ shows the plan; you confirm it. The plan:
 - reads only that website's nginx logs;
 - never acts on home-network (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Tailscale (`100.64.0.0/10`) or loopback
   addresses;
-- if nginx does not yet read the visitor's real address from the proxy in front of it, adds two lines for the proxy
-  address you give (without them CrowdSec would see only the proxy);
+- if nginx does not yet read the visitor's real address from the proxy in front of it, adds two lines for that proxy
+  (without them CrowdSec would see only the proxy). HyperProx finds the proxy itself: first the Nginx Proxy Manager
+  host in its proxy list that serves the website's domain (and that NPM's LAN address), then the address most requests
+  come from in the website's nginx access log. It asks you only when both come up empty;
 - joins CrowdSec's free community blocklist (no account needed);
 - opens CrowdSec's Local API to HyperProx's address only and makes a login for HyperProx, which goes straight into
   the vault and is never shown.
