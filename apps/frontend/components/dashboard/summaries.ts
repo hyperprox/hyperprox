@@ -65,8 +65,12 @@ function sameVolume(a: { total: number; used: number }, b: { total: number; used
 export function countedStorages(storage: unknown): Array<{ s: any; key: string; alsoAs: string[] }> {
   const seen = new Set<string>()
   const out: Array<{ s: any; key: string; alsoAs: string[] }> = []
-  for (const s of Array.isArray(storage) ? storage : []) {
-    if (!s || typeof s.storage !== 'string') continue
+  for (const raw of Array.isArray(storage) ? storage : []) {
+    if (!raw || typeof raw.storage !== 'string') continue
+    // The cluster's resource list says disk/maxdisk and status "available" where a node's list says used/total and active.
+    const s = raw.total === undefined && raw.maxdisk !== undefined
+      ? { ...raw, total: raw.maxdisk, used: raw.disk, ...(raw.status && raw.status !== 'available' ? { active: 0 } : {}) }
+      : raw
     if (s.active === 0 || s.enabled === 0) continue
     if (!(Number(s.total) > 0)) continue
     const key = s.shared ? `shared:${s.storage}` : `${s.node ?? ''}:${s.storage}`

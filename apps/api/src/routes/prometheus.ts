@@ -13,6 +13,7 @@ import { sendFailure } from '../lib/failure'
 import { livePve } from '../lib/pve-env'
 import { cpuBusyExpr } from '../lib/cpu-busy'
 import { withCephMon } from '../lib/ceph'
+import { reconcileNodeAlerts } from '../lib/node-scrape'
 
 // Prometheus listens on 127.0.0.1 only; this used to be HOST_IP, which it no longer answers on.
 const PROMETHEUS = prometheusBase()
@@ -73,7 +74,10 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
         firedAt:     a.activeAt,
       }))
 
-      return reply.send({ success: true, data: mapped })
+      // "Node X is down" only when Proxmox itself says so: a failed scrape of a node Proxmox reports online is a notice.
+      const hasNodeDown = mapped.some((a: any) => a.name === 'NodeDown')
+      const nodes = hasNodeDown ? await livePve().getNodes().catch(() => null) : null
+      return reply.send({ success: true, data: hasNodeDown ? reconcileNodeAlerts(mapped, nodes as any) : mapped })
     } catch (err: any) {
       return sendFailure(reply.request, reply, err)
     }

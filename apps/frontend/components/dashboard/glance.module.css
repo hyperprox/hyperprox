@@ -104,3 +104,12 @@ a.event:hover { background: var(--hover); }
   .dial span { font-size: .64rem; }
 }
 @media (prefers-reduced-motion: reduce) { .dot, .spark * { transition: none !important; animation: none !important; } }
+
+/* Notices: a node whose live stats cannot be read and the like. Muted, with the reason and a fix; never a problem. */
+.notices { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-dim); }
+.noticeHead { margin: 0 0 4px; font: 600 .66rem var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+.noticeRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.noticeRow > .event { flex: 1 1 220px; }
+.event[data-tone="note"] svg { color: var(--accent); }
+.noticeWhy { display: block; margin-top: 2px; color: var(--text-muted); font-size: .78rem; }
+.noticeFixes { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 36px; }

@@ -22,6 +22,7 @@ import { useClusters } from '@/lib/clusters'
 import { formatUptime, formatBytes } from '@/lib/utils'
 import { loadSort, saveSort, sortGuests, nextSort, SORT_LABEL, type SortKey, type SortState } from '@/components/guest-config/sort'
 import { guestMemoryOn } from '@/components/guest-config/memory'
+import { gpuKinds, powerChips, type PowerChip, type PowerRow } from '@/lib/node-chips'
 import { Page, Panel, HudHeader, NodeTile, NodeTiles, Pill, styles, type StatChip } from '@/components/visual/kit'
 
 interface PVENode { node: string; status: string; maxcpu: number; maxmem: number; cpu?: number; mem?: number; disk?: number; maxdisk?: number; uptime?: number }
@@ -46,8 +47,8 @@ export default function InfrastructurePage() {
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [lastSync, setLastSync] = useState<Date | null>(null)
-  const [gpuNodes, setGpuNodes] = useState<Set<string>>(new Set())
-  const [nodePower, setNodePower] = useState<Record<string, number | null>>({})
+  const [gpuNodes, setGpuNodes] = useState<Map<string, 'GPU' | 'iGPU'>>(new Map())
+  const [nodePower, setNodePower] = useState<Record<string, PowerChip>>({})
   const [status, setStatus] = useState<StatusFilter>('all')
   const [type, setType] = useState<TypeFilter>('all')
   const [node, setNode] = useState('all')
@@ -121,12 +122,12 @@ export default function InfrastructurePage() {
   // Nodes with a detected GPU of any kind (an integrated one too), whether or not a guest uses it yet.
   useEffect(() => {
     if (scope) return   // the GPU reader and the power figures are the home cluster's
-    apiJson<{ data: Array<{ node: string; gpus: unknown[] }> }>('/api/gpu/all/metrics-status').then(r => { if (r.ok && Array.isArray(r.body?.data)) setGpuNodes(new Set(r.body!.data.filter(n => n.gpus?.length).map(n => n.node))) })
+    apiJson<{ data: Array<{ node: string; gpus: Array<{ dedicated?: boolean }> }> }>('/api/gpu/all/metrics-status').then(r => { if (r.ok && Array.isArray(r.body?.data)) setGpuNodes(gpuKinds(r.body!.data)) })
   }, [])
   useEffect(() => {
     if (scope) return
-    apiJson<{ data: { nodes: Array<{ node: string; total: number | null }> } }>('/api/prometheus/power')
-      .then(r => { if (r.ok) setNodePower(Object.fromEntries(r.body!.data.nodes.map(x => [x.node, x.total]))) })
+    apiJson<{ data: { nodes: PowerRow[] } }>('/api/prometheus/power')
+      .then(r => { if (r.ok) setNodePower(powerChips(r.body!.data.nodes)) })
   }, [lastSync?.getMinutes()])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // A status line clears itself; the table below (refreshed every few seconds) shows what actually happened.
@@ -206,15 +207,17 @@ export default function InfrastructurePage() {
           {sortedNodes.map(n => {
             const nr = liveRows.filter(r => r.node === n.node)
             const on = nr.filter(r => r.status === 'running').length
-            const gpu = nr.some(r => r.gpu.vendors.length) || gpuNodes.has(n.node)
+            // What Proxmox's PCI list found on this node: "iGPU" when every GPU is built in, "GPU" otherwise.
+            const gpu = gpuNodes.get(n.node) ?? (nr.some(r => r.gpu.vendors.length) ? 'GPU' : null)
+            const pw = nodePower[n.node]
             const active = node === n.node
             const off = n.status !== 'online'
             return (
               <NodeTile key={n.node} name={n.node} state={off ? 'off' : 'ok'} cpu={Math.round((n.cpu ?? 0) * 100)} mem={n.maxmem && n.mem ? Math.round(n.mem / n.maxmem * 100) : 0}
                 sub={off ? 'offline' : `${n.maxcpu} threads · disk ${n.maxdisk ? Math.round((n.disk ?? 0) / n.maxdisk * 100) : 0}% · RAM ${formatBytes(n.mem ?? 0, 0)} used, guests ${formatBytes(guestMemoryOn(nr, n.node), 0)} · up ${formatUptime(n.uptime ?? 0)} · ${on} on · ${nr.length - on} off`}>
                 <div className="flex flex-wrap justify-center gap-1.5">
-                  {gpu && <Pill tone="violet">GPU</Pill>}
-                  {n.node in nodePower && <Pill tone={nodePower[n.node] === null ? undefined : 'warn'} title="CPU package plus any discrete GPU. Drives, fans and PSU losses are not measured.">{nodePower[n.node] === null ? '— W' : `${Math.round(nodePower[n.node]!)} W`}</Pill>}
+                  {gpu && <Pill tone="violet" title={gpu === 'iGPU' ? 'Built-in graphics (on the CPU), found in this node\'s PCI list' : 'A graphics card, found in this node\'s PCI list'}>{gpu}</Pill>}
+                  {pw && <Pill tone="warn" title={pw.title}>{`${Math.round(pw.watts)} W`}</Pill>}
                 </div>
                 <button onClick={() => setNode(active ? 'all' : n.node)} aria-pressed={active} className={`${styles.btn} ${active ? styles.btnPri : ''}`} style={{ minHeight: 32, padding: '2px 10px', fontSize: 12 }}>
                   {active ? 'Showing only this node' : 'Show only this node'}

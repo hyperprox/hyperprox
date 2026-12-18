@@ -8,16 +8,33 @@ groups:
   - name: node
     rules:
 
+      # Down means Proxmox says so (its cluster status, via the pve exporter's pve_up for node/<name>), never a failed
+      # scrape alone. With several pve targets each reports every node, so the node counts as up if any of them says so.
       - alert: NodeDown
-        expr: up{job="node"} == 0
+        expr: max by (node) (label_replace(pve_up{id=~"node/.+"}, "node", "$1", "id", "node/(.+)")) == 0
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "Node {{ $labels.node }} is down"
-          description: "node_exporter on {{ $labels.instance }} has been unreachable for more than 1 minute."
-          title: "Server not reporting"
-          plain: "HyperProx cannot read this server. It is off, or its monitoring (node_exporter) has stopped."
+          description: "Proxmox has reported {{ $labels.node }} offline for more than 1 minute."
+          title: "Server down"
+          plain: "Proxmox reports this server offline: it is off, or it has dropped out of the cluster."
+
+      # A node Proxmox reports online whose live stats cannot be read: no exporter, or an address HyperProx cannot
+      # reach. A notice (severity info, not forwarded, not counted as a problem); the dashboard says why and offers a fix.
+      - alert: NodeStatsUnreadable
+        expr: |
+          up{job="node"} == 0
+            unless on (node) (max by (node) (label_replace(pve_up{id=~"node/.+"}, "node", "$1", "id", "node/(.+)")) == 0)
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "HyperProx can't read live stats from {{ $labels.node }}"
+          description: "node_exporter on {{ $labels.instance }} has not answered for 5 minutes, while Proxmox reports {{ $labels.node }} online."
+          title: "Live stats unavailable"
+          plain: "The server is up, but HyperProx cannot read its live stats: its monitoring is not installed, or HyperProx is using an address it cannot reach."
 
       # CPU busy = time spent computing: it leaves out idle AND iowait (waiting on a disk), like the dashboard's node card.
       # A box stuck on slow storage has a high load and a low CPU figure; that case is NodeHighIOWait below.
@@ -232,7 +249,7 @@ groups:
           title: "Fan stuck at full speed"
           plain: "A fan has run at full speed for 15 minutes: something is hot, or a sensor or GPU has hung."
 
-      # NodeDown already covers job="node". hyperprox-plugins is left out because HyperProx answers its scrape
+      # NodeStatsUnreadable already covers job="node". hyperprox-plugins is left out because HyperProx answers its scrape
       # with 423 while it is locked, so it is down every time HyperProx locks itself and up again after the
       # next sign-in: an alert for that would arrive with every lock.
       - alert: MonitoringTargetDown
