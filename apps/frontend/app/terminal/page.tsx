@@ -15,7 +15,7 @@ import { AddHostDialog, ConnectDialog, SaveLayoutDialog, type CredentialDraft } 
 import { HostPalette, type PaletteRemote } from '@/components/terminal/HostPalette'
 import { RemoteAccessDialog, type RemoteAccessTarget } from '@/components/terminal/RemoteAccessDialog'
 import { HostKeyPanel, type HostKeyChange } from '@/components/terminal/HostKeyPanel'
-import { KeyFixPanel } from '@/components/terminal/KeyFixPanel'
+import { KeyFixDialog, KeyFixPanel } from '@/components/terminal/KeyFixPanel'
 import { useSession } from '@/lib/session'
 import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
@@ -173,6 +173,8 @@ export default function TerminalPage() {
   // focus and once a minute, so a server added or removed elsewhere appears or goes without a reload.
   const [remotes,    setRemotes]    = useState<RemoteCluster[]>([])
   const [accessFor,  setAccessFor]  = useState<RemoteAccessTarget | null>(null)
+  /** A "Refused" row's "Add HyperProx's key" in the host picker: the host, and the check's reason. */
+  const [keyFixFor,  setKeyFixFor]  = useState<{ host: TerminalHost; reason?: string } | null>(null)
   const loadRemotes = useCallback(async (fresh = false) => {
     try {
       const res = await fetch(`/api/terminal/remote-clusters${fresh ? '?fresh=1' : ''}`).then(r => r.json())
@@ -1346,6 +1348,21 @@ export default function TerminalPage() {
           onRemove={removeHost}
           onAddManual={() => setAddingHost(true)}
           onClose={() => setPalette(false)}
+          onAddHyperProxKey={(host, reason) => setKeyFixFor({ host: allHosts.find(x => x.id === host.id) ?? host, reason })}
+        />
+      )}
+      {keyFixFor && (
+        <KeyFixDialog
+          host={keyFixFor.host}
+          reason={keyFixFor.reason}
+          onFixed={message => {
+            const host = keyFixFor.host
+            setKeyFixFor(null); setNotice(message)
+            // Fixed: an open pane on that host connects again; otherwise the host opens, as the panel promised.
+            const open = sessions.find(s => s.host.id === host.id)
+            if (open) { reconnectNow(open); setActiveKey(open.key) } else openOrCard(host)
+          }}
+          onClose={() => setKeyFixFor(null)}
         />
       )}
       {accessFor && (
