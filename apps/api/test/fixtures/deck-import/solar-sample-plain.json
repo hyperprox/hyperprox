@@ -1,0 +1,47 @@
+{
+  "Sessions": [
+    {
+      "Id": "a1",
+      "SessionName": "web01",
+      "Ip": "10.20.0.11",
+      "Port": 22,
+      "ConnectionType": 1,
+      "CredentialsID": "c1"
+    },
+    {
+      "Id": "a2",
+      "SessionName": "Prod/db-primary",
+      "Ip": "10.20.0.21",
+      "Port": 2222,
+      "ConnectionType": 1,
+      "CredentialsID": "c2"
+    },
+    {
+      "Id": "a3",
+      "SessionName": "desktop",
+      "Ip": "10.20.0.61",
+      "Port": 3389,
+      "ConnectionType": 2
+    }
+  ],
+  "Credentials": [
+    {
+      "Id": "c1",
+      "CredentialsName": "deploy",
+      "Username": "deploy",
+      "Password": "Invented-Solar-Pw-1",
+      "PrivateKeyPath": "",
+      "Passphrase": "",
+      "PrivateKeyContent": null
+    },
+    {
+      "Id": "c2",
+      "CredentialsName": "pg",
+      "Username": "postgres",
+      "Password": "",
+      "PrivateKeyPath": "C:\\keys\\db.ppk",
+      "Passphrase": "",
+      "PrivateKeyContent": null
+    }
+  ]
+}

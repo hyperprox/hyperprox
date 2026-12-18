@@ -14,7 +14,8 @@
 import { PluginSettingsLink } from '@/components/plugins/PluginSettingsLink'
 import type { ArrVisual, MeshVisual, PlexVisual, RouterVisual, UnmanicVisual } from '@hyperprox/types'
 import { librariesTotalText, streamsRunningText } from '@/lib/plex-streams'
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { apiJson } from '@/lib/api'
 import {
   Cols, FlowPipeline, GlowBars, Icon, Panel, ProgressBar, RingGauge, SemiGauge, StatusDots, Tiles, Timeline, Topology,
   bytes, duration, mbps, niceMax, rate, styles as s, type StatChip,
@@ -457,19 +458,38 @@ function LogRow({ l }: { l: RouterVisual['log'][number] }) {
 
 type MeshDevice = NonNullable<MeshVisual['devices']>[number]
 
+interface MeshProblemView { id: string; message: string; fixes: Array<{ id: 'retest' | 'settings'; label: string }> }
+interface MeshFleetReading {
+  ok: boolean
+  at: number
+  devices?: MeshDevice[]
+  groups?: Array<{ id: string; name: string; total: number; online: number }>
+  problem?: MeshProblemView
+}
+
+const OS_GLYPH: Record<string, string> = { windows: 'WIN', linux: 'LNX', mac: 'MAC', other: 'DEV' }
+
+function seen(ms: number | null | undefined, now: number): string {
+  if (!ms) return 'last seen unknown'
+  const m = Math.max(0, Math.round((now - ms) / 60000))
+  return m < 1 ? 'seen just now' : m < 60 ? `seen ${m} min ago` : m < 2880 ? `seen ${Math.round(m / 60)} h ago` : `seen ${Math.round(m / 1440)} days ago`
+}
+
 /**
  * One computer in the fleet. `action` is the slot for opening a remote desktop on it; until that is built (its
  * own, security-reviewed piece of work) the slot holds a disabled "Coming next" button, so wiring it later changes
  * no layout.
  */
-export function FleetTile({ d, action }: { d: MeshDevice; action?: ReactNode }) {
+export function FleetTile({ d, action, now }: { d: MeshDevice; action?: ReactNode; now?: number }) {
   return (
     <li className={pg.fl} data-online={d.online} aria-label={`${d.name}, ${d.online ? 'online' : 'offline'}`}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <span className={s.hdot} data-tone={d.online ? 'good' : 'unknown'} aria-hidden />
-        <b>{d.name}</b>
+        <b style={{ flex: 1 }}>{d.name}</b>
+        <span className={pg.osTag} data-os={d.osFamily ?? 'other'} aria-hidden>{OS_GLYPH[d.osFamily ?? 'other']}</span>
       </div>
       <small>{d.os ?? 'unknown OS'} · {d.online ? 'online' : 'offline'}</small>
+      {!d.online && now !== undefined && <small>{seen(d.lastSeen, now)}</small>}
       {d.group && <small>{d.group}</small>}
       <div style={{ marginTop: 'auto' }}>
         {action ?? <button type="button" className={s.btn} disabled aria-disabled="true" style={{ width: '100%' }} title="Remote desktop is coming next">Remote desktop · Coming next</button>}
@@ -479,28 +499,51 @@ export function FleetTile({ d, action }: { d: MeshDevice; action?: ReactNode }) 
 }
 
 export function MeshView({ v }: { v: MeshVisual }) {
-  if (v.connected && v.devices?.length) {
-    const groups = [...new Set(v.devices.map(d => d.group ?? 'Devices'))]
+  const [r, setR] = useState<MeshFleetReading | null>(null)
+  const [busy, setBusy] = useState(false)
+  const read = useCallback(async () => {
+    const x = await apiJson<{ data: MeshFleetReading }>('/api/plugins/meshcentral/devices')
+    if (x.ok && x.body?.data) setR(x.body.data)
+  }, [])
+  useEffect(() => { void read(); const t = setInterval(() => void read(), 30_000); return () => clearInterval(t) }, [read])
+  const retest = async () => {
+    setBusy(true)
+    await apiJson('/api/plugins/meshcentral/test', 'POST', {})
+    await read()
+    setBusy(false)
+  }
+  if (!r) return <section className={pg.ghost} aria-label="MeshCentral"><h2>MeshCentral</h2><p style={{ margin: 0 }} role="status">Reading your machines...</p></section>
+  if (r.ok && r.devices) {
+    const groups = [...new Set(r.devices.map(d => d.group ?? 'Devices'))]
+    const online = r.devices.filter(d => d.online).length
     return (
       <>
+        <p className={s.note} style={{ color: 'var(--text-muted)', margin: '0 0 8px' }}>
+          {online} of {r.devices.length} machines online - read {new Date(r.at).toLocaleTimeString()}, refreshed every 30 seconds
+        </p>
+        {r.devices.length === 0 && <section className={pg.ghost}><h2>No machines yet</h2><p style={{ margin: 0 }}>Connected to MeshCentral, but no machine has installed its agent. Add one from MeshCentral's Add Agent page.</p></section>}
         {groups.map(g => {
-          const list = v.devices!.filter(d => (d.group ?? 'Devices') === g)
+          const list = r.devices!.filter(d => (d.group ?? 'Devices') === g)
           return (
             <Panel key={g} title={g} sub={`${list.filter(d => d.online).length} OF ${list.length} ONLINE`}>
-              <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} />)}</ul>
+              <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} now={r.at} />)}</ul>
             </Panel>
           )
         })}
       </>
     )
   }
+  const p = r.problem
   return (
-    <section className={pg.ghost} aria-label="MeshCentral">
-      <h2>MeshCentral is kept up to date here</h2>
-      <p style={{ margin: 0 }}>
-        This plug-in keeps MeshCentral updated from the Updates page. It does not list your devices.
-      </p>
+    <section className={pg.ghost} aria-label="MeshCentral" role="status">
+      <h2>{p?.id === 'not-connected' ? 'Connect MeshCentral' : 'MeshCentral needs attention'}</h2>
+      <p style={{ margin: 0 }}>{p?.message ?? 'MeshCentral could not be read.'}</p>
       {v.publicUrl && <p className={s.note} style={{ color: 'var(--text-muted)' }}>MeshCentral: <a href={v.publicUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--hx-accent)' }}>{v.publicUrl}</a></p>}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+        {p?.fixes.map(f => f.id === 'retest'
+          ? <button key={f.id} type="button" className={s.btn} disabled={busy} onClick={() => void retest()}>{busy ? 'Testing...' : f.label}</button>
+          : <span key={f.id} className={s.btn}><PluginSettingsLink id="meshcentral">{f.label}</PluginSettingsLink></span>)}
+      </div>
     </section>
   )
 }

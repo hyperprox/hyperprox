@@ -29,7 +29,7 @@ function Icon({ kind }: { kind: FileRow['kind'] }) {
     : <svg {...common} style={{ color: 'var(--text-dim)' }}><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" strokeLinejoin="round" /></svg>
 }
 
-export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, incoming, onIncomingTaken, onView }: {
+export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, incoming, onIncomingTaken, onView, onEdit }: {
   hostId: string; hostName: string; initialPath?: string; onPath: (p: string) => void; onClose: () => void
   /** Files dropped on the terminal: held until the person has seen where they will go. */
   incoming?: { id: number; picked: Promise<Picked[]>; dir?: string } | null
@@ -37,6 +37,8 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
   onIncomingTaken?: () => void
   /** Show a file in the Deck's viewer (photos, documents, text, media). Without it, opening a file downloads it. */
   onView?: (path: string, name: string, size: number) => void
+  /** Edit a text file in the Deck's editor (right-click > Edit). Without it the menu has no Edit. */
+  onEdit?: (path: string, name: string, size: number) => void
 }) {
   const [overFolder, setOverFolder] = useState<string | null>(null)
   const [pending, setPending] = useState<{ picked: Picked[]; dir: string; shellDir: boolean } | null>(null)
@@ -47,6 +49,14 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
   const [notice, setNotice] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const [sel, setSel] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null)
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    window.addEventListener('click', close); window.addEventListener('keydown', esc); window.addEventListener('blur', close)
+    return () => { window.removeEventListener('click', close); window.removeEventListener('keydown', esc); window.removeEventListener('blur', close) }
+  }, [menu])
   const [renaming, setRenaming] = useState<{ name: string; text: string } | null>(null)
   const [making, setMaking] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -305,6 +315,7 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
         )}
         {rows.map(r => (
           <div key={r.name} data-row role="listitem" className="group relative flex items-center"
+            onContextMenu={e => { e.preventDefault(); setSel(r.name); setMenu({ name: r.name, x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 190) }) }}
             draggable={r.kind === 'file'}
             onDragStart={e => { if (r.kind === 'file') e.dataTransfer.setData('DownloadURL', `application/octet-stream:${r.name}:${window.location.origin}${downloadUrl(hostId, joinPath(here, r.name))}`) }}
             onDragOver={e => { if (r.kind === 'dir' && e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); setOverFolder(r.name) } }}
@@ -365,6 +376,22 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
           ))}
         </div>
       )}
+
+      {menu && (() => {
+        const r = rows.find(x => x.name === menu.name)
+        if (!r) return null
+        const item = 'block w-full px-3 py-1.5 text-left hover:bg-[var(--surface-hi)] focus-visible:bg-[var(--surface-hi)] focus-visible:outline-none'
+        return (
+          <div role="menu" aria-label={`Actions for ${r.name}`} className="fixed z-[70] w-44 overflow-hidden rounded-md border py-1 text-[12.5px] shadow-xl"
+            style={{ left: menu.x, top: menu.y, borderColor: 'var(--border-strong)', background: 'var(--surface-raised, var(--surface))', color: 'var(--text-soft)' }}>
+            <button role="menuitem" className={item} onClick={() => open(r)}>{r.kind === 'dir' ? 'Open folder' : canView(r) ? 'Open' : 'Download'}</button>
+            {r.kind === 'file' && onEdit && <button role="menuitem" className={item} onClick={() => onEdit(joinPath(here, r.name), r.name, r.size)}>Edit</button>}
+            {r.kind === 'file' && <button role="menuitem" className={item} onClick={() => window.location.assign(downloadUrl(hostId, joinPath(here, r.name)))}>Download</button>}
+            <button role="menuitem" className={item} onClick={() => setRenaming({ name: r.name, text: r.name })}>Rename</button>
+            <button role="menuitem" className={item} style={{ color: 'var(--crit)' }} onClick={() => void doDelete(r)}>Delete</button>
+          </div>
+        )
+      })()}
 
       {dragging && (
         // A frame, not a veil: the folder rows stay visible so a drop can aim at one.

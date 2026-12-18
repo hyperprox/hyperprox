@@ -8,6 +8,8 @@ export interface DockItem {
   name: string
   size: number
   maxMB: number
+  /** 'edit': the editor is shown (hpx-edit, Files > Edit); absent: the viewer. */
+  mode?: 'edit'
 }
 
 export interface DockState { items: DockItem[]; index: number }
@@ -18,7 +20,7 @@ export const DOCK_DEFAULT = 560
 
 /** A new file replaces what the panel shows; the one before stays in the history. The same file again moves to the top. */
 export function pushDock(s: DockState | null, item: DockItem, max = DOCK_HISTORY): DockState {
-  const rest = (s?.items ?? []).filter(x => !(x.hostId === item.hostId && x.path === item.path))
+  const rest = (s?.items ?? []).filter(x => !(x.hostId === item.hostId && x.path === item.path && x.mode === item.mode))
   const items = [...rest, item].slice(-max)
   return { items, index: items.length - 1 }
 }
@@ -43,6 +45,6 @@ export const TYPED_WINDOW_MS = 5000
  * it cannot show, too big to show, a program or script, hpx-get, or a request the person did not just make) is a card
  * that asks first; nothing is ever saved to the computer without that click.
  */
-export function offerRoute(d: { canOpen: boolean; risky: boolean }, action: 'open' | 'save', phone: boolean, sinceEnterMs = 0): 'dock' | 'card' {
-  return !phone && action === 'open' && d.canOpen && !d.risky && sinceEnterMs >= 0 && sinceEnterMs <= TYPED_WINDOW_MS ? 'dock' : 'card'
+export function offerRoute(d: { canOpen: boolean; risky: boolean }, action: 'open' | 'save' | 'edit', phone: boolean, sinceEnterMs = 0): 'dock' | 'card' {
+  return !phone && (action === 'open' || action === 'edit') && d.canOpen && !d.risky && sinceEnterMs >= 0 && sinceEnterMs <= TYPED_WINDOW_MS ? 'dock' : 'card'
 }

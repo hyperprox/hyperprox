@@ -21,6 +21,12 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Edit files in the Deck
+### New
+- **Edit a file on a host without leaving the terminal.** Type `hpx-edit file`, right-click a file in Files and choose Edit, or press Edit when viewing a text file. It opens in an editor in the side panel with colours for the language, line numbers and search, and Ctrl+S saves it back.
+- **Saving is careful.** The file is replaced in one step, never left half-written, and keeps its permissions, owner, line endings and character set. If someone changed the file after you opened it, the Deck tells you and lets you reload, see the differences, or overwrite.
+    - Technical: `GET/POST /api/terminal/sftp/:id/edit`; temp file + rename in the same folder, mode and owner restored, size, mtime and checksum compared before the swap. The helper script is version 3 and installs `hpx-edit` beside `hpx-open`. The editor is CodeMirror 6, bundled.
+
 ## 2026-12-16 — Docs sites
 ### New
 - **A Docs site recipe.** The New website wizard can make a documentation site: Starlight with search that runs from the site itself, a home page of feature tiles and a first guide with numbered steps and screenshots. It uses the HyperProx look (navy, teal, Barlow and IBM Plex Mono, all copied into the site) or Starlight's plain one, and the container builds it, so nothing is needed on your own machine.

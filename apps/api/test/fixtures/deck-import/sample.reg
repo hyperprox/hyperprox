@@ -1,0 +1,53 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions]
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\Default%20Settings]
+"HostName"=""
+"Protocol"="ssh"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\web01]
+"HostName"="10.20.0.11"
+"PortNumber"=dword:00000016
+"UserName"="deploy"
+"Protocol"="ssh"
+"LineCodePage"="UTF-8"
+"PublicKeyFile"="C:\\Users\\someone\\keys\\web01.ppk"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\Prod%2FDatabases%2Fdb-primary]
+"HostName"="postgres@10.20.0.21"
+"PortNumber"=dword:00000aaa
+"Protocol"="ssh"
+"LineCodePage"="ISO-8859-1:1998 (Latin-1, West Europe)"
+"Colour0"=hex:bb,bb,bb,00,00,00,00,00,\
+  00,00
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\Legacy%5Cold%20box]
+"HostName"="10.20.0.31"
+"PortNumber"=dword:00000016
+"Protocol"="ssh"
+"LineCodePage"="Win1251 (Cyrillic)"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\switch%20console]
+"HostName"="10.20.0.41"
+"PortNumber"=dword:00000017
+"Protocol"="telnet"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\cp%20box]
+"HostName"="10.20.0.51"
+"Protocol"="ssh"
+"LineCodePage"="CP1252"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\odd%20box]
+"HostName"="10.20.0.52"
+"Protocol"="ssh"
+"LineCodePage"="Mystery-42"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\font%20box]
+"HostName"="10.20.0.53"
+"Protocol"="ssh"
+"LineCodePage"="Use font encoding"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\empty]
+"HostName"=""
+"Protocol"="ssh"

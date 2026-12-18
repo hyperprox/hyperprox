@@ -147,8 +147,8 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   ['PUT',    /^\/api\/terminal\/session-meta$/],
   ['PUT',    /^\/api\/terminal\/snippets$/],
   // Files on a host (routes/terminal-sftp.ts): the same saved login as the terminal. Delete asks for an in-page confirmation.
-  ['POST',   /^\/api\/terminal\/sftp\/[^/]+\/(upload|mkdir|rename|delete|offer|helper|helper-choice)$/],
-  // offer: hpx-open's one-time request to send a file to the screen; helper: installs hpx-open/hpx-get where the login's
+  ['POST',   /^\/api\/terminal\/sftp\/[^/]+\/(upload|mkdir|rename|delete|offer|helper|helper-choice|edit)$/],
+  // edit: a text file saved back (temp file + rename; audited). offer: hpx-open's one-time request to send a file to the screen; helper: installs hpx-open/hpx-get where the login's
   // shells find them; helper-choice: the answer to "Enable hpx-open on this host?".
   ['DELETE', /^\/api\/terminal\/layouts\/[^/]+$/],
 ]
@@ -602,6 +602,8 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'GET' || m === 'HEAD') {
     // Interactive shells on guests and nodes.
     if (p === '/ws/terminal' || p.startsWith('/ws/terminal/')) return 'operator'
+    // A machine's screen (MeshCentral desktop relay): as sensitive as a shell.
+    if (p === '/ws/desktop' || p.startsWith('/ws/desktop/')) return 'operator'
     // Reading a host's files is as sensitive as a shell on it.
     if (p.startsWith('/api/terminal/sftp/')) return 'operator'
     // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.

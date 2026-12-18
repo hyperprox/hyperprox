@@ -20,7 +20,7 @@ import {
 import { remoteDeckClusters, forgetDeckList } from '../lib/clusters/deck'
 import { PLUGINS }    from '../plugins'
 import { getSettings } from '../lib/plugin-host'
-import { ipFromLxcNet, isHostAddress, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
+import { ipFromLxcNet, macsFromConfig, isHostAddress, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { verifyForPane, trustVerdict, hostKeyCheckDeps, HostKeyCheckRefusal } from '../lib/terminal-hostkey'
 import { auditOrThrow } from '../lib/audit'
 import { isTokenContext } from '../lib/auth'
@@ -47,6 +47,8 @@ export interface TerminalHost {
   /** False for an appliance CLI, where probing for tmux wastes a round trip. */
   tmux?:   boolean
   hint?:   string
+  /** The guest's network-card MAC addresses (upper case), when its config was read. */
+  macs?:   string[]
 }
 
 const LAYOUT_OWNED = 'u:'
@@ -80,11 +82,15 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       const hosts = await Promise.all(guests.map(async (g): Promise<TerminalHost> => {
         const id = machineId(g)
         let ip: string | null = null
+        let macs: string[] = []
 
-        if (g.type === 'lxc' && g.status === 'running') {
+        // The config also gives the network cards' MAC addresses, which is how the Deck finds a guest's MeshCentral
+        // desktop when the names differ.
+        if ((g.type === 'lxc' && g.status === 'running') || g.type === 'qemu') {
           try {
-            const config = await pve.getVMConfig(g.node, Number(g.vmid), 'lxc')
-            ip = ipFromLxcNet(config as Record<string, any>)
+            const config = await pve.getVMConfig(g.node, Number(g.vmid), g.type)
+            if (g.type === 'lxc') ip = ipFromLxcNet(config as Record<string, any>)
+            macs = macsFromConfig(config as Record<string, any>)
           } catch { /* unreadable config is not fatal — the UI will ask */ }
         }
 
@@ -100,6 +106,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
           type:   g.type,
           status: g.status,
           ip,
+          ...(macs.length ? { macs } : {}),
           hasCredential: credIds.has(credentialId(id)) || shared,
           source: 'cluster',
         }
@@ -432,7 +439,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot change host settings.' })
     try {
       const settings = normaliseHostSettings(req.body, id)
-      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), username: settings.username, port: settings.port, keyFrom: settings.keyFrom, jump: settings.jump, fileOffers: settings.fileOffers, unknownFiles: settings.unknownFiles, viewMaxMB: settings.viewMaxMB, charset: settings.charset, ...startupFingerprint(settings.startup) })
+      await auditOrThrow('deck.host_settings.set', `host:${id}`, { ...auditBy(req.session ? actorOf(req) : null), username: settings.username, port: settings.port, keyFrom: settings.keyFrom, jump: settings.jump, fileOffers: settings.fileOffers, unknownFiles: settings.unknownFiles, viewMaxMB: settings.viewMaxMB, charset: settings.charset, desktop: settings.desktop, ...startupFingerprint(settings.startup) })
       await saveHostSettings(id, settings)
       closeAllSftp()
       return { success: true, data: settings }
