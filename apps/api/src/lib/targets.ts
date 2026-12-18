@@ -44,7 +44,7 @@ export function readTargets(file: string, dir = targetsDir()): any[] {
   } catch { return [] }
 }
 
-function writeTargets(file: string, targets: any[], dir: string): void {
+export function writeTargets(file: string, targets: any[], dir: string): void {
   fs.mkdirSync(dir, { recursive: true })
   const p = path.join(dir, file)
   fs.writeFileSync(`${p}.tmp`, JSON.stringify(targets, null, 2))

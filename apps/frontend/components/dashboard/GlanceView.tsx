@@ -5,11 +5,12 @@
 // remote cluster's (components/clusters/RemoteDashboard.tsx) both draw it.
 
 import { summarizeStorage, serviceState, formatBinaryPair, type ServiceState } from '@/components/dashboard/summaries'
-import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, ReadStamp, type AcceptedRow, useNodeHistory, useNow, useScoped, glance as gl } from '@/components/dashboard/Glance'
-import { clusterHealth, liveEvents, storageRows } from '@/lib/dashboard-glance'
+import { Verdict, Dial, NodesPanel, StorageRings, HappeningPanel, NoticeList, type NoticeFix, ReadStamp, type AcceptedRow, useNodeHistory, useNow, useScoped, glance as gl } from '@/components/dashboard/Glance'
+import { clusterHealth, liveEvents, liveNotices, storageRows } from '@/lib/dashboard-glance'
+import { apiJson } from '@/lib/api'
 import { storageCode, STORAGE_WARN_PCT } from '@/lib/storage-accept'
 import { buildAttention } from '@/components/dashboard/attention'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Panel as KitPanel } from '@/components/visual/kit'
 import type { Accepted } from '@/lib/accepted-warnings'
 import type { GPUInfoFull } from '@/components/dashboard/GpuCard'
@@ -61,6 +62,8 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
   const items = buildAttention(attentionInputOf(fast, slow, alerts, accepted))
   const rows = storageRows(fast.storage, accepted)
   const events = liveEvents(items).map(e => (e.href ? { ...e, href: to(e.href) } : e))
+  const notices = liveNotices(items)
+  const fix = useScrapeFixes(acceptor ? notices.map(n => n.node).join(',') : '')
   const health = clusterHealth({ nodesOnline: online, nodesTotal: fast.nodes.length, quorate: quorum ? !!quorum.quorate : null,
     cpuPct: fast.cluster.cpu_pct, memPct: fast.cluster.mem_pct, storagePct: stor.total > 0 ? stor.fullest?.pct ?? stor.pct : null, fullest: stor.total > 0 ? stor.fullest : null,
     storages: rows.map(r => ({ name: r.name, pct: r.pct, accepted: r.accepted })), acceptedOther: items.filter(x => x.accepted).length, events })
@@ -98,8 +101,43 @@ export function Glance({ fast, slow, clusterLabel, lastSync, alerts, alertsDown,
         <StorageRings rows={rows} onUnaccept={acceptor ? n => void acceptor.unaccept(storageCode(n)) : undefined} at={lastSync?.getTime() ?? null} now={now} />
         <HappeningPanel events={events} acceptedRows={acceptedRows} open={acceptedOpen} onOpen={setAcceptedOpen}
           controls={acceptor ? { accept: c => void acceptor.accept(c), unaccept: c => void acceptor.unaccept(c), busy: acceptor.busy } : undefined} now={now} loading={alerts === null && !alertsDown}
-          note={alertsDown ? 'Alerts could not be read: Prometheus is not answering.' : null} />
+          note={alertsDown ? 'Alerts could not be read: Prometheus is not answering.' : null}
+          notices={<NoticeList notices={notices} fixFor={fix.fixFor} onFix={acceptor ? fix.run : undefined} busy={fix.busy} result={fix.result} />} />
       </div>
     </div>
   )
+}
+
+/**
+ * Why each node's live stats cannot be read, and its fixes (admin only: the API refuses others, who then see the
+ * notice without buttons). Asked only while there is a notice. `install-exporter` runs the setup checklist's
+ * node-health step; `use-address` points the metrics list at the first address whose exporter answers.
+ */
+function useScrapeFixes(nodesKey: string) {
+  const [issues, setIssues] = useState<Record<string, NoticeFix>>({})
+  const [busy, setBusy] = useState<string | null>(null)
+  const [result, setResult] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (!nodesKey) { setIssues({}); return }
+    let alive = true
+    apiJson<{ data: Array<{ node: string } & NoticeFix> }>('/api/setup-checklist/node-scrapes').then(r => {
+      if (!alive || !r.ok || !Array.isArray(r.body?.data)) return
+      setIssues(Object.fromEntries(r.body!.data.map(i => [i.node, { words: i.words, error: i.error, fixes: i.fixes }])))
+    })
+    return () => { alive = false }
+  }, [nodesKey, tick])
+  const run = async (node: string, what: NoticeFix['fixes'][number]) => {
+    setBusy(`${node}:${what}`); setResult(null)
+    const r = what === 'use-address'
+      ? await apiJson<{ data: { address: string } }>(`/api/setup-checklist/node-scrapes/${encodeURIComponent(node)}/use-address`, 'POST', {})
+      : await apiJson('/api/setup-checklist/node-health/run', 'POST', {})
+    setBusy(null)
+    if (!r.ok) { setResult(r.error ?? 'That did not work.'); return }
+    setResult(what === 'use-address'
+      ? `${node} is now read at ${(r.body as { data?: { address?: string } } | null)?.data?.address ?? 'a new address'}. The notice clears within a few minutes, once the next scrapes answer.`
+      : 'Installing the exporter (Settings, Setup checklist shows its progress). The notice clears once the node answers.')
+    setTick(t => t + 1)
+  }
+  return { fixFor: (node: string) => issues[node], run, busy, result }
 }

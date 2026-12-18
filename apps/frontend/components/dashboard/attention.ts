@@ -3,7 +3,8 @@
 import { isDeliberatelyStopped, cephHealthWord } from './summaries'
 import { alertCode, fullAlertCode, storageCode, storageAccepted } from '../../lib/storage-accept'
 
-export type AttnTone = 'ok' | 'warn' | 'bad' | 'off'
+/** `note`: worth knowing, never a problem or warning (it does not count toward the verdict), e.g. a node whose live stats cannot be read. */
+export type AttnTone = 'ok' | 'warn' | 'bad' | 'off' | 'note'
 export interface AttnItem {
   key: string; title: string; detail?: string; meta?: string; tone: AttnTone
   /** Where to deal with it: every problem on the list links to the page that fixes it. */
@@ -14,6 +15,8 @@ export interface AttnItem {
   code?: string
   /** When it started, as an ISO time, for an alert that carries one. */
   at?: string
+  /** The node an alert is about, when it is about one. */
+  node?: string
 }
 
 export interface AttnInput {
@@ -55,7 +58,7 @@ export function buildAttention(i: AttnInput): AttnItem[] {
     if (cephChecks && /^CephHealth(Warning|Error)$/.test(a.name)) continue
     out.push({
       key: `alert-${a.name}-${a.node ?? ''}-${a.firedAt ?? ''}`, title: a.summary || a.name, detail: a.description || undefined,
-      tone: acc ? 'off' : a.severity === 'critical' ? 'bad' : 'warn', at: a.firedAt || undefined, code, accepted: !!acc,
+      tone: acc ? 'off' : a.severity === 'critical' ? 'bad' : a.severity === 'info' ? 'note' : 'warn', at: a.firedAt || undefined, node: a.node || undefined, code, accepted: !!acc,
       href: a.node ? '/infrastructure' : '/monitoring', hrefLabel: a.node ? 'Open Infrastructure' : 'Open Monitoring',
       meta: [a.node, a.severity, a.firedAt && `since ${new Date(a.firedAt).toLocaleString()}`].filter(Boolean).join(' · '),
     })

@@ -18,6 +18,10 @@ import { currentContext, reconfirmedWithin, dropReconfirm } from '../lib/auth'
 import { igpuAccess, IgpuRefusal } from '../lib/igpu-access'
 import { codeForStatus, sendFailure, sendRefusal } from '../lib/failure'
 import { contextActor } from '../lib/http/request-actor'
+import { scrapeIssues, promTargets, useAnsweringAddressAudited, exporterAnswers, ScrapeRefusal } from '../lib/node-scrape'
+import { livePve } from '../lib/pve-env'
+import { prometheusBase } from '../lib/service-health'
+import { auditOrThrow } from '../lib/audit'
 
 export function buildSetupChecklistRoutes(deps?: () => ChecklistDeps): FastifyPluginAsync {
   const d = deps ?? productionChecklistDeps
@@ -80,6 +84,42 @@ export function buildSetupChecklistRoutes(deps?: () => ChecklistDeps): FastifyPl
         catch (e) { return igpu(reply, e) }
       })
     }
+
+    // Nodes Proxmox reports online whose live stats (node_exporter) cannot be read, with the reason and the fixes.
+    fastify.get('/node-scrapes', async (_req, reply) => {
+      try {
+        const pve = livePve()
+        const [targets, nodes] = await Promise.all([promTargets(), pve.getNodes()])
+        return reply.send({ success: true, data: scrapeIssues(targets, nodes as any) })
+      } catch (e) { return fail(reply, e) }
+    })
+
+    // Point the metrics list at the first of the node's addresses whose exporter answers: LAN, then tailnet, then others.
+    fastify.post<{ Params: { node: string } }>('/node-scrapes/:node/use-address', async (req, reply) => {
+      const node = String(req.params.node ?? '')
+      if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(node)) return sendRefusal(reply, 400, codeForStatus(400), 'That is not a node name.')
+      try {
+        const pve = livePve()
+        const known = ((await pve.getNodes()) as any[]).some(n => n?.node === node)
+        if (!known) return sendRefusal(reply, 404, codeForStatus(404), `Proxmox has no node called ${node}.`)
+        const r = await useAnsweringAddressAudited(node, {
+          async addresses(n) {
+            const out: string[] = []
+            const status = await pve.fetchNode<any[]>('/cluster/status').catch(() => [] as any[])
+            for (const row of status ?? []) if (row?.type === 'node' && row.name === n && row.ip) out.push(String(row.ip))
+            const nets = await pve.fetchNode<any[]>(`/nodes/${encodeURIComponent(n)}/network`).catch(() => [] as any[])
+            for (const i of nets ?? []) for (const a of [i?.address, i?.address6, i?.cidr]) if (a) out.push(String(a))
+            return out
+          },
+          answers: a => exporterAnswers(a),
+          async reload() { try { await fetch(`${prometheusBase()}/-/reload`, { method: 'POST', signal: AbortSignal.timeout(10_000) }) } catch { /* not running */ } },
+        }, (action, details) => auditOrThrow(action, `node:${node}`, details), contextActor().email)
+        return reply.send({ success: true, data: r })
+      } catch (e: any) {
+        if (e instanceof ScrapeRefusal) return sendRefusal(reply, e.status, codeForStatus(e.status), e.message)
+        return fail(reply, e)
+      }
+    })
 
     fastify.get<{ Params: { id: string } }>('/jobs/:id', async (req, reply) => {
       const job = getJob(req.params.id)

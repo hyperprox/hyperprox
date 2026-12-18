@@ -677,6 +677,11 @@ export default function DashboardView() {
         }
         if (msg.type === 'slow') {
           setSlowAt(new Date())
+          // The storage list arrives on the slow feed every 15 s; without this the card kept the first page load's
+          // list for good, and a first read that came back empty left "No storage in use yet." on screen.
+          if (Array.isArray(msg.payload?.storage) && (msg.payload.storage.length > 0 || msg.payload.stale !== true)) {
+            setFast(prev => (prev ? { ...prev, storage: msg.payload.storage } : prev))
+          }
           setSlow(prev => ({
             ...msg.payload,
             services: {

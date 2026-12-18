@@ -99,31 +99,147 @@ tests:
         alertname: FanStuckAtMax
         exp_alerts: []
 
-  # A target down: an exporter yes, a node no (NodeDown has it), the plug-in scrape no (it is down while locked).
+  # The only pve target down: Proxmox's status feed is down (critical), not a "blind chart" warning. A node's exporter
+  # down while Proxmox says the node is online is a notice, not "down".
   - interval: 1m
     input_series:
       - series: 'up{job="pve",instance="x",node="n1"}'
         values: '0x10'
       - series: 'up{job="node",instance="y",node="n2"}'
         values: '0x10'
+      - series: 'pve_up{job="pve",instance="x",id="node/n2"}'
+        values: '1x10'
       - series: 'up{job="hyperprox-plugins",instance="z"}'
         values: '0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ProxmoxStatusFeedDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ProxmoxStatusFeedDown
+        exp_alerts:
+          - exp_labels: { severity: critical, scope: cluster }
+            exp_annotations:
+              summary: "Proxmox status feed down"
+              description: "Prometheus has not been able to read Proxmox's cluster status (job pve) for 3 minutes."
+              title: "Proxmox status feed down"
+              plain: "HyperProx cannot read Proxmox's own status, so it can only tell a server is down from it not answering."
+      - eval_time: 7m
+        alertname: MonitoringTargetDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: NodeDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: NodeStatsUnreadable
+        exp_alerts:
+          - exp_labels: { severity: info, job: node, instance: y, node: n2 }
+            exp_annotations:
+              summary: "HyperProx can't read live stats from n2"
+              description: "node_exporter on y has not answered for 5 minutes, while Proxmox reports n2 online."
+              title: "Live stats unavailable"
+              plain: "The server is up, but HyperProx cannot read its live stats: its monitoring is not installed, or HyperProx is using an address it cannot reach."
+
+  # One pve target down while another still answers: a warning for that target, and the feed is not down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="pve",instance="a",node="n1"}'
+        values: '0x10'
+      - series: 'up{job="pve",instance="b",node="n2"}'
+        values: '1x10'
     alert_rule_test:
       - eval_time: 7m
         alertname: MonitoringTargetDown
         exp_alerts:
-          - exp_labels: { severity: warning, job: pve, instance: x, node: n1 }
+          - exp_labels: { severity: warning, job: pve, instance: a, node: n1 }
             exp_annotations:
-              summary: "pve target x is down"
-              description: "Prometheus has not been able to scrape pve on x for 5 minutes."
+              summary: "pve target a is down"
+              description: "Prometheus has not been able to scrape pve on a for 5 minutes."
               title: "Monitoring cannot collect pve data"
               plain: "Prometheus cannot read the pve metrics, so their charts and alerts are blind."
       - eval_time: 7m
+        alertname: ProxmoxStatusFeedDown
+        exp_alerts: []
+
+  # No Proxmox status for n5 at all (pve reports only n6) and its scrape down: NodeDown after 2 minutes, from the
+  # scrape, never the softer notice.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node",instance="v",node="n5"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",instance="a",id="node/n6"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NodeDown
+        exp_alerts: []
+      - eval_time: 3m
         alertname: NodeDown
         exp_alerts:
-          - exp_labels: { severity: critical, job: node, instance: y, node: n2 }
+          - exp_labels: { severity: critical, source: scrape, node: n5 }
             exp_annotations:
-              summary: "Node n2 is down"
-              description: "node_exporter on y has been unreachable for more than 1 minute."
-              title: "Server not reporting"
-              plain: "HyperProx cannot read this server. It is off, or its monitoring (node_exporter) has stopped."
+              summary: "Node n5 is down"
+              description: "n5 has not answered for 2 minutes and no Proxmox status for it is available."
+              title: "Server down"
+              plain: "This server has not answered for 2 minutes and Proxmox's status for it cannot be read: it may be off."
+      - eval_time: 7m
+        alertname: NodeStatsUnreadable
+        exp_alerts: []
+
+  # A remote cluster has no pve target: its node's scrape decides, keyed by (hpx_cluster, node). Home's node of the
+  # same name, which Proxmox reports online, is only a notice, and never stands in for the remote one.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node",instance="r:9100",node="srv@c0123456789",hpx_cluster="c0123456789",hpx_node="srv"}'
+        values: '0x10'
+      - series: 'up{job="node",instance="h:9100",node="srv"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",instance="a",id="node/srv"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: NodeDown
+        exp_alerts:
+          - exp_labels: { severity: critical, source: scrape, hpx_cluster: c0123456789, node: "srv@c0123456789" }
+            exp_annotations:
+              summary: "Node srv@c0123456789 is down"
+              description: "srv@c0123456789 has not answered for 2 minutes and no Proxmox status for it is available."
+              title: "Server down"
+              plain: "This server has not answered for 2 minutes and Proxmox's status for it cannot be read: it may be off."
+      - eval_time: 7m
+        alertname: NodeStatsUnreadable
+        exp_alerts:
+          - exp_labels: { severity: info, job: node, instance: "h:9100", node: srv }
+            exp_annotations:
+              summary: "HyperProx can't read live stats from srv"
+              description: "node_exporter on h:9100 has not answered for 5 minutes, while Proxmox reports srv online."
+              title: "Live stats unavailable"
+              plain: "The server is up, but HyperProx cannot read its live stats: its monitoring is not installed, or HyperProx is using an address it cannot reach."
+
+  # Proxmox says the node is offline: NodeDown, from Proxmox's status, and no softer notice beside it.
+  # Two pve targets both report node/n3; one of them saying online would be enough to keep it up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node",instance="w",node="n3"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",instance="a",id="node/n3"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",instance="b",id="node/n3"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",instance="a",id="node/n4"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",instance="b",id="node/n4"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: NodeDown
+        exp_alerts:
+          - exp_labels: { severity: critical, source: proxmox, node: n3 }
+            exp_annotations:
+              summary: "Node n3 is down"
+              description: "Proxmox has reported n3 offline for more than 1 minute."
+              title: "Server down"
+              plain: "Proxmox reports this server offline: it is off, or it has dropped out of the cluster."
+      - eval_time: 7m
+        alertname: NodeStatsUnreadable
+        exp_alerts: []
