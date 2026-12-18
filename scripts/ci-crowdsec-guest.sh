@@ -10,9 +10,14 @@ systemctl enable --now nginx >/dev/null 2>&1
 code() { curl -s -o /dev/null -w '%{http_code}' "$@" http://127.0.0.1/ || true; }
 [[ "$(code)" == 200 ]] || { echo "nginx does not answer before the install" >&2; exit 1; }
 
-out="$(bash /root/hpx-crowdsec-install.sh 2>&1 || true)"
+# As the plug-in really runs it: under HyperProx's umask 077, with a 0600 keyring left by an earlier failed run.
+install -d -m 0755 /etc/apt/keyrings && install -m 0600 /dev/null /etc/apt/keyrings/crowdsec.gpg
+out="$(umask 077; bash /root/hpx-crowdsec-install.sh 2>&1 || true)"
 grep -v '^CSX1 password' <<<"$out" | grep '^CSX1 ' || true
 grep -qx 'CSX1 ok' <<<"$out" || { echo "install FAILED" >&2; exit 1; }
+for f in /etc/apt/keyrings/crowdsec.gpg /etc/apt/sources.list.d/crowdsec.list; do
+  [[ "$(stat -c %a "$f")" == 644 ]] || { echo "$f is $(stat -c %a "$f"), not 644: apt (as _apt) cannot read it" >&2; exit 1; }
+done
 rm -f /root/.hyperprox-lapi.yaml
 systemctl is-active --quiet crowdsec || { echo "crowdsec is not running" >&2; exit 1; }
 
