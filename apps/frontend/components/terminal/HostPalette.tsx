@@ -118,24 +118,33 @@ export function HostPalette({
                  boxShadow: `var(--shadow), 0 0 40px -18px ${ACCENT}` }}
         onKeyDown={onKeyDown}
       >
-        <div className="flex items-center gap-3 border-b px-4" style={{ height: 52, borderColor: 'var(--border-dim)' }}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--text-dimmer)" strokeWidth={1.6} className="flex-shrink-0">
-            <circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" strokeLinecap="round" />
-          </svg>
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder="Open a terminal — filter by name, id or address"
-            className="w-full bg-transparent text-[15px] outline-none"
-            style={{ color: 'var(--text)' }}
-          />
-          <span className="flex-shrink-0 font-mono text-[10px]" style={{ color: 'var(--text-faint)' }}>
-            {loading ? 'loading…' : `${flat.length} of ${hosts.length}`}
-          </span>
+        {/* The header and footer never shrink: in a column capped at 70vh a shrinking header squeezed the
+            search box to its text height and the overflow clip cut its focus ring off at the top edge.
+            The ring is drawn on the field (focus-within), inside the header's padding, so it is always whole. */}
+        <div className="flex-shrink-0 border-b p-3" style={{ borderColor: 'var(--border-dim)' }}>
+          <label
+            className="flex h-10 min-w-0 items-center gap-2.5 rounded-lg border px-3 focus-within:[outline:2px_solid_var(--accent)] focus-within:[outline-offset:2px]"
+            style={{ background: 'var(--ground-deep)', borderColor: 'var(--border)' }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--text-muted)" strokeWidth={1.6} className="flex-shrink-0" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" strokeLinecap="round" />
+            </svg>
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Open a terminal — filter by name, id or address"
+              aria-label="Open a terminal: filter by name, id or address"
+              className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--text-muted)] focus-visible:outline-none"
+              style={{ color: 'var(--text)' }}
+            />
+            <span className="flex-shrink-0 font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }} aria-live="polite">
+              {loading ? 'loading…' : `${flat.length} of ${hosts.length}`}
+            </span>
+          </label>
         </div>
 
-        <div ref={listRef} className="flex-1 overflow-y-auto px-2 py-2">
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
           {groups.map(([group, list]) => (
             <div key={group} className="mb-2">
               <div className="px-2 pb-1 pt-1 font-mono text-[10px] uppercase tracking-[0.18em]" style={{ color: 'var(--text-muted)' }}>
@@ -161,7 +170,12 @@ export function HostPalette({
                   const here    = idx
                   const isOpen  = openIds.has(host.id)
                   const running = host.status === 'running'
+                  const stopped = host.status === 'stopped'
                   const onCursor = here === cursor
+                  // Secondary text (address, id, key) meets WCAG AA on the panel; on the lit row it steps up a
+                  // notch, because the accent wash would pull the ordinary secondary colour below 4.5:1.
+                  const meta = onCursor ? 'var(--text-soft)' : 'var(--text-muted)'
+                  const state = running ? 'Running' : stopped ? 'Stopped' : 'Status unknown'
                   return (
                     <div
                       key={host.id}
@@ -176,15 +190,23 @@ export function HostPalette({
                         title={host.hint}
                         className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-1.5 text-left"
                       >
-                        <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
-                          style={{ background: running ? 'var(--good)' : 'var(--text-dimmer)', boxShadow: running ? '0 0 5px var(--good)' : 'none' }} />
-                        <span className="sr-only">{running ? 'running' : 'stopped'}</span>
-                        <span className="flex-1 truncate text-[14px]"
-                          style={{ color: onCursor || activeHostId === host.id ? ACCENT : running ? 'var(--text)' : 'var(--text-dim)' }}>
+                        <span title={state} className="h-2 w-2 flex-shrink-0 rounded-full"
+                          style={running ? { background: 'var(--good)', boxShadow: '0 0 5px var(--good)' }
+                               : stopped ? { border: '1.5px solid var(--text-muted)' }
+                               : { background: 'var(--text-dimmer)' }} />
+                        {!stopped && <span className="sr-only">{state}</span>}
+                        <span title={host.name} className="min-w-0 flex-1 truncate text-[14px]"
+                          style={{ color: onCursor || activeHostId === host.id ? ACCENT : running ? 'var(--text)' : 'var(--text-soft)' }}>
                           {host.name}
                         </span>
+                        {stopped && (
+                          <span title="This guest is stopped" className="flex-shrink-0 rounded px-1 font-mono text-[10px] uppercase tracking-[0.08em]"
+                            style={{ color: meta, border: '1px solid var(--border-strong)' }}>
+                            stopped
+                          </span>
+                        )}
                         {host.ip && host.source !== 'remote' && (
-                          <span className="flex-shrink-0 truncate font-mono text-[10px] tabular-nums" style={{ color: 'var(--text-dimmest)', maxWidth: 120 }}>
+                          <span title={host.ip} className="flex-shrink-0 truncate font-mono text-[11px] tabular-nums" style={{ color: meta, maxWidth: 120 }}>
                             {host.ip}
                           </span>
                         )}
@@ -198,13 +220,15 @@ export function HostPalette({
                           </span>
                         )}
                         {host.hasCredential && !isOpen && (
-                          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="var(--text-dimmer)" strokeWidth={1.6}
-                            className="flex-shrink-0" aria-label="login saved">
-                            <circle cx="6" cy="8" r="3" /><path d="M9 8h5M12 8v2.5" strokeLinecap="round" />
-                          </svg>
+                          <span role="img" aria-label="Saved login" title="Saved login" className="flex flex-shrink-0 items-center">
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke={meta} strokeWidth={1.6} aria-hidden="true">
+                              <circle cx="6" cy="8" r="3" /><path d="M9 8h5M12 8v2.5" strokeLinecap="round" />
+                            </svg>
+                          </span>
                         )}
-                        <span className="flex-shrink-0 font-mono text-[10px] tabular-nums" style={{ color: 'var(--text-faint)' }}>
-                          {host.source === 'cluster' || (host.source === 'remote' && host.vmid) ? host.vmid : host.source === 'remote' ? 'node' : 'ssh'}
+                        <span className="min-w-[2.25rem] flex-shrink-0 text-right font-mono text-[11px] tabular-nums" style={{ color: meta }}>
+                          {host.type === 'node' && !host.vmid ? 'node'
+                            : host.source === 'cluster' || (host.source === 'remote' && host.vmid) ? host.vmid : host.source === 'remote' ? 'node' : 'ssh'}
                         </span>
                       </button>
                       {host.source === 'manual' && (
@@ -233,11 +257,11 @@ export function HostPalette({
           )}
         </div>
 
-        <div className="flex items-center gap-3 border-t px-4 py-2" style={{ borderColor: 'var(--border-dim)', background: 'var(--ground)' }}>
-          <span className="font-mono text-[11px]" style={{ color: 'var(--text-dimmest)' }}>↑↓ move · ↵ open · esc close</span>
+        <div className="flex flex-shrink-0 items-center gap-3 border-t px-4 py-2" style={{ borderColor: 'var(--border-dim)', background: 'var(--ground)' }}>
+          <span className="min-w-0 truncate font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>↑↓ move · ↵ open · esc close</span>
           <button
             onClick={() => { onClose(); onAddManual() }}
-            className={`ml-auto ${styles.btn}`}
+            className={`ml-auto flex-shrink-0 whitespace-nowrap ${styles.btn}`}
           >
             + Add a host by hand
           </button>
