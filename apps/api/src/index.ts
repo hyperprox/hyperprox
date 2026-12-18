@@ -50,6 +50,7 @@ import { asusRoutes }           from './routes/asus'
 import { plexClearoutRoutes }   from './routes/plex-clearout'
 import { plexIdentityRoutes }   from './routes/plex-identity'
 import { jellyfinRoutes }       from './routes/jellyfin'
+import { meshcentralRoutes, meshcentralDesktopWs } from './routes/meshcentral'
 import { mikrotikRoutes }       from './routes/mikrotik'
 import { arrUpcomingRoutes }    from './routes/arr-upcoming'
 import { arrQueueRoutes }       from './routes/arr-queue'
@@ -269,6 +270,7 @@ async function main() {
   await server.register(plexClearoutRoutes,    { prefix: '/api/plugins/plex' })
   await server.register(plexIdentityRoutes,    { prefix: '/api/plugins/plex' })
   await server.register(jellyfinRoutes,        { prefix: '/api/plugins/jellyfin' })
+  await server.register(meshcentralRoutes,     { prefix: '/api/plugins/meshcentral' })
   await server.register(mikrotikRoutes,        { prefix: '/api/plugins/mikrotik' })
   await server.register(arrUpcomingRoutes,     { prefix: '/api/plugins/arrstack' })
   await server.register(arrQueueRoutes,        { prefix: '/api/plugins/arrstack' })
@@ -341,6 +343,7 @@ async function main() {
   await server.register(wsRoutes,             { prefix: '/ws' })
   // Terminal sockets live under /ws because nginx proxies upgrades only there.
   await server.register(terminalWsRoutes,         { prefix: '/ws/terminal' })
+  await server.register(meshcentralDesktopWs,     { prefix: '/ws/desktop' })
 
   // Without a keyholder: always start locked, and clear CLI session dirs a previous process left in
   // /dev/shm. With one (VAULT_KEYHOLDER_SOCKET, set by the hyperprox-api drop-in): carry on unlocked if

@@ -49,6 +49,16 @@ export function isHostAddress(a: string): boolean {
   return a.length <= 253 && a.split('.').every(l => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(l))
 }
 
+/** Every MAC address in a guest config's net<N> lines (LXC hwaddr=, VM model=MAC), upper case, de-duplicated. */
+export function macsFromConfig(config: Record<string, any>): string[] {
+  const out = new Set<string>()
+  for (const [k, v] of Object.entries(config ?? {})) {
+    if (!/^net\d+$/.test(k) || typeof v !== 'string') continue
+    for (const m of v.matchAll(/(?:^|,)(?:hwaddr|virtio|e1000e?|rtl8139|vmxnet3|ne2k_pci|i82551|i82557b|i82559er|pcnet)=([0-9a-f]{2}(?::[0-9a-f]{2}){5})/gi)) out.add(m[1].toUpperCase())
+  }
+  return [...out]
+}
+
 export function ipFromLxcNet(config: Record<string, any>): string | null {
   for (const [k, v] of Object.entries(config)) {
     if (!/^net\d+$/.test(k) || typeof v !== 'string') continue
