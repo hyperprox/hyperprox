@@ -39,6 +39,7 @@ import { userRoutes, joinRoutes }   from './routes/users'
 import { prefsRoutes }              from './routes/prefs'
 import { terminalRoutes }             from './routes/terminal'
 import { terminalSftpRoutes }         from './routes/terminal-sftp'
+import { terminalImportRoutes }       from './routes/terminal-import'
 import { pluginRoutes }           from './routes/plugins'
 import { PLUGINS }                from './plugins'
 import { loadLocalPlugins, registerLocalPlugins } from './lib/local-plugins'
@@ -258,6 +259,7 @@ async function main() {
   await server.register(clusterRoutes,    { prefix: '/api/clusters' })
   await server.register(terminalRoutes,           { prefix: '/api/terminal' })
   await server.register(terminalSftpRoutes,       { prefix: '/api/terminal/sftp' })
+  await server.register(terminalImportRoutes,     { prefix: '/api/terminal/import' })
   await server.register(pluginRoutes,          { prefix: '/api/plugins' })
   await server.register(haControlRoutes,       { prefix: '/api/plugins/home-assistant' })
   await server.register(qnapRoutes,            { prefix: '/api/plugins/qnap' })

@@ -20,7 +20,7 @@ export interface ManualHost {
 }
 
 /** Prefixed so a manual host can never collide with a cluster guest id. */
-function idFor(name: string): string {
+export function manualHostId(name: string): string {
   return 'ssh-' + name.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 60)
 }
 
@@ -39,7 +39,7 @@ export async function listManualHosts(): Promise<ManualHost[]> {
 }
 
 export async function saveManualHost(input: Omit<ManualHost, 'id'>): Promise<ManualHost> {
-  const host: ManualHost = { id: idFor(input.name), ...input }
+  const host: ManualHost = { id: manualHostId(input.name), ...input }
   await setCredential(CREDENTIAL_CATEGORY, PROVIDER, host.id, JSON.stringify(host), false)
   return host
 }
