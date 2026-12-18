@@ -65,6 +65,30 @@ or asks. A private address only works on your home network or over a VPN, and a 
 a jump host needs that jump set up in the app, since a link cannot carry it. Tablets and desktops keep the
 terminal.
 
+## Importing from PuTTY and Solar-PuTTY
+
+Admins can bring saved sessions and keys across with the import button (the arrow next to **+** above the
+session tree).
+
+- **Sessions.** Choose, or paste, a PuTTY registry export (`reg export HKCU\Software\SimonTatham\PuTTY\Sessions`)
+  or a Solar-PuTTY export (`.dat`, or the decrypted `.json`). HyperProx reads the file on the server and shows a
+  preview: name, address, port, user name and folder for each SSH session. New sessions start ticked; ones that
+  already exist (same name, or same address and port) start unticked, and importing them updates the existing
+  host. Each import becomes a hand-added host with its user name and character set, filed in its PuTTY folder in
+  the session tree. Sessions that are not SSH (telnet, serial, RDP and so on) are listed as not imported.
+- **What is not imported.** Passwords, never, from either program. A Solar-PuTTY export made *without* a password
+  is encrypted with Windows DPAPI and can only be read on the Windows account that made it: export again from
+  Solar-PuTTY with a password and choose that file. The export password is used once to read the file and is
+  not kept.
+- **Keys.** Choose one or more `.ppk` files (versions 2 and 3; RSA, Ed25519, ECDSA and DSA). The preview shows each
+  key's type, comment and fingerprint; an encrypted key asks for its passphrase. Pick the hosts each key is for:
+  hosts imported from sessions that named the same key file are picked for you. The key is converted to OpenSSH
+  and kept in the vault as the first host's saved login; the other hosts borrow it (`keyFrom`), so the key is
+  stored once. The browser only reads the file to upload it, and passphrases are cleared after each try.
+
+Imports are admin-only, refused to API tokens, and audited with counts, host ids, key types and fingerprints:
+never the file, a password, a passphrase or a key.
+
 ## Send a file to your screen
 
 In a Deck terminal, type `hpx-open report.pdf`. A photo, PDF, document, text file or video opens at once in
