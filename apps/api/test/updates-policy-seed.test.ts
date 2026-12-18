@@ -7,9 +7,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { SAFE_DEFAULTS_YAML, ensurePolicyFile, detectProtections, readSeed, resetPolicy, rulesState, protectionOps } from '../src/lib/updates/policy-seed'
+import { ResetRefused, SAFE_DEFAULTS_YAML, ensurePolicyFile, detectProtections, readSeed, resetPolicy, rulesState, protectionOps } from '../src/lib/updates/policy-seed'
 import { editPolicy, rulesView, PolicyEditError } from '../src/lib/updates/policy-edit'
-import { loadPolicy, parsePolicy, nodePolicy, policyStatus } from '../src/lib/updates/policy'
+import { loadPolicy, parsePolicy, nodePolicy, policyStatus, nodeProtectionBlock, anyProtectionBlock } from '../src/lib/updates/policy'
+import { parseNodeFacts, nodeFactsProblem, NODE_FACTS_COMMAND } from '../src/lib/updates/commands'
 
 const REPO = path.resolve(__dirname, '../../..')
 const FX = path.join(__dirname, 'fixtures/updates-node-facts')
@@ -224,4 +225,68 @@ test('detection never changes a pin a person wrote, and a node that cannot be re
   assert.equal(p.nodes['node-b'], undefined)
   assert.equal(readSeed(file)?.detectPending, true)
   assert.ok(!exec.calls.some(c => c.startsWith('node-c:')), 'an offline node is not asked')
+})
+
+test('review: no node is treated as unprotected until its holds and pin were read', async () => {
+  const d = dir(), file = path.join(d, 'updates.yaml')
+  await ensurePolicyFile({ file })
+  let p = loadPolicy(file).policy
+  assert.match(nodePolicy(p, 'node-a') && nodeProtectionBlock(p, 'node-a')!, /^Checking protected packages on node-a/)
+  assert.ok(anyProtectionBlock(p))
+  await detectProtections(fakeExec({ 'node-a': fx('held-and-pinned.txt'), 'node-b': fx('garbled.txt') }), { file })
+  p = loadPolicy(file).policy
+  assert.equal(nodeProtectionBlock(p, 'node-a'), null)
+  assert.match(nodeProtectionBlock(p, 'node-b')!, /^Couldn't read protected packages on node-b: the answer was incomplete/)
+  assert.match(nodeProtectionBlock(p, 'node-new')!, /^Checking protected packages on node-new/)
+  assert.deepEqual(rulesView(file, rulesState, readSeed(file)).protection, [{ node: 'node-a', state: 'read' }, { node: 'node-b', state: 'failed', reason: 'the answer was incomplete' }])
+  // Retry succeeds: nothing blocked any more.
+  await detectProtections(fakeExec({ 'node-a': fx('held-and-pinned.txt'), 'node-b': fx('plain.txt') }), { file })
+  p = loadPolicy(file).policy
+  assert.equal(anyProtectionBlock(p), null)
+  // A file a person wrote (no seed) is not gated.
+  const d2 = dir(), f2 = path.join(d2, 'updates.yaml'); fs.writeFileSync(f2, 'schedule: { enabled: false }\n')
+  assert.equal(nodeProtectionBlock(loadPolicy(f2).policy, 'x'), null)
+})
+
+test('review: a failed holds or pin read is unread, never "nothing held"', () => {
+  assert.doesNotMatch(NODE_FACTS_COMMAND, /showhold[^;]*\|\| true|kernel list[^;]*\|\| true/)
+  const ok = fx('plain.txt').replace('HP_HOLDS_END', 'HP_HOLDS_END\nHP_HOLDS_RC 0').replace('HP_PIN_END', 'HP_PIN_END\nHP_PIN_RC 0')
+  assert.ok(parseNodeFacts(ok))
+  const holdsFail = ok.replace('HP_HOLDS_RC 0', 'HP_HOLDS_RC 100')
+  assert.equal(parseNodeFacts(holdsFail), null)
+  assert.equal(nodeFactsProblem(holdsFail), 'apt-mark showhold exited 100')
+  assert.equal(nodeFactsProblem(ok.replace('HP_PIN_RC 0', 'HP_PIN_RC 2')), 'proxmox-boot-tool kernel list exited 2')
+})
+
+test('review: Reset on a file with an error rescues its holds and pins; on non-YAML it is refused and nothing changes', async () => {
+  const d = dir(), file = path.join(d, 'updates.yaml')
+  const bad = 'nodes:\n  default: { upgrade: sideways }\n  gpu-node:\n    require_holds: [kernel-meta]\n    require_pin: 6.8.12-4-pve\n    requre_typo: 1\n'
+  fs.writeFileSync(file, bad)
+  const r = await resetPolicy({ file })
+  assert.deepEqual(r.kept, ['gpu-node'])
+  assert.deepEqual(parsePolicy(fs.readFileSync(file, 'utf8')).nodes['gpu-node'], { requireHolds: ['kernel-meta'], requirePin: '6.8.12-4-pve', protected: true })
+  assert.equal(readSeed(file)?.detectPending, true)
+  assert.ok(nodeProtectionBlock(loadPolicy(file).policy, 'gpu-node'), 'every node is read again before it is updated')
+
+  const notYaml = 'nodes:\n  gpu-node:\n    require_pin: [6.8\n'
+  fs.writeFileSync(file, notYaml)
+  await assert.rejects(resetPolicy({ file }), (e: any) => e instanceof ResetRefused && /not valid YAML/.test(e.message))
+  assert.equal(fs.readFileSync(file, 'utf8'), notYaml)
+})
+
+test('review: first start links a whole file into place and leaves no temp file', async () => {
+  const d = dir(), file = path.join(d, 'updates.yaml')
+  await ensurePolicyFile({ file })
+  assert.deepEqual(fs.readdirSync(d).filter(f => f.includes('.tmp-')), [])
+  fs.writeFileSync(file, '# raced\n')
+  assert.equal((await ensurePolicyFile({ file })).result, 'exists')
+  assert.equal(fs.readFileSync(file, 'utf8'), '# raced\n')
+})
+
+test('review: a rules file holding a webhook address is written 0640', async () => {
+  const d = dir(), file = path.join(d, 'updates.yaml')
+  fs.writeFileSync(file, 'notify:\n  webhook_url: https://hooks.example.test/x\nschedule: { enabled: false }\n', { mode: 0o644 })
+  fs.chmodSync(file, 0o644)
+  await editPolicy({ op: { kind: 'rules', allowGuests: false }, etag: rulesView(file, rulesState, false).etag!, by: 'a', file })
+  assert.equal(fs.statSync(file).mode & 0o777, 0o640)
 })

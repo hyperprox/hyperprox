@@ -481,6 +481,8 @@ export type UpdatesRulesView = {
     protectedNodes: { node: string; holds: string[]; pin?: string }[]
   }
   detectPending: boolean
+  /** Each node's last read of its holds and pin: read, or failed with the reason. */
+  protection?: { node: string; state: 'read' | 'failed'; reason?: string }[]
   edited: UpdatesPolicyEditMeta | null
 }
 

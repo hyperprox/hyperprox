@@ -162,8 +162,9 @@ export const NODE_FACTS_COMMAND = [
   'echo "HP_FREE $(df -Pm / | awk \'NR==2{print $4}\')"',
   'echo "HP_KERNEL $(uname -r)"',
   '[ -f /var/run/reboot-required ] && echo HP_REBOOT_REQUIRED || true',
-  'echo HP_HOLDS_BEGIN; apt-mark showhold 2>/dev/null || true; echo HP_HOLDS_END',
-  'echo HP_PIN_BEGIN; proxmox-boot-tool kernel list 2>/dev/null || true; echo HP_PIN_END',
+  // Each read's exit status is printed: a failed read is unread (retried), never "nothing held".
+  'echo HP_HOLDS_BEGIN; apt-mark showhold 2>/dev/null; hp_rc=$?; echo HP_HOLDS_END; echo "HP_HOLDS_RC $hp_rc"',
+  'echo HP_PIN_BEGIN; proxmox-boot-tool kernel list 2>/dev/null; hp_rc=$?; echo HP_PIN_END; echo "HP_PIN_RC $hp_rc"',
   'echo HP_KPKG_BEGIN; dpkg-query -W -f=\'${Package} ${Status}\\n\' \'proxmox-kernel-*\' \'pve-kernel-*\' 2>/dev/null || true; echo HP_KPKG_END',
   // A Ceph start fence (withCephStartGuard) that a killed run left behind.
   'if grep -qsF "HyperProx: no Ceph daemon starts" /usr/sbin/policy-rc.d; then echo HP_FENCE_LEFT; elif [ -e /usr/sbin/policy-rc.d.hyperprox-saved ]; then echo HP_FENCE_SAVED; fi',
@@ -191,10 +192,21 @@ function between(lines: string[], begin: string, end: string): string[] {
  * (begin and end, in order) must be there. Missing markers are unknown, never "no holds and no pin": garbled output
  * read as "nothing held" could let a dist-upgrade replace a held, pinned kernel.
  */
-export function parseNodeFacts(output: string): NodeFacts | null {
+/** Why NODE_FACTS_COMMAND's answer cannot be trusted for holds and the pin, or null when it can. */
+export function nodeFactsProblem(output: string): string | null {
   const lines = String(output ?? '').split('\n').map(l => l.trim())
   const marked = (b: string, e: string) => { const i = lines.indexOf(b), j = lines.indexOf(e); return i >= 0 && j > i }
-  if (!marked('HP_HOLDS_BEGIN', 'HP_HOLDS_END') || !marked('HP_PIN_BEGIN', 'HP_PIN_END')) return null
+  if (!marked('HP_HOLDS_BEGIN', 'HP_HOLDS_END') || !marked('HP_PIN_BEGIN', 'HP_PIN_END')) return 'the answer was incomplete'
+  const rc = (tag: string) => { const l = lines.find(x => x.startsWith(`${tag} `)); return l === undefined ? null : l.slice(tag.length + 1).trim() }
+  const holds = rc('HP_HOLDS_RC'), pin = rc('HP_PIN_RC')
+  if (holds !== null && holds !== '0') return `apt-mark showhold exited ${holds}`
+  if (pin !== null && pin !== '0') return `proxmox-boot-tool kernel list exited ${pin}`
+  return null
+}
+
+export function parseNodeFacts(output: string): NodeFacts | null {
+  const lines = String(output ?? '').split('\n').map(l => l.trim())
+  if (nodeFactsProblem(output)) return null
   const free = lines.find(l => l.startsWith('HP_FREE '))?.slice(8).trim()
   const kern = lines.find(l => l.startsWith('HP_KERNEL '))?.slice(10).trim()
 

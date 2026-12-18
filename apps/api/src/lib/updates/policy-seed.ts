@@ -19,7 +19,7 @@ import fs from 'node:fs'
 import { parseDocument } from 'yaml'
 import { parsePolicy, policyPath, policyProblem, type Policy } from './policy'
 import { applyOp, recordEdit, withPolicyWrite, writePolicyText, type PolicyOp } from './policy-edit'
-import { NODE_FACTS_COMMAND, parseNodeFacts, type NodeFacts } from './commands'
+import { NODE_FACTS_COMMAND, nodeFactsProblem, parseNodeFacts, type NodeFacts } from './commands'
 import type { UpdatesExecutor } from './executor'
 
 /** The safe defaults, byte for byte the same as config/updates.defaults.yaml. */
@@ -59,7 +59,14 @@ export interface SeedState {
   detectedAt?: string
   /** What the last detection found, by node. */
   detected?: Record<string, { holds: string[]; pin: string | null }>
+  /** Nodes whose holds and pin were read successfully by the last detection. */
+  read?: string[]
+  /** Nodes that could not be read, with why. They are never updated until a read succeeds. */
+  unread?: Record<string, string>
 }
+
+/** Reset is refused: the file is not YAML, so the protections it names cannot be carried over. */
+export class ResetRefused extends Error {}
 
 const seedPath = (file: string) => `${file}.seed.json`
 
@@ -74,10 +81,12 @@ function writeSeed(file: string, s: SeedState): void {
 
 /** Write a file readable like the other config files (0644), whatever the process umask is. */
 function writeReadable(file: string, text: string, flag: 'w' | 'wx' = 'w'): void {
-  const tmp = flag === 'wx' ? file : `${file}.tmp-${process.pid}`
-  const fd = fs.openSync(tmp, flag, 0o644)
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  const fd = fs.openSync(tmp, 'wx', 0o644)
   try { fs.fchmodSync(fd, 0o644); fs.writeFileSync(fd, text); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
-  if (tmp !== file) fs.renameSync(tmp, file)
+  if (flag === 'w') { fs.renameSync(tmp, file); return }
+  // A new file appears whole or not at all, and never over one that exists: link() fails with EEXIST.
+  try { fs.linkSync(tmp, file) } finally { fs.unlinkSync(tmp) }
 }
 
 export type EnsureResult = { result: 'created' } | { result: 'exists' } | { result: 'failed'; error: string }
@@ -187,22 +196,44 @@ export async function detectProtections(exec: Pick<UpdatesExecutor, 'clusterStat
   const file = opts.file ?? policyPath()
   const status = await exec.clusterStatus()
   const facts: Record<string, Pick<NodeFacts, 'holds' | 'pinned'>> = {}
-  const unread: string[] = []
+  const why: Record<string, string> = {}
   for (const n of status.nodes) {
-    if (!n.online) { unread.push(n.name); continue }
+    if (!n.online) { why[n.name] = 'the node is offline'; continue }
     try {
       const r = await exec.nodeExec(n.name, NODE_FACTS_COMMAND, undefined, 60_000)
       const f = r.code === 0 ? parseNodeFacts(r.output) : null
-      if (f) facts[n.name] = { holds: f.holds, pinned: f.pinned }; else unread.push(n.name)
-    } catch { unread.push(n.name) }
+      if (f) facts[n.name] = { holds: f.holds, pinned: f.pinned }
+      else why[n.name] = r.code !== 0 ? `the read exited ${r.code}` : nodeFactsProblem(r.output) ?? 'the answer was incomplete'
+    } catch (e: any) { why[n.name] = String(e?.message ?? e).slice(0, 200) }
   }
   const nodes = await writeProtections(facts, opts)
-  if (unread.length) {
-    const seed = readSeed(file)
-    if (seed) writeSeed(file, { ...seed, detectPending: true })
-    opts.log?.(`[updates] holds and pins not read yet on ${unread.join(', ')}; trying again later`, 'warn')
-  }
+  const unread = Object.keys(why).sort()
+  const seed = readSeed(file) ?? { detectPending: false }
+  writeSeed(file, { ...seed, detectPending: unread.length > 0, read: Object.keys(facts).sort(), unread: why })
+  if (unread.length) opts.log?.(`[updates] holds and pins not read on ${unread.join(', ')}; trying again later`, 'warn')
   return { nodes, unread }
+}
+
+/**
+ * The holds and pins a file that does not validate still names, read from its raw YAML. Throws ResetRefused when the
+ * text is not YAML at all, so a reset can never drop a protection it could not see.
+ */
+export function rescueProtections(text: string): Record<string, { requireHolds?: string[]; requirePin?: string; protected?: boolean }> {
+  const doc = parseDocument(text)
+  if (doc.errors.length) {
+    const line = doc.errors[0].linePos?.[0]?.line
+    throw new ResetRefused(`The rules file is not valid YAML${line ? ` (line ${line})` : ''}, so the held packages and pinned kernels it names can't be carried over. Fix that line in ${'the file'}, then reset.`)
+  }
+  const nodes = (doc.toJS() as any)?.nodes
+  const out: Record<string, { requireHolds?: string[]; requirePin?: string; protected?: boolean }> = {}
+  if (!nodes || typeof nodes !== 'object') return out
+  for (const [node, raw] of Object.entries(nodes as Record<string, any>)) {
+    if (node === 'default' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(node) || !raw || typeof raw !== 'object') continue
+    const holds = (Array.isArray(raw.require_holds) ? raw.require_holds : []).map(String).filter((h: string) => /^[a-z0-9][a-z0-9+.:~-]{0,100}$/.test(h))
+    const pin = typeof raw.require_pin === 'string' && /^[A-Za-z0-9._+~-]{1,80}$/.test(raw.require_pin) ? raw.require_pin : undefined
+    if (holds.length || pin || raw.protected === true) out[node] = { ...(holds.length ? { requireHolds: holds } : {}), ...(pin ? { requirePin: pin } : {}), protected: true }
+  }
+  return out
 }
 
 // --- Reset ---------------------------------------------------------------------------------------------------------
@@ -218,9 +249,11 @@ export async function resetPolicy(opts: { file?: string; by?: string; now?: () =
     try { old = fs.readFileSync(file, 'utf8') } catch { /* no file: nothing to keep */ }
     const doc = parseDocument(SAFE_DEFAULTS_YAML)
     const kept: string[] = []
-    if (old && !policyProblem(old)) {
-      const p = parsePolicy(old)
-      for (const [node, n] of Object.entries(p.nodes)) {
+    let named: Record<string, { requireHolds?: string[]; requirePin?: string; protected?: boolean }> = {}
+    if (old && !policyProblem(old)) named = parsePolicy(old).nodes
+    else if (old) named = rescueProtections(old)
+    {
+      for (const [node, n] of Object.entries(named)) {
         const ops: PolicyOp[] = [
           ...(n.requireHolds ?? []).map(h => ({ kind: 'node', node, addHold: h }) as PolicyOp),
           ...(n.requirePin ? [{ kind: 'node', node, requirePin: n.requirePin } as PolicyOp] : []),
@@ -234,8 +267,9 @@ export async function resetPolicy(opts: { file?: string; by?: string; now?: () =
     await opts.audit?.({ kept })
     writePolicyText(file, old || null, out, opts.now)
     recordEdit(file, { by: opts.by ?? 'an admin', at: (opts.now ?? (() => new Date()))().toISOString(), summary: `reset to safe defaults${kept.length ? `, protections kept on ${kept.join(', ')}` : ''}` })
+    // Every node is read again before any node is updated (the gate in policy.ts).
     const seed = readSeed(file) ?? { detectPending: true }
-    writeSeed(file, { ...seed, detectPending: true })
+    writeSeed(file, { ...seed, detectPending: true, read: [], unread: {} })
     return { kept }
   })
 }

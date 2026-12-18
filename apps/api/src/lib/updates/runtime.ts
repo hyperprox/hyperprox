@@ -262,10 +262,14 @@ export class UpdatesRuntime {
     this.seedTimer.unref?.()
   }
 
-  private async detectNow(): Promise<void> {
+  /** Retry from the page: read the nodes now, whatever the last read said (only for rules HyperProx wrote). */
+  async detectProtectionsNow(): Promise<void> { if (this.seed.on) await this.detectNow(true) }
+
+  private async detectNow(force = false): Promise<void> {
     if (this.detecting) return this.detecting
     const file = this.seed.file()
-    if (!readSeed(file)?.detectPending) return
+    const seed = readSeed(file)
+    if (!seed || (!force && !seed.detectPending)) return
     if (!this.seed.unlocked()) { this.detectProtectionsSoon(this.seed.retryMs); return }
     this.detecting = (async () => {
       try {

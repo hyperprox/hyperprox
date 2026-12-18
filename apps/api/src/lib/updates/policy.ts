@@ -192,6 +192,38 @@ export interface Policy {
   remotes:         Record<string, Policy>
   /** True for a remote cluster's policy: a remote's own section, or the built-in remote defaults. */
   remote?:         boolean
+  /**
+   * Rules HyperProx wrote itself: which nodes' holds and pins have been read in (`<file>.seed.json`). Absent for a file
+   * a person wrote. While present, a node not read successfully is never updated or rebooted.
+   */
+  protections?:    { pending: boolean; read: string[]; unread: Record<string, string> }
+}
+
+/** Why a node may not be touched yet: its holds and pin are still being read, or could not be read. Null: go ahead. */
+export function nodeProtectionBlock(p: Policy, node: string): string | null {
+  const g = p.protections
+  if (!g) return null
+  if (g.unread[node]) return `Couldn't read protected packages on ${node}: ${g.unread[node]}`
+  // Read successfully by the last detection: go ahead. Anything else (not read yet, a node added since) waits.
+  if (g.read.includes(node)) return null
+  return `Checking protected packages on ${node}…`
+}
+
+/** Any node blocked (a rolling reboot covers every node). */
+export function anyProtectionBlock(p: Policy): string | null {
+  const g = p.protections
+  if (!g) return null
+  const bad = Object.keys(g.unread).sort()
+  if (bad.length) return nodeProtectionBlock(p, bad[0])
+  return g.pending ? 'Checking protected packages on the nodes…' : null
+}
+
+function readProtections(path: string): Policy['protections'] {
+  try {
+    const j = JSON.parse(fs.readFileSync(`${path}.seed.json`, 'utf8'))
+    if (!j || typeof j !== 'object') return undefined
+    return { pending: Boolean(j.detectPending), read: Array.isArray(j.read) ? j.read.map(String) : [], unread: j.unread && typeof j.unread === 'object' ? j.unread : {} }
+  } catch { return undefined }
 }
 
 export interface CheckPolicy { enabled: boolean; cron: string; reminderDays: number }
@@ -468,7 +500,10 @@ export function loadPolicy(path = policyPath()): PolicyLoad {
   }
   const bad = policyProblem(text)
   if (bad) return { loaded: false, path, policy: defaultPolicy(), error: `Policy file rejected${bad.line ? ` (line ${bad.line})` : ''}: ${bad.message}`, ...(bad.line ? { errorLine: bad.line } : {}) }
-  return { loaded: true, path, policy: parsePolicy(text) }
+  const policy = parsePolicy(text)
+  const protections = readProtections(path)
+  if (protections) policy.protections = protections
+  return { loaded: true, path, policy }
 }
 
 // --- Which policy a cluster gets -------------------------------------------------------

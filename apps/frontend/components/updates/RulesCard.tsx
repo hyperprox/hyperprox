@@ -58,6 +58,14 @@ export function RulesCard({ tag, canEdit, onChanged, onRules }: { tag?: React.Re
     setErr(r.error ?? 'The reset did not work.')
   }
 
+  const retry = async () => {
+    setBusy(true)
+    const r = await apiJson<UpdatesRulesView>('/api/updates/policy/rules/detect', 'POST', {})
+    setBusy(false)
+    if (r.ok && r.body) { setView(r.body); onChanged?.() } else setErr(r.error ?? 'Reading the nodes did not work.')
+  }
+  const failed = view?.protection?.filter(p => p.state === 'failed') ?? []
+
   const state = view?.state
   return (
     <Panel title="Update rules" tag={tag} right={view && (
@@ -85,6 +93,15 @@ export function RulesCard({ tag, canEdit, onChanged, onRules }: { tag?: React.Re
         </div>
       )}
 
+      {failed.length > 0 && (
+        <Notice tone="warn">
+          {failed.map(f => <div key={f.node}>Couldn&apos;t read protected packages on {f.node}: {f.reason}. It is not updated or rebooted until this works.</div>)}
+          {canEdit && <div className="mt-2"><Btn small onClick={() => void retry()} disabled={busy}>Retry</Btn></div>}
+        </Notice>
+      )}
+      {view?.detectPending && failed.length === 0 && (
+        <p className="mb-2 text-sm" style={{ color: 'var(--text-soft)' }}>Checking protected packages on the nodes… No node is updated until this is done.</p>
+      )}
       {view?.rules && <RulesBody rules={view.rules} busy={busy || !canEdit} onSave={op => void save(op)} detectPending={view.detectPending} />}
 
       {view?.text != null && (
@@ -112,7 +129,8 @@ export function RulesCard({ tag, canEdit, onChanged, onRules }: { tag?: React.Re
           <ul className="list-disc space-y-1.5 pl-5 text-sm" style={{ color: 'var(--text-soft)' }}>
             <li>Nodes and guests updated; nodes one at a time with a plain upgrade, never a full upgrade.</li>
             <li>No automatic reboots after updates; no schedule; guest exclusions and other changes are dropped.</li>
-            <li>Held packages and pinned kernels stay protected, and the nodes are read again for new ones.</li>
+            <li>Held packages and pinned kernels the file names are kept, even from a file with an error. If the file is not readable YAML, the reset is refused.</li>
+            <li>Every node is read again for held packages and pinned kernels; no node is updated until that is done.</li>
             <li>The current file is backed up beside it first.</li>
           </ul>
           <div className="flex justify-end gap-2">

@@ -11,7 +11,7 @@
 // =============================================================================
 
 import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesStep } from './types'
-import { type Policy, guestPolicy, nodePolicy, unknownAppProviders } from './policy'
+import { type Policy, guestPolicy, nodePolicy, unknownAppProviders, nodeProtectionBlock } from './policy'
 import { isCephPackage } from './commands'
 import { leftOutNodeNotes } from './behind'
 import { appStepDetail } from './apps'
@@ -210,6 +210,9 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
   // Update rules: nodes switched off are left exactly as a guests-only run leaves them.
   const guestsOnly = ctx.scope === 'guests' || !policy.allow.nodes
   let nodePhase = !guestsOnly
+  // A node whose holds and pin are not read yet (or could not be) is never treated as unprotected: no node steps.
+  const unprotected = guestsOnly ? [] : inv.nodes.map(n => nodeProtectionBlock(policy, n.node)).filter((x): x is string => !!x)
+  if (unprotected.length) { warnings.push(...unprotected); nodePhase = false }
   for (const n of ordered) {
     if (!n.online) { warnings.push(`${n.node} is offline — the run's preflight will stop`); nodePhase = false }
     else if (n.error) warnings.push(`${n.node}: ${n.error}`)

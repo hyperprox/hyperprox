@@ -24,7 +24,7 @@
 
 import { EXCLUSIONS_UNKNOWN_WORDS, REMOTE_EXCLUDED_WORDS } from './look-inside'
 import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesPlanItem, UpdatesTarget, UpdatesTargetKind } from './types'
-import { type Policy, guestPolicy, nodePolicy } from './policy'
+import { type Policy, guestPolicy, nodePolicy, nodeProtectionBlock } from './policy'
 import { isCephPackage, isGuardedKernelPackage, isComposeDir, composeKey, COMPOSE_NAME, PKG_NAME } from './commands'
 import { orderNodes, cephTarget, DETAIL, type PlanContext, type PlanStep } from './planner'
 import { appStepDetail } from './apps'
@@ -392,6 +392,10 @@ export function buildSelectedPlan(inv: UpdatesInventory, policy: Policy, ctx: Se
     if (!t) { refused.push({ id: String(id).slice(0, 80), reason: 'not a target id' }); continue }
     // Update rules: a kind switched off is refused, never planned. A reboot is not an update and stays allowed.
     if (!policy.allow.nodes && (t.kind === 'node' || t.kind === 'node-pkg' || t.kind === 'ceph')) { refused.push({ id, reason: 'the update rules leave nodes out' }); continue }
+    // Holds and pins not read yet, or unreadable: never treated as unprotected.
+    const block = t.kind === 'ceph' ? inv.nodes.map(n => nodeProtectionBlock(policy, n.node)).find(Boolean)
+      : (t.kind === 'node' || t.kind === 'node-pkg' || t.kind === 'node-reboot') ? nodeProtectionBlock(policy, t.node) : null
+    if (block) { refused.push({ id, reason: block }); continue }
     if (!policy.allow.guests && !(t.kind === 'node' || t.kind === 'node-pkg' || t.kind === 'ceph' || t.kind === 'node-reboot')) { refused.push({ id, reason: 'the update rules leave guests out' }); continue }
     chosen.push({ id, t })
   }

@@ -330,6 +330,8 @@ export function writePolicyText(file: string, oldText: string | null, out: strin
   if (oldText !== null) { backup = `${file}.bak-${stamp}`; fs.writeFileSync(backup, oldText, { mode: 0o600 }) }
   let mode = 0o644
   try { mode = fs.statSync(file).mode & 0o777 } catch { /* a new file */ }
+  // A notification webhook address is a secret: owner and group only.
+  if (/^\s*webhook_url:\s*\S/m.test(out)) mode &= 0o640
   const tmp = `${file}.tmp-${process.pid}`
   const fd = fs.openSync(tmp, 'w', mode)
   try { fs.fchmodSync(fd, mode); fs.writeFileSync(fd, out); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
@@ -411,28 +413,43 @@ export interface RulesView {
   }
   /** HyperProx is still to read the nodes' holds and pinned kernels into the rules. */
   detectPending: boolean
+  /** Each node's last read of its holds and pin: read, or failed with the reason. */
+  protection?: { node: string; state: 'read' | 'failed'; reason?: string }[]
   edited: EditMeta | null
 }
 
 export const hideSecrets = (text: string) => text.replace(/^(\s*webhook_url:\s*)\S.*$/gm, '$1(hidden)')
 
-export function rulesView(file: string, state: (text: string) => 'defaults' | 'customised' | 'error', detectPending: boolean): RulesView {
+type SeedLike = { detectPending?: boolean; read?: string[]; unread?: Record<string, string> } | null
+
+/** Per node: read, or why not yet. */
+function protectionRows(seed: SeedLike): NonNullable<RulesView['protection']> {
+  if (!seed) return []
+  const rows: NonNullable<RulesView['protection']> = (seed.read ?? []).map(node => ({ node, state: 'read' as const }))
+  for (const [node, reason] of Object.entries(seed.unread ?? {})) rows.push({ node, state: 'failed', reason })
+  return rows.sort((a, b) => a.node.localeCompare(b.node))
+}
+
+export function rulesView(file: string, state: (text: string) => 'defaults' | 'customised' | 'error', seedOrPending: SeedLike | boolean): RulesView {
+  const seed: SeedLike = typeof seedOrPending === 'boolean' ? { detectPending: seedOrPending } : seedOrPending
+  const detectPending = Boolean(seed?.detectPending)
+  const protection = protectionRows(seed)
   let text: string
   try { text = fs.readFileSync(file, 'utf8') }
   catch (e: any) {
-    if (e?.code === 'ENOENT') return { path: file, state: 'missing', text: null, detectPending, edited: null }
-    return { path: file, state: 'error', text: null, error: { message: `Cannot read the rules file: ${e?.message ?? e}` }, detectPending, edited: null }
+    if (e?.code === 'ENOENT') return { path: file, state: 'missing', text: null, detectPending, protection, edited: null }
+    return { path: file, state: 'error', text: null, error: { message: `Cannot read the rules file: ${e?.message ?? e}` }, detectPending, protection, edited: null }
   }
   const edited = readMeta(file).last
   const problem = policyProblem(text)
-  if (problem) return { path: file, state: 'error', text: hideSecrets(text), error: problem, detectPending, edited }
+  if (problem) return { path: file, state: 'error', text: hideSecrets(text), error: problem, detectPending, protection, edited }
   const p = parsePolicy(text)
   const protectedNodes = Object.keys(p.nodes).sort().filter(n => isProtectedNode(p, n)).map(node => {
     const n = nodePolicy(p, node)
     return { node, holds: n.requireHolds, ...(n.requirePin ? { pin: n.requirePin } : {}) }
   })
   return {
-    path: file, state: state(text), etag: sha(text), text: hideSecrets(text), detectPending, edited,
+    path: file, state: state(text), etag: sha(text), text: hideSecrets(text), detectPending, protection, edited,
     rules: {
       allowNodes: p.allow.nodes, allowGuests: p.allow.guests,
       nodeUpgrade: p.nodeDefault.upgrade, nodeReboot: p.nodeDefault.reboot, guestReboot: p.guestDefault.reboot,

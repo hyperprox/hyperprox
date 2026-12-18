@@ -30,7 +30,7 @@ import { onLock } from '../lib/vault/state'
 import { trackSocket } from '../lib/session-sockets'
 import { requireConfirm } from '../lib/confirm'
 import { editorView, editPolicy, checkOp, precheck, PolicyEditError, rulesView } from '../lib/updates/policy-edit'
-import { readSeed, resetPolicy, rulesState } from '../lib/updates/policy-seed'
+import { readSeed, resetPolicy, rulesState, ResetRefused } from '../lib/updates/policy-seed'
 import fs from 'node:fs'
 import { policyPath, policyStatus, unmatchedSections, sectionKeyFor, type PolicyLoad } from '../lib/updates/policy'
 import { type UpdatesExecutor } from '../lib/updates/executor'
@@ -279,7 +279,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
     fastify.get('/policy/rules', async (req, reply) => {
       if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot open the update rules. Sign in to see them.')
       if (svc().remote) return sendRefusal(reply, 400, 'not_available', "A remote cluster's rules are edited in config/updates.yaml.")
-      return rulesView(rulesFile(), rulesState, Boolean(readSeed(rulesFile())?.detectPending))
+      return rulesView(rulesFile(), rulesState, readSeed(rulesFile()))
     })
     fastify.post('/policy/rules/reset', async (req, reply) => {
       const s = svc()
@@ -291,10 +291,21 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
           file: rulesFile(), by: req.session?.email ?? 'an admin',
           audit: async i => { await s.store.audit('updates.policy.reset', s.ref.id, { ...i, ...auditBy(actorOf(req)) }) },
         })
-      } catch (e) { return sendError(reply, e) }
+      } catch (e) {
+        if (e instanceof ResetRefused) return sendRefusal(reply, 409, 'reset_refused', e.message)
+        return sendError(reply, e)
+      }
       // Holds and pins are read from the nodes again in the background; the card shows "reading" until then.
       rt.detectProtectionsSoon()
-      return rulesView(rulesFile(), rulesState, Boolean(readSeed(rulesFile())?.detectPending))
+      return rulesView(rulesFile(), rulesState, readSeed(rulesFile()))
+    })
+
+    // Retry: read every node's holds and pinned kernel again now.
+    fastify.post('/policy/rules/detect', async (req, reply) => {
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot do this. Sign in.')
+      if (svc().remote) return sendRefusal(reply, 400, 'not_available', "A remote cluster's rules are edited in config/updates.yaml.")
+      await rt.detectProtectionsNow()
+      return rulesView(rulesFile(), rulesState, readSeed(rulesFile()))
     })
 
     fastify.get('/policy', async () => {
