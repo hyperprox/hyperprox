@@ -29,8 +29,10 @@ import { hasRole } from '../lib/roles'
 import { onLock } from '../lib/vault/state'
 import { trackSocket } from '../lib/session-sockets'
 import { requireConfirm } from '../lib/confirm'
-import { editorView, editPolicy, checkOp, precheck, PolicyEditError } from '../lib/updates/policy-edit'
-import { policyStatus, unmatchedSections, sectionKeyFor, type PolicyLoad } from '../lib/updates/policy'
+import { editorView, editPolicy, checkOp, precheck, PolicyEditError, rulesView } from '../lib/updates/policy-edit'
+import { readSeed, resetPolicy, rulesState } from '../lib/updates/policy-seed'
+import fs from 'node:fs'
+import { policyPath, policyStatus, unmatchedSections, sectionKeyFor, type PolicyLoad } from '../lib/updates/policy'
 import { type UpdatesExecutor } from '../lib/updates/executor'
 import { annotatePlanSafety } from '../lib/updates/ceph-checks'
 import { buildPlan } from '../lib/updates/planner'
@@ -272,6 +274,29 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       } catch (e) { return editorRefusal(reply, e) }
     })
 
+    // --- The Update rules card: the same file, read as plain rules; Reset writes the safe defaults back. ---
+    const rulesFile = () => deps.policyFile ?? policyPath()
+    fastify.get('/policy/rules', async (req, reply) => {
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot open the update rules. Sign in to see them.')
+      if (svc().remote) return sendRefusal(reply, 400, 'not_available', "A remote cluster's rules are edited in config/updates.yaml.")
+      return rulesView(rulesFile(), rulesState, Boolean(readSeed(rulesFile())?.detectPending))
+    })
+    fastify.post('/policy/rules/reset', async (req, reply) => {
+      const s = svc()
+      if (isTokenSession(req)) return sendRefusal(reply, 403, 'token_refused', 'An API token cannot reset the update rules. Sign in to reset them.')
+      if (s.remote) return sendRefusal(reply, 400, 'not_available', "A remote cluster's rules are edited in config/updates.yaml.")
+      if (!(await confirmed(req, reply))) return reply
+      try {
+        await resetPolicy({
+          file: rulesFile(), by: req.session?.email ?? 'an admin',
+          audit: async i => { await s.store.audit('updates.policy.reset', s.ref.id, { ...i, ...auditBy(actorOf(req)) }) },
+        })
+      } catch (e) { return sendError(reply, e) }
+      // Holds and pins are read from the nodes again in the background; the card shows "reading" until then.
+      rt.detectProtectionsSoon()
+      return rulesView(rulesFile(), rulesState, Boolean(readSeed(rulesFile())?.detectPending))
+    })
+
     fastify.get('/policy', async () => {
       const s = svc()
       const auto = !s.remote && rt.autoInstall.load().enabled
@@ -285,7 +310,8 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
         if (loose.length) out.notes = [...(out.notes ?? []), `The policy names cluster section${loose.length > 1 ? 's' : ''} no cluster matches: ${loose.map(k => `clusters.${k}`).join(', ')}`]
       }
       // Which section applies to each cluster, so a name-keyed section attaching to the wrong server shows.
-      return { ...out, sections: listClusters().map(c => ({ cluster: { id: c.id, name: c.name, kind: c.kind }, section: sectionKeyFor(file.loaded ? file.policy : null, c) })) }
+      const rules = s.remote ? undefined : (() => { try { return rulesState(fs.readFileSync(rulesFile(), 'utf8')) } catch { return undefined } })()
+      return { ...out, ...(rules ? { rules } : {}), sections: listClusters().map(c => ({ cluster: { id: c.id, name: c.name, kind: c.kind }, section: sectionKeyFor(file.loaded ? file.policy : null, c) })) }
     })
 
     // Read-only, refresh included: it re-reads what nodes and guests already know and never runs `apt update`.

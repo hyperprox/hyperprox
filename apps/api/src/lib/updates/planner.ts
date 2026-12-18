@@ -131,7 +131,8 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
     if (unknown.length) warnings.push(`The policy names app${unknown.length > 1 ? 's' : ''} no plug-in provides: ${unknown.map(u => `apps.${u}`).join(', ')}`)
   }
   let selfGuestWork = 0
-  for (const g of [...inv.guests].sort((a, b) => a.vmid - b.vmid)) {
+  // Update rules: guests switched off are never planned.
+  for (const g of policy.allow.guests ? [...inv.guests].sort((a, b) => a.vmid - b.vmid) : []) {
     // A guest without apt can still hold an app a provider updates.
     const appOnly = !g.managed && g.unmanagedReason === 'no-apt' && Boolean(g.apps?.length)
     // Stopped, and the policy says "update while stopped": started, upgraded and shut down again by the run. What is
@@ -206,7 +207,8 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
 
   // --- Nodes: what can be planned at all -----------------------------------------------
   const ordered = orderNodes(inv.nodes, policy)
-  const guestsOnly = ctx.scope === 'guests'
+  // Update rules: nodes switched off are left exactly as a guests-only run leaves them.
+  const guestsOnly = ctx.scope === 'guests' || !policy.allow.nodes
   let nodePhase = !guestsOnly
   for (const n of ordered) {
     if (!n.online) { warnings.push(`${n.node} is offline — the run's preflight will stop`); nodePhase = false }
@@ -284,7 +286,9 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
   }
   if (selfNodeReboot) add(selfNodeReboot, 'self', `${DETAIL.selfReboot} — HyperProx's own node, through a handoff from another node`)
 
-  if (guestsOnly) warnings.push('Guests only: nodes and Ceph are left exactly as they are.')
+  if (!policy.allow.nodes) warnings.push('The update rules leave nodes out: nodes and Ceph are not updated.')
+  else if (guestsOnly) warnings.push('Guests only: nodes and Ceph are left exactly as they are.')
+  if (!policy.allow.guests) warnings.push('The update rules leave guests out: no guest is updated.')
   if (!steps.length) warnings.push('Nothing to do: every managed machine is current.')
   const plan: UpdatesPlan = { steps, warnings, scope: guestsOnly ? 'guests' : 'all' }
   if (usedApprovals.size) plan.approved = [...usedApprovals].sort()

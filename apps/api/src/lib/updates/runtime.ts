@@ -38,6 +38,8 @@ import { AutoReboots } from './auto-reboots'
 import { FileAutoInstall, FileAutoRun, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore } from './auto-install'
 import { sendSkippedInstallAlert } from '../vault/lock-alert'
 import { FileRebootState, type RebootStateStore } from './reboots'
+import { detectProtections, ensurePolicyFile, readSeed } from './policy-seed'
+import { policyPath } from './policy'
 
 export interface UpdatesRuntimeDeps {
   store:       UpdatesStore
@@ -83,6 +85,15 @@ export interface UpdatesRuntimeDeps {
   lockedCredential?: () => import('../scheduler-credential').SchedulerBundle | null
   /** The clock automatic reboots read their window with (tests). */
   now?:        () => number
+  /**
+   * Write the safe-default rules file when there is none, then read the nodes' holds and pins into it. Default: on
+   * with the production executor only, so a test never writes the real file.
+   */
+  seedPolicy?: boolean
+  /** The rules file seeding writes (tests). Default the policy file's path. */
+  policyFile?: string
+  /** How often seeding looks again for an unlocked HyperProx and reachable nodes. */
+  seedRetryMs?: number
 }
 
 export class UpdatesRuntime {
@@ -105,8 +116,12 @@ export class UpdatesRuntime {
   readonly reboots: AutoReboots
   private readonly guardsDep: (() => Promise<GuardContext>) | undefined
   private readonly log: UpdatesRuntimeDeps['log']
+  private readonly seed: { on: boolean; file: () => string; retryMs: number; unlocked: () => boolean; exec?: UpdatesExecutor }
+  private seedTimer: ReturnType<typeof setTimeout> | null = null
+  private detecting: Promise<void> | null = null
 
   constructor(d: UpdatesRuntimeDeps) {
+    this.seed = { on: d.seedPolicy ?? !d.exec, file: () => d.policyFile ?? policyPath(), retryMs: d.seedRetryMs ?? 5 * 60_000, unlocked: d.isUnlocked ?? isUnlocked, exec: d.exec }
     this.store = d.store
     this.loadPolicy = d.loadPolicy ?? (() => loadPolicyFile())
     this.autoInstall = d.autoInstall ?? new FileAutoInstall()
@@ -223,14 +238,61 @@ export class UpdatesRuntime {
   }
 
   /** The home scheduler and the daily check's timer. Each waits for an unlocked HyperProx itself. Returns the stop. */
+  /**
+   * First start: write the safe-default rules when there is no file (audited), then read each node's holds and
+   * pinned kernel into them once HyperProx is unlocked and the nodes answer. Never overwrites a file.
+   */
+  async seedPolicy(): Promise<void> {
+    if (!this.seed.on) return
+    const file = this.seed.file()
+    const r = await ensurePolicyFile({
+      file,
+      audit: async i => { await this.store.audit('updates.policy.created', HOME_ID, { path: i.path, by: 'HyperProx', reason: 'no rules file: wrote the safe defaults' }) },
+    })
+    if (r.result === 'created') this.log(`[updates] no rules file: wrote the safe defaults to ${file}`)
+    if (r.result === 'failed') this.log(`[updates] ${r.error}`, 'error')
+    this.detectProtectionsSoon(0)
+  }
+
+  /** Read the nodes' holds and pins into the rules when that is still to do; looks again later until it is done. */
+  detectProtectionsSoon(delayMs = 0): void {
+    if (!this.seed.on) return
+    if (this.seedTimer) clearTimeout(this.seedTimer)
+    this.seedTimer = setTimeout(() => { this.seedTimer = null; void this.detectNow() }, delayMs)
+    this.seedTimer.unref?.()
+  }
+
+  private async detectNow(): Promise<void> {
+    if (this.detecting) return this.detecting
+    const file = this.seed.file()
+    if (!readSeed(file)?.detectPending) return
+    if (!this.seed.unlocked()) { this.detectProtectionsSoon(this.seed.retryMs); return }
+    this.detecting = (async () => {
+      try {
+        const exec = this.seed.exec ?? this.services.get(HOME_ID).exec
+        const r = await detectProtections(exec, {
+          file, log: this.log,
+          audit: async i => { await this.store.audit('updates.policy.protections', HOME_ID, { nodes: i.nodes, detected: i.detected, by: 'HyperProx' }) },
+        })
+        if (r.nodes.length) this.log(`[updates] protected the holds and pinned kernels found on ${r.nodes.join(', ')}`)
+        if (r.unread.length) this.detectProtectionsSoon(this.seed.retryMs)
+      } catch (e: any) {
+        this.log(`[updates] reading holds and pins failed: ${e.message}; trying again later`, 'warn')
+        this.detectProtectionsSoon(this.seed.retryMs)
+      } finally { this.detecting = null }
+    })()
+    return this.detecting
+  }
+
   start(): () => void {
+    void this.seedPolicy().catch(e => this.log(`[updates] writing the rules file failed: ${e.message}`, 'error'))
     this.scheduler.start()
     this.checker.start()
     this.reboots.start()
     const expiry = setInterval(() => { this.expireWaitingPlans().catch(() => undefined) }, 10 * 60_000)
     expiry.unref?.()
     this.expireWaitingPlans().catch(() => undefined)
-    return () => { this.scheduler.stop(); this.checker.stop(); this.reboots.stop(); clearInterval(expiry) }
+    return () => { this.scheduler.stop(); this.checker.stop(); this.reboots.stop(); clearInterval(expiry); if (this.seedTimer) clearTimeout(this.seedTimer); this.seedTimer = null }
   }
 }
 

@@ -389,7 +389,11 @@ export function buildSelectedPlan(inv: UpdatesInventory, policy: Policy, ctx: Se
   const chosen: { id: string; t: ParsedTarget }[] = []
   for (const id of [...new Set(ctx.selection)].slice(0, MAX_SELECTION)) {
     const t = parseTargetId(id)
-    if (t) chosen.push({ id, t }); else refused.push({ id: String(id).slice(0, 80), reason: 'not a target id' })
+    if (!t) { refused.push({ id: String(id).slice(0, 80), reason: 'not a target id' }); continue }
+    // Update rules: a kind switched off is refused, never planned. A reboot is not an update and stays allowed.
+    if (!policy.allow.nodes && (t.kind === 'node' || t.kind === 'node-pkg' || t.kind === 'ceph')) { refused.push({ id, reason: 'the update rules leave nodes out' }); continue }
+    if (!policy.allow.guests && !(t.kind === 'node' || t.kind === 'node-pkg' || t.kind === 'ceph' || t.kind === 'node-reboot')) { refused.push({ id, reason: 'the update rules leave guests out' }); continue }
+    chosen.push({ id, t })
   }
   const nodes = new Map(inv.nodes.map(n => [n.node, n]))
   const guests = new Map(inv.guests.map(g => [g.vmid, g]))
