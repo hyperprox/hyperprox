@@ -9,7 +9,7 @@
 // =============================================================================
 
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { argon2d, argon2i, argon2id } from '@noble/hashes/argon2'
+import { argon2dAsync, argon2iAsync, argon2idAsync } from '@noble/hashes/argon2'
 
 export type PpkErrorCode = 'not-ppk' | 'unsupported' | 'passphrase-required' | 'wrong-passphrase' | 'bad-mac' | 'corrupt'
 
@@ -113,20 +113,28 @@ function checkPublic(p: Parsed): void {
 
 // --- Decryption and MAC -----------------------------------------------------------------------------------------
 
-function argon(p: Parsed, passphrase: string): Buffer {
+// Caps on what a key file may ask the key derivation for. PuTTY's defaults are far below them (8 MiB, a few passes).
+export const ARGON2_MAX_MEMORY_KIB = 262144
+export const ARGON2_MAX_PASSES = 64
+export const ARGON2_MAX_PARALLELISM = 64
+
+async function argon(p: Parsed, passphrase: string): Promise<Buffer> {
   const h = p.headers
-  const fn = h['Key-Derivation'] === 'Argon2id' ? argon2id : h['Key-Derivation'] === 'Argon2i' ? argon2i : h['Key-Derivation'] === 'Argon2d' ? argon2d : null
-  if (!fn) throw new PpkError('unsupported', `Key derivation "${h['Key-Derivation'] ?? ''}" is not supported.`)
+  const kdf = h['Key-Derivation']
+  const fn = kdf === 'Argon2id' ? argon2idAsync : kdf === 'Argon2i' ? argon2iAsync : kdf === 'Argon2d' ? argon2dAsync : null
+  if (!fn) throw new PpkError('unsupported', `Key derivation "${kdf ?? ''}" is not supported.`)
   const m = Number(h['Argon2-Memory']), t = Number(h['Argon2-Passes']), par = Number(h['Argon2-Parallelism'])
   const salt = Buffer.from(h['Argon2-Salt'] ?? '', 'hex')
-  // Bounds keep a hostile file from asking for gigabytes of memory or hours of work.
-  if (!(m >= 8 && m <= 1 << 20) || !(t >= 1 && t <= 1000) || !(par >= 1 && par <= 64) || !salt.length) {
+  // Checked before any work starts, so a hostile file asking for gigabytes of memory or hours of work is refused at once.
+  if (!(m >= 8 && m <= ARGON2_MAX_MEMORY_KIB) || !(t >= 1 && t <= ARGON2_MAX_PASSES)
+    || !(par >= 1 && par <= ARGON2_MAX_PARALLELISM) || !salt.length) {
     throw new PpkError('unsupported', 'The key file asks for key-derivation settings outside the supported range.')
   }
-  return Buffer.from(fn(Buffer.from(passphrase, 'utf8'), salt, { m, t, p: par, dkLen: 80 }))
+  // The async form hands the event loop back every few milliseconds, so other requests keep being served meanwhile.
+  return Buffer.from(await fn(Buffer.from(passphrase, 'utf8'), salt, { m, t, p: par, dkLen: 80, asyncTick: 10 }))
 }
 
-function decryptAndCheck(p: Parsed, passphrase: string | undefined): Buffer {
+async function decryptAndCheck(p: Parsed, passphrase: string | undefined): Promise<Buffer> {
   const encrypted = p.encryption !== 'none'
   if (encrypted && !passphrase) throw new PpkError('passphrase-required', 'This key is protected by a passphrase. Enter it to import the key.')
   const pass = encrypted ? passphrase! : ''
@@ -134,7 +142,7 @@ function decryptAndCheck(p: Parsed, passphrase: string | undefined): Buffer {
   if (p.version === 3) {
     let cipherKey: Buffer | null = null, iv: Buffer | null = null
     if (encrypted) {
-      const out = argon(p, pass)
+      const out = await argon(p, pass)
       cipherKey = out.subarray(0, 32); iv = out.subarray(32, 48); macKey = out.subarray(48, 80)
     } else macKey = Buffer.alloc(0)
     if (cipherKey && iv) priv = aes(priv, cipherKey, iv)
@@ -220,10 +228,10 @@ function toOpenSsh(p: Parsed, priv: Buffer): string {
 }
 
 /** Decrypts (when needed), checks the MAC and converts. Throws PpkError with a code the routes pass on. */
-export function convertPpk(input: Buffer | string, passphrase?: string): PpkConverted {
+export async function convertPpk(input: Buffer | string, passphrase?: string): Promise<PpkConverted> {
   const p = parse(input)
   checkPublic(p)
-  const priv = decryptAndCheck(p, passphrase)
+  const priv = await decryptAndCheck(p, passphrase)
   return {
     version: p.version, type: p.type, comment: p.comment, encrypted: p.encryption !== 'none',
     fingerprint: fingerprintOfBlob(p.publicBlob), openssh: toOpenSsh(p, priv),

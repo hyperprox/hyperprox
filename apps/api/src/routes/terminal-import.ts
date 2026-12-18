@@ -144,7 +144,7 @@ export const terminalImportRoutes: FastifyPluginAsync = async (fastify) => {
 
       // Everything is checked and converted before anything is saved: one bad item saves nothing.
       const manual = await listManualHosts()
-      const plans: Array<{ index: number; hostIds: string[]; username: string; port: number; key: ReturnType<typeof convertPpk> }> = []
+      const plans: Array<{ index: number; hostIds: string[]; username: string; port: number; key: Awaited<ReturnType<typeof convertPpk>> }> = []
       for (let index = 0; index < items.length; index++) {
         const it = items[index] ?? {}
         const hostIds = Array.isArray(it.hostIds) ? [...new Set(it.hostIds.filter((h: unknown): h is string => typeof h === 'string'))] as string[] : []
@@ -157,7 +157,7 @@ export const terminalImportRoutes: FastifyPluginAsync = async (fastify) => {
           }
         }
         let key
-        try { key = convertPpk(bytesOf(it.content, 'The key file'), optString(it.passphrase)) }
+        try { key = await convertPpk(bytesOf(it.content, 'The key file'), optString(it.passphrase)) }
         catch (e: any) {
           if (e instanceof PpkError || e instanceof BadRequest) throw new BadRequest(e.message, e.code, index)
           throw e

@@ -58,13 +58,22 @@ export function splitFolder(full: string): { name: string; folder?: string } {
 export function parsePuttyReg(buf: Buffer): ParsedSessions {
   const text = decodeText(buf)
   // Join continuation lines (a value ending in a backslash carries on, indented, on the next line).
+  // Pieces are collected and joined once per logical line, so a long run of continuations stays linear.
   const lines: string[] = []
+  let pieces: string[] = []
+  let tail = '' // the logical line so far ends with this piece (the last non-empty one)
+  const flush = () => { if (pieces.length) lines.push(pieces.join('')); pieces = []; tail = '' }
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, '')
-    if (lines.length && lines[lines.length - 1].endsWith('\\') && !lines[lines.length - 1].endsWith('"')) {
-      lines[lines.length - 1] = lines[lines.length - 1].slice(0, -1) + line.trimStart()
-    } else lines.push(line)
+    if (pieces.length && tail.endsWith('\\') && !tail.endsWith('"')) {
+      for (let i = pieces.length - 1; i >= 0; i--) if (pieces[i]) { pieces[i] = pieces[i].slice(0, -1); break }
+      const more = line.trimStart()
+      pieces.push(more)
+      if (more) tail = more
+      else { tail = ''; for (let i = pieces.length - 1; i >= 0 && !tail; i--) tail = pieces[i] }
+    } else { flush(); pieces.push(line); tail = line }
   }
+  flush()
 
   const blocks: Array<{ name: string; values: Record<string, string | number> }> = []
   let cur: (typeof blocks)[number] | null = null

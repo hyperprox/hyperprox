@@ -46,6 +46,18 @@ test('.reg in UTF-16LE with BOM, CRLF line ends (what reg export writes)', () =>
   assert.equal(parseSessionFile(buf, 'sessions.reg').format, 'putty-reg')
 })
 
+test('.reg continuation lines join correctly, and a very long run stays fast', () => {
+  const head = 'Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\joined]\r\n'
+  const short = parsePuttyReg(Buffer.from(head + '"HostName"="host.\\\r\n  example.\\\r\n  invalid"\r\n"Protocol"="ssh"\r\n'))
+  assert.equal(short.sessions[0]?.host, 'host.example.invalid')
+  const n = 20000
+  const long = head + '"HostName"="a' + '\\\r\n  b'.repeat(n) + '"\r\n"Protocol"="ssh"\r\n'
+  const started = Date.now()
+  const out = parsePuttyReg(Buffer.from(long))
+  assert.ok(Date.now() - started < 1000)
+  assert.equal(out.sessions[0]?.host, 'a' + 'b'.repeat(n))
+})
+
 test('PuTTY character set names map onto the Deck\'s', () => {
   assert.equal(mapPuttyCharset('ISO-8859-15:1999 (Latin-9, "euro")'), 'ISO-8859-15')
   assert.equal(mapPuttyCharset('KOI8-U'), 'KOI8-U')
@@ -129,14 +141,14 @@ const publicLine = (ppk: string) => {
 const KEYGEN = ['/usr/bin/ssh-keygen', '/bin/ssh-keygen'].find(p => existsSync(p))
 
 for (const [file, type, encrypted] of KEYS) {
-  test(`.ppk ${file}: preview without passphrase, convert, ssh-keygen agrees`, () => {
+  test(`.ppk ${file}: preview without passphrase, convert, ssh-keygen agrees`, async () => {
     const buf = fixture(file)
     const pv = previewPpk(buf)
     assert.equal(pv.type, type); assert.equal(pv.encrypted, encrypted)
     assert.equal(pv.version, file.includes('-v2') ? 2 : 3)
     assert.match(pv.fingerprint, /^SHA256:[A-Za-z0-9+/]{43}$/)
-    if (encrypted) assert.throws(() => convertPpk(buf), (e: any) => e instanceof PpkError && e.code === 'passphrase-required')
-    const out = convertPpk(buf, encrypted ? PASS : undefined)
+    if (encrypted) await assert.rejects(() => convertPpk(buf), (e: any) => e instanceof PpkError && e.code === 'passphrase-required')
+    const out = await convertPpk(buf, encrypted ? PASS : undefined)
     assert.equal(out.fingerprint, pv.fingerprint)
     assert.match(out.openssh, /^-----BEGIN OPENSSH PRIVATE KEY-----\n/)
     if (!KEYGEN) return
@@ -151,19 +163,42 @@ for (const [file, type, encrypted] of KEYS) {
   })
 }
 
-test('.ppk wrong passphrase (v2 and v3) is a typed error', () => {
+test('.ppk wrong passphrase (v2 and v3) is a typed error', async () => {
   for (const f of ['ed25519-v2-enc.ppk', 'ed25519-v3-enc.ppk']) {
-    assert.throws(() => convertPpk(fixture(f), 'wrong horse'), (e: any) => e instanceof PpkError && e.code === 'wrong-passphrase')
+    await assert.rejects(() => convertPpk(fixture(f), 'wrong horse'), (e: any) => e instanceof PpkError && e.code === 'wrong-passphrase')
   }
 })
 
-test('.ppk with an altered MAC or comment is refused', () => {
+test('.ppk with an altered MAC or comment is refused', async () => {
   const text = fixture('ed25519-v3.ppk').toString('utf8')
   const badMac = text.replace(/Private-MAC: ([0-9a-f])/, (_m, c) => `Private-MAC: ${c === '0' ? '1' : '0'}`)
-  assert.throws(() => convertPpk(badMac), (e: any) => e.code === 'bad-mac')
+  await assert.rejects(() => convertPpk(badMac), (e: any) => e.code === 'bad-mac')
   const badComment = fixture('rsa-v2.ppk').toString('utf8').replace('Comment: rsa v2 test', 'Comment: rsa v2 tesT')
-  assert.throws(() => convertPpk(badComment), (e: any) => e.code === 'bad-mac')
+  await assert.rejects(() => convertPpk(badComment), (e: any) => e.code === 'bad-mac')
   assert.throws(() => previewPpk('hello'), (e: any) => e.code === 'not-ppk')
+})
+
+test('.ppk asking for hostile key-derivation settings is refused at once, before any work', async () => {
+  const text = fixture('ed25519-v3-enc.ppk').toString('utf8')
+  const hostile = [
+    text.replace(/Argon2-Memory: \d+/, 'Argon2-Memory: 4194304'),   // 4 GiB
+    text.replace(/Argon2-Memory: \d+/, 'Argon2-Memory: 262145'),    // one KiB over the cap
+    text.replace(/Argon2-Passes: \d+/, 'Argon2-Passes: 65'),        // one pass over the cap
+    text.replace(/Argon2-Passes: \d+/, 'Argon2-Passes: 100000'),
+  ]
+  for (const h of hostile) {
+    assert.notEqual(h, text)
+    const started = Date.now()
+    await assert.rejects(() => convertPpk(h, PASS), (e: any) => e instanceof PpkError && e.code === 'unsupported')
+    assert.ok(Date.now() - started < 200, 'refused without running the key derivation')
+  }
+})
+
+test('.ppk key derivation does not block the event loop', async () => {
+  let ticks = 0
+  const timer = setInterval(() => { ticks++ }, 1)
+  try { await convertPpk(fixture('ed25519-v3-enc.ppk'), PASS) } finally { clearInterval(timer) }
+  assert.ok(ticks > 0, 'timers kept firing while the key was being unlocked')
 })
 
 test('the sample files shipped as fixtures parse (Solar password: "invented export pw")', () => {
