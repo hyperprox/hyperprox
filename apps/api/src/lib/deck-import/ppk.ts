@@ -9,7 +9,7 @@
 // =============================================================================
 
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { argon2dAsync, argon2iAsync, argon2idAsync } from '@noble/hashes/argon2'
+import { Worker } from 'node:worker_threads'
 
 export type PpkErrorCode = 'not-ppk' | 'unsupported' | 'passphrase-required' | 'wrong-passphrase' | 'bad-mac' | 'corrupt'
 
@@ -118,11 +118,33 @@ export const ARGON2_MAX_MEMORY_KIB = 262144
 export const ARGON2_MAX_PASSES = 64
 export const ARGON2_MAX_PARALLELISM = 64
 
+/** The longest a key derivation may run before the import is refused. */
+export const ARGON2_TIMEOUT_MS = 60_000
+
+// Runs in a worker thread, so the derivation never holds up other requests.
+const ARGON_WORKER = `
+const { parentPort, workerData: w } = require('node:worker_threads')
+const a = require(w.lib)
+const fn = { Argon2id: a.argon2id, Argon2i: a.argon2i, Argon2d: a.argon2d }[w.kdf]
+parentPort.postMessage(fn(Buffer.from(w.pass, 'utf8'), Buffer.from(w.salt), { m: w.m, t: w.t, p: w.p, dkLen: 80 }))
+`
+
+function argonInWorker(kdf: string, pass: string, salt: Buffer, m: number, t: number, par: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(ARGON_WORKER, { eval: true, workerData: { lib: require.resolve('@noble/hashes/argon2'), kdf, pass, salt, m, t, p: par } })
+    const timer = setTimeout(() => {
+      void w.terminate()
+      reject(new PpkError('unsupported', 'Unlocking the key took too long: its key-derivation settings are too heavy.'))
+    }, ARGON2_TIMEOUT_MS)
+    w.once('message', (out: Uint8Array) => { clearTimeout(timer); void w.terminate(); resolve(Buffer.from(out)) })
+    w.once('error', e => { clearTimeout(timer); reject(e) })
+  })
+}
+
 async function argon(p: Parsed, passphrase: string): Promise<Buffer> {
   const h = p.headers
-  const kdf = h['Key-Derivation']
-  const fn = kdf === 'Argon2id' ? argon2idAsync : kdf === 'Argon2i' ? argon2iAsync : kdf === 'Argon2d' ? argon2dAsync : null
-  if (!fn) throw new PpkError('unsupported', `Key derivation "${kdf ?? ''}" is not supported.`)
+  const kdf = h['Key-Derivation'] ?? ''
+  if (kdf !== 'Argon2id' && kdf !== 'Argon2i' && kdf !== 'Argon2d') throw new PpkError('unsupported', `Key derivation "${kdf}" is not supported.`)
   const m = Number(h['Argon2-Memory']), t = Number(h['Argon2-Passes']), par = Number(h['Argon2-Parallelism'])
   const salt = Buffer.from(h['Argon2-Salt'] ?? '', 'hex')
   // Checked before any work starts, so a hostile file asking for gigabytes of memory or hours of work is refused at once.
@@ -130,8 +152,7 @@ async function argon(p: Parsed, passphrase: string): Promise<Buffer> {
     || !(par >= 1 && par <= ARGON2_MAX_PARALLELISM) || !salt.length) {
     throw new PpkError('unsupported', 'The key file asks for key-derivation settings outside the supported range.')
   }
-  // The async form hands the event loop back every few milliseconds, so other requests keep being served meanwhile.
-  return Buffer.from(await fn(Buffer.from(passphrase, 'utf8'), salt, { m, t, p: par, dkLen: 80, asyncTick: 10 }))
+  return argonInWorker(kdf, passphrase, salt, m, t, par)
 }
 
 async function decryptAndCheck(p: Parsed, passphrase: string | undefined): Promise<Buffer> {
