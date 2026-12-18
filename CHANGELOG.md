@@ -21,6 +21,26 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Remote desktop: add machines, the Proxmox console, and Connect automatically
+### New
+- **Connect automatically (admin).** On Plug-ins → MeshCentral, HyperProx signs itself in to MeshCentral with its own "hyperprox" account and keeps the login in the vault, with nothing to type. If the account already exists, its rights are kept and only its password is renewed. For a new account you choose "Full control of all device groups (recommended)" or "Limited: remote control only". It is never a site admin. If no public address is saved yet, it asks you to add MeshCentral's public URL in the plug-in settings first.
+    - Technical: `POST /api/plugins/meshcentral/account/groups` and `/account/auto` (admin, confirmed in the page, audited without the secret, refused to API tokens). HyperProx runs `meshctrl.js` inside MeshCentral's guest as its service user (`runuser`, never root) and stores the login as the plug-in's `login_user` / `login_pass`.
+- **+ Add a machine.** Pick a device group, then a Proxmox container or VM (home or remote cluster) or another Linux machine, and HyperProx installs the MeshCentral agent on it and waits until it shows up online. Windows and Mac get an install link (and QR code) for the group. MeshCentral must be served over HTTPS with certificate checks on; anything else is refused before the installer runs.
+    - Technical: operator, confirmed, audited, group key masked in the log; the installer runs through Remote access's executor (`pct exec`, the QEMU guest agent or the saved Deck login) and is fetched over https only.
+- **The Proxmox console in the Deck.** A guest's console opens view only. **Take control** is confirmed in HyperProx and recorded in the audit log; no Proxmox password or ticket reaches your browser.
+    - Technical: `POST /api/console/open` (operator, audited, honours `hyperprox-ignore` and Remote access's exclusion list) and `/ws/console/connect` relay the guest's vncproxy console to the bundled noVNC; the socket checks same-origin and caps its pre-handshake buffer.
+### Improved
+- **Ask first and Show a notice, per device.** Each device can ask the person at the screen before control is taken, or show them a notice. Both are off by default, and changing either needs the admin role.
+    - Technical: stored as MeshCentral's own consent flags on the device (only the desktop bits change).
+
+## 2026-12-18 — Deck: a clearer host picker, a login check, and a tidier bell
+### New
+- **See which logins work before you open a terminal.** The host picker shows running hosts on one side and stopped ones on the other, and each saved login has a coloured flag: Works (green), Refused (red), No answer (amber) or Not checked (grey). **Check again** runs the check once more. A login that was refused is not tried again for a minute, so repeated checks cannot get you locked out.
+    - Technical: `POST /api/terminal/login-check` (operator, 6 a minute, refused to API tokens) signs in and straight back out with no shell, 6 s timeout, four at a time, answers kept ten minutes; hosts whose key is not pinned or has changed are never sent a login. NDJSON stream, one audit row per run.
+- **Add HyperProx's key with one click.** When a container refuses the Deck's login, its terminal pane (or its Refused row in the host picker) offers **Add HyperProx's key**. For a container HyperProx manages, one confirmed click adds the key and the pane reconnects. Containers tagged public, demo or untrusted are refused. For VMs and other machines you get the one-line command to copy.
+    - Technical: operator, confirmed, audited first; only the public key is written, from the container's node with `pct exec`. The Catalogue, New website and the AI wizard now give each container they create the Deck's public key.
+- **Clear notifications from the bell.** Clear one item or **Clear all**, with **Undo**. **Show cleared (N)** lists what you cleared, and **Bring back** returns an item. A cleared item comes back by itself if it changes or gets worse.
+
 ## 2026-12-18 — CrowdSec: one clear picture of your protected sites
 ### Improved
 - **Protected sites is one calm picture instead of three cards.** A summary strip at the top (sites protected, attacks in the last 24 hours, addresses banned now), then Internet → your proxy → one tile per website. A website seen both by the proxy and by its own CrowdSec is one tile, not two. Each tile shows which layers guard it, its attacks in the last 24 hours, bans, its top attack and when it was last attacked; quiet sites fold into "+N quiet sites".
