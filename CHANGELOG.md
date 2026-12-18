@@ -21,6 +21,16 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — CrowdSec for your whole network
+### New
+- **CrowdSec for your whole network:** one button installs CrowdSec centrally and blocks attackers at your reverse proxy, with your own addresses protected, a self-test and an automatic undo; optional router blocking.
+- **One action to start.** When CrowdSec is not connected, its page and its Set up dialog lead with **Install CrowdSec for your network**. You see the plan first: where CrowdSec will run, which proxy it guards, and the allow-list of addresses that are never blocked (yours, your home network ranges, Tailscale, HyperProx itself and any you tick). The address, login and password fields moved under a folded **I already run CrowdSec**, and the raw "Site names (JSON)" and "Container (node:id)" fields are gone.
+- **Your own address, checked.** If you reach HyperProx through a proxy, HyperProx cannot see your real address, so it asks you to confirm it (**This is me: let it through**) before it installs anything.
+- **Safe on the proxy.** Only web traffic (ports 80 and 443) from banned addresses is dropped. A self-test checks every site still answers and that you are not blocked; if not, the firewall part is taken off again by itself, and a timer on the proxy takes it off even if HyperProx is restarted halfway.
+- **Router too, if you want.** With the MikroTik plug-in connected, **Block at the router too** keeps a block list on the router from CrowdSec's decisions. It undoes itself after two minutes unless you press **Keep it**.
+- **One status panel** shows where CrowdSec runs, what it guards and what is blocked now, and **Turn off network protection** removes the proxy and router parts cleanly (the CrowdSec container is kept).
+  - Technical: routes under `/api/plugins/crowdsec/network` (`status`, `options`, `preview`, `install`, `jobs/:id`, `router`, `router/keep`, `off`), admin only, confirmed, audited, API tokens refused; install, turn-off, router and allow-list changes run one at a time. Central LAPI in a new Debian 13 CT (or the one already there), bound to its reachable address (LAN, then Tailscale); the login lives in the vault. Proxy agent reads NPM or nginx access logs (`crowdsecurity/nginx-proxy-manager`); `crowdsec-firewall-bouncer-nftables` in set mode on TCP 80/443 with an accept for the allow-list first; a `systemd-run` dead-man removes it unless the self-test passes; the saved `nftables.conf` is put back on turn-off and on failure. Router: address list `crowdsec-block` (entry timeout = decision time left, LAN and admin addresses never added) and one `/ip firewall raw` prerouting drop on the WAN interface for TCP 80/443, reverted by an on-router scheduler unless kept; enabling twice is refused. Install steps go through a package-manager layer (apt now). Temporary credential files are shredded.
+
 ## 2026-12-18 — Plug-in set-up says why a test failed
 ### Improved
 - **Plug-in set-up now says exactly why a test failed** (can't reach it, wrong http/https, certificate, key refused, or which permission is missing) and offers your Tailscale address when that works instead. Immich connects with less when its key lacks an optional permission, and its key help lists exactly the permissions to tick.

@@ -9,6 +9,7 @@
 
 import { fetchWithTimeout, getSettings } from '../plugin-host'
 import { CrowdsecRefusal, type LapiClient } from './service'
+import { fileStateStore } from './network-service'
 
 type Fetcher = typeof fetchWithTimeout
 
@@ -60,5 +61,16 @@ export async function realConnection(): Promise<Connection | null> {
   const s = await getSettings('crowdsec')
   if (!s.url?.trim() || !s.machine?.trim() || !s.password) return null
   const g = /^([A-Za-z0-9][A-Za-z0-9.-]{0,62}):(\d{3,9})$/.exec(String(s.guest ?? '').trim())
-  return { client: makeClient(s.url, s.machine.trim(), s.password), url: s.url.trim(), guest: g ? { node: g[1], vmid: Number(g[2]) } : null, sites: s.sites }
+  return { client: makeClient(s.url, s.machine.trim(), s.password), url: s.url.trim(), guest: g ? { node: g[1], vmid: Number(g[2]) } : await guestFromInstalls(s.url), sites: s.sites }
+}
+
+/**
+ * Which container the saved address is, when the setup dialog was used (it asks for no node:id): the central
+ * container "Protect your network" made or found, when the address is its own.
+ */
+export async function guestFromInstalls(url: string, read: () => Promise<{ central: { node: string; vmid: number; ip: string } | null }> = () => fileStateStore().read()): Promise<{ node: string; vmid: number } | null> {
+  let host: string
+  try { host = new URL(url).hostname } catch { return null }
+  const c = (await read().catch(() => null))?.central
+  return c && c.ip === host ? { node: c.node, vmid: c.vmid } : null
 }

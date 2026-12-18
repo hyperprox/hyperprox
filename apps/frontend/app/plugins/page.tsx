@@ -18,6 +18,7 @@ import { PlexSignIn } from '@/components/plugins/plex/SignIn'
 import { AutoConnectPanel } from '@/components/plugins/AutoConnect'
 import { RemovedGuestsNotice } from '@/components/removed-guests/RemovedGuestsNotice'
 import { DisconnectPlugin } from '@/components/plugins/DisconnectPlugin'
+import { setupLead } from '@/components/plugins/setup-leads'
 import { TestProblemNotice } from '@/components/plugins/TestProblem'
 import { limitedRows, testProblem, type TestAnswer, type TestProblem } from '@/lib/plugin-test'
 import { LOCAL_PLUGINS } from '@local-plugins'
@@ -195,6 +196,39 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
     setSaving(false)
     if (problem) setErr(problem)
   }
+  // A plug-in that can install itself leads with that one action; its manual fields wait, folded, under their section.
+  const Lead = setupLead(plugin.id, plugin.configured)
+  const [manual, setManual] = useState(!Lead)
+  const folded = Lead ? (plugin.settings.find(s => s.section)?.section ?? 'Enter it by hand') : null
+
+  const fields = plugin.settings.map(s => (
+            <div key={s.key}>
+              {s.section && s.section !== folded && (
+                <h3 className="mb-3 mt-2 font-display text-[15px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--accent)' }}>{s.section}</h3>
+              )}
+              {s.type === 'toggle' ? (
+                <label className="flex items-center gap-3" style={{ minHeight: 40, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={values[s.key] === 'yes'} style={{ width: 22, height: 22, accentColor: 'var(--accent)' }}
+                    onChange={e => setValues(v => ({ ...v, [s.key]: e.target.checked ? 'yes' : 'no' }))} />
+                  <span className="text-sm" style={{ color: 'var(--text-bright)' }}>{s.label}</span>
+                </label>
+              ) : (<>
+              <Label>{s.label}{!s.required && <span style={{ color: 'var(--text-dimmer)' }}> · optional</span>}</Label>
+              <input
+                type={s.type === 'secret' ? 'password' : 'text'}
+                value={values[s.key] ?? ''}
+                onChange={e => setValues(v => ({ ...v, [s.key]: e.target.value }))}
+                required={manual && s.required && !(s.type === 'secret' && s.isSet)}
+                placeholder={s.type === 'secret' && s.isSet ? '•••••••• — leave blank to keep' : ''}
+                autoComplete="off"
+                className={styles.input}
+              />
+              </>)}
+              {s.hint && (
+                <p className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--text-dimmer)' }}>{s.hint}</p>
+              )}
+            </div>
+          ))
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6" style={{ background: 'var(--scrim)', backdropFilter: 'blur(4px)' }}>
@@ -224,34 +258,13 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
               </p>
             </div>
           )}
-          {plugin.settings.map(s => (
-            <div key={s.key}>
-              {s.section && (
-                <h3 className="mb-3 mt-2 font-display text-[15px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--accent)' }}>{s.section}</h3>
-              )}
-              {s.type === 'toggle' ? (
-                <label className="flex items-center gap-3" style={{ minHeight: 40, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={values[s.key] === 'yes'} style={{ width: 22, height: 22, accentColor: 'var(--accent)' }}
-                    onChange={e => setValues(v => ({ ...v, [s.key]: e.target.checked ? 'yes' : 'no' }))} />
-                  <span className="text-sm" style={{ color: 'var(--text-bright)' }}>{s.label}</span>
-                </label>
-              ) : (<>
-              <Label>{s.label}{!s.required && <span style={{ color: 'var(--text-dimmer)' }}> · optional</span>}</Label>
-              <input
-                type={s.type === 'secret' ? 'password' : 'text'}
-                value={values[s.key] ?? ''}
-                onChange={e => setValues(v => ({ ...v, [s.key]: e.target.value }))}
-                required={s.required && !(s.type === 'secret' && s.isSet)}
-                placeholder={s.type === 'secret' && s.isSet ? '•••••••• — leave blank to keep' : ''}
-                autoComplete="off"
-                className={styles.input}
-              />
-              </>)}
-              {s.hint && (
-                <p className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--text-dimmer)' }}>{s.hint}</p>
-              )}
-            </div>
-          ))}
+          {Lead && <Lead onClose={onClose} />}
+          {Lead ? (
+            <details open={manual} onToggle={e => setManual((e.currentTarget as HTMLDetailsElement).open)} className="rounded-lg border px-4 py-3" style={{ borderColor: BORDER }}>
+              <summary className="cursor-pointer font-display text-[15px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--accent)' }}>{folded}</summary>
+              <div className="mt-4 flex flex-col gap-4">{fields}</div>
+            </details>
+          ) : fields}
         </div>
 
         {typeof err === 'string' && (
@@ -269,9 +282,9 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
         {onDisconnect && <DisconnectPlugin plugin={plugin} onDisconnect={onDisconnect} />}
         <div className="flex justify-end gap-2 border-t px-6 py-4" style={{ borderColor: BORDER }}>
           <button type="button" onClick={onClose}
-            className={styles.btn}>Cancel</button>
-          <button type="submit"
-            disabled={saving} className={`${styles.btn} ${styles.btnPri}`}>{saving ? 'Saving…' : 'Save and test'}</button>
+            className={styles.btn}>{manual ? 'Cancel' : 'Close'}</button>
+          {manual && <button type="submit"
+            disabled={saving} className={`${styles.btn} ${styles.btnPri}`}>{saving ? 'Saving…' : 'Save and test'}</button>}
         </div>
       </form>
     </div>
