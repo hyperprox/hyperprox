@@ -6,6 +6,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ago, autoProxy, compact, countdown, drain, looksLikeAddress, proxyNote, share, siteNote, hostsText, guardWord, heatOf, heatLevel, forDomain, layerName, realSites, moreNamesText, SITE_WORD, type Domain, type Site } from '../components/plugins/crowdsec/logic'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { NetworkLead, NetworkPanel } from '../components/plugins/crowdsec/Network'
+import { SETUP_LEADS, setupLead } from '../components/plugins/setup-leads'
+import { WHY_WORD, blocker, isAllowable, isCidr, jobProgress, keepLeft, mmss, planBody, routerPending, routerRefusal, type NetPlan, type NetStatus } from '../components/plugins/crowdsec/network-logic'
 
 test('ages and countdowns', () => {
   const now = Date.parse('2026-01-10T12:00:00Z')
@@ -90,4 +94,79 @@ test('sites protected leaves out "unknown host" and "Unnamed site"; names past t
   assert.equal(moreNamesText(1), '+1 more website name not listed here'); assert.equal(moreNamesText(1234), '+1,234 more website names not listed here')
   const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
   assert.match(cards, /moreNamesText\(o\.domainsMore\)/); assert.match(cards, /key=\{d\.id\}/, 'tiles are keyed by id: two unknown hosts never collide')
+})
+
+// ---- Protect your network -----------------------------------------------------------------------------------------
+const NET: NetStatus = {
+  installed: true,
+  central: { node: 'pve-a', vmid: 145, ip: '10.20.0.45', address: '10.20.0.45', created: true },
+  websites: [{ name: 'Blog', node: 'pve-b', vmid: 210, machine: 'hyperprox-site-210' }],
+  proxy: { name: 'Edge proxy', node: 'pve-a', vmid: 101, ip: '10.20.0.31', logs: 'npm', protected: true, selfTest: { at: '2026-01-10T11:00:00Z', ok: true, checks: [{ name: 'site:www.example.net', ok: true, detail: 'www.example.net answers through the proxy (HTTP 200).' }] } },
+  router: { available: true, enabled: false, confirmed: false, confirmBy: null, entries: 0, lastSync: null, lastError: null },
+  allow: [{ address: '198.51.100.200', why: 'you' }, { address: '10.0.0.0/8', why: 'lan' }, { address: '100.64.0.0/10', why: 'tailscale' }, { address: '10.20.0.20', why: 'hyperprox' }],
+  blocked: { total: 12, top: [{ ip: '203.0.113.9', remainingSec: 3600 }] },
+  updatedAt: '2026-01-10T11:59:00Z',
+}
+
+test('set up dialog: CrowdSec leads with the network install, manual fields fold, no JSON or node:id anywhere', () => {
+  assert.equal(setupLead('crowdsec', false), SETUP_LEADS.crowdsec); assert.equal(setupLead('crowdsec', true), null, 'connected: fields as usual, no lead'); assert.equal(setupLead('plex', false), null)
+  const Lead = SETUP_LEADS.crowdsec
+  const html = renderToStaticMarkup(<Lead onClose={() => {}} />)
+  assert.match(html, /Install CrowdSec for your network/); assert.match(html, /href="\/plugins\/crowdsec\?network=install"/)
+  const dialog = readFileSync(new URL('../app/plugins/page.tsx', import.meta.url), 'utf8')
+  assert.match(dialog, /\{Lead && <Lead onClose=\{onClose\} \/>\}/, 'the lead comes before the fields')
+  assert.match(dialog, /<details open=\{manual\}/, 'manual fields sit in a collapsed section'); assert.match(dialog, /useState\(!Lead\)/, 'collapsed when there is a lead')
+  assert.match(dialog, /required=\{manual && s\.required/, 'folded fields never block the form')
+  const manifest = readFileSync(new URL('../../api/src/plugins/crowdsec.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(manifest, /Site names \(JSON\)|node:id|key: 'sites'|key: 'guest'/)
+  for (const key of ['url', 'machine', 'password']) assert.match(manifest, new RegExp(`key: '${key}'[^\\n]*section: 'I already run CrowdSec'`))
+  const page = readFileSync(new URL('../components/plugins/crowdsec/CrowdsecPage.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(page + html, /JSON|node:id/); assert.match(page, /<NetworkLead /); assert.match(page, /manualHref="\/plugins\?settings=crowdsec"/)
+  const lead = renderToStaticMarkup(<NetworkLead onInstall={() => {}} manualHref="/plugins?settings=crowdsec" />)
+  assert.match(lead, /<button[^>]*>Install CrowdSec for your network<\/button>/); assert.match(lead, /I already run CrowdSec/)
+})
+
+test('status panel: where it runs, what is protected, what is blocked, router and turn off for admins only', () => {
+  const now = Date.parse('2026-01-10T12:00:00Z')
+  const html = renderToStaticMarkup(<NetworkPanel st={NET} admin now={now} recvAt={now} onChanged={() => {}} onOff={() => {}} />)
+  assert.match(html, /Container 145/); assert.match(html, /on pve-a · 10\.20\.0\.45/)
+  assert.match(html, /Edge proxy · ports 80 and 443/); assert.match(html, /Blog/); assert.match(html, /not blocking there/)
+  assert.match(html, />12</); assert.match(html, /203\.0\.113\.9/); assert.match(html, /1h 00m/)
+  assert.match(html, /Self-test 1 h ago: sites answer through the proxy and you are not blocked\./)
+  assert.match(html, /you, right now/); assert.match(html, /Tailscale/)
+  assert.match(html, /Block at the router too…/); assert.match(html, /Turn off network protection…/)
+  assert.doesNotMatch(html, /Turn it off/, 'nothing is turned off before the confirm is shown')
+  const viewer = renderToStaticMarkup(<NetworkPanel st={NET} admin={false} now={now} recvAt={now} onChanged={() => {}} onOff={() => {}} />)
+  assert.doesNotMatch(viewer, /Turn off|Block at the router/)
+  const noRouter = renderToStaticMarkup(<NetworkPanel st={{ ...NET, router: { ...NET.router, available: false } }} admin now={now} recvAt={now} onChanged={() => {}} onOff={() => {}} />)
+  assert.doesNotMatch(noRouter, /Block at the router/); assert.match(noRouter, /no MikroTik connected/)
+  const keeping = renderToStaticMarkup(<NetworkPanel st={{ ...NET, router: { ...NET.router, enabled: true, confirmBy: '2026-01-10T12:01:35Z' } }} admin now={now} recvAt={now} onChanged={() => {}} onOff={() => {}} />)
+  assert.match(keeping, /1:35/); assert.match(keeping, />Keep it</); assert.doesNotMatch(keeping, /Turn off network protection…/, 'one thing at a time while the router waits')
+})
+
+test('turn off: asks in the page first, danger styled, sent once confirmed, result outlives the panel', () => {
+  const src = readFileSync(new URL('../components/plugins/crowdsec/Network.tsx', import.meta.url), 'utf8')
+  assert.match(src, /asking === 'off' && <Ask busy=\{busy\} danger yes="Turn it off"/)
+  assert.match(src, /onYes=\{\(\) => void turnOff\(\)\}/); assert.match(src, /post\('off'\)/); assert.match(src, /'POST', \{\}, IN_PAGE\)/)
+  assert.match(src, /onOff\(\{ message: [^}]*removed[^}]*problems/)
+  assert.doesNotMatch(src, /password|Bearer|apiKey/i)
+})
+
+test('network words and checks', () => {
+  assert.equal(WHY_WORD.you, 'you, right now'); assert.equal(WHY_WORD.tailscale, 'Tailscale'); assert.equal(WHY_WORD.hyperprox, 'HyperProx itself'); assert.equal(WHY_WORD.lan, 'your own network')
+  assert.equal(isCidr('10.20.0.45/24'), true); for (const bad of ['10.20.0.45', '10.20.0.300/24', '10.20.0.45/40', 'x/24']) assert.equal(isCidr(bad), false, bad)
+  assert.equal(isAllowable('203.0.113.7'), true); assert.equal(isAllowable('203.0.113.0/24'), true); assert.equal(isAllowable('203.0.113'), false); assert.equal(isAllowable('a; b'), false)
+  assert.deepEqual(planBody([' 203.0.113.7 ', '203.0.113.7', 'nope'], null), { allow: ['203.0.113.7'] })
+  assert.deepEqual(planBody([], { ip: '10.20.0.45/24', gateway: '10.20.0.1' }), { ip: '10.20.0.45/24', gateway: '10.20.0.1' }); assert.deepEqual(planBody([], { ip: '', gateway: '' }), {})
+  const plan: NetPlan = { central: null, proxy: null, allow: [], problems: [], steps: [], needsPlacement: true }
+  assert.match(blocker(plan, { ip: '', gateway: '' }, false)!, /address with its size/); assert.match(blocker(plan, { ip: '10.20.0.45/24', gateway: '' }, false)!, /gateway/)
+  assert.equal(blocker(plan, { ip: '10.20.0.45/24', gateway: '10.20.0.1' }, false), null); assert.match(blocker(plan, { ip: '10.20.0.45/24', gateway: '10.20.0.1' }, true)!, /Check the plan again/)
+  assert.equal(blocker({ ...plan, needsPlacement: false }, { ip: '', gateway: '' }, false), null)
+  const steps = (st: string[]) => ({ id: 'j', status: 'running' as const, message: null, rolledBack: false, startedAt: '', endedAt: null, steps: st.map((state, i) => ({ key: `k${i}`, label: 'x', state: state as any, detail: null })) })
+  assert.deepEqual(jobProgress(steps(['done', 'skipped', 'running', 'waiting'])), { done: 1, total: 3 }); assert.deepEqual(jobProgress(null), { done: 0, total: 0 })
+  const now = Date.parse('2026-01-10T12:00:00Z')
+  assert.equal(keepLeft('2026-01-10T12:02:00Z', now), 120); assert.equal(keepLeft('2026-01-10T11:59:00Z', now), 0); assert.equal(keepLeft(null, now), 0)
+  assert.equal(mmss(95), '1:35'); assert.equal(mmss(0), '0:00')
+  assert.equal(routerPending({ ...NET.router, enabled: true, confirmBy: '2026-01-10T12:01:00Z' }, now), true); assert.equal(routerPending({ ...NET.router, enabled: true, confirmed: true, confirmBy: '2026-01-10T12:01:00Z' }, now), false)
+  assert.match(routerRefusal('too_late', undefined), /undid the change by itself/); assert.equal(routerRefusal(undefined, 'Boom.'), 'Boom.')
 })

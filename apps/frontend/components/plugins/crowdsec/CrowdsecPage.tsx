@@ -7,6 +7,8 @@
 //  the top countries and attack types. Block, unblock and allow-list are admin acts, each confirmed first (the server
 //  asks and says in words what it will do) and audited. "Protect a website" installs CrowdSec in one chosen website
 //  container, only when an admin asks; it is never forced. Polled while the page is open and visible.
+//  Not connected, the page leads with "Install CrowdSec for your network" (Network.tsx); once that exists, its one status
+//  panel sits on top and "Protect a website" is a secondary action below.
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -15,6 +17,8 @@ import { useSession } from '@/lib/session'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './crowdsec.module.css'
+import { NetworkFlow, NetworkLead, NetworkPanel, OffReport, type OffResult } from './Network'
+import type { NetStatus } from './network-logic'
 import { SiteCards } from './SiteCards'
 import { Summary } from './Summary'
 import { DURATIONS, STATE_NOTE, STATE_WORD, forDomain, ago, compact, countdown, drain, looksLikeAddress, share, autoProxy, proxyNote, type ProxyFound, type Block, type Count, type Overview } from './logic'
@@ -59,7 +63,7 @@ function Blocks({ o, recvAt, now, admin, canAllow, act }: { o: Overview; recvAt:
             <span className={s.bar} role="img" aria-label="Time left"><i style={{ width: `${Math.round(drain(b.remainingSec, recvAt, now, longest) * 100)}%` }} /></span>
             {admin && !b.simulated && <span className={s.btns}>
               <button type="button" className={`${s.btn} ${s.sm}`} onClick={() => void act({ action: 'unblock', ip: b.ip })}>Unblock</button>
-              <button type="button" className={`${s.btn} ${s.sm}`} disabled={!canAllow} title={canAllow ? undefined : 'Needs the container CrowdSec runs in: set it up from Protect a website, or fill in "Container" in the settings.'} onClick={() => void act({ action: 'allow', ip: b.ip })}>Allow-list</button>
+              <button type="button" className={`${s.btn} ${s.sm}`} disabled={!canAllow} title={canAllow ? undefined : 'Needs the container CrowdSec runs in: install CrowdSec for your network, or protect a website.'} onClick={() => void act({ action: 'allow', ip: b.ip })}>Allow-list</button>
             </span>}
           </li>))}
         </ul>)}
@@ -103,8 +107,8 @@ function Manual({ act, canAllow }: { act: Doer; canAllow: boolean }) {
 interface SiteOption { id: string; name: string; vmid: number; node: string; url: string | null }
 interface PreviewResult { planId: string | null; refusal: string | null; needsProxy?: boolean; proxyAddress?: string | null; reconnect?: boolean; hyperproxAddress?: string | null; steps: string[]; site: { name: string; vmid: number; node: string } }
 
-function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean }) {
-  const [open, setOpen] = useState(startOpen)
+function Protect({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = useState(false)
   const [sites, setSites] = useState<SiteOption[] | null>(null)
   const [site, setSite] = useState('')
   const [proxy, setProxy] = useState('')
@@ -186,12 +190,21 @@ export function CrowdsecPage() {
   const [readAt, setReadAt] = useState<number | null>(null)
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const setup = useSetupState('crowdsec')
+  const [net, setNet] = useState<NetStatus | null>(null)
+  const [flow, setFlow] = useState(false)
+  const [off, setOff] = useState<OffResult | null>(null)
+  // "Install CrowdSec for your network" in the Set up dialog lands here with ?network=install: open the flow.
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('network') === 'install') setFlow(true) }, [])
+  const loadNet = useCallback(async () => {
+    const r = await apiJson<{ data: NetStatus }>(`${API}/network/status`)
+    if (r.ok) setNet(r.body!.data)
+  }, [])
   const load = useCallback(async () => {
     setLoading(true)
-    const r = await apiJson<{ data: Overview }>(`${API}/overview`)
+    const [r] = await Promise.all([apiJson<{ data: Overview }>(`${API}/overview`), loadNet()])
     setLoading(false)
     if (r.ok) { setO(r.body!.data); setError(null); setReadAt(Date.now()) } else setError(r.error ?? 'Could not read CrowdSec.')
-  }, [])
+  }, [loadNet])
   useEffect(() => {
     if (!operator) return
     void load()
@@ -218,21 +231,29 @@ export function CrowdsecPage() {
       <Notice kind="info">The CrowdSec page needs the operator role: it shows the addresses of visitors. The card on the Plug-ins page shows the totals.</Notice></div>
   )
   const notSetUp = setup.configured === false && !o
+  const installed = !!net?.installed
+  // Not connected and no network install: an admin gets the one big action; anyone else the usual "not set up".
+  const lead = notSetUp && !installed && !flow
+  const flowDone = () => { void load(); window.dispatchEvent(new Event('focus')) }
   return (
     <div className={s.page}>
       <PluginSwitcher current="crowdsec" />
       <div className={s.top}>
-        <p className={s.sub}>Watches your websites for attacks and blocks the bad visitors, nothing else on the network.</p>
+        <p className={s.sub}>Watches your websites and your reverse proxy for attacks and blocks the bad visitors.</p>
         <div className={s.actions}>
           {o && <span title={STATE_NOTE[o.state]} className={`${s.badge} ${o.state === 'calm' ? s.good : o.state === 'probing' ? s.warn : s.crit}`}>{STATE_WORD[o.state]}</span>}
           <ReadBar readAt={readAt} loading={loading} onRefresh={() => void load()} />
         </div>
       </div>
+      {off && <OffReport r={off} onDismiss={() => setOff(null)} />}
+      {admin && flow && <NetworkFlow onDone={flowDone} onClose={() => setFlow(false)} />}
+      {lead && admin && <NetworkLead onInstall={() => setFlow(true)} manualHref="/plugins?settings=crowdsec" />}
       {notSetUp
-        ? <NotSetUp id="crowdsec" name="CrowdSec" needs={setup.needs} hasSettings={setup.hasSettings} />
+        ? (!admin && !installed && <NotSetUp id="crowdsec" name="CrowdSec" needs={setup.needs} hasSettings={setup.hasSettings} />)
         : error && <Notice kind="error">{error}{' '}<button type="button" onClick={() => void load()} disabled={loading} style={{ color: 'var(--accent)', textDecoration: 'underline' }}>Check again</button></Notice>}
       {!o && !error && setup.configured !== false && <BusyNote>Reading CrowdSec…</BusyNote>}
       {note && <p role="status" style={{ margin: 0, fontSize: 14, color: note.ok ? 'var(--good)' : 'var(--warn-2)' }}>{note.text}</p>}
+      {installed && net && !flow && <NetworkPanel st={net} admin={admin} now={now} recvAt={recvAt} onChanged={() => void load()} onOff={r => { setOff(r); setNet(null) }} />}
       {o && <>
         <Summary o={o} now={now} />
         {o.problems.map(p => <Notice key={p.id} kind={p.severity === 'bad' ? 'error' : 'info'}>{p.title}</Notice>)}
@@ -240,7 +261,7 @@ export function CrowdsecPage() {
         <div className={s.cols}><Feed o={o} now={now} admin={admin} act={act} domain={domainFilter} onClear={() => setDomainFilter(null)} /><Blocks o={o} recvAt={recvAt} now={now} admin={admin} canAllow={canAllow} act={act} /></div>
         <Tops o={o} />
       </>}
-      {admin && <div className={s.forms}>{o && <Manual act={act} canAllow={canAllow} />}<Protect startOpen={notSetUp} onDone={() => { void load(); window.dispatchEvent(new Event('focus')) }} /></div>}
+      {admin && (o || installed) && <div className={s.forms}>{o && <Manual act={act} canAllow={canAllow} />}<Protect onDone={flowDone} /></div>}
     </div>
   )
 }
