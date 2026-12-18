@@ -13,11 +13,15 @@ export interface Site {
   /** The hostnames saved for this site, and how many attacks the proxy saw aimed at them. */
   labelHosts: string[]; seenAtProxy: number | null
 }
+/** One machine's view of a website: the proxy that reports it, or the site's own agent. `host` is that machine's bucket for it. */
+export interface DomainLayer { kind: 'proxy' | 'own'; machine: string; host: string; attacks24h: number; bans: number }
+/** A website, merged from every layer that covers it. The counts are the larger layer's, not a sum. */
+export interface Domain { domain: string; attacks24h: number; bans: number; top: Count | null; lastAttack: string | null; countries: Count[]; layers: DomainLayer[] }
 export interface Overview {
   generatedAt: string
   state: 'calm' | 'probing' | 'attack'
   totals: { attacks24h: number; attackers24h: number; blocksNow: number; blocklist: number | null }
-  feed: Attack[]; blocks: Block[]; countries: Count[]; scenarios: Count[]; sites: Site[]; hourly: number[]
+  feed: Attack[]; blocks: Block[]; countries: Count[]; scenarios: Count[]; sites: Site[]; domains: Domain[]; hourly: number[]
   problems: Array<{ id: string; severity: 'bad' | 'warn'; title: string }>
   actions: { allowlist: boolean }
 }
@@ -57,13 +61,6 @@ export const STATE_NOTE: Record<Overview['state'], string> = {
   calm: 'Nothing caught in the last 15 minutes.', probing: 'A few attacks in the last 15 minutes, all blocked.', attack: 'Five or more attacks in the last 15 minutes. CrowdSec is blocking them.',
 }
 
-/** A steady angle (degrees) for an address, so the same attacker always sits in the same place on the shield. */
-export function angleOf(ip: string): number {
-  let h = 2166136261
-  for (let i = 0; i < ip.length; i++) { h ^= ip.charCodeAt(i); h = Math.imul(h, 16777619) }
-  return Math.abs(h) % 360
-}
-
 /** Bar width in percent against the biggest count; a non-zero count always shows. */
 export function share(count: number, max: number): number {
   if (max <= 0 || count <= 0) return 0
@@ -98,3 +95,25 @@ export const forHost = <T extends { host: string }>(rows: T[], host: string | nu
 /** "a.example.com, b.example.com" to the list the server wants. */
 export const hostsText = (hosts: string[]): string => hosts.join(', ')
 export const UNKNOWN_HOST = 'unknown host'
+
+/** "nginx bouncer" -> "nginx", "Apache blocklist" -> "Apache"; anything else as typed; "agent" when no method is set. */
+export function guardWord(method: string | null): string {
+  const m = (method ?? '').trim()
+  if (!m) return 'agent'
+  if (/nginx/i.test(m)) return 'nginx'
+  if (/apache/i.test(m)) return 'Apache'
+  return m.length > 18 ? `${m.slice(0, 17)}…` : m
+}
+/** How hot a website runs, 0 to 1, against the busiest one. Square-rooted so a quiet-but-not-silent site still shows a tint. */
+export function heatOf(attacks: number, max: number): number {
+  if (attacks <= 0 || max <= 0) return 0
+  return Math.min(1, Math.sqrt(attacks / max))
+}
+export const heatLevel = (h: number): 'none' | 'low' | 'mid' | 'high' => h <= 0 ? 'none' : h < 0.4 ? 'low' : h < 0.75 ? 'mid' : 'high'
+/** The attacks aimed at one website: the alerts each of its layers sent for it. */
+export const forDomain = <T extends { machine: string; host: string }>(rows: T[], d: Domain | null | undefined): T[] =>
+  d ? rows.filter(r => d.layers.some(l => l.machine === r.machine && l.host === r.host)) : rows
+/** What a layer is called: a machine with no name is not shown by its id. */
+export const layerName = (s: Site | undefined): string => !s ? 'Unknown machine' : s.named ? s.name : s.local ? 'Connected site' : 'Unnamed machine'
+/** A website name as pieces split after each dot, so a long one wraps at a dot and never in the middle of a word. */
+export const domainParts = (d: string): string[] => d.split(/(?<=\.)/)

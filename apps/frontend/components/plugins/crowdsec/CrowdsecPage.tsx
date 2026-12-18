@@ -3,8 +3,7 @@
 // =============================================================================
 //  HyperProx — the CrowdSec plug-in page
 //
-//  The attackers of every website that reports to this CrowdSec (a card per site on top), drawn as they happen: a shield that pulses and sprouts a dot for each recent attacker, the
-//  live feed of what was caught, the blocks that are active with their time running down, the community blocklist, and
+//  A summary strip, then the protection picture (Internet, the proxy gate, one tile per website), then the live feed of what was caught, the blocks that are active with their time running down, the community blocklist, and
 //  the top countries and attack types. Block, unblock and allow-list are admin acts, each confirmed first (the server
 //  asks and says in words what it will do) and audited. "Protect a website" installs CrowdSec in one chosen website
 //  container, only when an admin asks; it is never forced. Polled while the page is open and visible.
@@ -17,62 +16,25 @@ import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './crowdsec.module.css'
 import { SiteCards } from './SiteCards'
-import { DURATIONS, STATE_NOTE, forHost, forSite, STATE_WORD, ago, angleOf, compact, countdown, drain, looksLikeAddress, share, UNKNOWN_HOST, type Block, type Count, type Overview } from './logic'
+import { Summary } from './Summary'
+import { DURATIONS, STATE_NOTE, STATE_WORD, forDomain, ago, compact, countdown, drain, looksLikeAddress, share, type Block, type Count, type Overview } from './logic'
 
 const API = '/api/plugins/crowdsec'
 const POLL_MS = 8_000
 
 type Doer = (body: Record<string, unknown>) => Promise<boolean>
 
-function Shield({ o }: { o: Overview }) {
-  const dots = o.feed.slice(0, 14)
+function Feed({ o, now, admin, act, domain, onClear }: { o: Overview; now: number; admin: boolean; act: Doer; domain: string | null; onClear: () => void }) {
+  const picked = domain ? o.domains.find(d => d.domain === domain) ?? null : null
+  const feed = forDomain(o.feed, picked)
   return (
-    <div className={`${s.panel} ${s.shieldBox}`}>
-      <svg className={s.shield} data-state={o.state} viewBox="0 0 300 300" role="img" aria-label={`${STATE_WORD[o.state]}: ${o.totals.blocksNow} addresses blocked now`}>
-        <circle className={s.ring} cx="150" cy="150" r="120" /><circle className={s.ring} cx="150" cy="150" r="120" /><circle className={s.ring} cx="150" cy="150" r="120" />
-        <circle className={s.grid} cx="150" cy="150" r="140" /><circle className={s.grid} cx="150" cy="150" r="105" />
-        <g className={s.sweep}><path d="M150 150 L150 12 A138 138 0 0 1 250 55 Z" fill="var(--accent)" opacity=".10" /></g>
-        <path className={s.body} d="M150 52 L218 78 V148 C218 192 190 224 150 242 C110 224 82 192 82 148 V78 Z" />
-        <text className={s.core} x="150" y="160">{compact(o.totals.blocksNow)}</text>
-        <text className={s.coreLbl} x="150" y="182">blocked now</text>
-        {dots.map(a => {
-          const r = a.blocked ? 128 : 112, rad = (angleOf(a.ip) * Math.PI) / 180
-          return <circle key={`${a.id}-${a.ip}`} className={`${s.dot} ${a.blocked ? s.stopped : ''}`} cx={150 + r * Math.cos(rad)} cy={150 + r * Math.sin(rad)} r="4"><title>{a.ip} {a.label}</title></circle>
-        })}
-      </svg>
-      <div className={s.word}>{STATE_WORD[o.state]}</div>
-      <p className={s.sub}>{STATE_NOTE[o.state]}</p>
-    </div>
-  )
-}
-
-function Hero({ o }: { o: Overview }) {
-  const max = Math.max(1, ...o.hourly)
-  return (
-    <div className={s.hero}>
-      <Shield o={o} />
-      <div className={s.stats} aria-label="Headline numbers">
-        <div className={`${s.panel} ${s.stat} ${s.a}`}><span className={s.lbl}>Caught in 24 h</span><b>{compact(o.totals.attacks24h)}</b><i>from {o.totals.attackers24h} address{o.totals.attackers24h === 1 ? '' : 'es'}</i></div>
-        <div className={`${s.panel} ${s.stat}`}><span className={s.lbl}>Blocked now</span><b>{compact(o.totals.blocksNow)}</b><i>across your sites</i></div>
-        <div className={`${s.panel} ${s.stat}`}><span className={s.lbl}>Community blocklist</span><b>{compact(o.totals.blocklist)}</b><i>addresses blocked before they arrive</i></div>
-        <div className={`${s.panel} ${s.stat}`}><span className={s.lbl}>Last 24 hours</span>
-          <div className={s.spark} role="img" aria-label={`Attacks per hour, ${o.hourly.reduce((a, b) => a + b, 0)} in all`}>{o.hourly.map((v, i) => <i key={i} style={{ height: `${Math.max(v ? 8 : 2, (v / max) * 100)}%`, opacity: v ? 0.9 : 0.25 }} />)}</div></div>
-      </div>
-    </div>
-  )
-}
-
-function Feed({ o, now, admin, act, site, host, onClear }: { o: Overview; now: number; admin: boolean; act: Doer; site: string | null; host: string | null; onClear: () => void }) {
-  const feed = forHost(forSite(o.feed, site), host)
-  const picked = site ? o.sites.find(x => x.machine === site) : null
-  return (
-    <section className={s.panel} aria-label="Live attack feed">
-      <div className={s.hd}><h2 className={s.h2}>Attack feed{host !== null ? ` · ${host || UNKNOWN_HOST}` : picked ? ` · ${picked.name}` : ''}</h2>{host !== null && <button type="button" className={`${s.btn} ${s.sm}`} onClick={onClear}>Show all sites</button>}<span className={s.lbl}>newest first</span></div>
-      {feed.length === 0 ? <p className={s.empty}>{host !== null ? `Nothing aimed at ${host || UNKNOWN_HOST} in the latest attacks.` : picked ? `Nothing from ${picked.name} in the latest attacks.` : 'Nothing caught in the last 24 hours. Your sites are being watched.'}</p> : (
+    <section id="cs-feed" className={s.panel} aria-label="Live attack feed">
+      <div className={s.hd}><h2 className={s.h2}>Attack feed{picked ? ` · ${picked.domain}` : ''}</h2>{picked && <button type="button" className={`${s.btn} ${s.sm}`} onClick={onClear}>Show all sites</button>}<span className={s.lbl}>newest first</span></div>
+      {feed.length === 0 ? <p className={s.empty}>{picked ? `Nothing aimed at ${picked.domain} in the latest attacks.` : 'Nothing caught in the last 24 hours. Your sites are being watched.'}</p> : (
         <ul className={s.list}>{feed.map((a, i) => (
           <li key={`${a.id}-${i}`} className={`${s.row} ${i === 0 ? s.fresh : ''}`}>
             <span className={s.when}>{ago(a.at, now)}</span>
-            <span className={s.who}><b>{a.ip}</b><span>{a.host && host === null ? `${a.host} · ` : ''}{a.label}{a.events > 1 ? ` · ${a.events} requests` : ''}{a.network ? ` · ${a.network}` : ''}</span></span>
+            <span className={s.who}><b>{a.ip}</b><span>{a.host && !picked ? `${a.host} · ` : ''}{a.label}{a.events > 1 ? ` · ${a.events} requests` : ''}{a.network ? ` · ${a.network}` : ''}</span></span>
             <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               {a.country && <span className={`${s.chip} ${s.cc}`} title={a.countryName}>{a.country}</span>}
               {a.blocked && <span className={`${s.chip} ${s.stop}`}>blocked</span>}
@@ -231,9 +193,8 @@ export function CrowdsecPage() {
     await load()
     return r.ok
   }, [load])
-  const [siteFilter, setSiteFilter] = useState<string | null>(null)
-  const [hostFilter, setHostFilter] = useState<string | null>(null)
-  useEffect(() => { if (siteFilter && o && !o.sites.some(x => x.machine === siteFilter)) setSiteFilter(null) }, [o, siteFilter])
+  const [domainFilter, setDomainFilter] = useState<string | null>(null)
+  useEffect(() => { if (domainFilter && o && !o.domains.some(d => d.domain === domainFilter)) setDomainFilter(null) }, [o, domainFilter])
   const canAllow = useMemo(() => !!o?.actions.allowlist, [o])
 
   if (!operator) return (
@@ -247,7 +208,7 @@ export function CrowdsecPage() {
       <div className={s.top}>
         <p className={s.sub}>Watches your websites for attacks and blocks the bad visitors, nothing else on the network.</p>
         <div className={s.actions}>
-          {o && <span className={`${s.badge} ${o.state === 'calm' ? s.good : o.state === 'probing' ? s.warn : s.crit}`}>{STATE_WORD[o.state]}</span>}
+          {o && <span title={STATE_NOTE[o.state]} className={`${s.badge} ${o.state === 'calm' ? s.good : o.state === 'probing' ? s.warn : s.crit}`}>{STATE_WORD[o.state]}</span>}
           <ReadBar readAt={readAt} loading={loading} onRefresh={() => void load()} />
         </div>
       </div>
@@ -257,10 +218,10 @@ export function CrowdsecPage() {
       {!o && !error && setup.configured !== false && <BusyNote>Reading CrowdSec…</BusyNote>}
       {note && <p role="status" style={{ margin: 0, fontSize: 14, color: note.ok ? 'var(--good)' : 'var(--warn-2)' }}>{note.text}</p>}
       {o && <>
-        <SiteCards sites={o.sites} now={now} admin={admin} filter={siteFilter} onFilter={setSiteFilter} hostFilter={hostFilter} onHostFilter={setHostFilter} onSaved={() => void load()} />
-        <Hero o={o} />
+        <Summary o={o} now={now} />
         {o.problems.map(p => <Notice key={p.id} kind={p.severity === 'bad' ? 'error' : 'info'}>{p.title}</Notice>)}
-        <div className={s.cols}><Feed o={o} now={now} admin={admin} act={act} site={siteFilter} host={hostFilter} onClear={() => { setHostFilter(null); setSiteFilter(null) }} /><Blocks o={o} recvAt={recvAt} now={now} admin={admin} canAllow={canAllow} act={act} /></div>
+        <SiteCards o={o} now={now} admin={admin} filter={domainFilter} onFilter={setDomainFilter} onSaved={() => void load()} />
+        <div className={s.cols}><Feed o={o} now={now} admin={admin} act={act} domain={domainFilter} onClear={() => setDomainFilter(null)} /><Blocks o={o} recvAt={recvAt} now={now} admin={admin} canAllow={canAllow} act={act} /></div>
         <Tops o={o} />
       </>}
       {admin && <div className={s.forms}>{o && <Manual act={act} canAllow={canAllow} />}<Protect startOpen={notSetUp} onDone={() => { void load(); window.dispatchEvent(new Event('focus')) }} /></div>}
