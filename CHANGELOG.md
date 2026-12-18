@@ -38,6 +38,8 @@ know or do before they install. Newest entry at the top.
     - Technical: helper version 4 (the Deck offers the update on hosts with an older copy). Errors only, to stderr; `-v` restores the old message. The helper's list of types the panel opens at once is checked against the Deck's by a test.
 - **One command for files: hpx.** Type `hpx open FILE`, `hpx edit FILE` or `hpx get FILE`; `hpx` on its own lists what it can do. If a server already has a different program called hpx, HyperProx leaves it alone and tells you which commands to use there.
     - Technical: helper version 5 (the Deck offers the update). Installs `hpx` beside small aliases for the old dashed names; `hpx help`, `hpx version`; the install check is `command -v hpx`. When another `hpx` is in the folder or on a login shell's PATH it is neither replaced nor shadowed: the dashed names are installed as the full helper and the install message says so.
+### Fixed
+- **The Deck no longer keeps asking to install hpx on servers that already have it.** It now checks what the server really has when you connect: a current hpx is left alone, an older one HyperProx installed is updated quietly ("hpx updated"), and "Not now" lasts until you close the browser tab.
 - **A roomier Files panel.** It can be resized by dragging its edge and remembers your width. Long names keep their extension when shortened, size and date move under the name when the panel is narrow, the actions appear over the size and date on hover, and the full name shows in a tooltip.
 
 ## 2026-12-18 — CrowdSec: Protect a website installs again

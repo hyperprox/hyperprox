@@ -20,12 +20,12 @@ import { lock, isUnlocked } from '../src/lib/vault/state'
 import { setCredentialTable } from '../src/lib/credentials'
 import { setAuditSink } from '../src/lib/audit'
 import { setSftpOpenerForTest, setRemoteResolverForTest, closeAllSftp } from '../src/lib/sftp-session'
-import { helperCheck, HELPER_SCRIPT, HELPER_VERSION, PATH_TAG, helperDir, withPathLine, helperFound } from '../src/lib/deck-file-view'
+import { helperCheck, helperProbe, parseHelperProbe, HELPER_SCRIPT, HELPER_VERSION, HELPER_NAMES, PATH_TAG, helperDir, withPathLine, helperFound } from '../src/lib/deck-file-view'
 import { lxcSftpCommand, lxcRunCommand } from '../src/lib/clusters/deck'
 import { fingerprintOf } from '../src/lib/ssh-broker'
 import { requiredRole } from '../src/lib/roles'
 import { parseHpxOsc } from '../../frontend/lib/deck/viewer'
-import { helperNeeded, filesFor } from '../../frontend/lib/deck/helper'
+import { helperNeeded, helperPlan, filesFor } from '../../frontend/lib/deck/helper'
 import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
 import { readableKeyPair } from './ssh-test-keys'
@@ -82,6 +82,11 @@ function fsHost(user: string) {
     createWriteStream: (p: string, o: any = {}) => createWriteStream(map(p), { flags: o.flags, mode: o.mode }),
   }
   const run = async (command: string) => {
+    if (command === helperProbe()) {
+      const lines: string[] = []
+      for (const n of HELPER_NAMES) { const at = (await run(helperCheck(n))).output.trim(); if (at.startsWith('/')) lines.push(`${n} ${at}`) }
+      return { code: 0, output: `${lines.join('\n')}${lines.length ? '\n' : ''}hpx-probed\n` }
+    }
     const name = /command -v (\S+) \|\|/.exec(command)?.[1] ?? ''
     if (!name || command !== helperCheck(name)) throw new Error(`unexpected command ${command}`)
     const base = user === 'root' ? ROOT_PATH : USER_PATH
@@ -113,7 +118,7 @@ test('root: hpx goes in /usr/local/bin, a login shell finds it, and the real hel
   const counted = async (c: string) => { ran++; return h.run(c) }
   setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.31:22', user: 'root', run: counted }))
   const before = (await call('GET', 'lxc-131', 'helper')).json().data
-  assert.equal(ran, 0, 'asking whether to offer the install runs nothing on the host')
+  assert.equal(ran, 1, 'one fixed login-shell lookup when the pane connects')
   assert.equal(before.installed, false, 'root\'s login shell does not find ~/.local/bin/hpx-open: this was "command not found"')
   assert.equal(before.legacy, true)
   assert.match(helperNeeded(before)!, /command not found/)
@@ -243,10 +248,122 @@ test('"Never for this host" is kept, audited, and stops the question; "ask" brin
   await call('POST', 'lxc-135', 'helper-choice', { choice: 'ask' })
   assert.equal((await call('GET', 'lxc-135', 'helper')).json().data.choice, null)
   await call('POST', 'lxc-135', 'helper-choice', { choice: 'later' })
-  assert.equal((await call('GET', 'lxc-135', 'helper')).json().data.choice, null, '"Not now" is the browser\'s, for a day')
+  assert.equal((await call('GET', 'lxc-135', 'helper')).json().data.choice, null, '"Not now" is the browser\'s, for its session')
   assert.equal(requiredRole('POST', '/api/terminal/sftp/lxc-135/helper-choice'), 'operator')
   assert.equal(requiredRole('GET', '/api/terminal/sftp/lxc-135/helper'), 'operator')
   setSftpOpenerForTest(null)
+})
+
+// ── hpx on connect: the host's real state, from one login-shell lookup ─────────────────────────────────────────────
+const OLD = (v: number) => HELPER_SCRIPT.replace(/helper v\d+\./, `helper v${v}.`)
+const state = async (id: string) => (await call('GET', id, 'helper')).json().data
+
+test('hpx on connect: the same version is found by the login shell and nothing is asked', async () => {
+  const h = fsHost('root')
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.40:22', user: 'root', run: h.run }))
+  assert.equal((await call('POST', 'lxc-140', 'helper')).statusCode, 200)
+  const st = await state('lxc-140')
+  assert.deepEqual([st.installed, st.current, st.ours, st.clash, st.version, st.found], [true, true, true, false, HELPER_VERSION, '/usr/local/bin'])
+  assert.equal(helperPlan(st, true), 'none'); assert.equal(helperNeeded(st), null)
+  const quiet = await call('POST', 'lxc-140', 'helper', { update: true })
+  assert.equal(quiet.statusCode, 409); assert.equal(quiet.json().code, 'not_needed', 'a current copy is not rewritten')
+  setSftpOpenerForTest(null)
+})
+
+test('hpx on connect: an older hpx HyperProx installed is updated quietly, audited, with every install check', async () => {
+  const h = fsHost('root')
+  // Version 4: the dashed names were the full helper and there was no hpx.
+  for (const n of ['hpx-open', 'hpx-get', 'hpx-edit']) writeFileSync(h.map(`/usr/local/bin/${n}`), OLD(4), { mode: 0o755 })
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.41:22', user: 'root', run: h.run }))
+  const st = await state('lxc-141')
+  assert.deepEqual([st.installed, st.current, st.ours, st.version], [true, false, true, 4])
+  assert.equal(helperPlan(st, true), 'update'); assert.equal(helperNeeded(st), null, 'never a question')
+  assert.equal(helperPlan(st, false), 'none', 'someone who may not install: nothing happens')
+  const r = await call('POST', 'lxc-141', 'helper', { update: true })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal(readFileSync(h.map('/usr/local/bin/hpx'), 'utf8'), HELPER_SCRIPT)
+  assert.ok(audits.some(a => a.action === 'deck.sftp.helper_install' && a.resource === 'host:lxc-141' && a.details?.update === true))
+  const now = await state('lxc-141')
+  assert.deepEqual([now.installed, now.current, now.version], [true, true, HELPER_VERSION])
+  // A stale dashed name beside a current hpx is still an update, not a silent pass.
+  writeFileSync(h.map('/usr/local/bin/hpx-get'), OLD(4), { mode: 0o755 })
+  assert.deepEqual([(await state('lxc-141')).current, (await state('lxc-141')).version], [false, 4])
+  setSftpOpenerForTest(null)
+})
+
+test('hpx on connect: a host that never had it is asked, and the quiet update never installs', async () => {
+  const h = fsHost('root')
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.42:22', user: 'root', run: h.run }))
+  const st = await state('lxc-142')
+  assert.deepEqual([st.installed, st.ours, st.legacy], [false, false, false])
+  assert.equal(helperPlan(st, true), 'ask'); assert.match(helperNeeded(st)!, /panel beside the terminal/)
+  const r = await call('POST', 'lxc-142', 'helper', { update: true })
+  assert.equal(r.statusCode, 409); assert.equal(r.json().code, 'not_needed')
+  assert.equal(existsSync(h.map('/usr/local/bin/hpx')), false)
+  setSftpOpenerForTest(null)
+})
+
+test('hpx on connect: someone else\'s hpx with our dashed names is the helper; their program is never replaced or asked about', async () => {
+  const theirs = '#!/bin/sh\necho mine\n'
+  const h = fsHost('root')
+  writeFileSync(h.map('/usr/local/bin/hpx'), theirs, { mode: 0o755 })
+  for (const n of ['hpx-open', 'hpx-get', 'hpx-edit']) writeFileSync(h.map(`/usr/local/bin/${n}`), HELPER_SCRIPT, { mode: 0o755 })
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.43:22', user: 'root', run: h.run }))
+  const st = await state('lxc-143')
+  assert.deepEqual([st.installed, st.current, st.clash, st.version], [true, true, true, HELPER_VERSION])
+  assert.equal(helperPlan(st, true), 'none')
+  // Older dashed names of ours: updated quietly, still beside their hpx.
+  for (const n of ['hpx-open', 'hpx-get', 'hpx-edit']) writeFileSync(h.map(`/usr/local/bin/${n}`), OLD(4), { mode: 0o755 })
+  assert.equal(helperPlan(await state('lxc-143'), true), 'update')
+  const r = (await call('POST', 'lxc-143', 'helper', { update: true })).json().data
+  assert.equal(r.clash, '/usr/local/bin/hpx')
+  assert.equal(readFileSync(h.map('/usr/local/bin/hpx'), 'utf8'), theirs, 'left alone')
+  assert.equal(readFileSync(h.map('/usr/local/bin/hpx-open'), 'utf8'), HELPER_SCRIPT)
+  // Only their hpx and none of ours: asked as a fresh install, which installs the dashed names, never over theirs.
+  const t = fsHost('root')
+  writeFileSync(t.map('/usr/local/bin/hpx'), theirs, { mode: 0o755 })
+  setSftpOpenerForTest(() => ({ sftp: t.sftp, home: t.home, host: '10.20.0.44:22', user: 'root', run: t.run }))
+  const fresh = await state('lxc-144')
+  assert.deepEqual([fresh.installed, fresh.clash], [false, true])
+  assert.equal((await call('POST', 'lxc-144', 'helper', { update: true })).json().code, 'not_needed', 'their hpx is never "updated"')
+  assert.equal(readFileSync(t.map('/usr/local/bin/hpx'), 'utf8'), theirs)
+  setSftpOpenerForTest(null)
+})
+
+test('hpx on connect: "Never" is kept across connections and asks nothing, not even a probe', async () => {
+  const h = fsHost('root')
+  let ran = 0
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.45:22', user: 'root', run: async (c: string) => { ran++; return h.run(c) } }))
+  await call('POST', 'lxc-145', 'helper-choice', { choice: 'never' })
+  closeAllSftp()
+  assert.deepEqual(await state('lxc-145'), { choice: 'never' })
+  assert.deepEqual(await state('lxc-145'), { choice: 'never' })
+  assert.equal(ran, 0)
+  assert.equal((await call('POST', 'lxc-145', 'helper-choice', { choice: 'later' })).statusCode, 200)
+  assert.deepEqual(await state('lxc-145'), { choice: 'never' }, '"Not now" is the browser\'s; it never clears Never')
+  setSftpOpenerForTest(null)
+})
+
+test('hpx on connect (regression): a login whose own ~/.profile already puts ~/.local/bin on PATH is not asked again after installing', async () => {
+  // The stock Debian and Ubuntu ~/.profile. The install rightly adds no PATH line (a login shell already finds hpx),
+  // and the state used to require that line, so it said "not installed" and asked again on every page load.
+  const h = fsHost('u')
+  writeFileSync(join(h.home, '.profile'), 'if [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bin:$PATH"\nfi\n')
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.46:22', user: 'u', run: h.run }))
+  const r = (await call('POST', 'ssh-box', 'helper')).json().data
+  assert.equal(r.verified, true); assert.deepEqual(r.profiles, [], 'no PATH line needed')
+  assert.equal(readFileSync(join(h.home, '.profile'), 'utf8').includes(PATH_TAG), false)
+  const st = await state('ssh-box')
+  assert.deepEqual([st.installed, st.current, st.legacy, st.found], [true, true, false, join(h.home, '.local/bin')])
+  assert.equal(helperPlan(st, true), 'none'); assert.equal(helperNeeded(st), null)
+  setSftpOpenerForTest(null)
+})
+
+test('the connect probe is fixed text and its answer is read strictly', () => {
+  assert.equal(helperProbe(), `sh -lc 'for n in hpx hpx-open hpx-get hpx-edit; do p=$(command -v "$n" 2>/dev/null) && echo "$n $p"; done; echo hpx-probed' 2>/dev/null`)
+  assert.equal(parseHelperProbe('hpx /usr/local/bin/hpx\n'), null, 'a lookup that did not finish says nothing')
+  const p = parseHelperProbe('Welcome!\nhpx /usr/local/bin/hpx\nhpx-open alias hpx-open=x\nhpx-get /a b/hpx-get\nhpx-edit /x/hpx-open\nrm /bin/rm\nhpx-probed\n')!
+  assert.deepEqual(p, { hpx: '/usr/local/bin', 'hpx-open': null, 'hpx-get': null, 'hpx-edit': null })
 })
 
 test('the PATH line and the lookup are strict about what they accept', () => {
@@ -347,11 +464,11 @@ test('remote: a container\'s files come from its own sftp-server through the nod
     assert.equal(offer.json().data.path, join(ctHome, 'photo.png'))
     assert.ok(audits.some(a => a.action === 'deck.sftp.offer' && a.resource === `host:${ct}`))
 
-    // Whether to offer the install is read from files in the container; nothing is run there for it.
+    // Whether to offer the install: one fixed login-shell lookup inside the container, through the node.
     const before = commands.length
     const st = (await call('GET', ct, 'helper')).json().data
-    assert.equal(st.installed, false); assert.equal(st.dir, '/usr/local/bin')
-    assert.equal(commands.length, before)
+    assert.equal(st.installed, false); assert.equal(st.dir, '/usr/local/bin'); assert.equal(st.probed, true)
+    assert.deepEqual(commands.slice(before), [lxcRunCommand(101, helperProbe())])
     assert.ok(audits.some(a => a.action === 'deck.remote.sftp.start' && a.resource === 'cluster:c0123456789' && a.details?.host === 'web'), 'a remote files connection is audited like a remote terminal')
 
     const del = await call('POST', ct, 'delete', { path: join(ctHome, 'notes.txt') })

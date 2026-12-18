@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DOCK_DEFAULT, DOCK_HISTORY, DOCK_MIN, clampDock, offerRoute, pushDock, stepDock, type DockItem } from '../lib/deck/dock'
-import { filesFor, helperLaterToday, helperNeeded, rememberHelperLater } from '../lib/deck/helper'
+import { checkHelperOnce, filesFor, helperLater, helperNeeded, helperPlan, rememberHelperInstalled, rememberHelperLater, resetHelperSessionForTest, type HelperStatus } from '../lib/deck/helper'
 import { offerDecision } from '../lib/deck/viewer'
 
 const item = (path: string, hostId = 'lxc-101'): DockItem => ({ hostId, hostName: 'plex', path, name: path.split('/').pop()!, size: 10, maxMB: 50 })
@@ -56,18 +56,116 @@ test('Files work on remote nodes and containers; a remote VM (a serial console) 
   assert.ok(!filesFor({ source: 'remote', type: 'qemu' })); assert.ok(filesFor({ source: 'manual', type: 'manual' }))
 })
 
-test('"Enable hpx on this host?" is asked for a missing, old or misplaced helper, never after Never, and Not now lasts a day', () => {
-  assert.match(helperNeeded({ installed: false })!, /panel beside the terminal/)
-  assert.match(helperNeeded({ installed: false, legacy: true })!, /command not found/)
-  assert.match(helperNeeded({ installed: true, current: false })!, /newer/)
-  assert.equal(helperNeeded({ installed: true, current: true }), null)
-  assert.equal(helperNeeded({ choice: 'never' }), null)
+// The Deck on connect: one probe per host per page session, then nothing, a quiet update, or the question.
+function deck(statuses: Array<HelperStatus | null>, { canInstall = true, updates = true } = {}) {
+  const seen = { probes: 0, updates: 0, asks: [] as string[], toasts: [] as string[] }
+  const c = {
+    canInstall,
+    status: async () => { seen.probes++; return statuses[Math.min(seen.probes - 1, statuses.length - 1)] },
+    update: async () => { seen.updates++; return updates },
+    ask: (r: string) => { seen.asks.push(r) },
+    toast: (t: string) => { seen.toasts.push(t) },
+  }
+  return { seen, check: (id: string) => checkHelperOnce(id, c) }
+}
+const session = () => {
+  resetHelperSessionForTest()
   const store = new Map<string, string>()
-  ;(globalThis as any).localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) }
-  const t0 = 1_800_000_000_000
-  assert.equal(helperLaterToday('lxc-1', t0), false)
-  rememberHelperLater('lxc-1', t0)
-  assert.equal(helperLaterToday('lxc-1', t0 + 3600_000), true)
-  assert.equal(helperLaterToday('lxc-1', t0 + 25 * 3600_000), false)
-  assert.equal(helperLaterToday('lxc-2', t0 + 60_000), false)
+  ;(globalThis as any).sessionStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) }
+  return store
+}
+
+test('hpx on connect: the same version is not asked about', async () => {
+  session()
+  const d = deck([{ installed: true, current: true, ours: true, version: 5 }])
+  assert.equal(await d.check('lxc-1'), 'none')
+  assert.deepEqual([d.seen.asks, d.seen.updates, d.seen.toasts], [[], 0, []])
+})
+
+test('hpx on connect: an older copy HyperProx installed is updated quietly, with a short toast and no question', async () => {
+  session()
+  const d = deck([{ installed: true, current: false, ours: true, version: 4 }])
+  assert.equal(await d.check('lxc-1'), 'update')
+  assert.deepEqual([d.seen.asks, d.seen.updates, d.seen.toasts], [[], 1, ['hpx updated']])
+  // Someone who may not install: nothing is updated and nothing is said.
+  session()
+  const viewer = deck([{ installed: true, current: false, ours: true, version: 4 }], { canInstall: false })
+  assert.equal(await viewer.check('lxc-1'), 'none')
+  assert.deepEqual([viewer.seen.asks, viewer.seen.updates, viewer.seen.toasts], [[], 0, []])
+  // An update that fails stays quiet.
+  session()
+  const failed = deck([{ installed: true, current: false, ours: true, version: 4 }], { updates: false })
+  await failed.check('lxc-1')
+  assert.deepEqual([failed.seen.asks, failed.seen.toasts], [[], []])
+})
+
+test('hpx on connect: a host that never had it is asked', async () => {
+  session()
+  const d = deck([{ installed: false }])
+  assert.equal(await d.check('lxc-1'), 'ask')
+  assert.equal(d.seen.asks.length, 1); assert.match(d.seen.asks[0], /panel beside the terminal/)
+  assert.match(helperNeeded({ installed: false, legacy: true })!, /command not found/)
+  assert.equal(d.seen.updates, 0)
+})
+
+test('hpx on connect: another program owns hpx and the dashed names are ours, so nothing is asked or replaced', async () => {
+  session()
+  const d = deck([{ installed: true, current: true, ours: true, clash: true, version: 5, found: '/usr/local/bin' }])
+  assert.equal(await d.check('lxc-1'), 'none')
+  assert.deepEqual([d.seen.asks, d.seen.updates], [[], 0])
+})
+
+test('hpx on connect: Never for this host is never asked or updated', async () => {
+  session()
+  const d = deck([{ choice: 'never' }])
+  assert.equal(await d.check('lxc-1'), 'none')
+  assert.deepEqual([d.seen.asks, d.seen.updates], [[], 0])
+  assert.equal(helperPlan({ choice: 'never', installed: true, current: false, ours: true }, true), 'none')
+  assert.equal(helperNeeded({ choice: 'never' }), null)
+})
+
+test('hpx on connect: Not now lasts this browser session only', async () => {
+  const store = session()
+  rememberHelperLater('lxc-1')
+  assert.equal(helperLater('lxc-1'), true); assert.equal(helperLater('lxc-2'), false)
+  const d = deck([{ installed: false }])
+  assert.equal(await d.check('lxc-1'), 'later'); assert.equal(d.seen.probes, 0)
+  assert.ok([...store.keys()].every(k => k.startsWith('hpx.')), 'kept in sessionStorage')
+  // A new browser session: a fresh sessionStorage and page, and the question comes back.
+  session()
+  assert.equal(helperLater('lxc-1'), false)
+  const again = deck([{ installed: false }])
+  assert.equal(await again.check('lxc-1'), 'ask')
+  // With sessionStorage refused it is remembered for the page only.
+  resetHelperSessionForTest()
+  ;(globalThis as any).sessionStorage = { getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') } }
+  rememberHelperLater('lxc-3')
+  assert.equal(helperLater('lxc-3'), true)
+})
+
+test('hpx on connect: the probe is cached per host, so a reconnect neither probes nor asks again; an install refreshes it', async () => {
+  session()
+  const d = deck([{ installed: false }, { installed: false }])
+  await Promise.all([d.check('lxc-1'), d.check('lxc-1')])
+  assert.equal(await d.check('lxc-1'), 'cached')
+  assert.deepEqual([d.seen.probes, d.seen.asks.length], [1, 1])
+  // After an update, the cached state is current: a reconnect is quiet.
+  session()
+  const u = deck([{ installed: true, current: false, ours: true, version: 4 }])
+  await u.check('lxc-2'); await u.check('lxc-2')
+  assert.deepEqual([u.seen.probes, u.seen.updates], [1, 1])
+  session()
+  rememberHelperInstalled('lxc-4')
+  const i = deck([{ installed: false }])
+  assert.equal(await i.check('lxc-4'), 'cached'); assert.equal(i.seen.probes, 0)
+})
+
+test('hpx on connect (regression): an installed hpx that is current, however the shell finds it, is never asked about', () => {
+  // What the API now reports after a good install, found by the login shell's own lookup.
+  for (const s of [{ installed: true, current: true, ours: true, version: 5 }, { installed: true, current: true, ours: true, clash: true, version: 5 }]) {
+    assert.equal(helperPlan(s, true), 'none'); assert.equal(helperNeeded(s), null)
+  }
+  // An older copy of ours is no longer a question: it is an update.
+  assert.equal(helperNeeded({ installed: true, current: false, ours: true }), null)
+  assert.equal(helperPlan({ installed: true, current: false, ours: true }, true), 'update')
 })
