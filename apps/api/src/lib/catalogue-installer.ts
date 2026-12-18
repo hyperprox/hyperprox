@@ -31,6 +31,7 @@ import { sharedPlexSignin } from './plex-signin-shared'
 import { pickMediaServer, serversFromSettings } from './arr/media-server'
 import { managedSecret, type ManagedProxyRegistration } from './proxy/managed-recipes'
 import { execOnNode } from './node-exec'
+import { terminalKeyForNewContainer } from './terminal-keyfix'
 import type { CreatePVE } from './wizard-executor'
 import type { ExecResult } from './node-exec'
 import { setCredential, setCredentials, getProviderCredentials, vaultWritable, deleteProviderCredentials, getCredential } from './credentials'
@@ -235,6 +236,11 @@ export interface InstallDeps {
   publish:     PublishDeps
   /** Run a script on a node over its saved login (the NFS probe and mount for a backup server's datastore). */
   nodeRun?:    (node: string, script: string, timeoutMs: number) => Promise<{ code: number; output: string }>
+  /**
+   * The Deck's public key for a new container (lib/terminal-keyfix.ts), so its terminal opens without a fix: null when
+   * there is none to give (no shared key, the vault locked). The real one is the Deck's shared login's public half.
+   */
+  terminalKey?: () => Promise<string | null>
   /** Proxmox Backup Server's setup steps reach the new server, the vault, its plug-in and the cluster's storage. */
   pbsSetup?:   () => PbsSetupDeps
   /** Ghost's setup requests, given the site's address and the container's shell (default: curl over pct exec). */
@@ -341,6 +347,7 @@ const realDeps = (): InstallDeps => ({
   client:     pve(),
   credential: node => nodeCredential(node),
   exec:       o => execInGuest(o),
+  terminalKey: () => terminalKeyForNewContainer(),
   probe:      url => fetch(url, { headers: ownHeaders('install-check'), redirect: 'manual', signal: AbortSignal.timeout(4000) })
     .then(async r => ({ status: r.status, body: (await r.text().catch(() => '')).slice(0, 200_000) })).catch(() => null),
   wait:       sleep,
@@ -534,6 +541,7 @@ export function planNet0(plan: Pick<InstallPlan, 'bridge' | 'ip' | 'gateway' | '
  */
 export async function createFromPlan(
   plan: InstallPlan, recipe: CatalogueRecipe, jobId: string, client: CreatePVE, onCreated: () => void = () => {},
+  terminalKey: string | null = null,
 ): Promise<void> {
   const enc = encodeURIComponent
   if (plan.downloadTemplate) {
@@ -556,6 +564,9 @@ export async function createFromPlan(
   if (recipe.setup === 'aptcache') set('mp0', `${plan.storage}:${Number(plan.options?.ACNG_CACHE_GB || DEFAULT_CACHE_GB)},mp=/var/cache/apt-cacher-ng,backup=0`)
   set('unprivileged', 1); if (recipe.id !== 'plex') set('features', 'nesting=1'); set('onboot', 1); set('start', pbs?.PBS_LOCATION === 'nas' ? 0 : 1)
   set('password', randomBytes(18).toString('base64url') + 'Aa1')
+  // The Deck's PUBLIC key in root's authorized_keys from the start (Proxmox writes it, 0700/0600), so the Deck opens
+  // a terminal on the new container without anyone adding it by hand.
+  if (terminalKey) set('ssh-public-keys', terminalKey)
   set('description', `${recipe.name}, installed by HyperProx on ${new Date().toISOString().slice(0, 10)}.\n${installMark(jobId)}`)
   const upid = await client.fetchStrict<string>(`/nodes/${enc(plan.node)}/lxc`, 'POST', body.toString())
   onCreated()
@@ -2141,7 +2152,8 @@ export async function applyPreview(id: string, owner: string, over: Partial<Wiza
       return job
     }
     void runJob(job, recipe, deps, async () => {
-      await createFromPlan(plan, recipe, job.jobId, deps.client, () => { job.created = true; void persistJob(job).catch(e => persistFailed(job, e)) })
+      const terminalKey = deps.terminalKey ? await deps.terminalKey().catch(() => null) : null
+      await createFromPlan(plan, recipe, job.jobId, deps.client, () => { job.created = true; void persistJob(job).catch(e => persistFailed(job, e)) }, terminalKey)
       if (recipe.setup === 'pbs' && plan.options?.PBS_LOCATION === 'nas') await mountNasDatastore(job, plan, deps)
       await waitRunning(deps, plan.node, plan.vmid)
       if (recipe.stack === 'arr') {

@@ -15,6 +15,7 @@ import { AddHostDialog, ConnectDialog, SaveLayoutDialog, type CredentialDraft } 
 import { HostPalette, type PaletteRemote } from '@/components/terminal/HostPalette'
 import { RemoteAccessDialog, type RemoteAccessTarget } from '@/components/terminal/RemoteAccessDialog'
 import { HostKeyPanel, type HostKeyChange } from '@/components/terminal/HostKeyPanel'
+import { KeyFixPanel } from '@/components/terminal/KeyFixPanel'
 import { useSession } from '@/lib/session'
 import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
@@ -92,6 +93,8 @@ interface Session {
   attach:  AttachInfo | null
   /** The host offered a different key from the pinned one; the panel checks it with Proxmox. */
   hostKey?: HostKeyChange | null
+  /** Every saved key was refused: the refusal, shown with what HyperProx can do about it (add its key, or the command). */
+  keyRefused?: string | null
 }
 
 const BORDER = 'var(--border)'
@@ -540,7 +543,7 @@ export default function TerminalPage() {
       setSessions(prev => prev.map(x => (x.key === key ? { ...x, attempt: x.attempt + 1, attach: null } : x)))
     }, wait)
   }
-  const reconnectNow = (sess: Session) => { stopRetry(sess.key); patch(sess.key, { attempt: sess.attempt + 1, attach: null, hostKey: null }) }
+  const reconnectNow = (sess: Session) => { stopRetry(sess.key); patch(sess.key, { attempt: sess.attempt + 1, attach: null, hostKey: null, keyRefused: null }) }
   useEffect(() => () => { Object.values(timers.current).forEach(clearTimeout) }, [])
 
   // Two panes on one host must not share a tmux session — tmux mirrors every
@@ -1201,7 +1204,15 @@ export default function TerminalPage() {
                 registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
-                overlay={sess.hostKey ? (
+                onKeyRefused={message => patch(sess.key, { keyRefused: message })}
+                overlay={sess.keyRefused && !sess.hostKey ? (
+                  <KeyFixPanel
+                    hostId={sess.host.id}
+                    message={sess.keyRefused}
+                    onFixed={message => { setNotice(message); stopRetry(sess.key); patch(sess.key, { keyRefused: null, attempt: sess.attempt + 1, attach: null }) }}
+                    onClose={() => patch(sess.key, { keyRefused: null })}
+                  />
+                ) : sess.hostKey ? (
                   <HostKeyPanel
                     hostId={sess.host.id}
                     change={sess.hostKey}

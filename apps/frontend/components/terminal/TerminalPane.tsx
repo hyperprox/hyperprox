@@ -36,7 +36,9 @@ export interface TerminalPaneProps {
   onAttach: (info: { persistent: boolean; session?: string; hostKeyLearned?: boolean; fingerprint?: string }) => void
   /** The host offered a key that differs from the pinned one: the page checks it with Proxmox. */
   onHostKey?: (change: HostKeyChange) => void
-  /** Drawn over the pane instead of the error box (the host key panel). */
+  /** Every saved key was refused (the error frame says keyRefused): the page offers to add HyperProx's key. */
+  onKeyRefused?: (message: string) => void
+  /** Drawn over the pane instead of the error box (the host key panel, the key fix panel). */
   overlay?: ReactNode
   appearance: Appearance
   /** The pane changes a setting itself (Ctrl-wheel and Ctrl +/- zoom). */
@@ -72,7 +74,7 @@ async function fontReady(): Promise<void> {
   } catch { /* a font that never loads must not block the terminal */ }
 }
 
-export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, overlay, appearance, onAppearance, focused = true, registerSend, onCwd, onInput, onFileOffer }: TerminalPaneProps) {
+export function TerminalPane({ host, hostId, port, session, tmux = true, attempt, onState, onAttach, onHostKey, onKeyRefused, overlay, appearance, onAppearance, focused = true, registerSend, onCwd, onInput, onFileOffer }: TerminalPaneProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [fatal, setFatal] = useState<string | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -98,6 +100,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
   const onStateRef  = useRef(onState);  onStateRef.current  = onState
   const onAttachRef = useRef(onAttach); onAttachRef.current = onAttach
   const onHostKeyRef = useRef(onHostKey); onHostKeyRef.current = onHostKey
+  const onKeyRefusedRef = useRef(onKeyRefused); onKeyRefusedRef.current = onKeyRefused
 
   useEffect(() => {
     if (!mountRef.current) return
@@ -187,6 +190,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         } else if (frame.t === 'error') {
           ended = true
           setFatal(frame.m)
+          if (frame.keyRefused) onKeyRefusedRef.current?.(frame.m)
           onStateRef.current('error', frame.m)
         }
       }

@@ -145,6 +145,9 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/hostkey\/(verify|trust)$/],
   // The host picker's login status: signs in and out with each saved login, no shell (lib/terminal-login-check.ts).
   ['POST',   /^\/api\/terminal\/login-check$/],
+  // "Add HyperProx's key" on a refused pane: only the Deck's public key, into a managed container, confirmed on the page
+  // and audited (lib/terminal-keyfix.ts). Refused to API tokens in the route.
+  ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/key-fix$/],
   ['PUT',    /^\/api\/terminal\/layouts$/],
   ['PUT',    /^\/api\/terminal\/session-meta$/],
   ['PUT',    /^\/api\/terminal\/snippets$/],
@@ -610,6 +613,8 @@ export function requiredRole(method: string, path: string): Role | null {
     if (p.startsWith('/api/terminal/sftp/')) return 'operator'
     // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.
     if (p.startsWith('/api/terminal/host-settings/')) return 'operator'
+    // What a refused pane's banner offers (lib/terminal-keyfix.ts): names the container and its node.
+    if (/^\/api\/terminal\/hosts\/[^/]+\/key-fix$/.test(p)) return 'operator'
     // Plug-in probes that reach out on the network (a discovery scan of every guest, a downloader's stuck-import
     // scan): admin, though they are reads.
     if (p === '/api/plugins/discover' || /^\/api\/plugins\/[^/]+\/stuck$/.test(p)) return 'admin'
