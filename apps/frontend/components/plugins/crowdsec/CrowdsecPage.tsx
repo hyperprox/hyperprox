@@ -87,7 +87,7 @@ function Manual({ act, canAllow }: { act: Doer; canAllow: boolean }) {
       <div className={s.hd}><h2 className={s.h2}>By hand</h2><span className={s.lbl}>admin · each asks first</span></div>
       <div className={s.form}>
         <label className={s.lbl} htmlFor="cs-ip">Address</label>
-        <input id="cs-ip" className={s.input} value={ip} placeholder="203.0.113.7" maxLength={45} inputMode="text" autoComplete="off" onChange={e => setIp(e.target.value.trim())} />
+        <input id="cs-ip" className={s.input} value={ip} placeholder="e.g. 203.0.113.7" maxLength={45} inputMode="text" autoComplete="off" onChange={e => setIp(e.target.value.trim())} />
         <div className={s.fr}>
           <select aria-label="How long" className={s.input} style={{ width: 'auto' }} value={dur} onChange={e => setDur(e.target.value)}>{DURATIONS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}</select>
           <button type="button" className={`${s.btn} ${s.crit}`} disabled={!ok} onClick={() => void act({ action: 'block', ip, duration: dur })}>Block</button>
