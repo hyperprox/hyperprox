@@ -113,7 +113,7 @@ export function SendFileTip({ onHelp }: { onHelp: () => void }) {
 export type SshApp = 'juicessh' | 'termius' | 'other'
 
 /** On a phone the Deck has no terminal: it hands the host to the person's SSH app, and keeps Files and the viewers. */
-export function PhoneHostCard({ address, port, user, jumpName, onFiles }: { address: string | null; port: number; user?: string; jumpName?: string; onFiles?: () => void }) {
+export function PhoneHostCard({ address, port, user, jumpName, onFiles, onDesktop }: { address: string | null; port: number; user?: string; jumpName?: string; onFiles?: () => void; onDesktop?: () => void }) {
   const [app, setApp] = useState<SshApp>('other')
   const [android, setAndroid] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -149,6 +149,7 @@ export function PhoneHostCard({ address, port, user, jumpName, onFiles }: { addr
         </>
       )}
       {onFiles && <button className={`${styles.btn} !h-10 mt-3 w-full`} onClick={onFiles}>Files</button>}
+      {onDesktop && <button className={`${styles.btn} !h-10 mt-2 w-full`} onClick={onDesktop}>Desktop</button>}
       <p className="mt-3 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>The terminal is on desktop and tablet.</p>
     </div>
   )

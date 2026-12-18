@@ -164,6 +164,20 @@ export const waitingCount = (card: UpdatesCard | null): number => (card?.program
 
 export const needsWords = (n: number): string => `${n} update${n === 1 ? '' : 's'} available`
 
+/**
+ * The "Updates" figure of a plug-in's overview, read from its Updates card: the version waiting ("1.3.2 available"),
+ * "Up to date", or why there is no answer. Never a sentence pointing elsewhere: the figure links to Updates itself.
+ */
+export function updatesStatWord(card: UpdatesCard | null): { text: string; tone?: 'warn' } {
+  const programs = card?.programs ?? []
+  if (!programs.length) return { text: 'None found' }
+  const waiting = programs.filter(p => p.updateAvailable)
+  if (waiting.length === 1) return { text: waiting[0].latest ? `${waiting[0].latest} available` : 'Update available', tone: 'warn' }
+  if (waiting.length > 1) return { text: needsWords(waiting.length), tone: 'warn' }
+  if (programs.every(p => programState(p) === 'unknown')) return { text: 'Not checked' }
+  return { text: 'Up to date' }
+}
+
 export const cardQuery = (plugin: string, o: { plan?: boolean; refresh?: boolean; only?: string[] } = {}): string =>
   `/api/updates/plugin-apps?plugin=${encodeURIComponent(plugin)}${o.plan ? '&plan=1' : ''}${o.refresh ? '&refresh=1' : ''}${o.only?.length ? `&only=${encodeURIComponent(o.only.join(','))}` : ''}`
 

@@ -1249,8 +1249,10 @@ export default function TerminalPage() {
               phoneCard={phone ? (() => {
                 const hs = hostSettings?.id === detailsEntry.id ? hostSettings.data : null
                 const jump = hs?.jump ? findEntry(sources, hs.jump)?.name ?? hs.jump : undefined
+                const dHost = (meshDevices || isProxmoxGuestId(detailsEntry.id)) ? allHosts.find(h => h.id === detailsEntry.id) : undefined
                 return <PhoneHostCard address={detailsEntry.address} port={hs?.port ?? detailsEntry.port} user={hs?.username} jumpName={jump}
-                  onFiles={filesFor({ source: detailsEntry.sourceId === 'remote' ? 'remote' : 'cluster', type: detailsEntry.kind }) ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined} />
+                  onFiles={filesFor({ source: detailsEntry.sourceId === 'remote' ? 'remote' : 'cluster', type: detailsEntry.kind }) ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined}
+                  onDesktop={dHost ? () => void openDesktop(dHost) : undefined} />
               })() : undefined}
               onFolder={(id, f) => updateMeta(m => setFolder(m, id, f))}
               onTags={(id, t) => updateMeta(m => setTags(m, id, t))}
@@ -1298,6 +1300,10 @@ export default function TerminalPage() {
       {!phone && desktop && (
         <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
           width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} />
+      )}
+      {phone && desktop && (
+        <DesktopDock overlay key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+          width={DOCK_MIN} onWidth={changeDockWidth} />
       )}
       {!phone && dock && !detailsEntry && !desktop && (
         <FileDock dock={dock} width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} onChange={setDock} onClose={() => guardDock(() => setDock(null))} onDirty={onDockDirty} guard={guardDock}

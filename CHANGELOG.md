@@ -21,9 +21,14 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
-## 2026-12-18 — Backups: real schedules, and deleted guests shown plainly
+## 2026-12-18 — Remote desktop: full screen and pop out
+### New
+- **Remote desktop: full screen, pop out, keyboard lock (hold Esc to exit), fit or 1:1.**
+
+## 2026-12-18 — Backups: real schedules, and steadier page titles
 ### Fixed
 - **Backups page reads each guest's real schedule; deleted guests shown grey with Delete old backups.**
+- **Fixed page titles flickering while scrolling.**
 
 ## 2026-12-18 — Remote desktop: add machines, the Proxmox console, and Connect automatically
 ### New
