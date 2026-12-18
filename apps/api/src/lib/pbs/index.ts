@@ -22,6 +22,7 @@ import { PbsService, type Presented } from './service'
 import { PbsTransport, resolvePbsTarget } from './transport'
 import { coverageFor, type ClusterCoverage } from './coverage'
 import type { PbsReading } from './parse'
+import { loadJobContexts } from './job-rules'
 
 /** Does the certificate at address:port verify against the public CAs for this name? */
 export function caVerifies(address: string, port: number, servername: string | undefined, timeoutMs = 8000): Promise<boolean> {
@@ -49,6 +50,11 @@ export function productionPbs(): PbsService {
     probe: probePbs,
     api: c => new PbsTransport(c),
     login: (url, pin, userid, password) => PbsTransport.login({ url, pin }, userid, password),
+    // Each group judged by its cluster's own backup jobs: reads only, through each cluster's pinned client.
+    jobContexts: (url, fingerprint) => loadJobContexts(url, fingerprint, {
+      clusters: () => listClusters().map(x => ({ id: x.id, name: x.name })),
+      pve: (clusterId, path) => runInCluster(clusterId, () => pveFromEnv().fetchStrict<any>(path)),
+    }),
   })
 }
 

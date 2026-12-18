@@ -65,7 +65,25 @@ export interface PbsGroup {
   failedVerifies: number
   stale:   boolean
   ageHours: number | null
+  /**
+   * What the cluster's backup jobs say about it (lib/pbs/job-rules.ts): 'unknown' when no managed cluster writes
+   * here (the plain staleHours rule), 'scheduled' (in a job), 'unscheduled' (in none), 'deleted' (guest gone, old
+   * backups kept) or 'deleted-listed' (guest gone but a job still lists it, which fails that job).
+   */
+  status?: GroupStatus
+  /** "Daily", "Weekly"…, from the shortest interval of the jobs that cover it. */
+  cadence?: string | null
+  /** How old the newest snapshot may be before it is stale. */
+  staleAfterHours?: number
+  /** The jobs that cover it, or (deleted-listed) still list it. */
+  jobs?: string[]
+  /** The guest's name, when the cluster told. */
+  name?: string | null
+  /** Who owns the group on the server (the newest snapshot's owner, a user or token id), when PBS says. */
+  owner?: string | null
 }
+
+export type GroupStatus = 'unknown' | 'scheduled' | 'unscheduled' | 'deleted' | 'deleted-listed' | 'unknown-owner'
 
 export type JobKind = 'prune' | 'gc' | 'verify' | 'sync'
 
@@ -182,6 +200,7 @@ export function groupsFromSnapshots(store: string, ns: string, snapshots: unknow
       store, ns, type, id: rest.join('/'), count: list.length, newest: t, size: num(newest.size),
       verify: vs(newest), failedVerifies: list.filter(s => vs(s) === 'failed').length,
       stale: ageHours !== null && ageHours > staleHours, ageHours: ageHours === null ? null : Math.round(ageHours * 10) / 10,
+      status: 'unknown', cadence: null, staleAfterHours: staleHours, jobs: [], name: null, owner: txt(newest.owner, 160),
     })
   }
   return out.sort((a, b) => a.store.localeCompare(b.store) || a.ns.localeCompare(b.ns) || a.type.localeCompare(b.type) || a.id.localeCompare(b.id, undefined, { numeric: true }))
@@ -232,7 +251,9 @@ export function healthOf(r: Pick<PbsReading, 'datastores' | 'groups' | 'jobs' | 
   if (stale.length) {
     const guests = stale.filter(g => g.type === 'vm' || g.type === 'ct').length
     const word = guests === stale.length ? 'guest' : 'backup group'
-    reasons.push(`${plural(stale.length, word)} not backed up in ${r.staleHours} h`)
+    // Judged by the cluster's jobs (each by its own schedule, deleted guests still listed in a job included), or by the plain threshold.
+    const byJobs = stale.every(g => g.status && g.status !== 'unknown')
+    reasons.push(`${plural(stale.length, word)} not backed up ${byJobs ? 'on schedule' : `in ${r.staleHours} h`}`)
   }
   const failedVerify = r.groups.some(g => g.verify === 'failed') || r.jobs.some(j => j.kind === 'verify' && j.result === 'failed')
     || r.failedTasks.some(t => /verif/i.test(t.type))

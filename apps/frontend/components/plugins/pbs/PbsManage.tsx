@@ -95,11 +95,12 @@ export function PreviewModal({ serverId, p, onClose, onDone }: { serverId: strin
 }
 
 /** One group's snapshots, to pick from; protected ones cannot be picked. */
-export function GroupSheet({ serverId, store, ns, type, id, onClose, onPreview }: { serverId: string; store: string; ns: string; type: string; id: string; onClose: () => void; onPreview: (p: ManagePreview) => void }) {
+/** `deletedGuest`: "Delete old backups" of a guest the cluster no longer has; the server refuses it while the guest exists. */
+export function GroupSheet({ serverId, store, ns, type, id, onClose, onPreview, deletedGuest = false }: { serverId: string; store: string; ns: string; type: string; id: string; onClose: () => void; onPreview: (p: ManagePreview) => void; deletedGuest?: boolean }) {
   const [list, setList] = useState<Array<{ time: number; size: number | null; verify: string; protected: boolean }> | null>(null)
   const [pick, setPick] = useState<number[]>([])
   const [err, setErr] = useState<string | null>(null)
-  const [typed, setTyped] = useState<string | null>(null)
+  const [typed, setTyped] = useState<string | null>(deletedGuest ? '' : null)
   const { call, modal } = useManageCall()
   const unprotect = async (time: number, protect: boolean) => {
     const r = await apiJson(`${API}/instances/${serverId}/manage/protect`, 'POST', { store, ns, type, id, time, protect })
@@ -110,7 +111,7 @@ export function GroupSheet({ serverId, store, ns, type, id, onClose, onPreview }
   }, [serverId, store, ns, type, id])
   const preview = (body: Record<string, unknown>) => void call<{ data: ManagePreview }>(`${API}/instances/${serverId}/manage/preview`, 'POST', { store, ns, ...body }, r => (r.ok ? onPreview(r.body!.data) : setErr(r.error ?? 'No preview.')))
   return (
-    <Sheet title={`${type}/${id}`} sub={`${store}${ns ? ` / ${ns}` : ''}`} onClose={onClose}>
+    <Sheet title={deletedGuest ? `Delete old backups of ${type}/${id}` : `${type}/${id}`} sub={`${store}${ns ? ` / ${ns}` : ''}${deletedGuest ? ' · the guest no longer exists in the cluster' : ''}`} onClose={onClose}>
       {!list && !err && <BusyNote>Reading…</BusyNote>}
       {err && <Notice kind="error">{err}</Notice>}
       {list && (
@@ -135,7 +136,7 @@ export function GroupSheet({ serverId, store, ns, type, id, onClose, onPreview }
         <div className="mt-2 flex flex-col gap-2 rounded-md border p-3" style={{ borderColor: 'var(--crit)' }}>
           <small style={{ color: 'var(--text-soft)' }}>This lists every backup of {type}/{id}{list ? ` (${list.length}, up to ≈ ${freed(list.map(s => ({ ...s, type, id } as Item)))})` : ''} and asks once more before deleting. Protected ones stay.</small>
           <label><span style={LABEL}>Type the guest&apos;s ID ({id}) to continue</span><input style={INPUT} value={typed} onChange={e => setTyped(e.target.value)} /></label>
-          <div><button type="button" className={vs.btn} disabled={typed !== id} onClick={() => preview({ action: 'delete-group', group: { type, id }, confirmId: typed })}>Show what goes</button></div>
+          <div><button type="button" className={vs.btn} disabled={typed !== id} onClick={() => preview({ action: 'delete-group', group: { type, id }, confirmId: typed, ...(deletedGuest ? { deletedGuest: true } : {}) })}>Show what goes</button></div>
         </div>
       )}
       {modal}
