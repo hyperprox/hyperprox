@@ -33,7 +33,7 @@ export const CLAIM_MS = 30_000
 export const PER_USER_MAX = 3
 /** The longest one session lasts, attached or not. */
 export const MAX_SESSION_MS = 4 * 60 * 60_000
-/** Control falls back to view after this long with no key or mouse input. */
+/** Control falls back to view after this long with no key press or mouse click (moves do not count). */
 export const CONTROL_IDLE_MS = 15 * 60_000
 
 const ID = /^[a-f0-9]{48}$/
