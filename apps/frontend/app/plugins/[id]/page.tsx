@@ -11,7 +11,7 @@
 
 import { failureText } from '@/lib/api'
 import Link from 'next/link'
-import { useCallback, useEffect, useMemo, useRef, useState, use } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, use, type ReactNode } from 'react'
 import type { PluginVisual } from '@hyperprox/types'
 import { PluginIntro } from '@/components/plugins/PluginIntro'
 import { HomeAssistantPage } from '@/components/plugins/home-assistant/HomeAssistant'
@@ -54,6 +54,9 @@ import { ArrRequests } from '@/components/plugins/arr/Requests'
 import { ArrLiveTv } from '@/components/plugins/arr/LiveTv'
 import { ArrView, MeshView, PlexView, RouterView, UnmanicView, plexChips, routerChips, unmanicChips, type Stuck } from '@/components/plugins/visual/views'
 import { PluginUpdates } from '@/components/updates/PluginUpdates'
+import { apiRead } from '@/lib/updates-read'
+import { cardQuery, updatesStatWord } from '@/lib/app-update'
+import type { UpdatesCard } from '@hyperprox/types'
 
 interface Column { key: string; label: string; align?: 'left' | 'right' }
 interface Table  { title: string; columns: Column[]; rows: Array<Record<string, any>>; empty?: string; total?: number }
@@ -63,6 +66,23 @@ interface Detail {
   tables?: Table[]
   /** The same reading as typed numbers, for the visuals. Absent from an older API: the page shows the tables. */
   visual?: PluginVisual
+}
+
+/**
+ * The "Updates" stat of a plug-in whose API can only say "on the Updates page" (MeshCentral): the real answer, read
+ * from the same Updates card the page shows below. "Checking…" while it reads; "See Updates" when it cannot (not an admin).
+ */
+function useUpdatesStat(plugin: string, on: boolean): { text: string; tone?: 'warn' } | null {
+  const [stat, setStat] = useState<{ text: string; tone?: 'warn' } | null>(null)
+  useEffect(() => {
+    if (!on) return undefined
+    let alive = true
+    void apiRead<{ card: UpdatesCard | null }>(cardQuery(plugin)).then(r => {
+      if (alive) setStat(r.ok ? updatesStatWord(r.body?.card ?? null) : { text: 'See Updates' })
+    })
+    return () => { alive = false }
+  }, [plugin, on])
+  return on ? (stat ?? { text: 'Checking…' }) : null
 }
 
 function agoLabel(at: number | null): string {
@@ -393,18 +413,24 @@ function PluginDetailPage({ params }: { params: { id: string } }) {
   const unmatchedStuck = v?.kind === 'arrstack' ? stuck.filter(x => !v.blocked.some(b => b.downloadId === x.id)) : stuck
   // Finished Arr Stack downloads the library cannot file and no queue entry shows: counted with the stuck ones.
   const arrUnfiled = isArr ? unmatchedStuck : []
+  // MeshCentral's "Updates" stat is filled in here with the version waiting (or "Up to date"), linked to Updates.
+  const updStat = useUpdatesStat(params.id, v?.kind === 'meshcentral')
+  const stats = (detail?.stats ?? []).map(x => (updStat && x.label === 'Updates' ? { ...x, value: updStat.text, tone: updStat.tone } : x))
+  const statValue = (x: { label: string; value: string }): ReactNode => (updStat && x.label === 'Updates'
+    ? <Link href="/updates" style={{ color: 'inherit', textDecoration: 'underline', textUnderlineOffset: 3 }}>{x.value}</Link>
+    : x.value)
   const chips: StatChip[] = !detail?.ok ? [] : v?.kind === 'plex' ? plexChips(v) : v?.kind === 'jellyfin' ? jellyfinChips(v).map(c => ({ ...c, tone: c.tone === 'bad' ? 'crit' as const : c.tone === 'warn' ? 'warn' as const : undefined })) : v?.kind === 'arrstack' ? []
     : v?.kind === 'unmanic' ? unmanicChips(v) : v?.kind === 'mikrotik' ? routerChips(v)
-    : (detail.stats ?? []).slice(0, 4).map(x => ({ label: x.label, value: x.value, tone: x.tone === 'bad' ? 'crit' as const : x.tone === 'warn' ? 'warn' as const : undefined }))
+    : stats.slice(0, 4).map(x => ({ label: x.label, value: statValue(x), tone: x.tone === 'bad' ? 'crit' as const : x.tone === 'warn' ? 'warn' as const : undefined }))
 
   const statsGrid = !!detail?.stats?.length && (
     <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 168px), 1fr))', gridAutoRows: '1fr' }}>
-      {detail.stats.map(x => (
+      {stats.map(x => (
         <div key={x.label} className="flex flex-col rounded-lg border px-5 py-4" style={{ background: 'var(--surface)', borderColor: 'var(--border-soft)' }}>
           <p className="font-mono text-[11px] uppercase tracking-[0.14em]" style={{ color: 'var(--text-dim)' }}>{x.label}</p>
           <p className="mt-1 font-display font-semibold tabular-nums leading-none"
             style={{ color: x.tone ? TONE[x.tone] : 'var(--text-bright)', fontSize: x.value.length > 14 ? 16 : x.value.length > 10 ? 19 : 22, overflowWrap: 'anywhere' }}>
-            {x.value}
+            {statValue(x)}
           </p>
           {x.hint && <p className="mt-auto pt-2 text-[13px] leading-snug" style={{ color: 'var(--text-dimmer)' }}>{x.hint}</p>}
         </div>

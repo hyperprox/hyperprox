@@ -181,6 +181,8 @@
 
 /* ── top bar ── */
 .top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  /* Never the scroll anchor: its height changes when it shrinks (TopBar.tsx holds the page still with a margin instead). */
+  overflow-anchor: none;
   width: 100%; max-width: 92rem; margin: 0 auto;
   padding: 16px max(18px, env(safe-area-inset-right, 0px)) 14px max(18px, env(safe-area-inset-left, 0px));
   /* A 0% colour-mix is invalid (its percentages sum to 0), which dropped this whole background and let the page scroll through the title. */
