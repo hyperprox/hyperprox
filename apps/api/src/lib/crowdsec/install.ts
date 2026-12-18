@@ -47,6 +47,7 @@ export function inspectScript(): string {
     'ip=""; for a in $(hostname -I 2>/dev/null </dev/null); do ip=$a; break; done',
     'if [ -z "$ip" ] && [ -r /proc/net/fib_trie ]; then ip=$(sed -n \'/32 host/{g;s/.*|-- //p};h\' /proc/net/fib_trie | grep -v "^127\\." | head -n1); fi',
     'echo "CSX1 ip $ip"',
+    'for a in $(hostname -I 2>/dev/null </dev/null); do echo "CSX1 addr $a"; done',
     'echo "CSX1 end"',
   ].join('\n')
 }
@@ -61,10 +62,12 @@ export interface Inspection {
   ours: boolean
   /** The commonest client addresses in nginx's access logs, busiest first (behind a proxy, the proxy). */
   peers: Array<{ ip: string; count: number }>
+  /** Every address the container has (LAN, Tailscale...), for HyperProx to try in turn. */
+  addresses: string[]
 }
 
 export function parseInspect(out: string, code = 0): Inspection {
-  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false, peers: [] }
+  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false, peers: [], addresses: [] }
   let ended = false
   for (const raw of out.split('\n')) {
     const l = raw.replace(/\r$/, '')
@@ -80,6 +83,7 @@ export function parseInspect(out: string, code = 0): Inspection {
     else if (l === 'CSX1 apt yes') r.apt = true
     else if (l === 'CSX1 ours yes') r.ours = true
     else if ((m = /^CSX1 ip (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1])) r.ip = m[1]
+    else if ((m = /^CSX1 addr (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1]) && r.addresses.length < 16) r.addresses.push(m[1])
     else if ((m = /^CSX1 peer (\d{1,9}) (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[2]) && r.peers.length < 5) r.peers.push({ ip: m[2], count: Number(m[1]) })
   }
   if (!ended) {
@@ -104,7 +108,11 @@ export interface InstallPlan {
   addRealIp: string | null
   /** The address allowed to reach CrowdSec's Local API. */
   hyperproxAddress: string
+  /** HyperProx's Tailscale address, also allowed to reach it, when HyperProx has one. */
+  tailscaleAddress?: string | null
   guestIp: string | null
+  /** Every address the container has; HyperProx saves the first whose Local API answers it (LAN, then Tailscale). */
+  addresses?: string[]
   /** True when CrowdSec is already here from an earlier HyperProx install: only HyperProx's login is made again. */
   reconnect: boolean
   /** Where the proxy address came from, when one is used: typed by the person, found in HyperProx's proxy list, or read from nginx's access log. */
@@ -134,8 +142,9 @@ export function isPrivateV4(ip: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
 }
 
-export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null; /** Found by HyperProx (its proxy list), used when none is typed. */ detectedProxy?: ProxyHint | null }): InstallPlan {
-  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip, reconnect: false }
+export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null; /** HyperProx's own Tailscale address, when it has one. */ tailscaleAddress?: string | null; /** Found by HyperProx (its proxy list), used when none is typed. */ detectedProxy?: ProxyHint | null }): InstallPlan {
+  const ts = isTailscaleAddress(input.tailscaleAddress) && input.tailscaleAddress !== input.hyperproxAddress ? input.tailscaleAddress : null
+  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', tailscaleAddress: ts, guestIp: i.ip, addresses: i.addresses ?? [], reconnect: false }
   const refuse = (refusal: string): InstallPlan => ({ ...plan, refusal, steps: [] })
   if (!input.hyperproxAddress || !isIPv4(input.hyperproxAddress)) return refuse('HyperProx could not work out its own address, so it cannot limit CrowdSec\'s Local API to it. Give HyperProx\'s address as the container sees it and try again.')
   if (i.os !== 'debian' && i.os !== 'ubuntu') return refuse(`This container runs ${i.os}. HyperProx installs CrowdSec on Debian and Ubuntu only.`)
@@ -166,7 +175,7 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
     ...(plan.addRealIp ? [`Tell nginx to trust ${plan.addRealIp} for the visitor's real address (two lines in one new file).`] : []),
     'Turn on the free community blocklist (CrowdSec\'s own list; no account needed).',
     'If a step fails, every file it changed is put back and nginx is left as it was; the packages stay installed.',
-    `Open CrowdSec's Local API on port ${LAPI_PORT} to ${plan.hyperproxAddress} only, and make a login for HyperProx that goes straight into the vault.`,
+    `Open CrowdSec's Local API on port ${LAPI_PORT} to ${plan.hyperproxAddress}${ts ? ` (and HyperProx's Tailscale address ${ts})` : ''} only, and make a login for HyperProx that goes straight into the vault.`,
     'A website already behind a CrowdSec-protected proxy still gets this: an extra inside guard that reads its own logs and catches what gets past the proxy.',
     'Block bad visitors in this website\'s nginx only. Nothing is changed on the proxy, the router or any other guest.',
   ]
@@ -186,14 +195,69 @@ export const KEYRING = '/etc/apt/keyrings/crowdsec.gpg'
 const NFT_MARK = '# hyperprox-lapi-rule'
 
 /** The shell that makes HyperProx's login and prints it; the file stays until HyperProx has proved it and kept it (cleanupScript). */
-const MACHINE_STEPS = [
+export const MACHINE_STEPS = [
   `cscli machines delete ${MACHINE} >/dev/null 2>&1`,
-  `rm -f ${CREDS}`,
-  `cscli machines add ${MACHINE} --auto -f ${CREDS} >/dev/null 2>&1 || fail "machine login"`,
+  `shred -u ${CREDS} 2>/dev/null; rm -f ${CREDS}`,
+  // made 0600 from the start: never readable by others, not even for a moment
+  `(umask 077; cscli machines add ${MACHINE} --auto -f ${CREDS} >/dev/null 2>&1) || fail "machine login"`,
   `chmod 600 ${CREDS}`,
   `echo "CSX1 login $(sed -n 's/^login: *//p' ${CREDS} | head -n1)"`,
   `echo "CSX1 password $(sed -n 's/^password: *//p' ${CREDS} | head -n1)"`,
 ]
+
+/**
+ * CrowdSec's package repository, added the apt way (pkg.ts wraps it so a dnf path can sit beside it). Expects the
+ * script's fail() and $LOG. Used by the website install and by the network installs (lib/crowdsec/network.ts).
+ */
+export function repositoryLines(): string[] {
+  return [
+    // An earlier run under umask 077 may have left the keyring 0600, which makes even the first apt update fail.
+    `[ -f ${KEYRING} ] && chmod 0644 ${KEYRING}`,
+    'apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"',
+    'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >>"$LOG" 2>&1 || fail "prerequisites"',
+    '. /etc/os-release',
+    'install -d -m 0755 /etc/apt/keyrings || fail "keyring folder"',
+    'T=$(mktemp -d) || fail "temp dir"',
+    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" 2>>"$LOG" || fail "download key"',
+    'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
+    `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
+    `install -m 0644 "$T/key.gpg" ${KEYRING} || fail "keyring"`,
+    // CrowdSec's repository has a suite per release, and a new release comes later (Debian 13 "trixie" has none yet:
+    // its Release file is a 404, which is why apt update failed). Use the release's own suite when it exists, else the
+    // newest one CrowdSec publishes for that distribution (REPO_FALLBACK_SUITE): its packages are static Go builds that
+    // run on the newer release, and the signature is still checked against the same fixed key.
+    'SUITE="${VERSION_CODENAME:-}"',
+    `R="${REPO_URL}/\${ID}"`,
+    // Asked for its status code, so a 404 for a release CrowdSec has not published is an answer, not an error in the log.
+    'if [ -z "$SUITE" ] || [ "$(curl -sSL -o /dev/null -w "%{http_code}" "$R/dists/$SUITE/InRelease" 2>/dev/null)" != 200 ]; then',
+    `  case "\${ID}" in ${Object.entries(REPO_FALLBACK_SUITE).map(([d, f]) => `${d}) FB=${f} ;;`).join(' ')} *) FB="" ;; esac`,
+    '  [ -n "$FB" ] && [ "$FB" != "$SUITE" ] || fail "no CrowdSec packages for ${ID} ${SUITE:-unknown}"',
+    '  echo "CSX1 suite ${SUITE:-none} $FB"',
+    '  SUITE=$FB',
+    'fi',
+    `echo "deb [signed-by=${KEYRING}] $R $SUITE main" > "$T/crowdsec.list"`,
+    'install -m 0644 "$T/crowdsec.list" /etc/apt/sources.list.d/crowdsec.list || fail "repository file"',
+    'rm -rf "$T"',
+    'apt-get update -qq >>"$LOG" 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
+  ]
+}
+
+/** HyperProx's Tailscale address, when it has one: an IPv4 address in 100.64.0.0/10. */
+export function isTailscaleAddress(ip: string | null | undefined): ip is string {
+  if (!ip || !isIPv4(ip)) return false
+  const [a, b] = ip.split('.').map(Number)
+  return a === 100 && b >= 64 && b <= 127
+}
+
+/**
+ * Who the website's Local API rule lets in: loopback, HyperProx's LAN address, and HyperProx's Tailscale address when it
+ * has one (HyperProx saves whichever of the container's addresses answers it first, and that may be its Tailscale one).
+ */
+export function admitted(p: { hyperproxAddress: string; tailscaleAddress?: string | null }): string {
+  if (!isIPv4(p.hyperproxAddress)) throw new Error('Refused: an address in the plan is not an IPv4 address.')
+  if (p.tailscaleAddress != null && !isTailscaleAddress(p.tailscaleAddress)) throw new Error('Refused: the Tailscale address in the plan is not one.')
+  return ['127.0.0.1', p.hyperproxAddress, ...(p.tailscaleAddress && p.tailscaleAddress !== p.hyperproxAddress ? [p.tailscaleAddress] : [])].join(', ')
+}
 
 /**
  * The install script. Every value is checked again here, so a plan from anywhere else cannot inject. Order matters:
@@ -201,7 +265,7 @@ const MACHINE_STEPS = [
  * any failure runs restore(): changed files are put back, files this run made are removed, and nginx is left testing clean.
  * The login file is kept (mode 600) until the caller has proved the login and stored it, then removed by cleanupScript.
  */
-export function installScript(p: { addRealIp: string | null; hyperproxAddress: string }): string {
+export function installScript(p: { addRealIp: string | null; hyperproxAddress: string; tailscaleAddress?: string | null }): string {
   if (!isIPv4(p.hyperproxAddress) || (p.addRealIp !== null && !isIPv4(p.addRealIp))) throw new Error('Refused: an address in the plan is not an IPv4 address.')
   const nftFile = '/etc/nftables-crowdsec-lapi.nft'
   const out: string[] = [
@@ -237,34 +301,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'cp -a /etc/nginx "$BK/nginx" || { echo "CSX1 failed backup"; exit 3; }',
     '[ -f /etc/nftables.conf ] && cp -p /etc/nftables.conf "$BK/nftables.conf"',
     'step repository',
-    // An earlier run under umask 077 may have left the keyring 0600, which makes even the first apt update fail.
-    `[ -f ${KEYRING} ] && chmod 0644 ${KEYRING}`,
-    'apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"',
-    'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >>"$LOG" 2>&1 || fail "prerequisites"',
-    '. /etc/os-release',
-    'install -d -m 0755 /etc/apt/keyrings || fail "keyring folder"',
-    'T=$(mktemp -d) || fail "temp dir"',
-    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" 2>>"$LOG" || fail "download key"',
-    'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
-    `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
-    `install -m 0644 "$T/key.gpg" ${KEYRING} || fail "keyring"`,
-    // CrowdSec's repository has a suite per release, and a new release comes later (Debian 13 "trixie" has none yet:
-    // its Release file is a 404, which is why apt update failed). Use the release's own suite when it exists, else the
-    // newest one CrowdSec publishes for that distribution (REPO_FALLBACK_SUITE): its packages are static Go builds that
-    // run on the newer release, and the signature is still checked against the same fixed key.
-    'SUITE="${VERSION_CODENAME:-}"',
-    `R="${REPO_URL}/\${ID}"`,
-    // Asked for its status code, so a 404 for a release CrowdSec has not published is an answer, not an error in the log.
-    'if [ -z "$SUITE" ] || [ "$(curl -sSL -o /dev/null -w "%{http_code}" "$R/dists/$SUITE/InRelease" 2>/dev/null)" != 200 ]; then',
-    `  case "\${ID}" in ${Object.entries(REPO_FALLBACK_SUITE).map(([d, f]) => `${d}) FB=${f} ;;`).join(' ')} *) FB="" ;; esac`,
-    '  [ -n "$FB" ] && [ "$FB" != "$SUITE" ] || fail "no CrowdSec packages for ${ID} ${SUITE:-unknown}"',
-    '  echo "CSX1 suite ${SUITE:-none} $FB"',
-    '  SUITE=$FB',
-    'fi',
-    `echo "deb [signed-by=${KEYRING}] $R $SUITE main" > "$T/crowdsec.list"`,
-    'install -m 0644 "$T/crowdsec.list" /etc/apt/sources.list.d/crowdsec.list || fail "repository file"',
-    'rm -rf "$T"',
-    'apt-get update -qq >>"$LOG" 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
+    ...repositoryLines(),
     'step engine',
     'apt-get install -y -qq crowdsec >>"$LOG" 2>&1 || fail "install crowdsec"',
     'step collections',
@@ -296,7 +333,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     // The firewall rule first: the port is never open, even for a moment, to anyone but HyperProx.
     `[ -e ${nftFile} ] && fail "exists firewall rule file"`,
     `made ${nftFile}`,
-    `printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
+    `printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { ${admitted(p)} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
     `command -v nft >/dev/null 2>&1 || apt-get install -y -qq nftables >>"$LOG" 2>&1`,
     `nft -f ${nftFile} || fail "firewall rule"`,
     '[ -f /etc/nftables.conf ] || { made /etc/nftables.conf; printf "#!/usr/sbin/nft -f\\nflush ruleset\\n" > /etc/nftables.conf; }',
@@ -323,14 +360,14 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
  * installed names another address than the one given, the rule file is rewritten for the new address and loaded first,
  * so the proof that follows can reach it. Prints the login; the file stays until cleanupScript.
  */
-export function reconnectScript(p: { hyperproxAddress: string }): string {
+export function reconnectScript(p: { hyperproxAddress: string; tailscaleAddress?: string | null }): string {
   if (!isIPv4(p.hyperproxAddress)) throw new Error('Refused: an address in the plan is not an IPv4 address.')
   const nftFile = '/etc/nftables-crowdsec-lapi.nft'
   return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }', 'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"',
     `if [ -f ${nftFile} ] && grep -q 'table inet crowdsec_lapi' ${nftFile}; then`,
-    `  if ! grep -q 'saddr { 127.0.0.1, ${p.hyperproxAddress} }' ${nftFile}; then`,
+    `  if ! grep -q 'saddr { ${admitted(p)} }' ${nftFile}; then`,
     `    cp -p ${nftFile} ${nftFile}.hyperprox-bak`,
-    `    printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}.new || fail "firewall rule"`,
+    `    printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { ${admitted(p)} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}.new || fail "firewall rule"`,
     `    nft delete table inet crowdsec_lapi >/dev/null 2>&1`,
     `    if nft -f ${nftFile}.new; then cat ${nftFile}.new > ${nftFile}; rm -f ${nftFile}.new; echo "CSX1 rule updated"; else nft -f ${nftFile} >/dev/null 2>&1; rm -f ${nftFile}.new; fail "firewall rule"; fi`,
     '  fi',
@@ -339,7 +376,7 @@ export function reconnectScript(p: { hyperproxAddress: string }): string {
 }
 
 /** Once HyperProx holds the login in the vault: remove the file it was printed from, and say whether it is gone. */
-export function cleanupScript(): string { return ['set -u', `rm -f ${CREDS}`, `if [ -e ${CREDS} ]; then echo "CSX1 cleanupfailed"; else echo "CSX1 cleaned"; fi`].join('\n') }
+export function cleanupScript(): string { return ['set -u', `shred -u ${CREDS} 2>/dev/null`, `rm -f ${CREDS}`, `if [ -e ${CREDS} ]; then echo "CSX1 cleanupfailed"; else echo "CSX1 cleaned"; fi`].join('\n') }
 export const parseCleanup = (out: string) => /^CSX1 cleaned$/m.test(out)
 
 export interface InstallResult {

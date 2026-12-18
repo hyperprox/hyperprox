@@ -132,10 +132,10 @@ test("allow-list needs the container; with it, it is audited, applied and the bl
 })
 
 // ── the install ──────────────────────────────────────────────────────────────
-const good: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['192.0.2.30'], realIpHeader: true, crowdsec: false, apt: true, ip: '192.0.2.38', ours: false, peers: [] }
+const good: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['192.0.2.30'], realIpHeader: true, crowdsec: false, apt: true, ip: '192.0.2.38', ours: false, peers: [], addresses: ['192.0.2.38', '100.101.1.5'] }
 
 test("inspection: parsed field by field; a script that did not finish is an error", () => {
-  const out = ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 realip 192.0.2.30', 'CSX1 realipheader yes', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip 192.0.2.38', 'CSX1 evil $(reboot)', 'CSX1 end'].join('\n')
+  const out = ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 realip 192.0.2.30', 'CSX1 realipheader yes', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip 192.0.2.38', 'CSX1 addr 192.0.2.38', 'CSX1 addr 100.101.1.5', 'CSX1 addr $(id)', 'CSX1 evil $(reboot)', 'CSX1 end'].join('\n')
   assert.deepEqual(parseInspect(out), good)
   assert.throws(() => parseInspect('CSX1 os debian 13'), /did not finish/)
   assert.match(inspectScript(), /nginx -T/); assert.doesNotMatch(inspectScript(), /apt-get install|rm -rf/)
@@ -251,6 +251,7 @@ async function app(role: 'operator' | 'admin' | 'viewer', over: any = {}) {
   const saved: Array<Record<string, string>> = []
   const ran: string[] = []
   await f.register(buildCrowdsecRoutes({
+    probe: async () => true,
     connection: async () => ({ client: fake({}, ran), url: 'http://site.example.lan:8080', guest: { node: 'node-a', vmid: 138 } }),
     audit: async a => { audits.push(a) },
     sites: async () => [{ id: 's1', name: 'Example', vmid: 138, node: 'node-a' } as any],

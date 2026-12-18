@@ -57,11 +57,9 @@ export const crowdsecPlugin: Plugin = {
     // The login is a machine name and a password; this makes the settings guard hold the password when the address moves.
     auth: { kind: 'basic', userSetting: 'machine', passSetting: 'password' },
     settings: [
-      { key: 'url', label: 'CrowdSec address', type: 'url', required: true, webAddress: true, hint: 'The Local API of the container CrowdSec runs in, such as http://site.example.lan:8080. "Protect a website" on this page fills it in.' },
-      { key: 'machine', label: 'Machine login', type: 'text', required: true, hint: 'The name of the login HyperProx uses (made by "Protect a website", or by "cscli machines add").' },
-      { key: 'password', label: 'Machine password', type: 'secret', required: true, hint: 'Kept in the vault, never shown.' },
-      { key: 'sites', label: 'Site names (JSON)', type: 'text', required: false, hint: 'Names for the sites that report here, as {"machine-id": {"name": "Site A", "guest": "node1:101", "method": "nginx bouncer"}}. Easier from "Name this site" on this page.' },
-      { key: 'guest', label: 'Container (node:id)', type: 'text', required: false, hint: 'Which container CrowdSec runs in, such as node1:101. Only needed for the allow-list button; "Protect a website" fills it in.' },
+      { key: 'url', label: 'CrowdSec address', type: 'url', required: true, webAddress: true, section: 'I already run CrowdSec', hint: 'The Local API of the CrowdSec you run, such as http://crowdsec.example.lan:8080. "Install CrowdSec for your network" fills it in for you.' },
+      { key: 'machine', label: 'Machine login', type: 'text', required: true, section: 'I already run CrowdSec', hint: 'The name of the login HyperProx uses (made by "Protect a website", or by "cscli machines add").' },
+      { key: 'password', label: 'Machine password', type: 'secret', required: true, section: 'I already run CrowdSec', hint: 'Kept in the vault, never shown.' },
     ],
   },
   async load(_ctx: PluginContext): Promise<PluginTileData> { return tileOf(await overview()) },

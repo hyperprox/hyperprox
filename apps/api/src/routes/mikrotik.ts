@@ -62,7 +62,9 @@ const BUILDERS: Record<string, Builder> = {
   'block.schedule': (i, p) => planBlock(i, { ...p, action: 'schedule' }),
 }
 
-export function buildMikrotikRoutes(deps: MikrotikRouteDeps = {}): FastifyPluginAsync {
+/** The router link the MikroTik page uses: the router, its options, how HyperProx reaches it and the change engine's
+ *  deps. Exported so another plug-in (CrowdSec's "Block at the router too") goes through the same engine and guard. */
+export function mikrotikLink(deps: MikrotikRouteDeps = {}) {
   const router = deps.router ?? (async () => {
     const p = findPlugin('mikrotik')
     return p ? pluginEndpointClient(p, 'default', { strict: true }) as Promise<RouterClient | null> : null
@@ -81,11 +83,6 @@ export function buildMikrotikRoutes(deps: MikrotikRouteDeps = {}): FastifyPlugin
     } catch { return null }
   })
   const store = deps.store ?? defaultChangeStore()
-
-  function fail(reply: FastifyReply, e: any) {
-    if (e instanceof GuardRefusal || e instanceof ChangeRefusal) return sendRefusal(reply, e.status, e.code, e.message)
-    return sendFailure(reply.request, reply, e, 'The router did not answer as expected. Nothing was left half-done; the details are in the log.', { status: 502 })
-  }
 
   /** The router, the internet-facing links and the LAN link, read the way the page reads them. */
   async function prepare(): Promise<Omit<GuardDeps, 'audit'> & { router: RouterClient; opt: Record<string, string> }> {
@@ -108,6 +105,17 @@ export function buildMikrotikRoutes(deps: MikrotikRouteDeps = {}): FastifyPlugin
     const self = await findSelf(base.router, { ...m, username: base.username }).catch(() => null)
     const mgmt: Management = { ...m, username: base.username, wan: base.wan, ...(self ? { selfAddress: self.address, ...(self.mac ? { selfMac: self.mac } : {}) } : {}) }
     return { d: { router: base.router, management: mgmt, store, routerKey: routerKeyOf(m.host), by, audit, ...deps.engine }, wan: base.wan, router: base.router }
+  }
+
+  return { router, options, management, store, prepare, engineDeps }
+}
+
+export function buildMikrotikRoutes(deps: MikrotikRouteDeps = {}): FastifyPluginAsync {
+  const { router, options, management, store, prepare, engineDeps } = mikrotikLink(deps)
+
+  function fail(reply: FastifyReply, e: any) {
+    if (e instanceof GuardRefusal || e instanceof ChangeRefusal) return sendRefusal(reply, e.status, e.code, e.message)
+    return sendFailure(reply.request, reply, e, 'The router did not answer as expected. Nothing was left half-done; the details are in the log.', { status: 502 })
   }
 
   const auditFor = (by: string): EngineDeps['audit'] => (a, details) =>
