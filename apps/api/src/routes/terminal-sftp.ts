@@ -17,10 +17,12 @@ import { auditCredentialUse, auditOrThrow } from '../lib/audit'
 import { requireConfirm } from '../lib/confirm'
 import exifr from 'exifr'
 import {
-  OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
+  OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, HELPER_NAMES, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
   RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, HELPER_CHECK, helperFound, helperVersionOf, pathLine, PATH_TAG,
 } from '../lib/deck-file-view'
 import { loadHelperNever, setHelperNever } from '../lib/deck-helper-prefs'
+import { loadEditable, saveEditable, EditConflict, type Encoding, type Eol } from '../lib/deck-file-edit'
+import { loadHostSettings } from '../lib/terminal-host-settings'
 import {
   sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, contentDisposition, lstatPath, renamePath, makeDir, removeTree,
 } from '../lib/sftp-session'
@@ -244,6 +246,47 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) { return fail(reply, e, path) }
   })
 
+  // -- Edit a text file ---------------------------------------------------------------------------------------------
+  // Open: the text, with the file's own character set, line endings and BOM, and what the page must send back (size,
+  // mtime, checksum) so a save can tell the file changed. Save: a temp file beside it, then a rename; mode and owner
+  // kept. Only the person's Save click reaches this: an hpx-edit offer never saves. Every open and save is audited.
+  const hostCharset = async (id: string) => (await loadHostSettings(id).catch(() => ({} as { charset?: string }))).charset
+  fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/edit', async (req, reply) => {
+    let path = ''
+    try {
+      const s = await sftpFor(who(req), req.params.id)
+      path = cleanPath(req.query.path, s.home)
+      const d = await loadEditable(s.sftp, path, { charset: await hostCharset(req.params.id) })
+      await audit(req, 'edit_open', req.params.id, { path, host: s.host, size: d.base.size })
+      reply.header('Cache-Control', 'private, no-store')
+      return { success: true, data: d }
+    } catch (e: any) { return fail(reply, e, path) }
+  })
+
+  fastify.post<{ Params: { id: string }; Body: { path?: string; text?: unknown; encoding?: string; eol?: string; bom?: unknown; base?: { size?: unknown; mtime?: unknown; hash?: unknown }; overwrite?: unknown } }>(
+    '/:id/edit', { bodyLimit: 8 * 1024 ** 2 }, async (req, reply) => {
+      let path = ''
+      try {
+        const b = req.body ?? {}
+        if (typeof b.text !== 'string' || !b.base || typeof b.base.size !== 'number' || typeof b.base.mtime !== 'number') throw new SftpRefusal('That save request is not valid.')
+        if (b.eol !== 'crlf' && b.eol !== 'lf') throw new SftpRefusal('That save request is not valid.')
+        const s = await sftpFor(who(req), req.params.id)
+        path = cleanPath(b.path, s.home)
+        // The character set is the host's setting, not whatever the page says: only utf-8 or that setting is accepted.
+        const charset = await hostCharset(req.params.id)
+        const encoding: Encoding | null = b.encoding === 'utf-8' ? 'utf-8' : (charset && charset !== 'UTF-8' && b.encoding === charset ? (charset as Encoding) : null)
+        if (!encoding) throw new SftpRefusal('That save request is not valid.')
+        const saved = await saveEditable(s.sftp, path, {
+          text: b.text, encoding, eol: b.eol as Eol, bom: b.bom === true, overwrite: b.overwrite === true,
+          base: { size: b.base.size, mtime: b.base.mtime, hash: typeof b.base.hash === 'string' ? b.base.hash : '' },
+        }, { beforeCommit: info => auditOrThrow('deck.sftp.edit_save', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), path: info.path, host: s.host, size: info.size, overwrite: info.overwrite }) })
+        return { success: true, data: saved }
+      } catch (e: any) {
+        if (e instanceof EditConflict) return reply.status(409).send({ success: false, error: e.message, code: 'changed', current: e.current })
+        return fail(reply, e, path)
+      }
+    })
+
   // -- "Send a file to my screen" -------------------------------------------------------------------------------------
   // The Deck saw an hpx-open sequence with this nonce. The offer file must be in the user's own ~/.cache/hpx-offers,
   // a plain file (not a link), fresh, and well formed; it is used up on the first read. Then the named file is stat'ed
@@ -336,7 +379,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const dir = helperDir(s.user, s.home)
       const local = posix.join(s.home, '.local/bin')
       // Never over someone else's program of the same name: only a missing file, or a plain file that is ours, is written.
-      for (const name of ['hpx-open', 'hpx-get']) {
+      for (const name of HELPER_NAMES) {
         const at = posix.join(dir, name)
         const notOurs = new SftpRefusal(`${at} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
         const lst = await lstatPath(s.sftp, at).catch((e: any) => (e?.code === 2 ? null : Promise.reject(notOurs)))
@@ -348,7 +391,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       for (const d of dir === local ? [posix.join(s.home, '.local'), dir] : [dir]) await makeDir(s.sftp, d).catch(() => undefined)
       await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, user: s.user, version: HELPER_VERSION })
       const written: string[] = []
-      for (const name of ['hpx-open', 'hpx-get']) {
+      for (const name of HELPER_NAMES) {
         const target = posix.join(dir, name)
         await writeText(s.sftp, target, HELPER_SCRIPT, 0o755)
         await new Promise<void>((res, rej) => s.sftp.chmod(target, 0o755, (e: any) => (e ? rej(e) : res())))
@@ -357,7 +400,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       // An earlier version went in ~/.local/bin even for root, where root's shells never look: those copies (only ours) go.
       const removed: string[] = []
       if (dir !== local) {
-        for (const name of ['hpx-open', 'hpx-get']) {
+        for (const name of HELPER_NAMES) {
           const old = posix.join(local, name)
           const text = await readText(s.sftp, old, 64 * 1024).catch(() => null)
           if (text && helperVersionOf(text) > 0 && await new Promise<boolean>(r => s.sftp.unlink(old, (e: any) => r(!e)))) removed.push(old)

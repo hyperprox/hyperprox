@@ -17,16 +17,19 @@ import { Worker } from 'node:worker_threads'
 export const OFFER_DIR = '.cache/hpx-offers'
 export const NONCE = /^[0-9a-f]{32}$/
 export const OFFER_MAX_AGE_MS = 10 * 60_000
-export const HELPER_VERSION = 2
+export const HELPER_VERSION = 3
 
-/** The helper. One script, installed twice: `hpx-open` (open on screen) and `hpx-get` (save to this computer). */
+/** The names the one script is installed under. */
+export const HELPER_NAMES = ['hpx-open', 'hpx-get', 'hpx-edit'] as const
+
+/** The helper. One script, installed three times: `hpx-open` (open on screen), `hpx-get` (save to this computer) and `hpx-edit` (edit in the panel). */
 export const HELPER_SCRIPT = `#!/bin/sh
 # HyperProx Deck file helper v${HELPER_VERSION}. Installed by the Deck when you say Install (it asks once per host), or
 # from More (...) > Install hpx-open on this host. It sends no file data through the terminal: it tells the Deck which
 # file you mean, and the Deck fetches it over its own SFTP connection.
 set -u
 me=$(basename "$0")
-case "$me" in hpx-get) act=save ;; *) act=open ;; esac
+case "$me" in hpx-get) act=save ;; hpx-edit) act=edit ;; *) act=open ;; esac
 usage() {
   cat <<EOF
 Usage: $me FILE
@@ -37,8 +40,13 @@ Send FILE from this server to the HyperProx Deck in your browser.
                   Markdown, text and code, and video or audio your browser can play.
                   A type the panel cannot show asks first: Save or Ignore.
   hpx-get FILE    download it to your computer (the Deck asks first: Save or Ignore).
+  hpx-edit FILE   open a text file in the editor in the panel on the right (highlighting, line numbers, search).
+                  Ctrl/Cmd+S saves it back over the Deck's file connection: a temp file beside it, then a rename,
+                  keeping its mode, owner, line endings and character set. Text only, up to 5 MB. If the file
+                  changed on the server since you opened it, the Deck asks: Reload, Overwrite or Show diff.
 
-Nothing runs on your computer, and nothing is saved to it without your click.
+Nothing runs on your computer, and nothing is saved to it without your click. hpx-edit itself never saves:
+only the Save button in the editor writes the file.
 Works only in a HyperProx Deck terminal; in any other terminal it does nothing.
 
 Install: the Deck offers it the first time you connect to a host (Install / Not now /
@@ -58,6 +66,11 @@ case "$f" in
   /*) p=$f ;;
   *) d=$(cd "$(dirname -- "$f")" && pwd -P) || exit 1; p=$d/$(basename -- "$f") ;;
 esac
+if [ "$act" = edit ]; then
+  sz=$(wc -c < "$f" | tr -d ' ')
+  [ "$sz" -le 5242880 ] || { echo "$me: $f is over 5 MB, the most the editor opens" >&2; exit 1; }
+  [ "$(head -c 8192 "$f" | tr -d '\\000' | wc -c | tr -d ' ')" = "$(head -c 8192 "$f" | wc -c | tr -d ' ')" ] || { echo "$me: $f is not a text file" >&2; exit 1; }
+fi
 case "$p" in *'
 '*) echo "$me: file names with a line break are not supported" >&2; exit 1 ;; esac
 dir=$HOME/${OFFER_DIR}
@@ -74,7 +87,8 @@ if [ -n "\${TMUX:-}" ]; then
 else
   emit '\\033]5113;hpx;v=1;n=%s\\007' "$nonce"
 fi
-echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2
+if [ "$act" = edit ]; then echo "Opened $(basename -- "$p") for editing in the HyperProx Deck." >&2
+else echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2; fi
 `
 
 /** The first line of every version of the helper, so an old copy can be recognised (and only ours is ever replaced). */
@@ -113,13 +127,13 @@ export function helperVersionOf(text: string): number {
   return m ? Number(m[1]) : 0
 }
 
-export interface Offer { action: 'open' | 'save'; path: string }
+export interface Offer { action: 'open' | 'save' | 'edit'; path: string }
 
 /** Reads an offer file's text: two lines, the action and an absolute path. Anything else is refused. */
 export function parseOffer(text: string): Offer | null {
   if (text.length > 4200) return null
   const [action, path, ...rest] = text.split('\n')
-  if (action !== 'open' && action !== 'save') return null
+  if (action !== 'open' && action !== 'save' && action !== 'edit') return null
   if (!path || !path.startsWith('/') || path.includes('\0') || rest.some(l => l !== '')) return null
   return { action, path: posix.normalize(path) }
 }

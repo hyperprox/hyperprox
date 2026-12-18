@@ -104,8 +104,10 @@ export function rateLimiter(max: number, windowMs: number, now: () => number = D
 export const parsedInBrowser = (k: ViewKind) => k !== 'video' && k !== 'audio' && k !== 'download'
 
 /** What happens to a sent file, given the per-host settings. */
-export function offerDecision(name: string, size: number, s: { fileOffers?: string; unknownFiles?: string; viewMaxMB?: number }, action: 'open' | 'save'):
+export function offerDecision(name: string, size: number, s: { fileOffers?: string; unknownFiles?: string; viewMaxMB?: number }, action: 'open' | 'save' | 'edit'):
   { kind: ViewKind; auto: 'open' | 'download' | null; canOpen: boolean; risky: boolean } {
+  // hpx-edit: the editor is for any text file (a script too: it is only edited, never run). The server decides what is text.
+  if (action === 'edit') return { kind: 'text', auto: null, canOpen: true, risky: false }
   const kind = viewKind(name)
   const risky = isRisky(name)
   const cap = (s.viewMaxMB ?? 50) * 1024 * 1024
@@ -145,3 +147,6 @@ export async function fetchWhileBusy(url: string, o: { tries?: number; baseMs?: 
     await sleep(Math.max(Number(r.headers.get('Retry-After')) * 1000 || 0, baseMs * 2 ** n))
   }
 }
+
+/** Kinds of file the viewer can offer an Edit button for: text and code. The server still decides whether a file is text. */
+export const isEditableKind = (k: ViewKind): boolean => k === 'markdown' || k === 'json' || k === 'yaml' || k === 'code' || k === 'text'
