@@ -12,7 +12,7 @@ import { Pill, styles } from '@/components/visual/kit'
 export interface GitProject { id: number; path: string; defaultBranch: string | null }
 export interface GitSel { project: GitProject | null; branch: string; dir: string }
 export interface GitInfo {
-  repoPath: string; branch: string; dir: string; webRoot: string; mode: 'webhook' | 'polling'; modeReason: string
+  repoPath: string; branch: string; dir: string; webRoot: string; mode: 'webhook' | 'polling'; modeReason: string; modeHint?: string
   lastCommit?: string; lastDeployedAt?: number; lastError?: string | null; releases: Array<{ id: string; commit: string }>
 }
 export const emptyGitSel: GitSel = { project: null, branch: 'main', dir: '' }
@@ -41,7 +41,7 @@ export function GitPicker({ value, onChange }: { value: GitSel; onChange: (v: Gi
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <input className={styles.field} value={q} onChange={e => setQ(e.target.value)} placeholder="Search your GitLab projects" aria-label="Search GitLab projects" autoCapitalize="none" spellCheck={false} />
+      <input className={styles.input} value={q} onChange={e => setQ(e.target.value)} placeholder="Search your GitLab projects" aria-label="Search GitLab projects" autoCapitalize="none" spellCheck={false} />
       {error && <span style={{ fontSize: 13, color: 'var(--crit-soft)' }}>{error}</span>}
       {list && !error && !list.length && <span style={muted}>No project matches. The saved token only sees projects it is a member of.</span>}
       <div role="listbox" aria-label="GitLab projects" style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 180, overflowY: 'auto' }}>
@@ -54,13 +54,13 @@ export function GitPicker({ value, onChange }: { value: GitSel; onChange: (v: Gi
       </div>
       {value.project && (
         <div className="grid gap-3 sm:grid-cols-2">
-          <label style={{ fontSize: 13 }}>Branch
+          <label className={styles.field}><span>Branch</span>
             {branches.length > 0
-              ? <select className={styles.field} value={value.branch} onChange={e => onChange({ ...value, branch: e.target.value })}>{branches.map(b => <option key={b}>{b}</option>)}</select>
-              : <input className={styles.field} value={value.branch} onChange={e => onChange({ ...value, branch: e.target.value.trim() })} />}
+              ? <select className={styles.input} value={value.branch} onChange={e => onChange({ ...value, branch: e.target.value })}>{branches.map(b => <option key={b}>{b}</option>)}</select>
+              : <input className={styles.input} value={value.branch} onChange={e => onChange({ ...value, branch: e.target.value.trim() })} />}
           </label>
-          <label style={{ fontSize: 13 }}>Folder to serve (optional)
-            <input className={styles.field} value={value.dir} onChange={e => onChange({ ...value, dir: e.target.value.trim() })} placeholder="public, or / for everything" />
+          <label className={styles.field}><span>Folder to serve (optional)</span>
+            <input className={styles.input} value={value.dir} onChange={e => onChange({ ...value, dir: e.target.value.trim() })} placeholder="public, or / for everything" />
           </label>
         </div>
       )}
@@ -68,12 +68,17 @@ export function GitPicker({ value, onChange }: { value: GitSel; onChange: (v: Gi
   )
 }
 
+/** The answer to the last button: success in the good colour, a refusal in the alert colour. */
+export function GitMessage({ msg }: { msg: { text: string; ok: boolean } }) {
+  return <span role={msg.ok ? 'status' : 'alert'} style={{ fontSize: 13, whiteSpace: 'pre-wrap', color: msg.ok ? 'var(--good)' : 'var(--crit-soft)' }}>{msg.text}</span>
+}
+
 const ago = (ms?: number) => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'never'
 
 export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId: string; siteName: string; git: GitInfo | null; adoptable: boolean; onChange: () => void }) {
   const [info, setInfo] = useState<GitInfo | null>(git)
   const [busy, setBusy] = useState('')
-  const [msg, setMsg] = useState('')
+  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   const [open, setOpen] = useState<'' | 'connect' | 'adopt'>('')
   const [sel, setSel] = useState<GitSel>(emptyGitSel)
   const [name, setName] = useState(siteName), [webRoot, setWebRoot] = useState('/var/www/site')
@@ -85,11 +90,11 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
     void apiJson<{ data: { git: GitInfo | null } }>(base).then(r => { if (r.ok && r.body!.data.git) setInfo(r.body!.data.git) })
   }, [git, base])
   const act = useCallback(async (key: string, path: string, body?: unknown, ok?: string) => {
-    setBusy(key); setMsg('')
+    setBusy(key); setMsg(null)
     const r = await apiJson<any>(`${base}/${path}`, 'POST', body)
     setBusy('')
-    if (!r.ok) { setMsg(r.error ?? 'That did not work.'); onChange(); return false }
-    setMsg(ok ?? 'Done.'); setOpen(''); onChange(); return true
+    if (!r.ok) { setMsg({ text: r.error ?? 'That did not work.', ok: false }); onChange(); return false }
+    setMsg({ text: ok ?? 'Done.', ok: true }); setOpen(''); onChange(); return true
   }, [base, onChange])
 
   if (!info) {
@@ -103,20 +108,20 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
         </div>
         {open === 'connect' && <>
           <GitPicker value={sel} onChange={setSel} />
-          <label style={{ fontSize: 13 }}>Folder the site is served from<input className={styles.field} value={webRoot} onChange={e => setWebRoot(e.target.value.trim())} /></label>
+          <label className={styles.field}><span>Folder the site is served from</span><input className={styles.input} value={webRoot} onChange={e => setWebRoot(e.target.value.trim())} /></label>
           <button type="button" className={`${styles.btn} ${styles.btnPri}`} disabled={!sel.project || busy === 'c'} style={{ alignSelf: 'flex-start' }}
             onClick={() => void act('c', 'connect', { projectId: sel.project!.id, branch: sel.branch, dir: sel.dir, webRoot }, 'Connected. The first pull worked.')}>{busy === 'c' ? 'Connecting…' : 'Connect'}</button>
         </>}
         {open === 'adopt' && <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <p style={{ ...muted, margin: 0 }}>Creates a private GitLab project, pushes this site&apos;s current files as the first commit, then serves the site from it. The served files are compared before and after; if they differ, the old folder is put back.</p>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label style={{ fontSize: 13 }}>Project name<input className={styles.field} value={name} onChange={e => setName(e.target.value)} maxLength={60} /></label>
-            <label style={{ fontSize: 13 }}>Folder the site is served from<input className={styles.field} value={webRoot} onChange={e => setWebRoot(e.target.value.trim())} /></label>
+            <label className={styles.field}><span>Project name</span><input className={styles.input} value={name} onChange={e => setName(e.target.value)} maxLength={60} /></label>
+            <label className={styles.field}><span>Folder the site is served from</span><input className={styles.input} value={webRoot} onChange={e => setWebRoot(e.target.value.trim())} /></label>
           </div>
           <button type="button" className={`${styles.btn} ${styles.btnPri}`} disabled={!name.trim() || busy === 'a'} style={{ alignSelf: 'flex-start' }}
             onClick={() => void act('a', 'adopt', { name, webRoot }, 'Moved. The served files match the old folder exactly.')}>{busy === 'a' ? 'Moving…' : 'Create project and move'}</button>
         </div>}
-        {msg && <span style={{ fontSize: 13, whiteSpace: 'pre-wrap', color: 'var(--crit-soft)' }}>{msg}</span>}
+        {msg && <GitMessage msg={msg} />}
       </div>
     )
   }
@@ -125,9 +130,10 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
       <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
         <b className="font-mono" style={{ fontSize: 13, overflowWrap: 'anywhere' }}>{info.repoPath}</b>
         <span className={styles.tag}>{info.branch}{info.dir ? ` / ${info.dir}` : ''}</span>
-        <span style={{ marginLeft: 'auto' }}><Pill tone={info.mode === 'webhook' ? 'good' : 'warn'}>{info.mode === 'webhook' ? 'updates on push' : 'checks every 5 min'}</Pill></span>
+        <span style={{ marginLeft: 'auto' }}><Pill tone={info.mode === 'webhook' ? 'good' : info.modeHint ? 'accent' : 'warn'}>{info.mode === 'webhook' ? 'updates on push' : 'checks every 5 min'}</Pill></span>
       </div>
       <span style={muted}>{info.modeReason}</span>
+      {info.modeHint && <details style={muted}><summary style={{ cursor: 'pointer' }}>Want instant updates?</summary><span>{info.modeHint}</span></details>}
       <span style={{ fontSize: 13 }}>Deployed <span className="font-mono">{info.lastCommit?.slice(0, 8) ?? '—'}</span> · {ago(info.lastDeployedAt)} · {info.releases.length} release{info.releases.length === 1 ? '' : 's'} kept</span>
       {info.lastError && <div role="alert" style={{ fontSize: 13, color: 'var(--crit-soft)', border: '1px solid var(--crit)', borderRadius: 6, padding: '6px 8px' }}>Last pull failed: {info.lastError}</div>}
       <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -135,7 +141,7 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
         <button type="button" className={styles.btn} disabled={!!busy || info.releases.length < 2} onClick={() => void act('r', 'rollback', undefined, 'Rolled back to the previous release.')}>{busy === 'r' ? 'Rolling back…' : 'Roll back to previous'}</button>
         {info.mode === 'polling' && <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('k', 'recheck', undefined, 'Checked the webhook again.')}>{busy === 'k' ? 'Checking…' : 'Check webhook'}</button>}
       </div>
-      {msg && <span style={{ fontSize: 13, whiteSpace: 'pre-wrap', color: /^(Deployed|Rolled|Checked|Done)/.test(msg) ? 'var(--good)' : 'var(--crit-soft)' }}>{msg}</span>}
+      {msg && <GitMessage msg={msg} />}
     </div>
   )
 }

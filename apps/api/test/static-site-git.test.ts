@@ -375,3 +375,46 @@ test("build: a build with no output folder, or one pointing out of the checkout,
   assert.equal(JSON.parse(readFileSync(w.S + "/state/build.json", "utf8")).status, "failed")
   assert.equal(readFileSync(join(w.webRoot, "index.html"), "utf8"), "<h1>old</h1>\n", "the folder that was served is untouched")
 })
+
+test("webhook refused with 422 for a local address: a neutral every-5-minutes note, the how-to folded away, never 'a project may exist'", async () => {
+  const { gitlabHttpError } = await import("../src/lib/gitlab/client")
+  const w = world({ publicUrl: "https://hpx.example.test", hookArrives: false })
+  const post = w.client.post
+  w.client.post = async (path: string, body: any) => {
+    if (path.endsWith("/hooks")) throw gitlabHttpError(422, JSON.stringify({ message: { url: ["is blocked: Requests to the local network are not allowed"] } }))
+    return post(path, body)
+  }
+  const id = w.addProject("docs"); w.push(id, { "index.html": "x" })
+  const s = await w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a")
+  assert.equal(s.git!.mode, "polling")
+  // Polling is the expected state here: a calm note, and the admin setting only as a folded hint.
+  assert.equal(s.git!.modeReason, "Checks GitLab for changes every 5 minutes.")
+  assert.match(s.git!.modeHint!, /blocks webhooks to local addresses/); assert.match(s.git!.modeHint!, /Admin > Settings > Network > Outbound requests/)
+  assert.doesNotMatch(s.git!.modeReason + s.git!.modeHint, /project with that name/)
+  // Any other 422 shows GitLab's own reason.
+  const { hookFailure } = await import("../src/lib/static-git")
+  assert.equal(hookFailure(gitlabHttpError(422, JSON.stringify({ message: { push_events_branch_filter: ["is invalid"] } }))), "GitLab would not add the webhook: push_events_branch_filter is invalid.")
+  assert.match(hookFailure(gitlabHttpError(503, "<html>")), /restarting or unavailable/)
+})
+
+test("GitLab answering 502/503 (restarting): the project search and Connect say so, not 'details are in the log'", async () => {
+  const { gitlabHttpError } = await import("../src/lib/gitlab/client")
+  const { GITLAB_UNAVAILABLE } = await import("../src/lib/static-git")
+  for (const status of [502, 503]) {
+    const w = world()
+    const id = w.addProject("docs")
+    w.client.get = async () => { throw gitlabHttpError(status, "<html>502 Whoops, GitLab is taking too much time to respond.</html>") }
+    await assert.rejects(() => w.sg.projects(""), (e: any) => e instanceof GitSiteRefusal && e.status === 503 && e.message === GITLAB_UNAVAILABLE)
+    await assert.rejects(() => w.sg.connect("s1", { projectId: id, branch: "main", dir: "", webRoot: "/var/www/site" }, "a"), (e: any) => e instanceof GitSiteRefusal && e.message === GITLAB_UNAVAILABLE)
+    assert.equal(GITLAB_UNAVAILABLE, "GitLab is restarting or unavailable. Try again in a minute.")
+  }
+})
+
+test("the GitLab client keeps GitLab's reason for a refusal, flattened to one line, and keeps the HTTP status in the message", async () => {
+  const { makeClient, gitlabReason } = await import("../src/lib/gitlab/client")
+  const c = makeClient("https://gitlab.example.test", TOKEN, (async () => ({ ok: false, status: 422, text: async () => JSON.stringify({ message: { url: ["is blocked: Requests to the local network are not allowed"] } }), buffer: async () => Buffer.alloc(0) })) as any)
+  await assert.rejects(() => c.post("/api/v4/projects/1/hooks", {}), (e: any) => e.message === "GitLab returned HTTP 422" && e.status === 422 && e.reason === "url is blocked: Requests to the local network are not allowed")
+  assert.equal(gitlabReason(JSON.stringify({ error: "Invalid url given" })), "Invalid url given")
+  assert.equal(gitlabReason(JSON.stringify({ message: { base: ["Name has already been taken"] } })), "Name has already been taken")
+  assert.equal(gitlabReason("<html>not json</html>"), "")
+})

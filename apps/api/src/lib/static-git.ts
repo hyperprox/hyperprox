@@ -316,12 +316,37 @@ export const BUILD_TIMEOUT_MS = 22 * 60_000
 const buildOf = (s: Pick<SiteRecord, 'recipeId'>): BuildSpec | undefined => BUILD_KINDS[s.recipeId]
 const hex = (n = 24) => randomBytes(n).toString('hex')
 
-function glError(e: unknown): Error {
+/** GitLab restarting (its front answers 502/503/504) or not answering at all: say so, and that it passes. */
+export const GITLAB_UNAVAILABLE = 'GitLab is restarting or unavailable. Try again in a minute.'
+const unavailable = (e: any, m: string) => [502, 503, 504].includes(Number(e?.status)) || /HTTP 50[234]\b|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|fetch failed|aborted|timed? ?out/i.test(m)
+
+function glError(e: unknown, creatingProject = false): Error {
   const m = String((e as any)?.message ?? e)
+  const reason = String((e as any)?.reason ?? '')
   if (/HTTP 40[13]/.test(m)) return new GitSiteRefusal(502, 'gitlab_refused', 'GitLab refused this. The saved token needs the api scope and Maintainer access to the project.')
   if (/HTTP 404/.test(m)) return new GitSiteRefusal(404, 'gitlab_not_found', 'GitLab has no such project, or the token cannot see it.')
-  if (/HTTP 409|HTTP 400|HTTP 422/.test(m)) return new GitSiteRefusal(409, 'gitlab_conflict', `GitLab did not accept the request (${m.replace(/^.*(HTTP \d+).*$/, '$1')}). A project with that name may already exist.`)
+  if (/HTTP 409|HTTP 400|HTTP 422/.test(m)) {
+    const code = m.replace(/^.*(HTTP \d+).*$/, '$1')
+    const why = reason ? `: ${reason}` : ` (${code})`
+    const hint = creatingProject && (!reason || /taken|exist/i.test(reason)) ? ' A project with that name may already exist.' : ''
+    return new GitSiteRefusal(409, 'gitlab_conflict', `GitLab did not accept the request${why}.${hint}`.replace(/\.\./g, '.'))
+  }
+  if (unavailable(e, m)) return new GitSiteRefusal(503, 'gitlab_unavailable', GITLAB_UNAVAILABLE)
   return e as Error
+}
+
+/** Why the push webhook could not be added, in words a person can act on. GitLab's own reason decides. */
+export const LOCAL_HOOK_NOTE = 'Checks GitLab for changes every 5 minutes.'
+export const LOCAL_HOOK_HINT = 'GitLab blocks webhooks to local addresses. An admin can allow them in GitLab Admin > Settings > Network > Outbound requests, then use Check webhook.'
+/** GitLab's own reason says it refuses webhooks to local addresses: polling is then the normal state, not a fault. */
+export const hookBlockedLocally = (e: unknown) => /blocked|local network|localhost|loopback/i.test(String((e as any)?.reason ?? ''))
+export function hookFailure(e: unknown): string {
+  const m = String((e as any)?.message ?? e), reason = String((e as any)?.reason ?? '')
+  if (hookBlockedLocally(e)) return LOCAL_HOOK_NOTE
+  if (unavailable(e, m)) return 'GitLab is restarting or unavailable, so the webhook could not be added. Use Check webhook in a minute.'
+  if (/HTTP 40[13]/.test(m)) return 'The saved GitLab token cannot add webhooks to this project. It needs Maintainer access.'
+  if (reason) return `GitLab would not add the webhook: ${reason.replace(/\.$/, '')}.`
+  return `The webhook could not be set up (${glError(e).message.slice(0, 120)}).`
 }
 
 export class StaticGit {
@@ -412,7 +437,7 @@ export class StaticGit {
     const g = site.git!
     const c = await this.conn()
     const base = this.d.publicUrl()
-    let mode: GitSite['mode'] = 'polling', reason = ''
+    let mode: GitSite['mode'] = 'polling', reason = '', hint: string | undefined
     if (!base) reason = 'HyperProx has no public address saved, so GitLab has nowhere to send a push.'
     else {
       try {
@@ -426,9 +451,10 @@ export class StaticGit {
         if (g.hookId) await c.post(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}/test/push_events`, null).catch(() => {})
         if (g.hookId && await this.d.hookArrived(site.id, since)) mode = 'webhook'
         else reason = 'GitLab could not deliver a push to HyperProx\'s public address.'
-      } catch (e) { reason = `The webhook could not be set up (${glError(e).message.slice(0, 120)}).` }
+      } catch (e) { reason = hookFailure(e); if (hookBlockedLocally(e)) hint = LOCAL_HOOK_HINT }
     }
-    g.mode = mode; g.modeReason = mode === 'webhook' ? 'GitLab tells HyperProx on every push.' : `${reason} Checking every 5 minutes instead.`
+    g.mode = mode; g.modeReason = mode === 'webhook' ? 'GitLab tells HyperProx on every push.' : hint ? reason : `${reason} Checking every 5 minutes instead.`
+    g.modeHint = hint
     // Reinstall the container's deploy script first, so a site connected by an older release gets the current timer and service units.
     const t = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}`).catch(e => ({ code: 1, output: String(e?.message ?? e) }))
     const timerFailed = t.code !== 0
@@ -523,7 +549,7 @@ export class StaticGit {
     const pagesBefore = Number(pre.output.match(/HPX_PAGES (\d+)/)?.[1] ?? 0)
     if (pre.code !== 0 || !before) throw new GitSiteRefusal(409, 'cannot_read', readOutput(pre.code, pre.output).error ?? 'The site\'s files could not be read.')
     const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'site'
-    const project = await c.post('/api/v4/projects', { name, path: slug, visibility, initialize_with_readme: false }).catch(e => { throw glError(e) })
+    const project = await c.post('/api/v4/projects', { name, path: slug, visibility, initialize_with_readme: false }).catch(e => { throw glError(e, true) })
     const projectId = Number(project?.id)
     if (!projectId || !project?.path_with_namespace) throw new GitSiteRefusal(502, 'no_project', 'GitLab did not return the new project.')
     const sshUrl = this.cloneAddress(conn, String(project.path_with_namespace))

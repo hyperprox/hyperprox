@@ -441,6 +441,8 @@ export interface GitSite {
   /** keyId: an SSH deploy key (sites connected before deploy tokens). tokenId: the read-only deploy token. */
   keyId: number | null; tokenId?: number | null; hookId: number | null
   mode: 'webhook' | 'polling'; modeReason: string
+  /** Set when polling is the expected state (GitLab blocks webhooks to local addresses): how to get instant updates, shown folded. */
+  modeHint?: string
   lastCommit?: string; lastDeployedAt?: number; lastHookAt?: number; lastError?: string | null
   releases: Array<{ id: string; commit: string }>
 }

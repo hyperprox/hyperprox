@@ -143,3 +143,12 @@ test('a run never starts while an Updates run (or any busy marker) is going; the
   assert.deepEqual(await tick(free.d), [], 'once per window')
   const off = service(fake(), { ...s, enabled: false }, when); assert.deepEqual(await tick(off.d), [])
 })
+
+test("the note: the Updates-page line is the card's, never repeated here; a GitLab site names its branch and interval", async () => {
+  const { noteFor } = await import("../src/lib/site-updates/plan")
+  for (const recipeId of ["static-site", "adopted-static", "starlight-docs", "adopted-other"]) assert.doesNotMatch(noteFor({ recipeId }), /Operating-system/)
+  const git = (mode: "webhook" | "polling") => ({ repoPath: "team/docs", projectId: 1, sshUrl: "", branch: "pages", dir: "", webRoot: "/var/www/site", keyId: null, hookId: null, mode, modeReason: "", releases: [] })
+  assert.equal(noteFor({ recipeId: "adopted-static", git: git("polling") }), "This site updates from GitLab: branch pages, checked every 5 minutes.")
+  assert.equal(noteFor({ recipeId: "static-site", git: git("webhook") }), "This site updates from GitLab: branch pages, published on every push.")
+  assert.doesNotMatch(noteFor({ recipeId: "starlight-docs", git: git("polling") }), /does not read updates/)
+})

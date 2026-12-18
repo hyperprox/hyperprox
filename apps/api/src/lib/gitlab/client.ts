@@ -21,42 +21,64 @@ export function makeClient(baseUrl: string, token: string, fetcher: Fetcher = fe
     return base + path
   }
   const headers = (extra: Record<string, string> = {}) => ({ 'PRIVATE-TOKEN': token, Accept: 'application/json', ...extra })
-  const need = (res: { ok: boolean; status: number }) => { if (!res.ok) throw new Error(`GitLab returned HTTP ${res.status}`) }
+  // A refusal keeps GitLab's own reason (its JSON "message" or "error"), so callers can say why, not just the status.
+  const need = async (res: { ok: boolean; status: number; text?: () => Promise<string> }) => {
+    if (res.ok) return
+    const body = await Promise.resolve().then(() => res.text?.() ?? '').catch(() => '')
+    throw gitlabHttpError(res.status, body)
+  }
   return {
     async get(path, t = 15_000) {
       const res = await fetcher(url(path), headers(), insecure, 'GET', undefined, t, 8 * 1024 * 1024)
-      need(res)
+      await need(res)
       try { return JSON.parse((await res.buffer()).toString('utf8')) } catch { throw new Error('GitLab did not return JSON') }
     },
     async text(path, t = 15_000, maxBytes = 2 * 1024 * 1024) {
       const res = await fetcher(url(path), headers({ Accept: 'text/plain' }), insecure, 'GET', undefined, t, maxBytes)
-      need(res)
+      await need(res)
       return (await res.buffer()).toString('utf8')
     },
     async bytes(path, t = 20_000, maxBytes = 4 * 1024 * 1024) {
       const res = await fetcher(url(path), headers({ Accept: '*/*' }), insecure, 'GET', undefined, t, maxBytes)
-      need(res)
+      await need(res)
       return { contentType: res.contentType ?? 'application/octet-stream', body: await res.buffer() }
     },
     async post(path, body, t = 20_000) {
       const res = await fetcher(url(path), headers(body ? { 'Content-Type': 'application/json' } : {}), insecure, 'POST', body ?? undefined, t)
-      need(res)
+      await need(res)
       const text = await res.text()
       if (!text.trim()) return null
       try { return JSON.parse(text) } catch { return null }
     },
     async del(path, t = 20_000) {
       const res = await fetcher(url(path), headers(), insecure, 'DELETE', undefined, t)
-      need(res)
+      await need(res)
     },
     async put(path, body, t = 20_000) {
       const res = await fetcher(url(path), headers({ 'Content-Type': 'application/json' }), insecure, 'PUT', body, t)
-      need(res)
+      await need(res)
       const text = await res.text()
       if (!text.trim()) return null
       try { return JSON.parse(text) } catch { return null }
     },
   }
+}
+
+/** GitLab's reason for a refusal, flattened to one short line: {"message":{"url":["is blocked: ..."]}} -> "url is blocked: ...". */
+export function gitlabReason(body: string): string {
+  let j: any
+  try { j = JSON.parse(body) } catch { return '' }
+  const flat = (v: unknown, key = ''): string[] => typeof v === 'string' ? [key ? `${key} ${v}` : v]
+    : Array.isArray(v) ? v.flatMap(x => flat(x, key))
+    : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => flat(x, k === 'base' ? '' : k)) : []
+  const parts = flat(j?.message ?? j?.error ?? '')
+  // eslint-disable-next-line no-control-regex
+  return parts.join('; ').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200)
+}
+
+/** The error a refused GitLab call throws: the message keeps its "GitLab returned HTTP n" shape; status and reason ride along. */
+export function gitlabHttpError(status: number, body: string): Error & { status: number; reason: string } {
+  return Object.assign(new Error(`GitLab returned HTTP ${status}`), { status, reason: gitlabReason(body) })
 }
 
 export interface Connection { client: GitlabClient; actionsAllowed: boolean; url: string }

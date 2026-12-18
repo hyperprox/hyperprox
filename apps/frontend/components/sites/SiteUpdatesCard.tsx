@@ -20,7 +20,7 @@ export interface Step { label: string; ok: boolean | null; note?: string }
 export interface RunView { state: 'running' | 'ok' | 'rolled-back' | 'rollback-failed' | 'stopped' | 'failed'; summary: string; startedAt: number; finishedAt?: number; steps: Step[]; fix?: 'retry' | 'backup' | 'rollback' | 'check'; snapshot?: { name: string; deleteAt: number | null; removed?: boolean } }
 export interface Settings { enabled: boolean; mode: 'minor' | 'all'; day: number; hour: number; hours: number; keepHours: number }
 export interface UpdatesCard {
-  siteId: string; engine: string; note: string | null; running: boolean; settings: Settings; last: RunView | null
+  siteId: string; engine: string; note: string | null; source?: 'gitlab' | null; running: boolean; settings: Settings; last: RunView | null
   plan: { checkedAt: number; items: PlanItem[]; problem?: string } | null
 }
 
@@ -97,7 +97,7 @@ export function SiteUpdatesCard({ siteId, name, initial }: { siteId: string; nam
     <section aria-label={`${name} updates`} style={{ display: 'grid', gap: 8, borderTop: '1px solid var(--border, rgba(255,255,255,.1))', paddingTop: 8 }}>
       <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         <b style={{ fontSize: 13 }}>Website updates</b>
-        <Pill tone={tone}>{supported ? headline : 'Nothing to update'}</Pill>
+        <Pill tone={tone}>{supported ? headline : c.source === 'gitlab' ? 'Updates from GitLab' : 'Nothing to update'}</Pill>
         {c.plan && supported && <small style={{ color: 'var(--text-muted)' }}>checked {when(c.plan.checkedAt)}</small>}
         {c.settings.enabled && <Pill tone="accent" title="The weekly window is on">{DAYS[c.settings.day].slice(0, 3)} {String(c.settings.hour).padStart(2, '0')}:00</Pill>}
       </div>

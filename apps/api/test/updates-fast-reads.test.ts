@@ -173,11 +173,16 @@ test('after a cancelled run the lists are current: the machines it touched are r
   const { runner, store } = runnerWith(fake, cache, merged)
   const job = await runner.start('run', 'manual')
   await settle(runner)
-  // The plan awaits confirmation; confirm it and cancel as soon as the first guest has been updated.
+  // The plan awaits confirmation; confirm it and cancel while the first guest is being updated. The upgrades
+  // wait on a gate until the cancel is in, so a fast machine cannot finish the whole run first.
+  let open!: () => void
+  fake.aptGate = new Promise<void>(r => { open = r })
   await runner.confirm(job.id)
   const t0 = Date.now()
   while (Date.now() - t0 < 5000 && !fake.calls.some(c => c.cmd === 'guest:apt')) await new Promise(r => setTimeout(r, 2))
   await runner.cancel(job.id)
+  fake.aptGate = null
+  open()
   await settle(runner)
   assert.equal((await store.getJob(job.id))!.status, 'cancelled')
   assert.ok(merged.length > 0, 'the touched machines were read again')
