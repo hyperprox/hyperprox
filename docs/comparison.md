@@ -85,7 +85,7 @@ Being fair matters more than winning a table.
 - Backups and restores are built, but browsing single files from a backup is marked beta and depends on Proxmox's own file-restore helper.
 - The browser terminal reaches guests over SSH only: no noVNC console for a VM with no network.
 - A remote cluster gets less than your own: no high availability or GPU sharing there, and no moving files between clusters beyond the first version of Send files.
-- HyperProx is in beta. Numbered releases exist (`v0.10.0-beta` is the latest); you can install a release or follow `main`.
+- HyperProx is in beta. Numbered releases exist (`v0.11.0-beta` is the latest); you can install a release or follow `main`.
 
 ## Also in HyperProx
 
