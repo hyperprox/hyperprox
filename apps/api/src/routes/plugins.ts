@@ -26,13 +26,21 @@ import { StaleCache } from '../lib/stale-cache'
 import { onLock } from '../lib/vault/state'
 import { actorOf, actorWords } from '../lib/http/request-actor'
 import { PluginDisconnectRefusal, disconnectPlugin } from '../lib/plugin-disconnect'
+import { explainPluginFailure, explainWithTailnet, type TailnetDeps } from '../lib/plugin-test-reason'
+import { productionTailnet } from '../lib/plugin-test-tailnet'
 
 export function metricsTokenMatches(offered: string, expected: string): boolean {
   if (!offered || !expected) return false
   return timingSafeEqual(createHash('sha256').update(offered).digest(), createHash('sha256').update(expected).digest())
 }
 
-export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
+export interface PluginRouteDeps {
+  /** The tailnet as a plug-in test sees it (tests pass a fake). */
+  tailnet?: (pluginId: string, url: string) => TailnetDeps
+}
+
+export const pluginRoutes: FastifyPluginAsync<PluginRouteDeps> = async (fastify, opts = {}) => {
+  const tailnetFor = opts.tailnet ?? productionTailnet
 
   // Prometheus scrape target. Sits outside the session cookie because a scraper
   // has no session — it authenticates with METRICS_TOKEN as a bearer token, set
@@ -165,6 +173,18 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
     })
   })
 
+  // Live readings, kept between requests (the /data and /detail routes below). Defined here so a save can drop them.
+  const readings = new StaleCache<any>({ freshMs: 10_000, waitMs: 1800 })
+  onLock(() => readings.clear())
+  // A card's failed reading: the same plain reason the test gives (what went wrong and what to do), never "see the log".
+  const cardFailure = (e: unknown, plugin: { manifest: { id: string; name: string } }) => {
+    const plain = plainFailure(e, plugin.manifest.name)   // also logs it, once per repeat
+    if (plain.code) return plain
+    const r = explainPluginFailure(e, { name: plugin.manifest.name })
+    return { error: `${r.error} ${r.fix}`, kind: r.kind, ...(r.permission ? { permission: r.permission } : {}) }
+  }
+  const forgetReadings = (id: string) => { readings.forget(`data:${id}`); readings.forget(`detail:${id}`) }
+
   fastify.put<{ Params: { id: string }; Body: Record<string, string> }>(
     '/:id/settings',
     async (req, reply) => {
@@ -192,6 +212,7 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
       }
       try {
         await saveSettings(plugin.manifest, body)
+        forgetReadings(plugin.manifest.id)
         fastify.log.info({ plugin: plugin.manifest.id, ...(grant ? { via: `token ${req.apiToken!.name}, without reconfirm` } : {}) }, '[plugin] settings saved')
         return { success: true }
       } catch (e: any) {
@@ -229,8 +250,6 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
   // the reason instead of the page showing an error.
   // Slow devices never keep a page waiting: the last reading is served at once and refreshed in the background; with
   // nothing kept yet the first read gets 1.8 s, then the card is told it is still being read and asks again.
-  const readings = new StaleCache<any>({ freshMs: 10_000, waitMs: 1800 })
-  onLock(() => readings.clear())
   const STILL_READING = { ok: false, loading: true, error: 'Reading it now. This fills in by itself.' }
 
   fastify.get<{ Params: { id: string } }>('/:id/detail', async (req, reply) => {
@@ -245,7 +264,29 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
       const r = await readings.get(`detail:${plugin.manifest.id}`, async () => ({ ok: true, ...(await runPluginDetail(plugin)) }))
       return { success: true, data: 'pending' in r ? STILL_READING : r.value }
     } catch (e: any) {
-      return { success: true, data: { ok: false, ...plainFailure(e, plugin.manifest.name) } }
+      return { success: true, data: { ok: false, ...cardFailure(e, plugin) } }
+    }
+  })
+
+  // Save and test: one fresh reading (never a kept one), and when it fails, why in plain words with what to do
+  // (lib/plugin-test-reason.ts). When nothing answered and HyperProx is on a tailnet, the same service's tailnet
+  // address is tried and offered. 200 either way: a failed test is an answer, not a server fault. Admin (the default
+  // for a POST); never a key or a password in the answer.
+  fastify.post<{ Params: { id: string } }>('/:id/test', async (req, reply) => {
+    const plugin = findPlugin(req.params.id)
+    if (!plugin) return reply.status(404).send({ success: false, error: 'No such plug-in' })
+    forgetReadings(plugin.manifest.id)
+    try {
+      const tile = await runPlugin(plugin)
+      return { success: true, data: { ok: true, ...tile } }
+    } catch (e: any) {
+      if (e?.name === 'VaultLockedError') throw e
+      const settings = await getSettings(plugin.manifest.id).catch(() => ({} as Record<string, string>))
+      const setting = plugin.manifest.baseUrlSetting
+      const url = (settings[setting] ?? '').trim() || undefined
+      fastify.log.info({ plugin: plugin.manifest.id, err: e?.message, code: e?.code ?? e?.cause?.code }, '[plugin] test failed')
+      const reason = await explainWithTailnet(e, { name: plugin.manifest.name, url, setting }, tailnetFor(plugin.manifest.id, url ?? ''))
+      return { success: true, data: reason }
     }
   })
 
@@ -256,7 +297,7 @@ export const pluginRoutes: FastifyPluginAsync = async (fastify) => {
       const r = await readings.get(`data:${plugin.manifest.id}`, async () => ({ ok: true, ...(await runPlugin(plugin)) }))
       return { success: true, data: 'pending' in r ? STILL_READING : r.value }
     } catch (e: any) {
-      return { success: true, data: { ok: false, ...plainFailure(e, plugin.manifest.name) } }
+      return { success: true, data: { ok: false, ...cardFailure(e, plugin) } }
     }
   })
 }

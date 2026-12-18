@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased
+### Fixed
+- **A plug-in's failed test now says why, and what to do.** Instead of "the details are in HyperProx's log", Save and test names the problem (the address does not answer, http or https mixed up, a certificate problem, a key that was refused, a missing permission by name, the wrong app on that port, or a version it cannot read), offers the tailnet address when that one answers, and Immich connects with less when its key lacks an optional permission. The Immich key help lists exactly the permissions to tick.
+  - Technical: new `POST /api/plugins/:id/test` (admin; a fresh read, never the kept one) answering `{ ok:false, kind, error, fix, permission?, tryAddress? }` from `lib/plugin-test-reason.ts`; the broker throws `PluginHttpError` with the permission name the app or the manifest's new `permissions` list gives (never the body, never the key). Cards use the same wording. Shared `lib/reachable-address.ts` (LAN, then 100.64.0.0/10). Immich: statistics and queues are admin routes; a 403 on one is a "Limited" row, a 401 or a key that may read nothing still fails; minimum v2.4.0.
+
 ## 2026-12-18 — Updates work out of the box
 ### Improved
 - **Updates work out of the box.** Safe update rules are created at install, pinned kernels and held packages are found and protected, and the rules are editable on the Updates page.
