@@ -16,6 +16,9 @@ const ACCENT = 'var(--accent)'
 const ACTION_LABEL: Record<DeckAction, string> = { terminal: 'Open terminal', files: 'Browse files', desktop: 'Open desktop' }
 const TYPE_LABEL: Record<DeckEntry['kind'], string> = { node: 'Proxmox node', lxc: 'Container', qemu: 'Virtual machine', manual: 'Added by hand', device: 'Device' }
 
+/** Placeholders that are examples: dim and italic, so they never read as a saved value. */
+const EXAMPLE = 'placeholder:italic placeholder:text-[color:var(--text-dimmer)]'
+
 export interface HostSettings {
   username?: string; port?: number; keyFrom?: string; jump?: string; startup?: string
   /** Files sent with hpx open: 'always' opens what the Deck can show without asking. */
@@ -111,10 +114,10 @@ export function SessionDetails({
           </label>
           <label className="block">
             <span className="mb-1 block font-display text-[12px] font-semibold uppercase" style={{ letterSpacing: '.14em', color: 'var(--text-muted)' }}>Tags</span>
-            <input value={tags} onChange={e => setTagsText(e.target.value)} placeholder="prod, database"
+            <input value={tags} onChange={e => setTagsText(e.target.value)} placeholder="e.g. prod, database"
               onBlur={() => { const t = parseTags(tags); if (t.join(',') !== (meta.tags[entry.id] ?? []).join(',')) onTags(entry.id, t) }}
               onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()}
-              className={inputCls} style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
+              className={`${inputCls} ${EXAMPLE}`} style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
           </label>
         </div>
         <p className="mt-2 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Folder and tags save when you leave the field. They only organise the list; nothing changes on the host.</p>
@@ -178,7 +181,7 @@ function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
           </select></label>
       </div>
       <label className="mt-4 block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Run when a new shell opens</span>
-        <input disabled={!canEdit} value={draft.startup} onChange={e => setDraft({ ...draft, startup: e.target.value })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="cd /srv/app && ls" spellCheck={false} maxLength={500} className={input} style={st} /></label>
+        <input disabled={!canEdit} value={draft.startup} onChange={e => setDraft({ ...draft, startup: e.target.value })} onBlur={() => commit()} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} placeholder="e.g. cd /srv/app && ls" spellCheck={false} maxLength={500} className={`${input} ${EXAMPLE}`} style={st} /></label>
       <label className="mt-4 block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Remote character set</span>
         <select aria-label="Remote character set" disabled={!canEdit} value={settings.charset ?? 'UTF-8'} onChange={e => void commit(draft, { charset: e.target.value === 'UTF-8' ? undefined : e.target.value })} className={input} style={st}>
           {CHARSETS.map(c => <option key={c} value={c} style={{ background: 'var(--surface)' }}>{c === 'UTF-8' ? 'UTF-8 (default)' : c}</option>)}
