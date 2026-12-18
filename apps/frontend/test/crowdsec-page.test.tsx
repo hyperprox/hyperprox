@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { ago, angleOf, autoProxy, compact, countdown, drain, looksLikeAddress, proxyNote, share, siteNote, forSite, forHost, hostsText, SITE_WORD, type Site } from '../components/plugins/crowdsec/logic'
+import { ago, autoProxy, compact, countdown, drain, looksLikeAddress, proxyNote, share, siteNote, hostsText, guardWord, heatOf, heatLevel, forDomain, layerName, SITE_WORD, type Domain, type Site } from '../components/plugins/crowdsec/logic'
 
 test('ages and countdowns', () => {
   const now = Date.parse('2026-01-10T12:00:00Z')
@@ -15,8 +15,7 @@ test('ages and countdowns', () => {
   assert.equal(drain(100, 0, 0, 200), 0.5); assert.equal(drain(100, 0, 200_000, 200), 0); assert.equal(drain(10, 0, 0, 0), 0)
 })
 
-test('shield dots stay put, bars compare, numbers are short', () => {
-  assert.equal(angleOf('203.0.113.9'), angleOf('203.0.113.9')); assert.ok(angleOf('203.0.113.9') >= 0 && angleOf('203.0.113.9') < 360); assert.notEqual(angleOf('203.0.113.9'), angleOf('198.51.100.4'))
+test('bars compare, numbers are short', () => {
   assert.equal(share(5, 10), 50); assert.equal(share(1, 1000), 4); assert.equal(share(0, 10), 0)
   assert.equal(compact(null), '--'); assert.equal(compact(1234), '1,234'); assert.equal(compact(15001), '15k'); assert.equal(compact(2_500_000), '2.5M')
 })
@@ -33,23 +32,31 @@ test('the page is registered, asks the server for every change and holds no secr
   assert.match(page, /\/api\/plugins\/crowdsec/)
 })
 
-test('site cards: quiet says no attacks seen, never offline; the feed narrows to one site', () => {
+test('site words: quiet says no attacks seen, never offline', () => {
   const site = (o: Partial<Site>): Site => ({ machine: 'm1', short: 'm1', name: 'Site A', named: true, guest: null, method: null, local: false, status: 'quiet', lastSeen: null, attacks24h: 0, bans: 0, wouldBan: 0, scenarios: [], hosts: [], hostsMore: 0, labelHosts: [], seenAtProxy: null, ...o })
   assert.match(siteNote(site({ status: 'quiet', method: 'nginx bouncer' })), /No attacks seen in 7 days/)
   assert.doesNotMatch(siteNote(site({})) + SITE_WORD.quiet, /offline|down/i)
   assert.match(siteNote(site({ status: 'watching' })), /no blocking method is set/); assert.match(siteNote(site({ status: 'protected', method: 'Apache blocklist' })), /Blocking with Apache blocklist/)
-  const rows = [{ machine: 'a', n: 1 }, { machine: 'b', n: 2 }, { machine: 'a', n: 3 }]
-  assert.deepEqual(forSite(rows, 'a').map(r => r.n), [1, 3]); assert.equal(forSite(rows, null).length, 3)
-  const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
-  assert.match(cards, /\/api\/plugins\/crowdsec/); assert.match(cards, /Name this site/)
+  assert.equal(layerName(site({ named: false, name: 'f7d5a895…' })), 'Unnamed machine', 'a machine id is never a name'); assert.equal(layerName(site({})), 'Site A'); assert.equal(layerName(undefined), 'Unknown machine')
+  assert.equal(hostsText(['a.example.net', 'b.example.net']), 'a.example.net, b.example.net')
 })
 
-test('per website: the feed narrows to one host, "" is the alerts with no host, null is everything', () => {
-  const rows = [{ host: 'a.example.com', n: 1 }, { host: '', n: 2 }, { host: 'a.example.com', n: 3 }, { host: 'b.example.com', n: 4 }]
-  assert.deepEqual(forHost(rows, 'a.example.com').map(r => r.n), [1, 3]); assert.deepEqual(forHost(rows, '').map(r => r.n), [2]); assert.equal(forHost(rows, null).length, 4)
-  assert.equal(hostsText(['a.example.com', 'b.example.com']), 'a.example.com, b.example.com')
-  const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
-  assert.match(cards, /Sites behind the proxy/); assert.match(cards, /Show quiet sites/); assert.match(cards, /Seen at the proxy/); assert.match(cards, /hosts: hosts\.trim\(\)/)
+test('tiles: guard words, heat, and the feed narrows to one website across its layers', () => {
+  assert.equal(guardWord('nginx bouncer'), 'nginx'); assert.equal(guardWord('Apache blocklist'), 'Apache'); assert.equal(guardWord(null), 'agent'); assert.equal(guardWord('  '), 'agent')
+  assert.equal(guardWord('a very long custom blocking method'), 'a very long custo…')
+  assert.equal(heatOf(0, 10), 0); assert.equal(heatOf(10, 10), 1); assert.ok(heatOf(1, 100) > 0.05 && heatOf(1, 100) < heatOf(25, 100)); assert.equal(heatOf(5, 0), 0)
+  assert.deepEqual([0, 0.2, 0.5, 0.9].map(heatLevel), ['none', 'low', 'mid', 'high'])
+  const d: Domain = { domain: 'blog.example.net', attacks24h: 3, bans: 1, top: null, lastAttack: null, countries: [], layers: [{ kind: 'proxy', machine: 'p', host: 'blog.example.net', attacks24h: 3, bans: 1 }, { kind: 'own', machine: 'b', host: '', attacks24h: 1, bans: 0 }] }
+  const rows = [{ machine: 'p', host: 'blog.example.net', n: 1 }, { machine: 'p', host: 'www.example.net', n: 2 }, { machine: 'b', host: '', n: 3 }, { machine: 'b', host: 'x.example.net', n: 4 }]
+  assert.deepEqual(forDomain(rows, d).map(r => r.n), [1, 3], "a layer's own bucket only: the proxy's other websites and the agent's other hosts stay out"); assert.equal(forDomain(rows, null).length, 4)
+})
+
+test('the protection picture: one tile per website, quiet ones folded, details in a drawer, no id on the face', () => {
+  const dir = '../components/plugins/crowdsec/'
+  const cards = readFileSync(new URL(dir + 'SiteCards.tsx', import.meta.url), 'utf8'), drawer = readFileSync(new URL(dir + 'SiteDrawer.tsx', import.meta.url), 'utf8'), form = readFileSync(new URL(dir + 'NameForm.tsx', import.meta.url), 'utf8')
+  assert.match(cards, /quiet site/); assert.match(cards, /aria-haspopup="dialog"/); assert.doesNotMatch(cards, /\.guest|\.short|\.machine\}/, 'no machine id or container on a tile')
+  assert.match(drawer, /role="dialog"/); assert.match(drawer, /Technical details/); assert.match(drawer, /<summary>Details<\/summary>/); assert.match(drawer, /Show attacks/); assert.match(drawer, /Name this site/)
+  assert.match(form, /\/api\/plugins\/crowdsec/); assert.match(form, /hosts: hosts\.trim\(\)/)
 })
 
 test('protect a website: the proxy field fills itself in, says where from, and asks quietly only when nothing was found', () => {
