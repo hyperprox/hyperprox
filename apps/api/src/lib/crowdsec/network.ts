@@ -36,6 +36,14 @@ export const CENTRAL_MARK = '/etc/hyperprox-crowdsec-central'
 export const PROXY_NFT = '/etc/nftables-hyperprox-crowdsec.nft'
 export const BOUNCER_PKG = 'crowdsec-firewall-bouncer-nftables'
 export const BOUNCER_CONF = '/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml'
+/** On the proxy: the timer armed before the bouncer starts, and the script it runs unless HyperProx cancels it. */
+export const DEADMAN_UNIT = 'hyperprox-crowdsec-deadman'
+export const DEADMAN_SECONDS = 600
+export const UNDO_SCRIPT = '/usr/local/sbin/hyperprox-crowdsec-undo'
+/** On the proxy: our own unit loads our table at boot, so nftables.service (and its "flush ruleset") is never enabled. */
+export const NFT_UNIT = 'hyperprox-crowdsec-nft'
+/** On the proxy: how nftables was before HyperProx touched it (nftables.conf and whether nftables.service was on). */
+export const NFT_SAVED = '/var/lib/hyperprox-crowdsec'
 
 // ── allow-list ───────────────────────────────────────────────────────────────
 
@@ -93,6 +101,49 @@ export function buildAllowList(i: { requester: string | null; clusterAddresses: 
     add(r, 'ticked')
   }
   return { entries: out, problems }
+}
+
+export interface Requester {
+  /** The address the allow-list may call "you", or null when it has to be confirmed first. */
+  address: string | null
+  /** The request came through a proxy (the reverse proxy itself, or a forwarding header HyperProx's nginx did not add). */
+  viaProxy: boolean
+  /** The address HyperProx saw (the proxy's, when viaProxy). */
+  seen: string | null
+  /** The nearest address in the forwarding header before the proxy, offered to the admin to confirm; never trusted by itself. */
+  suggested: string | null
+}
+
+/**
+ * Who is asking. HyperProx's own nginx (on loopback) appends the address it saw to X-Forwarded-For, and req.ip is that
+ * address. When the request already carried the header before it reached that nginx, or came from the reverse proxy
+ * this install will firewall, the address seen is a proxy's, not the admin's: allow-listing it would protect the
+ * proxy and lock the admin out. Then the admin's real public address must be confirmed and ticked.
+ */
+export function requesterOf(i: { ip: string | null | undefined; socket: string | null | undefined; forwardedFor: string | string[] | null | undefined; proxyIp: string | null | undefined; trusted: string[] }): Requester {
+  const strip = (a: string) => a.trim().replace(/^::ffff:/, '')
+  const seen = i.ip && isIPv4(strip(i.ip)) ? strip(i.ip) : null
+  const socket = i.socket ? strip(i.socket) : ''
+  const hops = (Array.isArray(i.forwardedFor) ? i.forwardedFor.join(',') : i.forwardedFor ?? '').split(',').map(strip).filter(Boolean)
+  // Through our own nginx the header holds one address (the one nginx saw); any more came from before it.
+  const fromTrusted = i.trusted.map(strip).includes(socket)
+  const extraHops = fromTrusted ? hops.slice(0, -1) : hops
+  const viaProxy = extraHops.length > 0 || (!!seen && !!i.proxyIp && seen === strip(i.proxyIp))
+  const suggested = [...extraHops].reverse().find(a => isIPv4(a) && !a.startsWith('127.') && a !== seen) ?? null
+  return { address: viaProxy ? null : seen, viaProxy, seen, suggested }
+}
+
+/**
+ * The address an admin confirmed as their own (behind a proxy): an IPv4 address that is not the proxy's and that the
+ * allow-list lets through, so a public one must have been ticked (a LAN one is covered by the LAN ranges already).
+ */
+export function confirmedAddress(you: unknown, allow: AllowEntry[], proxyIp: string | null): { address: string | null; problem: string | null } {
+  const a = typeof you === 'string' ? you.trim() : ''
+  if (!a) return { address: null, problem: 'You reach HyperProx through a proxy, so HyperProx cannot see your own address. Confirm the address the internet sees you at, and tick it, before installing, or you could block yourself.' }
+  if (!isIPv4(a) || a.startsWith('127.')) return { address: null, problem: `"${a.slice(0, 40)}" is not an IPv4 address. Give the address the internet sees you at.` }
+  if (proxyIp && a === proxyIp) return { address: null, problem: 'That is the proxy\'s own address, not yours. Give the address the internet sees you at.' }
+  if (!isAllowed(a, allow)) return { address: null, problem: `Tick ${a} in the allow-list too, so it is never blocked.` }
+  return { address: a, problem: null }
 }
 
 export const isTailscale = (ip: string) => isIPv4(ip) && inRange(ip, TAILSCALE_RANGE)
@@ -175,9 +226,15 @@ export function routerSyncPlan(bans: Ban[], existing: RouterListEntry[], allow: 
 export const REVERT_ON_EVENT = `/ip firewall raw remove [find comment="${ROUTER_COMMENT}"]; /ip firewall address-list remove [find list="${BLOCK_LIST}" comment="${ROUTER_COMMENT}"]; /system scheduler remove [find name="${REVERT_SCHEDULER}"]`
 
 const IFACE = /^[A-Za-z0-9][A-Za-z0-9 ._@:+-]{0,62}$/
+// Web traffic only (TCP 80/443, as on the proxy): nothing but the web ports is touched, so a banned address cannot
+// cut anyone off the router's other services, and the admin's own addresses are never on the list (routerSyncPlan).
+// No dst-address-type=!local: raw prerouting runs before dst-nat, so a port-forwarded request is still addressed to
+// the router's own WAN address there ("local"). Found on RouterOS 7.24.5: with !local the rule matched 0 forwarded
+// packets, which made router blocking do nothing for a proxy behind a port forward.
+export const ROUTER_RULE_MATCH = { protocol: 'tcp', 'dst-port': WEB_PORTS.join(',') } as const
 const ruleStep = (wan: string) => ({
-  words: `Drop everything from addresses on the ${BLOCK_LIST} list that arrives on ${wan}, before the router does anything else with it.`,
-  forward: { kind: 'add' as const, path: '/ip/firewall/raw', top: true, props: { chain: 'prerouting', action: 'drop', 'src-address-list': BLOCK_LIST, 'in-interface': wan, comment: ROUTER_COMMENT } },
+  words: `Drop web traffic (TCP ports ${WEB_PORTS.join(' and ')}) from addresses on the ${BLOCK_LIST} list that arrives on ${wan}, before the router does anything else with it.`,
+  forward: { kind: 'add' as const, path: '/ip/firewall/raw', top: true, props: { chain: 'prerouting', action: 'drop', 'src-address-list': BLOCK_LIST, 'in-interface': wan, ...ROUTER_RULE_MATCH, comment: ROUTER_COMMENT } },
   inverse: [{ kind: 'remove' as const, path: '/ip/firewall/raw', where: { comment: ROUTER_COMMENT, 'in-interface': wan } }],
 })
 const schedulerProps = { name: REVERT_SCHEDULER, interval: `${CONFIRM_SECONDS / 60}m`, 'on-event': REVERT_ON_EVENT, policy: 'read,write,policy,test', comment: ROUTER_COMMENT }
@@ -224,19 +281,25 @@ const ranges = (list: Array<AllowEntry | string>) => list.map(e => {
   if (!r) throw new Error('Refused: an allow-list entry is not an IPv4 address or range.')
   return r
 })
-const SECRET = /^[A-Za-z0-9._~+=-]{16,200}$/
+// A password cscli made, or a bouncer key (base64: may hold "/" and "+").
+const SECRET = /^[A-Za-z0-9._~+=/-]{16,200}$/
 const NAME = /^[a-z0-9][a-z0-9-]{2,40}$/
 const secret = (s: string) => { if (!SECRET.test(s)) throw new Error('Refused: a generated secret has an unexpected form.'); return s }
 const name = (s: string) => { if (!NAME.test(s)) throw new Error('Refused: a login name has an unexpected form.'); return s }
 
+// Secrets never reach a command line (another user's ps would see them): they are written by printf, a shell
+// builtin, into files made under umask 077, and compared with [ ], also a builtin. Files that held one are shredded.
 const HEAD = [
   'set -u', 'umask 022', 'export LC_ALL=C DEBIAN_FRONTEND=noninteractive',
-  'BK=/root/crowdsec-backup-$(date +%Y%m%d%H%M%S)', 'mkdir -p "$BK" || { echo "CSX1 failed backup"; exit 3; }', 'LOG="$BK/install.log"',
+  'BK=/root/crowdsec-backup-$(date +%Y%m%d%H%M%S)', '(umask 077; mkdir -p "$BK") || { echo "CSX1 failed backup"; exit 3; }', 'LOG="$BK/install.log"',
   'step() { echo "CSX1 step $1"; }',
+  // the backup holds copies of login files and keys: shredded once the run is over (the log kept only on a failure)
+  'wipe() { find "$BK" -type f ! -name install.log -exec shred -u {} + 2>/dev/null; find "$BK" -type f ! -name install.log -delete 2>/dev/null; }',
+  'done_ok() { wipe; rm -rf "$BK"; echo "CSX1 ok"; }',
 ]
 const failWith = (restore: string[]) => [
   'restore() {', ...restore.map(l => `  ${l}`), '  :', '}',
-  'fail() { echo "CSX1 failed $1"; [ -s "$LOG" ] && tail -n 4 "$LOG" | tr -cd "\\040-\\176\\n" | cut -c1-200 | sed "s/^/CSX1 detail /"; restore; echo "CSX1 backup $BK"; exit 3; }',
+  'fail() { echo "CSX1 failed $1"; [ -s "$LOG" ] && tail -n 4 "$LOG" | tr -cd "\\040-\\176\\n" | cut -c1-200 | sed "s/^/CSX1 detail /"; restore; wipe; echo "CSX1 backup $BK"; exit 3; }',
 ]
 /**
  * CrowdSec's own allowlist made exactly the given entries: new ones added, and ones a previous run added that are no
@@ -311,7 +374,7 @@ export function centralScript(p: { lanRanges: string[]; allow: Array<AllowEntry 
     `ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -v "127.0.0.1:${LAPI_PORT}" | grep -q ":${LAPI_PORT}" || fail "local api listens on loopback only"`,
     'step allowlist', ...allowlistLines(allow),
     'step machine', ...MACHINE_STEPS,
-    'echo "CSX1 ok"',
+    'done_ok',
   ].join('\n')
 }
 
@@ -325,7 +388,9 @@ export function centralBindScript(address: string): string {
   const a = v4(address)
   const local = '/etc/crowdsec/config.yaml.local', creds = '/etc/crowdsec/local_api_credentials.yaml'
   return ['set -u', 'umask 022', 'export LC_ALL=C', 'BK=$(mktemp -d /root/.hyperprox-bind.XXXXXX) || { echo "CSX1 failed backup"; exit 3; }',
-    `undo() { [ -f "$BK/local" ] && cp -p "$BK/local" ${local}; [ -f "$BK/creds" ] && cp -p "$BK/creds" ${creds}; systemctl restart crowdsec >/dev/null 2>&1; rm -rf "$BK"; }`,
+    // $BK holds a copy of the engine's login file: shredded, never just unlinked
+    'gone() { find "$BK" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$BK"; }',
+    `undo() { [ -f "$BK/local" ] && cp -p "$BK/local" ${local}; [ -f "$BK/creds" ] && cp -p "$BK/creds" ${creds}; systemctl restart crowdsec >/dev/null 2>&1; gone; }`,
     'fail() { echo "CSX1 failed $1"; undo; exit 3; }',
     'changed=0',
     `if ! grep -qx "    listen_uri: ${a}:${LAPI_PORT}" ${local} 2>/dev/null; then`,
@@ -340,7 +405,7 @@ export function centralBindScript(address: string): string {
     `for i in 1 2 3 4 5 6; do ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -q "${a}:${LAPI_PORT}" && break; sleep 3; done`,
     `ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -q "${a}:${LAPI_PORT}" || fail "local api is not listening on ${a}:${LAPI_PORT}"`,
     'cscli lapi status >/dev/null 2>&1 || fail "the engine cannot reach its own local api"',
-    'rm -rf "$BK"',
+    'gone',
     'echo "CSX1 bound"', 'echo "CSX1 ok"'].join('\n')
 }
 
@@ -357,13 +422,22 @@ export function parsePulled(out: string): boolean {
   return !!m && m[1] !== 'none' && !m[1].startsWith('0001-') && /^\d{4}-\d{2}-\d{2}T/.test(m[1])
 }
 
-/** On the central CrowdSec: a login for one agent (its password made by HyperProx), and optionally a bouncer key. */
-export function centralEnrolScript(p: { machine: string; password: string; bouncer?: { name: string; key: string } }): string {
-  const m = name(p.machine), pw = secret(p.password)
-  return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }',
+/**
+ * On the central CrowdSec: a login for one agent and optionally a bouncer key, both made by cscli itself and printed
+ * once ("CSX1 password", "CSX1 key") for HyperProx to hand to the agent. Never given on a command line: cscli writes
+ * the login to a 0600 file that is shredded once read, and prints the key.
+ */
+export function centralEnrolScript(p: { machine: string; bouncer?: string }): string {
+  const m = name(p.machine)
+  return ['set -u', 'export LC_ALL=C', 'umask 077',
+    'F=$(mktemp /root/.hyperprox-enrol.XXXXXX) || { echo "CSX1 failed temp file"; exit 3; }',
+    'gone() { shred -u "$F" 2>/dev/null; rm -f "$F"; }',
+    'fail() { gone; echo "CSX1 failed $1"; exit 3; }',
     `cscli machines delete ${m} >/dev/null 2>&1`,
-    `cscli machines add ${m} --password ${shq(pw)} -f /dev/null --force >/dev/null 2>&1 || fail "agent login"`,
-    ...(p.bouncer ? [`cscli bouncers delete ${name(p.bouncer.name)} >/dev/null 2>&1`, `cscli bouncers add ${name(p.bouncer.name)} --key ${shq(secret(p.bouncer.key))} >/dev/null 2>&1 || fail "bouncer key"`] : []),
+    `cscli machines add ${m} --auto -f "$F" --force >/dev/null 2>&1 || fail "agent login"`,
+    `pw=$(sed -n 's/^password: *//p' "$F" | head -n1)`, 'gone',
+    '[ -n "$pw" ] || fail "agent login"', 'echo "CSX1 password $pw"',
+    ...(p.bouncer ? [`cscli bouncers delete ${name(p.bouncer)} >/dev/null 2>&1`, `key=$(cscli bouncers add ${name(p.bouncer)} -o raw 2>/dev/null) || fail "bouncer key"`, '[ -n "$key" ] || fail "bouncer key"', 'echo "CSX1 key $key"'] : []),
     'echo "CSX1 ok"'].join('\n')
 }
 
@@ -372,8 +446,9 @@ export function centralForgetScript(p: { machines: string[]; bouncers: string[] 
   return ['set -u', 'export LC_ALL=C', ...p.machines.map(m => `cscli machines delete ${name(m)} >/dev/null 2>&1`), ...p.bouncers.map(b => `cscli bouncers delete ${name(b)} >/dev/null 2>&1`), 'echo "CSX1 ok"'].join('\n')
 }
 
+// printf is a builtin, and the file is made 0600 from the start (umask 077), never readable for a moment.
 const credsFile = (central: string, machine: string, password: string) =>
-  `printf 'url: http://${v4(central)}:${LAPI_PORT}/\\nlogin: ${name(machine)}\\npassword: %s\\n' ${shq(secret(password))} > /etc/crowdsec/local_api_credentials.yaml && chmod 600 /etc/crowdsec/local_api_credentials.yaml`
+  `(umask 077; printf 'url: http://${v4(central)}:${LAPI_PORT}/\\nlogin: ${name(machine)}\\npassword: %s\\n' ${shq(secret(password))} > /etc/crowdsec/local_api_credentials.yaml) && chmod 600 /etc/crowdsec/local_api_credentials.yaml`
 
 /**
  * A website HyperProx protected earlier reports to the central CrowdSec from now on: its engine sends to the central
@@ -392,11 +467,12 @@ export function websiteJoinScript(p: { central: string; machine: string; passwor
     'cp -p /etc/crowdsec/local_api_credentials.yaml "$BK/" 2>/dev/null', `[ -f ${nb} ] && cp -p ${nb} "$BK/"`, '[ -f /etc/crowdsec/config.yaml.local ] && cp -p /etc/crowdsec/config.yaml.local "$BK/"',
     'step join', credsFile(p.central, p.machine, p.password),
     "printf 'api:\\n  server:\\n    enable: false\\n' > /etc/crowdsec/config.yaml.local",
-    `[ -f ${nb} ] && sed -i 's|^API_URL=.*|API_URL=http://${v4(p.central)}:${LAPI_PORT}|; s|^API_KEY=.*|API_KEY=${secret(p.bouncerKey)}|' ${nb}`,
+    // rewritten with builtins (read/printf/case), so the key is never in sed's arguments; the old copy is shredded
+    `if [ -f ${nb} ]; then (umask 077; while IFS= read -r l || [ -n "$l" ]; do case "$l" in API_URL=*) printf 'API_URL=%s\\n' 'http://${v4(p.central)}:${LAPI_PORT}' ;; API_KEY=*) printf 'API_KEY=%s\\n' ${shq(secret(p.bouncerKey))} ;; *) printf '%s\\n' "$l" ;; esac; done < ${nb} > ${nb}.hpx) && cat ${nb}.hpx > ${nb} && shred -u ${nb}.hpx || fail "nginx bouncer key"; fi`,
     'systemctl restart crowdsec >/dev/null 2>&1 || fail "restart crowdsec"', 'sleep 5',
     'cscli lapi status >>"$LOG" 2>&1 || fail "central local api"',
     'nginx -t >/dev/null 2>&1 || fail "nginx test"', 'systemctl reload nginx >/dev/null 2>&1 || fail "nginx reload"',
-    'echo "CSX1 backup $BK"', 'echo "CSX1 ok"'].join('\n')
+    'done_ok'].join('\n')
 }
 
 /** The nftables table on the proxy: allow-list first, then drop banned addresses on 80 and 443 only. */
@@ -412,55 +488,167 @@ export function proxyNftRules(allow: Array<AllowEntry | string>): string {
   ].join('\n')
 }
 
+// ── the proxy's firewall: nftables as it was, and the dead-man ──────────────
+
+/**
+ * Saved once, before HyperProx installs nftables or touches it: whether /etc/nftables.conf was there (a copy if so)
+ * and whether nftables.service was enabled. Never saved again, so a re-run keeps the first, untouched state.
+ */
+export function nftSaveLines(): string[] {
+  const d = NFT_SAVED
+  return [
+    `(umask 077; mkdir -p ${d})`,
+    `if [ ! -f ${d}/nftables.saved ]; then`,
+    `  if [ -f /etc/nftables.conf ]; then cp -p /etc/nftables.conf ${d}/nftables.conf.orig && echo present > ${d}/nftables.saved; else echo absent > ${d}/nftables.saved; fi`,
+    `  if systemctl is-enabled --quiet nftables 2>/dev/null; then echo enabled; else echo disabled; fi > ${d}/nftables.enabled`,
+    'fi',
+  ]
+}
+
+/** No "flush ruleset": restarting nftables with this never wipes Docker's NAT (Docker keeps its rules in nftables too). */
+const HARMLESS_NFT_CONF = `printf '#!/usr/sbin/nft -f\\n# HyperProx: no "flush ruleset" here, so restarting nftables never wipes Docker'"'"'s rules.\\n' > /etc/nftables.conf`
+/**
+ * Debian's stock nftables.conf, untouched (its md5 is the one dpkg recorded for the package's conffile), on a machine
+ * that runs Docker: its "flush ruleset", and the stock unit's ExecStop (nft flush ruleset), wipe Docker's NAT whenever
+ * nftables is restarted (found live). So the conf is replaced by the harmless one, and a drop-in clears ExecStop. An
+ * nftables.conf anyone edited is never touched.
+ */
+export const NFT_DROPIN = '/etc/systemd/system/nftables.service.d/hyperprox-docker.conf'
+const NEUTRALISE_STOCK = [
+  `stock=$(dpkg-query -W -f='\${Conffiles}\\n' nftables 2>/dev/null | awk '$1=="/etc/nftables.conf"{print $2}')`,
+  'if [ -f /etc/nftables.conf ] && { command -v docker >/dev/null 2>&1 || [ -S /var/run/docker.sock ]; } && { grep -q \'^# HyperProx: no "flush ruleset"\' /etc/nftables.conf || { [ -n "$stock" ] && [ "$(md5sum < /etc/nftables.conf | cut -d\' \' -f1)" = "$stock" ]; }; }; then',
+  `  ${HARMLESS_NFT_CONF}`,
+  `  mkdir -p ${NFT_DROPIN.replace(/\/[^/]+$/, '')} && printf '[Service]\\n# HyperProx: Docker keeps its NAT in nftables; restarting nftables must not flush it.\\nExecStop=\\n' > ${NFT_DROPIN} && systemctl daemon-reload >/dev/null 2>&1`,
+  'fi',
+]
+
+/**
+ * Our table and its boot unit gone, and nftables put back as it was before HyperProx: the saved nftables.conf copied
+ * back, nftables.service enabled or not as it was. A conf that only came with the nftables package HyperProx installed
+ * (Debian's, with "flush ruleset") is replaced by one without the flush, so a later restart cannot wipe Docker's NAT.
+ */
+export function nftRestoreLines(): string[] {
+  const d = NFT_SAVED
+  return [
+    `systemctl disable --now ${NFT_UNIT} >/dev/null 2>&1; rm -f /etc/systemd/system/${NFT_UNIT}.service; systemctl daemon-reload >/dev/null 2>&1`,
+    'nft delete table ip crowdsec >/dev/null 2>&1; nft delete table ip6 crowdsec >/dev/null 2>&1',
+    `rm -f ${PROXY_NFT}`,
+    `if [ -f ${d}/nftables.saved ]; then`,
+    `  if [ "$(cat ${d}/nftables.saved)" = present ] && [ -f ${d}/nftables.conf.orig ]; then cp -p ${d}/nftables.conf.orig /etc/nftables.conf`,
+    `  elif [ -f /etc/nftables.conf ]; then ${HARMLESS_NFT_CONF}; fi`,
+    `  if [ "$(cat ${d}/nftables.enabled 2>/dev/null)" = enabled ]; then systemctl enable nftables >/dev/null 2>&1; else systemctl disable nftables >/dev/null 2>&1; fi`,
+    'fi',
+    // an include line an earlier HyperProx version added
+    `[ -f /etc/nftables.conf ] && sed -i '\\|nftables-hyperprox-crowdsec|d' /etc/nftables.conf`,
+    ...NEUTRALISE_STOCK,
+    `rm -rf ${d}`,
+  ]
+}
+
+/**
+ * The script the dead-man runs on the proxy when HyperProx does not cancel it in time (HyperProx restarted, the
+ * connection was lost, the self-test never came back): the bouncer stopped and its rules and table gone, nftables as
+ * it was. Kept small and offline: no package removal, which could wait on apt's lock.
+ */
+export function proxyUndoScript(): string {
+  return ['#!/bin/bash', '# HyperProx: takes the CrowdSec firewall bouncer off this proxy when an install did not finish.', 'export LC_ALL=C',
+    'systemctl disable --now crowdsec-firewall-bouncer >/dev/null 2>&1', ...nftRestoreLines(),
+    'date -u +%FT%TZ > /root/hyperprox-crowdsec-deadman-fired',
+    'logger -t hyperprox "CrowdSec firewall bouncer taken off by the safety timer: the install did not finish" 2>/dev/null', `rm -f ${UNDO_SCRIPT}`, 'exit 0', ''].join('\n')
+}
+
+/** Arm the dead-man: the undo script written, a one-shot timer started. Before anything that could block traffic. */
+const armLines = (seconds: number) => {
+  if (!Number.isInteger(seconds) || seconds < 30 || seconds > 3600) throw new Error('Refused: the safety timer must be 30 to 3600 seconds.')
+  return [
+    `(umask 077; cat > ${UNDO_SCRIPT} <<'HPXUNDO'\n${proxyUndoScript()}HPXUNDO\n) && chmod 700 ${UNDO_SCRIPT} || fail "safety timer"`,
+    `systemctl stop ${DEADMAN_UNIT}.timer ${DEADMAN_UNIT}.service >/dev/null 2>&1; systemctl reset-failed ${DEADMAN_UNIT}.timer ${DEADMAN_UNIT}.service >/dev/null 2>&1`,
+    `systemd-run --unit=${DEADMAN_UNIT} --on-active=${seconds} --timer-property=AccuracySec=1s ${UNDO_SCRIPT} >>"$LOG" 2>&1 || fail "safety timer"`,
+    `systemctl is-active --quiet ${DEADMAN_UNIT}.timer || fail "safety timer"`,
+    `echo "CSX1 armed ${seconds}"`,
+  ]
+}
+const disarmLines = [
+  `systemctl stop ${DEADMAN_UNIT}.timer >/dev/null 2>&1; systemctl reset-failed ${DEADMAN_UNIT}.timer ${DEADMAN_UNIT}.service >/dev/null 2>&1`,
+  `rm -f ${UNDO_SCRIPT}`,
+]
+
+/**
+ * Cancel the dead-man once the self-test passed. Says "fired" when it ran already (the bouncer is no longer there),
+ * "disarmed" when the timer is gone and the bouncer still runs.
+ */
+export function proxyDisarmScript(): string {
+  return ['set -u', 'export LC_ALL=C',
+    `if [ -f /root/hyperprox-crowdsec-deadman-fired ] && ! systemctl is-active --quiet ${DEADMAN_UNIT}.timer; then echo "CSX1 fired"; exit 0; fi`,
+    ...disarmLines,
+    `if systemctl is-active --quiet ${DEADMAN_UNIT}.timer; then echo "CSX1 still armed"; elif systemctl is-active --quiet crowdsec-firewall-bouncer && nft list table ip crowdsec >/dev/null 2>&1; then echo "CSX1 disarmed"; else echo "CSX1 fired"; fi`,
+  ].join('\n')
+}
+export function parseDisarm(out: string): 'disarmed' | 'fired' | 'armed' {
+  if (/^CSX1 disarmed$/m.test(out)) return 'disarmed'
+  if (/^CSX1 fired$/m.test(out)) return 'fired'
+  return 'armed'
+}
+
 /**
  * The proxy: a CrowdSec agent reading the proxy's access logs and reporting to the central Local API, and the
  * nftables firewall bouncer in set-only mode feeding the table above. Re-running replaces the table and the bouncer's
  * settings; it does not add a second of anything.
+ *
+ * A dead-man is armed before the firewall part: unless HyperProx cancels it after its self-test (proxyDisarmScript),
+ * the proxy takes the bouncer off by itself after `deadmanSeconds`. Our table is loaded at boot by our own unit;
+ * nftables.service is never enabled by HyperProx (its "flush ruleset" would wipe Docker's NAT on a restart).
  */
-export function proxyInstallScript(p: { central: string; machine: string; password: string; bouncerKey: string; logs: { kind: 'npm'; dir: string } | { kind: 'nginx' }; allow: Array<AllowEntry | string>; pm: PackageManager }): string {
+export function proxyInstallScript(p: { central: string; machine: string; password: string; bouncerKey: string; logs: { kind: 'npm'; dir: string } | { kind: 'nginx' }; allow: Array<AllowEntry | string>; pm: PackageManager; deadmanSeconds?: number }): string {
   if (p.logs.kind === 'npm' && !/^\/[A-Za-z0-9._\/-]{1,200}$/.test(p.logs.dir)) throw new Error('Refused: the log folder has an unexpected form.')
   const acquis = p.logs.kind === 'npm'
     ? `printf 'filenames:\\n  - ${p.logs.dir}/proxy-host-*_access.log\\n  - ${p.logs.dir}/proxy-host-*_error.log\\nlabels:\\n  type: nginx-proxy-manager\\nsource: file\\n' > /etc/crowdsec/acquis.d/hyperprox-proxy.yaml`
     : "printf 'filenames:\\n  - /var/log/nginx/access.log\\n  - /var/log/nginx/error.log\\nlabels:\\n  type: nginx\\nsource: file\\n' > /etc/crowdsec/acquis.d/hyperprox-proxy.yaml"
   const collection = p.logs.kind === 'npm' ? 'crowdsecurity/nginx-proxy-manager' : 'crowdsecurity/nginx'
+  const key = secret(p.bouncerKey)
   const conf = [
     'mode: nftables', 'update_frequency: 10s', 'log_mode: file', 'log_dir: /var/log/', 'log_level: info',
-    `api_url: http://${v4(p.central)}:${LAPI_PORT}/`, `api_key: ${secret(p.bouncerKey)}`, 'disable_ipv6: true', 'deny_action: DROP', 'deny_log: false',
+    `api_url: http://${v4(p.central)}:${LAPI_PORT}/`, `api_key: ${key}`, 'disable_ipv6: true', 'deny_action: DROP', 'deny_log: false',
     'supported_decisions_types:', '  - ban', 'blacklists_ipv4: crowdsec-blacklists',
     'nftables:', '  ipv4:', '    enabled: true', '    set-only: true', '    table: crowdsec', '    chain: crowdsec-chain', '  ipv6:', '    enabled: false',
-  ].join('\\n')
+  ]
+  const unit = ['[Unit]', 'Description=HyperProx: CrowdSec drop table on ports 80 and 443 (allow-list first)', `Before=crowdsec-firewall-bouncer.service`, '',
+    '[Service]', 'Type=oneshot', 'RemainAfterExit=yes', `ExecStart=/usr/sbin/nft -f ${PROXY_NFT}`, '', '[Install]', 'WantedBy=multi-user.target', ''].join('\n')
   return [...HEAD, ...failWith([
-    'systemctl stop crowdsec-firewall-bouncer >/dev/null 2>&1', 'nft delete table ip crowdsec >/dev/null 2>&1', 'nft delete table ip6 crowdsec >/dev/null 2>&1',
-    `rm -f ${PROXY_NFT}`, `[ -f /etc/nftables.conf ] && sed -i '\\|nftables-hyperprox-crowdsec|d' /etc/nftables.conf`,
-    ...p.pm.purge([BOUNCER_PKG]),
+    'systemctl disable --now crowdsec-firewall-bouncer >/dev/null 2>&1', ...nftRestoreLines(),
+    ...p.pm.purge([BOUNCER_PKG]), ...disarmLines,
   ]),
-    '[ -f /etc/nftables.conf ] && cp -p /etc/nftables.conf "$BK/nftables.conf"',
+    // before the nftables package can arrive with Debian's own nftables.conf
+    ...nftSaveLines(),
     'step repository', ...p.pm.repository(),
     'step agent', ...p.pm.install(['crowdsec', 'nftables'], 'install crowdsec'),
+    `if [ "$(cat ${NFT_SAVED}/nftables.saved)" = absent ] && grep -q '^ *flush ruleset' /etc/nftables.conf 2>/dev/null; then ${HARMLESS_NFT_CONF}; fi`,
+    ...NEUTRALISE_STOCK,
     `cscli collections install ${collection} crowdsecurity/base-http-scenarios crowdsecurity/http-cve >>"$LOG" 2>&1 || fail "collections"`,
     'rm -f /etc/crowdsec/acquis.d/setup.*.yaml', acquis,
     "printf 'api:\\n  server:\\n    enable: false\\n' > /etc/crowdsec/config.yaml.local",
     credsFile(p.central, p.machine, p.password),
     'systemctl enable crowdsec >/dev/null 2>&1; systemctl restart crowdsec >/dev/null 2>&1 || fail "start agent"', 'sleep 5',
     'cscli lapi status >>"$LOG" 2>&1 || fail "central local api"',
-    'step firewall',
+    'step firewall', ...armLines(p.deadmanSeconds ?? DEADMAN_SECONDS),
     // Our table (with the allow-list) exists before the bouncer runs, so it only ever fills our set.
     `cat > ${PROXY_NFT} <<'HPXNFT'\n${proxyNftRules(p.allow)}HPXNFT`,
     `nft -f ${PROXY_NFT} || fail "firewall table"`,
-    '[ -f /etc/nftables.conf ] || printf "#!/usr/sbin/nft -f\\n" > /etc/nftables.conf',
-    `grep -q "nftables-hyperprox-crowdsec" /etc/nftables.conf || echo 'include "${PROXY_NFT}"' >> /etc/nftables.conf`,
-    'systemctl enable nftables >/dev/null 2>&1',
+    // an include line an earlier HyperProx version put into nftables.conf: our unit loads the table now
+    `[ -f /etc/nftables.conf ] && sed -i '\\|nftables-hyperprox-crowdsec|d' /etc/nftables.conf`,
+    `cat > /etc/systemd/system/${NFT_UNIT}.service <<'HPXUNIT'\n${unit}HPXUNIT`,
+    `systemctl daemon-reload && systemctl enable ${NFT_UNIT} >/dev/null 2>&1 || fail "firewall table at boot"`,
     'step bouncer', ...p.pm.install([BOUNCER_PKG], 'install firewall bouncer'),
     'systemctl stop crowdsec-firewall-bouncer >/dev/null 2>&1',
     // The package may have made its own all-ports table on install: ours replaces it.
     'nft delete table ip6 crowdsec >/dev/null 2>&1', `nft -f ${PROXY_NFT} || fail "firewall table"`,
-    `printf '${conf}\\n' > ${BOUNCER_CONF} && chmod 600 ${BOUNCER_CONF}`,
-    // The key HyperProx registered on the central CrowdSec, never the package's placeholder.
+    `(umask 077; printf '%s\\n' ${conf.map(shq).join(' ')} > ${BOUNCER_CONF}) && chmod 600 ${BOUNCER_CONF}`,
+    // The key HyperProx registered on the central CrowdSec, never the package's placeholder (compared by a builtin).
     `grep -q '<API_KEY>' ${BOUNCER_CONF} && fail "bouncer key placeholder"`,
-    `grep -qx 'api_key: ${secret(p.bouncerKey)}' ${BOUNCER_CONF} || fail "bouncer key not written"`,
+    `[ "$(sed -n 's/^api_key: //p' ${BOUNCER_CONF})" = ${shq(key)} ] || fail "bouncer key not written"`,
     'systemctl enable crowdsec-firewall-bouncer >/dev/null 2>&1; systemctl restart crowdsec-firewall-bouncer >/dev/null 2>&1 || fail "start bouncer"',
     'sleep 5', 'systemctl is-active --quiet crowdsec-firewall-bouncer || fail "bouncer is not running"',
-    'echo "CSX1 backup $BK"', 'echo "CSX1 ok"'].join('\n')
+    'done_ok'].join('\n')
 }
 
 /** After enabling: the proxy still answers each site, the bouncer runs, the admin's address is allowed and not banned. */
@@ -495,21 +683,21 @@ export function parseSelfTest(out: string, admin: string | null): { ok: boolean;
   return { ok: checks.every(c => c.ok), checks }
 }
 
-/** Take the bouncer and its rules off the proxy (a failed self-test, or turning off). The agent's logs stay read. */
+/** Take the bouncer and its rules off the proxy (a failed self-test, or turning off), the dead-man too, and nftables as it was. The agent's logs stay read unless stopAgent. */
 export function proxyRemoveScript(p: { pm: PackageManager; stopAgent: boolean }): string {
   return ['set -u', 'export LC_ALL=C DEBIAN_FRONTEND=noninteractive', 'LOG=/dev/null',
+    ...disarmLines,
     'systemctl disable --now crowdsec-firewall-bouncer >/dev/null 2>&1',
-    'nft delete table ip crowdsec >/dev/null 2>&1', 'nft delete table ip6 crowdsec >/dev/null 2>&1',
-    `rm -f ${PROXY_NFT}`, `[ -f /etc/nftables.conf ] && sed -i '\\|nftables-hyperprox-crowdsec|d' /etc/nftables.conf`,
+    ...nftRestoreLines(),
     ...p.pm.purge([BOUNCER_PKG]),
     ...(p.stopAgent ? ['systemctl disable --now crowdsec >/dev/null 2>&1'] : []),
     'nft list table ip crowdsec >/dev/null 2>&1 && echo "CSX1 left table" || echo "CSX1 removed"'].join('\n')
 }
 export const parseRemoved = (out: string) => /^CSX1 removed$/m.test(out)
 
-export interface ScriptResult { ok: boolean; step: string | null; failed: string | null; detail: string[]; login: string | null; password: string | null; reused: boolean }
+export interface ScriptResult { ok: boolean; step: string | null; failed: string | null; detail: string[]; login: string | null; password: string | null; key: string | null; reused: boolean }
 export function parseScript(out: string): ScriptResult {
-  const r: ScriptResult = { ok: /^CSX1 ok$/m.test(out), step: null, failed: null, detail: [], login: null, password: null, reused: /^CSX1 reuse$/m.test(out) }
+  const r: ScriptResult = { ok: /^CSX1 ok$/m.test(out), step: null, failed: null, detail: [], login: null, password: null, key: null, reused: /^CSX1 reuse$/m.test(out) }
   for (const l of out.split('\n').map(x => x.replace(/\r$/, ''))) {
     let m: RegExpExecArray | null
     if ((m = /^CSX1 step ([a-z]{3,20})$/.exec(l))) r.step = m[1]
@@ -517,6 +705,7 @@ export function parseScript(out: string): ScriptResult {
     else if ((m = /^CSX1 detail (.{1,200})$/.exec(l)) && r.detail.length < 4) r.detail.push(m[1].replace(/[^\x20-\x7e]/g, '').trim())
     else if ((m = /^CSX1 login ([A-Za-z0-9._-]{1,64})$/.exec(l))) r.login = m[1]
     else if ((m = /^CSX1 password ([A-Za-z0-9._~+=-]{8,200})$/.exec(l))) r.password = m[1]
+    else if ((m = /^CSX1 key ([A-Za-z0-9._~+=\/-]{16,200})$/.exec(l))) r.key = m[1]
   }
   if (r.failed) r.ok = false
   return r

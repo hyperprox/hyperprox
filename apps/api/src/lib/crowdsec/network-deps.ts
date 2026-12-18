@@ -137,7 +137,6 @@ export function realNetworkDeps(): NetworkDeps {
     applyChange: (d, plan) => applyPlan(d, plan),
     audit: (a, d) => auditOrThrow(a, 'plugin:crowdsec', d),
     now: Date.now,
-    secret: () => randomBytes(24).toString('base64url'),
     wait: ms => new Promise(r => setTimeout(r, ms)),
   }
 }

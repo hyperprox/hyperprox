@@ -9,7 +9,7 @@
 //  turnOff()   bouncer, rules, router rule, list entries and the sync, all removed. The central container stays.
 //  status()    where it runs, what is protected, what is blocked.
 //
-//  Every step is audited before it runs; secrets go to the vault (the central login) or are generated, handed to the
+//  Every step is audited before it runs; secrets go to the vault (the central login) or are made by cscli, handed to the
 //  container in a script and never kept, logged or answered.
 // =============================================================================
 
@@ -21,7 +21,7 @@ import { cleanupScript, LAPI_PORT, parseCleanup, parseInspect, inspectScript } f
 import { PACKAGE_MANAGERS, type PackageManager } from './pkg'
 import type { ApplyResult, ChangePlan, ChangeRouter, EngineDeps } from '../mikrotik-change'
 import {
-  activeBans, bouncerPulledScript, buildAllowList, centralBindScript, isTailscale, orderAddresses, parsePulled, BLOCK_LIST, centralEnrolScript, centralForgetScript, centralScript, CONFIRM_SECONDS, lanRangesOf, lookScript,
+  activeBans, bouncerPulledScript, buildAllowList, confirmedAddress, requesterOf, parseDisarm, proxyDisarmScript, DEADMAN_SECONDS, centralBindScript, isTailscale, orderAddresses, parsePulled, BLOCK_LIST, centralEnrolScript, centralForgetScript, centralScript, CONFIRM_SECONDS, lanRangesOf, lookScript,
   parseLook, parseRemoved, parseScript, parseSelfTest, PROXY_BOUNCER, PROXY_MACHINE, proxyInstallScript, proxyRemoveScript, proxySelfTestScript,
   REVERT_SCHEDULER, ROUTER_COMMENT, routerConfirmPlan, routerEnablePlan, routerOffPlan, routerSyncPlan, websiteJoinScript,
   type AllowEntry, type Check, type RouterListEntry,
@@ -82,8 +82,9 @@ export interface NetworkDeps {
   applyChange(d: EngineDeps, plan: ChangePlan): Promise<ApplyResult>
   audit(action: string, details: Record<string, unknown>): Promise<void>
   now(): number
-  secret(): string
   wait(ms: number): Promise<void>
+  /** How long the proxy waits for HyperProx's self-test before it takes the bouncer off by itself (default 600 s). */
+  deadmanSeconds?: number
 }
 
 export class NetworkRefusal extends Error { constructor(public code: string, message: string, public status = 409) { super(message); this.name = 'NetworkRefusal' } }
@@ -105,8 +106,23 @@ const failed = (what: string, r: ReturnType<typeof parseScript>) => `${what} sto
 
 export class NetworkService {
   private jobs = new Map<string, Job>()
-  private busy = false
+  /** One lock for everything that changes the network setup: install, turn off, router on/keep, and the timer's tick. */
+  private chain: Promise<unknown> = Promise.resolve()
+  private held = false
+  private installing = false
   constructor(private d: NetworkDeps) {}
+
+  /** Runs fn once nothing else holds the lock (install, turnOff, routerEnable, routerConfirm, tick never overlap). */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(async () => { this.held = true; try { return await fn() } finally { this.held = false } })
+    this.chain = run.catch(() => {})
+    return run
+  }
+
+  /** A person's change while an install runs is refused rather than queued: an install can take many minutes. */
+  private refuseWhileInstalling(): void {
+    if (this.installing) throw new NetworkRefusal('busy', 'Network protection is being set up right now. Wait for it to finish.')
+  }
 
   job(id: string): Job | null { return this.jobs.get(id) ?? null }
 
@@ -116,10 +132,28 @@ export class NetworkService {
     return null
   }
 
-  /** The allow-list and what install() would do, without doing it. */
-  async preview(i: { requester: string | null; ticked?: unknown; placement?: Partial<CentralPlacement> }) {
+  /**
+   * The allow-list and what install() would do, without doing it. `asker` is the request as HyperProx received it:
+   * when it came through a proxy (the reverse proxy itself, or a forwarding header from before HyperProx's own nginx),
+   * the address seen is not the admin's, and `you` (the admin's own address, confirmed and ticked) is required.
+   */
+  async preview(i: { requester?: string | null; asker?: Omit<Parameters<typeof requesterOf>[0], 'proxyIp'>; you?: unknown; ticked?: unknown; placement?: Partial<CentralPlacement> }) {
     const [state, central, proxy, cluster] = await Promise.all([this.d.store.read(), this.d.findCentral().catch(() => null), this.d.proxy().catch(() => null), this.d.clusterAddresses().catch(() => [] as string[])])
-    const allow = buildAllowList({ requester: i.requester, clusterAddresses: cluster, hyperprox: this.d.hyperproxAddress(), ticked: i.ticked, tailscale: this.d.hasTailscale() })
+    const base = { clusterAddresses: cluster, hyperprox: this.d.hyperproxAddress(), ticked: i.ticked, tailscale: this.d.hasTailscale() }
+    let requester = i.requester ?? null
+    let confirm: { seen: string | null; suggested: string | null; address: string | null; problem: string | null } | null = null
+    if (i.asker) {
+      const r = requesterOf({ ...i.asker, proxyIp: proxy?.ip ?? null })
+      requester = r.address
+      if (r.viaProxy) {
+        const c = confirmedAddress(i.you, buildAllowList({ ...base, requester: null }).entries, proxy?.ip ?? null)
+        requester = c.address
+        confirm = { seen: r.seen, suggested: r.suggested, ...c }
+      }
+    }
+    const allow = buildAllowList({ ...base, requester })
+    // behind a proxy, the confirm problem says it better than "could not read your own address"
+    const problems = confirm ? [...(confirm.problem ? [confirm.problem] : []), ...allow.problems.filter(p => !/could not read your own address/.test(p))] : allow.problems
     const where = state.central ?? central
     const needsPlacement = !where && !(i.placement?.ip && i.placement?.gateway)
     const steps = [
@@ -129,17 +163,17 @@ export class NetworkService {
       proxy ? `Install a CrowdSec agent on your reverse proxy (${proxy.name}) that reads its access logs.` : 'No reverse proxy was found, so only the websites report.',
       ...(proxy ? ['Drop banned addresses on ports 80 and 443 only on the proxy, after letting the allow-list through.', 'Check the proxy still answers every site and that you are not blocked; if not, take the firewall part off again.'] : []),
     ]
-    return { central: where ? { ...where, reuse: true } : null, proxy, allow: allow.entries, problems: allow.problems, steps, needsPlacement }
+    return { central: where ? { ...where, reuse: true } : null, proxy, allow: allow.entries, problems, steps, needsPlacement, requester, confirm }
   }
 
   /** Starts the install in the background and answers with its job; status by job(). Re-running is safe. */
   start(i: { by: string; requester: string | null; ticked?: unknown; placement?: CentralPlacement }): Job {
-    if (this.busy) throw new NetworkRefusal('busy', 'Network protection is already being set up. Wait for it to finish.')
+    if (this.installing) throw new NetworkRefusal('busy', 'Network protection is already being set up. Wait for it to finish.')
     const job: Job = { id: randomBytes(8).toString('hex'), status: 'running', steps: STEPS.map(([key, label]) => ({ key, label, state: 'waiting', detail: null })), message: null, rolledBack: false, startedAt: new Date(this.d.now()).toISOString(), endedAt: null }
     this.jobs.set(job.id, job)
     for (const [k, j] of this.jobs) if (j.endedAt && Date.parse(j.endedAt) < this.d.now() - 3_600_000) this.jobs.delete(k)
-    this.busy = true
-    void this.install(job, i).finally(() => { this.busy = false })
+    this.installing = true
+    void this.exclusive(() => this.install(job, i)).finally(() => { this.installing = false })
     return job
   }
 
@@ -150,6 +184,8 @@ export class NetworkService {
     const end = (status: Job['status'], message: string) => { job.status = status; job.message = message; job.endedAt = new Date(d.now()).toISOString(); return job }
     let state = await d.store.read()
     const save = async () => { state.updatedAt = new Date(d.now()).toISOString(); await d.store.write(state) }
+    /** Set while the proxy may hold an armed firewall part that HyperProx has not yet confirmed or taken off. */
+    let armed: { proxy: ProxyGuest; pm: PackageManager } | null = null
     try {
       await d.audit('crowdsec.network.install', { by: i.by, placement: i.placement ? { node: i.placement.node ?? null, ip: i.placement.ip } : null })
       const cluster = await d.clusterAddresses().catch(() => [] as string[])
@@ -207,11 +243,11 @@ export class NetworkService {
           const seen = parseInspect((await d.run(s, inspectScript(), 64 * 1024)).output)
           if (!seen.crowdsec || !seen.ours) continue
           const machine = already?.machine ?? `hyperprox-site-${s.vmid}`
-          const pw = d.secret(), key = d.secret()
           await d.audit('crowdsec.network.website.join', { by: i.by, site: s.id, node: s.node, vmid: s.vmid, machine })
-          const e = parseScript((await d.run(central, centralEnrolScript({ machine, password: pw, bouncer: { name: `${machine}-nginx`, key } }), 16 * 1024)).output)
-          if (!e.ok) { notJoined.push(s.name); continue }
-          const j = parseScript((await d.run(s, websiteJoinScript({ central: address, machine, password: pw, bouncerKey: key }), 64 * 1024, 5 * 60_000)).output)
+          // the login and key are made by cscli on the central CrowdSec and handed on in the script, never kept
+          const e = parseScript((await d.run(central, centralEnrolScript({ machine, bouncer: `${machine}-nginx` }), 16 * 1024)).output)
+          if (!e.ok || !e.password || !e.key) { notJoined.push(s.name); continue }
+          const j = parseScript((await d.run(s, websiteJoinScript({ central: address, machine, password: e.password, bouncerKey: e.key }), 64 * 1024, 5 * 60_000)).output)
           if (!j.ok) { notJoined.push(`${s.name} (${j.failed ?? 'failed'}; put back as it was)`); continue }
           state.websites = [...state.websites.filter(w => w.siteId !== s.id), { node: s.node, vmid: s.vmid, siteId: s.id, name: s.name, machine }]
           joined.push(s.name)
@@ -234,16 +270,22 @@ export class NetworkService {
       const ppm = this.pm(pl.pm, pl.os)
       const logs = pl.npmLogs ? { kind: 'npm' as const, dir: pl.npmLogs } : pl.nginxLogs ? { kind: 'nginx' as const } : null
       if (!logs) { set('proxy', 'failed', 'No Nginx Proxy Manager or nginx access logs were found on the proxy.'); for (const k of ['firewall', 'selftest']) set(k, 'skipped'); return end('failed', 'The proxy\'s access logs were not found, so nothing was installed on it.') }
-      const pw = d.secret(), key = d.secret()
       await d.audit('crowdsec.network.proxy', { by: i.by, node: proxy.node, vmid: proxy.vmid, logs: logs.kind, allow: state.allow.map(a => a.address) })
-      const enrol = parseScript((await d.run(central, centralEnrolScript({ machine: PROXY_MACHINE, password: pw, bouncer: { name: PROXY_BOUNCER, key } }), 16 * 1024)).output)
-      if (!enrol.ok) { set('proxy', 'failed', failed('The proxy\'s login', enrol)); return end('failed', failed('The proxy\'s login', enrol)) }
-      const pr = parseScript((await d.run(proxy, proxyInstallScript({ central: address, machine: PROXY_MACHINE, password: pw, bouncerKey: key, logs, allow: state.allow, pm: ppm }), 256 * 1024, 15 * 60_000)).output)
-      state.proxy = { ...proxy, logs: logs.kind, bouncer: pr.ok, selfTest: null }
+      const enrol = parseScript((await d.run(central, centralEnrolScript({ machine: PROXY_MACHINE, bouncer: PROXY_BOUNCER }), 16 * 1024)).output)
+      if (!enrol.ok || !enrol.password || !enrol.key) { set('proxy', 'failed', failed('The proxy\'s login', enrol)); return end('failed', failed('The proxy\'s login', enrol)) }
+      // Not protected until the self-test passed: a restart in between shows it unprotected, which is what the
+      // proxy's own dead-man makes true a few minutes later.
+      state.proxy = { ...proxy, logs: logs.kind, bouncer: false, selfTest: null }
+      await save()
+      const deadman = d.deadmanSeconds ?? DEADMAN_SECONDS
+      // From here the proxy may block: whatever goes wrong below (an exception included) takes the firewall part off.
+      armed = { proxy, pm: ppm }
+      const pr = parseScript((await d.run(proxy, proxyInstallScript({ central: address, machine: PROXY_MACHINE, password: enrol.password, bouncerKey: enrol.key, logs, allow: state.allow, pm: ppm, deadmanSeconds: deadman }), 256 * 1024, 15 * 60_000)).output)
       if (!pr.ok) {
+        armed = null
         // The install script already put the firewall back; say where it stopped.
         set(pr.step === 'firewall' || pr.step === 'bouncer' ? 'firewall' : 'proxy', 'failed', failed('The proxy install', pr))
-        state.proxy.bouncer = false; await save()
+        await save()
         return end('failed', `${failed('The proxy install', pr)} The firewall on the proxy was left as it was.`)
       }
       set('proxy', 'done', `Reading ${logs.kind === 'npm' ? 'Nginx Proxy Manager' : 'nginx'} access logs on ${proxy.name}.`)
@@ -255,9 +297,8 @@ export class NetworkService {
       }
       if (!pulled) {
         await d.audit('crowdsec.network.rollback', { by: i.by, node: proxy.node, vmid: proxy.vmid, failed: ['bouncer-pull'] })
-        const gone = parseRemoved((await d.run(proxy, proxyRemoveScript({ pm: ppm, stopAgent: false }), 64 * 1024, 5 * 60_000)).output)
-        await d.run(central, centralForgetScript({ machines: [], bouncers: [PROXY_BOUNCER] }), 16 * 1024).catch(() => null)
-        state.proxy.bouncer = false; job.rolledBack = true; await save()
+        const gone = await this.rollback(proxy, ppm, central); armed = null
+        job.rolledBack = true; await save()
         const why = `The firewall bouncer never pulled from the central CrowdSec with its key (cscli bouncers list shows no last pull), so it would block nothing. ${gone ? 'It and its rules were taken off again.' : 'HyperProx could not confirm its rules are gone: check the proxy.'}`
         set('firewall', 'failed', why); set('selftest', 'skipped')
         return end('failed', why)
@@ -270,24 +311,54 @@ export class NetworkService {
       state.proxy.selfTest = { at: new Date(d.now()).toISOString(), ok: st.ok, checks: st.checks }
       if (!st.ok) {
         await d.audit('crowdsec.network.rollback', { by: i.by, node: proxy.node, vmid: proxy.vmid, failed: st.checks.filter(c => !c.ok).map(c => c.name) })
-        const gone = parseRemoved((await d.run(proxy, proxyRemoveScript({ pm: ppm, stopAgent: false }), 64 * 1024, 5 * 60_000)).output)
-        await d.run(central, centralForgetScript({ machines: [], bouncers: [PROXY_BOUNCER] }), 16 * 1024).catch(() => null)
-        state.proxy.bouncer = false; job.rolledBack = true; await save()
+        const gone = await this.rollback(proxy, ppm, central); armed = null
+        job.rolledBack = true; await save()
         const why = st.checks.filter(c => !c.ok).map(c => c.detail).join(' ')
         set('selftest', 'failed', `${why} ${gone ? 'The firewall bouncer and its rules were taken off again.' : 'HyperProx could not confirm the rules are gone: check the proxy.'}`)
         return end('failed', `The self-test failed, so the firewall part was rolled back. ${why}`)
       }
+      // Only now is the dead-man cancelled. Already fired (the self-test took longer than its timer) or not
+      // cancelled: the firewall part comes off, rather than staying on with a timer that may yet remove it.
+      const dm = parseDisarm((await d.run(proxy, proxyDisarmScript(), 16 * 1024, 60_000)).output)
+      if (dm !== 'disarmed') {
+        await d.audit('crowdsec.network.rollback', { by: i.by, node: proxy.node, vmid: proxy.vmid, failed: [`safety-timer-${dm}`] })
+        const gone = await this.rollback(proxy, ppm, central); armed = null
+        job.rolledBack = true; await save()
+        const why = dm === 'fired'
+          ? `The self-test took longer than the proxy's ${deadman}-second safety timer, which already took the firewall bouncer off.`
+          : 'HyperProx could not cancel the proxy\'s safety timer, so the firewall part was taken off rather than left to vanish later.'
+        set('selftest', 'failed', `${why} ${gone ? 'The bouncer and its rules are gone.' : 'HyperProx could not confirm the rules are gone: check the proxy.'}`)
+        return end('failed', `${why} Run it again.`)
+      }
+      state.proxy.bouncer = true
       set('selftest', 'done', st.checks.map(c => c.detail).join(' '))
       await save()
+      armed = null
       await d.audit('crowdsec.network.install.done', { by: i.by, proxy: `${proxy.node}:${proxy.vmid}` })
       return end('done', 'Network protection is on: the proxy drops banned addresses on ports 80 and 443, and your websites report to one CrowdSec.')
     } catch (e) {
-      const msg = e instanceof Error ? clean(e.message) : 'Unknown error.'
+      let msg = e instanceof Error ? clean(e.message) : 'Unknown error.'
       const running = job.steps.find(s => s.state === 'running'); if (running) { running.state = 'failed'; running.detail = msg }
+      if (armed) {
+        // The firewall part may be on: take it off now. If the proxy cannot be reached, its own timer does it.
+        const a = armed; armed = null
+        await d.audit('crowdsec.network.rollback', { by: i.by, node: a.proxy.node, vmid: a.proxy.vmid, failed: ['error'] }).catch(() => {})
+        const gone = await this.rollback(a.proxy, a.pm, state.central).catch(() => false)
+        job.rolledBack = gone
+        if (state.proxy) state.proxy.bouncer = false
+        msg = `${msg} ${gone ? 'The firewall part on the proxy was taken off again.' : `HyperProx could not reach the proxy to take the firewall part off; its safety timer does that by itself within ${Math.round((d.deadmanSeconds ?? DEADMAN_SECONDS) / 60)} minutes.`}`
+      }
       await save().catch(() => {})
       await d.audit('crowdsec.network.install.failed', { by: i.by, error: msg }).catch(() => {})
       return end('failed', msg)
     }
+  }
+
+  /** The bouncer, its rules and the dead-man off the proxy, and its key off the central CrowdSec. True when the table is gone. */
+  private async rollback(proxy: Guest, pm: PackageManager, central: Guest | null): Promise<boolean> {
+    const gone = parseRemoved((await this.d.run(proxy, proxyRemoveScript({ pm, stopAgent: false }), 64 * 1024, 5 * 60_000)).output)
+    if (central) await this.d.run(central, centralForgetScript({ machines: [], bouncers: [PROXY_BOUNCER] }), 16 * 1024).catch(() => null)
+    return gone
   }
 
   private pm(id: 'apt' | 'dnf' | null, os: string): PackageManager {
@@ -299,11 +370,24 @@ export class NetworkService {
   // ── router ────────────────────────────────────────────────────────────────
 
   async routerEnable(by: string): Promise<{ changeId: string; confirmBy: string; message: string }> {
+    this.refuseWhileInstalling()
+    return this.exclusive(() => this.routerEnableNow(by))
+  }
+
+  private async routerEnableNow(by: string): Promise<{ changeId: string; confirmBy: string; message: string }> {
     const d = this.d
     const state = await d.store.read()
     if (!state.central) throw new NetworkRefusal('not_installed', 'Protect your network first; the router list comes from the central CrowdSec.')
+    // Once only: a second rule and a second undo timer would follow, and that undo would take the kept rule with it.
+    if (state.router?.enabled) {
+      throw new NetworkRefusal('already_on', state.router.confirmed ? 'Router blocking is already on.' : 'Router blocking is already waiting for "Keep it".')
+    }
     const link = await d.router()
     if (!link) throw new NetworkRefusal('no_router', 'The MikroTik plug-in is not connected.')
+    // The router is asked as well: a rule or undo timer left there (HyperProx's record lost, or put back by hand).
+    if (await this.routerHas(link, { rule: true }) || await this.routerHas(link, { undo: true })) {
+      throw new NetworkRefusal('already_on', 'The router already has HyperProx\'s CrowdSec rule or its undo timer. Turn network protection\'s router part off first, or remove them on the router.')
+    }
     const audit = (a: string, x: Record<string, unknown>) => d.audit(a, { by, ...x })
     await audit('crowdsec.network.router.enable', { wan: link.wan })
     // the list first, so the rule never drops a moment's worth of nothing, and so an allowed address is never in it
@@ -320,6 +404,11 @@ export class NetworkService {
   }
 
   async routerConfirm(by: string): Promise<{ message: string }> {
+    this.refuseWhileInstalling()
+    return this.exclusive(() => this.routerConfirmNow(by))
+  }
+
+  private async routerConfirmNow(by: string): Promise<{ message: string }> {
     const d = this.d
     const state = await d.store.read()
     if (!state.router?.enabled || state.router.confirmed) throw new NetworkRefusal('nothing_to_keep', 'There is no router change waiting to be kept.')
@@ -382,8 +471,13 @@ export class NetworkService {
     }
   }
 
-  /** Called by the timer: an unkept change past its two minutes is marked off (the router has undone it). */
+  /** Called by the timer: an unkept change past its two minutes is marked off (the router has undone it). Skipped while anything else holds the lock. */
   async tick(): Promise<void> {
+    if (this.installing || this.held) return
+    return this.exclusive(() => this.tickNow())
+  }
+
+  private async tickNow(): Promise<void> {
     const state = await this.d.store.read()
     if (!state.router?.enabled) return
     if (!state.router.confirmed && state.router.confirmBy && Date.parse(state.router.confirmBy) < this.d.now()) {
@@ -407,6 +501,11 @@ export class NetworkService {
   // ── off ───────────────────────────────────────────────────────────────────
 
   async turnOff(by: string): Promise<{ message: string; removed: string[]; problems: string[] }> {
+    this.refuseWhileInstalling()
+    return this.exclusive(() => this.turnOffNow(by))
+  }
+
+  private async turnOffNow(by: string): Promise<{ message: string; removed: string[]; problems: string[] }> {
     const d = this.d
     const state = await d.store.read()
     if (!state.central && !state.proxy && !state.router) throw new NetworkRefusal('not_installed', 'Network protection is not on.')

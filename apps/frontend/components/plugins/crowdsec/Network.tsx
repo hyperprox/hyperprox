@@ -20,7 +20,7 @@ import { BusyNote, Notice } from '@/components/vault/ui'
 import s from './crowdsec.module.css'
 import { ago, countdown } from './logic'
 import {
-  STEP_WORD, WHY_WORD, blocker, isAllowable, jobProgress, keepLeft, mmss, planBody, routerPending, routerRefusal,
+  STEP_WORD, WHY_WORD, blocker, isAllowable, isIpv4, jobProgress, keepLeft, mmss, planBody, routerPending, routerRefusal,
   type NetJob, type NetPlan, type NetStatus,
 } from './network-logic'
 
@@ -64,6 +64,8 @@ export function NetworkFlow({ onDone, onClose, resume }: { onDone: () => void; o
   const [extra, setExtra] = useState<Array<{ address: string; on: boolean }>>([])
   const [typed, setTyped] = useState('')
   const [place, setPlace] = useState({ ip: '', gateway: '' })
+  /** Behind a proxy: the person's own address, confirmed by them (prefilled from the forwarding header, never trusted). */
+  const [you, setYou] = useState('')
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
   const [asking, setAsking] = useState(false)
@@ -72,7 +74,7 @@ export function NetworkFlow({ onDone, onClose, resume }: { onDone: () => void; o
 
   useEffect(() => {
     void apiJson<{ data: NetPlan }>(`${NET}/options`).then(r => {
-      if (r.ok) setPlan(r.body!.data)
+      if (r.ok) { setPlan(r.body!.data); setYou(r.body!.data.confirm?.suggested ?? '') }
       else setMsg({ text: r.error ?? 'Could not look at your cluster.', ok: false })
     })
   }, [])
@@ -83,7 +85,14 @@ export function NetworkFlow({ onDone, onClose, resume }: { onDone: () => void; o
   }, [resume])
 
   const ticked = extra.filter(e => e.on).map(e => e.address)
-  const body = planBody(ticked, plan?.needsPlacement ? place : null)
+  const body = planBody(ticked, plan?.needsPlacement ? place : null, plan?.confirm ? you : null)
+  /** "This is my address": it is confirmed and ticked in one go, then the plan is checked again. */
+  const confirmYou = () => {
+    const a = you.trim()
+    if (!isIpv4(a)) { setMsg({ text: 'Give your address as four numbers, such as 203.0.113.7.', ok: false }); return }
+    setMsg(null); setDirty(true)
+    setExtra(x => x.some(e => e.address === a) ? x.map(e => e.address === a ? { ...e, on: true } : e) : [...x, { address: a, on: true }])
+  }
   const check = async () => {
     setBusy(true); setMsg(null)
     const r = await apiJson<{ data: NetPlan }>(`${NET}/preview`, 'POST', body)
@@ -153,6 +162,16 @@ export function NetworkFlow({ onDone, onClose, resume }: { onDone: () => void; o
           <div><span className={s.lbl}>CrowdSec will run in</span><b>{plan.central ? `container ${plan.central.vmid} on ${plan.central.node} · ${plan.central.ip}` : 'a new small container'}</b>{plan.central?.reuse && <span className={s.note}>Already there: it is used as it is.</span>}</div>
           <div><span className={s.lbl}>Guarding</span><b>{plan.proxy ? `${plan.proxy.name} · ${plan.proxy.ip}` : 'no reverse proxy found'}</b>{plan.proxy && plan.proxy.hosts.length > 0 && <span className={s.note}>{plan.proxy.hosts.length} site{plan.proxy.hosts.length === 1 ? '' : 's'}: {plan.proxy.hosts.slice(0, 4).join(', ')}{plan.proxy.hosts.length > 4 ? ` +${plan.proxy.hosts.length - 4}` : ''}</span>}</div>
         </div>
+
+        {plan.confirm && <fieldset className={s.place}>
+          <legend className={s.lbl}>Your own address</legend>
+          <p className={s.note}>You reach HyperProx through a proxy{plan.confirm.seen ? ` (${plan.confirm.seen})` : ''}, so it cannot see your own address. Give the address the internet sees you at, so it is never blocked.</p>
+          <label className={s.lbl} htmlFor="csn-you">Your address</label>
+          <div className={s.fr}>
+            <input id="csn-you" className={s.input} style={{ flex: '1 1 180px', width: 'auto' }} value={you} placeholder="203.0.113.7" maxLength={15} autoComplete="off" onChange={e => { setYou(e.target.value.trim()); setDirty(true) }} />
+            <button type="button" className={s.btn} disabled={!you.trim()} onClick={confirmYou}>This is me: let it through</button>
+          </div>
+        </fieldset>}
 
         {plan.needsPlacement && <fieldset className={s.place}>
           <legend className={s.lbl}>The new container</legend>

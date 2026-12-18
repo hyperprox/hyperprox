@@ -48,6 +48,7 @@ import { setCredential } from '../lib/credentials'
 import { PLUGIN_CATEGORY } from '../lib/plugin-host'
 import { NetworkRefusal, NetworkService, type CentralPlacement } from '../lib/crowdsec/network-service'
 import { orderAddresses } from '../lib/crowdsec/network'
+import { TRUSTED_PROXIES } from '../lib/server-options'
 
 export interface CrowdsecRouteDeps {
   connection?: () => Promise<Connection | null>
@@ -267,7 +268,9 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
     }
     const netFail = (reply: any, e: any) => e instanceof NetworkRefusal || e?.name === 'ChangeRefusal' || e?.name === 'GuardRefusal'
       ? sendRefusal(reply, Number(e.status) || 409, String(e.code ?? 'refused'), e.message) : fail(reply, e)
-    const requester = (req: any): string | null => { const ip = String(req.ip ?? '').replace(/^::ffff:/, ''); return IPV4.test(ip) ? ip : null }
+    // The request as received: the service decides whether the address seen is the admin's or a proxy's (requesterOf).
+    const asker = (req: any) => ({ ip: req.ip ?? null, socket: req.socket?.remoteAddress ?? null, forwardedFor: req.headers?.['x-forwarded-for'] ?? null, trusted: TRUSTED_PROXIES })
+    const you = (b: any) => typeof b?.you === 'string' ? b.you.slice(0, 64) : undefined
     const placementOf = (b: any): { placement?: CentralPlacement; problem?: string } => {
       const ip = typeof b?.ip === 'string' ? b.ip.trim() : '', gateway = typeof b?.gateway === 'string' ? b.gateway.trim() : ''
       if (!ip && !gateway) return {}
@@ -287,7 +290,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
     fastify.get('/network/options', async (req, reply) => {
       if (!who(req, reply, 'admin')) return
       try {
-        const [p, st] = await Promise.all([net().preview({ requester: requester(req) }), net().status()])
+        const [p, st] = await Promise.all([net().preview({ asker: asker(req) }), net().status()])
         return { success: true, data: { ...p, installed: st.installed, job: st.job, router: { available: st.router.available, enabled: st.router.enabled } } }
       } catch (e) { return netFail(reply, e) }
     })
@@ -296,7 +299,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       if (!who(req, reply, 'admin')) return
       const pl = placementOf(req.body)
       if (pl.problem) return sendRefusal(reply, 400, 'bad_request', pl.problem)
-      try { return { success: true, data: await net().preview({ requester: requester(req), ticked: ticked(req.body), placement: pl.placement }) } } catch (e) { return netFail(reply, e) }
+      try { return { success: true, data: await net().preview({ asker: asker(req), you: you(req.body), ticked: ticked(req.body), placement: pl.placement }) } } catch (e) { return netFail(reply, e) }
     })
 
     fastify.post('/network/install', async (req, reply) => {
@@ -304,9 +307,11 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
       const pl = placementOf(req.body)
       if (pl.problem) return sendRefusal(reply, 400, 'bad_request', pl.problem)
       try {
-        const p = await net().preview({ requester: requester(req), ticked: ticked(req.body), placement: pl.placement })
+        const p = await net().preview({ asker: asker(req), you: you(req.body), ticked: ticked(req.body), placement: pl.placement })
         if (p.needsPlacement) return sendRefusal(reply, 400, 'needs_placement', 'Give the new CrowdSec container a fixed address and its gateway.')
-        const job = net().start({ by: s.email, requester: requester(req), ticked: ticked(req.body), placement: pl.placement })
+        // Behind a proxy, the admin's own address must be confirmed and ticked first, or they could block themselves.
+        if (p.confirm?.problem) return sendRefusal(reply, 400, 'confirm_address', p.confirm.problem)
+        const job = net().start({ by: s.email, requester: p.requester, ticked: ticked(req.body), placement: pl.placement })
         return { success: true, data: { jobId: job.id, job } }
       } catch (e) { return netFail(reply, e) }
     })

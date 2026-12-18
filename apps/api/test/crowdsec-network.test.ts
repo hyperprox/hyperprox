@@ -6,7 +6,12 @@ import {
   buildAllowList, isAllowed, lanRangesOf, normalizeRange, routerSyncPlan, routerTimeout, bansFromAlerts, routerEnablePlan, routerConfirmPlan, routerOffPlan,
   proxyNftRules, proxyInstallScript, centralScript, parseSelfTest, parseLook, lookScript, proxyRemoveScript, websiteJoinScript, centralEnrolScript,
   BLOCK_LIST, ROUTER_COMMENT, REVERT_SCHEDULER, PROXY_BOUNCER, PRIVATE_RANGES, orderAddresses, centralBindScript, bouncerPulledScript, parsePulled, TAILSCALE_RANGE,
+  proxyUndoScript, proxyDisarmScript, parseDisarm, nftSaveLines, nftRestoreLines, requesterOf, confirmedAddress, parseScript, DEADMAN_UNIT, UNDO_SCRIPT, NFT_SAVED, NFT_UNIT, PROXY_NFT,
 } from '../src/lib/crowdsec/network'
+import { MACHINE_STEPS, cleanupScript } from '../src/lib/crowdsec/install'
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { apt, dnf } from '../src/lib/crowdsec/pkg'
 import { admitted, installScript, planInstall, reconnectScript, type Inspection } from '../src/lib/crowdsec/install'
 import { NetworkService, emptyState, type NetworkDeps, type NetworkState } from '../src/lib/crowdsec/network-service'
@@ -93,11 +98,11 @@ test('scripts parse as shell, quote secrets, and go through the package-manager 
     proxyInstallScript({ central: '10.20.0.45', machine: 'hyperprox-proxy', password: 'p'.repeat(32), bouncerKey: 'k'.repeat(32), logs: { kind: 'npm', dir: '/opt/npm/data/logs' }, allow, pm: apt }),
     proxyRemoveScript({ pm: apt, stopAgent: true }),
     websiteJoinScript({ central: '10.20.0.45', machine: 'hyperprox-site-210', password: 'p'.repeat(32), bouncerKey: 'k'.repeat(32) }),
-    centralEnrolScript({ machine: 'hyperprox-proxy', password: 'p'.repeat(32), bouncer: { name: PROXY_BOUNCER, key: 'k'.repeat(32) } }),
+    centralEnrolScript({ machine: 'hyperprox-proxy', bouncer: PROXY_BOUNCER }),
   ]
   for (const s of scripts) assert.equal(spawnSync('bash', ['-n'], { input: s }).status, 0, s.slice(0, 80))
   assert.match(scripts[2], /crowdsecurity\/nginx-proxy-manager/); assert.match(scripts[2], /set-only: true/); assert.match(scripts[2], /apt-get install -y -qq crowdsec-firewall-bouncer-nftables/)
-  assert.throws(() => centralEnrolScript({ machine: 'x; rm', password: 'p'.repeat(32) }), /Refused/)
+  assert.throws(() => centralEnrolScript({ machine: 'x; rm' }), /Refused/)
   assert.throws(() => proxyInstallScript({ central: '10.20.0.45', machine: 'hyperprox-proxy', password: "p'$(id)".padEnd(20, 'x'), bouncerKey: 'k'.repeat(32), logs: { kind: 'nginx' }, allow, pm: apt }), /Refused/)
   assert.equal(dnf.supported, false); assert.match(dnf.install(['crowdsec'], 'x')[0], /^fail/)
   assert.throws(() => apt.install(['crowdsec; rm -rf /'], 'x'), /Refused/)
@@ -115,7 +120,7 @@ test('self-test parsing: every check must pass', () => {
 // ── the service, against stand-ins ───────────────────────────────────────────
 
 interface Fake { probes: string[]; deps: NetworkDeps; state: () => NetworkState; scripts: Array<[string, string]>; audits: string[]; router: { rows: any[]; puts: any[]; deletes: string[]; raw: any[]; sched: any[] }; plans: string[]; created: number; saved: any[] }
-function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central?: boolean; reach?: string[]; pulled?: boolean; tailscale?: boolean } = {}): Fake {
+function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central?: boolean; reach?: string[]; pulled?: boolean; tailscale?: boolean; disarm?: string } = {}): Fake {
   let state: NetworkState = emptyState()
   const scripts: Array<[string, string]> = [], audits: string[] = [], plans: string[] = [], saved: any[] = [], probes: string[] = []
   const router = { rows: [] as any[], puts: [] as any[], deletes: [] as string[], raw: [] as any[], sched: [] as any[] }
@@ -129,6 +134,8 @@ function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central
       if (script.includes('CSX1 bound')) return { code: 0, output: 'CSX1 bound\nCSX1 ok\n' }
       if (script.includes('CSX1 lastpull')) return { code: 0, output: o.pulled === false ? 'CSX1 lastpull none\n' : 'CSX1 lastpull 2026-12-18T10:00:05Z\n' }
       if (script.includes('CSX1 os ') && script.includes('CSX1 nginx')) return { code: 0, output: g.vmid === 210 ? 'CSX1 os debian 13\nCSX1 mem 2048\nCSX1 nginx yes\nCSX1 crowdsec yes\nCSX1 ours yes\nCSX1 apt yes\nCSX1 ip 10.20.0.70\nCSX1 end\n' : 'CSX1 os debian 13\nCSX1 nginx yes\nCSX1 crowdsec no\nCSX1 end\n' }
+      if (script.includes('hyperprox-enrol.')) return { code: 0, output: `CSX1 password ${'p'.repeat(30)}${g.vmid}\nCSX1 key ${'k'.repeat(30)}/+${++n}\nCSX1 ok\n` }
+      if (script.includes('CSX1 disarmed')) return { code: 0, output: o.disarm ?? 'CSX1 disarmed\n' }
       if (script.includes('echo "CSX1 reuse"')) return { code: 0, output: `${scripts.filter(s => s[1].includes('echo "CSX1 reuse"')).length > 1 ? 'CSX1 reuse\n' : ''}CSX1 login hyperprox\nCSX1 password ${'s'.repeat(40)}\nCSX1 ok\n` }
       if (script.includes('adminbanned')) return { code: 0, output: o.selfTest ?? 'CSX1 bouncer yes\nCSX1 table yes\nCSX1 adminbanned no\nCSX1 adminallowed yes\nCSX1 site www.example.net 200\nCSX1 end\n' }
       if (script.includes('CSX1 removed')) return { code: 0, output: 'CSX1 removed\n' }
@@ -161,7 +168,6 @@ function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central
     },
     audit: async a => { audits.push(a) },
     now: () => Date.parse('2026-12-18T10:00:00Z'),
-    secret: () => `secret${'x'.repeat(20)}${++n}`,
     wait: async () => {},
   }
   return f
@@ -180,7 +186,7 @@ test('install: creates the central container, stores the login, joins the protec
   assert.ok(f.state().allow.some(a => a.address === '198.51.100.7' && a.why === 'you'))
   assert.ok(f.audits.includes('crowdsec.network.install') && f.audits.includes('crowdsec.network.install.done'))
   // no secret in the audit trail or the job
-  assert.doesNotMatch(JSON.stringify(j), /sssssss|secretxx/)
+  assert.doesNotMatch(JSON.stringify(j), /sssssss|pppppppp|kkkkkkkk/)
 })
 
 test('re-run is idempotent: reuses the central container, does not make a second one, no duplicate websites', async () => {
@@ -353,11 +359,10 @@ test('bouncer key: registered on the central CrowdSec, written into the config (
   const f = fake()
   const j = await new NetworkService(f.deps).install(job(), by)
   assert.equal(j.status, 'done')
-  const enrol = f.scripts.find(([w, s]) => w === 'pve-a:146' && s.includes(`cscli bouncers add ${PROXY_BOUNCER} --key`))
-  assert.ok(enrol)
-  const key = /--key '([^']+)'/.exec(enrol![1])![1]
+  // the key is made by cscli on the central CrowdSec (-o raw) and written into the proxy's config
+  assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:146' && s.includes(`cscli bouncers add ${PROXY_BOUNCER} -o raw`)))
   const install = f.scripts.find(([w, s]) => w === 'pve-a:101' && s.includes('crowdsec-firewall-bouncer.yaml'))![1]
-  assert.ok(install.includes(`api_key: ${key}`)); assert.match(install, /<API_KEY>.*fail "bouncer key placeholder"/); assert.match(install, /fail "bouncer key not written"/)
+  assert.match(install, /'api_key: k{30}\/\+\d+'/); assert.match(install, /<API_KEY>.*fail "bouncer key placeholder"/); assert.match(install, /fail "bouncer key not written"/)
   assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:146' && s.includes('CSX1 lastpull')))
 })
 
@@ -465,4 +470,240 @@ test('router: keep is refused when the router already undid the change, even ins
   f.router.raw = []
   await svc.tick()
   assert.equal(f.state().router?.enabled, false); assert.match(f.state().router?.lastError ?? '', /no longer on the router/)
+})
+
+// ── stage 4: security review fixes ───────────────────────────────────────────
+
+const proxyArgs = { central: '10.20.0.45', machine: 'hyperprox-proxy', password: 'p'.repeat(32), bouncerKey: 'k'.repeat(30) + '/+A', logs: { kind: 'npm' as const, dir: '/opt/npm/data/logs' }, allow: [{ address: '10.0.0.0/8', why: 'lan' as const }], pm: apt }
+
+test('1. dead-man: armed before the firewall table and the bouncer, cancelled only by the disarm script', () => {
+  const s = proxyInstallScript(proxyArgs)
+  const arm = s.indexOf(`systemd-run --unit=${DEADMAN_UNIT} --on-active=600`)
+  assert.ok(arm > 0 && arm < s.indexOf('nft -f /etc/nftables-hyperprox-crowdsec.nft') && arm < s.indexOf('step bouncer') && arm < s.indexOf('systemctl restart crowdsec-firewall-bouncer'))
+  assert.match(s, new RegExp(`cat > ${UNDO_SCRIPT} <<'HPXUNDO'`)); assert.match(s, /systemctl is-active --quiet hyperprox-crowdsec-deadman\.timer \|\| fail "safety timer"/)
+  // the install itself never cancels it: only proxyDisarmScript (after the self-test) and the removal paths do
+  const ok = s.slice(s.indexOf('step bouncer'))
+  assert.doesNotMatch(ok, /systemctl stop hyperprox-crowdsec-deadman/)
+  assert.match(proxyInstallScript({ ...proxyArgs, deadmanSeconds: 60 }), /--on-active=60 /)
+  assert.throws(() => proxyInstallScript({ ...proxyArgs, deadmanSeconds: 5 }), /safety timer/)
+  // what the timer runs: the bouncer stopped, the table and boot unit gone, nftables as it was
+  const u = proxyUndoScript()
+  assert.equal(spawnSync('bash', ['-n'], { input: u }).status, 0)
+  for (const want of ['systemctl disable --now crowdsec-firewall-bouncer', 'nft delete table ip crowdsec', `systemctl disable --now ${NFT_UNIT}`, `${NFT_SAVED}/nftables.conf.orig /etc/nftables.conf`]) assert.ok(u.includes(want), want)
+  assert.doesNotMatch(u, /apt-get/); assert.match(u, new RegExp(`rm -f ${UNDO_SCRIPT}\nexit 0`))
+  for (const sc of [s, proxyDisarmScript(), proxyRemoveScript({ pm: apt, stopAgent: false })]) assert.equal(spawnSync('bash', ['-n'], { input: sc }).status, 0)
+  assert.match(proxyRemoveScript({ pm: apt, stopAgent: false }), /systemctl stop hyperprox-crowdsec-deadman\.timer/)
+  assert.equal(parseDisarm('CSX1 disarmed\n'), 'disarmed'); assert.equal(parseDisarm('CSX1 fired\n'), 'fired'); assert.equal(parseDisarm('CSX1 still armed\n'), 'armed'); assert.equal(parseDisarm(''), 'armed')
+})
+
+test('1. dead-man: disarmed after the self-test passed, never before; a fired or stuck timer rolls back', async () => {
+  const f = fake()
+  const j = await new NetworkService({ ...f.deps, deadmanSeconds: 90 }).install(job(), by)
+  assert.equal(j.status, 'done', j.message ?? '')
+  const at = (k: string) => f.scripts.findIndex(([, s]) => s.includes(k))
+  assert.ok(at('--on-active=90 ') >= 0 && at('adminbanned') > at('--on-active=90 ') && at('CSX1 disarmed') > at('adminbanned'))
+  for (const out of ['CSX1 fired\n', 'CSX1 still armed\n']) {
+    const g = fake({ disarm: out })
+    const k = await new NetworkService(g.deps).install(job(), by)
+    assert.equal(k.status, 'failed'); assert.equal(k.rolledBack, true)
+    assert.match(k.message ?? '', out.includes('fired') ? /took longer than the proxy's 600-second safety timer/ : /could not cancel the proxy's safety timer/)
+    assert.ok(g.scripts.some(([w, s]) => w === 'pve-a:101' && s.includes('CSX1 removed')))
+    assert.equal(g.state().proxy?.bouncer, false)
+  }
+})
+
+test('1. dead-man: an error mid-install (lost connection) rolls back in the catch path, or leaves it to the timer', async () => {
+  // the self-test never comes back: the catch path takes the firewall part off
+  const f = fake(); const run = f.deps.run
+  f.deps.run = async (g, s, m, t) => { if (s.includes('adminbanned')) throw new Error('ssh: connection lost'); return run(g, s, m, t) }
+  const j = await new NetworkService(f.deps).install(job(), by)
+  assert.equal(j.status, 'failed'); assert.equal(j.rolledBack, true)
+  assert.match(j.message ?? '', /connection lost.*taken off again/)
+  assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:101' && s.includes('CSX1 removed')))
+  assert.equal(f.state().proxy?.bouncer, false)
+  assert.ok(f.audits.includes('crowdsec.network.rollback'))
+  // the proxy cannot be reached at all after the install: the timer is said to do it
+  const g = fake(); const grun = g.deps.run; let lost = false
+  g.deps.run = async (gg, s, m, t) => { if (lost && gg.vmid === 101) throw new Error('ssh: connection lost'); if (s.includes('step bouncer')) lost = true; return grun(gg, s, m, t) }
+  const k = await new NetworkService(g.deps).install(job(), by)
+  assert.equal(k.status, 'failed'); assert.equal(k.rolledBack, false)
+  assert.match(k.message ?? '', /safety timer does that by itself within 10 minutes/)
+  // before the self-test passed, the saved state never said "protected" (an API restart shows it unprotected)
+  assert.equal(g.state().proxy?.bouncer, false)
+})
+
+test('2. behind a proxy: the address seen is not the admin\'s; their own must be confirmed and ticked first', async () => {
+  const T = ['127.0.0.1', '::1']
+  // straight from the browser through HyperProx's nginx: one hop, it is the admin
+  assert.deepEqual(requesterOf({ ip: '198.51.100.7', socket: '127.0.0.1', forwardedFor: '198.51.100.7', proxyIp: '10.20.0.31', trusted: T }), { address: '198.51.100.7', viaProxy: false, seen: '198.51.100.7', suggested: null })
+  // through the reverse proxy first: the header came with a hop already
+  const r = requesterOf({ ip: '10.20.0.31', socket: '127.0.0.1', forwardedFor: '203.0.113.50, 10.20.0.31', proxyIp: '10.20.0.31', trusted: T })
+  assert.equal(r.viaProxy, true); assert.equal(r.address, null); assert.equal(r.suggested, '203.0.113.50')
+  // the proxy's own address, no header
+  assert.equal(requesterOf({ ip: '10.20.0.31', socket: '10.20.0.31', forwardedFor: undefined, proxyIp: '10.20.0.31', trusted: T }).viaProxy, true)
+  // any forwarding header on a request that did not come through HyperProx's nginx
+  assert.equal(requesterOf({ ip: '10.20.0.77', socket: '10.20.0.77', forwardedFor: '203.0.113.50', proxyIp: null, trusted: T }).viaProxy, true)
+  const allow = buildAllowList({ requester: null, clusterAddresses: ['10.20.0.11'], hyperprox: '10.20.0.20', ticked: ['203.0.113.50'] }).entries
+  assert.match(confirmedAddress(undefined, allow, '10.20.0.31').problem ?? '', /through a proxy/)
+  assert.match(confirmedAddress('10.20.0.31', allow, '10.20.0.31').problem ?? '', /proxy's own address/)
+  assert.match(confirmedAddress('203.0.113.51', allow, '10.20.0.31').problem ?? '', /Tick 203\.0\.113\.51/)
+  assert.deepEqual(confirmedAddress('203.0.113.50', allow, '10.20.0.31'), { address: '203.0.113.50', problem: null })
+  assert.equal(confirmedAddress('10.20.0.99', allow, '10.20.0.31').address, '10.20.0.99', 'a LAN address is covered already')
+
+  // the routes: refused until confirmed and ticked; then the confirmed address is "you", never the proxy's
+  const P = '/api/plugins/crowdsec/network'
+  const f = fake({ central: true }); const svc = new NetworkService(f.deps)
+  const ad = await app('admin', svc)
+  const h = { 'x-forwarded-for': '203.0.113.50, 10.20.0.31' }
+  const opts = (await ad.inject({ method: 'GET', url: `${P}/options`, headers: h })).json().data
+  assert.equal(opts.confirm.suggested, '203.0.113.50'); assert.ok(opts.problems.some((p: string) => /through a proxy/.test(p)))
+  assert.ok(!opts.allow.some((a: any) => a.why === 'you'))
+  const no = await ad.inject({ method: 'POST', url: `${P}/install`, headers: h, payload: {} })
+  assert.equal(no.statusCode, 400); assert.equal(no.json().code, 'confirm_address')
+  const unticked = await ad.inject({ method: 'POST', url: `${P}/install`, headers: h, payload: { you: '203.0.113.50' } })
+  assert.equal(unticked.json().code, 'confirm_address')
+  const viaProxyIp = await app('admin', svc)
+  assert.equal((await viaProxyIp.inject({ method: 'POST', url: `${P}/install`, remoteAddress: '10.20.0.31', payload: {} })).json().code, 'confirm_address')
+  const ok = await ad.inject({ method: 'POST', url: `${P}/install`, headers: h, payload: { you: '203.0.113.50', allow: ['203.0.113.50'] } })
+  assert.equal(ok.statusCode, 200, ok.body)
+  const id = ok.json().data.jobId
+  for (let i = 0; i < 100 && svc.job(id)?.status === 'running'; i++) await new Promise(res => setTimeout(res, 5))
+  assert.equal(svc.job(id)?.status, 'done')
+  assert.deepEqual(f.state().allow.filter(a => a.why === 'you').map(a => a.address), ['203.0.113.50'])
+  assert.ok(!f.state().allow.some(a => a.address === '10.20.0.31'))
+})
+
+test('3. one lock: install, turn off, router on/keep and tick never overlap; changes during an install are refused', async () => {
+  const f = fake({ central: true })
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  const run = f.deps.run
+  let inFlight = 0, most = 0
+  f.deps.run = async (g, script, max, t) => { inFlight++; most = Math.max(most, inFlight); try { if (script.includes('echo "CSX1 reuse"')) await gate; return await run(g, script, max, t) } finally { inFlight-- } }
+  let routerCalls = 0; const router = f.deps.router
+  f.deps.router = async () => { routerCalls++; return router() }
+  const svc = new NetworkService(f.deps)
+  const started = svc.start({ by: 'admin@example.lan', requester: '198.51.100.7' })
+  await assert.rejects(svc.turnOff('admin@example.lan'), (e: any) => e.code === 'busy')
+  await assert.rejects(svc.routerEnable('admin@example.lan'), (e: any) => e.code === 'busy')
+  await assert.rejects(svc.routerConfirm('admin@example.lan'), (e: any) => e.code === 'busy')
+  assert.throws(() => svc.start({ by: 'admin@example.lan', requester: '198.51.100.7' }), (e: any) => e.code === 'busy')
+  await svc.tick(); assert.equal(routerCalls, 0, 'tick skipped while the install runs')
+  release()
+  for (let i = 0; i < 100 && svc.job(started.id)?.status === 'running'; i++) await new Promise(r => setTimeout(r, 5))
+  assert.equal(svc.job(started.id)?.status, 'done')
+  // after it: turn off and a tick at once run one after the other, never together
+  most = 0
+  await Promise.all([svc.turnOff('admin@example.lan'), svc.tick(), svc.turnOff('admin@example.lan').catch(() => null)])
+  assert.equal(most, 1)
+})
+
+test('4. router blocking is refused a second time; the kept rule stays and no second rule or undo timer is added', async () => {
+  const f = fake()
+  const svc = new NetworkService(f.deps)
+  await svc.install(job(), by)
+  await svc.routerEnable('admin@example.lan')
+  await assert.rejects(svc.routerEnable('admin@example.lan'), (e: any) => e.code === 'already_on' && /waiting for "Keep it"/.test(e.message))
+  await svc.routerConfirm('admin@example.lan')
+  await assert.rejects(svc.routerEnable('admin@example.lan'), (e: any) => e.code === 'already_on' && /already on/.test(e.message))
+  assert.deepEqual(f.plans, ['crowdsec.router', 'crowdsec.router.keep'])
+  assert.equal(f.router.raw.length, 1); assert.equal(f.router.sched.length, 0)
+  // HyperProx's record lost, the router still has the rule: refused too, nothing sent
+  const st = f.state(); st.router = null; await f.deps.store.write(st)
+  await assert.rejects(svc.routerEnable('admin@example.lan'), (e: any) => e.code === 'already_on')
+  assert.deepEqual(f.plans, ['crowdsec.router', 'crowdsec.router.keep'])
+  // two at once: one goes through, the other is refused
+  const g = fake(); const s2 = new NetworkService(g.deps)
+  await s2.install(job(), by)
+  const both = await Promise.allSettled([s2.routerEnable('a@example.lan'), s2.routerEnable('b@example.lan')])
+  assert.deepEqual(both.map(b => b.status).sort(), ['fulfilled', 'rejected'])
+  assert.deepEqual(g.plans, ['crowdsec.router'])
+})
+
+test('5. the router rule drops only TCP 80/443, and still matches port-forwarded traffic (no dst-address-type=!local)', () => {
+  const rule = routerEnablePlan(['ether1']).steps[0].forward as any
+  assert.deepEqual(rule.props, { chain: 'prerouting', action: 'drop', 'src-address-list': BLOCK_LIST, 'in-interface': 'ether1', protocol: 'tcp', 'dst-port': '80,443', comment: ROUTER_COMMENT })
+  // raw prerouting is before dst-nat: a forwarded request is addressed to the router there, so !local would skip it
+  assert.equal('dst-address-type' in rule.props, false)
+  // turning off puts back exactly the same rule if it has to undo
+  assert.deepEqual((routerOffPlan(['ether1']).steps[0].inverse[0] as any).props, rule.props)
+})
+
+test('6. secrets: never on a command line, temp files shredded, the backup removed on success', () => {
+  const key = 'k'.repeat(30) + '/+A', pw = 'p'.repeat(32)
+  const e = centralEnrolScript({ machine: 'hyperprox-proxy', bouncer: PROXY_BOUNCER })
+  assert.doesNotMatch(e, /--password|--key/); assert.match(e, /cscli machines add hyperprox-proxy --auto -f "\$F"/); assert.match(e, /-o raw/); assert.match(e, /umask 077/); assert.match(e, /shred -u "\$F"/)
+  const r = parseScript(`CSX1 password ${pw}\nCSX1 key ${key}\nCSX1 ok\n`); assert.equal(r.password, pw); assert.equal(r.key, key)
+  // every quoted secret is an argument of a builtin: printf, or [ ... = '...' ] (never sed, grep, cscli, echo to a pipe)
+  const scripts = [proxyInstallScript({ ...proxyArgs, bouncerKey: key, password: pw }), websiteJoinScript({ central: '10.20.0.45', machine: 'hyperprox-site-210', password: pw, bouncerKey: key })]
+  for (const s of scripts) {
+    let seen = 0
+    for (const m of s.matchAll(/'[^'\n]*(k{30}\/\+A|p{32})[^'\n]*'/g)) {
+      seen++
+      const before = s.slice(0, m.index); const cmd = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf('&'), before.lastIndexOf('|'), before.lastIndexOf('\n')) + 1)
+      assert.match(cmd.replace(/^\s*[A-Z_]+=\*\)/, ''), /^\s*(printf |\[ )/, `a secret given to: ${cmd.slice(0, 80)}`)
+    }
+    assert.ok(seen >= 2)
+    assert.match(s, /done_ok/); assert.doesNotMatch(s.slice(s.lastIndexOf('\n')), /CSX1 backup/)
+    assert.equal(spawnSync('bash', ['-n'], { input: s }).status, 0)
+  }
+  assert.match(scripts[0], /\(umask 077; printf 'url: /); assert.match(scripts[0], /\(umask 077; printf '%s\\n'.*> \/etc\/crowdsec\/bouncers\/crowdsec-firewall-bouncer\.yaml\)/)
+  assert.match(centralBindScript('10.20.0.46'), /gone\(\) \{ find "\$BK" -type f -exec shred -u/)
+  assert.match(cleanupScript(), /shred -u \/root\/\.hyperprox-lapi\.yaml/)
+  assert.ok(MACHINE_STEPS.some(l => l.startsWith('(umask 077; cscli machines add')))
+  // the website's bouncer key is rewritten by builtins: run that line against a copy
+  const dir = mkdtempSync(join(tmpdir(), 'csn-')); const nb = join(dir, 'b.conf')
+  try {
+    writeFileSync(nb, 'API_URL=http://127.0.0.1:8080\nAPI_KEY=old\nOTHER=1')
+    const line = scripts[1].split('\n').find(l => l.includes('API_KEY=*)'))!.replaceAll('/etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf', nb)
+    assert.equal(spawnSync('bash', ['-c', `fail() { echo FAIL; }\n${line}`]).status, 0)
+    assert.equal(readFileSync(nb, 'utf8'), `API_URL=http://10.20.0.45:8080\nAPI_KEY=${key}\nOTHER=1\n`)
+    assert.ok(!existsSync(`${nb}.hpx`))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+  // the website-join backup holds the old login file: shredded on success, the log kept only on failure
+  assert.match(scripts[1], /wipe\(\) \{ find "\$BK" -type f ! -name install\.log -exec shred -u/)
+})
+
+test('7. nftables: saved before install, put back on turn-off/failure; never Debian\'s flush ruleset left to wipe Docker\'s NAT', () => {
+  const s = proxyInstallScript(proxyArgs)
+  // the install itself never turns nftables.service on (only the restore puts back what was there)
+  const body = s.slice(s.indexOf('step repository')).replace(/<<'HPXUNDO'[\s\S]*?\nHPXUNDO/, '')
+  assert.doesNotMatch(body, /systemctl enable nftables/); assert.doesNotMatch(s, /echo 'include/)
+  assert.ok(s.indexOf(`${NFT_SAVED}/nftables.saved`) < s.indexOf('step agent'), 'saved before the nftables package can arrive')
+  assert.match(s, new RegExp(`systemctl enable ${NFT_UNIT}`))
+  assert.match(s, /restore\(\) \{[\s\S]*nftables\.conf\.orig \/etc\/nftables\.conf[\s\S]*\n\}/)
+  assert.match(proxyRemoveScript({ pm: apt, stopAgent: true }), /nftables\.conf\.orig \/etc\/nftables\.conf/)
+  // what the lines do, with systemctl and nft stood in and the paths moved into a temp folder
+  const play = (before: string | null, enabled: boolean, install: (t: string) => string, o: { stock?: string; docker?: boolean } = {}) => {
+    const t = mkdtempSync(join(tmpdir(), 'csn-nft-'))
+    try {
+      if (before !== null) writeFileSync(join(t, 'nftables.conf'), before)
+      writeFileSync(join(t, 'enabled'), enabled ? 'enabled' : 'disabled')
+      const fix = (l: string) => l.replaceAll('/etc/nftables.conf', `${t}/nftables.conf`).replaceAll(NFT_SAVED, `${t}/saved`).replaceAll('/etc/systemd/system', t).replaceAll(PROXY_NFT, `${t}/our.nft`)
+      if (o.stock !== undefined) writeFileSync(join(t, 'stock'), o.stock)
+      const stubs = `nft() { :; }\n${o.docker ? 'docker() { :; }' : ''}\ndpkg-query() { [ -f ${t}/stock ] && echo " ${t}/nftables.conf $(md5sum < ${t}/stock | cut -d' ' -f1)"; return 0; }\nsystemctl() { case "$1" in is-enabled) [ "$(cat ${t}/enabled)" = enabled ]; return;; enable) [ "$2" = nftables ] && echo enabled > ${t}/enabled;; disable) [ "$2" = nftables ] && echo disabled > ${t}/enabled;; esac; return 0; }`
+      const script = [stubs, ...nftSaveLines().map(fix), install(t), ...nftRestoreLines().map(fix)].join('\n')
+      const r = spawnSync('bash', ['-c', script]); assert.equal(r.status, 0, r.stderr.toString())
+      return { conf: existsSync(join(t, 'nftables.conf')) ? readFileSync(join(t, 'nftables.conf'), 'utf8') : null, enabled: readFileSync(join(t, 'enabled'), 'utf8').trim(), saved: existsSync(join(t, 'saved')), dropin: existsSync(join(t, 'nftables.service.d', 'hyperprox-docker.conf')) }
+    } finally { rmSync(t, { recursive: true, force: true }) }
+  }
+  // the admin's own conf: back exactly, enabled state as it was (an older version's include line is gone too)
+  const mine = '#!/usr/sbin/nft -f\nflush ruleset\ntable inet mine {}\n'
+  assert.deepEqual(play(mine, false, t => `echo 'include "/etc/nftables-hyperprox-crowdsec.nft"' >> ${t}/nftables.conf; echo enabled > ${t}/enabled`), { conf: mine, enabled: 'disabled', saved: false, dropin: false })
+  assert.deepEqual(play(mine, true, () => ':'), { conf: mine, enabled: 'enabled', saved: false, dropin: false })
+  // no conf before: the one Debian's nftables package brought (flush ruleset) is not left behind
+  const after = play(null, false, t => `printf '#!/usr/sbin/nft -f\\nflush ruleset\\n' > ${t}/nftables.conf; echo enabled > ${t}/enabled`)
+  assert.doesNotMatch(after.conf ?? '', /^\s*flush ruleset/m); assert.equal(after.enabled, 'disabled')
+  // Debian's stock conf, untouched, on a Docker machine: not put back with its flush (Docker's NAT survives a restart)
+  const stock = '#!/usr/sbin/nft -f\n\nflush ruleset\n\ntable inet filter {\n}\n'
+  const docker = play(stock, true, () => ':', { stock, docker: true })
+  assert.doesNotMatch(docker.conf ?? '', /^\s*flush ruleset/m); assert.equal(docker.enabled, 'enabled')
+  // found live: Debian's unit flushes on stop (ExecStop=nft flush ruleset), so a restart wiped Docker's NAT anyway
+  assert.equal(docker.dropin, true)
+  assert.match(nftRestoreLines().join('\n'), /printf '\[Service\]\\n# HyperProx: [^']*\\nExecStop=\\n' > \/etc\/systemd\/system\/nftables\.service\.d\/hyperprox-docker\.conf/)
+  // without Docker, or once anyone edited it, it is put back exactly
+  assert.deepEqual(play(stock, true, () => ':', { stock }), { conf: stock, enabled: 'enabled', saved: false, dropin: false })
+  assert.deepEqual(play(mine, true, () => ':', { stock, docker: true }), { conf: mine, enabled: 'enabled', saved: false, dropin: false })
+  // and during the install the package's flush ruleset is neutralised at once when there was no conf before
+  assert.match(s, /= absent \] && grep -q '\^ \*flush ruleset' \/etc\/nftables\.conf/)
 })

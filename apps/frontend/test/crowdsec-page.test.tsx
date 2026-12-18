@@ -171,6 +171,18 @@ test('network words and checks', () => {
   assert.match(routerRefusal('too_late', undefined), /undid the change by itself/); assert.equal(routerRefusal(undefined, 'Boom.'), 'Boom.')
 })
 
+test('behind a proxy: the install waits until the person\'s own address is confirmed and ticked', () => {
+  const plan: NetPlan = { central: null, proxy: null, allow: [], problems: [], steps: [], needsPlacement: false, confirm: { seen: '10.20.0.31', suggested: '203.0.113.50', address: null, problem: 'You reach HyperProx through a proxy.' } }
+  assert.match(blocker(plan, { ip: '', gateway: '' }, false)!, /through a proxy/)
+  assert.equal(blocker({ ...plan, confirm: { ...plan.confirm!, address: '203.0.113.50', problem: null } }, { ip: '', gateway: '' }, false), null)
+  // the confirmed address goes with the ticks; nothing is sent when it is not an address
+  assert.deepEqual(planBody(['203.0.113.50'], null, '203.0.113.50'), { allow: ['203.0.113.50'], you: '203.0.113.50' })
+  assert.deepEqual(planBody([], null, 'nope'), {}); assert.deepEqual(planBody([], null, null), {})
+  assert.match(routerRefusal('already_on', 'Router blocking is already on.'), /already on/); assert.match(routerRefusal('busy', undefined), /being set up/)
+  const flow = readFileSync(new URL('../components/plugins/crowdsec/Network.tsx', import.meta.url), 'utf8')
+  assert.match(flow, /This is me: let it through/); assert.match(flow, /planBody\(ticked, [^)]*plan\?\.confirm \? you : null\)/)
+})
+
 test('a running network install is picked up again after a reload', () => {
   const page = readFileSync(new URL('../components/plugins/crowdsec/CrowdsecPage.tsx', import.meta.url), 'utf8')
   const flow = readFileSync(new URL('../components/plugins/crowdsec/Network.tsx', import.meta.url), 'utf8')

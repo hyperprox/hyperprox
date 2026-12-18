@@ -25,6 +25,8 @@ export interface NetPlan {
   problems: string[]
   steps: string[]
   needsPlacement: boolean
+  /** Set when this page is reached through a proxy: the address HyperProx sees is not the person's own. */
+  confirm?: { seen: string | null; suggested: string | null; address: string | null; problem: string | null } | null
   installed?: boolean
   job?: string | null
   router?: { available: boolean; enabled: boolean }
@@ -67,10 +69,11 @@ export function isAllowable(v: string): boolean {
 }
 
 /** The body sent to /network/preview and /network/install: only what the person chose, nothing empty. */
-export function planBody(ticked: string[], place: { ip: string; gateway: string } | null): Record<string, unknown> {
+export function planBody(ticked: string[], place: { ip: string; gateway: string } | null, you?: string | null): Record<string, unknown> {
   const allow = [...new Set(ticked.map(a => a.trim()).filter(isAllowable))]
   return {
     ...(allow.length ? { allow } : {}),
+    ...(you && isIpv4(you) ? { you: you.trim() } : {}),
     ...(place && place.ip.trim() ? { ip: place.ip.trim() } : {}),
     ...(place && place.gateway.trim() ? { gateway: place.gateway.trim() } : {}),
   }
@@ -80,6 +83,7 @@ export function planBody(ticked: string[], place: { ip: string; gateway: string 
 export function blocker(plan: NetPlan | null, place: { ip: string; gateway: string }, dirty: boolean): string | null {
   if (!plan) return 'Reading what is there…'
   if (dirty) return 'Check the plan again first: something changed.'
+  if (plan.confirm?.problem) return plan.confirm.problem
   if (plan.needsPlacement) {
     if (!isCidr(place.ip)) return 'Give the new container an address with its size, such as 10.20.0.45/24.'
     if (!isIpv4(place.gateway)) return 'Give the gateway address, such as 10.20.0.1.'
@@ -118,5 +122,7 @@ export function routerRefusal(code: string | undefined, fallback: string | undef
   if (code === 'nothing_to_keep') return 'There is no router change waiting to be kept.'
   if (code === 'no_router') return 'The MikroTik plug-in is not connected, so there is no router to block at.'
   if (code === 'not_installed') return 'Install CrowdSec for your network first.'
+  if (code === 'already_on') return fallback || 'Router blocking is already on.'
+  if (code === 'busy') return 'Network protection is being set up right now. Try again when it has finished.'
   return fallback || 'The router was not changed.'
 }

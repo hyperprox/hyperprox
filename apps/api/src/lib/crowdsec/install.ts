@@ -197,8 +197,9 @@ const NFT_MARK = '# hyperprox-lapi-rule'
 /** The shell that makes HyperProx's login and prints it; the file stays until HyperProx has proved it and kept it (cleanupScript). */
 export const MACHINE_STEPS = [
   `cscli machines delete ${MACHINE} >/dev/null 2>&1`,
-  `rm -f ${CREDS}`,
-  `cscli machines add ${MACHINE} --auto -f ${CREDS} >/dev/null 2>&1 || fail "machine login"`,
+  `shred -u ${CREDS} 2>/dev/null; rm -f ${CREDS}`,
+  // made 0600 from the start: never readable by others, not even for a moment
+  `(umask 077; cscli machines add ${MACHINE} --auto -f ${CREDS} >/dev/null 2>&1) || fail "machine login"`,
   `chmod 600 ${CREDS}`,
   `echo "CSX1 login $(sed -n 's/^login: *//p' ${CREDS} | head -n1)"`,
   `echo "CSX1 password $(sed -n 's/^password: *//p' ${CREDS} | head -n1)"`,
@@ -375,7 +376,7 @@ export function reconnectScript(p: { hyperproxAddress: string; tailscaleAddress?
 }
 
 /** Once HyperProx holds the login in the vault: remove the file it was printed from, and say whether it is gone. */
-export function cleanupScript(): string { return ['set -u', `rm -f ${CREDS}`, `if [ -e ${CREDS} ]; then echo "CSX1 cleanupfailed"; else echo "CSX1 cleaned"; fi`].join('\n') }
+export function cleanupScript(): string { return ['set -u', `shred -u ${CREDS} 2>/dev/null`, `rm -f ${CREDS}`, `if [ -e ${CREDS} ]; then echo "CSX1 cleanupfailed"; else echo "CSX1 cleaned"; fi`].join('\n') }
 export const parseCleanup = (out: string) => /^CSX1 cleaned$/m.test(out)
 
 export interface InstallResult {
