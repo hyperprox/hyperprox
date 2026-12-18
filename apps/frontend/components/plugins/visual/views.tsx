@@ -23,6 +23,9 @@ import {
 import pg from './pages.module.css'
 import { PlexSignIn } from '@/components/plugins/plex/SignIn'
 import { LanGuard } from './LanGuard'
+import { AddMachine, PrivacyControl, type Privacy } from './MeshAddMachine'
+import { useSession } from '@/lib/session'
+import { atLeast } from '@/lib/api'
 import { INSIDE_BADGE, RouterControlProvider, RouterFolds, RouterNotices, matchForward, removeParams, useRouterControl } from './RouterControl'
 
 // ── Plex ─────────────────────────────────────────────────────────────────────
@@ -456,7 +459,7 @@ function LogRow({ l }: { l: RouterVisual['log'][number] }) {
 
 // ── MeshCentral ──────────────────────────────────────────────────────────────
 
-type MeshDevice = NonNullable<MeshVisual['devices']>[number]
+type MeshDevice = NonNullable<MeshVisual['devices']>[number] & { privacy?: Privacy }
 
 interface MeshProblemView { id: string; message: string; fixes: Array<{ id: 'retest' | 'settings'; label: string }> }
 interface MeshFleetReading {
@@ -476,9 +479,8 @@ function seen(ms: number | null | undefined, now: number): string {
 }
 
 /**
- * One computer in the fleet. `action` is the slot for opening a remote desktop on it; until that is built (its
- * own, security-reviewed piece of work) the slot holds a disabled "Coming next" button, so wiring it later changes
- * no layout.
+ * One computer in the fleet. `action` is the slot under it: on the MeshCentral page, its "ask first / show a notice"
+ * setting (the desktop itself opens from the Deck). Without one, a disabled placeholder keeps the layout.
  */
 export function FleetTile({ d, action, now }: { d: MeshDevice; action?: ReactNode; now?: number }) {
   return (
@@ -499,6 +501,8 @@ export function FleetTile({ d, action, now }: { d: MeshDevice; action?: ReactNod
 }
 
 export function MeshView({ v }: { v: MeshVisual }) {
+  const { role } = useSession()
+  const operator = atLeast(role, 'operator')
   const [r, setR] = useState<MeshFleetReading | null>(null)
   const [busy, setBusy] = useState(false)
   const read = useCallback(async () => {
@@ -521,12 +525,14 @@ export function MeshView({ v }: { v: MeshVisual }) {
         <p className={s.note} style={{ color: 'var(--text-muted)', margin: '0 0 8px' }}>
           {online} of {r.devices.length} machines online - read {new Date(r.at).toLocaleTimeString()}, refreshed every 30 seconds
         </p>
-        {r.devices.length === 0 && <section className={pg.ghost}><h2>No machines yet</h2><p style={{ margin: 0 }}>Connected to MeshCentral, but no machine has installed its agent. Add one from MeshCentral's Add Agent page.</p></section>}
+        {operator && <AddMachine groups={(r.groups ?? []).map(g => ({ id: g.id, name: g.name }))} onInstalled={() => void read()} />}
+        {r.devices.length === 0 && <section className={pg.ghost}><h2>No machines yet</h2><p style={{ margin: 0 }}>Connected to MeshCentral, but no machine has installed its agent. Use Add a machine above.</p></section>}
         {groups.map(g => {
           const list = r.devices!.filter(d => (d.group ?? 'Devices') === g)
           return (
             <Panel key={g} title={g} sub={`${list.filter(d => d.online).length} OF ${list.length} ONLINE`}>
-              <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} now={r.at} />)}</ul>
+              <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} now={r.at}
+                action={operator ? <PrivacyControl deviceId={d.id} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>} />)}</ul>
             </Panel>
           )
         })}

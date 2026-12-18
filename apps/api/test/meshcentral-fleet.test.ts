@@ -57,7 +57,7 @@ test('parseFleet: groups, online state from the agent bit, OS family, bad rows s
   const f = parseFleet(meshes, nodes, 1_700_000_100_000)
   assert.equal(f.devices.length, 2)
   assert.deepEqual(f.devices.map(d => [d.name, d.online, d.osFamily, d.group]), [['front-desk', true, 'windows', 'Office PCs'], ['nas-box', false, 'linux', 'Office PCs']])
-  assert.deepEqual(f.groups, [{ id: MESH, name: 'Office PCs', total: 2, online: 1 }])
+  assert.deepEqual(f.groups, [{ id: MESH, name: 'Office PCs', total: 2, online: 1, consent: 0 }])
   assert.equal(f.devices[0].lastSeen, 1_700_000_000_000)
   assert.equal(f.devices[1].lastSeen, null)
 })

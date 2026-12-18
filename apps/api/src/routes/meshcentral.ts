@@ -11,6 +11,15 @@
 //    POST /desktop/:id/mode   operator: { mode: 'control' | 'view' } — Take control / Stop control; audited.
 //    POST /desktop/:id/close  ends the session.
 //
+//    POST /devices/privacy    operator: { deviceId, ask, notice } — whether the person at the screen is asked first
+//                              and/or shown a notice. Off (invisible) unless set; MeshCentral's own consent flags on
+//                              the device; audited.
+//    GET  /install/targets    operator: the containers, VMs (home and remote clusters) and hand-added hosts.
+//    POST /install            operator: { groupId, target } — install the group's agent on a Linux machine; audited;
+//                              returns a job the page follows at GET /install/jobs/:id until the device is online.
+//    POST /install/link       operator: { groupId, hours } — MeshCentral's install page for the group, for Windows
+//                              and Mac (and any machine HyperProx cannot reach); audited.
+//
 //  The login lives in the vault (settings login_user / login_pass of this plug-in) and is read here, in core: the
 //  plug-in and the browser never hold it, and neither does the desktop session (lib/meshcentral/desktop.ts asks
 //  MeshCentral for a fresh relay cookie per session, server side).
@@ -25,6 +34,11 @@ import { auditBy } from '../lib/http/request-actor'
 import { openDesktop, hasInput, sameOrigin, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
 import { desktopSessions, CONTROL_IDLE_MS, type DesktopSessions } from '../lib/meshcentral/desktop-sessions'
 import { trackSocket } from '../lib/session-sockets'
+import { meshRequest, refusal, MeshCommandError } from '../lib/meshcentral/control'
+import { devicePrivacy, privacyRefusalText, withPrivacy } from '../lib/meshcentral/privacy'
+import { InstallJobs, InstallRefusal, type InstallDeps } from '../lib/meshcentral/install-jobs'
+import { listInstallTargets, resolveInstallMachine, type InstallTarget } from '../lib/meshcentral/install-machines'
+import { MESH_GROUP_ID, installBase } from '../lib/meshcentral/install'
 
 export interface MeshProblem {
   id:      FleetProblemId
@@ -40,6 +54,12 @@ export interface MeshRouteDeps {
   now:      () => number
   sessions: DesktopSessions
   open:     (c: FleetConn, nodeId: string, h: DesktopHandlers) => Promise<DesktopRelay>
+  /** One control-channel request (lib/meshcentral/control.ts). */
+  request:  (c: FleetConn, command: Record<string, unknown>) => Promise<Record<string, any>>
+  targets:  () => Promise<{ targets: InstallTarget[]; problems: string[] }>
+  /** Built from the other deps unless a test hands one in. */
+  installs?: InstallJobs
+  resolve:  InstallDeps['resolve']
 }
 
 const realDeps = (): MeshRouteDeps => ({
@@ -49,7 +69,24 @@ const realDeps = (): MeshRouteDeps => ({
   now: () => Date.now(),
   sessions: desktopSessions,
   open: (c, nodeId, h) => openDesktop(c, nodeId, h),
+  request: (c, command) => meshRequest(c, command),
+  targets: listInstallTargets,
+  resolve: resolveInstallMachine,
 })
+
+/** Install links last from one hour to one week; a day unless asked. */
+export const LINK_HOURS = { min: 1, max: 168, default: 24 }
+
+/** The fleet as the page gets it: each device with its own and its group's "ask first / notice" setting. */
+function withPrivacyView(f: Fleet) {
+  const groupFlags = new Map(f.groups.map(g => [g.id, g.consent]))
+  return {
+    groups: f.groups.map(({ consent: _c, ...g }) => g),
+    devices: f.devices.map(({ consent, ...dev }) => ({ ...dev, privacy: devicePrivacy(consent, groupFlags.get(dev.groupId) ?? 0) })),
+  }
+}
+
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
 
 const FIXES: Record<MeshProblem['id'], MeshProblem['fixes']> = {
   'not-connected': [{ id: 'settings', label: 'Connect MeshCentral' }],
@@ -101,7 +138,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
         void p.then(r => { if (!r.ok && memo?.p === p) memo = null })
       }
       const r = await memo.p
-      return { success: true, data: r.ok ? { ok: true, at: r.fleet.at, groups: r.fleet.groups, devices: r.fleet.devices } : { ok: false, at: now, problem: r.problem } }
+      return { success: true, data: r.ok ? { ok: true, at: r.fleet.at, ...withPrivacyView(r.fleet) } : { ok: false, at: now, problem: r.problem } }
     })
 
     fastify.post<{ Body: { deviceId?: unknown } }>('/desktop/open', async (req, reply) => {
@@ -142,6 +179,110 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       return { success: true }
     })
 
+    const conn = async (): Promise<FleetConn | MeshProblem> => {
+      let st: Record<string, string>
+      try { st = await d.settings() } catch { return problemFor('not-connected', 'HyperProx is locked: sign in to unlock the vault, then MeshCentral can be used.') }
+      return connection(st)
+    }
+    const installs = d.installs ?? new InstallJobs({
+      readFleet: async () => {
+        const c = await conn()
+        if ('fixes' in c) throw new InstallRefusal(`mesh_${c.id}`, c.message)
+        try { return await d.read(c) } catch (e) { throw new InstallRefusal('mesh_unreachable', e instanceof FleetError ? e.message : 'MeshCentral did not answer as expected.', 502) }
+      },
+      resolve: d.resolve,
+      conn: async () => { const c = await conn(); if ('fixes' in c) throw new InstallRefusal(`mesh_${c.id}`, c.message); return { url: c.url, insecureTLS: c.insecureTLS } },
+      audit: d.audit,
+      now: d.now,
+      sleep: ms => new Promise(r => setTimeout(r, ms)),
+    })
+
+    fastify.post<{ Body: { deviceId?: unknown; ask?: unknown; notice?: unknown } }>('/devices/privacy', async (req, reply) => {
+      const r = req as any
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const { deviceId, ask, notice } = req.body ?? {}
+      if (typeof deviceId !== 'string' || !isBool(ask) || !isBool(notice)) return reply.status(400).send({ success: false, error: 'deviceId, ask and notice are required.' })
+      const c = await conn()
+      if ('fixes' in c) return reply.status(409).send({ success: false, code: `mesh_${c.id}`, error: c.message })
+      memo = null
+      const res = await attempt()
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const dev = res.fleet.devices.find(x => x.id === deviceId)
+      if (!dev) return reply.status(404).send({ success: false, code: 'no_device', error: 'MeshCentral does not list that machine for HyperProx’s login.' })
+      const flags = withPrivacy(dev.consent, { ask, notice })
+      let answer: Record<string, any>
+      try { answer = await d.request(c, { action: 'changedevice', nodeid: dev.id, consent: flags }) }
+      catch (e) { return reply.status(502).send({ success: false, code: 'mesh_unreachable', error: e instanceof MeshCommandError ? e.message : 'MeshCentral did not answer as expected.' }) }
+      const no = refusal(answer)
+      if (no) return reply.status(403).send({ success: false, code: 'mesh_denied', error: privacyRefusalText(no) })
+      memo = null
+      await d.audit('meshcentral.privacy', { ...auditBy(r.session.email), device: dev.name, deviceId: dev.id, ask, notice })
+      const group = res.fleet.groups.find(g => g.id === dev.groupId)
+      return { success: true, data: { privacy: devicePrivacy(flags, group?.consent ?? 0) } }
+    })
+
+    fastify.get('/install/targets', async (req, reply) => {
+      const refused = operatorOnly(req as any)
+      if (refused) return reply.status(403).send(refused)
+      return { success: true, data: await d.targets() }
+    })
+
+    fastify.post<{ Body: { groupId?: unknown; target?: unknown } }>('/install', async (req, reply) => {
+      const r = req as any
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const { groupId, target } = req.body ?? {}
+      if (typeof groupId !== 'string' || !MESH_GROUP_ID.test(groupId) || typeof target !== 'string' || target.length > 120) {
+        return reply.status(400).send({ success: false, error: 'Pick a device group and a machine.' })
+      }
+      try {
+        const { owner: _o, ...job } = await installs.start({ owner: r.session.sid, by: auditBy(r.session.email), groupId, target })
+        return { success: true, data: job }
+      } catch (e) {
+        if (e instanceof InstallRefusal) return reply.status(e.status).send({ success: false, code: e.code, error: e.message })
+        return reply.status(502).send({ success: false, code: 'failed', error: 'HyperProx could not start the install.' })
+      }
+    })
+
+    fastify.get<{ Params: { id: string } }>('/install/jobs/:id', async (req, reply) => {
+      const r = req as any
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const job = installs.get(req.params.id, r.session.sid)
+      if (!job) return reply.status(404).send({ success: false, code: 'no_job', error: 'That install is not known (it may have finished over an hour ago).' })
+      const { owner: _o, ...view } = job
+      return { success: true, data: view }
+    })
+
+    fastify.post<{ Body: { groupId?: unknown; hours?: unknown } }>('/install/link', async (req, reply) => {
+      const r = req as any
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const groupId = req.body?.groupId
+      const h = req.body?.hours === undefined ? LINK_HOURS.default : Number(req.body.hours)
+      if (typeof groupId !== 'string' || !MESH_GROUP_ID.test(groupId)) return reply.status(400).send({ success: false, error: 'Pick a device group.' })
+      if (!Number.isInteger(h) || h < LINK_HOURS.min || h > LINK_HOURS.max) return reply.status(400).send({ success: false, error: `A link lasts ${LINK_HOURS.min} to ${LINK_HOURS.max} hours.` })
+      const c = await conn()
+      if ('fixes' in c) return reply.status(409).send({ success: false, code: `mesh_${c.id}`, error: c.message })
+      memo = null
+      const res = await attempt()
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const group = res.fleet.groups.find(g => g.id === groupId)
+      if (!group) return reply.status(404).send({ success: false, code: 'no_group', error: 'MeshCentral does not show that device group to HyperProx’s login.' })
+      let answer: Record<string, any>
+      // flags 2: the background agent (a service), which is what a remote desktop needs; not the on-demand Assistant.
+      try { answer = await d.request(c, { action: 'createInviteLink', meshid: groupId, expire: h, flags: 2 }) }
+      catch (e) { return reply.status(502).send({ success: false, code: 'mesh_unreachable', error: e instanceof MeshCommandError ? e.message : 'MeshCentral did not answer as expected.' }) }
+      const no = refusal(answer)
+      const cookie = typeof answer.cookie === 'string' && /^[A-Za-z0-9@$_.~-]{16,2048}$/.test(answer.cookie) ? answer.cookie : null
+      if (no || !cookie) return reply.status(502).send({ success: false, code: 'mesh_refused', error: `MeshCentral did not make an install link${no ? ` (${no})` : ''}.` })
+      // Built on the address the owner saved, not the one MeshCentral would name (it may name its internal port).
+      const url = `${installBase(c.url)}/agentinvite?c=${encodeURIComponent(cookie)}`
+      await d.audit('meshcentral.install.link', { ...auditBy(r.session.email), group: group.name, hours: h })
+      return { success: true, data: { url, group: group.name, expires: d.now() + h * 3600_000 } }
+    })
+
     fastify.post('/test', async (req, reply) => {
       const r = req as any
       if (r.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot do this.' })
@@ -160,6 +301,7 @@ export const meshcentralRoutes = buildMeshcentralRoutes()
 export type DesktopStatus =
   | { t: 'status'; state: 'connecting' | 'ready' | 'closed'; mode?: 'view' | 'control'; detail?: string }
   | { t: 'mode'; mode: 'view' | 'control'; detail?: string }
+  | { t: 'notice'; detail: string }
 
 /**
  * /ws/desktop/connect?id=<session id>: the desktop of a session made by POST /desktop/open. Registered under /ws so
@@ -221,6 +363,7 @@ export function buildMeshcentralDesktopWs(over: Partial<MeshRouteDeps> = {}): Fa
         relay = await d.open(c, s.deviceId, {
           onData: data => { if (socket.readyState === socket.OPEN) socket.send(data, { binary: true } as any) },
           onClose: why => finish(`MeshCentral ${why}`),
+          onNotice: text => say({ t: 'notice', detail: text }),
         })
       } catch (e) {
         return finish(e instanceof DesktopError ? e.message.replace(/\.$/, '') : 'MeshCentral did not answer as expected')

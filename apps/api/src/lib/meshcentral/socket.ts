@@ -49,7 +49,7 @@ const MAX_MESSAGE = 16 * 1024 * 1024
  * Open a WebSocket to `url` (http/https; the path and query are MeshCentral's). Resolves once upgraded. Extra headers
  * carry the login (x-meshauth); nothing secret is ever put in an error message.
  */
-export function openMeshSocket(url: URL, headers: Record<string, string>, h: MeshSocketHandlers, opts: { insecureTLS?: boolean; timeoutMs?: number } = {}): Promise<MeshSocket> {
+export function openMeshSocket(url: URL, headers: Record<string, string>, h: MeshSocketHandlers, opts: { insecureTLS?: boolean; timeoutMs?: number; agent?: https.Agent } = {}): Promise<MeshSocket> {
   return new Promise((resolve, reject) => {
     const secure = url.protocol === 'https:'
     if (!secure && url.protocol !== 'http:') return reject(new MeshSocketError('unreachable', 'The MeshCentral address must start with https:// or http://.'))
@@ -62,12 +62,13 @@ export function openMeshSocket(url: URL, headers: Record<string, string>, h: Mes
         Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13',
         'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'User-Agent': 'HyperProx',
       },
-      ...(secure ? { rejectUnauthorized: !opts.insecureTLS } : {}),
+      // A caller's agent (Proxmox: the pinned certificate) decides trust; otherwise the self-signed toggle does.
+      ...(opts.agent ? { agent: opts.agent } : secure ? { rejectUnauthorized: !opts.insecureTLS } : {}),
     })
     req.on('response', res => {
       res.resume()
       const s = res.statusCode ?? 0
-      fail(s === 401 || s === 403 ? new MeshSocketError('auth', 'MeshCentral refused the login.') : new MeshSocketError('protocol', `MeshCentral answered HTTP ${s}.`))
+      fail(s === 401 || s === 403 ? new MeshSocketError('auth', 'The server refused the login.') : new MeshSocketError('protocol', `The server answered HTTP ${s}.`))
     })
     req.on('error', (e: any) => {
       const m = `${e?.code ?? ''} ${e?.message ?? ''}`
