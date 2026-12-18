@@ -3,12 +3,14 @@
 // static-site engine, and the install through the wizard: steps, GitLab step, failure and cancel. All names are invented.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs"
 import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { execFileSync } from "node:child_process"
 import { CATALOGUE, findRecipe, checkOptions, wizardRecipes } from "../src/lib/catalogue"
 import { STARLIGHT_SCRIPT, STARLIGHT_OPTIONS, checkStarlightOptions, DOCS_NGINX } from "../src/lib/starlight/recipe"
 import { NODE_VERSION, ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION, NODE_SHA256, FONTSOURCE_VERSIONS } from "../src/lib/starlight/versions"
-import { scaffoldFiles, constantScaffoldFiles, placeholderPng, FIRST_GUIDE, THEME_CSS, ASTRO_CONFIG } from "../src/lib/starlight/scaffold"
+import { scaffoldFiles, constantScaffoldFiles, DOCS_ROOT, placeholderPng, FIRST_GUIDE, THEME_CSS, ASTRO_CONFIG } from "../src/lib/starlight/scaffold"
 import {
   shotProblems, frontMatter, pageSlug, pageShots, shotKey, shotFile, shotPath, shotPolicy, shotHostProblem, isPrivateAddress, hostOf, readRelease, shotState, parseStatus, viewOf, MAX_SHOTS,
 } from "../src/lib/starlight/docs"
@@ -449,4 +451,23 @@ test("install script: node, npm and npx resolve before any step runs them, and N
   const early = lines.slice(0, link).filter(l => !l.startsWith("#") && /(^|[\s;&|(])(node|npm|npx)\s/.test(l))
   assert.deepEqual(early, [], "nothing runs node, npm or npx before they are linked")
   assert.match(STARLIGHT_SCRIPT, /apt-get install[^\n]*\blibatomic1\b/, "the Node binary needs libatomic.so.1, which a minimal Debian lacks")
+})
+
+test("install script: the starter and its per-site files are written into a fresh container, src/data included", () => {
+  // Run the part of the real script that makes the project, in a scratch folder in place of the project folder.
+  const lines = STARLIGHT_SCRIPT.split("\n")
+  const from = lines.findIndex(l => l.startsWith("# The starter project"))
+  const to = lines.findIndex((l, i) => i > from && l === "}'")
+  assert.ok(from >= 0 && to > from, "the starter and per-site part of the script is found")
+  const dir = mkdtempSync(join(tmpdir(), "hpx-docs-scaffold-"))
+  try {
+    const root = join(dir, "site")
+    const part = lines.slice(from, to + 1).join("\n").split(DOCS_ROOT).join(root)
+    execFileSync("bash", ["-e", "-c", part], { env: { ...process.env, DOCS_TITLE: "Atlas docs", DOCS_DESCRIPTION: "", DOCS_THEME: "neutral" }, stdio: "pipe" })
+    for (const path of Object.keys(scaffoldFiles({ title: "x", description: "", theme: "neutral", date: "2026-01-01", takenAt: "2026-01-01T00:00:00Z" }))) {
+      assert.ok(existsSync(join(root, path)), `${path} is written`)
+    }
+    assert.deepEqual(JSON.parse(readFileSync(join(root, "src/data/site.json"), "utf8")), { title: "Atlas docs", description: "", theme: "neutral" })
+    assert.ok(existsSync(join(root, "src/assets/shots/guides-first-guide-home.png")), "the placeholder picture is written")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

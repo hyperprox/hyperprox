@@ -153,6 +153,7 @@ fi
 DOCS_TITLE="$DOCS_TITLE" DOCS_DESCRIPTION="$DOCS_DESCRIPTION" DOCS_THEME="$DOCS_THEME" node -e '
 const fs = require("fs"), e = process.env, d = "` + DOCS_ROOT + String.raw`/", now = new Date()
 if (!fs.existsSync(d + "src/data/site.json")) {
+  fs.mkdirSync(d + "src/data", { recursive: true })
   fs.writeFileSync(d + "src/data/site.json", JSON.stringify({ title: e.DOCS_TITLE || "Docs", description: e.DOCS_DESCRIPTION || "", theme: e.DOCS_THEME === "neutral" ? "neutral" : "hyperprox" }, null, 2) + "\n")
   fs.writeFileSync(d + "` + RELEASE_FILE + String.raw`", JSON.stringify({ version: "1.0.0", date: now.toISOString().slice(0, 10), base: "http://127.0.0.1", shotHosts: ["127.0.0.1"] }, null, 2) + "\n")
   fs.writeFileSync(d + "` + SHOTS_MANIFEST + String.raw`", JSON.stringify({ "guides-first-guide-home": { takenAt: now.toISOString(), release: "1.0.0" } }, null, 2) + "\n")
