@@ -183,17 +183,8 @@ function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
         </select>
         <span className="mt-1 block text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>For older hosts and devices that do not speak UTF-8. Applies to new connections.</span></label>
       <h4 className="mt-5 text-[12.5px] font-semibold" style={{ color: 'var(--text-soft)' }}>Files this host sends to your screen</h4>
+      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>hpx-open shows a file the Deck can show in the panel beside the terminal. Anything else, and anything over this size, asks Save or Ignore: nothing is saved to the computer without a click.</p>
       <div className="mt-2 grid gap-4 sm:grid-cols-3">
-        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Files the Deck can show</span>
-          <select aria-label="Files the Deck can show" disabled={!canEdit} value={settings.fileOffers ?? 'ask'} onChange={e => void commit(draft, { fileOffers: e.target.value === 'always' ? 'always' : undefined })} className={input} style={st}>
-            <option value="ask" style={{ background: 'var(--surface)' }}>Ask each time</option>
-            <option value="always" style={{ background: 'var(--surface)' }}>Always open</option>
-          </select></label>
-        <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Other types</span>
-          <select aria-label="Other types" disabled={!canEdit} value={settings.unknownFiles ?? 'ask'} onChange={e => void commit(draft, { unknownFiles: e.target.value === 'download' ? 'download' : undefined })} className={input} style={st}>
-            <option value="ask" style={{ background: 'var(--surface)' }}>Ask each time</option>
-            <option value="download" style={{ background: 'var(--surface)' }}>Always download</option>
-          </select></label>
         <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Open in the browser up to (MB)</span>
           <input aria-label="Open in the browser up to (MB)" disabled={!canEdit} inputMode="numeric" defaultValue={settings.viewMaxMB ?? 50} key={settings.viewMaxMB ?? 50}
             onBlur={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 1024) void commit(draft, { viewMaxMB: n === 50 ? undefined : n }) }} className={input} style={st} /></label>

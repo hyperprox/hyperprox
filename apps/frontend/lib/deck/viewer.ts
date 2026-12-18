@@ -112,7 +112,7 @@ export function offerDecision(name: string, size: number, s: { fileOffers?: stri
   const canOpen = kind !== 'download' && !(parsedInBrowser(kind) && size > cap)
   if (risky) return { kind, auto: null, canOpen: canOpen && action === 'open', risky }
   if (action === 'open' && canOpen && s.fileOffers === 'always') return { kind, auto: 'open', canOpen, risky }
-  if (!canOpen && s.unknownFiles === 'download') return { kind, auto: 'download', canOpen, risky }
+  // Nothing is ever saved to the computer without a click: no setting makes a download automatic.
   return { kind, auto: null, canOpen, risky }
 }
 

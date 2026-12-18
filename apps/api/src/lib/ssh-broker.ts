@@ -221,6 +221,12 @@ export interface ConnectOptions {
   strictPin?: (fingerprint: string) => Promise<void>
   /** Open an SFTP subsystem instead of a shell: same login, same host key pin, no pty. The result has `sftp`, not a usable `channel`. */
   sftp?: boolean
+  /**
+   * With `sftp`: speak SFTP to this command's stdin and stdout instead of the server's sftp subsystem. A container on a
+   * remote server is reached through its node, so its files come from an sftp-server started inside it
+   * (`pct exec 101 -- …`), and every path resolves in the container, never on the node. HyperProx's own fixed text.
+   */
+  sftpCommand?: string
   /** Reach the host through this one (a bastion): its own saved login and pinned key. One hop only. */
   jump?: { host: string; port: number; cred: TerminalCredential }
 }
@@ -258,6 +264,16 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
 
     client.on('ready', () => {
       if (opts.sftp) {
+        if (opts.sftpCommand) {
+          // ssh2 opens an SFTP channel and then asks for the "sftp" subsystem; for this one channel the request is an
+          // exec of the command instead. Restored at once, so nothing else on this client is affected.
+          const proto = (client as any)._protocol
+          const subsystem = proto.subsystem
+          proto.subsystem = function (chan: number, _name: string, wantReply: boolean) {
+            proto.subsystem = subsystem
+            return proto.exec(chan, opts.sftpCommand, wantReply)
+          }
+        }
         client.sftp((err, sftp) => {
           if (err) return fail(err)
           settled = true
