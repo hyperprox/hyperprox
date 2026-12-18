@@ -143,6 +143,8 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/tmux-sessions$/],
   // A changed host key: the check, and trusting a key Proxmox verified (anything else needs admin, checked in the route).
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/hostkey\/(verify|trust)$/],
+  // The host picker's login status: signs in and out with each saved login, no shell (lib/terminal-login-check.ts).
+  ['POST',   /^\/api\/terminal\/login-check$/],
   ['PUT',    /^\/api\/terminal\/layouts$/],
   ['PUT',    /^\/api\/terminal\/session-meta$/],
   ['PUT',    /^\/api\/terminal\/snippets$/],
