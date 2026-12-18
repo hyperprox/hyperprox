@@ -54,6 +54,22 @@ guest has not been compromised.
 The panel also mentions a stopped guest that is set up with the same address. Every new pin is recorded
 in the audit log with what HyperProx found, and API tokens cannot check or trust keys.
 
+## Remote desktop (MeshCentral)
+
+With the MeshCentral plug-in connected and a MeshCentral login token saved in its settings, the **Desktop** button
+in the terminal bar shows that host's screen in the panel on the right, beside the terminal. The Deck finds the
+machine by a link you saved, then by a shared network card, then by name; if two machines match equally, you pick
+one. A host with no MeshCentral agent shows how to install one, and you can link a machine by hand.
+
+- It opens **view only**: the server drops every key and mouse event.
+- **Take control** asks first, naming the machine. Your mouse and keyboard then act on it as whoever is signed in
+  there. **Stop control** goes back to view only.
+- Control goes back to view only after 15 minutes without a key press or mouse click (moving the mouse does not
+  count). A session ends after 4 hours.
+- Ctrl-Alt-Del, touch input and locking out the person at the machine are never sent.
+- Operators and above. API tokens cannot open a desktop. At most 3 desktops per sign-in, and signing out closes
+  them. Opening, taking control, going back to view and closing are all in the audit log, never what was on screen.
+
 ## Phones
 
 On a phone (under 640 px wide, or a touch screen under 768 px) the Deck has no terminal: apps such as JuiceSSH
