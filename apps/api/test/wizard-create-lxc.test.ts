@@ -157,3 +157,13 @@ test("waitForTask: gives up after the timeout", async () => {
     clientWith([{ status: "running" }]).waitForTask("n", UPID, { timeoutMs: 4000, intervalMs: 2000, sleep: async () => {} }),
     /still running/)
 })
+
+test("the website wizard's create gives the container the Deck's public key when there is one", async () => {
+  const line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExampl hyperprox-terminal"
+  const a = fakePve()
+  await stepCreateLXC(job(fields()), a.pve, noWait, line)
+  assert.equal(a.calls.create.params.ssh_public_keys, line)
+  const b = fakePve()
+  await stepCreateLXC(job(fields()), b.pve, noWait)
+  assert.equal("ssh_public_keys" in b.calls.create.params, false)
+})

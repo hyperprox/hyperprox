@@ -30,6 +30,7 @@ import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta, loadSnippets, s
 import { loadHostSettings, saveHostSettings, normaliseHostSettings, startupFingerprint } from '../lib/terminal-host-settings'
 import { terminalIdKind } from '../lib/terminal-targets'
 import { closeAllSftp } from '../lib/sftp-session'
+import { planKeyFix, applyKeyFix, keyFixDeps, KeyFixRefusal } from '../lib/terminal-keyfix'
 
 
 export interface TerminalHost {
@@ -521,6 +522,32 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       fastify.log.warn({ host: req.params.host }, '[terminal] pinned host key cleared')
       return { success: true }
     } catch (e: any) {
+      return sendFailure(reply.request, reply, e)
+    }
+  })
+
+  // -- "Add HyperProx's key" on a refused pane (lib/terminal-keyfix.ts) ------------------------------------------
+  // The pane's id decides the container, its node and the key; the browser only says yes. Operator, like the Deck;
+  // the add is confirmed on the page, audited, and refused to API tokens. Containers tagged public, demo or
+  // untrusted are refused with the reason.
+  fastify.get<{ Params: { id: string } }>('/hosts/:id/key-fix', async (req, reply) => {
+    const refused = terminalIdProblem(req.params.id)
+    if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
+    try { return { success: true, data: await planKeyFix(req.params.id, keyFixDeps()) } }
+    catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  fastify.post<{ Params: { id: string }; Body: { confirmed?: boolean } }>('/hosts/:id/key-fix', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot add HyperProx\'s key to a machine.' })
+    const refused = terminalIdProblem(req.params.id)
+    if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
+    try {
+      const data = await applyKeyFix(req.params.id, { ...auditBy(actorOf(req)), confirmed: req.body?.confirmed === true }, keyFixDeps())
+      fastify.log.info({ host: req.params.id, added: data.added }, '[terminal] HyperProx\'s key added to a container')
+      return { success: true, data }
+    } catch (e: any) {
+      if (e instanceof KeyFixRefusal) return reply.status(e.status).send({ success: false, error: e.message })
+      fastify.log.warn({ host: req.params.id, err: e }, '[terminal] adding HyperProx\'s key failed')
       return sendFailure(reply.request, reply, e)
     }
   })
