@@ -6,8 +6,14 @@
 //    POST /test      operator: the same read, to prove the saved address and login work; audited. Never returns
 //                              the login.
 //
+//    POST /desktop/open       operator: start a desktop session for one online device; audited; returns a one-time
+//                              session id the Deck attaches to at /ws/desktop/connect (same sign-in, within 30 s).
+//    POST /desktop/:id/mode   operator: { mode: 'control' | 'view' } — Take control / Stop control; audited.
+//    POST /desktop/:id/close  ends the session.
+//
 //  The login lives in the vault (settings login_user / login_pass of this plug-in) and is read here, in core: the
-//  plug-in and the browser never hold it. Desktop, terminal and files come later, behind their own routes.
+//  plug-in and the browser never hold it, and neither does the desktop session (lib/meshcentral/desktop.ts asks
+//  MeshCentral for a fresh relay cookie per session, server side).
 // =============================================================================
 
 import type { FastifyPluginAsync } from 'fastify'
@@ -16,6 +22,9 @@ import { hasRole } from '../lib/roles'
 import { getSettings } from '../lib/plugin-host'
 import { FleetError, readFleet, type Fleet, type FleetConn, type FleetProblemId } from '../lib/meshcentral/fleet'
 import { auditBy } from '../lib/http/request-actor'
+import { openDesktop, hasInput, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
+import { desktopSessions, CONTROL_IDLE_MS, type DesktopSessions } from '../lib/meshcentral/desktop-sessions'
+import { trackSocket } from '../lib/session-sockets'
 
 export interface MeshProblem {
   id:      FleetProblemId
@@ -29,6 +38,8 @@ export interface MeshRouteDeps {
   read:     (c: FleetConn) => Promise<Fleet>
   audit:    (action: string, details: Record<string, unknown>) => Promise<unknown> | void
   now:      () => number
+  sessions: DesktopSessions
+  open:     (c: FleetConn, nodeId: string, h: DesktopHandlers) => Promise<DesktopRelay>
 }
 
 const realDeps = (): MeshRouteDeps => ({
@@ -36,6 +47,8 @@ const realDeps = (): MeshRouteDeps => ({
   read: readFleet,
   audit: (action, details) => auditCredentialUse(action, 'plugin:meshcentral', details),
   now: () => Date.now(),
+  sessions: desktopSessions,
+  open: (c, nodeId, h) => openDesktop(c, nodeId, h),
 })
 
 const FIXES: Record<MeshProblem['id'], MeshProblem['fixes']> = {
@@ -55,6 +68,13 @@ export function connection(s: Record<string, string>): FleetConn | MeshProblem {
     return problemFor('not-connected', 'Save the MeshCentral address and a login token to see your machines here.')
   }
   return { url, user: s.login_user.trim(), pass: s.login_pass, insecureTLS: /^(1|yes|true)$/i.test(s.insecure_tls ?? '') }
+}
+
+/** Opening or controlling a desktop: a signed-in operator, never an API token. Null when allowed. */
+function operatorOnly(r: any): { success: false; code: string; error: string } | null {
+  if (r.apiToken) return { success: false, code: 'token_forbidden', error: 'An API token cannot open a desktop.' }
+  if (!r.session || !hasRole(r.session.role ?? 'viewer', 'operator')) return { success: false, code: 'forbidden', error: 'Remote desktop needs the operator role.' }
+  return null
 }
 
 export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): FastifyPluginAsync {
@@ -84,6 +104,44 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       return { success: true, data: r.ok ? { ok: true, at: r.fleet.at, groups: r.fleet.groups, devices: r.fleet.devices } : { ok: false, at: now, problem: r.problem } }
     })
 
+    fastify.post<{ Body: { deviceId?: unknown } }>('/desktop/open', async (req, reply) => {
+      const r = req as any
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : ''
+      const now = d.now()
+      if (!memo || now - memo.at > 5000) memo = { at: now, p: attempt() }
+      const res = await memo.p
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const dev = res.fleet.devices.find(x => x.id === deviceId)
+      if (!dev) return reply.status(404).send({ success: false, code: 'no_device', error: 'MeshCentral does not list that machine for HyperProx’s login.' })
+      if (!dev.online) return reply.status(409).send({ success: false, code: 'offline', error: `${dev.name} is offline: its MeshCentral agent is not connected.` })
+      const s = d.sessions.create({ sid: r.session.sid, email: r.session.email }, dev.id, dev.name)
+      if (!s) return reply.status(429).send({ success: false, code: 'too_many', error: 'You have the most desktops open that HyperProx allows. Close one first.' })
+      await d.audit('meshcentral.desktop.open', { ...auditBy(r.session.email), device: dev.name, deviceId: dev.id, mode: 'view' })
+      return { success: true, data: { id: s.id, device: { id: dev.id, name: dev.name, os: dev.os }, mode: s.mode } }
+    })
+
+    fastify.post<{ Params: { id: string }; Body: { mode?: unknown } }>('/desktop/:id/mode', async (req, reply) => {
+      const r = req as any
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const mode = req.body?.mode === 'control' ? 'control' : req.body?.mode === 'view' ? 'view' : null
+      if (!mode) return reply.status(400).send({ success: false, error: 'mode must be control or view.' })
+      const s = d.sessions.setMode(req.params.id, r.session.sid, mode)
+      if (!s) return reply.status(404).send({ success: false, code: 'no_session', error: 'That desktop session has ended.' })
+      await d.audit(mode === 'control' ? 'meshcentral.desktop.control' : 'meshcentral.desktop.view', { ...auditBy(r.session.email), device: s.device, deviceId: s.deviceId })
+      return { success: true, data: { mode: s.mode } }
+    })
+
+    fastify.post<{ Params: { id: string } }>('/desktop/:id/close', async (req, reply) => {
+      const r = req as any
+      if (!r.session || r.apiToken) return reply.status(403).send({ success: false, error: 'Not allowed.' })
+      const s = d.sessions.get(req.params.id, r.session.sid)
+      if (s) d.sessions.end(s.id, 'closed in the Deck')
+      return { success: true }
+    })
+
     fastify.post('/test', async (req, reply) => {
       const r = req as any
       if (r.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot do this.' })
@@ -97,3 +155,75 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
 }
 
 export const meshcentralRoutes = buildMeshcentralRoutes()
+
+/** Server -> Deck text frames on the desktop socket. Desktop data itself goes as binary, unchanged. */
+export type DesktopStatus =
+  | { t: 'status'; state: 'connecting' | 'ready' | 'closed'; mode?: 'view' | 'control'; detail?: string }
+  | { t: 'mode'; mode: 'view' | 'control'; detail?: string }
+
+/**
+ * /ws/desktop/connect?id=<session id>: the desktop of a session made by POST /desktop/open. Registered under /ws so
+ * nginx carries the upgrade; the ordinary session cookie authenticates it, and the session id must belong to the same
+ * sign-in and not have been used. What the Deck sends is filtered for the session's mode before it reaches the machine.
+ */
+export function buildMeshcentralDesktopWs(over: Partial<MeshRouteDeps> = {}): FastifyPluginAsync {
+  const d: MeshRouteDeps = { ...realDeps(), ...over }
+  return async fastify => {
+    fastify.get<{ Querystring: { id?: string } }>('/connect', { websocket: true }, async (socket, req) => {
+      const r = req as any
+      const say = (f: DesktopStatus) => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(f)) }
+      const bail = (detail: string) => { say({ t: 'status', state: 'closed', detail }); socket.close() }
+      if (operatorOnly(r)) return bail('Remote desktop needs the operator role.')
+      const s = d.sessions.claim(String(req.query.id ?? ''), r.session.sid)
+      if (!s) return bail('This desktop session has expired or was already used. Open it again.')
+      trackSocket(r.session, socket as any, 'desktop')
+      const started = d.now()
+      let relay: DesktopRelay | null = null
+      let lastInput = d.now()
+      let ended = false
+      const finish = (why: string) => {
+        if (ended) return
+        ended = true
+        clearInterval(idle)
+        try { relay?.close() } catch { /* gone */ }
+        d.sessions.end(s.id, why)
+        void d.audit('meshcentral.desktop.close', { ...auditBy(s.owner.email), device: s.device, deviceId: s.deviceId, seconds: Math.round((d.now() - started) / 1000), why })
+        bail(why === 'closed in the Deck' ? 'Closed.' : `The desktop session ended: ${why}.`)
+      }
+      s.close = why => finish(why)
+      s.onMode = mode => { lastInput = d.now(); say({ t: 'mode', mode }) }
+      // Control that sits unused falls back to view, so an open pane is not a live keyboard left on someone's machine.
+      const idle = setInterval(() => {
+        if (s.mode === 'control' && d.now() - lastInput > CONTROL_IDLE_MS) {
+          s.mode = 'view'
+          void d.audit('meshcentral.desktop.view', { ...auditBy(s.owner.email), device: s.device, deviceId: s.deviceId, why: 'idle' })
+          say({ t: 'mode', mode: 'view', detail: 'Control was released after 15 minutes without input.' })
+        }
+      }, 30_000)
+      socket.on('close', () => finish('closed in the Deck'))
+      socket.on('message', (data: Buffer, isBinary: boolean) => {
+        if (!isBinary || !relay) return
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as any)
+        if (s.mode === 'control' && hasInput(buf)) lastInput = d.now()
+        relay.send(buf, s.mode)
+      })
+      say({ t: 'status', state: 'connecting', mode: s.mode, detail: s.device })
+      let st: Record<string, string>
+      try { st = await d.settings() } catch { return finish('HyperProx is locked') }
+      const c = connection(st)
+      if ('fixes' in c) return finish('MeshCentral is not connected')
+      try {
+        relay = await d.open(c, s.deviceId, {
+          onData: data => { if (socket.readyState === socket.OPEN) socket.send(data, { binary: true } as any) },
+          onClose: why => finish(`MeshCentral ${why}`),
+        })
+      } catch (e) {
+        return finish(e instanceof DesktopError ? e.message.replace(/\.$/, '') : 'MeshCentral did not answer as expected')
+      }
+      if (ended) { relay.close(); return }
+      say({ t: 'status', state: 'ready', mode: s.mode, detail: s.device })
+    })
+  }
+}
+
+export const meshcentralDesktopWs = buildMeshcentralDesktopWs()

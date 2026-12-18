@@ -1,6 +1,8 @@
 # MeshCentral remote access: design
 
-Status: proposal. Phase 2 (connection and device list) is built on `feat/meshcentral-remote`; everything from "Desktop" on is design only and needs a spike and a security review before any code.
+Status: Phase 2 (connection and device list) and approach A (the relayed desktop, view and control, in the Deck) are built on `feat/meshcentral-desktop`; they need a security review before merging. Terminal and files are still design only.
+
+As built: the Deck's Desktop button opens a host's screen in a panel beside its terminal. A host is matched to a MeshCentral machine by a saved link, then a shared MAC address, then its name or reported hostname; two equally good candidates match nothing and the person picks. Hosts with no agent show "Not set up" with how to install one and a manual link. The browser talks only to HyperProx (`POST /api/plugins/meshcentral/desktop/open`, then `/ws/desktop/connect?id=`); the API asks MeshCentral for a fresh relay cookie per session and never stores or forwards it. Sessions start view-only and the server drops every key and mouse command until **Take control** (confirmed, audited); control falls back to view after 15 minutes without input; Ctrl-Alt-Del, touch and input lock are never relayed. Open, control, view and close are audited; at most 3 desktops per sign-in; sign-out closes them. The login needs MeshCentral rights: remote control, device details (for MAC matching), and no terminal, files, AMT, registry or software.
 
 ## What exists today
 

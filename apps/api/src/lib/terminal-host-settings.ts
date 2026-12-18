@@ -33,9 +33,12 @@ export interface HostSettings {
   viewMaxMB?: number
   /** The host's character set (PuTTY's "remote character set"). Default UTF-8. */
   charset?: Charset
+  /** The MeshCentral device whose desktop this host opens: a node id, or 'none' to turn the automatic match off. */
+  desktop?: string
 }
 
 const ID = /^[a-z0-9._-]{1,70}$/i
+const MESH_NODE = /^node\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
 
 /** Accepts what the browser sent and keeps only well-formed values. `id` is the host these belong to. */
 export function normaliseHostSettings(raw: unknown, id: string): HostSettings {
@@ -57,6 +60,7 @@ export function normaliseHostSettings(raw: unknown, id: string): HostSettings {
   const mb = Number(r.viewMaxMB)
   if (Number.isInteger(mb) && mb >= 1 && mb <= 1024 && mb !== 50) out.viewMaxMB = mb
   if (isCharset(r.charset) && r.charset !== 'UTF-8') out.charset = r.charset
+  if (r.desktop === 'none' || (typeof r.desktop === 'string' && MESH_NODE.test(r.desktop))) out.desktop = r.desktop
   return out
 }
 

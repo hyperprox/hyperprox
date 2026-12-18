@@ -602,6 +602,8 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'GET' || m === 'HEAD') {
     // Interactive shells on guests and nodes.
     if (p === '/ws/terminal' || p.startsWith('/ws/terminal/')) return 'operator'
+    // A machine's screen (MeshCentral desktop relay): as sensitive as a shell.
+    if (p === '/ws/desktop' || p.startsWith('/ws/desktop/')) return 'operator'
     // Reading a host's files is as sensitive as a shell on it.
     if (p.startsWith('/api/terminal/sftp/')) return 'operator'
     // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.

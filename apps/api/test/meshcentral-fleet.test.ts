@@ -26,7 +26,9 @@ const frame = (text: string) => {
 function fake(behaviour: 'ok' | 'http401' | 'closeNoAuth' | 'html') {
   const seen: { auth?: string; url?: string } = {}
   const srv = http.createServer((req, res) => { res.writeHead(200); res.end('<html>nope</html>') })
+  const open = new Set<import('node:stream').Duplex>()
   srv.on('upgrade', (req, socket) => {
+    open.add(socket); socket.on('close', () => open.delete(socket))
     seen.auth = String(req.headers['x-meshauth']); seen.url = req.url
     if (behaviour === 'http401') { socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n'); return }
     if (behaviour === 'html') { socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'); return }
@@ -44,10 +46,11 @@ function fake(behaviour: 'ok' | 'http401' | 'closeNoAuth' | 'html') {
         const m = JSON.parse(body.toString())
         if (m.action === 'meshes') socket.write(frame(JSON.stringify({ action: 'meshes', meshes })))
         if (m.action === 'nodes') socket.write(frame(JSON.stringify({ action: 'nodes', nodes })))
+        if (m.action === 'getnetworkinfo') socket.write(frame(JSON.stringify({ action: 'getnetworkinfo', nodeid: m.nodeid, noinfo: true })))
       }
     })
   })
-  return new Promise<{ url: string; seen: typeof seen; close: () => void }>(r => srv.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${(srv.address() as any).port}`, seen, close: () => srv.close() })))
+  return new Promise<{ url: string; seen: typeof seen; close: () => void }>(r => srv.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${(srv.address() as any).port}`, seen, close: () => { for (const x of open) x.destroy(); srv.close() } })))
 }
 
 test('parseFleet: groups, online state from the agent bit, OS family, bad rows skipped', () => {

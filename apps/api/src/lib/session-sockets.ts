@@ -13,7 +13,7 @@ import { onLock } from './vault/state'
 export interface TrackedSocket { readyState: number; close(code?: number, reason?: string): void; send(m: string): void; on(ev: 'close', fn: () => void): unknown }
 
 /** Which route opened it: the live-status feed (/ws), a terminal, the update log. */
-export type SocketKind = 'live' | 'terminal' | 'updates'
+export type SocketKind = 'live' | 'terminal' | 'updates' | 'desktop'
 interface Entry { socket: TrackedSocket; sid: string; email: string; kind: SocketKind }
 const entries = new Set<Entry>()
 

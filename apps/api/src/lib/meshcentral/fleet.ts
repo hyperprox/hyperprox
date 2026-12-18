@@ -18,7 +18,7 @@ export class FleetError extends Error {
   constructor(readonly id: Exclude<FleetProblemId, 'not-connected'>, message: string) { super(message); this.name = 'FleetError' }
 }
 
-export interface FleetConn { url: string; user: string; pass: string; insecureTLS?: boolean; timeoutMs?: number }
+export interface FleetConn { url: string; user: string; pass: string; insecureTLS?: boolean; timeoutMs?: number; skipDetails?: boolean }
 
 export type OsFamily = 'windows' | 'linux' | 'mac' | 'other'
 
@@ -34,6 +34,10 @@ export interface FleetDevice {
   groupId:  string
   /** Milliseconds since the epoch of the last agent connection, when MeshCentral says; else null. */
   lastSeen: number | null
+  /** The computer's own hostname as its agent reports it (MeshCentral's rname), when known. */
+  hostname: string | null
+  /** Network-card MAC addresses (upper case), when the login may read device details. */
+  macs:     string[]
 }
 
 export interface Fleet { at: number; groups: Array<{ id: string; name: string; total: number; online: number }>; devices: FleetDevice[] }
@@ -75,6 +79,8 @@ export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): F
         online: Number.isFinite(conn) && (conn & 1) === 1,
         group: groupName.get(groupId) ?? 'Devices', groupId,
         lastSeen: Number.isFinite(last) && last > 0 ? last : null,
+        hostname: clean((n as any).rname, 64) || null,
+        macs: [],
       })
     }
   }
@@ -88,6 +94,24 @@ export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): F
   }
   return { at: now, groups: [...byGroup.values()], devices }
 }
+
+const MAC = /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i
+
+/** The MAC addresses in a getnetworkinfo reply (netif2: { name: [{ mac }] }), upper case; the all-zero MAC skipped. */
+export function macsOf(netif2: unknown): string[] {
+  const out = new Set<string>()
+  if (netif2 && typeof netif2 === 'object') for (const list of Object.values(netif2 as Record<string, unknown>)) {
+    if (Array.isArray(list)) for (const a of list) {
+      const m = typeof (a as any)?.mac === 'string' ? (a as any).mac : ''
+      if (MAC.test(m) && m !== '00:00:00:00:00:00') out.add(m.toUpperCase())
+    }
+  }
+  return [...out]
+}
+
+/** How long to wait for device details after the list arrived; a slow or refused reply just means no MACs. */
+const DETAILS_WAIT_MS = 3000
+const DETAILS_MAX = 200
 
 const wsFrame = (text: string): Buffer => {
   const body = Buffer.from(text)
@@ -118,6 +142,7 @@ export function readFleet(c: FleetConn): Promise<Fleet> {
     const timeoutMs = c.timeoutMs ?? 20_000
     let done = false
     let meshes: unknown, nodes: unknown, gotMeshes = false, gotNodes = false
+    let fleet: Fleet | null = null, waiting = 0
     let buf = Buffer.alloc(0), frag: Buffer[] = []
     const finish = (err: FleetError | null, f?: Fleet) => {
       if (done) return
@@ -161,8 +186,20 @@ export function readFleet(c: FleetConn): Promise<Fleet> {
           socket.write(wsFrame(JSON.stringify({ action: 'nodes', responseid: 'hp-nodes' })))
         } else if (m?.action === 'meshes') { meshes = m.meshes; gotMeshes = true }
         else if (m?.action === 'nodes') { nodes = m.nodes; gotNodes = true }
-        if (gotMeshes && gotNodes) {
-          try { finish(null, parseFleet(meshes, nodes)) } catch { finish(new FleetError('protocol', 'MeshCentral sent a device list HyperProx could not read.')) }
+        else if (m?.action === 'getnetworkinfo' && fleet) {
+          const d = fleet.devices.find(x => x.id === m.nodeid)
+          if (d && !m.noinfo) d.macs = macsOf(m.netif2)
+          if (--waiting <= 0) finish(null, fleet)
+          return
+        }
+        if (gotMeshes && gotNodes && !fleet) {
+          try { fleet = parseFleet(meshes, nodes) } catch { return finish(new FleetError('protocol', 'MeshCentral sent a device list HyperProx could not read.')) }
+          // Device details (MAC addresses) for matching Deck hosts; asked for each device, waited for briefly.
+          const ask = fleet.devices.slice(0, DETAILS_MAX)
+          if (!ask.length || c.skipDetails) return finish(null, fleet)
+          waiting = ask.length
+          for (const d of ask) socket.write(wsFrame(JSON.stringify({ action: 'getnetworkinfo', nodeid: d.id })))
+          setTimeout(() => finish(null, fleet!), DETAILS_WAIT_MS)
         }
       }
       const take = () => {

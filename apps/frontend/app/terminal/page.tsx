@@ -38,6 +38,8 @@ import type { HostSettings } from '@/components/terminal/SessionDetails'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
+import { matchDesktop, type MeshDevice } from '@/lib/deck/desktop'
+import { DesktopDock, type DesktopTarget } from '@/components/terminal/DesktopDock'
 
 /** The narrowest the terminal column gets when the file panel opens beside it. */
 const TERMINAL_MIN = 520
@@ -50,6 +52,8 @@ interface TerminalHost {
   tmux?: boolean
   hint?: string
   remote?: { clusterId: string; clusterName: string; access: boolean }
+  /** Network-card MAC addresses, for finding the guest's MeshCentral desktop. */
+  macs?: string[]
 }
 
 interface RemoteCluster extends PaletteRemote {
@@ -231,6 +235,35 @@ export default function TerminalPage() {
   const [winWidth, setWinWidth] = useState(1920)
   useEffect(() => { const f = () => setWinWidth(window.innerWidth); f(); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
   const changeDockWidth = useCallback((w: number) => { setDockWidth(w); localStorage.setItem('hpx.deck.dockWidth', String(w)) }, [])
+  // MeshCentral desktops: the machines HyperProx's MeshCentral login can reach (null until read, or when MeshCentral
+  // is not connected), and the desktop open in the right-hand panel.
+  const [meshDevices, setMeshDevices] = useState<MeshDevice[] | null>(null)
+  const [desktop, setDesktop] = useState<DesktopTarget | null>(null)
+  useEffect(() => {
+    let stop = false
+    const read = () => fetch('/api/plugins/meshcentral/devices').then(r => r.json()).then(r => { if (!stop) setMeshDevices(r?.success && r.data?.ok ? r.data.devices : null) }).catch(() => {})
+    void read()
+    const t = setInterval(read, 60_000)
+    return () => { stop = true; clearInterval(t) }
+  }, [])
+  const openDesktop = useCallback(async (host: { id: string; name: string; macs?: string[] }, linkOverride?: string) => {
+    const devices = meshDevices ?? []
+    const link = linkOverride ?? (await settingsFor(host.id))?.desktop
+    setDesktop({ hostId: host.id, hostName: host.name, match: matchDesktop(host, devices, link) })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meshDevices])
+  const linkDesktop = useCallback(async (hostId: string, deviceId: string) => {
+    const cur = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`).then(r => r.json())
+    const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(cur?.success ? cur.data : {}), desktop: deviceId }),
+    }).then(r => r.json())
+    if (!res?.success) throw new Error(res?.error ?? 'The link could not be saved.')
+    delete fileSettings.current[hostId]
+    const host = allHosts.find(h => h.id === hostId)
+    if (host) void openDesktop(host, deviceId)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allHosts, openDesktop])
+
   // When the person last pressed Enter in each pane: an hpx-open they just typed opens with no prompt; anything else asks.
   const lastEnter = useRef<Record<string, number>>({})
 
@@ -348,7 +381,7 @@ export default function TerminalPage() {
     subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
       : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
     needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
-    actions: ['terminal'],
+    actions: meshDevices ? ['terminal', 'desktop'] : ['terminal'],
   })
 
   // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
@@ -356,6 +389,11 @@ export default function TerminalPage() {
   const sources: SessionSource[] = useMemo(() => {
     const pick = (f: (h: TerminalHost) => boolean) => allHosts.filter(f).map(entryOf)
     const openHost = (entry: DeckEntry, action: DeckAction) => {
+      if (action === 'desktop') {
+        const host = allHosts.find(h => h.id === entry.id)
+        if (host) void openDesktop(host)
+        return !!host
+      }
       if (action !== 'terminal') return false
       const host = allHosts.find(h => h.id === entry.id)
       if (host) openRef.current(host)
@@ -365,9 +403,19 @@ export default function TerminalPage() {
       { id: 'cluster', label: 'Proxmox cluster',  order: 0, loading, entries: pick(h => h.source === 'cluster' || h.source === 'plugin'), open: openHost },
       { id: 'manual',  label: 'Added by hand',    order: 1, loading, emptyHint: 'A router, a NAS, a VPS: add one with the plus above.', entries: pick(h => h.source === 'manual'), open: openHost },
       { id: 'remote',  label: 'Remote servers',   order: 2, entries: pick(h => h.source === 'remote'), open: openHost },
+      // Every machine MeshCentral lists, for screens that are not a Deck host (a laptop, a front-desk PC).
+      { id: 'meshcentral', label: 'MeshCentral desktops', order: 3, entries: (meshDevices ?? []).map(d => ({
+          id: `mesh:${d.id}`, sourceId: 'meshcentral', name: d.name, group: d.group, kind: 'device' as const,
+          status: d.online ? 'running' : 'stopped', address: null, port: 0, subtitle: d.os ?? undefined, actions: ['desktop' as const],
+        })),
+        open: (entry: DeckEntry) => {
+          const d = (meshDevices ?? []).find(x => `mesh:${x.id}` === entry.id)
+          if (d) setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } })
+          return !!d
+        } },
     ]
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allHosts, loading])
+  }, [allHosts, loading, meshDevices, openDesktop])
   const openRef = useRef<(h: TerminalHost) => void>(() => {})
 
   const [sessions,  setSessions]  = useState<Session[]>([])
@@ -868,6 +916,13 @@ export default function TerminalPage() {
               </div>
 
               <div className="flex flex-shrink-0 items-center gap-1">
+                {meshDevices && (
+                  <button onClick={() => (desktop?.hostId === active.host.id ? setDesktop(null) : void openDesktop(active.host))} aria-pressed={desktop?.hostId === active.host.id} aria-label="Desktop"
+                    title="Desktop: this host's screen through MeshCentral, beside the terminal" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    style={desktop?.hostId === active.host.id ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="9" rx="1" /><path d="M5.5 14h5M8 11.5V14" strokeLinecap="round" /></svg>
+                  </button>
+                )}
                 {filesFor(active.host) && (
                   <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} aria-label="Files" title="Files: browse, upload and download on this host" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
                     style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
@@ -1189,7 +1244,12 @@ export default function TerminalPage() {
       </section>
 
       {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
-      {!phone && dock && !detailsEntry && (
+      {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
+      {!phone && desktop && meshDevices && (
+        <DesktopDock target={desktop} devices={meshDevices} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+          width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} />
+      )}
+      {!phone && dock && !detailsEntry && !desktop && (
         <FileDock dock={dock} width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} onChange={setDock} onClose={() => setDock(null)} />
       )}
 
