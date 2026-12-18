@@ -8,13 +8,19 @@
 # PVE_NODE, PVE_STORAGE (rootdir storage), PVE_TEMPLATE (e.g. "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"),
 # PVE_BRIDGE (default vmbr0), PVE_POOL (resource pool the token is confined to), PVE_VMID_BASE (first free ID of a
 # reserved range). Optional: HYPERPROX_INSTALL_URL, HYPERPROX_REPO_URL.
+# Optional: CI_CT_NAME (hostname, default hpx-ci-install; the sweep only removes containers with this name),
+# CI_VMID_OFFSET (added to PVE_VMID_BASE, so two jobs never share an ID), FRESH_INSTALL_CHECK (a script run instead of
+# the installer as `bash <script> <ip> <ssh-key>`; scripts/ci-crowdsec-install.sh uses it).
 # The runner needs curl, jq and ssh. The container uses DHCP; the runner must be able to reach it on ssh and http.
 set -euo pipefail
 
 : "${PVE_API_URL:?}" "${PVE_TOKEN_ID:?}" "${PVE_TOKEN_SECRET:?}" "${PVE_NODE:?}" "${PVE_STORAGE:?}" "${PVE_TEMPLATE:?}" "${PVE_POOL:?}" "${PVE_VMID_BASE:?}"
 BRIDGE="${PVE_BRIDGE:-vmbr0}"
 [[ "$PVE_VMID_BASE" =~ ^[0-9]+$ ]] || { echo "PVE_VMID_BASE must be a number; refusing" >&2; exit 1; }
-VMID="${PVE_VMID_BASE}"
+[[ "${CI_VMID_OFFSET:-0}" =~ ^[0-9]+$ ]] || { echo "CI_VMID_OFFSET must be a number; refusing" >&2; exit 1; }
+VMID="$(( PVE_VMID_BASE + ${CI_VMID_OFFSET:-0} ))"
+CT_NAME="${CI_CT_NAME:-hpx-ci-install}"
+[[ "$CT_NAME" =~ ^hpx-ci-[a-z0-9-]{1,40}$ ]] || { echo "CI_CT_NAME must start with hpx-ci-; refusing" >&2; exit 1; }
 INSTALL_URL="${HYPERPROX_INSTALL_URL:-https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh}"
 API="${PVE_API_URL%/}/api2/json/nodes/${PVE_NODE}"
 KEY_DIR="$(mktemp -d)"
@@ -63,11 +69,11 @@ cleanup_recorded() { # [UNIQ]
   if [[ "$d" == *"${MARK}"* && "$d" == *"uniq=${1:-$u} "* ]]; then destroy_ct "$id" && rm -f "$STATE"; fi
 }
 
-# Destroy leftovers of earlier runs: in the CI pool, named hpx-ci-install, marked, and older than STALE_AFTER.
+# Destroy leftovers of earlier runs: in the CI pool, named CT_NAME, marked, and older than STALE_AFTER.
 sweep_stale() {
   local now id d c; now="$(date +%s)"
   for id in $(api "${API%/nodes/*}/pools/${PVE_POOL}" 2>/dev/null | jq -r '.data.members[]?|select(.type=="lxc")|.vmid'); do
-    [[ "$(host_of "$id")" == hpx-ci-install ]] || continue
+    [[ "$(host_of "$id")" == "$CT_NAME" ]] || continue
     d="$(desc_of "$id")"
     [[ "$d" == *"${MARK}"* ]] || continue
     c="$(sed -n 's/.*created=\([0-9][0-9]*\).*/\1/p' <<<"$d" | head -1)"
@@ -99,7 +105,7 @@ PUB="$(cat "${KEY_DIR}/k.pub")"
 echo "creating container ${VMID}"
 echo "${VMID} ${UNIQ}" >"$STATE"; CREATED=1
 r="$(api -X POST "${API}/lxc" \
-  --data-urlencode "vmid=${VMID}" --data-urlencode "hostname=hpx-ci-install" \
+  --data-urlencode "vmid=${VMID}" --data-urlencode "hostname=${CT_NAME}" \
   --data-urlencode "ostemplate=${PVE_TEMPLATE}" --data-urlencode "storage=${PVE_STORAGE}" \
   --data-urlencode "rootfs=${PVE_STORAGE}:16" --data-urlencode "cores=4" --data-urlencode "memory=6144" --data-urlencode "swap=512" \
   --data-urlencode "net0=name=eth0,bridge=${BRIDGE},ip=dhcp" \
@@ -117,6 +123,12 @@ done
 [[ -n "$IP" ]] || { echo "no address" >&2; exit 1; }
 SSH=(ssh -i "${KEY_DIR}/k" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o LogLevel=ERROR "root@${IP}")
 for _ in $(seq 1 30); do "${SSH[@]}" true 2>/dev/null && break; sleep 3; done
+
+if [[ -n "${FRESH_INSTALL_CHECK:-}" ]]; then
+  echo "running ${FRESH_INSTALL_CHECK} against ${IP}"
+  bash "$FRESH_INSTALL_CHECK" "$IP" "${KEY_DIR}/k" </dev/null
+  exit 0
+fi
 
 echo "running the installer on ${IP}"
 "${SSH[@]}" "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null && \

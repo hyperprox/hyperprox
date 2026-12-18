@@ -140,6 +140,12 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
 
 /** The signing key CrowdSec's package repository is checked against (the primary key's fingerprint). */
 export const REPO_KEY_FPR = '6A89E3C2303A901A889971D3376ED5326E93CD0C'
+export const REPO_URL = 'https://packagecloud.io/crowdsec/crowdsec'
+/**
+ * The suite used when CrowdSec publishes none for the container's own release yet: the newest one it has for that
+ * distribution. Checked 2026-12: debian has bookworm (no trixie), ubuntu has jammy and noble.
+ */
+export const REPO_FALLBACK_SUITE: Readonly<Record<'debian' | 'ubuntu', string>> = { debian: 'bookworm', ubuntu: 'noble' }
 const CREDS = '/root/.hyperprox-lapi.yaml'
 const NFT_MARK = '# hyperprox-lapi-rule'
 
@@ -166,6 +172,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'set -u',
     'export LC_ALL=C DEBIAN_FRONTEND=noninteractive',
     'BK=/root/crowdsec-backup-$(date +%Y%m%d%H%M%S)',
+    'LOG=/dev/null',
     'MADE=""',
     'made() { MADE="$MADE $1"; }',
     'restore() {',
@@ -181,27 +188,42 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     '  nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1',
     '  systemctl restart crowdsec >/dev/null 2>&1',
     '}',
-    'fail() { echo "CSX1 failed $1"; restore; echo "CSX1 backup $BK"; exit 3; }',
+    // What apt, curl and cscli said goes to $LOG, and a failure prints its last lines, so the page shows the real error
+    // (for example "does not have a Release file"), not only the step name. Printable ASCII only, each line cut short.
+    'fail() { echo "CSX1 failed $1"; [ -s "$LOG" ] && tail -n 4 "$LOG" | tr -cd "\\040-\\176\\n" | cut -c1-200 | sed "s/^/CSX1 detail /"; restore; echo "CSX1 backup $BK"; exit 3; }',
     'step() { echo "CSX1 step $1"; }',
     'mkdir -p "$BK" || { echo "CSX1 failed backup"; exit 3; }',
+    'LOG="$BK/install.log"',
     'cp -a /etc/nginx "$BK/nginx" || { echo "CSX1 failed backup"; exit 3; }',
     '[ -f /etc/nftables.conf ] && cp -p /etc/nftables.conf "$BK/nftables.conf"',
     'step repository',
-    'apt-get update -qq >/dev/null 2>&1 || fail "apt update"',
-    'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >/dev/null 2>&1 || fail "prerequisites"',
+    'apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"',
+    'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >>"$LOG" 2>&1 || fail "prerequisites"',
     '. /etc/os-release',
     'mkdir -p /etc/apt/keyrings',
     'T=$(mktemp -d) || fail "temp dir"',
-    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" || fail "download key"',
+    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" 2>>"$LOG" || fail "download key"',
     'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
     `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
     'cp "$T/key.gpg" /etc/apt/keyrings/crowdsec.gpg && rm -rf "$T"',
-    'echo "deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/${ID} ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/crowdsec.list',
-    'apt-get update -qq >/dev/null 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
+    // CrowdSec's repository has a suite per release, and a new release comes later (Debian 13 "trixie" has none yet:
+    // its Release file is a 404, which is why apt update failed). Use the release's own suite when it exists, else the
+    // newest one CrowdSec publishes for that distribution (REPO_FALLBACK_SUITE): its packages are static Go builds that
+    // run on the newer release, and the signature is still checked against the same fixed key.
+    'SUITE="${VERSION_CODENAME:-}"',
+    `R="${REPO_URL}/\${ID}"`,
+    'if [ -z "$SUITE" ] || ! curl -fsSL -o /dev/null "$R/dists/$SUITE/InRelease" 2>>"$LOG"; then',
+    `  case "\${ID}" in ${Object.entries(REPO_FALLBACK_SUITE).map(([d, f]) => `${d}) FB=${f} ;;`).join(' ')} *) FB="" ;; esac`,
+    '  [ -n "$FB" ] && [ "$FB" != "$SUITE" ] || fail "no CrowdSec packages for ${ID} ${SUITE:-unknown}"',
+    '  echo "CSX1 suite ${SUITE:-none} $FB"',
+    '  SUITE=$FB',
+    'fi',
+    'echo "deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] $R $SUITE main" > /etc/apt/sources.list.d/crowdsec.list',
+    'apt-get update -qq >>"$LOG" 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
     'step engine',
-    'apt-get install -y -qq crowdsec >/dev/null 2>&1 || fail "install crowdsec"',
+    'apt-get install -y -qq crowdsec >>"$LOG" 2>&1 || fail "install crowdsec"',
     'step collections',
-    `cscli collections install ${COLLECTIONS.join(' ')} >/dev/null 2>&1 || fail "collections"`,
+    `cscli collections install ${COLLECTIONS.join(' ')} >>"$LOG" 2>&1 || fail "collections"`,
     'step logs',
     'mkdir -p "$BK/acquis.d" && cp -a /etc/crowdsec/acquis.d/. "$BK/acquis.d/"',
     'cp -p /etc/crowdsec/config.yaml "$BK/config.yaml"',
@@ -209,8 +231,8 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     "printf 'filenames:\\n  - /var/log/nginx/access.log\\n  - /var/log/nginx/error.log\\nlabels:\\n  type: nginx\\nsource: file\\n' > /etc/crowdsec/acquis.d/setup.nginx.yaml",
     "printf 'source: appsec\\nlisten_addr: 127.0.0.1:7422\\nappsec_configs:\\n  - crowdsecurity/virtual-patching\\nlabels:\\n  type: appsec\\n' > /etc/crowdsec/acquis.d/appsec.yaml",
     'step allowlist',
-    `cscli allowlists create ${ALLOWLIST} -d "Home network, Tailscale, loopback (HyperProx)" >/dev/null 2>&1 || fail "allowlist"`,
-    `cscli allowlists add ${ALLOWLIST} ${ALLOW_RANGES.join(' ')} -d "never block" >/dev/null 2>&1 || fail "allowlist entries"`,
+    `cscli allowlists create ${ALLOWLIST} -d "Home network, Tailscale, loopback (HyperProx)" >>"$LOG" 2>&1 || fail "allowlist"`,
+    `cscli allowlists add ${ALLOWLIST} ${ALLOW_RANGES.join(' ')} -d "never block" >>"$LOG" 2>&1 || fail "allowlist entries"`,
   ]
   if (p.addRealIp) {
     out.push('step realip',
@@ -221,7 +243,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
   }
   out.push(
     'step bouncer',
-    'apt-get install -y -qq crowdsec-nginx-bouncer >/dev/null 2>&1 || fail "install bouncer"',
+    'apt-get install -y -qq crowdsec-nginx-bouncer >>"$LOG" 2>&1 || fail "install bouncer"',
     'cp -p /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf "$BK/"',
     "sed -i 's|^APPSEC_URL=.*|APPSEC_URL=http://127.0.0.1:7422|; s|^RET_CODE=.*|RET_CODE=403|' /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf",
     'nginx -t >/dev/null 2>&1 || fail "nginx test after bouncer"',
@@ -230,7 +252,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     `[ -e ${nftFile} ] && fail "exists firewall rule file"`,
     `made ${nftFile}`,
     `printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
-    `command -v nft >/dev/null 2>&1 || apt-get install -y -qq nftables >/dev/null 2>&1`,
+    `command -v nft >/dev/null 2>&1 || apt-get install -y -qq nftables >>"$LOG" 2>&1`,
     `nft -f ${nftFile} || fail "firewall rule"`,
     '[ -f /etc/nftables.conf ] || { made /etc/nftables.conf; printf "#!/usr/sbin/nft -f\\nflush ruleset\\n" > /etc/nftables.conf; }',
     `grep -q "nftables-crowdsec-lapi" /etc/nftables.conf || echo 'include "${nftFile}"' >> /etc/nftables.conf`,
@@ -275,10 +297,17 @@ export function reconnectScript(p: { hyperproxAddress: string }): string {
 export function cleanupScript(): string { return ['set -u', `rm -f ${CREDS}`, `if [ -e ${CREDS} ]; then echo "CSX1 cleanupfailed"; else echo "CSX1 cleaned"; fi`].join('\n') }
 export const parseCleanup = (out: string) => /^CSX1 cleaned$/m.test(out)
 
-export interface InstallResult { ok: boolean; step: string | null; backup: string | null; login: string | null; password: string | null; message: string }
+export interface InstallResult {
+  ok: boolean; step: string | null; backup: string | null; login: string | null; password: string | null; message: string
+  /** The last lines apt, curl or cscli printed before a failure (printable text only). */
+  detail: string[]
+  /** Set when the release had no suite of its own: [the release's codename, the suite used instead]. */
+  suite: [string, string] | null
+}
 
 export function parseInstall(out: string, code: number | null): InstallResult {
   let step: string | null = null, backup: string | null = null, login: string | null = null, password: string | null = null, failed: string | null = null, ok = false
+  const detail: string[] = []; let suite: [string, string] | null = null
   for (const raw of out.split('\n')) {
     const l = raw.replace(/\r$/, '')
     let m: RegExpExecArray | null
@@ -287,18 +316,22 @@ export function parseInstall(out: string, code: number | null): InstallResult {
     else if ((m = /^CSX1 login ([A-Za-z0-9._-]{1,64})$/.exec(l))) login = m[1]
     else if ((m = /^CSX1 password ([A-Za-z0-9._~+=-]{8,200})$/.exec(l))) password = m[1]
     else if ((m = /^CSX1 failed ([A-Za-z0-9 ._-]{1,60})$/.exec(l))) failed = m[1]
+    else if ((m = /^CSX1 detail (.{1,200})$/.exec(l)) && detail.length < 4) { const d = m[1].replace(/[^\x20-\x7e]/g, '').trim(); if (d) detail.push(d) }
+    else if ((m = /^CSX1 suite ([a-z0-9]{1,20}) ([a-z0-9]{1,20})$/.exec(l))) suite = [m[1], m[2]]
     else if (l === 'CSX1 ok') ok = true
   }
-  if (ok && login && password) return { ok: true, step, backup, login, password, message: 'CrowdSec is installed and running. nginx passed its test and was reloaded.' }
-  if (failed) return { ok: false, step, backup, login: null, password: null, message: `Stopped at "${failed}"${step ? ` (step: ${step})` : ''}. Every file it had changed was put back and nginx was left as it was. The packages stay installed: restore the container snapshot to remove them too${backup ? `, or see ${backup}` : ''}.` }
-  return { ok: false, step, backup, login: null, password: null, message: `The install did not report back (exit ${code ?? 'unknown'}).` }
+  const said = detail.length ? ` It said: ${detail.join(' / ')}` : ''
+  const via = suite ? ` CrowdSec has no packages for ${suite[0]} yet, so its ${suite[1]} packages were used.` : ''
+  if (ok && login && password) return { ok: true, step, backup, login, password, message: `CrowdSec is installed and running. nginx passed its test and was reloaded.${via}`, detail, suite }
+  if (failed) return { ok: false, step, backup, login: null, password: null, detail, suite, message: `Stopped at "${failed}"${step ? ` (step: ${step})` : ''}.${said}${said && !/[.!?]$/.test(said) ? '.' : ''} Every file it had changed was put back and nginx was left as it was. The packages stay installed: restore the container snapshot to remove them too${backup ? `, or see ${backup}` : ''}.` }
+  return { ok: false, step, backup, login: null, password: null, detail, suite, message: `The install did not report back (exit ${code ?? 'unknown'}).` }
 }
 
 /** Allow-list one address in the container, and show it is there. */
 export function allowlistScript(ip: string): string {
   if (!isIPv4(ip) && !/^[0-9a-f:]+$/i.test(ip)) throw new Error('Refused: not an address.')
   return ['set -u', 'export LC_ALL=C',
-    `cscli allowlists add ${ALLOWLIST} ${shq(ip)} -d "added in HyperProx" >/dev/null 2>&1 || true`,
+    `cscli allowlists add ${ALLOWLIST} ${shq(ip)} -d "added in HyperProx" >>"$LOG" 2>&1 || true`,
     `if cscli allowlists check ${shq(ip)} 2>&1 | grep -q " is allowlisted by "; then echo "CSX1 allowed"; else echo "CSX1 notallowed"; fi`].join('\n')
 }
 export const parseAllowlist = (out: string) => /^CSX1 allowed$/m.test(out)

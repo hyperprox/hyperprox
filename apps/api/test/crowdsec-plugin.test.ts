@@ -6,7 +6,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { makeClient } from "../src/lib/crowdsec/client"
 import { alertHost, hostStats, parseHosts, CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, parseSiteLabels, deriveSites, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
-import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
+import { spawnSync } from 'node:child_process'
+import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_FALLBACK_SUITE, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 import { tokenForbidden } from "../src/lib/api-tokens"
 import { describeAction } from "../src/lib/confirm-text"
@@ -168,6 +169,46 @@ test("install result: success needs the login; a failure names the step and the 
   assert.equal(parseInstall('', 255).ok, false)
   assert.equal(parseAllowlist('CSX1 allowed\n'), true); assert.equal(parseAllowlist('CSX1 notallowed'), false)
   assert.throws(() => allowlistScript("1.2.3.4'; reboot; '"), /not an address/)
+})
+
+// ── repository suite: a release CrowdSec has not published yet (Debian 13 "trixie") ──────────────────────────────────
+// The real failure (2026-12): packagecloud has no trixie suite, `apt-get update` said "does not have a Release file" and
+// the page showed only "Stopped at repository". The repository lines of the real script are run in bash with curl faked.
+test("install script: a release with no CrowdSec suite falls back to the newest one for that distribution; one with its own keeps it", () => {
+  const s = installScript({ addRealIp: null, hyperproxAddress: '192.0.2.51' })
+  const from = s.indexOf('SUITE="${VERSION_CODENAME:-}"'), to = s.indexOf('> /etc/apt/sources.list.d/crowdsec.list', from)
+  assert.ok(from > 0 && to > from, 'the suite choice is in the script')
+  const block = s.slice(from, s.lastIndexOf('\n', s.indexOf('echo "deb [', from)))
+  const run = (id: string, codename: string, published: string[]) => {
+    const fake = `curl() { for a in "$@"; do case "$a" in */dists/*/InRelease) s=\${a%/InRelease}; s=\${s##*/}; for p in ${published.join(' ')}; do [ "$p" = "$s" ] && return 0; done; return 22;; esac; done; return 0; }`
+    const script = ['LOG=/dev/null', 'fail() { echo "FAILED $1"; exit 3; }', fake, `ID=${id}`, `VERSION_CODENAME=${codename}`, block, 'echo "SUITE $SUITE R $R"'].join('\n')
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8' }).stdout
+  }
+  assert.match(run('debian', 'trixie', ['bullseye', 'bookworm']), /CSX1 suite trixie bookworm\nSUITE bookworm R https:\/\/packagecloud\.io\/crowdsec\/crowdsec\/debian$/m)
+  assert.match(run('debian', 'bookworm', ['bookworm']), /^SUITE bookworm /m)
+  assert.doesNotMatch(run('debian', 'bookworm', ['bookworm']), /CSX1 suite/)
+  assert.match(run('ubuntu', 'jammy', ['jammy', 'noble']), /^SUITE jammy R https:\/\/packagecloud\.io\/crowdsec\/crowdsec\/ubuntu$/m)
+  assert.match(run('ubuntu', 'plucky', ['jammy', 'noble']), /CSX1 suite plucky noble/)
+  assert.match(run('debian', 'bookworm', []), /FAILED no CrowdSec packages for debian bookworm/, 'the fallback itself missing is a clear failure, not a loop')
+  assert.match(run('linuxmint', 'xia', []), /FAILED no CrowdSec packages for linuxmint xia/)
+  assert.equal(REPO_FALLBACK_SUITE.debian, 'bookworm'); assert.equal(REPO_FALLBACK_SUITE.ubuntu, 'noble')
+})
+
+test("install result: a failure carries what apt said, so the page shows the real error, not only the step", () => {
+  const bad = parseInstall(['CSX1 step repository', 'CSX1 failed repository',
+    "CSX1 detail E: The repository 'https://packagecloud.io/crowdsec/crowdsec/debian trixie Release' does not have a Release file.",
+    'CSX1 backup /root/crowdsec-backup-20261218012610'].join('\n'), 3)
+  assert.equal(bad.ok, false); assert.equal(bad.step, 'repository')
+  assert.match(bad.message, /Stopped at "repository" \(step: repository\)\. It said: E: The repository .* does not have a Release file\. Every file/)
+  assert.deepEqual(bad.detail.length, 1)
+  const many = parseInstall(['CSX1 failed install crowdsec', ...Array.from({ length: 9 }, (_, i) => `CSX1 detail line ${i}\u0007`)].join('\n'), 3)
+  assert.equal(many.detail.length, 4, 'at most four lines'); assert.ok(many.detail.every(d => /^line \d$/.test(d)), 'control characters are dropped')
+  const ok = parseInstall(['CSX1 suite trixie bookworm', 'CSX1 login hyperprox', 'CSX1 password abcDEF123456xyz', 'CSX1 ok'].join('\n'), 0)
+  assert.equal(ok.ok, true); assert.deepEqual(ok.suite, ['trixie', 'bookworm']); assert.match(ok.message, /no packages for trixie yet, so its bookworm packages were used/)
+  const s = installScript({ addRealIp: null, hyperproxAddress: '192.0.2.51' })
+  assert.match(s, /apt-get update -qq >>"\$LOG" 2>&1 \|\| \{ rm -f \/etc\/apt\/sources\.list\.d\/crowdsec\.list; fail "repository"; \}/)
+  assert.match(s, /fail\(\) \{ echo "CSX1 failed \$1"; \[ -s "\$LOG" \] && tail -n 4 "\$LOG"/)
+  assert.doesNotMatch(s, /cscli machines add[^\n]*\$LOG/, 'the login is never written to the log')
 })
 
 // ── plug-in, card, rules ─────────────────────────────────────────────────────
