@@ -6,7 +6,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { makeClient } from "../src/lib/crowdsec/client"
 import { alertHost, hostStats, parseHosts, CrowdsecRefusal, countryName, goSeconds, isLocalAddress, parseAction, parseSiteLabels, deriveSites, readOverview, resetBlocklistCache, runAction, scenarioLabel, type LapiClient } from "../src/lib/crowdsec/service"
-import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_KEY_FPR, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, type Inspection } from "../src/lib/crowdsec/install"
+import { spawnSync } from 'node:child_process'
+import { allowlistScript, cleanupScript, parseCleanup, reconnectScript, REPO_FALLBACK_SUITE, REPO_KEY_FPR, KEYRING, inspectScript, installScript, parseAllowlist, parseInspect, parseInstall, planInstall, proxyFromPeers, type Inspection } from "../src/lib/crowdsec/install"
+import { proxyAddressOf, proxyFromList, siteNames, type ProxyListEntry } from "../src/lib/crowdsec/proxy-detect"
+import { mkdtempSync, writeFileSync, statSync, readFileSync as readFile, existsSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 import { tokenForbidden } from "../src/lib/api-tokens"
 import { describeAction } from "../src/lib/confirm-text"
@@ -127,7 +132,7 @@ test("allow-list needs the container; with it, it is audited, applied and the bl
 })
 
 // ── the install ──────────────────────────────────────────────────────────────
-const good: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['192.0.2.30'], realIpHeader: true, crowdsec: false, apt: true, ip: '192.0.2.38', ours: false }
+const good: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['192.0.2.30'], realIpHeader: true, crowdsec: false, apt: true, ip: '192.0.2.38', ours: false, peers: [] }
 
 test("inspection: parsed field by field; a script that did not finish is an error", () => {
   const out = ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 realip 192.0.2.30', 'CSX1 realipheader yes', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip 192.0.2.38', 'CSX1 evil $(reboot)', 'CSX1 end'].join('\n')
@@ -168,6 +173,47 @@ test("install result: success needs the login; a failure names the step and the 
   assert.equal(parseInstall('', 255).ok, false)
   assert.equal(parseAllowlist('CSX1 allowed\n'), true); assert.equal(parseAllowlist('CSX1 notallowed'), false)
   assert.throws(() => allowlistScript("1.2.3.4'; reboot; '"), /not an address/)
+})
+
+// ── repository suite: a release CrowdSec has not published yet (Debian 13 "trixie") ──────────────────────────────────
+// The real failure (2026-12): packagecloud has no trixie suite, `apt-get update` said "does not have a Release file" and
+// the page showed only "Stopped at repository". The repository lines of the real script are run in bash with curl faked.
+test("install script: a release with no CrowdSec suite falls back to the newest one for that distribution; one with its own keeps it", () => {
+  const s = installScript({ addRealIp: null, hyperproxAddress: '192.0.2.51' })
+  const from = s.indexOf('SUITE="${VERSION_CODENAME:-}"'), to = s.indexOf('/etc/apt/sources.list.d/crowdsec.list', from)
+  assert.ok(from > 0 && to > from, 'the suite choice is in the script')
+  const block = s.slice(from, s.lastIndexOf('\n', s.indexOf('echo "deb [', from)))
+  const run = (id: string, codename: string, published: string[]) => {
+    // curl is asked for the status code (-w %{http_code}); a suite CrowdSec has not published answers 404.
+    const fake = `curl() { for a in "$@"; do case "$a" in */dists/*/InRelease) s=\${a%/InRelease}; s=\${s##*/}; for p in ${published.join(' ')}; do [ "$p" = "$s" ] && { printf 200; return 0; }; done; printf 404; return 0;; esac; done; return 0; }`
+    const script = ['LOG=/dev/null', 'fail() { echo "FAILED $1"; exit 3; }', fake, `ID=${id}`, `VERSION_CODENAME=${codename}`, block, 'echo "SUITE $SUITE R $R"'].join('\n')
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8' }).stdout
+  }
+  assert.match(run('debian', 'trixie', ['bullseye', 'bookworm']), /CSX1 suite trixie bookworm\nSUITE bookworm R https:\/\/packagecloud\.io\/crowdsec\/crowdsec\/debian$/m)
+  assert.match(run('debian', 'bookworm', ['bookworm']), /^SUITE bookworm /m)
+  assert.doesNotMatch(run('debian', 'bookworm', ['bookworm']), /CSX1 suite/)
+  assert.match(run('ubuntu', 'jammy', ['jammy', 'noble']), /^SUITE jammy R https:\/\/packagecloud\.io\/crowdsec\/crowdsec\/ubuntu$/m)
+  assert.match(run('ubuntu', 'plucky', ['jammy', 'noble']), /CSX1 suite plucky noble/)
+  assert.match(run('debian', 'bookworm', []), /FAILED no CrowdSec packages for debian bookworm/, 'the fallback itself missing is a clear failure, not a loop')
+  assert.match(run('linuxmint', 'xia', []), /FAILED no CrowdSec packages for linuxmint xia/)
+  assert.equal(REPO_FALLBACK_SUITE.debian, 'bookworm'); assert.equal(REPO_FALLBACK_SUITE.ubuntu, 'noble')
+})
+
+test("install result: a failure carries what apt said, so the page shows the real error, not only the step", () => {
+  const bad = parseInstall(['CSX1 step repository', 'CSX1 failed repository',
+    "CSX1 detail E: The repository 'https://packagecloud.io/crowdsec/crowdsec/debian trixie Release' does not have a Release file.",
+    'CSX1 backup /root/crowdsec-backup-20261218012610'].join('\n'), 3)
+  assert.equal(bad.ok, false); assert.equal(bad.step, 'repository')
+  assert.match(bad.message, /Stopped at "repository" \(step: repository\)\. It said: E: The repository .* does not have a Release file\. Every file/)
+  assert.deepEqual(bad.detail.length, 1)
+  const many = parseInstall(['CSX1 failed install crowdsec', ...Array.from({ length: 9 }, (_, i) => `CSX1 detail line ${i}\u0007`)].join('\n'), 3)
+  assert.equal(many.detail.length, 4, 'at most four lines'); assert.ok(many.detail.every(d => /^line \d$/.test(d)), 'control characters are dropped')
+  const ok = parseInstall(['CSX1 suite trixie bookworm', 'CSX1 login hyperprox', 'CSX1 password abcDEF123456xyz', 'CSX1 ok'].join('\n'), 0)
+  assert.equal(ok.ok, true); assert.deepEqual(ok.suite, ['trixie', 'bookworm']); assert.match(ok.message, /no packages for trixie yet, so its bookworm packages were used/)
+  const s = installScript({ addRealIp: null, hyperproxAddress: '192.0.2.51' })
+  assert.match(s, /apt-get update -qq >>"\$LOG" 2>&1 \|\| \{ rm -f \/etc\/apt\/sources\.list\.d\/crowdsec\.list; fail "repository"; \}/)
+  assert.match(s, /fail\(\) \{ echo "CSX1 failed \$1"; \[ -s "\$LOG" \] && tail -n 4 "\$LOG"/)
+  assert.doesNotMatch(s, /cscli machines add[^\n]*\$LOG/, 'the login is never written to the log')
 })
 
 // ── plug-in, card, rules ─────────────────────────────────────────────────────
@@ -524,4 +570,130 @@ test("liveNodeOf: the node the container is on now wins over the recorded one", 
   assert.equal(liveNodeOf(res, 426, "nodea"), "nodeb")
   assert.equal(liveNodeOf(res, 500, "nodea"), "nodea")
   assert.equal(liveNodeOf(null, 426, "nodea"), "nodea")
+})
+
+// ── 2026-12-18: the keyring apt could not read, and the proxy HyperProx finds by itself ─────────────────────────────
+// HyperProx runs with umask 077; the install shell inherited it and wrote the keyring 0600. apt checks signatures as
+// _apt, could not read it, and called CrowdSec's repository "not signed". The real key and list lines run here in bash,
+// under umask 077, with a stale 0600 keyring from an earlier run; only the paths are moved into a temp folder.
+test("keyring: written 0644 under HyperProx's umask 077, a stale 0600 one is repaired, the list too", () => {
+  const s = installScript({ addRealIp: null, hyperproxAddress: '10.20.0.51' })
+  assert.ok(s.indexOf('umask 022') > 0 && s.indexOf('umask 022') < s.indexOf('mkdir -p "$BK"'), 'umask before anything is written')
+  assert.ok(s.indexOf(`[ -f ${KEYRING} ] && chmod 0644 ${KEYRING}`) < s.indexOf('apt-get update'), 'a stale keyring is repaired before the first apt update')
+  assert.match(s, /install -m 0644 "\$T\/key\.gpg" \/etc\/apt\/keyrings\/crowdsec\.gpg/); assert.match(s, /install -m 0644 "\$T\/crowdsec\.list" \/etc\/apt\/sources\.list\.d\/crowdsec\.list/)
+  assert.doesNotMatch(s, /cp "\$T\/key\.gpg"/); assert.doesNotMatch(s, /> \/etc\/apt\/sources\.list\.d\/crowdsec\.list/)
+  assert.doesNotMatch(s, /InRelease" 2>>"\$LOG"/, 'the suite probe\'s 404 is never written to the log the page shows')
+  const d = mkdtempSync(join(tmpdir(), 'hpx-cs-')), apt = join(d, 'apt')
+  const lines = s.split('\n'), head = lines.slice(0, lines.indexOf('umask 022') + 1)
+  const body = s.slice(s.indexOf('step repository'), s.indexOf('apt-get update -qq >>"$LOG" 2>&1 || { rm -f'))
+    .replace('apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"', ':').replace(/apt-get install[^\n]*/, ':').replace('. /etc/os-release', 'ID=debian VERSION_CODENAME=trixie')
+    .split('/etc/apt').join(apt)
+  const fakes = [`LOG=${d}/log`, 'fail() { echo "FAILED $1"; exit 3; }', 'step() { :; }',
+    'curl() { o=""; w=""; while [ $# -gt 0 ]; do case "$1" in -o) o=$2; shift;; -w) w=1;; esac; shift; done; if [ -n "$w" ]; then printf 404; return 0; fi; echo key > "$o"; }',
+    `gpg() { case "$*" in *--dearmor*) cat;; *) echo "fpr:::::::::${REPO_KEY_FPR}:";; esac; }`]
+  const script = ['umask 077', `mkdir -p ${apt}/keyrings ${apt}/sources.list.d`, `printf stale > ${apt}/keyrings/crowdsec.gpg`, `chmod 600 ${apt}/keyrings/crowdsec.gpg`,
+    ...head, ...fakes, body, 'echo DONE'].join('\n')
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
+  assert.match(r.stdout, /DONE/, r.stdout + r.stderr)
+  assert.equal(statSync(join(apt, 'keyrings/crowdsec.gpg')).mode & 0o777, 0o644)
+  assert.equal(statSync(join(apt, 'sources.list.d/crowdsec.list')).mode & 0o777, 0o644)
+  assert.equal(readFile(join(apt, 'keyrings/crowdsec.gpg'), 'utf8'), 'key\n', 'the stale keyring was replaced')
+  assert.match(readFile(join(apt, 'sources.list.d/crowdsec.list'), 'utf8'), /^deb \[signed-by=\S*\/keyrings\/crowdsec\.gpg\] https:\/\/packagecloud\.io\/crowdsec\/crowdsec\/debian bookworm main$/m)
+  assert.ok(!existsSync(`${d}/log`) || !/404/.test(readFile(`${d}/log`, 'utf8')), 'no 404 in the log')
+})
+
+test("allow-list script runs under set -u (it used to write to an unset $LOG and stop)", () => {
+  assert.doesNotMatch(allowlistScript('203.0.113.5'), /\$LOG/)
+})
+
+test("inspection: the commonest client addresses in nginx's access logs, read by the real script", () => {
+  const d = mkdtempSync(join(tmpdir(), 'hpx-cs-'))
+  const log = join(d, 'site.log')
+  const row = (ip: string) => `${ip} - - [18/Dec/2026:01:00:00 +0000] "GET / HTTP/1.1" 200 12 "-" "x"`
+  writeFileSync(log, [...Array(7).fill(row('10.20.0.30')), ...Array(2).fill(row('203.0.113.9')), row('127.0.0.1'), 'garbage line'].join('\n') + '\n')
+  const fake = `nginx() { echo "  access_log ${log} combined;"; }`
+  const r = spawnSync('bash', ['-c', `${fake}\n${inspectScript()}`], { encoding: 'utf8' })
+  const seen = parseInspect(r.stdout)
+  assert.deepEqual(seen.peers[0], { ip: '10.20.0.30', count: 7 }, r.stdout)
+  assert.ok(seen.peers.some(p => p.ip === '203.0.113.9'))
+  assert.deepEqual(parseInspect('CSX1 peer 5 10.20.0.30\nCSX1 peer 9 $(reboot)\nCSX1 peer 1 999.1.1.1\nCSX1 end').peers, [{ ip: '10.20.0.30', count: 5 }])
+})
+
+test("proxy from the access log: the busiest private peer, never loopback, the container itself or a public address", () => {
+  assert.deepEqual(proxyFromPeers({ ip: '10.20.0.38', peers: [{ ip: '127.0.0.1', count: 90 }, { ip: '10.20.0.38', count: 50 }, { ip: '10.20.0.30', count: 40 }] }), { address: '10.20.0.30', source: 'access-log', detail: "nginx's access log: most requests come from 10.20.0.30" })
+  assert.equal(proxyFromPeers({ ip: '10.20.0.38', peers: [{ ip: '203.0.113.9', count: 90 }, { ip: '10.20.0.30', count: 3 }] }), null, 'visitors arrive directly: nothing is guessed')
+  assert.equal(proxyFromPeers({ ip: null, peers: [] }), null)
+})
+
+const LIST: ProxyListEntry[] = [
+  { domains: ['*.example.com'], forwardHost: '10.20.0.99', proxyAddress: '10.20.0.31', proxyName: 'Wildcard NPM' },
+  { domains: ['other.example.net'], forwardHost: '10.20.0.38', proxyAddress: '10.20.0.32', proxyName: 'Other NPM' },
+  { domains: ['www.example.com', 'example.com'], forwardHost: '10.20.0.38', proxyAddress: '10.20.0.30', proxyName: 'Nginx Proxy Manager' },
+  { domains: ['example.com'], forwardHost: '10.20.0.38', proxyAddress: null, proxyName: 'Unknown address' },
+  { domains: ['example.com'], forwardHost: '10.20.0.38', proxyAddress: '203.0.113.4', proxyName: 'Public' },
+]
+
+test("proxy from HyperProx's proxy list: the host serving the site's domain, and that proxy's LAN address", async () => {
+  assert.deepEqual(siteNames({ domain: 'Example.com.', url: 'https://www.example.com/wp-admin' }), ['example.com', 'www.example.com'])
+  assert.deepEqual(siteNames({ url: 'http://10.20.0.38/' }), [])
+  assert.deepEqual(proxyFromList({ domain: 'example.com', ip: '10.20.0.38' }, LIST), { address: '10.20.0.30', source: 'proxy-list', detail: 'Nginx Proxy Manager serves example.com' })
+  assert.equal(proxyFromList({ url: 'https://blog.example.com/' }, LIST)!.address, '10.20.0.31', 'a wildcard host counts')
+  assert.equal(proxyFromList({ domain: 'deep.blog.example.com' }, LIST), null, 'a wildcard covers one label only')
+  assert.equal(proxyFromList({ domain: 'nowhere.example.org' }, LIST), null)
+  assert.equal(proxyFromList({}, LIST), null)
+  assert.equal(await proxyAddressOf('http://10.20.0.30:81'), '10.20.0.30')
+  assert.equal(await proxyAddressOf('http://npm.example.lan:81', async () => ['203.0.113.4', '10.20.0.30']), '10.20.0.30')
+  assert.equal(await proxyAddressOf('http://127.0.0.1:81'), null); assert.equal(await proxyAddressOf('http://203.0.113.4:81'), null)
+  assert.equal(await proxyAddressOf('http://npm.example.lan:81', async () => { throw new Error('no such name') }), null); assert.equal(await proxyAddressOf('not a url'), null)
+})
+
+test("plan: a typed proxy wins, then the one HyperProx found, then the access log; with none it asks, without an error", () => {
+  const bare = { ...good, realIpFrom: [], realIpHeader: false, ip: '10.20.0.38' }
+  const found = { address: '10.20.0.30', source: 'proxy-list' as const, detail: 'x' }
+  const typed = planInstall(bare, { hyperproxAddress: '10.20.0.51', proxyAddress: '10.20.0.33', detectedProxy: found })
+  assert.equal(typed.addRealIp, '10.20.0.33'); assert.equal(typed.proxySource, 'given')
+  const listed = planInstall({ ...bare, peers: [{ ip: '10.20.0.34', count: 9 }] }, { hyperproxAddress: '10.20.0.51', detectedProxy: found })
+  assert.equal(listed.addRealIp, '10.20.0.30'); assert.equal(listed.proxySource, 'proxy-list')
+  const logged = planInstall({ ...bare, peers: [{ ip: '10.20.0.34', count: 9 }] }, { hyperproxAddress: '10.20.0.51' })
+  assert.equal(logged.addRealIp, '10.20.0.34'); assert.equal(logged.proxySource, 'access-log'); assert.equal(logged.refusal, undefined)
+  const none = planInstall(bare, { hyperproxAddress: '10.20.0.51' })
+  assert.equal(none.needsProxy, true); assert.match(none.refusal!, /could not find that proxy\. Type the proxy's address/)
+  assert.equal(planInstall(good, { hyperproxAddress: '10.20.0.51', detectedProxy: found }).addRealIp, null, 'nginx that already trusts its proxy is left alone')
+})
+
+const INSPECT_BARE = ['CSX1 os debian 13', 'CSX1 mem 2048', 'CSX1 nginx yes', 'CSX1 nginxconfig ok', 'CSX1 crowdsec no', 'CSX1 apt yes', 'CSX1 ip 10.20.0.38']
+test("routes: /install/proxy fills the field from the proxy list without entering the container, then from the access log, else asks quietly", async () => {
+  const P = '/api/plugins/crowdsec/install'
+  const site = { id: 's1', name: 'Example', vmid: 138, node: 'node-a', domain: 'example.com' } as any
+  const listed = await app('admin', { sites: async () => [site], proxyList: async () => LIST })
+  const r1 = await listed.f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 's1' } })
+  assert.equal(r1.statusCode, 200); assert.deepEqual(r1.json().data, { address: '10.20.0.30', source: 'proxy-list', detail: 'Nginx Proxy Manager serves example.com', needed: true }); assert.deepEqual(listed.ran, [])
+  const logOnly = await app('admin', { sites: async () => [site], proxyList: async () => { throw new Error('NPM is down') }, run: async () => ({ code: 0, output: [...INSPECT_BARE, 'CSX1 peer 40 10.20.0.30', 'CSX1 end'].join('\n') }) })
+  assert.deepEqual((await logOnly.f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 's1' } })).json().data, { address: '10.20.0.30', source: 'access-log', detail: "nginx's access log: most requests come from 10.20.0.30", needed: true })
+  const nothing = await app('admin', { sites: async () => [site], proxyList: async () => [], run: async () => ({ code: 0, output: [...INSPECT_BARE, 'CSX1 end'].join('\n') }) })
+  const r3 = await nothing.f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 's1' } })
+  assert.equal(r3.statusCode, 200); assert.deepEqual(r3.json().data, { address: null, source: null, detail: null, needed: true })
+  const down = await app('admin', { sites: async () => [site], proxyList: async () => [], run: async () => { throw new Error('ssh timed out') } })
+  const r4 = await down.f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 's1' } })
+  assert.equal(r4.statusCode, 200, 'a container it cannot look inside is "not found", not an error'); assert.equal(r4.json().data.address, null)
+  const trusted = await app('admin', { sites: async () => [site], proxyList: async () => [] })
+  assert.equal((await trusted.f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 's1' } })).json().data.needed, false)
+  assert.equal((await trusted.f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 'nope' } })).statusCode, 404)
+  assert.equal((await (await app('operator')).f.inject({ method: 'POST', url: `${P}/proxy`, payload: { site: 's1' } })).statusCode, 403)
+  assert.equal(requiredRole('POST', `${P}/proxy`), 'admin'); assert.equal(tokenForbidden('POST', `${P}/proxy`), true); assert.equal(needsConfirm('POST', `${P}/proxy`), false)
+})
+
+test("routes: preview uses the proxy HyperProx found and says where from; with none it asks (needsProxy), no plan", async () => {
+  const P = '/api/plugins/crowdsec/install'
+  const site = { id: 's1', name: 'Example', vmid: 138, node: 'node-a', domain: 'example.com' } as any
+  const bare = async () => ({ code: 0, output: [...INSPECT_BARE, 'CSX1 end'].join('\n') })
+  const a = await app('admin', { sites: async () => [site], proxyList: async () => LIST, run: bare })
+  const pv = (await a.f.inject({ method: 'POST', url: `${P}/preview`, payload: { site: 's1' } })).json().data
+  assert.ok(pv.planId); assert.equal(pv.proxyAddress, '10.20.0.30'); assert.equal(pv.proxySource, 'proxy-list'); assert.equal(pv.needsProxy, false)
+  assert.ok(pv.steps.some((t: string) => t.includes('trust 10.20.0.30')))
+  const b = await app('admin', { sites: async () => [site], proxyList: async () => [], run: bare })
+  const none = (await b.f.inject({ method: 'POST', url: `${P}/preview`, payload: { site: 's1' } })).json().data
+  assert.equal(none.planId, null); assert.equal(none.needsProxy, true)
+  const typed = (await b.f.inject({ method: 'POST', url: `${P}/preview`, payload: { site: 's1', proxyAddress: '10.20.0.33' } })).json().data
+  assert.equal(typed.proxyAddress, '10.20.0.33'); assert.equal(typed.proxySource, 'given')
 })

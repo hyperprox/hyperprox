@@ -508,10 +508,15 @@ export const meshcentralPlugin: Plugin = {
     kind: 'device',
     icon: '🖧',
     baseUrlSetting: 'public_url',
-    auth: { kind: 'none' },
+    // The login is sent only to the public URL it was saved for (the host re-asks for it if that address moves).
+    auth: { kind: 'basic', userSetting: 'login_user', passSetting: 'login_pass' },
     settings: [
       { key: 'public_url', label: 'Public URL', type: 'text', required: false,
         hint: 'https://mesh.example.com — the address people sign in on. Several may be listed, comma separated.' },
+      { key: 'login_user', label: 'Login token name', type: 'text', required: false,
+        hint: 'In MeshCentral: My Account, Security, Login Tokens, then create one. Paste its name (it starts with ~t:).' },
+      { key: 'login_pass', label: 'Login token password', type: 'secret', required: false,
+        hint: 'The password MeshCentral shows once when the token is created. It is kept in the vault and never shown again.' },
       { key: 'insecure_tls', label: 'Accept a self-signed certificate on the public URL', type: 'toggle', required: false,
         hint: 'Turn on only if MeshCentral uses a certificate your browser does not trust.' },
     ],

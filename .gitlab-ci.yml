@@ -252,3 +252,33 @@ fresh-install:
     - bash scripts/ci-fresh-install.sh
   after_script:
     - bash scripts/ci-fresh-install.sh cleanup
+
+# Nightly with fresh-install, or by hand on main: the CrowdSec plug-in's real install script in throwaway Debian 12 and
+# Debian 13 containers (install, the bouncer blocks a test decision, uninstall), always destroyed. Needs the
+# fresh-install variables plus PVE_TEMPLATE_DEBIAN12 and PVE_TEMPLATE_DEBIAN13. Never on a branch push.
+crowdsec-install:
+  stage: e2e
+  needs: []
+  interruptible: false
+  resource_group: crowdsec-install
+  timeout: 40m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $FRESH_INSTALL == "1" && $PVE_TOKEN_SECRET
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule" && $PVE_TOKEN_SECRET
+      when: manual
+      allow_failure: true
+  before_script:
+    - renice -n 10 -p $BASHPID >/dev/null 2>&1 || true
+    - corepack enable
+    - corepack prepare "pnpm@${PNPM_VERSION}" --activate
+    - pnpm config set store-dir "$PNPM_STORE"
+    - pnpm install --frozen-lockfile --prefer-offline
+  cache:
+    key:
+      files: [pnpm-lock.yaml]
+    paths: [.pnpm-store/]
+    policy: pull
+  script:
+    - bash scripts/ci-crowdsec-install.sh
+  after_script:
+    - bash scripts/ci-crowdsec-install.sh cleanup

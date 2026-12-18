@@ -182,3 +182,5 @@
 .libGrid li { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 8px 12px; background: var(--hx-panel); border: 1px solid var(--hx-line); border-radius: 10px; min-width: 0; }
 .libGrid span { min-width: 0; overflow-wrap: anywhere; color: var(--text-soft); font-size: .88rem; }
 .libGrid b { font: 700 1rem var(--font-mono); color: var(--hx-accent); white-space: nowrap; }
+.osTag { font: 600 .58rem var(--font-mono); letter-spacing: .08em; padding: 2px 5px; border-radius: 6px; border: 1px solid var(--hx-line-hi); color: var(--text-soft); }
+.osTag[data-os="windows"] { color: var(--hx-accent); border-color: color-mix(in srgb, var(--hx-accent) 55%, transparent); }

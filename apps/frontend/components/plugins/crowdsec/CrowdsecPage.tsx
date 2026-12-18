@@ -10,14 +10,14 @@
 //  container, only when an admin asks; it is never forced. Polled while the page is open and visible.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import { NotSetUp, PluginSwitcher, ReadBar, useSetupState } from '@/components/plugins/visual/plugin-kit'
 import s from './crowdsec.module.css'
 import { SiteCards } from './SiteCards'
-import { DURATIONS, STATE_NOTE, forHost, forSite, STATE_WORD, ago, angleOf, compact, countdown, drain, looksLikeAddress, share, UNKNOWN_HOST, type Block, type Count, type Overview } from './logic'
+import { DURATIONS, STATE_NOTE, forHost, forSite, STATE_WORD, ago, angleOf, compact, countdown, drain, looksLikeAddress, share, UNKNOWN_HOST, autoProxy, proxyNote, type ProxyFound, type Block, type Count, type Overview } from './logic'
 
 const API = '/api/plugins/crowdsec'
 const POLL_MS = 8_000
@@ -139,13 +139,15 @@ function Manual({ act, canAllow }: { act: Doer; canAllow: boolean }) {
 }
 
 interface SiteOption { id: string; name: string; vmid: number; node: string; url: string | null }
-interface PreviewResult { planId: string | null; refusal: string | null; reconnect?: boolean; hyperproxAddress?: string | null; steps: string[]; site: { name: string; vmid: number; node: string } }
+interface PreviewResult { planId: string | null; refusal: string | null; needsProxy?: boolean; proxyAddress?: string | null; reconnect?: boolean; hyperproxAddress?: string | null; steps: string[]; site: { name: string; vmid: number; node: string } }
 
 function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean }) {
   const [open, setOpen] = useState(startOpen)
   const [sites, setSites] = useState<SiteOption[] | null>(null)
   const [site, setSite] = useState('')
   const [proxy, setProxy] = useState('')
+  const typed = useRef(false)
+  const [found, setFound] = useState<ProxyFound | null>(null)
   const [mine, setMine] = useState('')
   const [plan, setPlan] = useState<PreviewResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -154,11 +156,24 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
     if (!open || sites) return
     void apiJson<{ data: { sites: SiteOption[]; hyperproxAddress?: string | null } }>(`${API}/install/options`).then(r => { if (r.ok) { setSites(r.body!.data.sites); setMine(m => m || r.body!.data.hyperproxAddress || ''); setSite(r.body!.data.sites[0]?.id ?? '') } else setMsg({ text: r.error ?? 'Could not list your websites.', ok: false }) })
   }, [open, sites])
+  // The proxy field fills itself in for the chosen website: HyperProx's proxy list first, then its nginx access log.
+  // Read-only; a failure is only "not found", and nothing red is shown before the person has acted.
+  useEffect(() => {
+    if (!open || !site) return
+    let live = true
+    setFound(null)
+    void apiJson<{ data: ProxyFound }>(`${API}/install/proxy`, 'POST', { site }).then(r => {
+      if (!live) return
+      const f = r.ok ? r.body!.data : { address: null, source: null, detail: null, needed: true }
+      setFound(f); setProxy(p => autoProxy(p, typed.current, f))
+    })
+    return () => { live = false }
+  }, [open, site])
   const preview = async () => {
     setBusy(true); setMsg(null); setPlan(null)
     const r = await apiJson<{ data: PreviewResult }>(`${API}/install/preview`, 'POST', { site, ...(proxy.trim() ? { proxyAddress: proxy.trim() } : {}), ...(mine.trim() ? { hyperproxAddress: mine.trim() } : {}) })
     setBusy(false)
-    if (r.ok) setPlan(r.body!.data); else setMsg({ text: r.error ?? 'Could not look inside the container.', ok: false })
+    if (r.ok) { setPlan(r.body!.data); if (!typed.current && r.body!.data.proxyAddress) setProxy(r.body!.data.proxyAddress) } else setMsg({ text: r.error ?? 'Could not look inside the container.', ok: false })
   }
   const install = async () => {
     if (!plan?.planId) return
@@ -178,14 +193,15 @@ function Protect({ onDone, startOpen }: { onDone: () => void; startOpen: boolean
         {sites && sites.length === 0 && <Notice kind="info">No websites yet. Add the site under Sites first; then it can be protected from here.</Notice>}
         {sites && sites.length > 0 && <>
           <label className={s.lbl} htmlFor="cs-site">Website</label>
-          <select id="cs-site" className={s.input} value={site} onChange={e => { setSite(e.target.value); setPlan(null) }}>{sites.map(x => <option key={x.id} value={x.id}>{x.name} · container {x.vmid}{x.url ? ` · ${x.url}` : ''}</option>)}</select>
-          <label className={s.lbl} htmlFor="cs-proxy">Proxy address in front of it (only if asked)</label>
-          <input id="cs-proxy" className={s.input} value={proxy} placeholder="leave empty to auto-detect" maxLength={15} onChange={e => { setProxy(e.target.value.trim()); setPlan(null) }} />
+          <select id="cs-site" className={s.input} value={site} onChange={e => { setSite(e.target.value); setPlan(null); setProxy(''); typed.current = false }}>{sites.map(x => <option key={x.id} value={x.id}>{x.name} · container {x.vmid}{x.url ? ` · ${x.url}` : ''}</option>)}</select>
+          <label className={s.lbl} htmlFor="cs-proxy">Proxy address in front of it</label>
+          <input id="cs-proxy" className={s.input} value={proxy} placeholder={found ? 'none found' : 'finding it…'} maxLength={15} onChange={e => { setProxy(e.target.value.trim()); typed.current = true; setPlan(null) }} />
+          {proxyNote(found) && <p className={s.note}>{proxyNote(found)}</p>}
           <label className={s.lbl} htmlFor="cs-mine">HyperProx&apos;s address as that container sees it (only if the default is wrong)</label>
           <input id="cs-mine" className={s.input} value={mine} placeholder="leave empty to auto-detect" maxLength={15} onChange={e => { setMine(e.target.value.trim()); setPlan(null) }} />
           <div className={s.fr}><button type="button" className={s.btn} disabled={busy || !site} onClick={() => void preview()}>{busy && !plan ? 'Looking…' : 'Look inside and show the plan'}</button></div>
         </>}
-        {plan?.refusal && <Notice kind="error">{plan.refusal}</Notice>}
+        {plan?.refusal && <Notice kind={plan.needsProxy ? 'info' : 'error'}>{plan.refusal}</Notice>}
         {plan && !plan.refusal && <>
           <ol className={s.steps}>{plan.steps.map((t, i) => <li key={i}>{t}</li>)}</ol>
           {plan.hyperproxAddress && !plan.reconnect && <p className={s.note}>Its Local API will accept only {plan.hyperproxAddress}.</p>}

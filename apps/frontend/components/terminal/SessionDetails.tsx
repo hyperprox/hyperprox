@@ -27,6 +27,8 @@ export interface HostSettings {
   /** PuTTY's remote character set. */
   charset?: string
   [k: string]: unknown
+  /** The MeshCentral device this host's Desktop opens, or 'none'. */
+  desktop?: string
 }
 
 export function SessionDetails({

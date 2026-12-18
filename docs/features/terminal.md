@@ -54,6 +54,22 @@ guest has not been compromised.
 The panel also mentions a stopped guest that is set up with the same address. Every new pin is recorded
 in the audit log with what HyperProx found, and API tokens cannot check or trust keys.
 
+## Remote desktop (MeshCentral)
+
+With the MeshCentral plug-in connected and a MeshCentral login token saved in its settings, the **Desktop** button
+in the terminal bar shows that host's screen in the panel on the right, beside the terminal. The Deck finds the
+machine by a link you saved, then by a shared network card, then by name; if two machines match equally, you pick
+one. A host with no MeshCentral agent shows how to install one, and you can link a machine by hand.
+
+- It opens **view only**: the server drops every key and mouse event.
+- **Take control** asks first, naming the machine. Your mouse and keyboard then act on it as whoever is signed in
+  there. **Stop control** goes back to view only.
+- Control goes back to view only after 15 minutes without a key press or mouse click (moving the mouse does not
+  count). A session ends after 4 hours.
+- Ctrl-Alt-Del, touch input and locking out the person at the machine are never sent.
+- Operators and above. API tokens cannot open a desktop. At most 3 desktops per sign-in, and signing out closes
+  them. Opening, taking control, going back to view and closing are all in the audit log, never what was on screen.
+
 ## Phones
 
 On a phone (under 640 px wide, or a touch screen under 768 px) the Deck has no terminal: apps such as JuiceSSH
@@ -65,6 +81,30 @@ or asks. A private address only works on your home network or over a VPN, and a 
 a jump host needs that jump set up in the app, since a link cannot carry it. Tablets and desktops keep the
 terminal.
 
+## Importing from PuTTY and Solar-PuTTY
+
+Admins can bring saved sessions and keys across with the import button (the arrow next to **+** above the
+session tree).
+
+- **Sessions.** Choose, or paste, a PuTTY registry export (`reg export HKCU\Software\SimonTatham\PuTTY\Sessions`)
+  or a Solar-PuTTY export (`.dat`, or the decrypted `.json`). HyperProx reads the file on the server and shows a
+  preview: name, address, port, user name and folder for each SSH session. New sessions start ticked; ones that
+  already exist (same name, or same address and port) start unticked, and importing them updates the existing
+  host. Each import becomes a hand-added host with its user name and character set, filed in its PuTTY folder in
+  the session tree. Sessions that are not SSH (telnet, serial, RDP and so on) are listed as not imported.
+- **What is not imported.** Passwords, never, from either program. A Solar-PuTTY export made *without* a password
+  is encrypted with Windows DPAPI and can only be read on the Windows account that made it: export again from
+  Solar-PuTTY with a password and choose that file. The export password is used once to read the file and is
+  not kept.
+- **Keys.** Choose one or more `.ppk` files (versions 2 and 3; RSA, Ed25519, ECDSA and DSA). The preview shows each
+  key's type, comment and fingerprint; an encrypted key asks for its passphrase. Pick the hosts each key is for:
+  hosts imported from sessions that named the same key file are picked for you. The key is converted to OpenSSH
+  and kept in the vault as the first host's saved login; the other hosts borrow it (`keyFrom`), so the key is
+  stored once. The browser only reads the file to upload it, and passphrases are cleared after each try.
+
+Imports are admin-only, refused to API tokens, and audited with counts, host ids, key types and fingerprints:
+never the file, a password, a passphrase or a key.
+
 ## Send a file to your screen
 
 In a Deck terminal, type `hpx-open report.pdf`. A photo, PDF, document, text file or video opens at once in
@@ -75,7 +115,36 @@ script, and `hpx-get FILE` get a card instead that asks **Save** or **Ignore**: 
 computer without that click. On a phone there is no panel; the host card works as before.
 `hpx-open --help` explains it on the host.
 
-The commands come from the **file helper**, `hpx-open` and `hpx-get` (one small POSIX `sh` script). The first
+### Edit a file
+
+`hpx-edit /etc/nginx/nginx.conf` (or right-click a file in **Files** and choose **Edit**, or press **Edit** in
+the viewer for a text file) opens it in an **editor** in the same panel: syntax highlighting by file name,
+line numbers and search (Ctrl/Cmd+F). **Ctrl/Cmd+S** or **Save** writes it back over the Deck's own file
+connection: the new text goes in a temporary file beside the original, which then replaces it in one
+rename, so the file is never left half-written. The file's permissions, owner and group, line endings
+(CRLF or LF) and character set are kept; a host character set set in its details is used for files that are
+not UTF-8, and a file that would not survive being written back exactly (mixed line endings, a character the set
+cannot hold) is not opened for editing. A dot beside the name means unsaved changes, and closing the editor, or
+the tab, asks first.
+
+If the file changed on the server after you opened it (same size and time are compared, then a checksum), the
+Deck says **Changed on the server since you opened it** and offers **Reload** (drops your edits), **Show diff**
+(what differs) and **Overwrite** (your text replaces theirs). Text only, up to 5 MB; a binary file is refused
+with a message. The server checks all of this again on every save, whatever the page sends.
+
+The server also remembers where the file really was when you opened it (every link on the way, and the file
+itself). If the file was replaced, moved, or a folder in its path now points somewhere else, the save is refused,
+even with **Overwrite**: open the file again.
+
+Saving writes a new copy of the file and swaps it in, keeping its permissions, owner and group. It does **not**
+keep extended attributes, ACLs or SELinux labels, and if the file has other hard-linked names they keep the old
+text. For files that rely on those, edit them in the terminal instead.
+
+`hpx-edit` itself never saves anything: it only opens the editor, under the same rules as `hpx-open` (the
+pane you are working in, within 5 seconds of pressing Enter, otherwise a card that asks). Only your Save click
+writes. Every open and save is in the audit log with the host and path. Operators and above, as for Files.
+
+The commands come from the **file helper**, `hpx-open`, `hpx-get` and `hpx-edit` (one small POSIX `sh` script). The first
 time a pane on a host connects, the Deck asks **Enable hpx-open on this host?** with **Install**, **Not now**
 (asked again the next day) and **Never for this host** (kept for you and written to the audit log). Later,
 use **More (⋯) → Install hpx-open on this host**. Nothing is installed without that click.

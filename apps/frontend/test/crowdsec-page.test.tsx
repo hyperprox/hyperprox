@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { ago, angleOf, compact, countdown, drain, looksLikeAddress, share, siteNote, forSite, forHost, hostsText, SITE_WORD, type Site } from '../components/plugins/crowdsec/logic'
+import { ago, angleOf, autoProxy, compact, countdown, drain, looksLikeAddress, proxyNote, share, siteNote, forSite, forHost, hostsText, SITE_WORD, type Site } from '../components/plugins/crowdsec/logic'
 
 test('ages and countdowns', () => {
   const now = Date.parse('2026-01-10T12:00:00Z')
@@ -50,4 +50,19 @@ test('per website: the feed narrows to one host, "" is the alerts with no host, 
   assert.equal(hostsText(['a.example.com', 'b.example.com']), 'a.example.com, b.example.com')
   const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
   assert.match(cards, /Sites behind the proxy/); assert.match(cards, /Show quiet sites/); assert.match(cards, /Seen at the proxy/); assert.match(cards, /hosts: hosts\.trim\(\)/)
+})
+
+test('protect a website: the proxy field fills itself in, says where from, and asks quietly only when nothing was found', () => {
+  assert.equal(proxyNote(null), null, 'nothing is said before the look has answered')
+  assert.match(proxyNote({ address: '10.20.0.30', source: 'proxy-list', detail: 'Nginx Proxy Manager serves example.com', needed: true })!, /^Found in your proxy list: Nginx Proxy Manager serves example\.com\.$/)
+  assert.match(proxyNote({ address: '10.20.0.30', source: 'access-log', detail: null, needed: true })!, /access log: 10\.20\.0\.30/)
+  assert.match(proxyNote({ address: null, source: null, detail: null, needed: true })!, /could not find a proxy .* type its address/)
+  assert.match(proxyNote({ address: null, source: null, detail: null, needed: false })!, /already knows/)
+  const f = { address: '10.20.0.30', source: 'proxy-list' as const, detail: null, needed: true }
+  assert.equal(autoProxy('', false, f), '10.20.0.30'); assert.equal(autoProxy('10.20.0.33', true, f), '10.20.0.33', 'never over what the person typed')
+  assert.equal(autoProxy('', false, { ...f, address: null }), '')
+  const page = readFileSync(new URL('../components/plugins/crowdsec/CrowdsecPage.tsx', import.meta.url), 'utf8')
+  assert.match(page, /\$\{API\}\/install\/proxy/)
+  assert.match(page, /<Notice kind=\{plan\.needsProxy \? 'info' : 'error'\}>/, 'a missing proxy is a question, not a red error')
+  assert.doesNotMatch(page, /only if asked/)
 })

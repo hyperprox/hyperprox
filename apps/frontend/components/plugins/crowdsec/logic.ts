@@ -98,3 +98,20 @@ export const forHost = <T extends { host: string }>(rows: T[], host: string | nu
 /** "a.example.com, b.example.com" to the list the server wants. */
 export const hostsText = (hosts: string[]): string => hosts.join(', ')
 export const UNKNOWN_HOST = 'unknown host'
+
+/** What HyperProx found in front of a website (POST /install/proxy). */
+export interface ProxyFound { address: string | null; source: 'proxy-list' | 'access-log' | null; detail: string | null; needed: boolean }
+/**
+ * The quiet line under the proxy field: where the address came from, or a plain request for it when nothing was found.
+ * Never an error: nothing has gone wrong before the person has acted.
+ */
+export function proxyNote(f: ProxyFound | null): string | null {
+  if (!f) return null
+  if (!f.needed) return 'nginx here already knows the proxy in front of it; nothing to fill in.'
+  if (f.address) return `Found ${f.source === 'proxy-list' ? 'in your proxy list' : 'in the website\'s access log'}: ${f.detail ?? f.address}.`
+  return 'HyperProx could not find a proxy in front of this website. If there is one, type its address.'
+}
+/** The proxy field fills itself in only while the person has not typed in it. */
+export function autoProxy(current: string, typed: boolean, f: ProxyFound | null): string {
+  return typed || !f?.address ? current : f.address
+}

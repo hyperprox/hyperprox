@@ -120,7 +120,7 @@ test('root: hpx-open goes in /usr/local/bin, a login shell finds it, and the rea
   const r = await call('POST', 'lxc-131', 'helper')
   assert.equal(r.statusCode, 200, r.body)
   const d = r.json().data
-  assert.equal(d.dir, '/usr/local/bin'); assert.deepEqual(d.files, ['/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get'])
+  assert.equal(d.dir, '/usr/local/bin'); assert.deepEqual(d.files, ['/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get', '/usr/local/bin/hpx-edit'])
   assert.equal(d.verified, true, 'reported as working only because a login shell found it')
   assert.deepEqual(d.profiles, [], 'root\'s start-up files are not touched: /usr/local/bin is already on its PATH')
   assert.deepEqual(d.removed, [join(h.home, '.local/bin/hpx-open')], 'the old copy is gone')

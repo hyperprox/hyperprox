@@ -93,8 +93,9 @@ export async function httpGet(url: string, opts: { headers?: Record<string, stri
 }
 
 /** Parse one server frame (unmasked) from the start of `buf`; null when incomplete. */
-export function parseFrame(buf: Buffer): { opcode: number; payload: Buffer; length: number } | null {
+export function parseFrame(buf: Buffer): { opcode: number; payload: Buffer; length: number; fin: boolean } | null {
   if (buf.length < 2) return null
+  const fin = (buf[0] & 0x80) !== 0
   const opcode = buf[0] & 0x0f
   const masked = (buf[1] & 0x80) !== 0
   let len = buf[1] & 0x7f
@@ -106,7 +107,7 @@ export function parseFrame(buf: Buffer): { opcode: number; payload: Buffer; leng
   if (buf.length < off + len) return null
   const payload = Buffer.from(buf.subarray(off, off + len))
   if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]
-  return { opcode, payload, length: off + len }
+  return { opcode, payload, length: off + len, fin }
 }
 
 /** A masked client close frame (status 1000). */

@@ -24,12 +24,14 @@ import { collectDropped, downloadUrl, broadcastable, forgetsCwd, type Picked } f
 import { FileViewer, type ViewTarget } from '@/components/terminal/FileViewer'
 import { HelperPrompt, OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, type HelperAsk, type PendingOffer } from '@/components/terminal/FileOffers'
 import { FileDock } from '@/components/terminal/FileDock'
+import { DiscardDialog } from '@/components/terminal/FileEditor'
 import { DOCK_DEFAULT, DOCK_MIN, clampDock, offerRoute, pushDock, type DockState } from '@/lib/deck/dock'
 import { filesFor, helperNeeded, helperLaterToday, rememberHelperLater } from '@/lib/deck/helper'
 import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/deck/viewer'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
+import { ImportDialog } from '@/components/terminal/ImportDialog'
 import { SessionDetails } from '@/components/terminal/SessionDetails'
 import { AppearanceMenu } from '@/components/terminal/AppearanceMenu'
 import { FilesPanel } from '@/components/terminal/FilesPanel'
@@ -38,6 +40,8 @@ import type { HostSettings } from '@/components/terminal/SessionDetails'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
+import { matchDesktop, type MeshDevice } from '@/lib/deck/desktop'
+import { DesktopDock, type DesktopTarget } from '@/components/terminal/DesktopDock'
 
 /** The narrowest the terminal column gets when the file panel opens beside it. */
 const TERMINAL_MIN = 520
@@ -50,6 +54,8 @@ interface TerminalHost {
   tmux?: boolean
   hint?: string
   remote?: { clusterId: string; clusterName: string; access: boolean }
+  /** Network-card MAC addresses, for finding the guest's MeshCentral desktop. */
+  macs?: string[]
 }
 
 interface RemoteCluster extends PaletteRemote {
@@ -225,12 +231,50 @@ export default function TerminalPage() {
 
   // The file panel on the right: what hpx-open opened, with its history, and how wide the person left it.
   const [dock, setDock] = useState<DockState | null>(null)
+  // Unsaved edits in the editor: anything that would replace or close the panel asks first. Nothing is saved by asking.
+  const dockDirty = useRef(false)
+  const [discard, setDiscard] = useState<{ name: string; go: () => void } | null>(null)
+  const guardDock = useCallback((go: () => void) => {
+    if (!dockDirty.current) return go()
+    setDiscard({ name: (dock?.items[dock.index]?.name) ?? 'this file', go })
+  }, [dock])
+  const onDockDirty = useCallback((d: boolean) => { dockDirty.current = d }, [])
   const [dockWidth, setDockWidth] = useState(DOCK_DEFAULT)
   useEffect(() => { setDockWidth(clampDock(Number(localStorage.getItem('hpx.deck.dockWidth')) || DOCK_DEFAULT, window.innerWidth)) }, [])
   // The terminal keeps at least TERMINAL_MIN beside the panel, the session tree and the Files or Snippets panel.
   const [winWidth, setWinWidth] = useState(1920)
   useEffect(() => { const f = () => setWinWidth(window.innerWidth); f(); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
   const changeDockWidth = useCallback((w: number) => { setDockWidth(w); localStorage.setItem('hpx.deck.dockWidth', String(w)) }, [])
+  // MeshCentral desktops: the machines HyperProx's MeshCentral login can reach (null until read, or when MeshCentral
+  // is not connected), and the desktop open in the right-hand panel.
+  const [meshDevices, setMeshDevices] = useState<MeshDevice[] | null>(null)
+  const [desktop, setDesktop] = useState<DesktopTarget | null>(null)
+  useEffect(() => {
+    let stop = false
+    const read = () => fetch('/api/plugins/meshcentral/devices').then(r => r.json()).then(r => { if (!stop) setMeshDevices(r?.success && r.data?.ok ? r.data.devices : null) }).catch(() => {})
+    void read()
+    const t = setInterval(read, 60_000)
+    return () => { stop = true; clearInterval(t) }
+  }, [])
+  const openDesktop = useCallback(async (host: { id: string; name: string; macs?: string[] }, linkOverride?: string) => {
+    const devices = meshDevices ?? []
+    const link = linkOverride ?? (await settingsFor(host.id))?.desktop
+    // The desktop takes the right-hand panel: an editor with unsaved changes asks first.
+    guardDock(() => setDesktop({ hostId: host.id, hostName: host.name, match: matchDesktop(host, devices, link) }))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meshDevices, guardDock])
+  const linkDesktop = useCallback(async (hostId: string, deviceId: string) => {
+    const cur = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`).then(r => r.json())
+    const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(cur?.success ? cur.data : {}), desktop: deviceId }),
+    }).then(r => r.json())
+    if (!res?.success) throw new Error(res?.error ?? 'The link could not be saved.')
+    delete fileSettings.current[hostId]
+    const host = allHosts.find(h => h.id === hostId)
+    if (host) void openDesktop(host, deviceId)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allHosts, openDesktop])
+
   // When the person last pressed Enter in each pane: an hpx-open they just typed opens with no prompt; anything else asks.
   const lastEnter = useRef<Record<string, number>>({})
 
@@ -260,7 +304,8 @@ export default function TerminalPage() {
     const d = offerDecision(o.name, o.size, st, o.action)
     const full: PendingOffer = { ...o, kind: d.kind, canOpen: d.canOpen, risky: d.risky }
     if (o.path && offerRoute(d, o.action, phone, Date.now() - (lastEnter.current[sess.key] ?? -Infinity)) === 'dock') {
-      setDock(prev => pushDock(prev, { hostId, hostName: sess.host.name, path: o.path!, name: o.name, size: o.size, maxMB: st.viewMaxMB ?? 50 }))
+      // An hpx-edit offer only opens the editor; it never saves. A file already being edited with changes is not replaced unasked.
+      guardDock(() => setDock(prev => pushDock(prev, { hostId, hostName: sess.host.name, path: o.path!, name: o.name, size: o.size, maxMB: st.viewMaxMB ?? 50, ...(o.action === 'edit' ? { mode: 'edit' as const } : {}) })))
       return
     }
     setOffers(prev => [...prev.slice(-3), full])
@@ -268,6 +313,7 @@ export default function TerminalPage() {
   const dropOffer = (o: PendingOffer) => setOffers(prev => prev.filter(x => x.id !== o.id))
   const openOffer = (o: PendingOffer, st?: HostSettings) => {
     dropOffer(o)
+    if (o.action === 'edit' && o.path) { editFile(o.hostId, o.path, o.name, o.size); return }
     void (st ? Promise.resolve(st) : settingsFor(o.hostId)).then(s => setViewer({ target: { hostId: o.hostId, path: o.path, name: o.name, size: o.size, blob: o.blob }, maxMB: s.viewMaxMB ?? 50 }))
   }
   const saveOffer = (o: PendingOffer) => {
@@ -276,6 +322,11 @@ export default function TerminalPage() {
     if (o.blob) { a.href = URL.createObjectURL(o.blob); a.download = o.name; setTimeout(() => URL.revokeObjectURL(a.href), 10_000) }
     else if (o.path) a.href = downloadUrl(o.hostId, o.path)
     a.click()
+  }
+  // Edit in the panel on the right: from Files (right-click), the viewer's Edit button, or an hpx-edit card.
+  const editFile = (hostId: string, path: string, name: string, size: number) => {
+    if (phone) return
+    guardDock(() => { setViewer(null); setDock(prev => pushDock(prev, { hostId, hostName: allHosts.find(h => h.id === hostId)?.name ?? sessions.find(x => x.host.id === hostId)?.host.name ?? hostId, path, name, size, maxMB: 50, mode: 'edit' })) })
   }
   const viewFile = (hostId: string, path: string, name: string, size: number) =>
     void settingsFor(hostId).then(s => setViewer({ target: { hostId, path, name, size }, maxMB: s.viewMaxMB ?? 50 }))
@@ -328,6 +379,13 @@ export default function TerminalPage() {
     }).catch(() => { /* favourites and folders are a convenience; the hosts still list */ })
   }, [])
 
+  // Imports write folders on the server: take the server's copy, dropping any pending local write of the old one.
+  const reloadMeta = useCallback(async () => {
+    if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null }
+    const res = await fetch('/api/terminal/session-meta').then(r => r.json()).catch(() => null)
+    if (res?.success) { metaRef.current = normaliseMeta(res.data); setMeta(metaRef.current) }
+  }, [])
+
   // Change the saved-session bookkeeping now, write it to the server a moment later (one write for a burst).
   const updateMeta = useCallback((fn: (m: SessionMeta) => SessionMeta) => {
     const next = fn(metaRef.current)
@@ -348,7 +406,7 @@ export default function TerminalPage() {
     subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
       : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
     needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
-    actions: ['terminal'],
+    actions: meshDevices ? ['terminal', 'desktop'] : ['terminal'],
   })
 
   // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
@@ -356,6 +414,11 @@ export default function TerminalPage() {
   const sources: SessionSource[] = useMemo(() => {
     const pick = (f: (h: TerminalHost) => boolean) => allHosts.filter(f).map(entryOf)
     const openHost = (entry: DeckEntry, action: DeckAction) => {
+      if (action === 'desktop') {
+        const host = allHosts.find(h => h.id === entry.id)
+        if (host) void openDesktop(host)
+        return !!host
+      }
       if (action !== 'terminal') return false
       const host = allHosts.find(h => h.id === entry.id)
       if (host) openRef.current(host)
@@ -365,9 +428,19 @@ export default function TerminalPage() {
       { id: 'cluster', label: 'Proxmox cluster',  order: 0, loading, entries: pick(h => h.source === 'cluster' || h.source === 'plugin'), open: openHost },
       { id: 'manual',  label: 'Added by hand',    order: 1, loading, emptyHint: 'A router, a NAS, a VPS: add one with the plus above.', entries: pick(h => h.source === 'manual'), open: openHost },
       { id: 'remote',  label: 'Remote servers',   order: 2, entries: pick(h => h.source === 'remote'), open: openHost },
+      // Every machine MeshCentral lists, for screens that are not a Deck host (a laptop, a front-desk PC).
+      { id: 'meshcentral', label: 'MeshCentral desktops', order: 3, entries: (meshDevices ?? []).map(d => ({
+          id: `mesh:${d.id}`, sourceId: 'meshcentral', name: d.name, group: d.group, kind: 'device' as const,
+          status: d.online ? 'running' : 'stopped', address: null, port: 0, subtitle: d.os ?? undefined, actions: ['desktop' as const],
+        })),
+        open: (entry: DeckEntry) => {
+          const d = (meshDevices ?? []).find(x => `mesh:${x.id}` === entry.id)
+          if (d) guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
+          return !!d
+        } },
     ]
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allHosts, loading])
+  }, [allHosts, loading, meshDevices, openDesktop])
   const openRef = useRef<(h: TerminalHost) => void>(() => {})
 
   const [sessions,  setSessions]  = useState<Session[]>([])
@@ -375,6 +448,7 @@ export default function TerminalPage() {
 
   const [credentialFor, setCredentialFor] = useState<TerminalHost | null>(null)
   const [addingHost,    setAddingHost]    = useState(false)
+  const [importing,     setImporting]     = useState(false)
 
   const [view,          setView]          = useState<ViewMode>('tabs')
   const [layouts,       setLayouts]       = useState<SavedLayout[]>([])
@@ -784,6 +858,7 @@ export default function TerminalPage() {
             onConnect={e => { const h = allHosts.find(x => x.id === e.id); if (h) openOrCard(h) }}
             onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
             onAddManual={() => setAddingHost(true)}
+            onImport={admin ? () => setImporting(true) : undefined}
           />
         </aside>
       )}
@@ -868,6 +943,13 @@ export default function TerminalPage() {
               </div>
 
               <div className="flex flex-shrink-0 items-center gap-1">
+                {meshDevices && (
+                  <button onClick={() => (desktop?.hostId === active.host.id ? setDesktop(null) : void openDesktop(active.host))} aria-pressed={desktop?.hostId === active.host.id} aria-label="Desktop"
+                    title="Desktop: this host's screen through MeshCentral, beside the terminal" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    style={desktop?.hostId === active.host.id ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="9" rx="1" /><path d="M5.5 14h5M8 11.5V14" strokeLinecap="round" /></svg>
+                  </button>
+                )}
                 {filesFor(active.host) && (
                   <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} aria-label="Files" title="Files: browse, upload and download on this host" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
                     style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
@@ -1189,15 +1271,21 @@ export default function TerminalPage() {
       </section>
 
       {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
-      {!phone && dock && !detailsEntry && (
-        <FileDock dock={dock} width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} onChange={setDock} onClose={() => setDock(null)} />
+      {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
+      {!phone && desktop && meshDevices && (
+        <DesktopDock target={desktop} devices={meshDevices} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+          width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} />
+      )}
+      {!phone && dock && !detailsEntry && !desktop && (
+        <FileDock dock={dock} width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} onChange={setDock} onClose={() => guardDock(() => setDock(null))} onDirty={onDockDirty} guard={guardDock}
+          onEdit={it => editFile(it.hostId, it.path, it.name, it.size)} />
       )}
 
       {/* ---- Files (SFTP) ---------------------------------------------------- */}
       {filesOpen && active && filesFor(active.host) && !detailsEntry && (
         <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
           <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
-            onView={(path, name, size) => viewFile(active.host.id, path, name, size)} incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
+            onView={(path, name, size) => viewFile(active.host.id, path, name, size)} onEdit={(path, name, size) => editFile(active.host.id, path, name, size)} incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
             onClose={() => setFilesOpen(false)} />
         </div>
       )}
@@ -1209,7 +1297,8 @@ export default function TerminalPage() {
             initialPath={filePaths.current[phoneFiles.id]} onPath={p => { filePaths.current[phoneFiles.id] = p }} onClose={() => setPhoneFiles(null)} />
         </div>
       )}
-      {viewer && <FileViewer target={viewer.target} viewMaxMB={viewer.maxMB} onClose={() => setViewer(null)} />}
+      {viewer && <FileViewer target={viewer.target} viewMaxMB={viewer.maxMB} onClose={() => setViewer(null)} onEdit={t => t.path && editFile(t.hostId, t.path, t.name, t.size)} />}
+      {discard && <DiscardDialog name={discard.name} onKeep={() => setDiscard(null)} onDiscard={() => { const go = discard.go; dockDirty.current = false; setDiscard(null); go() }} />}
       {sendHelp && <SendFileHelp onClose={() => setSendHelp(false)} hostName={active?.host.name} installing={installing}
         onInstall={active && filesFor(active.host) ? () => void installHelper(active.host) : undefined} />}
 
@@ -1254,6 +1343,13 @@ export default function TerminalPage() {
         />
       )}
       {addingHost && <AddHostDialog onSave={addHost} onClose={() => setAddingHost(false)} />}
+      {importing && (
+        <ImportDialog
+          hosts={hosts.filter(h => h.type !== 'node').map(h => ({ id: h.id, name: h.name }))}
+          onClose={() => setImporting(false)}
+          onImported={async (message) => { setToast(message); await Promise.all([load(), reloadMeta()]) }}
+        />
+      )}
       {savingLayout && (
         <SaveLayoutDialog
           paneCount={sessions.length}
