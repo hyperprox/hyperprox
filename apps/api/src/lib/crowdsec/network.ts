@@ -227,10 +227,12 @@ export const REVERT_ON_EVENT = `/ip firewall raw remove [find comment="${ROUTER_
 
 const IFACE = /^[A-Za-z0-9][A-Za-z0-9 ._@:+-]{0,62}$/
 // Web traffic only (TCP 80/443, as on the proxy): nothing but the web ports is touched, so a banned address cannot
-// cut anyone off the router's other services, and the admin's own addresses are never on the list (routerSyncPlan).
-// No dst-address-type=!local: raw prerouting runs before dst-nat, so a port-forwarded request is still addressed to
-// the router's own WAN address there ("local"). Found on RouterOS 7.24.5: with !local the rule matched 0 forwarded
-// packets, which made router blocking do nothing for a proxy behind a port forward.
+// cut anyone off the router's other services (VPN, Winbox, SSH and the rest stay reachable), and the admin's own
+// addresses are never on the list (routerSyncPlan).
+// Deliberately NO dst-address-type=!local: in raw prerouting the destination is still the router's own WAN address,
+// because dst-nat has not run yet, so a port-forwarded request is "local" there and `!local` could never match it.
+// Found on RouterOS 7.24.5: with !local the rule matched 0 forwarded packets, which made router blocking do nothing
+// for a proxy behind a port forward. Limiting the rule to 80/443 is what keeps VPN and Winbox safe instead.
 export const ROUTER_RULE_MATCH = { protocol: 'tcp', 'dst-port': WEB_PORTS.join(',') } as const
 const ruleStep = (wan: string) => ({
   words: `Drop web traffic (TCP ports ${WEB_PORTS.join(' and ')}) from addresses on the ${BLOCK_LIST} list that arrives on ${wan}, before the router does anything else with it.`,
