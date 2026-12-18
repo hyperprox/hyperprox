@@ -197,7 +197,9 @@ test('.ppk asking for hostile key-derivation settings is refused at once, before
 test('.ppk key derivation does not block the event loop', async () => {
   let ticks = 0
   const timer = setInterval(() => { ticks++ }, 1)
-  try { await convertPpk(fixture('ed25519-v3-enc.ppk'), PASS) } finally { clearInterval(timer) }
+  // More memory than the fixture asks for, so the derivation takes long enough to yield; the MAC then fails as expected.
+  const slow = fixture('ed25519-v3-enc.ppk').toString('utf8').replace(/Argon2-Memory: \d+/, 'Argon2-Memory: 32768').replace(/Argon2-Passes: \d+/, 'Argon2-Passes: 4')
+  try { await assert.rejects(() => convertPpk(slow, PASS), (e: any) => e.code === 'wrong-passphrase') } finally { clearInterval(timer) }
   assert.ok(ticks > 0, 'timers kept firing while the key was being unlocked')
 })
 
