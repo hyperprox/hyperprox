@@ -1,0 +1,26 @@
+# HyperProx update rules.
+#
+# HyperProx wrote this file with the safe defaults. Change the rules on the Updates page
+# (Advanced, Update rules); every key is described in config/updates.example.yaml.
+
+# What Updates may touch. Nodes are always updated one at a time.
+allow:
+  nodes: true
+  guests: true
+
+nodes:
+  # Every node: a plain upgrade (never full-upgrade or dist-upgrade), and no reboot on its own.
+  default:
+    upgrade: upgrade
+    reboot: manual
+
+guests:
+  # Every guest: apt upgrade, never rebooted by Updates, no Docker image pulls.
+  default:
+    apt: true
+    docker: none
+    reboot: never
+
+# No scheduled runs until someone turns them on.
+schedule:
+  enabled: false

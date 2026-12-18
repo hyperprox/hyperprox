@@ -1,16 +1,22 @@
 # =============================================================================
 #  HyperProx — Updates policy (example)
 #
-#  Copy to config/updates.yaml and edit. That file is git-ignored: everything
-#  cluster-specific lives there, never in code. See docs/updates.md.
+#  HyperProx writes config/updates.yaml itself with the safe defaults
+#  (config/updates.defaults.yaml) and the Updates page edits it (Advanced,
+#  Update rules). This file documents every key. config/updates.yaml is
+#  git-ignored: everything cluster-specific lives there. See docs/updates.md.
 #
 #  Unknown keys fail the load, with the path of the bad key, so a typo cannot
 #  silently switch off a safeguard. Every key is optional; what is left out
 #  takes the SAFE default shown in the comment beside it.
 #
-#  Without a config/updates.yaml at all, the Updates page still shows what is
-#  pending and dry runs work, but a real run is refused.
+#  A config/updates.yaml with an error refuses real runs until it is fixed or
+#  reset to the safe defaults on the Updates page.
 # =============================================================================
+
+allow:
+  nodes: true              # false: nodes (and Ceph) are never updated
+  guests: true             # false: no guest is updated
 
 schedule:
   enabled: false               # default false. Turn on once a manual run has gone well.
