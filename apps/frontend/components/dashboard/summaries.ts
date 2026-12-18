@@ -72,7 +72,9 @@ export function countedStorages(storage: unknown): Array<{ s: any; key: string; 
       ? { ...raw, total: raw.maxdisk, used: raw.disk, ...(raw.status && raw.status !== 'available' ? { active: 0 } : {}) }
       : raw
     if (s.active === 0 || s.enabled === 0) continue
-    if (!(Number(s.total) > 0)) continue
+    // A storage with no size (0, negative, missing or not a number) has no percentage to show: skip it, never NaN%.
+    const t = Number(s.total)
+    if (!Number.isFinite(t) || t <= 0) continue
     const key = s.shared ? `shared:${s.storage}` : `${s.node ?? ''}:${s.storage}`
     if (seen.has(key)) continue
     seen.add(key)

@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { storageRows, clusterHealth, liveEvents, liveNotices } from '../lib/dashboard-glance'
 import { buildAttention } from '../components/dashboard/attention'
+import { countedStorages } from '../components/dashboard/summaries'
 import { gpuKinds, powerChips } from '../lib/node-chips'
 
 const GiB = 1024 ** 3
@@ -74,4 +75,21 @@ test('power chips are per node, say what they measure, and are hidden without a 
   assert.match(c.alpha.title, /CPU package power \(RAPL/)
   assert.match(c.bravo.title, /intel_gpu_top/)
   assert.equal(c.charlie, undefined)
+})
+
+test('a storage with no usable size is skipped, never a NaN% row', () => {
+  const odd = [
+    { node: 'alpha', storage: 'zero', type: 'dir', shared: 0, active: 1, enabled: 1, total: 0, used: 0 },
+    { node: 'alpha', storage: 'negative', type: 'dir', shared: 0, active: 1, enabled: 1, total: -5, used: 1 },
+    { node: 'alpha', storage: 'missing', type: 'dir', shared: 0, active: 1, enabled: 1, used: 1 },
+    { node: 'alpha', storage: 'text', type: 'dir', shared: 0, active: 1, enabled: 1, total: 'n/a', used: 1 },
+    { node: 'alpha', storage: 'infinite', type: 'dir', shared: 0, active: 1, enabled: 1, total: Infinity, used: 1 },
+    { node: 'alpha', storage: 'badused', type: 'dir', shared: 0, active: 1, enabled: 1, total: 10 * GiB, used: NaN },
+    { node: 'alpha', storage: 'empty', type: 'dir', shared: 0, active: 1, enabled: 1, total: 10 * GiB, used: 0 },
+  ]
+  const rows = storageRows(odd)
+  assert.deepEqual(rows.map(r => r.name).sort(), ['badused', 'empty'])
+  for (const r of rows) assert.ok(Number.isFinite(r.pct), `${r.name} has a real percentage`)
+  assert.equal(rows.find(r => r.name === 'badused')!.pct, 0)
+  assert.deepEqual(countedStorages(odd).map(c => c.s.storage).sort(), ['badused', 'empty'])
 })

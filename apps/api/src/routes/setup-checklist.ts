@@ -18,7 +18,7 @@ import { currentContext, reconfirmedWithin, dropReconfirm } from '../lib/auth'
 import { igpuAccess, IgpuRefusal } from '../lib/igpu-access'
 import { codeForStatus, sendFailure, sendRefusal } from '../lib/failure'
 import { contextActor } from '../lib/http/request-actor'
-import { scrapeIssues, promTargets, useAnsweringAddress, exporterAnswers, ScrapeRefusal } from '../lib/node-scrape'
+import { scrapeIssues, promTargets, useAnsweringAddressAudited, exporterAnswers, ScrapeRefusal } from '../lib/node-scrape'
 import { livePve } from '../lib/pve-env'
 import { prometheusBase } from '../lib/service-health'
 import { auditOrThrow } from '../lib/audit'
@@ -102,7 +102,7 @@ export function buildSetupChecklistRoutes(deps?: () => ChecklistDeps): FastifyPl
         const pve = livePve()
         const known = ((await pve.getNodes()) as any[]).some(n => n?.node === node)
         if (!known) return sendRefusal(reply, 404, codeForStatus(404), `Proxmox has no node called ${node}.`)
-        const r = await useAnsweringAddress(node, {
+        const r = await useAnsweringAddressAudited(node, {
           async addresses(n) {
             const out: string[] = []
             const status = await pve.fetchNode<any[]>('/cluster/status').catch(() => [] as any[])
@@ -113,8 +113,7 @@ export function buildSetupChecklistRoutes(deps?: () => ChecklistDeps): FastifyPl
           },
           answers: a => exporterAnswers(a),
           async reload() { try { await fetch(`${prometheusBase()}/-/reload`, { method: 'POST', signal: AbortSignal.timeout(10_000) }) } catch { /* not running */ } },
-        })
-        await auditOrThrow('monitoring.node_address', `node:${node}`, { by: contextActor().email, address: r.address })
+        }, (action, details) => auditOrThrow(action, `node:${node}`, details), contextActor().email)
         return reply.send({ success: true, data: r })
       } catch (e: any) {
         if (e instanceof ScrapeRefusal) return sendRefusal(reply, e.status, codeForStatus(e.status), e.message)

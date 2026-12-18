@@ -134,26 +134,46 @@ export function scrapeIssues(targets: ScrapeTarget[], nodes: PveNode[]): ScrapeI
   return out.sort((a, b) => a.node.localeCompare(b.node))
 }
 
-export interface MappedAlert { name: string; severity: string; state: string; node: string; summary: string; description: string; firedAt?: string }
+export interface MappedAlert {
+  name: string; severity: string; state: string; node: string; summary: string; description: string; firedAt?: string
+  /** The cluster the alert is about: the rule's hpx_cluster label, or 'home' when it has none. */
+  cluster?: string
+  /** Where a NodeDown came from (the rule's source label): 'proxmox' (pve_up said 0) or 'scrape' (no Proxmox status, scrape failed). */
+  source?: string
+}
+
+export const HOME_CLUSTER = 'home'
+
+/** Each cluster's own Proxmox node list, by cluster id ('home' for home). Null or missing: that list could not be read. */
+export type ClusterNodeLists = Record<string, PveNode[] | null | undefined>
 
 export const STATS_ALERT = 'NodeStatsUnreadable'
 export const statsSummary = (node: string) => `HyperProx can't read live stats from ${node}`
 const STATS_DESCRIPTION = 'Proxmox reports this node online; only its live stats (node_exporter) cannot be read. Open the dashboard notice for the reason and a fix.'
 
+/** The Proxmox name of an alert's node: a remote's series say "<node>@<cluster>" (clusters/overview remoteNodeLabel). */
+export function proxmoxNodeName(node: string, cluster: string): string {
+  const suffix = `@${cluster}`
+  return cluster !== HOME_CLUSTER && node.endsWith(suffix) ? node.slice(0, -suffix.length) : node
+}
+
 /**
- * A NodeDown alert stands only when Proxmox itself reports the node offline. One that came from a failed scrape alone
- * (the rule before this change, still loaded on an install whose rule file is older, or a pve exporter that has not
- * caught up) becomes the softer notice. `nodes` null means Proxmox could not be read: then only the old, scrape-only
- * rule is softened, since a scrape failure alone is never "down".
+ * A NodeDown stands unless HyperProx's own Proxmox node list FOR THAT CLUSTER shows the node online; then it becomes the
+ * softer notice. That holds for both rules: Proxmox's status through the exporter (source proxmox) can lag the API, and
+ * the scrape-only rule (source scrape) fires exactly when there is no Proxmox status, so only the API can clear it.
+ * A cluster whose list cannot be read softens nothing, with one exception: the old scrape-only rule (no source label,
+ * a description naming node_exporter, still loaded on an install whose rule file is older) on the home cluster, since
+ * that rule fired on a failed scrape alone. A real outage is never turned into an info notice.
  */
-export function reconcileNodeAlerts(alerts: MappedAlert[], nodes: PveNode[] | null): MappedAlert[] {
-  const status = new Map((nodes ?? []).map(n => [n.node, n.status]))
+export function reconcileNodeAlerts(alerts: MappedAlert[], lists: ClusterNodeLists): MappedAlert[] {
   const out: MappedAlert[] = []
   for (const a of alerts) {
     if (a.name !== 'NodeDown') { out.push(a); continue }
-    const scrapeOnly = /node_exporter/i.test(a.description)
-    const pveSaysOnline = nodes !== null && status.get(a.node) === 'online'
-    if (scrapeOnly || pveSaysOnline) {
+    const cluster = a.cluster || HOME_CLUSTER
+    const list = lists[cluster]
+    const online = Array.isArray(list) && list.some(n => n.node === proxmoxNodeName(a.node, cluster) && n.status === 'online')
+    const legacy = cluster === HOME_CLUSTER && !a.source && /node_exporter/i.test(a.description)
+    if (online || legacy) {
       out.push({ ...a, name: STATS_ALERT, severity: 'info', summary: statsSummary(a.node), description: STATS_DESCRIPTION })
       continue
     }
@@ -163,10 +183,25 @@ export function reconcileNodeAlerts(alerts: MappedAlert[], nodes: PveNode[] | nu
   const seen = new Set<string>()
   return out.filter(a => {
     if (a.name !== STATS_ALERT) return true
-    if (seen.has(a.node)) return false
-    seen.add(a.node)
+    const key = `${a.cluster || HOME_CLUSTER}\u0000${a.node}`
+    if (seen.has(key)) return false
+    seen.add(key)
     return true
   })
+}
+
+/** The clusters whose node lists a reconcile needs: those of the NodeDown alerts. */
+export function nodeDownClusters(alerts: MappedAlert[]): string[] {
+  return [...new Set(alerts.filter(a => a.name === 'NodeDown').map(a => a.cluster || HOME_CLUSTER))]
+}
+
+/** Read each cluster's node list; one that throws (or is not registered) is null, never a guess. */
+export async function readNodeLists(clusters: string[], read: (cluster: string) => Promise<PveNode[] | null>): Promise<ClusterNodeLists> {
+  const out: ClusterNodeLists = {}
+  await Promise.all(clusters.map(async c => {
+    try { const l = await read(c); out[c] = Array.isArray(l) ? l : null } catch { out[c] = null }
+  }))
+  return out
 }
 
 // ── production ───────────────────────────────────────────────────────────────
@@ -210,4 +245,28 @@ export async function useAnsweringAddress(node: string, d: UseAddressDeps): Prom
   writeTargets('nodes.json', retargetNode(readTargets('nodes.json', dir), node, pick), dir)
   await d.reload()
   return { node, address: pick, tried }
+}
+
+export interface UseAddressAudit { (action: string, details: Record<string, unknown>): Promise<void> }
+
+let useAddressBusy = false
+
+/**
+ * useAnsweringAddress, one at a time and audited. A second call while one runs is refused (409): both would rewrite
+ * nodes.json. The attempt is recorded BEFORE anything is probed or written (and nothing happens if it cannot be);
+ * the result, success or failure, after.
+ */
+export async function useAnsweringAddressAudited(node: string, d: UseAddressDeps, audit: UseAddressAudit, by?: string | null): Promise<{ node: string; address: string; tried: string[] }> {
+  if (useAddressBusy) throw new ScrapeRefusal('Another address change for the metrics list is running. Try again in a moment.', 409)
+  useAddressBusy = true
+  try {
+    await audit('monitoring.node_address.attempt', { by: by ?? null, node })
+    let r: { node: string; address: string; tried: string[] }
+    try { r = await useAnsweringAddress(node, d) } catch (e: any) {
+      await audit('monitoring.node_address.result', { by: by ?? null, node, ok: false, error: String(e?.message ?? e) }).catch(() => { /* the attempt is on record */ })
+      throw e
+    }
+    await audit('monitoring.node_address.result', { by: by ?? null, node, ok: true, address: r.address })
+    return r
+  } finally { useAddressBusy = false }
 }

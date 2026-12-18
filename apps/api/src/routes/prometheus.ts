@@ -10,10 +10,11 @@ import { clusterPower }  from '../lib/power'
 import { ProxmoxClient } from '../lib/proxmox-client'
 import { prometheusBase } from '../lib/service-health'
 import { sendFailure } from '../lib/failure'
-import { livePve } from '../lib/pve-env'
+import { livePve, pveFromEnv } from '../lib/pve-env'
 import { cpuBusyExpr } from '../lib/cpu-busy'
 import { withCephMon } from '../lib/ceph'
-import { reconcileNodeAlerts } from '../lib/node-scrape'
+import { reconcileNodeAlerts, readNodeLists, nodeDownClusters, HOME_CLUSTER } from '../lib/node-scrape'
+import { runInCluster } from '../lib/clusters/context'
 
 // Prometheus listens on 127.0.0.1 only; this used to be HOST_IP, which it no longer answers on.
 const PROMETHEUS = prometheusBase()
@@ -72,12 +73,16 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
         summary:     namePoolText(a.annotations?.summary || '', a.labels, pools),
         description: namePoolText(a.annotations?.description || '', a.labels, pools),
         firedAt:     a.activeAt,
+        cluster:     a.labels?.hpx_cluster || HOME_CLUSTER,
+        source:      a.labels?.source,
       }))
 
-      // "Node X is down" only when Proxmox itself says so: a failed scrape of a node Proxmox reports online is a notice.
-      const hasNodeDown = mapped.some((a: any) => a.name === 'NodeDown')
-      const nodes = hasNodeDown ? await livePve().getNodes().catch(() => null) : null
-      return reply.send({ success: true, data: hasNodeDown ? reconcileNodeAlerts(mapped, nodes as any) : mapped })
+      // A NodeDown for a node its own cluster's Proxmox reports online is a notice. Each cluster's list is read in
+      // that cluster's context (home's too: this request may be scoped to a remote); one that cannot be read is null.
+      const clusters = nodeDownClusters(mapped)
+      if (!clusters.length) return reply.send({ success: true, data: mapped })
+      const lists = await readNodeLists(clusters, c => runInCluster(c, () => pveFromEnv().getNodes() as any))
+      return reply.send({ success: true, data: reconcileNodeAlerts(mapped, lists) })
     } catch (err: any) {
       return sendFailure(reply.request, reply, err)
     }

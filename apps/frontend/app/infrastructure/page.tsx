@@ -10,6 +10,7 @@ import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { infraParams, withoutCreate, PALETTE_GO_EVENT } from '@/lib/shell-nav'
 import { Notice } from '@/components/vault/ui'
+import { SectionBoundary } from '@/components/layout/SectionBoundary'
 import { GuestTable, type BackupColumn } from '@/components/guest-config/GuestList'
 import { BackupJobDialog, useBackupStatus } from '@/components/plugins/pbs/BackupChip'
 import { GuestDrawer } from '@/components/guest-config/GuestDrawer'
@@ -36,7 +37,13 @@ function Chip({ active, onClick, children, title }: { active: boolean; onClick: 
   )
 }
 
+// One failing part (an endpoint answering in an unexpected shape, a component that throws) shows an inline card in
+// its place, never the whole-page error: each section has its own boundary, and the page as a whole has one more.
 export default function InfrastructurePage() {
+  return <SectionBoundary what="infrastructure page"><InfrastructureView /></SectionBoundary>
+}
+
+function InfrastructureView() {
   const scope = scopeOf(usePathname() ?? '')
   const { role } = useSession()
   const canOperate = atLeast(role, 'operator')
@@ -179,10 +186,13 @@ export default function InfrastructurePage() {
 
   return (
     <Page className="infra-bright">
+      <SectionBoundary what="dialog">
       {bkDlg && home && bkServer && <BackupJobDialog clusterId={home.id} server={bkServer} guests={bkDlg.guests.map(g => ({ type: g.type, vmid: g.vmid, name: g.name }))} mode={bkDlg.mode} onClose={() => setBkDlg(null)} onDone={() => { setPicked(new Set()); void bk.reload() }} />}
       {backup && home && <ActionDialog g={backup} act={{ kind: 'backup' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setBackup(null)} onDone={backupDone} />}
       {deleting && home && <ActionDialog g={deleting} act={{ kind: 'delete' }} clusterId={home.id} clusterName={home.name} kind={home.kind} onClose={() => setDeleting(null)} onDone={() => { setSelected(null); void fetchData(); void haBadges.reload() }} />}
       {create && <CreateGuestModal type={create} nodes={nodes} viewedNode={node === 'all' ? null : node} onClose={() => { setCreate(null); void fetchData() }} />}
+
+      </SectionBoundary>
 
       <HudHeader level={2} label="Compute status" eyebrow="Compute" title={title} chips={chips}
         ring={{ value: liveRows.length ? running / liveRows.length : 0, text: `${running}/${liveRows.length}`, label: 'guests running' }}
@@ -202,6 +212,7 @@ export default function InfrastructurePage() {
       </HudHeader>
 
       {/* nodes: tap to filter */}
+      <SectionBoundary what="node list">
       <Panel title="Nodes" sub="CPU · memory · tap to filter the list">
         <NodeTiles label="Nodes">
           {sortedNodes.map(n => {
@@ -227,7 +238,9 @@ export default function InfrastructurePage() {
           })}
         </NodeTiles>
       </Panel>
+      </SectionBoundary>
 
+      <SectionBoundary what={view === 'devices' ? 'devices view' : 'guest list'}>
       {view === 'devices' ? <DevicesPanel nodes={sortedNodes.map(n => n.node)} /> : (
         <Panel title="Guests" sub={`${filtered.length} shown`}>
           <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -266,8 +279,9 @@ export default function InfrastructurePage() {
           )}
         </Panel>
       )}
+      </SectionBoundary>
 
-      {sel && <GuestDrawer row={sel} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} onClose={() => setSelected(null)} onRefresh={fetchData} onDelete={home ? setDeleting : undefined} />}
+      {sel && <SectionBoundary what="guest panel"><GuestDrawer row={sel} nodes={nodes} canOperate={canOperate} canAdmin={canAdmin} onClose={() => setSelected(null)} onRefresh={fetchData} onDelete={home ? setDeleting : undefined} /></SectionBoundary>}
     </Page>
   )
 }

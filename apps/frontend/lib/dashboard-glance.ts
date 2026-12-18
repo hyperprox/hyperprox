@@ -27,7 +27,9 @@ export interface StorageRow { key: string; name: string; pct: number; used: numb
 export function storageRows(storage: unknown, accepted?: AcceptedMap): StorageRow[] {
   const byName = new Map<string, StorageRow>()
   for (const { s, alsoAs } of countedStorages(storage)) {
-    const total = Number(s.total), used = Math.max(0, Number(s.used) || 0)
+    const total = Number(s.total), raw = Number(s.used)
+    if (!Number.isFinite(total) || total <= 0) continue   // countedStorages skips these already; never a NaN% row
+    const used = Number.isFinite(raw) ? Math.max(0, raw) : 0
     const pct = Math.round((used / total) * 100)
     const name = String(s.storage)
     const prev = byName.get(name)
