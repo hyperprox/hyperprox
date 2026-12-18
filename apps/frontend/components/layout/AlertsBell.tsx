@@ -42,18 +42,24 @@ async function readAlerts(): Promise<{ alerts: BellAlert[] | null; attention: Cl
   }
 }
 
+// The demo keeps no preferences (its API has none), so there cleared items last only until the page is reloaded.
+const DEMO = process.env.NEXT_PUBLIC_HYPERPROX_DEMO === '1'
+
 /** This person's cleared items: read once on sign-in, saved whole on every change (the screen changes first). */
 function useBellDismissed(signedIn: boolean) {
   const [list, setList] = useState<BellDismissal[]>([])
   useEffect(() => {
-    if (!signedIn) return
+    if (!signedIn || DEMO) return
     let alive = true
-    fetch('/api/auth/prefs').then(r => (r.ok ? r.json() : null)).then(j => { if (alive && j?.data) setList(normaliseDismissed(j.data.bellDismissed)) }).catch(() => {})
+    // The body is read even on an error answer: one left unread keeps the request open in the browser.
+    fetch('/api/auth/prefs').then(r => r.json().then(j => (r.ok ? j : null))).then(j => { if (alive && j?.data) setList(normaliseDismissed(j.data.bellDismissed)) }).catch(() => {})
     return () => { alive = false }
   }, [signedIn])
   const save = useCallback((next: BellDismissal[]) => {
     setList(next)
-    fetch('/api/auth/prefs', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bellDismissed: next }) }).catch(() => { /* shown cleared here until the next reload */ })
+    if (DEMO) return
+    fetch('/api/auth/prefs', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bellDismissed: next }) })
+      .then(r => r.text()).catch(() => { /* shown cleared here until the next reload */ })
   }, [])
   return { list, save }
 }
