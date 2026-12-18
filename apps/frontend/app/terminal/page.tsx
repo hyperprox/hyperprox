@@ -42,6 +42,7 @@ import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRec
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
 import { matchDesktop, type MeshDevice } from '@/lib/deck/desktop'
 import { DesktopDock, type DesktopTarget } from '@/components/terminal/DesktopDock'
+import { isProxmoxGuestId } from '@/lib/deck/console'
 
 /** The narrowest the terminal column gets when the file panel opens beside it. */
 const TERMINAL_MIN = 520
@@ -406,7 +407,8 @@ export default function TerminalPage() {
     subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
       : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
     needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
-    actions: meshDevices ? ['terminal', 'desktop'] : ['terminal'],
+    // Proxmox guests always have a screen (their console); other hosts only through a MeshCentral agent.
+    actions: meshDevices || isProxmoxGuestId(h.id) ? ['terminal', 'desktop'] : ['terminal'],
   })
 
   // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
@@ -943,9 +945,9 @@ export default function TerminalPage() {
               </div>
 
               <div className="flex flex-shrink-0 items-center gap-1">
-                {meshDevices && (
+                {(meshDevices || isProxmoxGuestId(active.host.id)) && (
                   <button onClick={() => (desktop?.hostId === active.host.id ? setDesktop(null) : void openDesktop(active.host))} aria-pressed={desktop?.hostId === active.host.id} aria-label="Desktop"
-                    title="Desktop: this host's screen through MeshCentral, beside the terminal" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    title={isProxmoxGuestId(active.host.id) ? 'Desktop: this guest\'s screen (MeshCentral when it has an agent, otherwise its Proxmox console), beside the terminal' : 'Desktop: this host\'s screen through MeshCentral, beside the terminal'} className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
                     style={desktop?.hostId === active.host.id ? { color: ACCENT, borderColor: ACCENT } : undefined}>
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="9" rx="1" /><path d="M5.5 14h5M8 11.5V14" strokeLinecap="round" /></svg>
                   </button>
@@ -1272,8 +1274,8 @@ export default function TerminalPage() {
 
       {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
       {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
-      {!phone && desktop && meshDevices && (
-        <DesktopDock target={desktop} devices={meshDevices} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+      {!phone && desktop && (
+        <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
           width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} />
       )}
       {!phone && dock && !detailsEntry && !desktop && (

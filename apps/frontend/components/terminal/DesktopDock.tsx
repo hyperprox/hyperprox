@@ -7,6 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { clampDock } from '@/lib/deck/dock'
 import { DCMD, DesktopStream, compressionMsg, keyMsg, mouseMsg, refreshMsg, screenPoint, unicodeMsg, unpauseMsg, type DesktopMatch, type MeshDevice } from '@/lib/deck/desktop'
 import { wsBase } from '@/lib/ws'
+import { desktopChoices, type DesktopVia } from '@/lib/deck/console'
+import { ConsoleView } from './ConsoleView'
 
 export interface DesktopTarget {
   /** The Deck host this pane belongs to, or null for a machine picked from the MeshCentral list. */
@@ -32,16 +34,37 @@ export function DesktopDock({ target, devices, width, onWidth, onClose, canContr
     return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
   }, [onWidth])
   const device = target.match.device
+  const choices = desktopChoices(target.hostId, target.match)
+  const [via, setVia] = useState<DesktopVia | null>(choices.preferred)
+  const shown = via && choices.options.includes(via) ? via : choices.preferred
+  const switcher = choices.options.length > 1 ? <ViaSwitch via={shown!} onVia={setVia} /> : undefined
   return (
     <aside aria-label="Desktop panel" className="relative hidden flex-shrink-0 flex-col border-l md:flex" style={{ width, borderColor: 'var(--border-strong)', background: 'var(--ground)' }}>
       <div role="separator" aria-orientation="vertical" aria-label="Resize the desktop panel" tabIndex={0}
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize"
         onPointerDown={e => { drag.current = { x: e.clientX, w: width }; document.body.style.cursor = 'col-resize'; e.preventDefault() }}
         onKeyDown={e => { if (e.key === 'ArrowLeft') onWidth(clampDock(width + 32, window.innerWidth)); if (e.key === 'ArrowRight') onWidth(clampDock(width - 32, window.innerWidth)) }} />
-      {device && device.online
-        ? <DesktopView key={device.id} device={device} canControl={canControl} onClose={onClose} />
-        : <NotSetUp target={target} devices={devices} onClose={onClose} onLink={onLink} />}
+      {shown === 'mesh' && device
+        ? <DesktopView key={device.id} device={device} canControl={canControl} onClose={onClose} switcher={switcher} />
+        : shown === 'console' && target.hostId
+          ? <ConsoleView key={target.hostId} guestId={target.hostId} guestName={target.hostName} canControl={canControl} onClose={onClose} switcher={switcher} />
+          : <NotSetUp target={target} devices={devices} onClose={onClose} onLink={onLink} />}
     </aside>
+  )
+}
+
+/** MeshCentral or the Proxmox console, for a guest that has both. */
+function ViaSwitch({ via, onVia }: { via: DesktopVia; onVia: (v: DesktopVia) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Show the screen through" className="flex overflow-hidden rounded border text-[11px]" style={{ borderColor: 'var(--border-strong)' }}>
+      {(['mesh', 'console'] as const).map(v => (
+        <button key={v} role="radio" aria-checked={via === v} onClick={() => onVia(v)} className="px-2 py-1"
+          style={via === v ? { background: 'var(--accent)', color: 'var(--ground)' } : { color: 'var(--text-soft)' }}
+          title={v === 'mesh' ? 'The machine\'s own desktop, through its MeshCentral agent' : 'The guest\'s Proxmox console (noVNC)'}>
+          {v === 'mesh' ? 'MeshCentral' : 'Console'}
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -113,7 +136,7 @@ async function post(url: string, body?: unknown): Promise<any> {
   return j.data
 }
 
-function DesktopView({ device, canControl, onClose }: { device: MeshDevice; canControl: boolean; onClose: () => void }) {
+function DesktopView({ device, canControl, onClose, switcher }: { device: MeshDevice; canControl: boolean; onClose: () => void; switcher?: React.ReactNode }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const ws = useRef<WebSocket | null>(null)
   const sid = useRef<string | null>(null)
@@ -147,6 +170,7 @@ function DesktopView({ device, canControl, onClose }: { device: MeshDevice; canC
               if (f.state === 'closed') { setState(s0 => (s0 === 'opening' ? 'error' : 'closed')); setDetail(f.detail ?? null) }
               if (f.mode) setMode(f.mode)
             } else if (f.t === 'mode') { setMode(f.mode); if (f.detail) setDetail(f.detail) }
+            else if (f.t === 'notice' && typeof f.detail === 'string') setDetail(f.detail)
             return
           }
           for (const c of stream.push(ev.data as ArrayBuffer)) {
@@ -194,6 +218,7 @@ function DesktopView({ device, canControl, onClose }: { device: MeshDevice; canC
         sub={<span className="inline-flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full" style={{ background: dot }} />
           {state === 'opening' ? 'Connecting…' : state === 'ready' ? (live ? 'You are in control' : 'View only') : state === 'error' ? 'Failed' : 'Disconnected'}
           {screen && state === 'ready' ? ` · ${screen}` : ''}</span>}>
+        {switcher}
         {state === 'ready' && canControl && (live
           ? <button className={btn} style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={() => void setRemoteMode('view')}>Stop control</button>
           : <button className={btn} style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} onClick={() => setConfirm(true)}>Take control</button>)}

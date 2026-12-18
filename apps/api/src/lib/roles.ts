@@ -374,6 +374,12 @@ const MIKROTIK_LAN_GUARD = /^\/api\/plugins\/mikrotik\/lan-guard\/(apply|undo)$/
 // plan (lib/confirm.ts, bound to the request body), so none of these is in the generic confirmation table.
 const MIKROTIK_CONTROL = /^\/api\/plugins\/mikrotik\/(control|change\/(plan|apply)|changes\/[^/]+\/undo)$/
 const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
+// MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops, installing a
+// device group's agent, a device's "ask first / show a notice" setting. Operator; each is confirmed in the page and
+// audited, and the routes refuse API tokens themselves.
+const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link|devices\/privacy)$/
+const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
+const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
 // Local plug-ins (lib/local-plugins.ts): admin for every method, reads included, and every change confirmed on the page
 // (API tokens are refused there outright by api-tokens.ts, reads too). No local plug-in action asks for the master
 // password any more, so `reconfirm: false` is no longer needed; it is still accepted, and a plug-in that sets it keeps
@@ -602,8 +608,11 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'GET' || m === 'HEAD') {
     // Interactive shells on guests and nodes.
     if (p === '/ws/terminal' || p.startsWith('/ws/terminal/')) return 'operator'
-    // A machine's screen (MeshCentral desktop relay): as sensitive as a shell.
+    // A machine's screen (MeshCentral desktop relay, the Proxmox console): as sensitive as a shell.
     if (p === '/ws/desktop' || p.startsWith('/ws/desktop/')) return 'operator'
+    if (p === '/ws/console' || p.startsWith('/ws/console/')) return 'operator'
+    // "Add a machine": which machines an agent could go on, and a running install's progress.
+    if (MESH_OPERATOR_READ.test(p)) return 'operator'
     // Reading a host's files is as sensitive as a shell on it.
     if (p.startsWith('/api/terminal/sftp/')) return 'operator'
     // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.
@@ -629,6 +638,7 @@ export function requiredRole(method: string, path: string): Role | null {
   }
 
   if (m === 'POST' && POWER.test(p)) return 'operator'
+  if (m === 'POST' && (MESH_OPERATOR.test(p) || CONSOLE_OPERATOR.test(p))) return 'operator'
   if (m === 'POST' && HA_CONTROL_ACT.test(p)) return 'operator'
   if (m === 'POST' && QNAP_ACT.test(p)) return 'operator'
   if (m === 'POST' && GITLAB_ACT.test(p)) return 'operator'

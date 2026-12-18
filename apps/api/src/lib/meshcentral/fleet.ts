@@ -38,9 +38,12 @@ export interface FleetDevice {
   hostname: string | null
   /** Network-card MAC addresses (upper case), when the login may read device details. */
   macs:     string[]
+  /** MeshCentral's own user-consent flags on this device (0 when none are set). The group's flags add to these. */
+  consent:  number
 }
 
-export interface Fleet { at: number; groups: Array<{ id: string; name: string; total: number; online: number }>; devices: FleetDevice[] }
+export interface FleetGroup { id: string; name: string; total: number; online: number; consent: number }
+export interface Fleet { at: number; groups: FleetGroup[]; devices: FleetDevice[] }
 
 const NODE_ID = /^node\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
 const MESH_ID = /^mesh\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
@@ -55,14 +58,18 @@ export function osFamily(desc: unknown): OsFamily {
   return 'other'
 }
 
+/** A consent bit mask as MeshCentral stores it (0-65535); anything else is no flags. */
+const flags = (v: unknown): number => { const n = Number(v); return Number.isInteger(n) && n > 0 && n < 65536 ? n : 0 }
+
 const clean = (v: unknown, max = 120) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
 
 /** The two replies, shaped for the page. Tolerant: a node or group that does not look right is skipped, not guessed at. */
 export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): Fleet {
   const groupName = new Map<string, string>()
+  const groupConsent = new Map<string, number>()
   if (Array.isArray(meshes)) for (const m of meshes) {
     const id = norm((m as any)?._id)
-    if (MESH_ID.test(id)) groupName.set(id, clean((m as any).name) || 'Unnamed group')
+    if (MESH_ID.test(id)) { groupName.set(id, clean((m as any).name) || 'Unnamed group'); groupConsent.set(id, flags((m as any).consent)) }
   }
   const devices: FleetDevice[] = []
   if (nodes && typeof nodes === 'object') for (const [meshId, list] of Object.entries(nodes as Record<string, unknown>)) {
@@ -81,14 +88,15 @@ export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): F
         lastSeen: Number.isFinite(last) && last > 0 ? last : null,
         hostname: clean((n as any).rname, 64) || null,
         macs: [],
+        consent: flags((n as any).consent),
       })
     }
   }
   devices.sort((a, b) => a.group.localeCompare(b.group) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
-  const byGroup = new Map<string, { id: string; name: string; total: number; online: number }>()
-  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0 })
+  const byGroup = new Map<string, FleetGroup>()
+  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0, consent: groupConsent.get(id) ?? 0 })
   for (const d of devices) {
-    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0 }
+    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0, consent: 0 }
     g.total++; if (d.online) g.online++
     byGroup.set(d.groupId, g)
   }
