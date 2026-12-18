@@ -19,7 +19,7 @@ import { requireConfirm } from '../lib/confirm'
 import exifr from 'exifr'
 import {
   OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, HELPER_NAMES, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
-  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, HELPER_CHECK, helperFound, helperVersionOf, pathLine, PATH_TAG,
+  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, helperCheck, helperFound, HELPER_COMMAND, HELPER_ALIASES, aliasScript, type HelperAlias, helperVersionOf, pathLine, PATH_TAG,
 } from '../lib/deck-file-view'
 import { loadHelperNever, setHelperNever } from '../lib/deck-helper-prefs'
 import { loadEditable, saveEditable, EditConflict, inodeByStat, type EditIdentity, type Encoding, type Eol } from '../lib/deck-file-edit'
@@ -352,7 +352,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
   // -- Edit a text file ---------------------------------------------------------------------------------------------
   // Open: the text, with the file's own character set, line endings and BOM, and what the page must send back (size,
   // mtime, checksum) so a save can tell the file changed. Save: a temp file beside it, then a rename; mode and owner
-  // kept. Only the person's Save click reaches this: an hpx-edit offer never saves. Every open and save is audited.
+  // kept. Only the person's Save click reaches this: an hpx edit offer never saves. Every open and save is audited.
   // Where each opened file really led is kept here, on the server, under a random token the page sends back with Save.
   const hostCharset = async (id: string) => (await loadHostSettings(id).catch(() => ({} as { charset?: string }))).charset
   const opened = new Map<string, { who: string; id: string; path: string; identity: EditIdentity; until: number }>()
@@ -412,7 +412,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     })
 
   // -- "Send a file to my screen" -------------------------------------------------------------------------------------
-  // The Deck saw an hpx-open sequence with this nonce. The offer file must be in the user's own ~/.cache/hpx-offers,
+  // The Deck saw an hpx open sequence with this nonce. The offer file must be in the user's own ~/.cache/hpx-offers,
   // a plain file (not a link), fresh, and well formed; it is used up on the first read. Then the named file is stat'ed
   // so the prompt can show its name and size. Nothing is fetched until the person says Open or Save.
   fastify.post<{ Params: { id: string }; Body: { nonce?: string } }>('/:id/offer', async (req, reply) => {
@@ -442,7 +442,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) { return fail(reply, e) }
   })
 
-  // -- The file helper (hpx-open, hpx-get) ----------------------------------------------------------------------------
+  // -- The file helper (hpx) ------------------------------------------------------------------------------------------
   // Installed only when the person clicks Install. Root's copy goes in /usr/local/bin, which root's shells always have;
   // anyone else's in ~/.local/bin, with that folder put on PATH in ~/.profile and ~/.bashrc (one guarded line) when a
   // login shell does not already look there. Success is reported only once a login shell really finds it.
@@ -455,14 +455,15 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
   }
   const writeText = (sftp: any, path: string, text: string, mode: number) =>
     new Promise<void>((res, rej) => sftp.writeFile(path, text, { mode }, (e: any) => (e ? rej(e) : res())))
-  /** Where a login shell finds hpx-open now; undefined when it cannot be asked (no command channel). */
-  const lookup = async (s: Awaited<ReturnType<typeof sftpFor>>): Promise<string | null | undefined> => {
+  /** Where a login shell finds `name` now; undefined when it cannot be asked (no command channel). */
+  const lookup = async (s: Awaited<ReturnType<typeof sftpFor>>, name: string = HELPER_COMMAND): Promise<string | null | undefined> => {
     if (!s.run) return undefined
-    try { return helperFound((await s.run(HELPER_CHECK)).output) } catch { return undefined }
+    try { return helperFound((await s.run(helperCheck(name))).output, name) } catch { return undefined }
   }
   /**
    * Where the helper stands, from file reads only (nothing is run on the host when a pane connects): its copy in the
-   * folder this login's shells use, an old copy in ~/.local/bin that root's shells never look in, and, for a login
+   * folder this login's shells use (hpx-open: the alias, or the full helper when hpx is someone else's; both carry the
+   * version), an old copy in ~/.local/bin that root's shells never look in, and, for a login
    * other than root, whether ~/.profile has the PATH line.
    */
   const helperState = async (s: Awaited<ReturnType<typeof sftpFor>>) => {
@@ -486,7 +487,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) { return fail(reply, e) }
   })
 
-  // The answer to "Enable hpx-open on this host?": Not now (written down only), Never (kept), or ask again. Audited.
+  // The answer to "Enable hpx on this host?": Not now (written down only), Never (kept), or ask again. Audited.
   fastify.post<{ Params: { id: string }; Body: { choice?: string } }>('/:id/helper-choice', async (req, reply) => {
     try {
       const choice = String(req.body?.choice ?? '')
@@ -503,23 +504,38 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const dir = helperDir(s.user, s.home)
       const local = posix.join(s.home, '.local/bin')
       // Never over someone else's program of the same name: only a missing file, or a plain file that is ours, is written.
-      for (const name of HELPER_NAMES) {
+      // 'missing', 'ours', or 'theirs' (anything else: a link, a folder, too big to read, or no HyperProx mark).
+      const whose = async (at: string): Promise<'missing' | 'ours' | 'theirs'> => {
+        const lst = await lstatPath(s.sftp, at).catch((e: any) => (e?.code === 2 ? null : 'theirs' as const))
+        if (lst === 'theirs') return 'theirs'
+        if (!lst) return 'missing'
+        if ((lst.mode & 0o170000) !== 0o100000) return 'theirs'
+        const text = await readText(s.sftp, at, 64 * 1024).catch(() => null)
+        return text && helperVersionOf(text) > 0 ? 'ours' : 'theirs'
+      }
+      // Another program called hpx (here, or wherever a login shell finds one) is left alone: the older names are then
+      // installed as the full helper instead, and the person is told once.
+      let clash: string | null = null
+      const target = posix.join(dir, HELPER_COMMAND)
+      if (await whose(target) === 'theirs') clash = target
+      else {
+        const other = await lookup(s)
+        const at = other ? posix.join(other, HELPER_COMMAND) : null
+        if (at && at !== target && await whose(at) === 'theirs') clash = at
+      }
+      const names = clash ? Object.keys(HELPER_ALIASES) : HELPER_NAMES
+      for (const name of names) {
         const at = posix.join(dir, name)
-        const notOurs = new SftpRefusal(`${at} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
-        const lst = await lstatPath(s.sftp, at).catch((e: any) => (e?.code === 2 ? null : Promise.reject(notOurs)))
-        if (!lst) continue
-        if ((lst.mode & 0o170000) !== 0o100000) throw notOurs
-        const text = await readText(s.sftp, at, 64 * 1024).catch(() => { throw notOurs })
-        if (!text || helperVersionOf(text) === 0) throw notOurs
+        if (await whose(at) === 'theirs') throw new SftpRefusal(`${at} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
       }
       for (const d of dir === local ? [posix.join(s.home, '.local'), dir] : [dir]) await makeDir(s.sftp, d).catch(() => undefined)
       await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, user: s.user, version: HELPER_VERSION })
       const written: string[] = []
-      for (const name of HELPER_NAMES) {
-        const target = posix.join(dir, name)
-        await writeText(s.sftp, target, HELPER_SCRIPT, 0o755)
-        await new Promise<void>((res, rej) => s.sftp.chmod(target, 0o755, (e: any) => (e ? rej(e) : res())))
-        written.push(target)
+      for (const name of names) {
+        const at = posix.join(dir, name)
+        await writeText(s.sftp, at, name === HELPER_COMMAND || clash ? HELPER_SCRIPT : aliasScript(name as HelperAlias), 0o755)
+        await new Promise<void>((res, rej) => s.sftp.chmod(at, 0o755, (e: any) => (e ? rej(e) : res())))
+        written.push(at)
       }
       // An earlier version went in ~/.local/bin even for root, where root's shells never look: those copies (only ours) go.
       const removed: string[] = []
@@ -531,7 +547,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
       // Check with a login shell; when it does not find this copy, put the folder on PATH and check again.
-      let found = await lookup(s)
+      const cmd = clash ? 'hpx-open' : HELPER_COMMAND
+      let found = await lookup(s, cmd)
       const profiles: string[] = []
       if (found !== undefined && found !== dir) {
         const edits: Array<{ path: string; next: string; mode: number }> = []
@@ -558,17 +575,18 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
             profiles.push(e.path)
           }
         }
-        found = await lookup(s)
+        found = await lookup(s, cmd)
       }
       const verified = found === undefined ? null : found === dir
       const here = `export PATH="${dir}:$PATH"`
       pathLine(dir) // validates the folder before it is shown as a command
-      const words = verified === false
-        ? `hpx-open was installed in ${dir}, but a login shell on ${s.host} ${found ? `finds another hpx-open first (${found})` : 'does not find it'}. Run this in the shell: ${here}`
+      const note = clash ? `Another program called hpx is already at ${clash}, so it was left alone: on this host the commands are hpx-open, hpx-edit and hpx-get. ` : ''
+      const words = note + (verified === false
+        ? `${cmd} was installed in ${dir}, but a login shell on ${s.host} ${found ? `finds another ${cmd} first (${found})` : 'does not find it'}. Run this in the shell: ${here}`
         : profiles.length
-          ? `hpx-open is installed in ${dir} and new shells find it. In a shell that is already open, run: ${here}`
-          : `hpx-open is installed in ${dir}. Try: hpx-open report.pdf`
-      return { success: true, data: { dir, files: written, version: HELPER_VERSION, verified, found: found ?? null, profiles, removed, words, ...(verified === false || profiles.length ? { command: here } : {}) } }
+          ? `${cmd} is installed in ${dir} and new shells find it. In a shell that is already open, run: ${here}`
+          : `${cmd} is installed in ${dir}. Try: ${clash ? 'hpx-open' : 'hpx open'} report.pdf`)
+      return { success: true, data: { dir, files: written, version: HELPER_VERSION, verified, found: found ?? null, profiles, removed, words, clash, ...(verified === false || profiles.length ? { command: here } : {}) } }
     } catch (e: any) { return fail(reply, e) }
   })
 }

@@ -1,5 +1,5 @@
 'use client'
-// "The server wants to send report.pdf": the prompt, the help that explains hpx-open, and the phone host card.
+// "The server wants to send report.pdf": the prompt, the help that explains hpx open, and the phone host card.
 
 import { useEffect, useState } from 'react'
 import { styles } from '@/components/visual/kit'
@@ -22,12 +22,12 @@ export interface PendingOffer {
 
 export interface HelperAsk { hostId: string; hostName: string; reason: string }
 
-/** "Enable hpx-open on this host?": asked once per host, never installed without the click. */
+/** "Enable hpx on this host?": asked once per host, never installed without the click. */
 export function HelperPrompt({ ask, busy, onAnswer }: { ask: HelperAsk; busy?: boolean; onAnswer: (c: 'install' | 'later' | 'never') => void }) {
   return (
-    <div role="alertdialog" aria-label="Enable hpx-open on this host?" className="absolute bottom-3 right-3 z-30 w-[22rem] max-w-[calc(100%-1.5rem)] rounded-md border p-3 text-[12.5px] shadow-lg"
+    <div role="alertdialog" aria-label="Enable hpx on this host?" className="absolute bottom-3 right-3 z-30 w-[22rem] max-w-[calc(100%-1.5rem)] rounded-md border p-3 text-[12.5px] shadow-lg"
       style={{ borderColor: 'var(--accent)', background: 'var(--surface-raised, var(--surface))', color: 'var(--text-soft)' }}>
-      <p className="font-semibold" style={{ color: 'var(--text-bright)' }}>Enable hpx-open on {ask.hostName}?</p>
+      <p className="font-semibold" style={{ color: 'var(--text-bright)' }}>Enable hpx on {ask.hostName}?</p>
       <p className="mt-1">{ask.reason}</p>
       <div className="mt-2 flex gap-2">
         <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => onAnswer('install')} disabled={busy}>{busy ? 'Installing…' : 'Install'}</button>
@@ -61,7 +61,7 @@ export function OfferCards({ offers, onOpen, onSave, onIgnore }: { offers: Pendi
   )
 }
 
-/** The help for hpx-open: what to type, what it needs, what opens in the Deck, and what to do without the helper. */
+/** The help for hpx open: what to type, what it needs, what opens in the Deck, and what to do without the helper. */
 export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onClose: () => void; onInstall?: () => void; installing?: boolean; hostName?: string }) {
   const code = 'rounded px-1.5 py-0.5 font-mono text-[12.5px]'
   const cs = { background: 'var(--surface-hi)', color: 'var(--text-bright)' }
@@ -70,13 +70,13 @@ export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onC
       <div role="dialog" aria-label="How do I send a file to my screen?" onClick={e => e.stopPropagation()} className="max-h-full w-[36rem] max-w-full overflow-y-auto rounded-lg border p-5 text-[13px] shadow-2xl" style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)', color: 'var(--text-soft)' }}>
         <h2 className="font-display text-[20px] font-semibold" style={{ color: 'var(--text-bright)' }}>How do I send a file to my screen?</h2>
         <p className="mt-2">In a Deck terminal, type:</p>
-        <p className="mt-1.5"><code className={code} style={cs}>hpx-open report.pdf</code></p>
-        <p className="mt-2">A photo, PDF, document, text file or video opens at once in the <strong>panel on the right</strong> of the terminal; drag its edge to make it wider, and its back arrow returns to the file before. A type the panel cannot show asks first: <strong>Save</strong> or <strong>Ignore</strong>, and nothing is saved to this computer without that click. <code className={code} style={cs}>hpx-get file</code> asks to save, and <code className={code} style={cs}>hpx-edit file</code> opens the editor. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
-        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>Edit a file: hpx-edit</h3>
-        <p className="mt-1"><code className={code} style={cs}>hpx-edit /etc/nginx/nginx.conf</code> opens a text file in an <strong>editor</strong> in the same panel: highlighting for its language, line numbers and search (Ctrl/Cmd+F). <strong>Ctrl/Cmd+S</strong> or the Save button writes it back over the Deck&apos;s file connection: a temporary file beside the original, then a rename, so the file is never half-written, and its permissions, owner, line endings (CRLF or LF) and character set are kept. A dot beside the name means unsaved changes, and closing asks first. If the file changed on the server after you opened it, the Deck says <em>Changed on the server since you opened it</em> and offers <strong>Reload</strong>, <strong>Show diff</strong> and <strong>Overwrite</strong>. Text only, up to 5 MB. <code className={code} style={cs}>hpx-edit</code> itself never saves anything: only your Save click does, and every save is written to the audit log. You can also right-click a file in <strong>Files</strong> and choose <strong>Edit</strong>, or press <strong>Edit</strong> in the viewer.</p>
+        <p className="mt-1.5"><code className={code} style={cs}>hpx open report.pdf</code></p>
+        <p className="mt-2">A photo, PDF, document, text file or video opens at once in the <strong>panel on the right</strong> of the terminal; drag its edge to make it wider, and its back arrow returns to the file before. A type the panel cannot show asks first: <strong>Save</strong> or <strong>Ignore</strong>, and nothing is saved to this computer without that click. <code className={code} style={cs}>hpx get file</code> asks to save, and <code className={code} style={cs}>hpx edit file</code> opens the editor. The file comes over the Deck&apos;s own file connection, not through the terminal, so a big file is fine.</p>
+        <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>Edit a file: hpx edit</h3>
+        <p className="mt-1"><code className={code} style={cs}>hpx edit /etc/nginx/nginx.conf</code> opens a text file in an <strong>editor</strong> in the same panel: highlighting for its language, line numbers and search (Ctrl/Cmd+F). <strong>Ctrl/Cmd+S</strong> or the Save button writes it back over the Deck&apos;s file connection: a temporary file beside the original, then a rename, so the file is never half-written, and its permissions, owner, line endings (CRLF or LF) and character set are kept. A dot beside the name means unsaved changes, and closing asks first. If the file changed on the server after you opened it, the Deck says <em>Changed on the server since you opened it</em> and offers <strong>Reload</strong>, <strong>Show diff</strong> and <strong>Overwrite</strong>. Text only, up to 5 MB. <code className={code} style={cs}>hpx edit</code> itself never saves anything: only your Save click does, and every save is written to the audit log. You can also right-click a file in <strong>Files</strong> and choose <strong>Edit</strong>, or press <strong>Edit</strong> in the viewer.</p>
         <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>Installing it, once per host</h3>
-        <p className="mt-1">The first time you connect to a host the Deck asks <em>Enable hpx-open on this host?</em>: <strong>Install</strong>, <strong>Not now</strong> or <strong>Never for this host</strong>. Later, use More (⋯) → <strong>Install hpx-open on this host</strong>. As root it goes in <code className={code} style={cs}>/usr/local/bin</code>; for any other login in <code className={code} style={cs}>~/.local/bin</code>, which is added to PATH in <code className={code} style={cs}>~/.profile</code> and <code className={code} style={cs}>~/.bashrc</code> if your shells do not already look there. The Deck checks that a login shell finds it before it says it worked, and otherwise shows the one command to run. It is written to the audit log. <code className={code} style={cs}>hpx-open --help</code> explains it on the host.</p>
-        {onInstall && <button className={`${styles.btn} ${styles.btnPri} mt-2`} onClick={onInstall} disabled={installing}>{installing ? 'Installing…' : `Install hpx-open${hostName ? ` on ${hostName}` : ''}`}</button>}
+        <p className="mt-1">The first time you connect to a host the Deck asks <em>Enable hpx on this host?</em>: <strong>Install</strong>, <strong>Not now</strong> or <strong>Never for this host</strong>. Later, use More (⋯) → <strong>Install hpx on this host</strong>. As root it goes in <code className={code} style={cs}>/usr/local/bin</code>; for any other login in <code className={code} style={cs}>~/.local/bin</code>, which is added to PATH in <code className={code} style={cs}>~/.profile</code> and <code className={code} style={cs}>~/.bashrc</code> if your shells do not already look there. The Deck checks that a login shell finds it before it says it worked, and otherwise shows the one command to run. It is written to the audit log. <code className={code} style={cs}>hpx open --help</code> explains it on the host.</p>
+        {onInstall && <button className={`${styles.btn} ${styles.btnPri} mt-2`} onClick={onInstall} disabled={installing}>{installing ? 'Installing…' : `Install hpx${hostName ? ` on ${hostName}` : ''}`}</button>}
         <h3 className="mt-4 font-semibold" style={{ color: 'var(--text)' }}>What opens in the Deck</h3>
         <ul className="mt-1 list-disc pl-5">
           <li><strong>Photos</strong>: JPEG, PNG, GIF, WebP, AVIF, BMP, SVG (shown as a picture only), and HEIC and camera RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2) as a converted preview. A gallery through the folder, zoom, rotate, and the photo&apos;s details (location only if the photo has it, with Hide location).</li>
@@ -93,7 +93,7 @@ export function SendFileHelp({ onClose, onInstall, installing, hostName }: { onC
   )
 }
 
-/** First time in the Deck: one line about hpx-open, dismissed for good. */
+/** First time in the Deck: one line about hpx open, dismissed for good. */
 export function SendFileTip({ onHelp }: { onHelp: () => void }) {
   const [show, setShow] = useState(false)
   useEffect(() => { setShow(localStorage.getItem('hpx.deck.sendTipSeen') !== '1') }, [])
@@ -101,7 +101,7 @@ export function SendFileTip({ onHelp }: { onHelp: () => void }) {
   const done = () => { localStorage.setItem('hpx.deck.sendTipSeen', '1'); setShow(false) }
   return (
     <div role="note" aria-label="Tip: send a file to your screen" className="absolute bottom-3 left-3 z-20 flex max-w-[26rem] items-start gap-2 rounded-md border p-2.5 text-[12.5px] shadow-lg" style={{ borderColor: 'var(--accent)', background: 'var(--surface)', color: 'var(--text-soft)' }}>
-      <span>New: type <code className="rounded px-1 font-mono" style={{ background: 'var(--surface-hi)', color: 'var(--text-bright)' }}>hpx-open report.pdf</code> on a host to see the file here: photos, PDFs, Word, Excel. It opens in a panel beside the terminal.</span>
+      <span>New: type <code className="rounded px-1 font-mono" style={{ background: 'var(--surface-hi)', color: 'var(--text-bright)' }}>hpx open report.pdf</code> on a host to see the file here: photos, PDFs, Word, Excel. It opens in a panel beside the terminal.</span>
       <div className="flex flex-shrink-0 flex-col gap-1">
         <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => { done(); onHelp() }}>How</button>
         <button className={styles.btn} onClick={done} aria-label="Dismiss the tip">×</button>

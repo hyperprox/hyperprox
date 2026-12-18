@@ -1,31 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import jpeg from 'jpeg-js'
 import {
-  HELPER_SCRIPT, NONCE, OFFER_DIR, parseOffer, parseRange, viewContentType, VIEW_HEADERS, largestEmbeddedJpeg, exifSummary,
+  HELPER_SCRIPT, HELPER_ALIASES, HELPER_VERSION, aliasScript, helperVersionOf, type HelperAlias, NONCE, OFFER_DIR, parseOffer, parseRange, viewContentType, VIEW_HEADERS, largestEmbeddedJpeg, exifSummary,
 } from '../src/lib/deck-file-view'
 import { normaliseHostSettings } from '../src/lib/terminal-host-settings'
 import { requiredRole } from '../src/lib/roles'
 
 const helper = () => {
   const home = mkdtempSync(join(tmpdir(), 'hpx-helper-'))
-  const bin = join(home, 'hpx-open')
+  const bin = join(home, 'hpx')
   writeFileSync(bin, HELPER_SCRIPT, { mode: 0o755 })
-  writeFileSync(join(home, 'hpx-get'), HELPER_SCRIPT, { mode: 0o755 })
+  for (const name of Object.keys(HELPER_ALIASES) as HelperAlias[]) writeFileSync(join(home, name), aliasScript(name), { mode: 0o755 })
   return { home, bin }
 }
 // No controlling terminal in a test: setsid makes /dev/tty unopenable, so the sequence goes to stdout.
 const run = (home: string, cmd: string, args: string[], env: Record<string, string> = {}) =>
   spawnSync('setsid', ['-w', join(home, cmd), ...args], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home, ...env }, encoding: 'utf8' })
+const offerOf = (home: string) => { const [n] = readdirSync(join(home, OFFER_DIR)); return parseOffer(readFileSync(join(home, OFFER_DIR, n), 'utf8')) }
 
-test('hpx-open writes a one-time offer with the absolute path and prints only a nonce', () => {
+test('hpx open writes a one-time offer with the absolute path and prints only a nonce', () => {
   const { home } = helper()
   writeFileSync(join(home, 'report.pdf'), 'x')
-  const r = run(home, 'hpx-open', ['report.pdf'])
+  const r = run(home, 'hpx', ['open', 'report.pdf'])
   assert.equal(r.status, 0, r.stderr)
   const m = /\x1b\]5113;hpx;v=1;n=([0-9a-f]+)\x07/.exec(r.stdout)
   assert.ok(m, JSON.stringify(r.stdout))
@@ -42,43 +43,88 @@ test('hpx-open writes a one-time offer with the absolute path and prints only a 
 test('the helper is quiet: -v says what was sent, and a Save or Ignore card gets one line', () => {
   const { home } = helper()
   for (const f of ['report.pdf', 'Notes.MD', 'Dockerfile', 'a.tar.gz', 'setup.sh', 'noext']) writeFileSync(join(home, f), 'x')
-  const v = run(home, 'hpx-open', ['-v', 'report.pdf'])
+  const v = run(home, 'hpx', ['open', '-v', 'report.pdf'])
   assert.equal(v.status, 0, v.stderr)
   assert.match(v.stderr, /^Sent report\.pdf to the HyperProx Deck: answer the prompt in your browser\.\n$/)
-  for (const f of ['Notes.MD', 'Dockerfile']) assert.equal(run(home, 'hpx-open', [f]).stderr, '', f)
-  for (const f of ['a.tar.gz', 'setup.sh', 'noext']) assert.equal(run(home, 'hpx-open', [f]).stderr, 'Choose Save or Ignore in HyperProx.\n', f)
-  const g = run(home, 'hpx-get', ['report.pdf'])
+  assert.match(run(home, 'hpx', ['-v', 'open', 'report.pdf']).stderr, /^Sent report\.pdf/, '-v before the command word too')
+  for (const f of ['Notes.MD', 'Dockerfile']) assert.equal(run(home, 'hpx', ['open', f]).stderr, '', f)
+  for (const f of ['a.tar.gz', 'setup.sh', 'noext']) assert.equal(run(home, 'hpx', ['open', f]).stderr, 'Choose Save or Ignore in HyperProx.\n', f)
+  const g = run(home, 'hpx', ['get', 'report.pdf'])
   assert.equal(g.status, 0, g.stderr)
   assert.equal(g.stderr, 'Choose Save or Ignore in HyperProx.\n')
-  assert.match(run(home, 'hpx-get', ['-v', 'report.pdf']).stderr, /^Sent report\.pdf/)
+  assert.match(run(home, 'hpx', ['get', '-v', 'report.pdf']).stderr, /^Sent report\.pdf/)
 })
 
-test('hpx-get asks for a save; inside tmux the sequence is wrapped for passthrough', () => {
+test('hpx get asks for a save; inside tmux the sequence is wrapped for passthrough', () => {
   const { home } = helper()
   writeFileSync(join(home, 'a.txt'), 'x')
-  const r = run(home, 'hpx-get', [join(home, 'a.txt')], { TMUX: '/tmp/none,1,0' })
+  const r = run(home, 'hpx', ['get', join(home, 'a.txt')], { TMUX: '/tmp/none,1,0' })
   assert.equal(r.status, 0, r.stderr)
   assert.match(r.stdout, /^\x1bPtmux;\x1b\x1b\]5113;hpx;v=1;n=[0-9a-f]{32}\x07\x1b\\$/)
-  const [n] = readdirSync(join(home, OFFER_DIR))
-  assert.equal(parseOffer(readFileSync(join(home, OFFER_DIR, n), 'utf8'))?.action, 'save')
+  assert.equal(offerOf(home)?.action, 'save')
 })
 
-test('hpx-open --help explains itself; a missing file or no argument fails without an offer', () => {
+test('hpx, hpx help and hpx --help list the commands on one short screen; hpx version; an unknown word or no file fails', () => {
   const { home } = helper()
-  const h = run(home, 'hpx-open', ['--help'])
-  assert.equal(h.status, 0)
-    assert.match(h.stdout, /Nothing runs on your computer/)
-  assert.match(h.stdout, /Usage: hpx-open \[-v\] FILE/)
-  assert.match(h.stdout, /prints nothing when it works/)
-  assert.equal(run(home, 'hpx-open', []).status, 2)
-  const r = run(home, 'hpx-open', ['nope.pdf'])
+  const bare = run(home, 'hpx', [])
+  for (const h of [bare, run(home, 'hpx', ['help']), run(home, 'hpx', ['--help']), run(home, 'hpx', ['open', '--help'])]) {
+    assert.equal(h.status, 0)
+    assert.equal(h.stdout, bare.stdout)
+  }
+  assert.match(bare.stdout, /^Usage: hpx open\|edit\|get \[-v\] FILE$/m)
+  for (const w of ['hpx open FILE', 'hpx edit FILE', 'hpx get FILE', 'hpx help', 'hpx version', 'Nothing runs on your computer', 'prints nothing when it works', 'Install hpx on this host'])
+    assert.ok(bare.stdout.includes(w), w)
+  assert.ok(!/hpx-(open|edit|get)/.test(bare.stdout), 'the older names are not advertised')
+  assert.ok(bare.stdout.split('\n').length <= 24, 'one short screen')
+  assert.ok(Math.max(...bare.stdout.split('\n').map(l => l.length)) <= 100)
+  const ver = run(home, 'hpx', ['version'])
+  assert.equal(ver.status, 0); assert.equal(ver.stdout, `hpx ${HELPER_VERSION} (HyperProx Deck file helper)\n`)
+  assert.equal(run(home, 'hpx', ['--version']).stdout, ver.stdout)
+  const bad = run(home, 'hpx', ['opne', 'x'])
+  assert.equal(bad.status, 2); assert.match(bad.stderr, /no command called opne\. Try: hpx help/)
+  assert.equal(run(home, 'hpx', ['open']).status, 2)
+  const r = run(home, 'hpx', ['open', 'nope.pdf'])
   assert.equal(r.status, 1)
-  assert.match(r.stderr, /not a file/)
+  assert.match(r.stderr, /^hpx: nope\.pdf is not a file/)
   assert.ok(!r.stdout.includes('\x1b'))
+})
+
+test('the older names silently run hpx with their verb', () => {
+  const { home } = helper()
+  writeFileSync(join(home, 'report.pdf'), 'x')
+  for (const [name, action] of [['hpx-open', 'open'], ['hpx-get', 'save'], ['hpx-edit', 'edit']] as const) {
+    const r = run(home, name, ['report.pdf'])
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(offerOf(home)?.action, action, name)
+    rmSync(join(home, OFFER_DIR), { recursive: true })
+  }
+  assert.equal(run(home, 'hpx-open', ['--help']).stdout, run(home, 'hpx', ['help']).stdout)
+  for (const name of Object.keys(HELPER_ALIASES) as HelperAlias[]) {
+    const text = aliasScript(name)
+    assert.ok(text.length < 200 && text.split('\n').length <= 4, 'tiny')
+    assert.ok(helperVersionOf(text) === HELPER_VERSION, 'carries the mark and version, so only ours is ever replaced')
+  }
+})
+
+test('with another hpx on the host, the older names are the full helper and their help names them', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hpx-helper-'))
+  writeFileSync(join(home, 'hpx'), '#!/bin/sh\necho someone else\n', { mode: 0o755 })
+  for (const name of Object.keys(HELPER_ALIASES)) writeFileSync(join(home, name), HELPER_SCRIPT, { mode: 0o755 })
+  writeFileSync(join(home, 'notes.txt'), 'x')
+  for (const [name, action] of [['hpx-open', 'open'], ['hpx-get', 'save'], ['hpx-edit', 'edit']] as const) {
+    assert.equal(run(home, name, ['notes.txt']).status, 0)
+    assert.equal(offerOf(home)?.action, action, name)
+    rmSync(join(home, OFFER_DIR), { recursive: true })
+  }
+  const h = run(home, 'hpx-open', ['--help']).stdout
+  assert.match(h, /^Usage: hpx-open\|hpx-edit\|hpx-get \[-v\] FILE$/m)
+  assert.ok(!/hpx (open|edit|get|help|version)/.test(h), 'no word of a command this host does not have')
+  assert.equal(run(home, 'hpx-open', ['--version']).stdout, `hpx ${HELPER_VERSION} (HyperProx Deck file helper)\n`)
 })
 
 test('the helper is plain POSIX sh', () => {
   execFileSync('sh', ['-n', '-c', HELPER_SCRIPT])
+  for (const name of Object.keys(HELPER_ALIASES) as HelperAlias[]) execFileSync('sh', ['-n', '-c', aliasScript(name)])
 })
 
 test('an offer file is two lines: open or save, then an absolute path', () => {

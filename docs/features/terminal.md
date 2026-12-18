@@ -70,7 +70,8 @@ machine by a link you saved, then by a shared network card, then by name; if two
 one. A host with no MeshCentral agent shows how to install one, and you can link a machine by hand.
 
 - It opens **view only**: the server drops every key and mouse event.
-- **Take control** asks first, naming the machine. Your mouse and keyboard then act on it as whoever is signed in
+- **Take control**: you confirm it in HyperProx first, which names the machine. The person at the screen is asked
+  only if **Ask first** is set for that device. Your mouse and keyboard then act on it as whoever is signed in
   there. **Stop control** goes back to view only.
 - Control goes back to view only after 15 minutes without a key press or mouse click (moving the mouse does not
   count). A session ends after 4 hours.
@@ -115,19 +116,20 @@ never the file, a password, a passphrase or a key.
 
 ## Send a file to your screen
 
-In a Deck terminal, type `hpx-open report.pdf`. A photo, PDF, document, text file or video opens at once in
+In a Deck terminal, type `hpx open report.pdf`. A photo, PDF, document, text file or video opens at once in
 the **file panel on the right** of the terminal: drag its left edge to resize it, close it with ×, use
 **Download** in its bar, and go back to an earlier file with its back arrow or history list. A new file
 replaces what the panel shows. A type the panel cannot show, a file over the host's size limit, a program or
-script, and `hpx-get FILE` get a card instead that asks **Save** or **Ignore**: nothing is saved to your
+script, and `hpx get FILE` get a card instead that asks **Save** or **Ignore**: nothing is saved to your
 computer without that click. On a phone there is no panel; the host card works as before.
 The command prints nothing when it works, only errors. When the Deck will ask **Save** or **Ignore** (always for
-`hpx-get`; for `hpx-open`, a type the panel cannot show or a program or script) it prints one line:
-`Choose Save or Ignore in HyperProx.` Add `-v` to have it say what it sent. `hpx-open --help` explains it on the host.
+`hpx get`; for `hpx open`, a type the panel cannot show or a program or script) it prints one line:
+`Choose Save or Ignore in HyperProx.` Add `-v` to have it say what it sent. `hpx` on its own (or `hpx help`)
+lists its commands on the host, and `hpx version` says which version it is.
 
 ### Edit a file
 
-`hpx-edit /etc/nginx/nginx.conf` (or right-click a file in **Files** and choose **Edit**, or press **Edit** in
+`hpx edit /etc/nginx/nginx.conf` (or right-click a file in **Files** and choose **Edit**, or press **Edit** in
 the viewer for a text file) opens it in an **editor** in the same panel: syntax highlighting by file name,
 line numbers and search (Ctrl/Cmd+F). **Ctrl/Cmd+S** or **Save** writes it back over the Deck's own file
 connection: the new text goes in a temporary file beside the original, which then replaces it in one
@@ -150,29 +152,30 @@ Saving writes a new copy of the file and swaps it in, keeping its permissions, o
 keep extended attributes, ACLs or SELinux labels, and if the file has other hard-linked names they keep the old
 text. For files that rely on those, edit them in the terminal instead.
 
-`hpx-edit` itself never saves anything: it only opens the editor, under the same rules as `hpx-open` (the
+`hpx edit` itself never saves anything: it only opens the editor, under the same rules as `hpx open` (the
 pane you are working in, within 5 seconds of pressing Enter, otherwise a card that asks). Only your Save click
 writes. Every open and save is in the audit log with the host and path. Operators and above, as for Files.
 
-The commands come from the **file helper**, `hpx-open`, `hpx-get` and `hpx-edit` (one small POSIX `sh` script). The first
-time a pane on a host connects, the Deck asks **Enable hpx-open on this host?** with **Install**, **Not now**
+The commands come from the **file helper**, `hpx` (one small POSIX `sh` script). The first
+time a pane on a host connects, the Deck asks **Enable hpx on this host?** with **Install**, **Not now**
 (asked again the next day) and **Never for this host** (kept for you and written to the audit log). Later,
-use **More (⋯) → Install hpx-open on this host**. Nothing is installed without that click.
+use **More (⋯) → Install hpx on this host**. When a newer version is out, the Deck offers to install it again. Nothing is installed without that click.
 
 - As **root** it goes in `/usr/local/bin`, which root's shells always search.
 - For any **other login** it goes in `~/.local/bin`, and if a login shell does not already search that folder
   the Deck adds one guarded line to `~/.profile` and `~/.bashrc` (never twice; a linked file is left alone).
-- The Deck then asks a login shell where `hpx-open` is, and says it worked only if the shell finds it.
+- The Deck then asks a login shell where `hpx` is (`command -v hpx`), and says it worked only if the shell finds it.
   If it had to change PATH, it shows the one command to run in a shell that is already open; if the shell
   still does not find it, it says so and shows that command instead.
 - An older copy in `~/.local/bin` that root's shells never found is replaced. Someone else's program called
-  `hpx-open` is never overwritten.
+  `hpx` is never overwritten or shadowed: if the host already has one, the Deck leaves it alone, installs the
+  helper under other names instead and tells you once, in the install message, which commands to use there.
 
 **More → How do I send a file to my screen?** shows all of this in the Deck.
 
 ### Remote servers
 
-Files, upload and download, drag and drop, `hpx-open` and the viewers work on the hosts of a connected remote
+Files, upload and download, drag and drop, `hpx open` and the viewers work on the hosts of a connected remote
 server too. A node's files are reached as root with the node's own Deck key and its verified host key. A
 container's files come from an SFTP server started inside the container through its node (`pct exec`), so
 every path is the container's own and a link inside it can never lead to the node. Opening files on a remote

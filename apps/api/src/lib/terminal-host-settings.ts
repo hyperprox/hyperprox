@@ -25,7 +25,7 @@ export interface HostSettings {
   jump?: string
   /** Typed into a new shell once it is open. */
   startup?: string
-  /** A file the server sends with hpx-open: 'always' opens what the Deck can show without asking. Default: ask. */
+  /** A file the server sends with hpx open: 'always' opens what the Deck can show without asking. Default: ask. */
   fileOffers?: 'ask' | 'always'
   /** A sent file the Deck cannot show: 'download' saves it without asking (executables still warn). Default: ask. */
   unknownFiles?: 'ask' | 'download'

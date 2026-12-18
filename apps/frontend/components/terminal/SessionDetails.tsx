@@ -18,7 +18,7 @@ const TYPE_LABEL: Record<DeckEntry['kind'], string> = { node: 'Proxmox node', lx
 
 export interface HostSettings {
   username?: string; port?: number; keyFrom?: string; jump?: string; startup?: string
-  /** Files sent with hpx-open: 'always' opens what the Deck can show without asking. */
+  /** Files sent with hpx open: 'always' opens what the Deck can show without asking. */
   fileOffers?: 'ask' | 'always'
   /** Sent files the Deck cannot show: 'download' saves them without asking (executables still warn). */
   unknownFiles?: 'ask' | 'download'
@@ -185,7 +185,7 @@ function ConnectionSettings({ entry, settings, canEdit, others, onSave }: {
         </select>
         <span className="mt-1 block text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>For older hosts and devices that do not speak UTF-8. Applies to new connections.</span></label>
       <h4 className="mt-5 text-[12.5px] font-semibold" style={{ color: 'var(--text-soft)' }}>Files this host sends to your screen</h4>
-      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>hpx-open shows a file the Deck can show in the panel beside the terminal. Anything else, and anything over this size, asks Save or Ignore: nothing is saved to the computer without a click.</p>
+      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>hpx open shows a file the Deck can show in the panel beside the terminal. Anything else, and anything over this size, asks Save or Ignore: nothing is saved to the computer without a click.</p>
       <div className="mt-2 grid gap-4 sm:grid-cols-3">
         <label className="block"><span className={lab} style={{ color: 'var(--text-dim)' }}>Open in the browser up to (MB)</span>
           <input aria-label="Open in the browser up to (MB)" disabled={!canEdit} inputMode="numeric" defaultValue={settings.viewMaxMB ?? 50} key={settings.viewMaxMB ?? 50}

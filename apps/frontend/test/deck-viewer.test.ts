@@ -15,7 +15,7 @@ test('programs, scripts, macro documents and disk images are risky', () => {
   for (const n of ['a.pdf', 'b.docx', 'c.jpg', 'd.txt', 'e.xlsx']) assert.ok(!isRisky(n), n)
 })
 
-test('the hpx-open sequence carries a 32-hex nonce and nothing else', () => {
+test('the hpx open sequence carries a 32-hex nonce and nothing else', () => {
   assert.equal(parseHpxOsc('hpx;v=1;n=0123456789abcdef0123456789abcdef'), '0123456789abcdef0123456789abcdef')
   for (const bad of ['hpx;v=1;n=xyz', 'hpx;v=2;n=0123456789abcdef0123456789abcdef', 'hpx;v=1;n=0123456789abcdef0123456789abcdef;p=/etc/passwd', '']) assert.equal(parseHpxOsc(bad), null, bad)
 })

@@ -1,4 +1,4 @@
-// The Deck's text editor (hpx-edit, Files > Edit): the pure parts — which language a file name gets, a line diff for
+// The Deck's text editor (hpx edit, Files > Edit): the pure parts — which language a file name gets, a line diff for
 // "Show diff", and the words for a refused open. The page that uses them is components/terminal/FileEditor.tsx.
 
 export type EditLang =

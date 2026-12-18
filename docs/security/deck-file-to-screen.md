@@ -1,6 +1,6 @@
 # Threat note: a host sends a file to your screen
 
-`hpx-open` lets a program on a host ask the Deck to show a file. Terminal output is untrusted, as it can come
+`hpx open` lets a program on a host ask the Deck to show a file. Terminal output is untrusted, as it can come
 from a log, a `cat` of someone else's file, or a compromised program. So this note lists what that output
 can and cannot make the Deck do.
 
@@ -11,7 +11,7 @@ the terminal.
 
 ## Why printed text cannot fetch files
 
-`hpx-open` first writes a one-time offer file, `~/.cache/hpx-offers/<nonce>` (mode 600), holding the action
+`hpx open` first writes a one-time offer file, `~/.cache/hpx-offers/<nonce>` (mode 600), holding the action
 and the absolute path. When the Deck sees the sequence, it asks the HyperProx API to take the offer. The API
 reads that file over the Deck's own SFTP connection, as the same login, and only accepts it if all of these
 hold:
@@ -29,12 +29,12 @@ already running as that login and could read the file anyway.
 ## Why nothing happens without the person
 
 A type the Deck can show opens in the file panel beside the terminal with no prompt, but only when the
-person pressed Enter in that pane within the last 5 seconds, as typing `hpx-open file` does. An offer that
+person pressed Enter in that pane within the last 5 seconds, as typing `hpx open file` does. An offer that
 arrives at any other time (a long-running script, output replayed later) gets a card that asks first. Audio
 and video in the panel never autoplay.
 
 Everything else gets a card that waits for a click: **Save / Ignore**. That covers types the Deck cannot
-show, files over the host's size limit, `hpx-get`, and programs, scripts, macro documents and disk images,
+show, files over the host's size limit, `hpx get`, and programs, scripts, macro documents and disk images,
 which also get a warning. No setting makes a download automatic.
 
 ## Limits on prompts
@@ -97,20 +97,22 @@ The audit log records each of these with who did it, the host and the path:
 
 ## The helper itself
 
-The helper is a POSIX `sh` script of about 70 lines. It is installed only when the person clicks Install:
+The helper, `hpx`, is a POSIX `sh` script of about 100 lines. It is installed only when the person clicks Install:
 into `/usr/local/bin` for root, into `~/.local/bin` (plus one guarded PATH line in `~/.profile` and
-`~/.bashrc`, links left alone) for any other login. An existing `hpx-open` or `hpx-get` that is not
-HyperProx's, a link, or one that cannot be read is never replaced. Deciding whether to offer the install reads
+`~/.bashrc`, links left alone) for any other login. An existing program of the same name that is not
+HyperProx's (no HyperProx mark in its first lines), a link, or one that cannot be read is never replaced. If
+the folder, or a login shell's PATH, already has someone else's `hpx`, it is neither replaced nor shadowed: the
+helper goes in under other names and the install message says so. Deciding whether to offer the install reads
 files only: nothing runs on a host when a pane connects. After an install, one fixed command
-(`sh -lc 'command -v hpx-open'`) checks that a login shell finds it. The helper reads no other files, and
+(`sh -lc 'command -v hpx'`) checks that a login shell finds it. The helper reads no other files, and
 makes no network connections.
 
 Inside tmux, it turns on `allow-passthrough` for its own pane only (`tmux set -p`) so the sequence reaches
 the Deck.
 
-## hpx-edit
+## hpx edit
 
-`hpx-edit FILE` writes the same kind of one-time offer with the action `edit`. It opens the editor and nothing
+`hpx edit FILE` writes the same kind of one-time offer with the action `edit`. It opens the editor and nothing
 else: **an offer never writes a file**. Only the person's Save click sends a save, to a different endpoint
 (`POST /api/terminal/sftp/<host>/edit`), which needs the operator role, is written to the audit log (host and
 path) before the file is replaced, and checks everything again on the server: the target is a regular file

@@ -543,7 +543,7 @@ test('photo previews: two conversions at a time and a third gets 429; size cappe
   setSftpOpenerForTest(null)
 })
 
-test('an hpx-open offer is refused when another user wrote it, when it is dated in the future, or when it cannot be used up', async () => {
+test('an hpx open offer is refused when another user wrote it, when it is dated in the future, or when it cannot be used up', async () => {
   const nonce = '0123456789abcdef0123456789abcdef'
   const at = `/home/u/.cache/hpx-offers/${nonce}`
   const text = 'open\n/home/u/a.pdf\n'

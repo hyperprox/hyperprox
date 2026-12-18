@@ -60,7 +60,7 @@ export function languageOf(name: string): string {
   return map[e] ?? 'plaintext'
 }
 
-/** The HyperProx offer sequence (OSC 5113) written by hpx-open: `hpx;v=1;n=<32 hex>`. Returns the nonce or null. */
+/** The HyperProx offer sequence (OSC 5113) written by hpx open: `hpx;v=1;n=<32 hex>`. Returns the nonce or null. */
 export function parseHpxOsc(data: string): string | null {
   const m = /^hpx;v=1;n=([0-9a-f]{32})$/.exec(data)
   return m ? m[1] : null
@@ -109,7 +109,7 @@ export const parsedInBrowser = (k: ViewKind) => k !== 'video' && k !== 'audio' &
 /** What happens to a sent file, given the per-host settings. */
 export function offerDecision(name: string, size: number, s: { fileOffers?: string; unknownFiles?: string; viewMaxMB?: number }, action: 'open' | 'save' | 'edit'):
   { kind: ViewKind; auto: 'open' | 'download' | null; canOpen: boolean; risky: boolean } {
-  // hpx-edit: the editor is for any text file (a script too: it is only edited, never run). The server decides what is text.
+  // hpx edit: the editor is for any text file (a script too: it is only edited, never run). The server decides what is text.
   if (action === 'edit') return { kind: 'text', auto: null, canOpen: true, risky: false }
   const kind = viewKind(name)
   const risky = isRisky(name)

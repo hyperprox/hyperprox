@@ -49,7 +49,7 @@ export interface TerminalPaneProps {
   registerSend?: (send: ((text: string, enter: boolean, raw?: boolean) => void) | null) => void
   /** The folder the shell reports with OSC 7, when it does. */
   onCwd?: (path: string) => void
-  /** A host asked to send a file to the screen: hpx-open's OSC 5113 (data is the sequence body) or iTerm2's OSC 1337 File=. */
+  /** A host asked to send a file to the screen: hpx open's OSC 5113 (data is the sequence body) or iTerm2's OSC 1337 File=. */
   onFileOffer?: (kind: 'hpx' | 'iterm', data: string) => void
   /** Every typed chunk passes through this before it is sent (the touch Ctrl key, broadcast). */
   onInput?: (d: string) => string
