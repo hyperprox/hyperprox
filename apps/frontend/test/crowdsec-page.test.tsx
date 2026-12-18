@@ -170,3 +170,11 @@ test('network words and checks', () => {
   assert.equal(routerPending({ ...NET.router, enabled: true, confirmBy: '2026-01-10T12:01:00Z' }, now), true); assert.equal(routerPending({ ...NET.router, enabled: true, confirmed: true, confirmBy: '2026-01-10T12:01:00Z' }, now), false)
   assert.match(routerRefusal('too_late', undefined), /undid the change by itself/); assert.equal(routerRefusal(undefined, 'Boom.'), 'Boom.')
 })
+
+test('a running network install is picked up again after a reload', () => {
+  const page = readFileSync(new URL('../components/plugins/crowdsec/CrowdsecPage.tsx', import.meta.url), 'utf8')
+  const flow = readFileSync(new URL('../components/plugins/crowdsec/Network.tsx', import.meta.url), 'utf8')
+  // the status answer names the running job; the page opens the flow on it, and the flow reads that job and polls it
+  assert.match(page, /net\?\.job/); assert.match(page, /<NetworkFlow [^>]*resume=\{resume\}/)
+  assert.match(flow, /if \(!resume\) return/); assert.match(flow, /\$\{NET\}\/jobs\/\$\{encodeURIComponent\(resume\)\}/)
+})

@@ -192,6 +192,7 @@ export function CrowdsecPage() {
   const setup = useSetupState('crowdsec')
   const [net, setNet] = useState<NetStatus | null>(null)
   const [flow, setFlow] = useState(false)
+  const [resume, setResume] = useState<string | null>(null)
   const [off, setOff] = useState<OffResult | null>(null)
   // "Install CrowdSec for your network" in the Set up dialog lands here with ?network=install: open the flow.
   useEffect(() => { if (new URLSearchParams(window.location.search).get('network') === 'install') setFlow(true) }, [])
@@ -199,6 +200,9 @@ export function CrowdsecPage() {
     const r = await apiJson<{ data: NetStatus }>(`${API}/network/status`)
     if (r.ok) setNet(r.body!.data)
   }, [])
+  // An install still running (the page was reloaded, or opened elsewhere): follow it in the flow.
+  const running = net?.job ?? null
+  useEffect(() => { if (admin && running) { setResume(running); setFlow(true) } }, [admin, running])
   const load = useCallback(async () => {
     setLoading(true)
     const [r] = await Promise.all([apiJson<{ data: Overview }>(`${API}/overview`), loadNet()])
@@ -246,7 +250,7 @@ export function CrowdsecPage() {
         </div>
       </div>
       {off && <OffReport r={off} onDismiss={() => setOff(null)} />}
-      {admin && flow && <NetworkFlow onDone={flowDone} onClose={() => setFlow(false)} />}
+      {admin && flow && <NetworkFlow key={resume ?? 'new'} resume={resume} onDone={flowDone} onClose={() => { setFlow(false); setResume(null) }} />}
       {lead && admin && <NetworkLead onInstall={() => setFlow(true)} manualHref="/plugins?settings=crowdsec" />}
       {notSetUp
         ? (!admin && !installed && <NotSetUp id="crowdsec" name="CrowdSec" needs={setup.needs} hasSettings={setup.hasSettings} />)

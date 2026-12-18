@@ -39,10 +39,10 @@ shows the plan; you confirm it. The plan:
   host in its proxy list that serves the website's domain (and that NPM's LAN address), then the address most requests
   come from in the website's nginx access log. It asks you only when both come up empty;
 - joins CrowdSec's free community blocklist (no account needed);
-- opens CrowdSec's Local API to HyperProx's address only and makes a login for HyperProx, which goes straight into
-  the vault and is never shown.
+- opens CrowdSec's Local API to HyperProx's address only (and HyperProx's Tailscale address, when HyperProx has one)
+  and makes a login for HyperProx, which goes straight into the vault and is never shown.
 
-If any step fails, every file it changed is put back and nginx is left as it was; the packages stay installed, so restore the snapshot to remove them. The new login stays in the container until HyperProx has signed in with it and stored it; if that sign-in fails, **Reconnect** (preview the same website again) makes a fresh one. HyperProx's address, as the container sees it, can be given if the default is wrong. The Local API is plain http on the home network, limited by a firewall rule to HyperProx's address; that is accepted for now.
+If any step fails, every file it changed is put back and nginx is left as it was; the packages stay installed, so restore the snapshot to remove them. The new login stays in the container until HyperProx has signed in with it and stored it; if that sign-in fails, **Reconnect** (preview the same website again) makes a fresh one. HyperProx's address, as the container sees it, can be given if the default is wrong. The Local API is plain http on the home network, limited by a firewall rule to HyperProx's addresses (its home-network one, and its Tailscale one when it has one); that is accepted for now.
 
 No firewall bouncer is installed, and nothing changes on the proxy, the router or any other guest. Take a snapshot of the
 container first; every file the install changes is also copied to `/root/crowdsec-backup-<time>` inside it. It needs a

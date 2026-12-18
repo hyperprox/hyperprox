@@ -13,6 +13,8 @@ export interface NetStatus {
   router: { available: boolean; enabled: boolean; confirmed: boolean; confirmBy: string | null; entries: number; lastSync: string | null; lastError: string | null }
   allow: AllowEntry[]
   blocked: { total: number; top: Array<{ ip: string; remainingSec: number }> } | null
+  /** An install still running (its job id): the page follows it again after a reload. */
+  job?: string | null
   updatedAt: string | null
 }
 
@@ -24,6 +26,7 @@ export interface NetPlan {
   steps: string[]
   needsPlacement: boolean
   installed?: boolean
+  job?: string | null
   router?: { available: boolean; enabled: boolean }
 }
 

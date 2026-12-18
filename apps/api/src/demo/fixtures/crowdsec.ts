@@ -99,6 +99,7 @@ function networkStatus() {
     router: { available: true, enabled: true, confirmed: true, confirmBy: null, entries: blocks.length, lastSync: iso(1 * MIN), lastError: null },
     allow: ALLOW,
     blocked: { total: blocks.length, top: blocks.map(([ip], i) => ({ ip, remainingSec: 4 * 3600 - i * 31 * 60 })) },
+    job: null,
     updatedAt: iso(1 * MIN),
   }
 }

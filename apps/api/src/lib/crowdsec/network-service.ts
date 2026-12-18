@@ -23,7 +23,7 @@ import type { ApplyResult, ChangePlan, ChangeRouter, EngineDeps } from '../mikro
 import {
   activeBans, bouncerPulledScript, buildAllowList, centralBindScript, isTailscale, orderAddresses, parsePulled, BLOCK_LIST, centralEnrolScript, centralForgetScript, centralScript, CONFIRM_SECONDS, lanRangesOf, lookScript,
   parseLook, parseRemoved, parseScript, parseSelfTest, PROXY_BOUNCER, PROXY_MACHINE, proxyInstallScript, proxyRemoveScript, proxySelfTestScript,
-  ROUTER_COMMENT, routerConfirmPlan, routerEnablePlan, routerOffPlan, routerSyncPlan, websiteJoinScript,
+  REVERT_SCHEDULER, ROUTER_COMMENT, routerConfirmPlan, routerEnablePlan, routerOffPlan, routerSyncPlan, websiteJoinScript,
   type AllowEntry, type Check, type RouterListEntry,
 } from './network'
 
@@ -92,6 +92,9 @@ export type StepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped'
 export interface JobStep { key: string; label: string; state: StepState; detail: string | null }
 export interface Job { id: string; status: 'running' | 'done' | 'failed'; steps: JobStep[]; message: string | null; rolledBack: boolean; startedAt: string; endedAt: string | null }
 
+/** "Keep it" is refused this long before the router's own undo is due, so a keep never lands after the undo ran. */
+export const KEEP_MARGIN_SECONDS = 15
+
 const STEPS: Array<[string, string]> = [
   ['central', 'Central CrowdSec container'], ['login', 'HyperProx\'s login, into the vault'], ['websites', 'Websites report to it'],
   ['proxy', 'Agent on the reverse proxy'], ['firewall', 'Firewall bouncer on the proxy (ports 80 and 443)'], ['selftest', 'Self-test'],
@@ -106,6 +109,12 @@ export class NetworkService {
   constructor(private d: NetworkDeps) {}
 
   job(id: string): Job | null { return this.jobs.get(id) ?? null }
+
+  /** The install that is running now, if any: the page picks it up again after a reload. */
+  runningJob(): string | null {
+    for (const j of this.jobs.values()) if (j.status === 'running') return j.id
+    return null
+  }
 
   /** The allow-list and what install() would do, without doing it. */
   async preview(i: { requester: string | null; ticked?: unknown; placement?: Partial<CentralPlacement> }) {
@@ -299,8 +308,12 @@ export class NetworkService {
     await audit('crowdsec.network.router.enable', { wan: link.wan })
     // the list first, so the rule never drops a moment's worth of nothing, and so an allowed address is never in it
     await this.syncRouter(link, state)
+    // The router's two minutes start when its undo timer is put on, inside the change, not when the change returns
+    // (found live: "Keep it" was taken ~20 s after the router had already undone it). So the page's deadline is
+    // counted from before the change, less a margin for the time a keep takes to reach the router.
+    const armed = d.now()
     const res = await d.applyChange(await link.engine(by, audit), routerEnablePlan(link.wan))
-    const confirmBy = new Date(d.now() + CONFIRM_SECONDS * 1000).toISOString()
+    const confirmBy = new Date(armed + (CONFIRM_SECONDS - KEEP_MARGIN_SECONDS) * 1000).toISOString()
     state.router = { ...(state.router ?? { lastSync: null, lastError: null, entries: 0 }), enabled: true, changeId: res.id, confirmBy, confirmed: false, wan: link.wan }
     state.updatedAt = new Date(d.now()).toISOString(); await d.store.write(state)
     return { changeId: res.id, confirmBy, message: `The router now drops CrowdSec's attackers. Press "Keep it" within ${CONFIRM_SECONDS / 60} minutes, or the router takes the rule out again by itself.` }
@@ -316,11 +329,28 @@ export class NetworkService {
     }
     const link = await d.router()
     if (!link) throw new NetworkRefusal('no_router', 'The MikroTik plug-in is not connected.')
+    const tooLate = async () => {
+      state.router = { ...state.router!, enabled: false, changeId: null, confirmBy: null, entries: 0 }; await d.store.write(state)
+      await d.audit('crowdsec.network.router.reverted', { by: 'system' }).catch(() => {})
+      return new NetworkRefusal('too_late', 'The router had already taken the rule out by itself. Turn it on again.')
+    }
+    // Only a rule the router still has can be kept: its own undo may have run already.
+    if (!await this.routerHas(link, { rule: true, undo: true })) throw await tooLate()
     const audit = (a: string, x: Record<string, unknown>) => d.audit(a, { by, ...x })
     await audit('crowdsec.network.router.keep', {})
     await d.applyChange(await link.engine(by, audit), routerConfirmPlan())
+    // The undo could have run between the look and the keep: the rule must still be there now.
+    if (!await this.routerHas(link, { rule: true })) throw await tooLate()
     state.router = { ...state.router, confirmed: true, confirmBy: null }; await d.store.write(state)
     return { message: 'Kept. The router keeps dropping CrowdSec\'s attackers, and HyperProx keeps its list up to date.' }
+  }
+
+  /** Whether the router still has HyperProx's drop rule (and, when asked, its two-minute undo timer). */
+  private async routerHas(link: RouterLink, what: { rule?: boolean; undo?: boolean }): Promise<boolean> {
+    const rows = async (p: string) => { const v = await link.client.get(p, 15_000); return Array.isArray(v) ? v : [] }
+    if (what.rule && !(await rows('/rest/ip/firewall/raw')).some((r: any) => r?.comment === ROUTER_COMMENT)) return false
+    if (what.undo && !(await rows('/rest/system/scheduler')).some((r: any) => r?.name === REVERT_SCHEDULER)) return false
+    return true
   }
 
   /**
@@ -363,7 +393,15 @@ export class NetworkService {
       await this.d.audit('crowdsec.network.router.reverted', { by: 'system' }).catch(() => {})
       return
     }
-    await this.syncRouter()
+    // A kept rule someone took off the router by hand: say so, and stop filling a list nothing reads.
+    const link = await this.d.router().catch(() => null)
+    if (link && state.router.confirmed && !await this.routerHas(link, { rule: true }).catch(() => true)) {
+      state.router = { ...state.router, enabled: false, changeId: null, lastError: 'The drop rule is no longer on the router, so router blocking is off. Turn it on again to put it back.' }
+      await this.d.store.write(state)
+      await this.d.audit('crowdsec.network.router.gone', { by: 'system' }).catch(() => {})
+      return
+    }
+    await this.syncRouter(link)
   }
 
   // ── off ───────────────────────────────────────────────────────────────────
@@ -424,6 +462,7 @@ export class NetworkService {
       router: { available: !!link, enabled: !!state.router?.enabled, confirmed: !!state.router?.confirmed, confirmBy: state.router?.confirmBy ?? null, entries: state.router?.entries ?? 0, lastSync: state.router?.lastSync ?? null, lastError: state.router?.lastError ?? null },
       allow: state.allow,
       blocked,
+      job: this.runningJob(),
       updatedAt: state.updatedAt,
     }
   }
@@ -437,5 +476,7 @@ export interface NetworkStatus {
   router: { available: boolean; enabled: boolean; confirmed: boolean; confirmBy: string | null; entries: number; lastSync: string | null; lastError: string | null }
   allow: AllowEntry[]
   blocked: { total: number; top: Array<{ ip: string; remainingSec: number }> } | null
+  /** The id of the install running now (GET /network/jobs/:id), or null. */
+  job: string | null
   updatedAt: string | null
 }

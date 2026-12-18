@@ -238,9 +238,17 @@ const failWith = (restore: string[]) => [
   'restore() {', ...restore.map(l => `  ${l}`), '  :', '}',
   'fail() { echo "CSX1 failed $1"; [ -s "$LOG" ] && tail -n 4 "$LOG" | tr -cd "\\040-\\176\\n" | cut -c1-200 | sed "s/^/CSX1 detail /"; restore; echo "CSX1 backup $BK"; exit 3; }',
 ]
+/**
+ * CrowdSec's own allowlist made exactly the given entries: new ones added, and ones a previous run added that are no
+ * longer in the list (an admin address from last time, an untick) removed. Found live: adding only meant every
+ * address an admin ever installed from stayed never-blocked for good.
+ */
 const allowlistLines = (entries: string[]) => [
   `cscli allowlists create ${NETWORK_ALLOWLIST} -d "Never blocked (HyperProx)" >>"$LOG" 2>&1 || true`,
   `cscli allowlists add ${NETWORK_ALLOWLIST} ${entries.map(shq).join(' ')} -d "never block" >>"$LOG" 2>&1 || true`,
+  `for v in $(cscli allowlists inspect ${NETWORK_ALLOWLIST} -o json 2>/dev/null | grep -o '"value": *"[0-9./]*"' | cut -d'"' -f4); do`,
+  `  case " ${entries.join(' ')} " in *" $v "*) ;; *) cscli allowlists remove ${NETWORK_ALLOWLIST} "$v" >>"$LOG" 2>&1 || fail "allowlist" ;; esac`,
+  'done',
   `cscli allowlists inspect ${NETWORK_ALLOWLIST} >/dev/null 2>&1 || fail "allowlist"`,
 ]
 
@@ -307,17 +315,32 @@ export function centralScript(p: { lanRanges: string[]; allow: Array<AllowEntry 
   ].join('\n')
 }
 
-/** Bind the central Local API to the address HyperProx reached it on (and its port), then show it listens there. */
+/**
+ * Bind the central Local API to the address HyperProx reached it on (and its port), then show it listens there.
+ * The container's own engine and cscli sign in through local_api_credentials.yaml, which says 127.0.0.1: once the
+ * Local API no longer listens there, the engine cannot start (found live), so that url moves to the same address.
+ * When the restart fails, both files are put back and CrowdSec started as it was.
+ */
 export function centralBindScript(address: string): string {
   const a = v4(address)
-  return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }',
-    `want="listen_uri: ${a}:${LAPI_PORT}"`,
-    'if ! grep -qx "    $want" /etc/crowdsec/config.yaml.local 2>/dev/null; then',
-    `  printf 'api:\n  server:\n    listen_uri: ${a}:${LAPI_PORT}\n' > /etc/crowdsec/config.yaml.local`,
-    '  systemctl restart crowdsec >/dev/null 2>&1 || fail "restart crowdsec"',
+  const local = '/etc/crowdsec/config.yaml.local', creds = '/etc/crowdsec/local_api_credentials.yaml'
+  return ['set -u', 'umask 022', 'export LC_ALL=C', 'BK=$(mktemp -d /root/.hyperprox-bind.XXXXXX) || { echo "CSX1 failed backup"; exit 3; }',
+    `undo() { [ -f "$BK/local" ] && cp -p "$BK/local" ${local}; [ -f "$BK/creds" ] && cp -p "$BK/creds" ${creds}; systemctl restart crowdsec >/dev/null 2>&1; rm -rf "$BK"; }`,
+    'fail() { echo "CSX1 failed $1"; undo; exit 3; }',
+    'changed=0',
+    `if ! grep -qx "    listen_uri: ${a}:${LAPI_PORT}" ${local} 2>/dev/null; then`,
+    `  [ -f ${local} ] && cp -p ${local} "$BK/local"`,
+    `  printf 'api:\\n  server:\\n    listen_uri: ${a}:${LAPI_PORT}\\n' > ${local}; changed=1`,
     'fi',
+    `if ! grep -qx "url: http://${a}:${LAPI_PORT}/\\?" ${creds} 2>/dev/null; then`,
+    `  cp -p ${creds} "$BK/creds" || fail "engine login file"`,
+    `  sed -i 's|^url: .*|url: http://${a}:${LAPI_PORT}/|' ${creds} || fail "engine login file"; changed=1`,
+    'fi',
+    '[ "$changed" = 1 ] && { systemctl restart crowdsec >/dev/null 2>&1 || fail "restart crowdsec"; }',
     `for i in 1 2 3 4 5 6; do ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -q "${a}:${LAPI_PORT}" && break; sleep 3; done`,
     `ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -q "${a}:${LAPI_PORT}" || fail "local api is not listening on ${a}:${LAPI_PORT}"`,
+    'cscli lapi status >/dev/null 2>&1 || fail "the engine cannot reach its own local api"',
+    'rm -rf "$BK"',
     'echo "CSX1 bound"', 'echo "CSX1 ok"'].join('\n')
 }
 

@@ -108,6 +108,8 @@ export interface InstallPlan {
   addRealIp: string | null
   /** The address allowed to reach CrowdSec's Local API. */
   hyperproxAddress: string
+  /** HyperProx's Tailscale address, also allowed to reach it, when HyperProx has one. */
+  tailscaleAddress?: string | null
   guestIp: string | null
   /** Every address the container has; HyperProx saves the first whose Local API answers it (LAN, then Tailscale). */
   addresses?: string[]
@@ -140,8 +142,9 @@ export function isPrivateV4(ip: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
 }
 
-export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null; /** Found by HyperProx (its proxy list), used when none is typed. */ detectedProxy?: ProxyHint | null }): InstallPlan {
-  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip, addresses: i.addresses ?? [], reconnect: false }
+export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null; /** HyperProx's own Tailscale address, when it has one. */ tailscaleAddress?: string | null; /** Found by HyperProx (its proxy list), used when none is typed. */ detectedProxy?: ProxyHint | null }): InstallPlan {
+  const ts = isTailscaleAddress(input.tailscaleAddress) && input.tailscaleAddress !== input.hyperproxAddress ? input.tailscaleAddress : null
+  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', tailscaleAddress: ts, guestIp: i.ip, addresses: i.addresses ?? [], reconnect: false }
   const refuse = (refusal: string): InstallPlan => ({ ...plan, refusal, steps: [] })
   if (!input.hyperproxAddress || !isIPv4(input.hyperproxAddress)) return refuse('HyperProx could not work out its own address, so it cannot limit CrowdSec\'s Local API to it. Give HyperProx\'s address as the container sees it and try again.')
   if (i.os !== 'debian' && i.os !== 'ubuntu') return refuse(`This container runs ${i.os}. HyperProx installs CrowdSec on Debian and Ubuntu only.`)
@@ -172,7 +175,7 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
     ...(plan.addRealIp ? [`Tell nginx to trust ${plan.addRealIp} for the visitor's real address (two lines in one new file).`] : []),
     'Turn on the free community blocklist (CrowdSec\'s own list; no account needed).',
     'If a step fails, every file it changed is put back and nginx is left as it was; the packages stay installed.',
-    `Open CrowdSec's Local API on port ${LAPI_PORT} to ${plan.hyperproxAddress} only, and make a login for HyperProx that goes straight into the vault.`,
+    `Open CrowdSec's Local API on port ${LAPI_PORT} to ${plan.hyperproxAddress}${ts ? ` (and HyperProx's Tailscale address ${ts})` : ''} only, and make a login for HyperProx that goes straight into the vault.`,
     'A website already behind a CrowdSec-protected proxy still gets this: an extra inside guard that reads its own logs and catches what gets past the proxy.',
     'Block bad visitors in this website\'s nginx only. Nothing is changed on the proxy, the router or any other guest.',
   ]
@@ -238,13 +241,30 @@ export function repositoryLines(): string[] {
   ]
 }
 
+/** HyperProx's Tailscale address, when it has one: an IPv4 address in 100.64.0.0/10. */
+export function isTailscaleAddress(ip: string | null | undefined): ip is string {
+  if (!ip || !isIPv4(ip)) return false
+  const [a, b] = ip.split('.').map(Number)
+  return a === 100 && b >= 64 && b <= 127
+}
+
+/**
+ * Who the website's Local API rule lets in: loopback, HyperProx's LAN address, and HyperProx's Tailscale address when it
+ * has one (HyperProx saves whichever of the container's addresses answers it first, and that may be its Tailscale one).
+ */
+export function admitted(p: { hyperproxAddress: string; tailscaleAddress?: string | null }): string {
+  if (!isIPv4(p.hyperproxAddress)) throw new Error('Refused: an address in the plan is not an IPv4 address.')
+  if (p.tailscaleAddress != null && !isTailscaleAddress(p.tailscaleAddress)) throw new Error('Refused: the Tailscale address in the plan is not one.')
+  return ['127.0.0.1', p.hyperproxAddress, ...(p.tailscaleAddress && p.tailscaleAddress !== p.hyperproxAddress ? [p.tailscaleAddress] : [])].join(', ')
+}
+
 /**
  * The install script. Every value is checked again here, so a plan from anywhere else cannot inject. Order matters:
  * everything that can be put back is backed up first, the firewall rule exists before the Local API is opened, and
  * any failure runs restore(): changed files are put back, files this run made are removed, and nginx is left testing clean.
  * The login file is kept (mode 600) until the caller has proved the login and stored it, then removed by cleanupScript.
  */
-export function installScript(p: { addRealIp: string | null; hyperproxAddress: string }): string {
+export function installScript(p: { addRealIp: string | null; hyperproxAddress: string; tailscaleAddress?: string | null }): string {
   if (!isIPv4(p.hyperproxAddress) || (p.addRealIp !== null && !isIPv4(p.addRealIp))) throw new Error('Refused: an address in the plan is not an IPv4 address.')
   const nftFile = '/etc/nftables-crowdsec-lapi.nft'
   const out: string[] = [
@@ -312,7 +332,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     // The firewall rule first: the port is never open, even for a moment, to anyone but HyperProx.
     `[ -e ${nftFile} ] && fail "exists firewall rule file"`,
     `made ${nftFile}`,
-    `printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
+    `printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { ${admitted(p)} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}`,
     `command -v nft >/dev/null 2>&1 || apt-get install -y -qq nftables >>"$LOG" 2>&1`,
     `nft -f ${nftFile} || fail "firewall rule"`,
     '[ -f /etc/nftables.conf ] || { made /etc/nftables.conf; printf "#!/usr/sbin/nft -f\\nflush ruleset\\n" > /etc/nftables.conf; }',
@@ -339,14 +359,14 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
  * installed names another address than the one given, the rule file is rewritten for the new address and loaded first,
  * so the proof that follows can reach it. Prints the login; the file stays until cleanupScript.
  */
-export function reconnectScript(p: { hyperproxAddress: string }): string {
+export function reconnectScript(p: { hyperproxAddress: string; tailscaleAddress?: string | null }): string {
   if (!isIPv4(p.hyperproxAddress)) throw new Error('Refused: an address in the plan is not an IPv4 address.')
   const nftFile = '/etc/nftables-crowdsec-lapi.nft'
   return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }', 'systemctl is-active --quiet crowdsec || fail "crowdsec is not running"',
     `if [ -f ${nftFile} ] && grep -q 'table inet crowdsec_lapi' ${nftFile}; then`,
-    `  if ! grep -q 'saddr { 127.0.0.1, ${p.hyperproxAddress} }' ${nftFile}; then`,
+    `  if ! grep -q 'saddr { ${admitted(p)} }' ${nftFile}; then`,
     `    cp -p ${nftFile} ${nftFile}.hyperprox-bak`,
-    `    printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { 127.0.0.1, ${p.hyperproxAddress} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}.new || fail "firewall rule"`,
+    `    printf '${NFT_MARK}\\ntable inet crowdsec_lapi {\\n  chain input {\\n    type filter hook input priority 0; policy accept;\\n    tcp dport ${LAPI_PORT} ip saddr { ${admitted(p)} } accept\\n    tcp dport ${LAPI_PORT} drop\\n  }\\n}\\n' > ${nftFile}.new || fail "firewall rule"`,
     `    nft delete table inet crowdsec_lapi >/dev/null 2>&1`,
     `    if nft -f ${nftFile}.new; then cat ${nftFile}.new > ${nftFile}; rm -f ${nftFile}.new; echo "CSX1 rule updated"; else nft -f ${nftFile} >/dev/null 2>&1; rm -f ${nftFile}.new; fail "firewall rule"; fi`,
     '  fi',

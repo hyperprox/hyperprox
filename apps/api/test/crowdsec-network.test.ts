@@ -8,6 +8,7 @@ import {
   BLOCK_LIST, ROUTER_COMMENT, REVERT_SCHEDULER, PROXY_BOUNCER, PRIVATE_RANGES, orderAddresses, centralBindScript, bouncerPulledScript, parsePulled, TAILSCALE_RANGE,
 } from '../src/lib/crowdsec/network'
 import { apt, dnf } from '../src/lib/crowdsec/pkg'
+import { admitted, installScript, planInstall, reconnectScript, type Inspection } from '../src/lib/crowdsec/install'
 import { NetworkService, emptyState, type NetworkDeps, type NetworkState } from '../src/lib/crowdsec/network-service'
 import { guestFromInstalls } from '../src/lib/crowdsec/client'
 import { buildCrowdsecRoutes } from '../src/routes/crowdsec'
@@ -113,11 +114,11 @@ test('self-test parsing: every check must pass', () => {
 
 // ── the service, against stand-ins ───────────────────────────────────────────
 
-interface Fake { probes: string[]; deps: NetworkDeps; state: () => NetworkState; scripts: Array<[string, string]>; audits: string[]; router: { rows: any[]; puts: any[]; deletes: string[] }; plans: string[]; created: number; saved: any[] }
+interface Fake { probes: string[]; deps: NetworkDeps; state: () => NetworkState; scripts: Array<[string, string]>; audits: string[]; router: { rows: any[]; puts: any[]; deletes: string[]; raw: any[]; sched: any[] }; plans: string[]; created: number; saved: any[] }
 function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central?: boolean; reach?: string[]; pulled?: boolean; tailscale?: boolean } = {}): Fake {
   let state: NetworkState = emptyState()
   const scripts: Array<[string, string]> = [], audits: string[] = [], plans: string[] = [], saved: any[] = [], probes: string[] = []
-  const router = { rows: [] as any[], puts: [] as any[], deletes: [] as string[] }
+  const router = { rows: [] as any[], puts: [] as any[], deletes: [] as string[], raw: [] as any[], sched: [] as any[] }
   const f: Fake = { state: () => state, scripts, audits, router, plans, created: 0, saved, probes, deps: null as any }
   let n = 0
   f.deps = {
@@ -147,10 +148,17 @@ function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central
     lapi: async () => ({ get: async (p: string) => p.includes('origin=crowdsec') ? [{ decisions: [{ type: 'ban', scope: 'Ip', value: '203.0.113.9', duration: '3h', origin: 'crowdsec' }, { type: 'ban', scope: 'Ip', value: '10.20.0.99', duration: '3h' }] }] : [], post: async () => null, del: async () => null }),
     router: async () => o.router === false ? null : {
       wan: ['ether1'],
-      client: { get: async () => router.rows, put: async (_p: string, b: any) => { router.puts.push(b); router.rows.push({ '.id': `*${router.rows.length + 10}`, ...b }) }, delete: async (p: string) => { router.deletes.push(p); router.rows = router.rows.filter(r => !p.endsWith(`/${r['.id']}`)) } },
+      client: { get: async (p: string) => p.includes('/firewall/raw') ? router.raw : p.includes('/system/scheduler') ? router.sched : router.rows, put: async (_p: string, b: any) => { router.puts.push(b); router.rows.push({ '.id': `*${router.rows.length + 10}`, ...b }) }, delete: async (p: string) => { router.deletes.push(p); router.rows = router.rows.filter(r => !p.endsWith(`/${r['.id']}`)) } },
       engine: async () => ({}) as any,
     },
-    applyChange: async (_d, plan) => { plans.push(plan.kind); return { id: `c${++n}`, message: 'ok', steps: [] } },
+    applyChange: async (_d, plan) => {
+      plans.push(plan.kind)
+      // what the router would then hold: the rule and its undo timer; keep takes the timer off; off takes both
+      if (plan.kind === 'crowdsec.router') { router.raw.push({ '.id': '*r1', comment: ROUTER_COMMENT }); router.sched.push({ '.id': '*s1', name: REVERT_SCHEDULER }) }
+      if (plan.kind === 'crowdsec.router.keep') router.sched = []
+      if (plan.kind === 'crowdsec.router.off') { router.raw = []; router.sched = [] }
+      return { id: `c${++n}`, message: 'ok', steps: [] }
+    },
     audit: async a => { audits.push(a) },
     now: () => Date.parse('2026-12-18T10:00:00Z'),
     secret: () => `secret${'x'.repeat(20)}${++n}`,
@@ -212,7 +220,8 @@ test('router: enable syncs the list first (LAN filtered), applies through the en
   const svc = new NetworkService(f.deps)
   await svc.install(job(), by)
   const r = await svc.routerEnable('admin@example.lan')
-  assert.equal(r.confirmBy, '2026-12-18T10:02:00.000Z')
+  // counted from before the change (when the router's timer starts), less the keep margin
+  assert.equal(r.confirmBy, '2026-12-18T10:01:45.000Z')
   assert.deepEqual(f.router.puts.map(p => p.address), ['203.0.113.9'])
   assert.equal(f.router.puts[0].comment, ROUTER_COMMENT); assert.equal(f.router.puts[0].timeout, '3h')
   assert.deepEqual(f.plans, ['crowdsec.router'])
@@ -372,6 +381,11 @@ test('pull parsing and the bind script', () => {
   const b = centralBindScript('10.20.0.46')
   assert.match(b, /listen_uri: 10\.20\.0\.46:8080/); assert.match(b, /ss -ltnH "sport = :8080".*10\.20\.0\.46:8080/)
   assert.throws(() => centralBindScript('10.20.0.46; reboot'), /Refused/)
+  // found live: the engine signs in to its own Local API through local_api_credentials.yaml (127.0.0.1 by default), so
+  // binding elsewhere without moving that url leaves CrowdSec unable to start; a failed restart puts both files back
+  assert.match(b, /sed -i 's\|\^url: \.\*\|url: http:\/\/10\.20\.0\.46:8080\/\|' \/etc\/crowdsec\/local_api_credentials\.yaml/)
+  assert.match(b, /undo\(\) \{[^}]*"\$BK\/creds" \/etc\/crowdsec\/local_api_credentials\.yaml/)
+  assert.match(b, /cscli lapi status >\/dev\/null 2>&1 \|\| fail/)
   for (const s of [b, bouncerPulledScript(PROXY_BOUNCER)]) assert.equal(spawnSync('bash', ['-n'], { input: s }).status, 0)
   assert.throws(() => bouncerPulledScript('x"; id'), /Refused/)
   // the central install refuses a Local API that listens on loopback only
@@ -386,4 +400,69 @@ test('Tailscale: in the allow-list and in the Local API rule when present, absen
   assert.ok(buildAllowList({ requester: null, clusterAddresses: ['100.101.1.9'], hyperprox: null }).entries.some(e => e.why === 'tailscale'))
   assert.match(centralScript({ lanRanges: ['10.0.0.0/8'], allow: [], pm: apt, tailscale: true }), /saddr \{ 127\.0\.0\.1, 10\.0\.0\.0\/8, 100\.64\.0\.0\/10 \}/)
   assert.doesNotMatch(centralScript({ lanRanges: ['10.0.0.0/8'], allow: [], pm: apt }), /100\.64\.0\.0\/10/)
+})
+
+test('website install: its Local API rule lets in HyperProx\'s Tailscale address too, when HyperProx has one', () => {
+  assert.equal(admitted({ hyperproxAddress: '10.20.0.20' }), '127.0.0.1, 10.20.0.20')
+  assert.equal(admitted({ hyperproxAddress: '10.20.0.20', tailscaleAddress: '100.101.1.9' }), '127.0.0.1, 10.20.0.20, 100.101.1.9')
+  assert.throws(() => admitted({ hyperproxAddress: '10.20.0.20', tailscaleAddress: '10.20.0.21' }), /Tailscale/)
+  assert.throws(() => admitted({ hyperproxAddress: '10.20.0.20', tailscaleAddress: '100.101.1.9; nft flush ruleset' }), /Tailscale/)
+  const rule = /tcp dport 8080 ip saddr \{ 127\.0\.0\.1, 10\.20\.0\.20, 100\.101\.1\.9 \} accept/
+  assert.match(installScript({ addRealIp: null, hyperproxAddress: '10.20.0.20', tailscaleAddress: '100.101.1.9' }), rule)
+  assert.match(installScript({ addRealIp: null, hyperproxAddress: '10.20.0.20' }), /saddr \{ 127\.0\.0\.1, 10\.20\.0\.20 \} accept/)
+  // Reconnect rewrites a rule that does not yet admit the Tailscale address.
+  const rc = reconnectScript({ hyperproxAddress: '10.20.0.20', tailscaleAddress: '100.101.1.9' })
+  assert.match(rc, /grep -q 'saddr \{ 127\.0\.0\.1, 10\.20\.0\.20, 100\.101\.1\.9 \}'/); assert.match(rc, rule)
+  const seen: Inspection = { os: 'debian', osVersion: '13', memoryMb: 2048, nginx: true, nginxConfigOk: true, realIpFrom: ['10.20.0.31'], realIpHeader: true, crowdsec: false, apt: true, ip: '10.20.0.70', ours: false, peers: [], addresses: ['10.20.0.70'] }
+  const plan = planInstall(seen, { hyperproxAddress: '10.20.0.20', tailscaleAddress: '100.101.1.9' })
+  assert.equal(plan.tailscaleAddress, '100.101.1.9'); assert.ok(plan.steps.some(t => t.includes('Tailscale address 100.101.1.9')))
+  assert.equal(planInstall(seen, { hyperproxAddress: '10.20.0.20', tailscaleAddress: '10.9.9.9' }).tailscaleAddress, null)
+  assert.equal(planInstall(seen, { hyperproxAddress: '10.20.0.20' }).tailscaleAddress, null)
+})
+
+test('a running install is in status (and options), so the page picks it up again after a reload', async () => {
+  const f = fake({ central: true })
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  const run = f.deps.run
+  f.deps.run = async (g, script, max, t) => { if (script.includes('echo "CSX1 reuse"')) await gate; return run(g, script, max, t) }
+  const svc = new NetworkService(f.deps)
+  const started = svc.start({ by: 'admin@example.lan', requester: '198.51.100.7' })
+  assert.equal(svc.runningJob(), started.id)
+  assert.equal((await svc.status()).job, started.id)
+  const ad = await app('admin', svc)
+  assert.equal((await ad.inject({ method: 'GET', url: '/api/plugins/crowdsec/network/status' })).json().data.job, started.id)
+  assert.equal((await ad.inject({ method: 'GET', url: '/api/plugins/crowdsec/network/options' })).json().data.job, started.id)
+  release()
+  for (let i = 0; i < 100 && svc.job(started.id)?.status === 'running'; i++) await new Promise(r => setTimeout(r, 5))
+  assert.equal(svc.job(started.id)?.status, 'done')
+  assert.equal(svc.runningJob(), null); assert.equal((await svc.status()).job, null)
+})
+
+test('the central allowlist is made exactly the allow-list: entries from an earlier run that are gone are removed', () => {
+  const c = centralScript({ lanRanges: ['10.0.0.0/8'], allow: [{ address: '198.51.100.7', why: 'you' }, { address: '10.0.0.0/8', why: 'lan' }], pm: apt })
+  assert.match(c, /cscli allowlists add hyperprox-network '198\.51\.100\.7' '10\.0\.0\.0\/8'/)
+  assert.match(c, /case " 198\.51\.100\.7 10\.0\.0\.0\/8 " in \*" \$v "\*\) ;; \*\) cscli allowlists remove hyperprox-network "\$v"/)
+  assert.equal(spawnSync('bash', ['-n'], { input: c }).status, 0)
+  // what the loop does, with cscli stood in: the stale admin address goes, the kept ones stay
+  const fakeCscli = 'cscli() { if [ "$2" = inspect ]; then printf \'{"items":[{"value": "198.51.100.7"},{"value": "203.0.113.5"},{"value": "10.0.0.0/8"}]}\'; elif [ "$2" = remove ]; then echo "removed $4" >&3; fi; }; exec 3>&1; LOG=/dev/null; fail() { echo "failed $1"; }'
+  const loop = c.split('\n').filter(l => /^for v in|^  case|^done$/.test(l)).join('\n')
+  assert.equal(spawnSync('bash', ['-c', `${fakeCscli}\n${loop}`]).stdout.toString().trim(), 'removed 203.0.113.5')
+})
+
+test('router: keep is refused when the router already undid the change, even inside the page\'s two minutes', async () => {
+  const f = fake()
+  const svc = new NetworkService(f.deps)
+  await svc.install(job(), by)
+  await svc.routerEnable('admin@example.lan')
+  // found live on RouterOS: the router's timer ran before the page's deadline; its undo removed the rule and itself
+  f.router.raw = []; f.router.sched = []
+  await assert.rejects(svc.routerConfirm('admin@example.lan'), (e: any) => e.code === 'too_late')
+  assert.equal(f.state().router?.enabled, false); assert.equal(f.state().router?.confirmed, false)
+  assert.deepEqual(f.plans, ['crowdsec.router'], 'no keep was sent')
+  // kept, then the rule is taken off the router by hand: the next tick says so and stops
+  await svc.routerEnable('admin@example.lan'); await svc.routerConfirm('admin@example.lan')
+  f.router.raw = []
+  await svc.tick()
+  assert.equal(f.state().router?.enabled, false); assert.match(f.state().router?.lastError ?? '', /no longer on the router/)
 })

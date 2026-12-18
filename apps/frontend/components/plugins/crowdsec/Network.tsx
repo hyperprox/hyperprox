@@ -59,7 +59,7 @@ export function NetworkLead({ onInstall, manualHref }: { onInstall: () => void; 
 }
 
 /** The install flow: plan, ticks, placement, confirm, then the job. */
-export function NetworkFlow({ onDone, onClose }: { onDone: () => void; onClose?: () => void }) {
+export function NetworkFlow({ onDone, onClose, resume }: { onDone: () => void; onClose?: () => void; /** An install already running (after a reload): follow it. */ resume?: string | null }) {
   const [plan, setPlan] = useState<NetPlan | null>(null)
   const [extra, setExtra] = useState<Array<{ address: string; on: boolean }>>([])
   const [typed, setTyped] = useState('')
@@ -76,6 +76,11 @@ export function NetworkFlow({ onDone, onClose }: { onDone: () => void; onClose?:
       else setMsg({ text: r.error ?? 'Could not look at your cluster.', ok: false })
     })
   }, [])
+  // An install that was already running when the page loaded: show its steps and keep following it.
+  useEffect(() => {
+    if (!resume) return
+    void apiJson<{ data: NetJob }>(`${NET}/jobs/${encodeURIComponent(resume)}`).then(r => { if (r.ok) setJob(j => j ?? r.body!.data) })
+  }, [resume])
 
   const ticked = extra.filter(e => e.on).map(e => e.address)
   const body = planBody(ticked, plan?.needsPlacement ? place : null)
