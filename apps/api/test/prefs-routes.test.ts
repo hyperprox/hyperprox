@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Fastify from 'fastify'
 import { buildPrefsRoutes } from '../src/routes/prefs'
-import { PrefStore, validateFavourites, MAX_FAVOURITES } from '../src/lib/users/prefs'
+import { PrefStore, validateFavourites, validateBellDismissed, MAX_FAVOURITES, MAX_BELL_DISMISSED } from '../src/lib/users/prefs'
 import { requiredRole } from '../src/lib/roles'
 import { tokenForbidden } from '../src/lib/api-tokens'
 
@@ -74,4 +74,46 @@ test('an unreadable file is an empty list, and the file is private', async () =>
   assert.deepEqual(store.get('me@example.com').favourites, [])
   await put(app, ['/dashboard'])
   assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+})
+
+// ── Cleared bell items ──────────────────────────────────────────────────────
+
+const cleared = (key: string, extra: Record<string, unknown> = {}) => ({ key, sig: 'a1b2c3d4', nums: [3], tone: 'warn', at: 1_700_000_000_000, ...extra })
+
+test('cleared bell items are kept per person, and saving one list keeps the other', async () => {
+  const { app, store } = rig()
+  await put(app, ['/dashboard'])
+  const r = await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: { bellDismissed: [cleared('alert-DiskFull-n1'), cleared('plugin-gitlab', { tone: 'crit', nums: [] })] } })
+  assert.equal(r.statusCode, 200)
+  assert.deepEqual(store.get('me@example.com').favourites, ['/dashboard'], 'favourites untouched')
+  assert.deepEqual(store.get('me@example.com').bellDismissed.map(d => d.key), ['alert-DiskFull-n1', 'plugin-gitlab'])
+  assert.deepEqual(store.get('other@example.com').bellDismissed, [])
+  await put(app, ['/backups'])
+  assert.equal(store.get('me@example.com').bellDismissed.length, 2, 'saving favourites keeps the cleared items')
+  const g = await app.inject({ method: 'GET', url: '/api/auth/prefs' })
+  assert.equal(g.json().data.bellDismissed[1].tone, 'crit')
+})
+
+test('cleared bell items: the shape is checked, and a bad list changes nothing', async () => {
+  assert.equal(validateBellDismissed([cleared('a')]).ok, true)
+  assert.equal(validateBellDismissed('x').ok, false)
+  assert.equal(validateBellDismissed(Array.from({ length: MAX_BELL_DISMISSED + 1 }, (_, i) => cleared(`k${i}`))).ok, false)
+  for (const bad of [cleared(''), cleared('a', { sig: 'NOT HEX' }), cleared('a', { tone: 'red' }), cleared('a', { nums: ['1'] }), cleared('a', { at: -1 }), cleared('a'.repeat(301)), null])
+    assert.equal(validateBellDismissed([bad]).ok, false, JSON.stringify(bad))
+  assert.equal(validateBellDismissed([cleared('a'), cleared('a')]).ok, false, 'no repeats')
+  const { app, store } = rig()
+  await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: { bellDismissed: [cleared('a')] } })
+  const r = await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: { bellDismissed: [cleared('b', { tone: 'nope' })] } })
+  assert.equal(r.statusCode, 400)
+  assert.deepEqual(store.get('me@example.com').bellDismissed.map(d => d.key), ['a'])
+  assert.equal((await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: {} })).statusCode, 400, 'nothing to change')
+  const extra = await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: { bellDismissed: [{ ...cleared('c'), title: 'kept out' }] } })
+  assert.equal(extra.statusCode, 200)
+  assert.equal('title' in store.get('me@example.com').bellDismissed[0], false, 'only the known fields are stored')
+})
+
+test('an API token cannot clear bell items', async () => {
+  const { app, store } = rig({ token: true })
+  assert.equal((await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: { bellDismissed: [cleared('a')] } })).statusCode, 403)
+  assert.deepEqual(store.get('me@example.com').bellDismissed, [])
 })
