@@ -12,7 +12,7 @@ import { scopeOf, scopedHref } from '@/lib/cluster-scope'
 import { RingGauge, Panel } from '@/components/visual/kit'
 import { Sparkline } from './Viz'
 import { formatBinaryPair } from './summaries'
-import { LEVEL_COLOR, LEVEL_WORD, ageWords, levelOf, type EventRow, type Level, type StorageRow } from '@/lib/dashboard-glance'
+import { LEVEL_COLOR, LEVEL_WORD, ageWords, levelOf, type EventRow, type Level, type StorageRow, type NoticeRow } from '@/lib/dashboard-glance'
 import g from './glance.module.css'
 import { CPU_BUSY_QUERY } from '@/lib/cpu-busy'
 
@@ -176,8 +176,8 @@ export function StorageRings({ rows, at, now, onUnaccept }: { rows: StorageRow[]
   const to = useScoped()
   return (
     <Panel id="dash-storage" title="Storage" sub={<ReadStamp at={at} now={now} />} href={to('/storage')} linkLabel="Storage">
-      {rows.length === 0 ? <p className={g.more}>No storage in use yet.</p> : (
-        <ul className={g.rings} aria-label="Storage in use, fullest first">
+      {rows.length === 0 ? <p className={g.more}>Proxmox has not listed any storage yet.</p> : (
+        <ul className={g.rings} aria-label="Storage, fullest first">
           {rows.map(r => (
             <li key={r.key} className={g.ringItem} title={r.note}>
               <RingGauge value={r.pct / 100} size={68} stroke={7} color={LEVEL_COLOR[levelOf(r.pct)]} text={`${r.pct}%`} label={`${r.name} used`} compact />
@@ -203,8 +203,62 @@ const OK_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 export interface AcceptedRow { code: string; label: string }
 export interface AcceptControls { accept: (code: string) => void; unaccept: (code: string) => void; busy: string | null }
 
-export function HappeningPanel({ events, now, loading, note, max = 5, acceptedRows = [], controls, open, onOpen }: {
+/** What a notice's fix buttons need: the reason (when the API told us) and the actions on offer. */
+export interface NoticeFix {
+  words?: string
+  error?: string
+  fixes: Array<'install-exporter' | 'use-address'>
+}
+export const FIX_LABEL: Record<NoticeFix['fixes'][number], string> = {
+  'install-exporter': 'Install the exporter',
+  'use-address': 'Use an address that answers',
+}
+
+const INFO_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
+
+/** Notices: worth knowing and fixable, never counted as a problem. Each says why, with a fix button when one exists. */
+export function NoticeList({ notices, fixFor, onFix, busy, result }: {
+  notices: NoticeRow[]
+  fixFor?: (node: string) => NoticeFix | undefined
+  onFix?: (node: string, fix: NoticeFix['fixes'][number]) => void
+  busy?: string | null
+  result?: string | null
+}) {
+  if (!notices.length) return null
+  return (
+    <div className={g.notices} aria-label="Notices">
+      <p className={g.noticeHead}>Notice{notices.length === 1 ? '' : 's'} · not a problem</p>
+      <ul className={g.events}>
+        {notices.map(n => {
+          const f = fixFor?.(n.node)
+          return (
+            <li key={n.key} data-tone="note" className={g.noticeRow}>
+              <div className={g.event} data-tone="note">
+                <span aria-hidden style={{ display: 'flex' }}>{INFO_ICON}</span>
+                <span>{n.title}{(f?.words || n.detail) && <small className={g.noticeWhy}>{f?.words ?? n.detail}{f?.error ? ` (${f.error})` : ''}</small>}</span>
+              </div>
+              {onFix && f && f.fixes.length > 0 && (
+                <div className={g.noticeFixes}>
+                  {f.fixes.map(x => (
+                    <button key={x} type="button" className={g.rowAccept} disabled={busy !== null && busy !== undefined} onClick={() => onFix(n.node, x)}>
+                      {busy === `${n.node}:${x}` ? 'Working…' : FIX_LABEL[x]}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {result && <p className={g.more} role="status">{result}</p>}
+    </div>
+  )
+}
+
+export function HappeningPanel({ events, now, loading, note, max = 5, acceptedRows = [], controls, open, onOpen, notices }: {
   events: EventRow[]; now: number; loading?: boolean; note?: string | null; max?: number
+  /** Notices (node stats unreadable and the like), shown under the events and never counted. */
+  notices?: ReactNode
   /** What the owner accepted and is still relevant; listed under "accepted (N)" with an undo for those who may. */
   acceptedRows?: AcceptedRow[]
   /** Accept and undo: only given to roles the API lets do it, so others never see a button that would be refused. */
@@ -231,6 +285,7 @@ export function HappeningPanel({ events, now, loading, note, max = 5, acceptedRo
       {events.length > max && <p className={g.more}>and {events.length - max} more in Monitoring.</p>}
       {note && <p className={g.more}>{note}</p>}
       {events.length > 0 && !loading && <p className={g.calm}>{OK_ICON}<span>Nothing else going on.</span></p>}
+      {notices}
       {acceptedRows.length > 0 && (
         <details id="dash-accepted" className={g.acceptedBox} open={open} onToggle={e => onOpen?.((e.currentTarget as HTMLDetailsElement).open)}>
           <summary>accepted ({acceptedRows.length})</summary>
