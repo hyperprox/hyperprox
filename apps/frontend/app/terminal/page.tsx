@@ -22,7 +22,10 @@ import { alpha } from '@/lib/theme'
 import { styles } from '@/components/visual/kit'
 import { collectDropped, downloadUrl, broadcastable, forgetsCwd, type Picked } from '@/lib/deck/files'
 import { FileViewer, type ViewTarget } from '@/components/terminal/FileViewer'
-import { OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, type PendingOffer } from '@/components/terminal/FileOffers'
+import { HelperPrompt, OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, type HelperAsk, type PendingOffer } from '@/components/terminal/FileOffers'
+import { FileDock } from '@/components/terminal/FileDock'
+import { DOCK_DEFAULT, DOCK_MIN, clampDock, offerRoute, pushDock, type DockState } from '@/lib/deck/dock'
+import { filesFor, helperNeeded, helperLaterToday, rememberHelperLater } from '@/lib/deck/helper'
 import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/deck/viewer'
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
@@ -35,6 +38,9 @@ import type { HostSettings } from '@/components/terminal/SessionDetails'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
+
+/** The narrowest the terminal column gets when the file panel opens beside it. */
+const TERMINAL_MIN = 520
 
 interface TerminalHost {
   id: string; name: string; vmid: number; node: string
@@ -217,11 +223,23 @@ export default function TerminalPage() {
   const [paneDrag, setPaneDrag] = useState<string | null>(null)
   const cwds = useRef<Record<string, string>>({})
 
+  // The file panel on the right: what hpx-open opened, with its history, and how wide the person left it.
+  const [dock, setDock] = useState<DockState | null>(null)
+  const [dockWidth, setDockWidth] = useState(DOCK_DEFAULT)
+  useEffect(() => { setDockWidth(clampDock(Number(localStorage.getItem('hpx.deck.dockWidth')) || DOCK_DEFAULT, window.innerWidth)) }, [])
+  // The terminal keeps at least TERMINAL_MIN beside the panel, the session tree and the Files or Snippets panel.
+  const [winWidth, setWinWidth] = useState(1920)
+  useEffect(() => { const f = () => setWinWidth(window.innerWidth); f(); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
+  const changeDockWidth = useCallback((w: number) => { setDockWidth(w); localStorage.setItem('hpx.deck.dockWidth', String(w)) }, [])
+  // When the person last pressed Enter in each pane: an hpx-open they just typed opens with no prompt; anything else asks.
+  const lastEnter = useRef<Record<string, number>>({})
+
   // A host asked to send a file. Ignored while broadcast is on (the sequence could come from any pane) and from a pane
-  // that is not the one being worked in; at most 3 prompts per pane per 10 s. hpx-open's nonce is checked against the
-  // one-time offer file on the host before anything is shown, so text that merely contains the sequence does nothing.
+  // that is not the one being worked in; at most 3 per pane per 10 s. hpx-open's nonce is checked against the one-time
+  // offer file on the host before anything is shown, so text that merely contains the sequence does nothing. A type the
+  // panel shows opens in it at once; anything else is a Save / Ignore card, and nothing downloads without that click.
   const handleOffer = async (sess: Session, kind: 'hpx' | 'iterm', data: string) => {
-    if (broadcast || sess.key !== activeKey || sess.host.source === 'remote') return
+    if (broadcast || sess.key !== activeKey || !filesFor(sess.host)) return
     const allow = (offerLimits.current[sess.key] ??= rateLimiter(3, 10_000))
     if (!allow()) return
     const hostId = sess.host.id
@@ -241,8 +259,10 @@ export default function TerminalPage() {
     }
     const d = offerDecision(o.name, o.size, st, o.action)
     const full: PendingOffer = { ...o, kind: d.kind, canOpen: d.canOpen, risky: d.risky }
-    if (d.auto === 'open') return openOffer(full, st)
-    if (d.auto === 'download') return saveOffer(full)
+    if (o.path && offerRoute(d, o.action, phone, Date.now() - (lastEnter.current[sess.key] ?? -Infinity)) === 'dock') {
+      setDock(prev => pushDock(prev, { hostId, hostName: sess.host.name, path: o.path!, name: o.name, size: o.size, maxMB: st.viewMaxMB ?? 50 }))
+      return
+    }
     setOffers(prev => [...prev.slice(-3), full])
   }
   const dropOffer = (o: PendingOffer) => setOffers(prev => prev.filter(x => x.id !== o.id))
@@ -259,14 +279,38 @@ export default function TerminalPage() {
   }
   const viewFile = (hostId: string, path: string, name: string, size: number) =>
     void settingsFor(hostId).then(s => setViewer({ target: { hostId, path, name, size }, maxMB: s.viewMaxMB ?? 50 }))
+  // Install only on a click. Reported as working only when a login shell on the host finds it; otherwise the exact
+  // command to run is shown.
   const installHelper = async (host: TerminalHost) => {
     setInstalling(true)
     try {
       const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`, { method: 'POST' }).then(x => x.json())
-      if (!r.success) return setNotice(`The file helper could not be installed on ${host.name}: ${r.error}`)
-      setSendHelp(false)
-      setToast(`File helper installed on ${host.name}. Try: hpx-open report.pdf`)
-    } catch (e) { setNotice(`The file helper could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
+      if (!r.success) return setNotice(`hpx-open could not be installed on ${host.name}: ${r.error}`)
+      setSendHelp(false); setHelperAsk(null)
+      helperChecked.current[host.id] = true
+      if (r.data.verified === false || r.data.command) setNotice(`${host.name}: ${r.data.words}`)
+      else setToast(`${host.name}: ${r.data.words}`)
+    } catch (e) { setNotice(`hpx-open could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
+  }
+
+  // "Enable hpx-open on this host?": asked once, the first time a pane on a host connects, when the helper is missing,
+  // old, or somewhere the login's shells do not look. Install / Not now (asked again tomorrow) / Never for this host.
+  const [helperAsk, setHelperAsk] = useState<HelperAsk | null>(null)
+  const helperChecked = useRef<Record<string, boolean>>({})
+  const checkHelper = async (host: TerminalHost) => {
+    if (phone || !filesFor(host) || helperChecked.current[host.id] || helperLaterToday(host.id)) return
+    helperChecked.current[host.id] = true
+    const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`).then(x => x.json()).catch(() => null)
+    const need = r?.success ? helperNeeded(r.data) : null
+    if (need) setHelperAsk(cur => cur ?? { hostId: host.id, hostName: host.name, reason: need })
+  }
+  const answerHelper = async (ask: HelperAsk, choice: 'install' | 'later' | 'never') => {
+    setHelperAsk(null)
+    const host = allHosts.find(h => h.id === ask.hostId)
+    if (choice === 'install') { if (host) await installHelper(host); return }
+    if (choice === 'later') rememberHelperLater(ask.hostId)
+    const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(ask.hostId)}/helper-choice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choice }) }).then(x => x.json()).catch(() => null)
+    if (choice === 'never' && !r?.success) setNotice(`Your answer for ${ask.hostName} could not be saved${r?.error ? `: ${r.error}` : ''}. The Deck may ask again.`)
   }
   const [hostSettings, setHostSettings] = useState<{ id: string; data: HostSettings } | null>(null)
   const filePaths = useRef<Record<string, string>>({})
@@ -405,7 +449,12 @@ export default function TerminalPage() {
   const onPaneState = (key: string, state: PaneState, detail?: string) => {
     // A new connection may land in a different shell: the folder the old one reported no longer holds.
     if (forgetsCwd(state)) delete cwds.current[key]
-    if (state === 'ready') { stopRetry(key); return patch(key, { state, detail }) }
+    if (state === 'ready') {
+      stopRetry(key)
+      const sess = sessions.find(x => x.key === key)
+      if (sess) void checkHelper(sess.host)
+      return patch(key, { state, detail })
+    }
     if (state !== 'dropped') return patch(key, { state, detail })
     const n = (retries.current[key] ?? 0) + 1
     if (n > RECONNECT_MAX) { stopRetry(key); return patch(key, { state: 'closed', detail: 'The connection could not be restored. Press Reconnect to try again.' }) }
@@ -819,7 +868,7 @@ export default function TerminalPage() {
               </div>
 
               <div className="flex flex-shrink-0 items-center gap-1">
-                {active.host.source !== 'remote' && (
+                {filesFor(active.host) && (
                   <button onClick={() => setFilesOpen(v => !v)} aria-pressed={filesOpen} aria-label="Files" title="Files: browse, upload and download on this host" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
                     style={filesOpen ? { color: ACCENT, borderColor: ACCENT } : undefined}>
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><path d="M1.5 4.5v8a1 1 0 001 1h11a1 1 0 001-1v-6a1 1 0 00-1-1H8l-1.5-2h-4a1 1 0 00-1 1z" strokeLinejoin="round" /></svg>
@@ -849,10 +898,10 @@ export default function TerminalPage() {
                           title="This host has no tmux, so closing the pane ends the session. This installs it."
                           className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--warn)' }}>{enabling ? 'Installing tmux…' : 'Not persistent: install tmux…'}</button>
                       )}
-                      {active.host.source !== 'remote' && (
+                      {filesFor(active.host) && (
                         <button role="menuitem" onClick={() => { setLoginMenu(false); void installHelper(active.host) }} disabled={installing}
-                          title="Puts hpx-open and hpx-get in ~/.local/bin for this login. No root. Audited."
-                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--text)' }}>{installing ? 'Installing the file helper…' : 'Install file helper'}</button>
+                          title="Puts hpx-open and hpx-get where this login's shells find them: /usr/local/bin for root, ~/.local/bin (added to PATH) for anyone else. Audited."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--text)' }}>{installing ? 'Installing hpx-open…' : 'Install hpx-open on this host'}</button>
                       )}
                       <button role="menuitem" onClick={() => { setLoginMenu(false); setSendHelp(true) }}
                         className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>How do I send a file to my screen?</button>
@@ -1020,7 +1069,7 @@ export default function TerminalPage() {
               onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); if (paneDrag !== sess.key) setPaneDrag(sess.key) } }}
               onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPaneDrag(null) }}
               onDrop={e => {
-                if (!e.dataTransfer.types.includes('Files') || sess.host.source === 'remote') return
+                if (!e.dataTransfer.types.includes('Files') || !filesFor(sess.host)) return
                 e.preventDefault(); setPaneDrag(null); setActiveKey(sess.key)
                 setIncoming({ id: Date.now(), picked: collectDropped(e.dataTransfer), dir: cwds.current[sess.key] })
                 setSidePanel('files')
@@ -1062,6 +1111,7 @@ export default function TerminalPage() {
                 focused={sess.key === activeKey && !detailsEntry}
                 onCwd={p => { cwds.current[sess.key] = p }}
                 onInput={d => {
+                  if (/[\r\n]/.test(d)) lastEnter.current[sess.key] = Date.now()
                   if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey && broadcastable(d)) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(d, false, true)
                   return d
                 }}
@@ -1095,7 +1145,7 @@ export default function TerminalPage() {
                 const hs = hostSettings?.id === detailsEntry.id ? hostSettings.data : null
                 const jump = hs?.jump ? findEntry(sources, hs.jump)?.name ?? hs.jump : undefined
                 return <PhoneHostCard address={detailsEntry.address} port={hs?.port ?? detailsEntry.port} user={hs?.username} jumpName={jump}
-                  onFiles={detailsEntry.sourceId !== 'remote' ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined} />
+                  onFiles={filesFor({ source: detailsEntry.sourceId === 'remote' ? 'remote' : 'cluster', type: detailsEntry.kind }) ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined} />
               })() : undefined}
               onFolder={(id, f) => updateMeta(m => setFolder(m, id, f))}
               onTags={(id, t) => updateMeta(m => setTags(m, id, t))}
@@ -1132,13 +1182,19 @@ export default function TerminalPage() {
             </div>
           )}
           {!phone && <OfferCards offers={offers} onOpen={o => openOffer(o)} onSave={saveOffer} onIgnore={dropOffer} />}
-          {!phone && active && !detailsEntry && !offers.length && <SendFileTip onHelp={() => setSendHelp(true)} />}
+          {!phone && helperAsk && <HelperPrompt ask={helperAsk} busy={installing} onAnswer={c => void answerHelper(helperAsk, c)} />}
+          {!phone && active && !detailsEntry && !offers.length && !helperAsk && <SendFileTip onHelp={() => setSendHelp(true)} />}
           {toast && <div role="status" className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-md border px-3 py-2 font-mono text-[12.5px] shadow-lg" style={{ borderColor: 'var(--accent)', background: 'var(--surface)', color: 'var(--text-bright)' }}>{toast}</div>}
         </div>
       </section>
 
+      {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
+      {!phone && dock && !detailsEntry && (
+        <FileDock dock={dock} width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} onChange={setDock} onClose={() => setDock(null)} />
+      )}
+
       {/* ---- Files (SFTP) ---------------------------------------------------- */}
-      {filesOpen && active && active.host.source !== 'remote' && !detailsEntry && (
+      {filesOpen && active && filesFor(active.host) && !detailsEntry && (
         <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">
           <FilesPanel key={active.host.id} hostId={active.host.id} hostName={active.host.name}
             onView={(path, name, size) => viewFile(active.host.id, path, name, size)} incoming={incoming} onIncomingTaken={() => setIncoming(null)} initialPath={filePaths.current[active.host.id]} onPath={p => { filePaths.current[active.host.id] = p }}
@@ -1155,7 +1211,7 @@ export default function TerminalPage() {
       )}
       {viewer && <FileViewer target={viewer.target} viewMaxMB={viewer.maxMB} onClose={() => setViewer(null)} />}
       {sendHelp && <SendFileHelp onClose={() => setSendHelp(false)} hostName={active?.host.name} installing={installing}
-        onInstall={active && active.host.source !== 'remote' ? () => void installHelper(active.host) : undefined} />}
+        onInstall={active && filesFor(active.host) ? () => void installHelper(active.host) : undefined} />}
 
       {sidePanel === 'snippets' && !detailsEntry && (
         <div className="absolute inset-y-0 right-0 z-20 flex w-full md:static md:z-auto md:w-auto">

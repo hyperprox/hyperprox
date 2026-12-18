@@ -18,8 +18,9 @@ import { requireConfirm } from '../lib/confirm'
 import exifr from 'exifr'
 import {
   OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
-  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary,
+  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, HELPER_CHECK, helperFound, helperVersionOf, pathLine, PATH_TAG,
 } from '../lib/deck-file-view'
+import { loadHelperNever, setHelperNever } from '../lib/deck-helper-prefs'
 import {
   sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, contentDisposition, lstatPath, renamePath, makeDir, removeTree,
 } from '../lib/sftp-session'
@@ -274,21 +275,133 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) { return fail(reply, e) }
   })
 
-  // Install hpx-open and hpx-get into ~/.local/bin of the signed-in user on the host: no root, nothing else changed.
+  // -- The file helper (hpx-open, hpx-get) ----------------------------------------------------------------------------
+  // Installed only when the person clicks Install. Root's copy goes in /usr/local/bin, which root's shells always have;
+  // anyone else's in ~/.local/bin, with that folder put on PATH in ~/.profile and ~/.bashrc (one guarded line) when a
+  // login shell does not already look there. Success is reported only once a login shell really finds it.
+  const MAX_RC = 1024 ** 2
+  const readText = async (sftp: any, path: string, cap: number): Promise<string | null> => {
+    const st = await statPath(sftp, path).catch(() => null)
+    if (!st) return null
+    if ((st.mode & 0o170000) !== 0o100000 || Number(st.size) > cap) throw new SftpRefusal(`${path} is not a file HyperProx will change.`, 409, 'not_changed')
+    return Number(st.size) ? (await readBytes(sftp, path, 0, Number(st.size) - 1)).toString('utf8') : ''
+  }
+  const writeText = (sftp: any, path: string, text: string, mode: number) =>
+    new Promise<void>((res, rej) => sftp.writeFile(path, text, { mode }, (e: any) => (e ? rej(e) : res())))
+  /** Where a login shell finds hpx-open now; undefined when it cannot be asked (no command channel). */
+  const lookup = async (s: Awaited<ReturnType<typeof sftpFor>>): Promise<string | null | undefined> => {
+    if (!s.run) return undefined
+    try { return helperFound((await s.run(HELPER_CHECK)).output) } catch { return undefined }
+  }
+  /**
+   * Where the helper stands, from file reads only (nothing is run on the host when a pane connects): its copy in the
+   * folder this login's shells use, an old copy in ~/.local/bin that root's shells never look in, and, for a login
+   * other than root, whether ~/.profile has the PATH line.
+   */
+  const helperState = async (s: Awaited<ReturnType<typeof sftpFor>>) => {
+    const dir = helperDir(s.user, s.home)
+    const local = posix.join(s.home, '.local/bin')
+    const ours = async (path: string) => { const t = await readText(s.sftp, path, 64 * 1024).catch(() => null); return t == null ? 0 : helperVersionOf(t) }
+    const version = await ours(posix.join(dir, 'hpx-open'))
+    const onPath = dir !== local || (((await readText(s.sftp, posix.join(s.home, '.profile'), MAX_RC).catch(() => null)) ?? '').includes(PATH_TAG))
+    const legacy = dir !== local && version === 0 && (await ours(posix.join(local, 'hpx-open'))) > 0
+    const installed = version > 0 && onPath
+    return { dir, found: installed ? dir : null, installed, version, current: installed && version >= HELPER_VERSION, legacy: legacy || (version > 0 && !onPath), user: s.user }
+  }
+
+  // Is the helper there, current, and found by a login shell? And did this person say "Never" for this host?
+  fastify.get<{ Params: { id: string } }>('/:id/helper', async (req, reply) => {
+    try {
+      const never = (await loadHelperNever(who(req))).includes(req.params.id)
+      if (never) return { success: true, data: { choice: 'never' } }
+      const s = await sftpFor(who(req), req.params.id)
+      return { success: true, data: { choice: null, ...(await helperState(s)) } }
+    } catch (e: any) { return fail(reply, e) }
+  })
+
+  // The answer to "Enable hpx-open on this host?": Not now (written down only), Never (kept), or ask again. Audited.
+  fastify.post<{ Params: { id: string }; Body: { choice?: string } }>('/:id/helper-choice', async (req, reply) => {
+    try {
+      const choice = String(req.body?.choice ?? '')
+      if (!['never', 'later', 'ask'].includes(choice)) throw new SftpRefusal('Choose never, later or ask.')
+      await audit(req, 'helper_choice', req.params.id, { choice })
+      if (choice !== 'later') await setHelperNever(who(req), req.params.id, choice === 'never')
+      return { success: true, data: { choice } }
+    } catch (e: any) { return fail(reply, e) }
+  })
+
   fastify.post<{ Params: { id: string } }>('/:id/helper', async (req, reply) => {
     try {
       const s = await sftpFor(who(req), req.params.id)
-      const bin = posix.join(s.home, '.local/bin')
-      for (const d of [posix.join(s.home, '.local'), bin]) await makeDir(s.sftp, d).catch(() => undefined)
-      await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir: bin, version: HELPER_VERSION })
+      const dir = helperDir(s.user, s.home)
+      const local = posix.join(s.home, '.local/bin')
+      // Never over someone else's program of the same name: only a missing file, or a plain file that is ours, is written.
+      for (const name of ['hpx-open', 'hpx-get']) {
+        const at = posix.join(dir, name)
+        const notOurs = new SftpRefusal(`${at} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
+        const lst = await lstatPath(s.sftp, at).catch((e: any) => (e?.code === 2 ? null : Promise.reject(notOurs)))
+        if (!lst) continue
+        if ((lst.mode & 0o170000) !== 0o100000) throw notOurs
+        const text = await readText(s.sftp, at, 64 * 1024).catch(() => { throw notOurs })
+        if (!text || helperVersionOf(text) === 0) throw notOurs
+      }
+      for (const d of dir === local ? [posix.join(s.home, '.local'), dir] : [dir]) await makeDir(s.sftp, d).catch(() => undefined)
+      await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, user: s.user, version: HELPER_VERSION })
       const written: string[] = []
       for (const name of ['hpx-open', 'hpx-get']) {
-        const target = posix.join(bin, name)
-        await new Promise<void>((res, rej) => s.sftp.writeFile(target, HELPER_SCRIPT, { mode: 0o755 }, (e: any) => (e ? rej(e) : res())))
+        const target = posix.join(dir, name)
+        await writeText(s.sftp, target, HELPER_SCRIPT, 0o755)
         await new Promise<void>((res, rej) => s.sftp.chmod(target, 0o755, (e: any) => (e ? rej(e) : res())))
         written.push(target)
       }
-      return { success: true, data: { dir: bin, files: written, version: HELPER_VERSION } }
+      // An earlier version went in ~/.local/bin even for root, where root's shells never look: those copies (only ours) go.
+      const removed: string[] = []
+      if (dir !== local) {
+        for (const name of ['hpx-open', 'hpx-get']) {
+          const old = posix.join(local, name)
+          const text = await readText(s.sftp, old, 64 * 1024).catch(() => null)
+          if (text && helperVersionOf(text) > 0 && await new Promise<boolean>(r => s.sftp.unlink(old, (e: any) => r(!e)))) removed.push(old)
+        }
+      }
+      // Check with a login shell; when it does not find this copy, put the folder on PATH and check again.
+      let found = await lookup(s)
+      const profiles: string[] = []
+      if (found !== undefined && found !== dir) {
+        const edits: Array<{ path: string; next: string; mode: number }> = []
+        for (const f of ['.profile', '.bashrc']) {
+          const path = posix.join(s.home, f)
+          const lst = await lstatPath(s.sftp, path).catch(() => null)
+          if (lst && (lst.mode & 0o170000) !== 0o100000) continue // a link or anything but a plain file: left alone
+          if (!lst && f === '.bashrc') continue
+          let text: string | null
+          try { text = lst ? await readText(s.sftp, path, MAX_RC) : '' } catch { continue } // huge: left alone
+          const next = withPathLine(text ?? '', dir)
+          if (next != null) edits.push({ path, next, mode: lst ? lst.mode & 0o7777 : 0o644 })
+        }
+        if (edits.length) {
+          // Written down before anything changes; each file is written whole beside the old one and swapped in.
+          await auditOrThrow('deck.sftp.helper_path', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, files: edits.map(e => e.path) })
+          for (const e of edits) {
+            const suffix = randomBytes(6).toString('hex'), part = `${e.path}.hpx-${suffix}.part`
+            try {
+              await writeText(s.sftp, part, e.next, e.mode)
+              if (await lstatPath(s.sftp, e.path).then(() => true, () => false)) await replaceFile(s.sftp, part, e.path, suffix)
+              else await renamePath(s.sftp, part, e.path)
+            } catch (err) { await new Promise<void>(r => s.sftp.unlink(part, () => r())); throw err }
+            profiles.push(e.path)
+          }
+        }
+        found = await lookup(s)
+      }
+      const verified = found === undefined ? null : found === dir
+      const here = `export PATH="${dir}:$PATH"`
+      pathLine(dir) // validates the folder before it is shown as a command
+      const words = verified === false
+        ? `hpx-open was installed in ${dir}, but a login shell on ${s.host} ${found ? `finds another hpx-open first (${found})` : 'does not find it'}. Run this in the shell: ${here}`
+        : profiles.length
+          ? `hpx-open is installed in ${dir} and new shells find it. In a shell that is already open, run: ${here}`
+          : `hpx-open is installed in ${dir}. Try: hpx-open report.pdf`
+      return { success: true, data: { dir, files: written, version: HELPER_VERSION, verified, found: found ?? null, profiles, removed, words, ...(verified === false || profiles.length ? { command: here } : {}) } }
     } catch (e: any) { return fail(reply, e) }
   })
 }

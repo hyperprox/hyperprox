@@ -67,15 +67,39 @@ terminal.
 
 ## Send a file to your screen
 
-In a Deck terminal, type `hpx-open report.pdf`. The Deck asks **Open / Save / Ignore**; Open shows it in the
-Deck, Save downloads it to your computer. `hpx-get FILE` goes straight to Save. `hpx-open --help` explains it
-on the host.
+In a Deck terminal, type `hpx-open report.pdf`. A photo, PDF, document, text file or video opens at once in
+the **file panel on the right** of the terminal: drag its left edge to resize it, close it with ×, use
+**Download** in its bar, and go back to an earlier file with its back arrow or history list. A new file
+replaces what the panel shows. A type the panel cannot show, a file over the host's size limit, a program or
+script, and `hpx-get FILE` get a card instead that asks **Save** or **Ignore**: nothing is saved to your
+computer without that click. On a phone there is no panel; the host card works as before.
+`hpx-open --help` explains it on the host.
 
-The commands come from the **file helper**, installed once per host and login: **More (⋯) → Install file
-helper**. It writes `hpx-open` and `hpx-get` (one small POSIX `sh` script) into `~/.local/bin` of the login
-the Deck uses. No root, nothing else changes, and the install is in the audit log. A toast shows the
-command to try. If the shell says *command not found*, open a new shell or put `~/.local/bin` on your PATH.
+The commands come from the **file helper**, `hpx-open` and `hpx-get` (one small POSIX `sh` script). The first
+time a pane on a host connects, the Deck asks **Enable hpx-open on this host?** with **Install**, **Not now**
+(asked again the next day) and **Never for this host** (kept for you and written to the audit log). Later,
+use **More (⋯) → Install hpx-open on this host**. Nothing is installed without that click.
+
+- As **root** it goes in `/usr/local/bin`, which root's shells always search.
+- For any **other login** it goes in `~/.local/bin`, and if a login shell does not already search that folder
+  the Deck adds one guarded line to `~/.profile` and `~/.bashrc` (never twice; a linked file is left alone).
+- The Deck then asks a login shell where `hpx-open` is, and says it worked only if the shell finds it.
+  If it had to change PATH, it shows the one command to run in a shell that is already open; if the shell
+  still does not find it, it says so and shows that command instead.
+- An older copy in `~/.local/bin` that root's shells never found is replaced. Someone else's program called
+  `hpx-open` is never overwritten.
+
 **More → How do I send a file to my screen?** shows all of this in the Deck.
+
+### Remote servers
+
+Files, upload and download, drag and drop, `hpx-open` and the viewers work on the hosts of a connected remote
+server too. A node's files are reached as root with the node's own Deck key and its verified host key. A
+container's files come from an SFTP server started inside the container through its node (`pct exec`), so
+every path is the container's own and a link inside it can never lead to the node. Opening files on a remote
+host is audited like opening a terminal there (`deck.remote.sftp.start`). A **VM** on a remote server opens
+its serial console, which carries no files, so Files is not offered for it: add the VM by its own address as
+a host to use Files there. The container needs an SFTP server (`openssh-sftp-server` or `openssh-server`).
 
 What opens in the Deck:
 

@@ -1,7 +1,7 @@
 // =============================================================================
 //  HyperProx — Deck: a file the server sends to your screen, and the in-browser viewers' server side
 //
-//  `hpx-open FILE` (installed per user into ~/.local/bin by the Deck, no root) writes a one-time offer file that holds
+//  `hpx-open FILE` (installed by the Deck on a click: /usr/local/bin for root, ~/.local/bin otherwise) writes a one-time offer file that holds
 //  the absolute path, then prints a HyperProx OSC that carries only the offer's nonce. The Deck asks this API to take
 //  the offer: the offer file must exist, be fresh and be the user's own, so text that merely contains the escape
 //  sequence (a log, `cat` of a hostile file) cannot make the Deck fetch anything. The file itself then travels over the
@@ -17,13 +17,13 @@ import { Worker } from 'node:worker_threads'
 export const OFFER_DIR = '.cache/hpx-offers'
 export const NONCE = /^[0-9a-f]{32}$/
 export const OFFER_MAX_AGE_MS = 10 * 60_000
-export const HELPER_VERSION = 1
+export const HELPER_VERSION = 2
 
 /** The helper. One script, installed twice: `hpx-open` (open on screen) and `hpx-get` (save to this computer). */
 export const HELPER_SCRIPT = `#!/bin/sh
-# HyperProx Deck file helper v${HELPER_VERSION}. Installed by the Deck (More > Install file helper). No root needed.
-# It sends no file data through the terminal: it tells the Deck which file you mean, and the Deck fetches it over
-# its own SFTP connection after you say yes on screen.
+# HyperProx Deck file helper v${HELPER_VERSION}. Installed by the Deck when you say Install (it asks once per host), or
+# from More (...) > Install hpx-open on this host. It sends no file data through the terminal: it tells the Deck which
+# file you mean, and the Deck fetches it over its own SFTP connection.
 set -u
 me=$(basename "$0")
 case "$me" in hpx-get) act=save ;; *) act=open ;; esac
@@ -33,13 +33,18 @@ Usage: $me FILE
 
 Send FILE from this server to the HyperProx Deck in your browser.
 
-  hpx-open FILE   show it in the Deck: photos, PDFs, Word, Excel, Markdown, text and code,
-                  and video or audio your browser can play. Anything else is offered as a download.
-  hpx-get FILE    download it to your computer.
+  hpx-open FILE   show it in the panel on the right of the terminal: photos, PDFs, Word, Excel,
+                  Markdown, text and code, and video or audio your browser can play.
+                  A type the panel cannot show asks first: Save or Ignore.
+  hpx-get FILE    download it to your computer (the Deck asks first: Save or Ignore).
 
-Your browser asks first (Open / Save / Ignore). Nothing runs on your computer.
+Nothing runs on your computer, and nothing is saved to it without your click.
 Works only in a HyperProx Deck terminal; in any other terminal it does nothing.
-Without this helper, a host can still send a small file with the iTerm2 inline-file sequence.
+
+Install: the Deck offers it the first time you connect to a host (Install / Not now /
+Never for this host). Later: More (...) > Install hpx-open on this host. As root it goes in
+/usr/local/bin; for other users in ~/.local/bin, with that folder added to PATH in
+~/.profile and ~/.bashrc if it is not there already.
 EOF
 }
 case "\${1:-}" in
@@ -71,6 +76,42 @@ else
 fi
 echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2
 `
+
+/** The first line of every version of the helper, so an old copy can be recognised (and only ours is ever replaced). */
+export const HELPER_MARK = '# HyperProx Deck file helper v'
+
+/** Where the helper goes for a login: root's shells always have /usr/local/bin; anyone else gets ~/.local/bin. */
+export function helperDir(user: string, home: string): string {
+  return user === 'root' ? '/usr/local/bin' : posix.join(home, '.local/bin')
+}
+
+/** The line put in ~/.profile and ~/.bashrc when the helper's folder is not on PATH: guarded, so it never adds it twice. */
+export const PATH_TAG = '# hpx-deck: hpx-open'
+export function pathLine(dir: string): string {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(dir)) throw new Error('Not a folder HyperProx puts the helper in.')
+  return `case ":$PATH:" in *":${dir}:"*) ;; *) PATH="${dir}:$PATH"; export PATH ;; esac ${PATH_TAG}`
+}
+
+/** A shell start-up file with the PATH line added at the end, or null when it is already there. */
+export function withPathLine(text: string, dir: string): string | null {
+  if (text.split('\n').some(l => l.includes(PATH_TAG))) return null
+  return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${pathLine(dir)}\n`
+}
+
+/** Asks a login shell where hpx-open is: the same lookup the person's next shell makes. */
+export const HELPER_CHECK = `sh -lc 'command -v hpx-open || echo hpx-missing' 2>/dev/null`
+
+/** The folder hpx-open was found in by HELPER_CHECK's output, or null. */
+export function helperFound(output: string): string | null {
+  const m = /^(\/\S*)\/hpx-open\s*$/m.exec(output)
+  return m ? m[1] : null
+}
+
+/** The helper's version from its text, or 0 when it is not ours. */
+export function helperVersionOf(text: string): number {
+  const m = /^# HyperProx Deck file helper v(\d+)/m.exec(text.slice(0, 400))
+  return m ? Number(m[1]) : 0
+}
 
 export interface Offer { action: 'open' | 'save'; path: string }
 

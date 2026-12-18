@@ -28,22 +28,25 @@ already running as that login and could read the file anyway.
 
 ## Why nothing happens without the person
 
-The Deck shows a prompt and waits: **Open / Save / Ignore**. Two exceptions, both off by default, are set by
-an admin per host and audited:
+A type the Deck can show opens in the file panel beside the terminal with no prompt, but only when the
+person pressed Enter in that pane within the last 5 seconds, as typing `hpx-open file` does. An offer that
+arrives at any other time (a long-running script, output replayed later) gets a card that asks first. Audio
+and video in the panel never autoplay.
 
-- **Always open:** only for types the Deck can show, within the size limit.
-- **Always download:** only for types it cannot show.
-
-Programs, scripts, macro documents and disk images never open or download automatically. Even with these
-settings on, they get a warning first.
+Everything else gets a card that waits for a click: **Save / Ignore**. That covers types the Deck cannot
+show, files over the host's size limit, `hpx-get`, and programs, scripts, macro documents and disk images,
+which also get a warning. No setting makes a download automatic.
 
 ## Limits on prompts
 
 The Deck ignores offers in these cases:
 
 - while broadcast typing is on, since the sequence could come from any pane;
-- from a pane other than the one in use;
-- from remote-cluster panes.
+- from a pane other than the one in use.
+
+Remote-cluster panes follow the same rules. A node's files are read as root with its Deck key and verified
+host key; a container's come from an `sftp-server` started inside the container (`pct exec`), so every path
+resolves in the container and never on the node. A remote VM has no file channel and is refused.
 
 Each pane gets at most 3 prompts in 10 seconds, and the rest are dropped. The iTerm2 inline-file sequence
 (`OSC 1337 File=`) carries the bytes itself, so it is capped at 8 MB (or the host's smaller limit), and the
@@ -87,20 +90,27 @@ The audit log records each of these with who did it, the host and the path:
 
 - each offer taken (`deck.sftp.offer`);
 - each file opened in a viewer (`deck.sftp.view`, once per opening);
-- each helper install (`deck.sftp.helper_install`);
+- each helper install (`deck.sftp.helper_install`), each PATH line it adds (`deck.sftp.helper_path`, written
+  before the change) and each "Never for this host" (`deck.sftp.helper_choice`);
+- each files connection to a remote server's host (`deck.remote.sftp.start`);
 - each change to the per-host settings.
 
 ## The helper itself
 
-The helper is a POSIX `sh` script of about 60 lines, written to `~/.local/bin` with no root. It reads no
-other files, and makes no network connections.
+The helper is a POSIX `sh` script of about 70 lines. It is installed only when the person clicks Install:
+into `/usr/local/bin` for root, into `~/.local/bin` (plus one guarded PATH line in `~/.profile` and
+`~/.bashrc`, links left alone) for any other login. An existing `hpx-open` or `hpx-get` that is not
+HyperProx's, a link, or one that cannot be read is never replaced. Deciding whether to offer the install reads
+files only: nothing runs on a host when a pane connects. After an install, one fixed command
+(`sh -lc 'command -v hpx-open'`) checks that a login shell finds it. The helper reads no other files, and
+makes no network connections.
 
 Inside tmux, it turns on `allow-passthrough` for its own pane only (`tmux set -p`) so the sequence reaches
 the Deck.
 
 ## Out of scope
 
-Someone who controls the host as that login can offer any file that login can read. Nothing opens until the
-person clicks, and that login could already read those files.
+Someone who controls the host as that login can offer any file that login can read. Nothing opens unless the
+person just typed the command in that pane or clicks, and that login could already read those files.
 
 A file you download and then open on your computer is as safe as your own apps make it.
