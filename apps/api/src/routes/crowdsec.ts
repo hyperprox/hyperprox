@@ -16,6 +16,16 @@
 //                            login needs making again: a "Reconnect"). Takes the address the container sees HyperProx at,
 //                            and the proxy's address; without one, the proxy is found as /install/proxy does.
 //    POST /install/apply     do that plan (needs a preview; optional, never done by itself)
+//
+//  "Protect your network" (lib/crowdsec/network*.ts):
+//    GET  /network/status       operator: where CrowdSec runs, what is protected (websites, proxy, router), what is blocked
+//    GET  /network/options      admin: the plan and the allow-list for the caller's own address, read-only
+//    POST /network/preview      admin: the same with ticked extra hosts and a placement for a new central container
+//    POST /network/install      admin, confirmed: start it (a job); safe to run again
+//    GET  /network/jobs/:id     admin: the job's steps
+//    POST /network/router       admin, confirmed: "Block at the router too" (self-reverts in 2 minutes)
+//    POST /network/router/keep  admin, confirmed: keep the router change
+//    POST /network/off          admin, confirmed: "Turn off network protection"
 // =============================================================================
 
 import type { FastifyPluginAsync } from 'fastify'
@@ -33,6 +43,9 @@ import { CrowdsecRefusal, LOCAL_ID, MACHINE_ID, parseSiteLabels, parseHosts, rea
 import { allowlistScript, cleanupScript, parseCleanup, inspectScript, installScript, LAPI_PORT, parseAllowlist, parseInspect, parseInstall, planInstall, proxyFromPeers, reconnectScript, type InstallPlan, type ProxyHint } from '../lib/crowdsec/install'
 import { proxyAddressOf, proxyFromList, type ProxyListEntry } from '../lib/crowdsec/proxy-detect'
 import { proxyService } from '../lib/proxy'
+import { setCredential } from '../lib/credentials'
+import { PLUGIN_CATEGORY } from '../lib/plugin-host'
+import { NetworkRefusal, NetworkService, type CentralPlacement } from '../lib/crowdsec/network-service'
 
 export interface CrowdsecRouteDeps {
   connection?: () => Promise<Connection | null>
@@ -49,7 +62,12 @@ export interface CrowdsecRouteDeps {
   /** HyperProx's proxy list: every Nginx Proxy Manager host, with that NPM's LAN address (tests stand in). */
   proxyList?: () => Promise<ProxyListEntry[]>
   now?: () => number
+  /** "Protect your network" (tests stand in). */
+  network?: NetworkService
 }
+
+/** Settings HyperProx fills in itself and the setup dialog never shows (no raw JSON, no node:id). */
+const HIDDEN = ['sites', 'guest'] as const
 
 const PLAN_TTL_MS = 10 * 60_000
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
@@ -65,7 +83,9 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
   const save = deps.saveSettings ?? (async (v: Record<string, string>) => {
     const p = findPlugin('crowdsec')
     if (!p) throw new Error('The CrowdSec plug-in is not present.')
-    await saveSettings(p.manifest, v)
+    const shown = Object.fromEntries(Object.entries(v).filter(([k]) => !(HIDDEN as readonly string[]).includes(k)))
+    if (Object.keys(shown).length) await saveSettings(p.manifest, shown)
+    for (const k of HIDDEN) if (v[k] !== undefined) await setCredential(PLUGIN_CATEGORY, 'crowdsec', k, v[k])
   })
   const prove = deps.prove ?? (async (url: string, login: string, password: string) => { await makeClient(url, login, password).get('/v1/alerts?limit=1', 20_000) })
   const proxyList = deps.proxyList ?? productionProxyList
@@ -74,6 +94,14 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
     try { return proxyFromList({ ...site, ip: guestIp ?? site.ip ?? null }, await proxyList()) } catch { return null }
   }
   const plans = new Map<string, { siteId: string; plan: InstallPlan; expires: number }>()
+  let network = deps.network ?? null
+  const net = (): NetworkService => {
+    if (!network) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      network = new NetworkService((require('../lib/crowdsec/network-deps') as typeof import('../lib/crowdsec/network-deps')).realNetworkDeps())
+    }
+    return network
+  }
   const fail = (reply: any, e: unknown) => {
     if (e instanceof CrowdsecRefusal) return sendRefusal(reply, e.status, e.code, e.message)
     if ((e as any)?.name === 'VaultLockedError') throw e
@@ -215,6 +243,81 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
         await audit(mine ? 'crowdsec.install.done' : 'crowdsec.reconnect.done', { by: s.email, site: site.id, backup: res.backup, loginFileLeft: !cleaned })
         return { success: true, data: { ok: true, step: res.step, backup: res.backup, warning, message: `${mine ? res.message : 'HyperProx\'s login was made again.'} The plug-in is connected, with its login in the vault.` } }
       } catch (e) { return fail(reply, e) }
+    })
+
+    // ── Protect your network ───────────────────────────────────────────────
+    if (!deps.network) {
+      // The router list follows CrowdSec's bans while router blocking is on; an unkept change is followed once the router undoes it.
+      let timer: NodeJS.Timeout | null = null
+      fastify.addHook('onReady', async () => { timer = setInterval(() => { void net().tick().catch(() => {}) }, 60_000); timer.unref() })
+      fastify.addHook('onClose', async () => { if (timer) clearInterval(timer) })
+    }
+    const netFail = (reply: any, e: any) => e instanceof NetworkRefusal || e?.name === 'ChangeRefusal' || e?.name === 'GuardRefusal'
+      ? sendRefusal(reply, Number(e.status) || 409, String(e.code ?? 'refused'), e.message) : fail(reply, e)
+    const requester = (req: any): string | null => { const ip = String(req.ip ?? '').replace(/^::ffff:/, ''); return IPV4.test(ip) ? ip : null }
+    const placementOf = (b: any): { placement?: CentralPlacement; problem?: string } => {
+      const ip = typeof b?.ip === 'string' ? b.ip.trim() : '', gateway = typeof b?.gateway === 'string' ? b.gateway.trim() : ''
+      if (!ip && !gateway) return {}
+      if (!/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(ip)) return { problem: 'Give the address with its network size, such as 10.20.0.40/24.' }
+      if (!IPV4.test(gateway)) return { problem: 'Give the gateway as an IPv4 address, such as 10.20.0.1.' }
+      const node = typeof b?.node === 'string' && /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(b.node) ? b.node : undefined
+      const bridge = typeof b?.bridge === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(b.bridge) ? b.bridge : undefined
+      return { placement: { ip, gateway, ...(node ? { node } : {}), ...(bridge ? { bridge } : {}) } }
+    }
+    const ticked = (b: any) => Array.isArray(b?.allow) ? b.allow.filter((x: unknown) => typeof x === 'string').slice(0, 50) : []
+
+    fastify.get('/network/status', async (req, reply) => {
+      if (!who(req, reply, 'operator')) return
+      try { return { success: true, data: await net().status() } } catch (e) { return netFail(reply, e) }
+    })
+
+    fastify.get('/network/options', async (req, reply) => {
+      if (!who(req, reply, 'admin')) return
+      try {
+        const [p, st] = await Promise.all([net().preview({ requester: requester(req) }), net().status()])
+        return { success: true, data: { ...p, installed: st.installed, router: { available: st.router.available, enabled: st.router.enabled } } }
+      } catch (e) { return netFail(reply, e) }
+    })
+
+    fastify.post('/network/preview', async (req, reply) => {
+      if (!who(req, reply, 'admin')) return
+      const pl = placementOf(req.body)
+      if (pl.problem) return sendRefusal(reply, 400, 'bad_request', pl.problem)
+      try { return { success: true, data: await net().preview({ requester: requester(req), ticked: ticked(req.body), placement: pl.placement }) } } catch (e) { return netFail(reply, e) }
+    })
+
+    fastify.post('/network/install', async (req, reply) => {
+      const s = who(req, reply, 'admin'); if (!s) return
+      const pl = placementOf(req.body)
+      if (pl.problem) return sendRefusal(reply, 400, 'bad_request', pl.problem)
+      try {
+        const p = await net().preview({ requester: requester(req), ticked: ticked(req.body), placement: pl.placement })
+        if (p.needsPlacement) return sendRefusal(reply, 400, 'needs_placement', 'Give the new CrowdSec container a fixed address and its gateway.')
+        const job = net().start({ by: s.email, requester: requester(req), ticked: ticked(req.body), placement: pl.placement })
+        return { success: true, data: { jobId: job.id, job } }
+      } catch (e) { return netFail(reply, e) }
+    })
+
+    fastify.get<{ Params: { id: string } }>('/network/jobs/:id', async (req, reply) => {
+      if (!who(req, reply, 'admin')) return
+      const job = /^[a-f0-9]{16}$/.test(req.params.id) ? net().job(req.params.id) : null
+      if (!job) return sendRefusal(reply, 404, 'no_such_job', 'That job is not known (jobs are kept for an hour after they end).')
+      return { success: true, data: job }
+    })
+
+    fastify.post('/network/router', async (req, reply) => {
+      const s = who(req, reply, 'admin'); if (!s) return
+      try { return { success: true, data: await net().routerEnable(s.email) } } catch (e) { return netFail(reply, e) }
+    })
+
+    fastify.post('/network/router/keep', async (req, reply) => {
+      const s = who(req, reply, 'admin'); if (!s) return
+      try { return { success: true, data: await net().routerConfirm(s.email) } } catch (e) { return netFail(reply, e) }
+    })
+
+    fastify.post('/network/off', async (req, reply) => {
+      const s = who(req, reply, 'admin'); if (!s) return
+      try { return { success: true, data: await net().turnOff(s.email) } } catch (e) { return netFail(reply, e) }
     })
   }
 }

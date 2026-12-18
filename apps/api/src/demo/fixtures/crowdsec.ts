@@ -10,10 +10,9 @@ export const CROWDSEC_PLUGIN = {
   description: 'Attack feed for a website protected by CrowdSec: what was caught, who is blocked and for how long, the community blocklist, top countries and attack types.',
   auth: { kind: 'basic', userSetting: 'machine', passSetting: 'password' },
   settings: [
-    { key: 'url', label: 'CrowdSec address', type: 'url', required: true, isSet: true, value: 'http://10.20.0.38:8080' },
-    { key: 'machine', label: 'Machine login', type: 'text', required: true, isSet: true, value: 'hyperprox' },
-    { key: 'password', label: 'Machine password', type: 'secret', required: true, isSet: true },
-    { key: 'guest', label: 'Container (node:id)', type: 'text', required: false, isSet: true, value: 'pve-b:138' },
+    { key: 'url', label: 'CrowdSec address', type: 'url', required: true, section: 'I already run CrowdSec', isSet: true, value: 'http://10.20.0.45:8080' },
+    { key: 'machine', label: 'Machine login', type: 'text', required: true, section: 'I already run CrowdSec', isSet: true, value: 'hyperprox' },
+    { key: 'password', label: 'Machine password', type: 'secret', required: true, section: 'I already run CrowdSec', isSet: true },
   ],
 }
 
@@ -84,7 +83,35 @@ function overview() {
 
 export const CROWDSEC_TILE = { ok: true, headline: '143 attacks caught today', tone: 'warn', rows: [{ label: 'Caught in 24 hours', value: '143' }, { label: 'Attackers', value: '61' }, { label: 'Blocked now', value: '7', tone: 'warn' }, { label: 'Community blocklist', value: '15,001 addresses', tone: 'good' }] }
 
+// "Protect your network": the central container, the proxy behind the firewall bouncer, the router list kept.
+const ALLOW = [{ address: '198.51.100.200', why: 'you' }, { address: '10.0.0.0/8', why: 'lan' }, { address: '10.20.0.20', why: 'hyperprox' }, { address: '127.0.0.1', why: 'loopback' }]
+function networkStatus() {
+  const blocks = WHO.filter((_, i) => i !== 3).slice(0, 7)
+  return {
+    installed: true,
+    central: { node: 'pve-a', vmid: 145, ip: '10.20.0.45', created: true },
+    websites: [{ name: 'Blog', node: 'pve-b', vmid: 210, machine: 'hyperprox-site-210' }, { name: 'Shop', node: 'pve-b', vmid: 214, machine: 'hyperprox-site-214' }],
+    proxy: { name: 'Edge proxy', node: 'pve-a', vmid: 101, ip: '10.20.0.31', logs: 'npm', protected: true, selfTest: { at: iso(26 * HOUR), ok: true, checks: [
+      { name: 'bouncer', ok: true, detail: 'The firewall bouncer is running.' }, { name: 'rules', ok: true, detail: 'The 80/443 drop rule and the allow-list are loaded.' },
+      { name: 'admin-not-blocked', ok: true, detail: 'Your address 198.51.100.200 is not blocked.' }, { name: 'admin-allowed', ok: true, detail: 'Your address 198.51.100.200 is in the allow-list.' },
+      { name: 'site:www.example.net', ok: true, detail: 'www.example.net answers through the proxy (HTTP 200).' }, { name: 'site:shop.example.net', ok: true, detail: 'shop.example.net answers through the proxy (HTTP 200).' },
+    ] } },
+    router: { available: true, enabled: true, confirmed: true, confirmBy: null, entries: blocks.length, lastSync: iso(1 * MIN), lastError: null },
+    allow: ALLOW,
+    blocked: { total: blocks.length, top: blocks.map(([ip], i) => ({ ip, remainingSec: 4 * 3600 - i * 31 * 60 })) },
+    updatedAt: iso(1 * MIN),
+  }
+}
+const NETWORK_OPTIONS = {
+  central: { node: 'pve-a', vmid: 145, ip: '10.20.0.45', reuse: true },
+  proxy: { node: 'pve-a', vmid: 101, ip: '10.20.0.31', name: 'Edge proxy', hosts: ['www.example.net', 'shop.example.net', 'blog.example.net'] },
+  allow: ALLOW, problems: [], needsPlacement: false, installed: true, router: { available: true, enabled: true },
+  steps: ['Use the CrowdSec container already there (10.20.0.45).', 'Open its Local API (port 8080) to your own network only, and keep HyperProx\'s login in the vault.', 'Join the websites HyperProx protected before, so they report to it.', 'Install a CrowdSec agent on your reverse proxy (Edge proxy) that reads its access logs.', 'Drop banned addresses on ports 80 and 443 only on the proxy, after letting the allow-list through.', 'Check the proxy still answers every site and that you are not blocked; if not, take the firewall part off again.'],
+}
+
 export const CROWDSEC_ROUTES: FixtureRoute[] = [
+  { path: '/api/plugins/crowdsec/network/status', get: () => ok(networkStatus()) },
+  { path: '/api/plugins/crowdsec/network/options', get: () => ok(NETWORK_OPTIONS) },
   { path: '/api/plugins/crowdsec/overview', get: () => ok(overview()) },
   { path: '/api/plugins/crowdsec/install/options', get: () => ok({ sites: [{ id: 'site-1', name: 'Example blog', vmid: 138, node: 'pve-b', url: 'https://blog.example.net' }], connected: true, hyperproxAddress: '10.20.0.20' }) },
 ]

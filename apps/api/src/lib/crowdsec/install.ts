@@ -186,7 +186,7 @@ export const KEYRING = '/etc/apt/keyrings/crowdsec.gpg'
 const NFT_MARK = '# hyperprox-lapi-rule'
 
 /** The shell that makes HyperProx's login and prints it; the file stays until HyperProx has proved it and kept it (cleanupScript). */
-const MACHINE_STEPS = [
+export const MACHINE_STEPS = [
   `cscli machines delete ${MACHINE} >/dev/null 2>&1`,
   `rm -f ${CREDS}`,
   `cscli machines add ${MACHINE} --auto -f ${CREDS} >/dev/null 2>&1 || fail "machine login"`,
@@ -194,6 +194,43 @@ const MACHINE_STEPS = [
   `echo "CSX1 login $(sed -n 's/^login: *//p' ${CREDS} | head -n1)"`,
   `echo "CSX1 password $(sed -n 's/^password: *//p' ${CREDS} | head -n1)"`,
 ]
+
+/**
+ * CrowdSec's package repository, added the apt way (pkg.ts wraps it so a dnf path can sit beside it). Expects the
+ * script's fail() and $LOG. Used by the website install and by the network installs (lib/crowdsec/network.ts).
+ */
+export function repositoryLines(): string[] {
+  return [
+    // An earlier run under umask 077 may have left the keyring 0600, which makes even the first apt update fail.
+    `[ -f ${KEYRING} ] && chmod 0644 ${KEYRING}`,
+    'apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"',
+    'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >>"$LOG" 2>&1 || fail "prerequisites"',
+    '. /etc/os-release',
+    'install -d -m 0755 /etc/apt/keyrings || fail "keyring folder"',
+    'T=$(mktemp -d) || fail "temp dir"',
+    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" 2>>"$LOG" || fail "download key"',
+    'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
+    `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
+    `install -m 0644 "$T/key.gpg" ${KEYRING} || fail "keyring"`,
+    // CrowdSec's repository has a suite per release, and a new release comes later (Debian 13 "trixie" has none yet:
+    // its Release file is a 404, which is why apt update failed). Use the release's own suite when it exists, else the
+    // newest one CrowdSec publishes for that distribution (REPO_FALLBACK_SUITE): its packages are static Go builds that
+    // run on the newer release, and the signature is still checked against the same fixed key.
+    'SUITE="${VERSION_CODENAME:-}"',
+    `R="${REPO_URL}/\${ID}"`,
+    // Asked for its status code, so a 404 for a release CrowdSec has not published is an answer, not an error in the log.
+    'if [ -z "$SUITE" ] || [ "$(curl -sSL -o /dev/null -w "%{http_code}" "$R/dists/$SUITE/InRelease" 2>/dev/null)" != 200 ]; then',
+    `  case "\${ID}" in ${Object.entries(REPO_FALLBACK_SUITE).map(([d, f]) => `${d}) FB=${f} ;;`).join(' ')} *) FB="" ;; esac`,
+    '  [ -n "$FB" ] && [ "$FB" != "$SUITE" ] || fail "no CrowdSec packages for ${ID} ${SUITE:-unknown}"',
+    '  echo "CSX1 suite ${SUITE:-none} $FB"',
+    '  SUITE=$FB',
+    'fi',
+    `echo "deb [signed-by=${KEYRING}] $R $SUITE main" > "$T/crowdsec.list"`,
+    'install -m 0644 "$T/crowdsec.list" /etc/apt/sources.list.d/crowdsec.list || fail "repository file"',
+    'rm -rf "$T"',
+    'apt-get update -qq >>"$LOG" 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
+  ]
+}
 
 /**
  * The install script. Every value is checked again here, so a plan from anywhere else cannot inject. Order matters:
@@ -237,34 +274,7 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'cp -a /etc/nginx "$BK/nginx" || { echo "CSX1 failed backup"; exit 3; }',
     '[ -f /etc/nftables.conf ] && cp -p /etc/nftables.conf "$BK/nftables.conf"',
     'step repository',
-    // An earlier run under umask 077 may have left the keyring 0600, which makes even the first apt update fail.
-    `[ -f ${KEYRING} ] && chmod 0644 ${KEYRING}`,
-    'apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"',
-    'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >>"$LOG" 2>&1 || fail "prerequisites"',
-    '. /etc/os-release',
-    'install -d -m 0755 /etc/apt/keyrings || fail "keyring folder"',
-    'T=$(mktemp -d) || fail "temp dir"',
-    'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" 2>>"$LOG" || fail "download key"',
-    'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
-    `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
-    `install -m 0644 "$T/key.gpg" ${KEYRING} || fail "keyring"`,
-    // CrowdSec's repository has a suite per release, and a new release comes later (Debian 13 "trixie" has none yet:
-    // its Release file is a 404, which is why apt update failed). Use the release's own suite when it exists, else the
-    // newest one CrowdSec publishes for that distribution (REPO_FALLBACK_SUITE): its packages are static Go builds that
-    // run on the newer release, and the signature is still checked against the same fixed key.
-    'SUITE="${VERSION_CODENAME:-}"',
-    `R="${REPO_URL}/\${ID}"`,
-    // Asked for its status code, so a 404 for a release CrowdSec has not published is an answer, not an error in the log.
-    'if [ -z "$SUITE" ] || [ "$(curl -sSL -o /dev/null -w "%{http_code}" "$R/dists/$SUITE/InRelease" 2>/dev/null)" != 200 ]; then',
-    `  case "\${ID}" in ${Object.entries(REPO_FALLBACK_SUITE).map(([d, f]) => `${d}) FB=${f} ;;`).join(' ')} *) FB="" ;; esac`,
-    '  [ -n "$FB" ] && [ "$FB" != "$SUITE" ] || fail "no CrowdSec packages for ${ID} ${SUITE:-unknown}"',
-    '  echo "CSX1 suite ${SUITE:-none} $FB"',
-    '  SUITE=$FB',
-    'fi',
-    `echo "deb [signed-by=${KEYRING}] $R $SUITE main" > "$T/crowdsec.list"`,
-    'install -m 0644 "$T/crowdsec.list" /etc/apt/sources.list.d/crowdsec.list || fail "repository file"',
-    'rm -rf "$T"',
-    'apt-get update -qq >>"$LOG" 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
+    ...repositoryLines(),
     'step engine',
     'apt-get install -y -qq crowdsec >>"$LOG" 2>&1 || fail "install crowdsec"',
     'step collections',
