@@ -14,6 +14,13 @@ import { PrefStore, validateFavourites, validateBellDismissed, type Prefs } from
 
 const isToken = (req: FastifyRequest) => !!(req as any).apiToken || String(req.session?.sid ?? '').startsWith('token:')
 
+/** A JSON object, not an array, a string, a number or null. */
+const isPlainObject = (v: unknown): v is Record<string, unknown> => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const proto = Object.getPrototypeOf(v)
+  return proto === Object.prototype || proto === null
+}
+
 export function buildPrefsRoutes(store: PrefStore = new PrefStore()): FastifyPluginAsync {
   return async (fastify) => {
     fastify.addHook('preHandler', async (req, reply) => {
@@ -24,7 +31,9 @@ export function buildPrefsRoutes(store: PrefStore = new PrefStore()): FastifyPlu
     fastify.get('/', async (req) => ({ ok: true, data: store.get(req.session!.email) }))
 
     fastify.put<{ Body: { favourites?: unknown; bellDismissed?: unknown } }>('/', async (req, reply) => {
-      const body = req.body ?? {}
+      const raw: unknown = req.body ?? {}
+      if (!isPlainObject(raw)) return reply.status(400).send({ ok: false, error: 'Send an object: { favourites?, bellDismissed? }.' })
+      const body = raw as { favourites?: unknown; bellDismissed?: unknown }
       const change: Partial<Prefs> = {}
       if ('favourites' in body) {
         const v = validateFavourites(body.favourites)

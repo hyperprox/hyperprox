@@ -117,3 +117,13 @@ test('an API token cannot clear bell items', async () => {
   assert.equal((await app.inject({ method: 'PUT', url: '/api/auth/prefs', payload: { bellDismissed: [cleared('a')] } })).statusCode, 403)
   assert.deepEqual(store.get('me@example.com').bellDismissed, [])
 })
+
+test('a body that is not an object is a 400, never a crash, and changes nothing', async () => {
+  const { app, store } = rig()
+  await put(app, ['/dashboard'])
+  for (const payload of ['"favourites"', '[["/x"]]', '42', 'null', 'true']) {
+    const r = await app.inject({ method: 'PUT', url: '/api/auth/prefs', headers: { 'content-type': 'application/json' }, payload })
+    assert.equal(r.statusCode, 400, payload)
+  }
+  assert.deepEqual(store.get('me@example.com').favourites, ['/dashboard'])
+})
