@@ -6,10 +6,12 @@ visitors responsible, in that website's nginx only. Open **Plug-ins, CrowdSec**.
 the card on the Plug-ins page shows totals only.
 
 **What it shows**
-- **A summary strip**: how many sites are protected, attacks in the last 24 hours, and addresses banned now.
+- **A summary strip**: how many sites are protected (real websites only: attacks that named no website are kept
+  under *unknown host* or *Unnamed site* and not counted as a site), attacks in the last 24 hours, and addresses banned now.
 - **Protected sites**, drawn as Internet → your proxy → one tile per website. A website seen both by the proxy and by its
-  own CrowdSec is one tile. Each tile shows which layers guard it, its attacks in the last 24 hours (the tile warms with
-  more), bans, its top attack and its last attack. Quiet sites fold into *+N quiet sites*. Click a tile to open a side
+  own CrowdSec is one tile, and its count is the larger of the two, never their sum. Each tile shows which layers guard it, its attacks in the last 24 hours (the tile warms with
+  more), bans, its top attack and its last attack. Quiet sites fold into *+N quiet sites*. A machine reporting more than 50 websites
+  lists its busiest 50; the rest are counted in a *+N more website names not listed here* line. Click a tile to open a side
   drawer with that site's latest attacks, **Show attacks** (filters the attack feed to that site; **Show all sites**
   undoes it), **Edit** (or **Name this site**, admin) to set
   what it is called and the website names it answers to, and its technical details (container and machine id under **Details**).

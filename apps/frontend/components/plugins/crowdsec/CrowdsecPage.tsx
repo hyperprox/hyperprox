@@ -25,7 +25,7 @@ const POLL_MS = 8_000
 type Doer = (body: Record<string, unknown>) => Promise<boolean>
 
 function Feed({ o, now, admin, act, domain, onClear }: { o: Overview; now: number; admin: boolean; act: Doer; domain: string | null; onClear: () => void }) {
-  const picked = domain ? o.domains.find(d => d.domain === domain) ?? null : null
+  const picked = domain ? o.domains.find(d => d.id === domain) ?? null : null
   const feed = forDomain(o.feed, picked)
   return (
     <section id="cs-feed" className={s.panel} aria-label="Live attack feed">
@@ -210,7 +210,7 @@ export function CrowdsecPage() {
     return r.ok
   }, [load])
   const [domainFilter, setDomainFilter] = useState<string | null>(null)
-  useEffect(() => { if (domainFilter && o && !o.domains.some(d => d.domain === domainFilter)) setDomainFilter(null) }, [o, domainFilter])
+  useEffect(() => { if (domainFilter && o && !o.domains.some(d => d.id === domainFilter)) setDomainFilter(null) }, [o, domainFilter])
   const canAllow = useMemo(() => !!o?.actions.allowlist, [o])
 
   if (!operator) return (

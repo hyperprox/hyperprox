@@ -13,7 +13,7 @@
 import { useState } from 'react'
 import s from './crowdsec.module.css'
 import { DomainName, SiteDrawer, LayerBadges } from './SiteDrawer'
-import { ago, compact, heatLevel, heatOf, type Domain, type Overview } from './logic'
+import { ago, compact, heatLevel, heatOf, moreNamesText, realSites, type Domain, type Overview } from './logic'
 
 function Tile({ d, max, now, byMachine, onOpen, picked }: { d: Domain; max: number; now: number; byMachine: Map<string, Overview['sites'][number]>; onOpen: () => void; picked: boolean }) {
   const heat = heatOf(d.attacks24h, max)
@@ -42,12 +42,14 @@ export function SiteCards({ o, now, admin, filter, onFilter, onSaved }: { o: Ove
   const idle = domains.filter(d => d.attacks24h === 0)
   const max = Math.max(1, ...domains.map(d => d.attacks24h))
   const hasProxy = domains.some(d => d.layers.some(l => l.kind === 'proxy'))
-  const drawn = domains.find(d => d.domain === open) ?? null
+  const drawn = domains.find(d => d.id === open) ?? null
+  const moreNames = moreNamesText(o.domainsMore)
+  const named = realSites(domains).length
   return (
     <section aria-label="Protected sites" className={s.sitesBox}>
       <div className={s.hd}>
         <h2 className={s.h2}>Protected sites</h2>
-        <span className={s.lbl}>{domains.length} site{domains.length === 1 ? '' : 's'}{hasProxy ? ' behind the proxy' : ''}{filter ? ' · feed narrowed' : ''}</span>
+        <span className={s.lbl}>{named} site{named === 1 ? '' : 's'}{hasProxy ? ' behind the proxy' : ''}{filter ? ' · feed narrowed' : ''}</span>
         {filter && <button type="button" className={`${s.btn} ${s.sm}`} onClick={() => onFilter(null)}>Show all sites</button>}
       </div>
       <div className={`${s.panel} ${s.map}`}>
@@ -67,16 +69,17 @@ export function SiteCards({ o, now, admin, filter, onFilter, onSaved }: { o: Ove
         <div className={s.rail}>
           {busy.length === 0 && <p className={s.empty}>No attacks on any site in the last 24 hours.</p>}
           <ul className={s.tiles}>
-            {busy.map(d => <Tile key={d.domain} d={d} max={max} now={now} byMachine={byMachine} picked={filter === d.domain} onOpen={() => setOpen(d.domain)} />)}
+            {busy.map(d => <Tile key={d.id} d={d} max={max} now={now} byMachine={byMachine} picked={filter === d.id} onOpen={() => setOpen(d.id)} />)}
             {idle.length > 0 && <li><button type="button" className={`${s.tile} ${s.more}`} aria-expanded={quiet} onClick={() => setQuiet(v => !v)}><strong>{quiet ? 'Hide' : `+${idle.length}`}</strong><em>quiet site{idle.length === 1 ? '' : 's'}</em></button></li>}
           </ul>
-          {quiet && <ul className={s.chips} aria-label="Quiet sites">{idle.map(d => <li key={d.domain}><button type="button" className={s.chipBtn} onClick={() => setOpen(d.domain)}>{d.domain}</button></li>)}</ul>}
+          {quiet && <ul className={s.chips} aria-label="Quiet sites">{idle.map(d => <li key={d.id}><button type="button" className={s.chipBtn} onClick={() => setOpen(d.id)}>{d.domain}</button></li>)}</ul>}
+          {moreNames && <p className={s.legend}>{moreNames}: the busiest are shown.</p>}
           <p className={s.legend} aria-hidden="true"><i /> Tint shows attacks in 24 h, against the busiest site</p>
         </div>
       </div>
-      {drawn && <SiteDrawer d={drawn} sites={sites} feed={o.feed} now={now} admin={admin} filtered={filter === drawn.domain}
+      {drawn && <SiteDrawer d={drawn} sites={sites} feed={o.feed} now={now} admin={admin} filtered={filter === drawn.id}
         onClose={() => setOpen(null)}
-        onShow={() => { onFilter(drawn.domain); setOpen(null); requestAnimationFrame(() => document.getElementById('cs-feed')?.scrollIntoView({ block: 'start' })) }}
+        onShow={() => { onFilter(drawn.id); setOpen(null); requestAnimationFrame(() => document.getElementById('cs-feed')?.scrollIntoView({ block: 'start' })) }}
         onSaved={onSaved} />}
     </section>
   )

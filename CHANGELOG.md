@@ -25,7 +25,7 @@ know or do before they install. Newest entry at the top.
 ### Improved
 - **Protected sites is one calm picture instead of three cards.** A summary strip at the top (sites protected, attacks in the last 24 hours, addresses banned now), then Internet → your proxy → one tile per website. A website seen both by the proxy and by its own CrowdSec is one tile, not two. Each tile shows which layers guard it, its attacks in the last 24 hours, bans, its top attack and when it was last attacked; quiet sites fold into "+N quiet sites".
 - **Click a site for the details.** A side drawer shows that site's latest attacks, a Show attacks button that filters the attack feed to it, Edit (or Name this site) for admins to set its name and the website names it answers to, and the technical details (container, machine id) tucked away under Details.
-    - Technical: the overview answers `domains` (one entry per website, merged server-side per domain: the larger layer's count, never the sum) beside the unchanged `sites`. New components Summary, SiteCards, SiteDrawer, NameForm; the shield hero and per-host lists are removed.
+    - Technical: the overview answers `domains` (one entry per website, merged server-side per domain: each machine's rows for it added up first, then the larger layer's count, never the sum; a unique `id` and a `named` flag, false for the per-machine *unknown host* and *Unnamed site* entries, which Sites protected leaves out) and `domainsMore` (website names past the limits, shown as a line) beside the unchanged `sites`. New components Summary, SiteCards, SiteDrawer, NameForm; the shield hero and per-host lists are removed.
 
 ## 2026-12-18 — Faster Deck file transfers, file search, and a roomier Files panel
 ### New

@@ -5,7 +5,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { ago, autoProxy, compact, countdown, drain, looksLikeAddress, proxyNote, share, siteNote, hostsText, guardWord, heatOf, heatLevel, forDomain, layerName, SITE_WORD, type Domain, type Site } from '../components/plugins/crowdsec/logic'
+import { ago, autoProxy, compact, countdown, drain, looksLikeAddress, proxyNote, share, siteNote, hostsText, guardWord, heatOf, heatLevel, forDomain, layerName, realSites, moreNamesText, SITE_WORD, type Domain, type Site } from '../components/plugins/crowdsec/logic'
 
 test('ages and countdowns', () => {
   const now = Date.parse('2026-01-10T12:00:00Z')
@@ -46,7 +46,7 @@ test('tiles: guard words, heat, and the feed narrows to one website across its l
   assert.equal(guardWord('a very long custom blocking method'), 'a very long custo…')
   assert.equal(heatOf(0, 10), 0); assert.equal(heatOf(10, 10), 1); assert.ok(heatOf(1, 100) > 0.05 && heatOf(1, 100) < heatOf(25, 100)); assert.equal(heatOf(5, 0), 0)
   assert.deepEqual([0, 0.2, 0.5, 0.9].map(heatLevel), ['none', 'low', 'mid', 'high'])
-  const d: Domain = { domain: 'blog.example.net', attacks24h: 3, bans: 1, top: null, lastAttack: null, countries: [], layers: [{ kind: 'proxy', machine: 'p', host: 'blog.example.net', attacks24h: 3, bans: 1 }, { kind: 'own', machine: 'b', host: '', attacks24h: 1, bans: 0 }] }
+  const d: Domain = { id: 'blog.example.net', domain: 'blog.example.net', named: true, attacks24h: 3, bans: 1, top: null, lastAttack: null, countries: [], layers: [{ kind: 'proxy', machine: 'p', host: 'blog.example.net', attacks24h: 3, bans: 1 }, { kind: 'own', machine: 'b', host: '', attacks24h: 1, bans: 0 }] }
   const rows = [{ machine: 'p', host: 'blog.example.net', n: 1 }, { machine: 'p', host: 'www.example.net', n: 2 }, { machine: 'b', host: '', n: 3 }, { machine: 'b', host: 'x.example.net', n: 4 }]
   assert.deepEqual(forDomain(rows, d).map(r => r.n), [1, 3], "a layer's own bucket only: the proxy's other websites and the agent's other hosts stay out"); assert.equal(forDomain(rows, null).length, 4)
 })
@@ -72,4 +72,22 @@ test('protect a website: the proxy field fills itself in, says where from, and a
   assert.match(page, /\$\{API\}\/install\/proxy/)
   assert.match(page, /<Notice kind=\{plan\.needsProxy \? 'info' : 'error'\}>/, 'a missing proxy is a question, not a red error')
   assert.doesNotMatch(page, /only if asked/)
+})
+
+test('an own agent\'s alerts with no website count toward its site in the feed', () => {
+  const d: Domain = { id: 'blog.example.net', domain: 'blog.example.net', named: true, attacks24h: 15, bans: 0, top: null, lastAttack: null, countries: [], layers: [{ kind: 'own', machine: 'b', host: 'blog.example.net', hosts: ['blog.example.net', ''], attacks24h: 15, bans: 0 }] }
+  const rows = [{ machine: 'b', host: 'blog.example.net', n: 1 }, { machine: 'b', host: '', n: 2 }, { machine: 'p', host: '', n: 3 }]
+  assert.deepEqual(forDomain(rows, d).map(r => r.n), [1, 2])
+})
+
+test('sites protected leaves out "unknown host" and "Unnamed site"; names past the limit get a line', () => {
+  const dom = (id: string, domain: string, named: boolean): Domain => ({ id, domain, named, attacks24h: 1, bans: 0, top: null, lastAttack: null, countries: [], layers: [{ kind: 'proxy', machine: 'p', host: '', attacks24h: 1, bans: 0 }] })
+  const ds = [dom('a.example.net', 'a.example.net', true), dom('u:p', 'unknown host', false), dom('u:q', 'unknown host', false), dom('m:x', 'Unnamed site', false), dom('m:y', 'Quiet site', true)]
+  assert.deepEqual(realSites(ds).map(d => d.domain), ['a.example.net', 'Quiet site'])
+  const summary = readFileSync(new URL('../components/plugins/crowdsec/Summary.tsx', import.meta.url), 'utf8')
+  assert.match(summary, /realSites\(o\.domains\)/); assert.match(summary, /compact\(real\.length\)/); assert.doesNotMatch(summary, /compact\(o\.domains\.length\)/)
+  assert.equal(moreNamesText(0), null); assert.equal(moreNamesText(undefined), null)
+  assert.equal(moreNamesText(1), '+1 more website name not listed here'); assert.equal(moreNamesText(1234), '+1,234 more website names not listed here')
+  const cards = readFileSync(new URL('../components/plugins/crowdsec/SiteCards.tsx', import.meta.url), 'utf8')
+  assert.match(cards, /moreNamesText\(o\.domainsMore\)/); assert.match(cards, /key=\{d\.id\}/, 'tiles are keyed by id: two unknown hosts never collide')
 })

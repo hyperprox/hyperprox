@@ -13,15 +13,17 @@ export interface Site {
   /** The hostnames saved for this site, and how many attacks the proxy saw aimed at them. */
   labelHosts: string[]; seenAtProxy: number | null
 }
-/** One machine's view of a website: the proxy that reports it, or the site's own agent. `host` is that machine's bucket for it. */
-export interface DomainLayer { kind: 'proxy' | 'own'; machine: string; host: string; attacks24h: number; bans: number }
-/** A website, merged from every layer that covers it. The counts are the larger layer's, not a sum. */
-export interface Domain { domain: string; attacks24h: number; bans: number; top: Count | null; lastAttack: string | null; countries: Count[]; layers: DomainLayer[] }
+/** One machine's view of a website: the proxy that reports it, or the site's own agent. `hosts` are that machine's buckets
+ *  for it ('' = its alerts that named no website); `host` is the first. */
+export interface DomainLayer { kind: 'proxy' | 'own'; machine: string; host: string; hosts?: string[]; attacks24h: number; bans: number }
+/** A website, merged from every layer that covers it. Each layer's rows add up; the entry shows the larger layer, not a sum.
+ *  `id` is unique (two proxies' "unknown host" entries share a name); `named` is false for those catch-all entries. */
+export interface Domain { id: string; domain: string; named: boolean; attacks24h: number; bans: number; top: Count | null; lastAttack: string | null; countries: Count[]; layers: DomainLayer[] }
 export interface Overview {
   generatedAt: string
   state: 'calm' | 'probing' | 'attack'
   totals: { attacks24h: number; attackers24h: number; blocksNow: number; blocklist: number | null }
-  feed: Attack[]; blocks: Block[]; countries: Count[]; scenarios: Count[]; sites: Site[]; domains: Domain[]; hourly: number[]
+  feed: Attack[]; blocks: Block[]; countries: Count[]; scenarios: Count[]; sites: Site[]; domains: Domain[]; domainsMore?: number; hourly: number[]
   problems: Array<{ id: string; severity: 'bad' | 'warn'; title: string }>
   actions: { allowlist: boolean }
 }
@@ -123,7 +125,11 @@ export function heatOf(attacks: number, max: number): number {
 export const heatLevel = (h: number): 'none' | 'low' | 'mid' | 'high' => h <= 0 ? 'none' : h < 0.4 ? 'low' : h < 0.75 ? 'mid' : 'high'
 /** The attacks aimed at one website: the alerts each of its layers sent for it. */
 export const forDomain = <T extends { machine: string; host: string }>(rows: T[], d: Domain | null | undefined): T[] =>
-  d ? rows.filter(r => d.layers.some(l => l.machine === r.machine && l.host === r.host)) : rows
+  d ? rows.filter(r => d.layers.some(l => l.machine === r.machine && (l.hosts ?? [l.host]).includes(r.host))) : rows
+/** The real websites: not the catch-all "unknown host" and "Unnamed site" entries for alerts that named none. */
+export const realSites = (ds: Domain[]): Domain[] => ds.filter(d => d.named)
+/** The line for website names seen but not listed (past the server's limits). Null when every name is listed. */
+export const moreNamesText = (n: number | undefined): string | null => n && n > 0 ? `+${n.toLocaleString('en-US')} more website name${n === 1 ? '' : 's'} not listed here` : null
 /** What a layer is called: a machine with no name is not shown by its id. */
 export const layerName = (s: Site | undefined): string => !s ? 'Unknown machine' : s.named ? s.name : s.local ? 'Connected site' : 'Unnamed machine'
 /** A website name as pieces split after each dot, so a long one wraps at a dot and never in the middle of a word. */
