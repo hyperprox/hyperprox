@@ -26,12 +26,14 @@ export function engineOf(site: Pick<SiteRecord, 'recipeId'>): Engine {
   return 'none'
 }
 
-/** Why a site has nothing to read here, in words a person reads. */
-export function noteFor(site: Pick<SiteRecord, 'recipeId'>): string {
+/** Why a site has nothing to read here, in words a person reads. The card adds the Updates page line itself, once. */
+export function noteFor(site: Pick<SiteRecord, 'recipeId' | 'git'>): string {
+  const g = site.git
+  if (g) return `This site updates from GitLab: branch ${g.branch}, ${g.mode === 'webhook' ? 'published on every push' : 'checked every 5 minutes'}.`
   const e = engineOf(site)
   if (e === 'static') return 'A static site has nothing to update.'
   if (site.recipeId === 'ghost') return 'This Ghost runs from an image HyperProx pinned, so it is updated as an app on the Updates page, not here.'
-  return 'HyperProx does not read updates for this kind of site. Operating-system packages are on the Updates page.'
+  return 'HyperProx does not read updates for this kind of site.'
 }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/

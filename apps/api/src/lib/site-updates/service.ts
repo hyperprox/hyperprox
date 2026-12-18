@@ -43,6 +43,8 @@ export async function cardOf(site: SiteRecord, d: Pick<ServiceDeps, 'store' | 'n
   const engine = engineOf(site)
   return {
     siteId: site.id, engine, note: engine === 'wordpress' || engine === 'ghost' ? null : noteFor(site),
+    // A static site served from GitLab updates itself from its branch; the card says so instead of "nothing to update".
+    source: site.git ? 'gitlab' as const : null,
     plan, settings: settings ?? DEFAULT_SETTINGS,
     // A run record still "running" with nothing running in this process was cut off: the card says so and offers the way back.
     last: last && last.state === 'running' && !active.has(site.id)

@@ -329,7 +329,7 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
   }, [previewId, loadedPreview, recipes])
 
   const go = (to: number) => { setError(''); setProblems([]); if (to === 4) void makePreview(); setStep(to) }
-  const field = styles.field
+  const field = styles.input
 
   return (
     <ModalFrame label="New website" escape={false}
