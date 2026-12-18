@@ -5,7 +5,7 @@ import Fastify from 'fastify'
 import {
   buildAllowList, isAllowed, lanRangesOf, normalizeRange, routerSyncPlan, routerTimeout, bansFromAlerts, routerEnablePlan, routerConfirmPlan, routerOffPlan,
   proxyNftRules, proxyInstallScript, centralScript, parseSelfTest, parseLook, lookScript, proxyRemoveScript, websiteJoinScript, centralEnrolScript,
-  BLOCK_LIST, ROUTER_COMMENT, REVERT_SCHEDULER, PROXY_BOUNCER, PRIVATE_RANGES,
+  BLOCK_LIST, ROUTER_COMMENT, REVERT_SCHEDULER, PROXY_BOUNCER, PRIVATE_RANGES, orderAddresses, centralBindScript, bouncerPulledScript, parsePulled, TAILSCALE_RANGE,
 } from '../src/lib/crowdsec/network'
 import { apt, dnf } from '../src/lib/crowdsec/pkg'
 import { NetworkService, emptyState, type NetworkDeps, type NetworkState } from '../src/lib/crowdsec/network-service'
@@ -113,18 +113,20 @@ test('self-test parsing: every check must pass', () => {
 
 // ── the service, against stand-ins ───────────────────────────────────────────
 
-interface Fake { deps: NetworkDeps; state: () => NetworkState; scripts: Array<[string, string]>; audits: string[]; router: { rows: any[]; puts: any[]; deletes: string[] }; plans: string[]; created: number; saved: any[] }
-function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central?: boolean } = {}): Fake {
+interface Fake { probes: string[]; deps: NetworkDeps; state: () => NetworkState; scripts: Array<[string, string]>; audits: string[]; router: { rows: any[]; puts: any[]; deletes: string[] }; plans: string[]; created: number; saved: any[] }
+function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central?: boolean; reach?: string[]; pulled?: boolean; tailscale?: boolean } = {}): Fake {
   let state: NetworkState = emptyState()
-  const scripts: Array<[string, string]> = [], audits: string[] = [], plans: string[] = [], saved: any[] = []
+  const scripts: Array<[string, string]> = [], audits: string[] = [], plans: string[] = [], saved: any[] = [], probes: string[] = []
   const router = { rows: [] as any[], puts: [] as any[], deletes: [] as string[] }
-  const f: Fake = { state: () => state, scripts, audits, router, plans, created: 0, saved, deps: null as any }
+  const f: Fake = { state: () => state, scripts, audits, router, plans, created: 0, saved, probes, deps: null as any }
   let n = 0
   f.deps = {
     store: { read: async () => JSON.parse(JSON.stringify(state)), write: async s => { state = JSON.parse(JSON.stringify(s)) } },
     async run(g, script) {
       const who = `${g.node}:${g.vmid}`; scripts.push([who, script])
-      if (script.includes('CSX1 npmlogs')) return { code: 0, output: `CSX1 os debian 13\nCSX1 pm apt\n${g.vmid === 101 ? 'CSX1 npmlogs /opt/npm/data/logs\n' : ''}CSX1 end\n` }
+      if (script.includes('CSX1 npmlogs')) return { code: 0, output: `CSX1 os debian 13\nCSX1 pm apt\n${g.vmid === 101 ? 'CSX1 npmlogs /opt/npm/data/logs\n' : ''}${g.vmid === 145 || g.vmid === 146 ? `CSX1 addr 100.101.1.5\nCSX1 addr 10.20.0.${g.vmid - 100}\n` : ''}CSX1 end\n` }
+      if (script.includes('CSX1 bound')) return { code: 0, output: 'CSX1 bound\nCSX1 ok\n' }
+      if (script.includes('CSX1 lastpull')) return { code: 0, output: o.pulled === false ? 'CSX1 lastpull none\n' : 'CSX1 lastpull 2026-12-18T10:00:05Z\n' }
       if (script.includes('CSX1 os ') && script.includes('CSX1 nginx')) return { code: 0, output: g.vmid === 210 ? 'CSX1 os debian 13\nCSX1 mem 2048\nCSX1 nginx yes\nCSX1 crowdsec yes\nCSX1 ours yes\nCSX1 apt yes\nCSX1 ip 10.20.0.70\nCSX1 end\n' : 'CSX1 os debian 13\nCSX1 nginx yes\nCSX1 crowdsec no\nCSX1 end\n' }
       if (script.includes('echo "CSX1 reuse"')) return { code: 0, output: `${scripts.filter(s => s[1].includes('echo "CSX1 reuse"')).length > 1 ? 'CSX1 reuse\n' : ''}CSX1 login hyperprox\nCSX1 password ${'s'.repeat(40)}\nCSX1 ok\n` }
       if (script.includes('adminbanned')) return { code: 0, output: o.selfTest ?? 'CSX1 bouncer yes\nCSX1 table yes\nCSX1 adminbanned no\nCSX1 adminallowed yes\nCSX1 site www.example.net 200\nCSX1 end\n' }
@@ -138,6 +140,8 @@ function fake(o: { selfTest?: string; proxy?: boolean; router?: boolean; central
     proxy: async () => o.proxy === false ? null : { node: 'pve-a', vmid: 101, ip: '10.20.0.31', name: 'Edge proxy', hosts: ['www.example.net'] },
     clusterAddresses: async () => ['10.20.0.11', '10.20.0.12'],
     hyperproxAddress: () => '10.20.0.20',
+    hasTailscale: () => !!o.tailscale,
+    probe: async (url: string) => { probes.push(url); return !o.reach || o.reach.some(a => url.includes(`//${a}:`)) },
     saveLogin: async v => { saved.push(v) },
     prove: async () => {},
     lapi: async () => ({ get: async (p: string) => p.includes('origin=crowdsec') ? [{ decisions: [{ type: 'ban', scope: 'Ip', value: '203.0.113.9', duration: '3h', origin: 'crowdsec' }, { type: 'ban', scope: 'Ip', value: '10.20.0.99', duration: '3h' }] }] : [], post: async () => null, del: async () => null }),
@@ -254,7 +258,7 @@ test('status: where it runs, what is protected, what is blocked', async () => {
   const svc = new NetworkService(f.deps)
   await svc.install(job(), by)
   const s = await svc.status()
-  assert.deepEqual(s.central, { node: 'pve-a', vmid: 146, ip: '10.20.0.46', created: true })
+  assert.deepEqual(s.central, { node: 'pve-a', vmid: 146, ip: '10.20.0.46', address: '10.20.0.46', created: true })
   assert.equal(s.proxy?.protected, true); assert.equal(s.websites[0].name, 'Blog'); assert.equal(s.router.available, true)
   assert.equal(s.blocked?.total, 2)
   assert.doesNotMatch(JSON.stringify(s), /password|secret/i)
@@ -304,4 +308,82 @@ test('routes: admin only for changes, operator can read status, tokens refused, 
   }
   for (const p of ['install', 'router', 'router/keep', 'off']) { assert.equal(needsConfirm('POST', `${P}/${p}`), true, p); assert.ok(describeAction('POST', `${P}/${p}`, `${P}/${p}`, {}, {}).length > 10) }
   assert.equal(needsConfirm('POST', `${P}/preview`), false)
+})
+
+// ── reaching CrowdSec, binding its Local API, the bouncer's key, Tailscale ─────
+
+test('address order: LAN first, then Tailscale, then others; loopback and link-local never', () => {
+  assert.deepEqual(orderAddresses(['100.101.1.5', '203.0.113.4', '10.20.0.46', '127.0.0.1', '169.254.1.1', '10.20.0.47', '10.20.0.46']), ['10.20.0.46', '10.20.0.47', '100.101.1.5', '203.0.113.4'])
+})
+
+test('probe fallback: the LAN address does not answer HyperProx, Tailscale does: Tailscale is bound and saved', async () => {
+  const f = fake({ reach: ['100.101.1.5'] })
+  const j = await new NetworkService(f.deps).install(job(), by)
+  assert.equal(j.status, 'done', j.message ?? '')
+  assert.deepEqual(f.probes.slice(0, 2), ['http://10.20.0.46:8080/health', 'http://100.101.1.5:8080/health'])
+  assert.equal(f.saved[0].url, 'http://100.101.1.5:8080')
+  assert.equal(f.state().central?.address, '100.101.1.5')
+  assert.match(j.steps[0].detail ?? '', /listens on 100\.101\.1\.5:8080 \(HyperProx could not reach 10\.20\.0\.46\)/)
+  assert.ok(f.scripts.some(([, s]) => s.includes('listen_uri: 100.101.1.5:8080') && s.includes('CSX1 bound')))
+  assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:101' && s.includes('api_url: http://100.101.1.5:8080/')))
+  // the container is on Tailscale, so Tailscale is in the allow-list even though HyperProx's own check said no
+  assert.ok(f.state().allow.some(a => a.address === TAILSCALE_RANGE && a.why === 'tailscale'))
+})
+
+test('probe none: no address answers, nothing is saved, and the job says so plainly', async () => {
+  const f = fake({ reach: [] })
+  const j = await new NetworkService(f.deps).install(job(), by)
+  assert.equal(j.status, 'failed')
+  assert.match(j.message ?? '', /could not reach CrowdSec's Local API on any of the container's addresses \(10\.20\.0\.46, 100\.101\.1\.5\), port 8080/)
+  assert.equal(j.steps[0].state, 'failed')
+  assert.equal(f.saved.length, 0)
+  assert.ok(!f.scripts.some(([w]) => w === 'pve-a:101'))
+})
+
+test('bouncer key: registered on the central CrowdSec, written into the config (never the placeholder), and pulling is verified', async () => {
+  const f = fake()
+  const j = await new NetworkService(f.deps).install(job(), by)
+  assert.equal(j.status, 'done')
+  const enrol = f.scripts.find(([w, s]) => w === 'pve-a:146' && s.includes(`cscli bouncers add ${PROXY_BOUNCER} --key`))
+  assert.ok(enrol)
+  const key = /--key '([^']+)'/.exec(enrol![1])![1]
+  const install = f.scripts.find(([w, s]) => w === 'pve-a:101' && s.includes('crowdsec-firewall-bouncer.yaml'))![1]
+  assert.ok(install.includes(`api_key: ${key}`)); assert.match(install, /<API_KEY>.*fail "bouncer key placeholder"/); assert.match(install, /fail "bouncer key not written"/)
+  assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:146' && s.includes('CSX1 lastpull')))
+})
+
+test('bouncer never pulls: the firewall part is rolled back and the job fails', async () => {
+  const f = fake({ pulled: false })
+  const j = await new NetworkService(f.deps).install(job(), by)
+  assert.equal(j.status, 'failed'); assert.equal(j.rolledBack, true)
+  assert.match(j.message ?? '', /never pulled/)
+  assert.equal(j.steps.find(s => s.key === 'firewall')?.state, 'failed')
+  assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:101' && s.includes('nft delete table ip crowdsec') && s.includes('apt-get purge')))
+  assert.ok(f.scripts.some(([w, s]) => w === 'pve-a:146' && s.includes(`cscli bouncers delete ${PROXY_BOUNCER}`) && !s.includes('bouncers add')))
+  assert.equal(f.state().proxy?.bouncer, false)
+  assert.equal(f.scripts.filter(([, s]) => s.includes('CSX1 lastpull')).length, 6)
+})
+
+test('pull parsing and the bind script', () => {
+  assert.equal(parsePulled('CSX1 lastpull 2026-12-18T10:00:05Z\n'), true)
+  assert.equal(parsePulled('CSX1 lastpull none\n'), false)
+  assert.equal(parsePulled('CSX1 lastpull 0001-01-01T00:00:00Z\n'), false)
+  assert.equal(parsePulled(''), false)
+  const b = centralBindScript('10.20.0.46')
+  assert.match(b, /listen_uri: 10\.20\.0\.46:8080/); assert.match(b, /ss -ltnH "sport = :8080".*10\.20\.0\.46:8080/)
+  assert.throws(() => centralBindScript('10.20.0.46; reboot'), /Refused/)
+  for (const s of [b, bouncerPulledScript(PROXY_BOUNCER)]) assert.equal(spawnSync('bash', ['-n'], { input: s }).status, 0)
+  assert.throws(() => bouncerPulledScript('x"; id'), /Refused/)
+  // the central install refuses a Local API that listens on loopback only
+  assert.match(centralScript({ lanRanges: ['10.0.0.0/8'], allow: [], pm: apt }), /fail "local api listens on loopback only"/)
+})
+
+test('Tailscale: in the allow-list and in the Local API rule when present, absent otherwise', () => {
+  const on = buildAllowList({ requester: '198.51.100.7', clusterAddresses: ['10.20.0.11'], hyperprox: '10.20.0.20', tailscale: true }).entries
+  assert.ok(on.some(e => e.address === TAILSCALE_RANGE && e.why === 'tailscale'))
+  const off = buildAllowList({ requester: '198.51.100.7', clusterAddresses: ['10.20.0.11'], hyperprox: '10.20.0.20' }).entries
+  assert.ok(!off.some(e => e.why === 'tailscale'))
+  assert.ok(buildAllowList({ requester: null, clusterAddresses: ['100.101.1.9'], hyperprox: null }).entries.some(e => e.why === 'tailscale'))
+  assert.match(centralScript({ lanRanges: ['10.0.0.0/8'], allow: [], pm: apt, tailscale: true }), /saddr \{ 127\.0\.0\.1, 10\.0\.0\.0\/8, 100\.64\.0\.0\/10 \}/)
+  assert.doesNotMatch(centralScript({ lanRanges: ['10.0.0.0/8'], allow: [], pm: apt }), /100\.64\.0\.0\/10/)
 })

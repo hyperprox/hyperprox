@@ -28,7 +28,7 @@ import { makeClient, realConnection } from './client'
 import { isLocalAddress } from './service'
 import { isPrivateV4 } from './install'
 import { proxyAddressOf } from './proxy-detect'
-import { CENTRAL_HOSTNAME, CENTRAL_SIZE } from './network'
+import { CENTRAL_HOSTNAME, CENTRAL_SIZE, isTailscale } from './network'
 import { fileStateStore, NetworkRefusal, type CentralPlacement, type Guest, type NetworkDeps, type ProxyGuest } from './network-service'
 
 const enc = encodeURIComponent
@@ -114,6 +114,8 @@ export function realNetworkDeps(): NetworkDeps {
     sites: async () => (await listSites()).filter(s => Number.isSafeInteger(Number(s.vmid))).map(s => ({ id: s.id, name: s.name, node: s.node, vmid: Number(s.vmid) })),
     proxy: findProxy,
     clusterAddresses: async () => ((await homePve().fetchNode<any[]>('/cluster/status').catch(() => [])) ?? []).filter((r: any) => r?.type === 'node' && r.ip).map((r: any) => String(r.ip)),
+    hasTailscale: () => localAddresses().some(a => isIPv4(a) && isTailscale(a)),
+    probe: url => fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(4000) }).then(r => r.ok).catch(() => false),
     hyperproxAddress: () => localAddresses().find(a => isIPv4(a) && isLocalAddress(a) && !a.startsWith('127.') && !a.startsWith('100.')) ?? null,
     async saveLogin(v) {
       const p = findPlugin('crowdsec')

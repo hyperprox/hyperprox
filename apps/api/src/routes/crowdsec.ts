@@ -46,6 +46,7 @@ import { proxyService } from '../lib/proxy'
 import { setCredential } from '../lib/credentials'
 import { PLUGIN_CATEGORY } from '../lib/plugin-host'
 import { NetworkRefusal, NetworkService, type CentralPlacement } from '../lib/crowdsec/network-service'
+import { orderAddresses } from '../lib/crowdsec/network'
 
 export interface CrowdsecRouteDeps {
   connection?: () => Promise<Connection | null>
@@ -62,6 +63,8 @@ export interface CrowdsecRouteDeps {
   /** HyperProx's proxy list: every Nginx Proxy Manager host, with that NPM's LAN address (tests stand in). */
   proxyList?: () => Promise<ProxyListEntry[]>
   now?: () => number
+  /** Whether a Local API's /health answers HyperProx itself (tests stand in). */
+  probe?: (url: string) => Promise<boolean>
   /** "Protect your network" (tests stand in). */
   network?: NetworkService
 }
@@ -89,6 +92,7 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
   })
   const prove = deps.prove ?? (async (url: string, login: string, password: string) => { await makeClient(url, login, password).get('/v1/alerts?limit=1', 20_000) })
   const proxyList = deps.proxyList ?? productionProxyList
+  const probe = deps.probe ?? ((url: string) => fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(4000) }).then(r => r.ok).catch(() => false))
   // The proxy list is a hint: a proxy that is down, locked or slow means "not found there", never a failed page.
   const fromList = async (site: SiteRecord, guestIp: string | null): Promise<ProxyHint | null> => {
     try { return proxyFromList({ ...site, ip: guestIp ?? site.ip ?? null }, await proxyList()) } catch { return null }
@@ -227,13 +231,18 @@ export function buildCrowdsecRoutes(deps: CrowdsecRouteDeps = {}): FastifyPlugin
         const r = await run(site, mine ? installScript({ addRealIp: p.plan.addRealIp, hyperproxAddress: p.plan.hyperproxAddress }) : reconnectScript({ hyperproxAddress: p.plan.hyperproxAddress }), 256 * 1024, 15 * 60_000)
         const res = parseInstall(r.output, r.code)
         if (!res.ok) return reply.status(502).send({ success: false, error: res.message, data: { ...res, login: null, password: null } })
-        const url = `http://${p.plan.guestIp}:${LAPI_PORT}`
+        // The container's addresses in turn (LAN, then Tailscale, then others): the first whose Local API answers HyperProx is saved.
+        const candidates = orderAddresses([...(p.plan.addresses ?? []), p.plan.guestIp])
+        let reach: string | null = null
+        for (const a of candidates) if (await probe(`http://${a}:${LAPI_PORT}/health`).catch(() => false)) { reach = a; break }
+        if (!reach) return reply.status(502).send({ success: false, code: 'unreachable', error: `CrowdSec is installed, but HyperProx could not reach its Local API on any of the container's addresses (${candidates.join(', ')}), port ${LAPI_PORT}. Nothing was stored. Check that HyperProx can reach that network, then press "Reconnect".` })
+        const url = `http://${reach}:${LAPI_PORT}`
         // The login file stays in the container until the login is proved AND kept: a failure here loses nothing, and
         // "Reconnect" (preview, then apply again) makes a fresh login.
         try { await prove(url, res.login!, res.password!) }
         catch (e) {
           req.log.error({ err: e }, '[crowdsec] proof call failed')
-          return reply.status(502).send({ success: false, error: `CrowdSec is installed, but HyperProx could not sign in to it at ${p.plan.guestIp}:${LAPI_PORT}${mine ? ` (its firewall rule lets in only ${p.plan.hyperproxAddress}; if the container sees HyperProx at another address, preview again with that address)` : ''}. Nothing was stored. Press "Reconnect" (preview this website again) to make a fresh login.`, code: 'proof_failed' })
+          return reply.status(502).send({ success: false, error: `CrowdSec is installed, but HyperProx could not sign in to it at ${reach}:${LAPI_PORT}${mine ? ` (its firewall rule lets in only ${p.plan.hyperproxAddress}; if the container sees HyperProx at another address, preview again with that address)` : ''}. Nothing was stored. Press "Reconnect" (preview this website again) to make a fresh login.`, code: 'proof_failed' })
         }
         await save({ url, machine: res.login!, password: res.password!, guest: `${site.node}:${site.vmid}` })
         // A leftover password file must be seen, not hidden: log it, audit it and tell the admin.

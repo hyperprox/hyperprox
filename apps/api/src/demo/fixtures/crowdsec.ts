@@ -84,12 +84,12 @@ function overview() {
 export const CROWDSEC_TILE = { ok: true, headline: '143 attacks caught today', tone: 'warn', rows: [{ label: 'Caught in 24 hours', value: '143' }, { label: 'Attackers', value: '61' }, { label: 'Blocked now', value: '7', tone: 'warn' }, { label: 'Community blocklist', value: '15,001 addresses', tone: 'good' }] }
 
 // "Protect your network": the central container, the proxy behind the firewall bouncer, the router list kept.
-const ALLOW = [{ address: '198.51.100.200', why: 'you' }, { address: '10.0.0.0/8', why: 'lan' }, { address: '10.20.0.20', why: 'hyperprox' }, { address: '127.0.0.1', why: 'loopback' }]
+const ALLOW = [{ address: '198.51.100.200', why: 'you' }, { address: '10.0.0.0/8', why: 'lan' }, { address: '100.64.0.0/10', why: 'tailscale' }, { address: '10.20.0.20', why: 'hyperprox' }, { address: '127.0.0.1', why: 'loopback' }]
 function networkStatus() {
   const blocks = WHO.filter((_, i) => i !== 3).slice(0, 7)
   return {
     installed: true,
-    central: { node: 'pve-a', vmid: 145, ip: '10.20.0.45', created: true },
+    central: { node: 'pve-a', vmid: 145, ip: '10.20.0.45', address: '10.20.0.45', created: true },
     websites: [{ name: 'Blog', node: 'pve-b', vmid: 210, machine: 'hyperprox-site-210' }, { name: 'Shop', node: 'pve-b', vmid: 214, machine: 'hyperprox-site-214' }],
     proxy: { name: 'Edge proxy', node: 'pve-a', vmid: 101, ip: '10.20.0.31', logs: 'npm', protected: true, selfTest: { at: iso(26 * HOUR), ok: true, checks: [
       { name: 'bouncer', ok: true, detail: 'The firewall bouncer is running.' }, { name: 'rules', ok: true, detail: 'The 80/443 drop rule and the allow-list are loaded.' },

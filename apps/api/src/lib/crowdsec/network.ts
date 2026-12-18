@@ -39,7 +39,9 @@ export const BOUNCER_CONF = '/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.ya
 
 // ── allow-list ───────────────────────────────────────────────────────────────
 
-export type AllowWhy = 'you' | 'lan' | 'hyperprox' | 'ticked' | 'loopback'
+export type AllowWhy = 'you' | 'lan' | 'tailscale' | 'hyperprox' | 'ticked' | 'loopback'
+/** Tailscale's address range (CGNAT). In the allow-list whenever Tailscale is in use. */
+export const TAILSCALE_RANGE = '100.64.0.0/10'
 export interface AllowEntry { address: string; why: AllowWhy }
 
 const CIDR = /^(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?$/
@@ -74,13 +76,14 @@ export function lanRangesOf(addresses: string[]): string[] {
  * private ranges, HyperProx, loopback, and any address or range the admin ticked. A ticked range wider than /8, or
  * anything that is not IPv4, is refused in words.
  */
-export function buildAllowList(i: { requester: string | null; clusterAddresses: string[]; hyperprox: string | null; ticked?: unknown }): { entries: AllowEntry[]; problems: string[] } {
+export function buildAllowList(i: { requester: string | null; clusterAddresses: string[]; hyperprox: string | null; ticked?: unknown; tailscale?: boolean }): { entries: AllowEntry[]; problems: string[] } {
   const out: AllowEntry[] = []; const problems: string[] = []
   const add = (address: string, why: AllowWhy) => { if (!out.some(e => e.address === address)) out.push({ address, why }) }
   const req = i.requester && isIPv4(i.requester.replace(/^::ffff:/, '')) ? i.requester.replace(/^::ffff:/, '') : null
   if (req) add(req, 'you')
   else problems.push('HyperProx could not read your own address (IPv6 or a proxy in between), so it is not in the allow-list by itself. Tick it below if you reach this page from outside your network.')
   for (const r of lanRangesOf(i.clusterAddresses)) add(r, 'lan')
+  if (i.tailscale || i.clusterAddresses.some(isTailscale)) add(TAILSCALE_RANGE, 'tailscale')
   if (i.hyperprox && isIPv4(i.hyperprox)) add(i.hyperprox, 'hyperprox')
   add('127.0.0.1', 'loopback')
   const ticked = Array.isArray(i.ticked) ? i.ticked.slice(0, 50) : []
@@ -90,6 +93,18 @@ export function buildAllowList(i: { requester: string | null; clusterAddresses: 
     add(r, 'ticked')
   }
   return { entries: out, problems }
+}
+
+export const isTailscale = (ip: string) => isIPv4(ip) && inRange(ip, TAILSCALE_RANGE)
+
+/**
+ * The order HyperProx tries a container's addresses in to reach its Local API: the LAN (private) ones, then
+ * Tailscale's, then any other. Loopback and link-local are never tried.
+ */
+export function orderAddresses(addrs: string[]): string[] {
+  const all = [...new Set(addrs.map(a => a.trim()).filter(a => isIPv4(a) && !a.startsWith('127.') && !a.startsWith('169.254.')))]
+  const rank = (a: string) => isTailscale(a) ? 1 : isPrivateV4(a) ? 0 : 2
+  return all.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map(x => x.a)
 }
 
 export function isAllowed(ip: string, allow: Array<AllowEntry | string>): boolean {
@@ -242,17 +257,19 @@ export function lookScript(): string {
     'for d in /data/logs /opt/*/data/logs /root/*/data/logs /srv/*/data/logs /var/lib/docker/volumes/*/_data/logs; do ls "$d"/proxy-host-*_access.log >/dev/null 2>&1 && { echo "CSX1 npmlogs $d"; break; }; done',
     '[ -f /var/log/nginx/access.log ] && echo "CSX1 nginxlogs yes"',
     'command -v nft >/dev/null 2>&1 && echo "CSX1 nft yes"',
+    'for a in $(hostname -I 2>/dev/null </dev/null); do echo "CSX1 addr $a"; done',
     'echo "CSX1 end"',
   ].join('\n')
 }
 
-export interface Look { os: string; pm: 'apt' | 'dnf' | null; crowdsec: boolean; central: boolean; proxyFirewall: boolean; active: boolean; npmLogs: string | null; nginxLogs: boolean; nft: boolean }
+export interface Look { addresses: string[]; os: string; pm: 'apt' | 'dnf' | null; crowdsec: boolean; central: boolean; proxyFirewall: boolean; active: boolean; npmLogs: string | null; nginxLogs: boolean; nft: boolean }
 export function parseLook(out: string): Look {
   if (!/^CSX1 end$/m.test(out)) throw new Error('The look inside the container did not finish.')
   const has = (k: string) => new RegExp(`^CSX1 ${k} yes$`, 'm').test(out)
   const npm = /^CSX1 npmlogs (\/[A-Za-z0-9._\/-]{1,200})$/m.exec(out)
   const pm = /^CSX1 pm (apt|dnf)$/m.exec(out)
-  return { os: /^CSX1 os ([a-z0-9._-]{1,30}) /m.exec(out)?.[1] ?? 'unknown', pm: pm ? pm[1] as 'apt' | 'dnf' : null, crowdsec: has('crowdsec'), central: has('central'), proxyFirewall: has('proxyfw'), active: has('active'), npmLogs: npm ? npm[1] : null, nginxLogs: has('nginxlogs'), nft: has('nft') }
+  const addresses = [...out.matchAll(/^CSX1 addr (\d{1,3}(?:\.\d{1,3}){3})$/gm)].map(m => m[1]).filter(a => isIPv4(a)).slice(0, 16)
+  return { addresses, os: /^CSX1 os ([a-z0-9._-]{1,30}) /m.exec(out)?.[1] ?? 'unknown', pm: pm ? pm[1] as 'apt' | 'dnf' : null, crowdsec: has('crowdsec'), central: has('central'), proxyFirewall: has('proxyfw'), active: has('active'), npmLogs: npm ? npm[1] : null, nginxLogs: has('nginxlogs'), nft: has('nft') }
 }
 
 /**
@@ -260,8 +277,8 @@ export function parseLook(out: string): Look {
  * the network allow-list and a login for HyperProx. Safe to run again: a container already set up by HyperProx only
  * gets its allow-list refreshed and HyperProx's login made again.
  */
-export function centralScript(p: { lanRanges: string[]; allow: Array<AllowEntry | string>; pm: PackageManager }): string {
-  const lan = ranges(p.lanRanges), allow = ranges(p.allow)
+export function centralScript(p: { lanRanges: string[]; allow: Array<AllowEntry | string>; pm: PackageManager; tailscale?: boolean }): string {
+  const lan = [...ranges(p.lanRanges), ...(p.tailscale ? [TAILSCALE_RANGE] : [])], allow = ranges(p.allow)
   const nft = '/etc/nftables-crowdsec-lapi.nft'
   return [...HEAD, ...failWith([`[ -f ${CENTRAL_MARK} ] || nft delete table inet crowdsec_lapi >/dev/null 2>&1`]),
     `if [ -f ${CENTRAL_MARK} ] && systemctl is-active --quiet crowdsec; then`,
@@ -282,10 +299,39 @@ export function centralScript(p: { lanRanges: string[]; allow: Array<AllowEntry 
     '  sleep 8; systemctl is-active --quiet crowdsec || fail "crowdsec is not running"',
     `  date -u +%FT%TZ > ${CENTRAL_MARK}`,
     'fi',
+    // CrowdSec's default Local API is 127.0.0.1 only, which nothing else can reach: refuse to go on like that.
+    `ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -v "127.0.0.1:${LAPI_PORT}" | grep -q ":${LAPI_PORT}" || fail "local api listens on loopback only"`,
     'step allowlist', ...allowlistLines(allow),
     'step machine', ...MACHINE_STEPS,
     'echo "CSX1 ok"',
   ].join('\n')
+}
+
+/** Bind the central Local API to the address HyperProx reached it on (and its port), then show it listens there. */
+export function centralBindScript(address: string): string {
+  const a = v4(address)
+  return ['set -u', 'export LC_ALL=C', 'fail() { echo "CSX1 failed $1"; exit 3; }',
+    `want="listen_uri: ${a}:${LAPI_PORT}"`,
+    'if ! grep -qx "    $want" /etc/crowdsec/config.yaml.local 2>/dev/null; then',
+    `  printf 'api:\n  server:\n    listen_uri: ${a}:${LAPI_PORT}\n' > /etc/crowdsec/config.yaml.local`,
+    '  systemctl restart crowdsec >/dev/null 2>&1 || fail "restart crowdsec"',
+    'fi',
+    `for i in 1 2 3 4 5 6; do ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -q "${a}:${LAPI_PORT}" && break; sleep 3; done`,
+    `ss -ltnH "sport = :${LAPI_PORT}" 2>/dev/null | grep -q "${a}:${LAPI_PORT}" || fail "local api is not listening on ${a}:${LAPI_PORT}"`,
+    'echo "CSX1 bound"', 'echo "CSX1 ok"'].join('\n')
+}
+
+/** On the central CrowdSec: the bouncer's last pull, from cscli's own list ("CSX1 lastpull <time>" or "none"). */
+export function bouncerPulledScript(bouncer: string): string {
+  const b = name(bouncer)
+  return ['set -u', 'export LC_ALL=C',
+    `lp=$(cscli bouncers list -o json 2>/dev/null | tr -d '\n ' | grep -o '{[^{}]*"name":"${b}"[^{}]*}' | grep -o '"last_pull":"[^"]*"' | head -n1 | cut -d'"' -f4)`,
+    'echo "CSX1 lastpull ${lp:-none}"'].join('\n')
+}
+/** True once cscli shows the bouncer has pulled decisions at least once (a real time, not empty or year 1). */
+export function parsePulled(out: string): boolean {
+  const m = /^CSX1 lastpull (\S{1,64})$/m.exec(out)
+  return !!m && m[1] !== 'none' && !m[1].startsWith('0001-') && /^\d{4}-\d{2}-\d{2}T/.test(m[1])
 }
 
 /** On the central CrowdSec: a login for one agent (its password made by HyperProx), and optionally a bouncer key. */
@@ -386,6 +432,9 @@ export function proxyInstallScript(p: { central: string; machine: string; passwo
     // The package may have made its own all-ports table on install: ours replaces it.
     'nft delete table ip6 crowdsec >/dev/null 2>&1', `nft -f ${PROXY_NFT} || fail "firewall table"`,
     `printf '${conf}\\n' > ${BOUNCER_CONF} && chmod 600 ${BOUNCER_CONF}`,
+    // The key HyperProx registered on the central CrowdSec, never the package's placeholder.
+    `grep -q '<API_KEY>' ${BOUNCER_CONF} && fail "bouncer key placeholder"`,
+    `grep -qx 'api_key: ${secret(p.bouncerKey)}' ${BOUNCER_CONF} || fail "bouncer key not written"`,
     'systemctl enable crowdsec-firewall-bouncer >/dev/null 2>&1; systemctl restart crowdsec-firewall-bouncer >/dev/null 2>&1 || fail "start bouncer"',
     'sleep 5', 'systemctl is-active --quiet crowdsec-firewall-bouncer || fail "bouncer is not running"',
     'echo "CSX1 backup $BK"', 'echo "CSX1 ok"'].join('\n')

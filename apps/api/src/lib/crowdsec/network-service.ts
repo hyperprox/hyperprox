@@ -21,7 +21,7 @@ import { cleanupScript, LAPI_PORT, parseCleanup, parseInspect, inspectScript } f
 import { PACKAGE_MANAGERS, type PackageManager } from './pkg'
 import type { ApplyResult, ChangePlan, ChangeRouter, EngineDeps } from '../mikrotik-change'
 import {
-  activeBans, buildAllowList, BLOCK_LIST, centralEnrolScript, centralForgetScript, centralScript, CONFIRM_SECONDS, lanRangesOf, lookScript,
+  activeBans, bouncerPulledScript, buildAllowList, centralBindScript, isTailscale, orderAddresses, parsePulled, BLOCK_LIST, centralEnrolScript, centralForgetScript, centralScript, CONFIRM_SECONDS, lanRangesOf, lookScript,
   parseLook, parseRemoved, parseScript, parseSelfTest, PROXY_BOUNCER, PROXY_MACHINE, proxyInstallScript, proxyRemoveScript, proxySelfTestScript,
   ROUTER_COMMENT, routerConfirmPlan, routerEnablePlan, routerOffPlan, routerSyncPlan, websiteJoinScript,
   type AllowEntry, type Check, type RouterListEntry,
@@ -32,7 +32,8 @@ export interface ProxyGuest extends Guest { ip: string; name: string; hosts: str
 export interface CentralPlacement { node?: string; ip: string; gateway: string; bridge?: string }
 
 export interface NetworkState {
-  central: (Guest & { ip: string; created: boolean }) | null
+  /** ip: the container's configured address; address: the one its Local API is bound to and HyperProx reaches it on. */
+  central: (Guest & { ip: string; created: boolean; address?: string }) | null
   websites: Array<Guest & { siteId: string; name: string; machine: string }>
   proxy: (ProxyGuest & { logs: 'npm' | 'nginx'; bouncer: boolean; selfTest: { at: string; ok: boolean; checks: Check[] } | null }) | null
   router: { enabled: boolean; changeId: string | null; confirmBy: string | null; confirmed: boolean; wan: string[]; lastSync: string | null; lastError: string | null; entries: number } | null
@@ -69,6 +70,10 @@ export interface NetworkDeps {
   proxy(): Promise<ProxyGuest | null>
   clusterAddresses(): Promise<string[]>
   hyperproxAddress(): string | null
+  /** HyperProx itself is on Tailscale (one of its own addresses is in 100.64.0.0/10). */
+  hasTailscale(): boolean
+  /** True when the URL (a Local API's /health) answers HyperProx itself. */
+  probe(url: string): Promise<boolean>
   /** Store the central login in the vault (the plug-in's url, machine and password, and the hidden guest). */
   saveLogin(v: { url: string; machine: string; password: string; guest: string }): Promise<void>
   prove(url: string, login: string, password: string): Promise<void>
@@ -105,7 +110,7 @@ export class NetworkService {
   /** The allow-list and what install() would do, without doing it. */
   async preview(i: { requester: string | null; ticked?: unknown; placement?: Partial<CentralPlacement> }) {
     const [state, central, proxy, cluster] = await Promise.all([this.d.store.read(), this.d.findCentral().catch(() => null), this.d.proxy().catch(() => null), this.d.clusterAddresses().catch(() => [] as string[])])
-    const allow = buildAllowList({ requester: i.requester, clusterAddresses: cluster, hyperprox: this.d.hyperproxAddress(), ticked: i.ticked })
+    const allow = buildAllowList({ requester: i.requester, clusterAddresses: cluster, hyperprox: this.d.hyperproxAddress(), ticked: i.ticked, tailscale: this.d.hasTailscale() })
     const where = state.central ?? central
     const needsPlacement = !where && !(i.placement?.ip && i.placement?.gateway)
     const steps = [
@@ -138,9 +143,8 @@ export class NetworkService {
     const save = async () => { state.updatedAt = new Date(d.now()).toISOString(); await d.store.write(state) }
     try {
       await d.audit('crowdsec.network.install', { by: i.by, placement: i.placement ? { node: i.placement.node ?? null, ip: i.placement.ip } : null })
-      const allow = buildAllowList({ requester: i.requester, clusterAddresses: await d.clusterAddresses().catch(() => []), hyperprox: d.hyperproxAddress(), ticked: i.ticked })
-      state.allow = allow.entries
-      const lan = lanRangesOf(await d.clusterAddresses().catch(() => []))
+      const cluster = await d.clusterAddresses().catch(() => [] as string[])
+      const lan = lanRangesOf(cluster)
 
       // 1. central
       set('central', 'running')
@@ -155,13 +159,29 @@ export class NetworkService {
       await save()
       const look = parseLook((await d.run(central, lookScript(), 64 * 1024)).output)
       const pm = this.pm(look.pm, look.os)
-      const r1 = parseScript((await d.run(central, centralScript({ lanRanges: lan, allow: state.allow, pm }), 256 * 1024, 15 * 60_000)).output)
+      const tailscale = d.hasTailscale() || [...cluster, ...look.addresses].some(isTailscale)
+      state.allow = buildAllowList({ requester: i.requester, clusterAddresses: cluster, hyperprox: d.hyperproxAddress(), ticked: i.ticked, tailscale }).entries
+      const r1 = parseScript((await d.run(central, centralScript({ lanRanges: lan, allow: state.allow, pm, tailscale }), 256 * 1024, 15 * 60_000)).output)
       if (!r1.ok || !r1.login || !r1.password) { set('central', 'failed', failed('The central install', r1)); return end('failed', failed('The central install', r1)) }
-      set('central', 'done', r1.reused ? `Reused the CrowdSec already at ${central.ip}.` : `CrowdSec is running at ${central.ip}.`)
+      // Which of the container's addresses HyperProx reaches: LAN first, then Tailscale, then any other.
+      const candidates = orderAddresses([...look.addresses, central.ip])
+      let address: string | null = null
+      for (const a of candidates) if (await d.probe(`http://${a}:${LAPI_PORT}/health`).catch(() => false)) { address = a; break }
+      if (!address) {
+        const why = `HyperProx could not reach CrowdSec's Local API on any of the container's addresses (${candidates.join(', ') || 'none found'}), port ${LAPI_PORT}. Check that HyperProx can reach that network, then run this again.`
+        set('central', 'failed', why); await save(); return end('failed', why)
+      }
+      const bound = parseScript((await d.run(central, centralBindScript(address), 16 * 1024, 2 * 60_000)).output)
+      if (!bound.ok || !await d.probe(`http://${address}:${LAPI_PORT}/health`).catch(() => false)) {
+        const why = `CrowdSec's Local API could not be bound to ${address}:${LAPI_PORT}${bound.failed ? ` (${bound.failed})` : ''}.`
+        set('central', 'failed', why); await save(); return end('failed', why)
+      }
+      state.central = { ...state.central!, address }
+      set('central', 'done', `${r1.reused ? 'Reused the CrowdSec already there' : 'CrowdSec is running'}; its Local API listens on ${address}:${LAPI_PORT}${address !== candidates[0] ? ` (HyperProx could not reach ${candidates.slice(0, candidates.indexOf(address)).join(', ')})` : ''}.`)
 
       // 2. login → vault
       set('login', 'running')
-      const url = `http://${central.ip}:${LAPI_PORT}`
+      const url = `http://${address}:${LAPI_PORT}`
       await d.prove(url, r1.login, r1.password)
       await d.saveLogin({ url, machine: r1.login, password: r1.password, guest: `${central.node}:${central.vmid}` })
       const cleaned = await d.run(central, cleanupScript(), 16 * 1024).then(c => parseCleanup(c.output)).catch(() => false)
@@ -182,7 +202,7 @@ export class NetworkService {
           await d.audit('crowdsec.network.website.join', { by: i.by, site: s.id, node: s.node, vmid: s.vmid, machine })
           const e = parseScript((await d.run(central, centralEnrolScript({ machine, password: pw, bouncer: { name: `${machine}-nginx`, key } }), 16 * 1024)).output)
           if (!e.ok) { notJoined.push(s.name); continue }
-          const j = parseScript((await d.run(s, websiteJoinScript({ central: central.ip, machine, password: pw, bouncerKey: key }), 64 * 1024, 5 * 60_000)).output)
+          const j = parseScript((await d.run(s, websiteJoinScript({ central: address, machine, password: pw, bouncerKey: key }), 64 * 1024, 5 * 60_000)).output)
           if (!j.ok) { notJoined.push(`${s.name} (${j.failed ?? 'failed'}; put back as it was)`); continue }
           state.websites = [...state.websites.filter(w => w.siteId !== s.id), { node: s.node, vmid: s.vmid, siteId: s.id, name: s.name, machine }]
           joined.push(s.name)
@@ -209,7 +229,7 @@ export class NetworkService {
       await d.audit('crowdsec.network.proxy', { by: i.by, node: proxy.node, vmid: proxy.vmid, logs: logs.kind, allow: state.allow.map(a => a.address) })
       const enrol = parseScript((await d.run(central, centralEnrolScript({ machine: PROXY_MACHINE, password: pw, bouncer: { name: PROXY_BOUNCER, key } }), 16 * 1024)).output)
       if (!enrol.ok) { set('proxy', 'failed', failed('The proxy\'s login', enrol)); return end('failed', failed('The proxy\'s login', enrol)) }
-      const pr = parseScript((await d.run(proxy, proxyInstallScript({ central: central.ip, machine: PROXY_MACHINE, password: pw, bouncerKey: key, logs, allow: state.allow, pm: ppm }), 256 * 1024, 15 * 60_000)).output)
+      const pr = parseScript((await d.run(proxy, proxyInstallScript({ central: address, machine: PROXY_MACHINE, password: pw, bouncerKey: key, logs, allow: state.allow, pm: ppm }), 256 * 1024, 15 * 60_000)).output)
       state.proxy = { ...proxy, logs: logs.kind, bouncer: pr.ok, selfTest: null }
       if (!pr.ok) {
         // The install script already put the firewall back; say where it stopped.
@@ -218,6 +238,21 @@ export class NetworkService {
         return end('failed', `${failed('The proxy install', pr)} The firewall on the proxy was left as it was.`)
       }
       set('proxy', 'done', `Reading ${logs.kind === 'npm' ? 'Nginx Proxy Manager' : 'nginx'} access logs on ${proxy.name}.`)
+      // The bouncer must be seen pulling from the central Local API with the key HyperProx registered, or nothing is enforced.
+      let pulled = false
+      for (let n = 0; n < 6 && !pulled; n++) {
+        if (n) await d.wait(10_000)
+        pulled = parsePulled((await d.run(central, bouncerPulledScript(PROXY_BOUNCER), 16 * 1024).catch(() => ({ output: '' }))).output)
+      }
+      if (!pulled) {
+        await d.audit('crowdsec.network.rollback', { by: i.by, node: proxy.node, vmid: proxy.vmid, failed: ['bouncer-pull'] })
+        const gone = parseRemoved((await d.run(proxy, proxyRemoveScript({ pm: ppm, stopAgent: false }), 64 * 1024, 5 * 60_000)).output)
+        await d.run(central, centralForgetScript({ machines: [], bouncers: [PROXY_BOUNCER] }), 16 * 1024).catch(() => null)
+        state.proxy.bouncer = false; job.rolledBack = true; await save()
+        const why = `The firewall bouncer never pulled from the central CrowdSec with its key (cscli bouncers list shows no last pull), so it would block nothing. ${gone ? 'It and its rules were taken off again.' : 'HyperProx could not confirm its rules are gone: check the proxy.'}`
+        set('firewall', 'failed', why); set('selftest', 'skipped')
+        return end('failed', why)
+      }
       set('firewall', 'done', `Dropping banned addresses on ports 80 and 443; ${state.allow.length} allow-list entries let through first.`)
 
       set('selftest', 'running')
@@ -383,7 +418,7 @@ export class NetworkService {
     }
     return {
       installed: !!state.central,
-      central: state.central ? { node: state.central.node, vmid: state.central.vmid, ip: state.central.ip, created: state.central.created } : null,
+      central: state.central ? { node: state.central.node, vmid: state.central.vmid, ip: state.central.ip, address: state.central.address ?? state.central.ip, created: state.central.created } : null,
       websites: state.websites.map(w => ({ name: w.name, node: w.node, vmid: w.vmid, machine: w.machine })),
       proxy: state.proxy ? { name: state.proxy.name, node: state.proxy.node, vmid: state.proxy.vmid, ip: state.proxy.ip, logs: state.proxy.logs, protected: state.proxy.bouncer, selfTest: state.proxy.selfTest } : null,
       router: { available: !!link, enabled: !!state.router?.enabled, confirmed: !!state.router?.confirmed, confirmBy: state.router?.confirmBy ?? null, entries: state.router?.entries ?? 0, lastSync: state.router?.lastSync ?? null, lastError: state.router?.lastError ?? null },
@@ -396,7 +431,7 @@ export class NetworkService {
 
 export interface NetworkStatus {
   installed: boolean
-  central: { node: string; vmid: number; ip: string; created: boolean } | null
+  central: { node: string; vmid: number; ip: string; address: string; created: boolean } | null
   websites: Array<{ name: string; node: string; vmid: number; machine: string }>
   proxy: { name: string; node: string; vmid: number; ip: string; logs: 'npm' | 'nginx'; protected: boolean; selfTest: { at: string; ok: boolean; checks: Check[] } | null } | null
   router: { available: boolean; enabled: boolean; confirmed: boolean; confirmBy: string | null; entries: number; lastSync: string | null; lastError: string | null }

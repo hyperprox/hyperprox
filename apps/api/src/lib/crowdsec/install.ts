@@ -47,6 +47,7 @@ export function inspectScript(): string {
     'ip=""; for a in $(hostname -I 2>/dev/null </dev/null); do ip=$a; break; done',
     'if [ -z "$ip" ] && [ -r /proc/net/fib_trie ]; then ip=$(sed -n \'/32 host/{g;s/.*|-- //p};h\' /proc/net/fib_trie | grep -v "^127\\." | head -n1); fi',
     'echo "CSX1 ip $ip"',
+    'for a in $(hostname -I 2>/dev/null </dev/null); do echo "CSX1 addr $a"; done',
     'echo "CSX1 end"',
   ].join('\n')
 }
@@ -61,10 +62,12 @@ export interface Inspection {
   ours: boolean
   /** The commonest client addresses in nginx's access logs, busiest first (behind a proxy, the proxy). */
   peers: Array<{ ip: string; count: number }>
+  /** Every address the container has (LAN, Tailscale...), for HyperProx to try in turn. */
+  addresses: string[]
 }
 
 export function parseInspect(out: string, code = 0): Inspection {
-  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false, peers: [] }
+  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false, peers: [], addresses: [] }
   let ended = false
   for (const raw of out.split('\n')) {
     const l = raw.replace(/\r$/, '')
@@ -80,6 +83,7 @@ export function parseInspect(out: string, code = 0): Inspection {
     else if (l === 'CSX1 apt yes') r.apt = true
     else if (l === 'CSX1 ours yes') r.ours = true
     else if ((m = /^CSX1 ip (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1])) r.ip = m[1]
+    else if ((m = /^CSX1 addr (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1]) && r.addresses.length < 16) r.addresses.push(m[1])
     else if ((m = /^CSX1 peer (\d{1,9}) (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[2]) && r.peers.length < 5) r.peers.push({ ip: m[2], count: Number(m[1]) })
   }
   if (!ended) {
@@ -105,6 +109,8 @@ export interface InstallPlan {
   /** The address allowed to reach CrowdSec's Local API. */
   hyperproxAddress: string
   guestIp: string | null
+  /** Every address the container has; HyperProx saves the first whose Local API answers it (LAN, then Tailscale). */
+  addresses?: string[]
   /** True when CrowdSec is already here from an earlier HyperProx install: only HyperProx's login is made again. */
   reconnect: boolean
   /** Where the proxy address came from, when one is used: typed by the person, found in HyperProx's proxy list, or read from nginx's access log. */
@@ -135,7 +141,7 @@ export function isPrivateV4(ip: string): boolean {
 }
 
 export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null; /** Found by HyperProx (its proxy list), used when none is typed. */ detectedProxy?: ProxyHint | null }): InstallPlan {
-  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip, reconnect: false }
+  const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip, addresses: i.addresses ?? [], reconnect: false }
   const refuse = (refusal: string): InstallPlan => ({ ...plan, refusal, steps: [] })
   if (!input.hyperproxAddress || !isIPv4(input.hyperproxAddress)) return refuse('HyperProx could not work out its own address, so it cannot limit CrowdSec\'s Local API to it. Give HyperProx\'s address as the container sees it and try again.')
   if (i.os !== 'debian' && i.os !== 'ubuntu') return refuse(`This container runs ${i.os}. HyperProx installs CrowdSec on Debian and Ubuntu only.`)
