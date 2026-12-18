@@ -35,7 +35,7 @@ function Star({ on }: { on: boolean }) {
 }
 
 export function SessionTree({
-  sources, meta, selectedId, openIds, query, onQuery, onSelect, onConnect, onToggleFavourite, onAddManual, loading, error, onRetry, searchRef,
+  sources, meta, selectedId, openIds, query, onQuery, onSelect, onConnect, onToggleFavourite, onAddManual, onImport, loading, error, onRetry, searchRef,
 }: {
   sources: SessionSource[]
   meta: SessionMeta
@@ -47,6 +47,8 @@ export function SessionTree({
   onConnect: (e: DeckEntry) => void
   onToggleFavourite: (e: DeckEntry) => void
   onAddManual: () => void
+  /** Shown only when given (admins): import sessions and keys from PuTTY / Solar-PuTTY. */
+  onImport?: () => void
   loading: boolean
   error?: string | null
   onRetry?: () => void
@@ -117,6 +119,13 @@ export function SessionTree({
             className="w-full rounded border bg-transparent py-1.5 pl-8 pr-2 font-mono text-[12.5px] outline-none transition-colors placeholder:text-[var(--text-dimmer)] focus:border-[var(--accent)]"
             style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
         </label>
+        {onImport && (
+          <button onClick={onImport} title="Import from PuTTY or Solar-PuTTY" aria-label="Import from PuTTY or Solar-PuTTY"
+            className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded border transition-colors hover:bg-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)]"
+            style={{ borderColor: 'var(--border-strong)', color: ACCENT }}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 11v2.5h11V11" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+        )}
         <button onClick={onAddManual} title="Add a host by hand" aria-label="Add a host by hand"
           className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded border transition-colors hover:bg-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)]"
           style={{ borderColor: 'var(--border-strong)', color: ACCENT }}>

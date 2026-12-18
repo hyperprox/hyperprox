@@ -16,7 +16,7 @@ connection. That decides what can be built.
 | PuTTY setting | Status | Notes |
 |---|---|---|
 | Host, port, user | have | Per-host settings. Addresses come from Proxmox or the hand-added host, never from the browser. |
-| Saved sessions | have | Session tree, favourites, folders, tags. Importing `.reg` and Solar-PuTTY sessions is phase 5. |
+| Saved sessions | have | Session tree, favourites, folders, tags. Import from a PuTTY `.reg` or Solar-PuTTY `.dat` / `.json` export (admins; no passwords). |
 | Keepalives (seconds between) | building | The server sends SSH keepalives. Per-host interval. |
 | TCP_NODELAY (Nagle off) | building | Set on the server's socket. Per host, default on. |
 | IPv4 / IPv6 preference | building | The server resolves the address. Per-host preference. |
@@ -32,7 +32,7 @@ connection. That decides what can be built.
 | Key exchange preference | building | `algorithms.kex`. |
 | Host key algorithm preference | building | `algorithms.serverHostKey`. |
 | Compression | building | Per-host on/off (`compress`). |
-| Private key file | have | Logins are kept in the HyperProx vault. `.ppk` import is phase 5. |
+| Private key file | have | Logins are kept in the HyperProx vault. `.ppk` import (v2 and v3, encrypted or not) converts to OpenSSH and saves it as a host's login. |
 | Agent forwarding | n/a | There is no agent in the browser. The vault holds the key, and forwarding it to the host would expose it. |
 | X11 / port forwarding | n/a | A browser cannot listen on local ports. Remote access (WireGuard) covers reaching services. |
 | Jump host | have | One hop, per host. |

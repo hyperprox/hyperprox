@@ -30,6 +30,7 @@ import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/d
 import { PopPanel } from '@/components/Popover'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { SessionTree } from '@/components/terminal/SessionTree'
+import { ImportDialog } from '@/components/terminal/ImportDialog'
 import { SessionDetails } from '@/components/terminal/SessionDetails'
 import { AppearanceMenu } from '@/components/terminal/AppearanceMenu'
 import { FilesPanel } from '@/components/terminal/FilesPanel'
@@ -328,6 +329,13 @@ export default function TerminalPage() {
     }).catch(() => { /* favourites and folders are a convenience; the hosts still list */ })
   }, [])
 
+  // Imports write folders on the server: take the server's copy, dropping any pending local write of the old one.
+  const reloadMeta = useCallback(async () => {
+    if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null }
+    const res = await fetch('/api/terminal/session-meta').then(r => r.json()).catch(() => null)
+    if (res?.success) { metaRef.current = normaliseMeta(res.data); setMeta(metaRef.current) }
+  }, [])
+
   // Change the saved-session bookkeeping now, write it to the server a moment later (one write for a burst).
   const updateMeta = useCallback((fn: (m: SessionMeta) => SessionMeta) => {
     const next = fn(metaRef.current)
@@ -375,6 +383,7 @@ export default function TerminalPage() {
 
   const [credentialFor, setCredentialFor] = useState<TerminalHost | null>(null)
   const [addingHost,    setAddingHost]    = useState(false)
+  const [importing,     setImporting]     = useState(false)
 
   const [view,          setView]          = useState<ViewMode>('tabs')
   const [layouts,       setLayouts]       = useState<SavedLayout[]>([])
@@ -784,6 +793,7 @@ export default function TerminalPage() {
             onConnect={e => { const h = allHosts.find(x => x.id === e.id); if (h) openOrCard(h) }}
             onToggleFavourite={e => updateMeta(m => toggleFavourite(m, e.id))}
             onAddManual={() => setAddingHost(true)}
+            onImport={admin ? () => setImporting(true) : undefined}
           />
         </aside>
       )}
@@ -1254,6 +1264,13 @@ export default function TerminalPage() {
         />
       )}
       {addingHost && <AddHostDialog onSave={addHost} onClose={() => setAddingHost(false)} />}
+      {importing && (
+        <ImportDialog
+          hosts={hosts.filter(h => h.type !== 'node').map(h => ({ id: h.id, name: h.name }))}
+          onClose={() => setImporting(false)}
+          onImported={async (message) => { setToast(message); await Promise.all([load(), reloadMeta()]) }}
+        />
+      )}
       {savingLayout && (
         <SaveLayoutDialog
           paneCount={sessions.length}
