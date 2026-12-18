@@ -11,7 +11,7 @@
 // =============================================================================
 
 import type { SFTPWrapper, FileEntry } from 'ssh2'
-import type { Client } from 'ssh2'
+import type { Client, ClientChannel } from 'ssh2'
 import { posix } from 'node:path'
 import { connect, isAuthRefusal, HostKeyChangedError, JumpError } from './ssh-broker'
 import { loadHostSettings, loginsFor, resolveJump } from './terminal-host-settings'
@@ -34,6 +34,8 @@ interface Live {
   user: string
   /** Run one of HyperProx's own fixed commands where the files are (inside the container for a remote one). */
   run?: (command: string) => Promise<{ code: number | null; output: string }>
+  /** Start a command where the files are and stream its output (a file search). Absent: the host gives no shell. */
+  exec?: (command: string) => Promise<ClientChannel>
 }
 const live = new Map<string, Live>()
 const opening = new Map<string, Promise<Live>>()
@@ -60,6 +62,11 @@ export function closeSftpFor(who: string): void {
 
 /** Close every held connection: a saved login, host settings or a pinned host key changed, or the vault locked. */
 export function closeAllSftp(): void { for (const k of [...live.keys()]) drop(k) }
+
+/** Start a command on a connected client; its output streams on the channel. */
+export function execStream(client: Client, command: string): Promise<ClientChannel> {
+  return new Promise((resolve, reject) => client.exec(command, (err, ch) => (err ? reject(err) : resolve(ch))))
+}
 
 /** Run a command on a connected client and collect its output (stdout and stderr), capped, with a time limit. */
 export function execOn(client: Client, command: string, timeoutMs = 15_000): Promise<{ code: number | null; output: string }> {
@@ -109,7 +116,8 @@ async function openRemote(id: string, key: string): Promise<Live> {
   const { sftp, client } = result
   const home = await new Promise<string>(res => sftp.realpath('.', (err, p) => res(err || !p || p === '/' ? '/root' : p)))
   const run = (command: string) => execOn(client, vmid ? lxcRunCommand(vmid, command) : command)
-  const l: Live = { sftp, client, home, user: 'root', run, sid: currentContext()?.sid ?? '', host: `${r.clusterName} / ${r.label}`, timer: setTimeout(() => drop(key), IDLE_MS) }
+  const exec = (command: string) => execStream(client, vmid ? lxcRunCommand(vmid, command) : command)
+  const l: Live = { sftp, client, home, user: 'root', run, exec, sid: currentContext()?.sid ?? '', host: `${r.clusterName} / ${r.label}`, timer: setTimeout(() => drop(key), IDLE_MS) }
   client.on('close', () => { if (live.get(key) === l) { clearTimeout(l.timer); live.delete(key) } })
   client.on('error', () => drop(key))
   live.set(key, l)
@@ -149,7 +157,7 @@ async function open(id: string, key: string): Promise<Live> {
   if (!result?.sftp) throw new SftpRefusal(`${target.host}:${target.port} refused ${[...new Set(tried)].join(' and ')} for ${creds[0].username}.`, 401, 'refused')
   const { sftp, client } = result
   const home = await new Promise<string>(res => sftp.realpath('.', (err, p) => res(err ? '/' : p)))
-  const l: Live = { sftp, client, home, user, run: (command: string) => execOn(client, command), sid: currentContext()?.sid ?? '', host: `${target.host}:${target.port}`, timer: setTimeout(() => drop(key), IDLE_MS) }
+  const l: Live = { sftp, client, home, user, run: (command: string) => execOn(client, command), exec: (command: string) => execStream(client, command), sid: currentContext()?.sid ?? '', host: `${target.host}:${target.port}`, timer: setTimeout(() => drop(key), IDLE_MS) }
   client.on('close', () => { if (live.get(key) === l) { clearTimeout(l.timer); live.delete(key) } })
   client.on('error', () => drop(key))
   live.set(key, l)
@@ -162,7 +170,7 @@ export function setRemoteResolverForTest(fn: typeof resolveRemoteConnect | null)
 
 /** Test hook: serve this instead of opening a connection (an in-memory SFTP). */
 let fakeOpener: ((id: string) => Live) | null = null
-export function setSftpOpenerForTest(fn: ((id: string) => Pick<Live, 'sftp' | 'home' | 'host'> & Partial<Pick<Live, 'user' | 'run'>>) | null): void { fakeOpener = fn as any }
+export function setSftpOpenerForTest(fn: ((id: string) => Pick<Live, 'sftp' | 'home' | 'host'> & Partial<Pick<Live, 'user' | 'run' | 'exec'>>) | null): void { fakeOpener = fn as any }
 /** Test hook: how many connections are held, and for which session ids. */
 export function heldSftp(): string[] { return [...live.values()].map(l => l.sid) }
 export function holdForTest(key: string, l: Pick<Live, 'sftp' | 'client' | 'home' | 'host' | 'sid'>): void { live.set(key, { user: 'root', ...l, timer: setTimeout(() => undefined, 0) }) }

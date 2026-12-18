@@ -153,6 +153,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   // Single sign-on settings, tests and the plug-ins' "use this as the sign-in" are about who can sign in: a person's act.
   if (p === '/api/sso' || p.startsWith('/api/sso/')) return true
   if (p === '/api/terminal' || p.startsWith('/api/terminal/')) return true
+  // MeshCentral "Connect automatically": HyperProx's own MeshCentral account and its login, a signed-in admin's act.
+  if (/^\/api\/plugins\/meshcentral\/account\//.test(p)) return true
   // Local plug-ins are for a signed-in person only, reads included (lib/local-plugins.ts).
   if (p === '/api/local' || p.startsWith('/api/local/')) return true
   if (p === '/ws' || p.startsWith('/ws/')) return true

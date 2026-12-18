@@ -35,7 +35,8 @@ interface TermQuery {
 type OutFrame =
   | { t: 'status'; state: 'connecting' | 'ready' | 'closed'; detail?: string; persistent?: boolean; session?: string; hostKeyLearned?: boolean; fingerprint?: string }
   | { t: 'data';   d: string }
-  | { t: 'error';  m: string }
+  /** keyRefused: every saved key was refused. The pane then asks what it can offer (GET /api/terminal/hosts/:id/key-fix). */
+  | { t: 'error';  m: string; keyRefused?: boolean }
   /** The pinned key differs from the one offered: the pane asks the API to check it with Proxmox. */
   | { t: 'hostkey'; host: string; port: number; pinned: string; offered: string; offeredType: string }
 
@@ -186,7 +187,13 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
         tried.push(c.privateKey ? 'a saved key' : 'a saved password')
       }
     }
-    if (!result) return bail(terminalRefusedText(tried, creds.some(c => !!c.privateKey), host, port, cred.username))
+    if (!result) {
+      const hadKey = creds.some(c => !!c.privateKey)
+      if (!hadKey) return bail(terminalRefusedText(tried, false, host, port, cred.username))
+      send({ t: 'error', m: terminalRefusedText(tried, true, host, port, cred.username), keyRefused: true })
+      send({ t: 'status', state: 'closed' })
+      return socket.close()
+    }
 
     const { channel, client, persistent, created, session, hostKeyLearned, fingerprint } = result
 

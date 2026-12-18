@@ -16,6 +16,14 @@ Open hosts from the palette (**+** or **Ctrl+K** on Windows and Linux, **Cmd+K**
 be tabs, columns, rows or a grid, and layouts can be saved by name. Host keys are pinned on first
 connect, and a changed key is refused: no login is sent.
 
+The palette lists running hosts in one column and stopped hosts in the other (one above the other on a
+phone). Up and Down move within a column; Left, Right and Tab change column. Each saved login has a
+coloured key: green works, red refused (wrong key or username), amber no answer, grey not checked.
+When the palette opens, HyperProx signs in with each running host's saved login and straight back
+out: no shell, no command, four hosts at a time, answers kept ten minutes. **Check again** asks
+afresh. A host whose key is not pinned yet, or has changed, is not checked, so no login is sent to it.
+Operators can run the check; one audit entry records each run's counts.
+
 ## The workspace
 
 - **Session tree.** Saved sessions run down the left edge: search, Favourites, Recent, your own folders, then

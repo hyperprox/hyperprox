@@ -157,3 +157,27 @@ test("waitForTask: gives up after the timeout", async () => {
     clientWith([{ status: "running" }]).waitForTask("n", UPID, { timeoutMs: 4000, intervalMs: 2000, sleep: async () => {} }),
     /still running/)
 })
+
+test("the website wizard's create gives the container the Deck's public key when there is one", async () => {
+  const line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExampl hyperprox-terminal"
+  const a = fakePve()
+  await stepCreateLXC(job(fields()), a.pve, noWait, line)
+  assert.equal(a.calls.create.params.ssh_public_keys, line)
+  const b = fakePve()
+  await stepCreateLXC(job(fields()), b.pve, noWait)
+  assert.equal("ssh_public_keys" in b.calls.create.params, false)
+})
+
+test("the Deck's key is asked for with the new guest (node, vmid, name, tags) and sent only when given", async () => {
+  const asked: any[] = []
+  const a = fakePve()
+  await stepCreateLXC(job(fields({ node: "alpha" })), a.pve, noWait, async g => { asked.push(g); return "ssh-ed25519 AAAA hyperprox-terminal" })
+  assert.deepEqual(asked, [{ node: "alpha", vmid: 250, hostname: "uptime-kuma", tags: undefined }])
+  assert.equal(a.calls.create.params.ssh_public_keys, "ssh-ed25519 AAAA hyperprox-terminal")
+  const b = fakePve()
+  await stepCreateLXC(job(fields()), b.pve, noWait, async () => null)
+  assert.equal(b.calls.create.params.ssh_public_keys, undefined, "refused (a demo tag, no audit row): no key")
+  const c = fakePve()
+  await stepCreateLXC(job(fields()), c.pve, noWait, async () => { throw new Error("vault locked") })
+  assert.equal(c.calls.create.params.ssh_public_keys, undefined, "a failed lookup is no key, not a failed create")
+})

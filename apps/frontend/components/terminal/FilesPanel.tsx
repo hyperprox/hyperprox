@@ -13,7 +13,9 @@ import { askConfirm, confirmAsked, CONFIRM_HEADER } from '@/lib/confirm-bus'
 import { failureText } from '@/lib/api'
 import { styles } from '@/components/visual/kit'
 import { viewKind } from '@/lib/deck/viewer'
-import { collectDropped, dirsToMake, progressText, crumbs, downloadUrl, filterRows, humanSize, joinPath, parentOf, percent, when, type FileRow, type Picked, type Transfer } from '@/lib/deck/files'
+import { collectDropped, dirsToMake, progressText, crumbs, downloadUrl, filterRows, humanSize, joinPath, parentOf, percent, when, splitName, clampFiles, filesWidthKey, FILES_DEFAULT, FILES_NARROW, type FileRow, type Picked, type Transfer } from '@/lib/deck/files'
+import { useSession } from '@/lib/session'
+import { FileSearch } from './FileSearch'
 
 const ACCENT = 'var(--accent)'
 const base = (id: string) => `/api/terminal/sftp/${encodeURIComponent(id)}`
@@ -21,6 +23,16 @@ const MAX_PARALLEL = 2
 
 interface Listing { path: string; home: string; host: string; entries: FileRow[]; truncated?: boolean }
 interface Problem { text: string; code?: string }
+
+/** A name that keeps its end: the head is cut with an ellipsis, the extension always shows. */
+function Name({ name }: { name: string }) {
+  const { head, tail } = splitName(name)
+  return (
+    <span className="flex min-w-0 font-mono text-[12.5px]" style={{ color: 'var(--text)' }}>
+      <span className="min-w-0 truncate">{head}</span>{tail && <span className="flex-shrink-0 whitespace-pre">{tail}</span>}
+    </span>
+  )
+}
 
 function Icon({ kind }: { kind: FileRow['kind'] }) {
   const common = { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true } as const
@@ -50,6 +62,41 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
   const [filter, setFilter] = useState('')
   const [sel, setSel] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null)
+  const [searching, setSearching] = useState(false)
+  // The full name of the row under the pointer (or focused), in a styled tooltip after a short pause.
+  const [tip, setTip] = useState<{ name: string; hint: string; x: number; y: number } | null>(null)
+  const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const showTip = (el: HTMLElement, name: string, hint: string, now = false) => {
+    if (tipTimer.current) clearTimeout(tipTimer.current)
+    const go = () => { const r = el.getBoundingClientRect(); setTip({ name, hint, x: Math.max(8, Math.min(r.left + 12, window.innerWidth - 328)), y: r.bottom + 4 }) }
+    if (now) go(); else tipTimer.current = setTimeout(go, 450)
+  }
+  const hideTip = () => { if (tipTimer.current) clearTimeout(tipTimer.current); tipTimer.current = null; setTip(null) }
+  useEffect(() => () => { if (tipTimer.current) clearTimeout(tipTimer.current) }, [])
+  // The panel's width: dragged at its left edge, remembered per person on this browser. Narrow: size and date go under the name.
+  const { email } = useSession()
+  const [width, setWidth] = useState(FILES_DEFAULT)
+  useEffect(() => { setWidth(clampFiles(Number(localStorage.getItem(filesWidthKey(email))) || FILES_DEFAULT, window.innerWidth)) }, [email])
+  const saveWidth = (w: number) => { const c = clampFiles(w, window.innerWidth); setWidth(c); try { localStorage.setItem(filesWidthKey(email), String(c)) } catch { /* private mode */ } }
+  const drag = useRef<{ x: number; w: number } | null>(null)
+  useEffect(() => {
+    const move = (e: PointerEvent) => { if (drag.current) setWidth(clampFiles(drag.current.w + (drag.current.x - e.clientX), window.innerWidth)) }
+    const up = () => { if (!drag.current) return; drag.current = null; document.body.style.cursor = ''; setWidth(w => { try { localStorage.setItem(filesWidthKey(email), String(w)) } catch { /* private mode */ } return w }) }
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
+    return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+  }, [email])
+  const aside = useRef<HTMLElement>(null)
+  const [shown, setShown] = useState(FILES_DEFAULT)
+  useEffect(() => {
+    const el = aside.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => setShown(e.contentRect.width))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const narrow = shown < FILES_NARROW
+  // A search result opened in its folder: selected (and scrolled to) once the folder has loaded.
+  const reveal = useRef<string | null>(null)
   useEffect(() => {
     if (!menu) return
     const close = () => setMenu(null)
@@ -76,13 +123,19 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
       const q = path ? `?path=${encodeURIComponent(path)}` : ''
       const res = await fetch(`${base(hostId)}/list${q}`).then(r => r.json())
       if (!res.success) { setProblem({ text: res.error ?? 'The folder could not be read.', code: res.code }); return }
-      setList(res.data); onPath(res.data.path); setSel(null); setFilter('')
+      setList(res.data); onPath(res.data.path); setSel(reveal.current); reveal.current = null; setFilter('')
     } catch (e: any) { setProblem({ text: failureText(e) }) }
     finally { setLoading(false) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostId])
 
   useEffect(() => { void load(initialPath) }, [load]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!sel || !list) return
+    const el = aside.current?.querySelector<HTMLElement>(`[data-row][data-name="${CSS.escape(sel)}"] [data-open]`)
+    if (el && document.activeElement !== el && !el.matches(':hover')) { el.scrollIntoView({ block: 'nearest' }); el.focus({ preventScroll: true }) }
+  }, [list]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = useMemo(() => filterRows(list?.entries ?? [], filter), [list, filter])
   const here = list?.path ?? ''
@@ -214,15 +267,24 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
   const btn = 'flex h-7 items-center justify-center rounded px-2 text-[12px] transition-colors hover:bg-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)] disabled:opacity-40'
 
   return (
-    <aside aria-label={`Files on ${hostName}`} className="relative flex h-full min-h-0 w-full flex-col border-l md:w-[340px]"
-      style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)' }}
+    <aside ref={aside} aria-label={`Files on ${hostName}`} className="relative flex h-full min-h-0 w-full flex-col border-l md:w-[var(--files-w)]"
+      style={{ borderColor: 'var(--border-strong)', background: 'var(--surface)', ['--files-w' as any]: `${width}px` }}
+      onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); setSearching(true) } }}
       onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) { dragDepth.current++; setDragging(true) } }}
       onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false) }}
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
       onDrop={e => dropOn(e)}>
+      <div role="separator" aria-orientation="vertical" aria-label="Resize the Files panel" aria-valuenow={width} tabIndex={0}
+        className="absolute inset-y-0 -left-1 z-20 hidden w-2 cursor-col-resize hover:bg-[color-mix(in_srgb,var(--accent)_35%,transparent)] md:block"
+        onPointerDown={e => { drag.current = { x: e.clientX, w: width }; document.body.style.cursor = 'col-resize'; e.preventDefault() }}
+        onDoubleClick={() => saveWidth(FILES_DEFAULT)}
+        onKeyDown={e => { if (e.key === 'ArrowLeft') { e.preventDefault(); saveWidth(width + 32) } if (e.key === 'ArrowRight') { e.preventDefault(); saveWidth(width - 32) } }} />
       <div className="flex flex-shrink-0 items-center gap-1 border-b px-2 py-1.5" style={{ borderColor: 'var(--border)' }}>
         <span className="font-display text-[12px] font-semibold uppercase" style={{ letterSpacing: '.14em', color: 'var(--text-muted)' }}>Files</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{hostName}</span>
+        <button className={btn} onClick={() => setSearching(v => !v)} aria-pressed={searching} title="Search (Ctrl+Shift+F)" aria-label="Search files" style={searching ? { color: ACCENT } : undefined}>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" strokeLinecap="round" /></svg>
+        </button>
         <button className={btn} onClick={() => void load(here || undefined)} title="Refresh" aria-label="Refresh">↻</button>
         <button className={btn} onClick={onClose} title="Close files" aria-label="Close files">×</button>
       </div>
@@ -250,6 +312,11 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
         </div>
       )}
 
+      {searching && list ? (
+        <FileSearch hostId={hostId} root={here} canView={name => !!onView && viewKind(name) !== 'download'} onView={onView} onEdit={onEdit}
+          onClose={() => setSearching(false)}
+          onReveal={p => { reveal.current = p.slice(parentOf(p).length).replace(/^\//, ''); setSearching(false); void load(parentOf(p)) }} />
+      ) : <>
       <div className="flex flex-shrink-0 items-center gap-1 border-b px-2 py-1.5" style={{ borderColor: 'var(--border)' }}>
         <button className={`${styles.btn} ${styles.btnPri}`} onClick={() => fileInput.current?.click()} disabled={!list}>Upload</button>
         <input ref={fileInput} type="file" multiple hidden onChange={e => { if (e.target.files?.length) void enqueue(e.target.files); e.target.value = '' }} />
@@ -314,10 +381,10 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
           </p>
         )}
         {rows.map(r => (
-          <div key={r.name} data-row role="listitem" className="group relative flex items-center"
-            onContextMenu={e => { e.preventDefault(); setSel(r.name); setMenu({ name: r.name, x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 190) }) }}
+          <div key={r.name} data-row data-name={r.name} role="listitem" className="group relative flex items-center"
+            onContextMenu={e => { e.preventDefault(); hideTip(); setSel(r.name); setMenu({ name: r.name, x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 190) }) }}
             draggable={r.kind === 'file'}
-            onDragStart={e => { if (r.kind === 'file') e.dataTransfer.setData('DownloadURL', `application/octet-stream:${r.name}:${window.location.origin}${downloadUrl(hostId, joinPath(here, r.name))}`) }}
+            onDragStart={e => { hideTip(); if (r.kind === 'file') e.dataTransfer.setData('DownloadURL', `application/octet-stream:${r.name}:${window.location.origin}${downloadUrl(hostId, joinPath(here, r.name))}`) }}
             onDragOver={e => { if (r.kind === 'dir' && e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); setOverFolder(r.name) } }}
             onDragLeave={() => { if (overFolder === r.name) setOverFolder(null) }}
             onDrop={e => { if (r.kind === 'dir') dropOn(e, joinPath(here, r.name)) }}
@@ -329,25 +396,38 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
                   onKeyDown={e => { if (e.key === 'Enter') void doRename(); else if (e.key === 'Escape') setRenaming(null) }} onBlur={() => void doRename()}
                   className="min-w-0 flex-1 rounded border bg-transparent px-1.5 py-0.5 font-mono text-[12px] outline-none focus:border-[var(--accent)]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
               </div>
-            ) : (
+            ) : (() => {
+              const meta = r.kind === 'dir' ? when(r.mtime) : `${humanSize(r.size)} · ${when(r.mtime)}`
+              const hint = `Enter ${r.kind === 'dir' || canView(r) ? 'opens' : 'downloads'} · F2 rename · Del delete`
+              const act = `${btn} !h-6 !px-1.5`
+              return (
               <>
                 <button data-open onClick={() => setSel(r.name)} onDoubleClick={() => open(r)} onKeyDown={e => onKey(e, r)}
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left focus-visible:bg-hover focus-visible:outline-none" title={`${r.name}   (Enter ${r.kind === 'dir' || canView(r) ? 'opens' : 'downloads'}, F2 renames, Delete deletes${r.kind === 'file' ? '; drag to your desktop to download in Chrome or Edge' : '; drop files on it to upload into it'})`}>
+                  onMouseEnter={e => showTip(e.currentTarget, r.name, hint)} onMouseLeave={hideTip} onFocus={e => { if (e.currentTarget.matches(':focus-visible')) showTip(e.currentTarget, r.name, hint) }} onBlur={hideTip}
+                  aria-label={`${r.name}, ${r.kind === 'dir' ? 'folder' : 'file'}, ${meta}`} aria-describedby={tip?.name === r.name ? 'hpx-files-tip' : undefined}
+                  className={`flex min-w-0 flex-1 items-center gap-2 pl-3 pr-2 text-left focus-visible:bg-hover focus-visible:outline-none ${narrow ? 'py-1' : 'py-1.5'}`}>
                   <Icon kind={r.kind} />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]" style={{ color: 'var(--text)' }}>{r.name}</span>
-                  <span className="flex-shrink-0 font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{r.kind === 'dir' ? when(r.mtime) : `${humanSize(r.size)} · ${when(r.mtime)}`}</span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <Name name={r.name} />
+                    {narrow && <span className="truncate font-mono text-[10px] leading-tight" style={{ color: 'var(--text-dimmer)' }}>{meta}</span>}
+                  </span>
+                  {!narrow && <span className="flex-shrink-0 font-mono text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{meta}</span>}
                 </button>
-                <span className="flex flex-shrink-0 items-center pr-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-                  {canView(r) && <button onClick={() => open(r)} className={btn} title="Open in the Deck" aria-label={`Open ${r.name}`}>◉</button>}
-                  {r.kind !== 'dir' && <a href={downloadUrl(hostId, joinPath(here, r.name))} download className={btn} title="Download" aria-label={`Download ${r.name}`}>↓</a>}
-                  <button className={btn} onClick={() => setRenaming({ name: r.name, text: r.name })} title="Rename (F2)" aria-label={`Rename ${r.name}`}>✎</button>
-                  <button className={btn} onClick={() => void doDelete(r)} title="Delete (Delete)" aria-label={`Delete ${r.name}`} style={{ color: 'var(--crit)' }}>🗑</button>
+                {/* Over the size and date, not beside them: shown on hover, focus or selection, taking no width from the name. */}
+                <span className={`absolute right-1 flex items-center rounded transition-opacity ${narrow ? 'bottom-0' : 'top-1/2 -translate-y-1/2'} ${sel === r.name ? 'opacity-100' : 'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100'}`}
+                  style={{ background: 'var(--surface)', boxShadow: '-10px 0 8px -2px var(--surface)' }}>
+                  {canView(r) && <button onClick={() => open(r)} className={act} aria-label={`Open ${r.name}`}>◉</button>}
+                  {r.kind !== 'dir' && <a href={downloadUrl(hostId, joinPath(here, r.name))} download className={act} aria-label={`Download ${r.name}`}>↓</a>}
+                  <button className={act} onClick={() => setRenaming({ name: r.name, text: r.name })} aria-label={`Rename ${r.name}`}>✎</button>
+                  <button className={act} onClick={() => void doDelete(r)} aria-label={`Delete ${r.name}`} style={{ color: 'var(--crit)' }}>🗑</button>
                 </span>
               </>
-            )}
+              )
+            })()}
           </div>
         ))}
       </div>
+      </>}
 
       {transfers.length > 0 && (
         <div className="max-h-[38%] flex-shrink-0 overflow-y-auto border-t pb-14 md:pb-0" style={{ borderColor: 'var(--border-strong)' }} aria-label="Transfers">
@@ -392,6 +472,14 @@ export function FilesPanel({ hostId, hostName, initialPath, onPath, onClose, inc
           </div>
         )
       })()}
+
+      {tip && !menu && !dragging && (
+        <div id="hpx-files-tip" role="tooltip" className="pointer-events-none fixed z-[80] max-w-[320px] rounded-md border px-2.5 py-1.5 shadow-xl"
+          style={{ left: tip.x, top: tip.y, borderColor: 'var(--border-strong)', background: 'var(--surface-raised, var(--surface))' }}>
+          <p className="break-all font-mono text-[12px] leading-snug" style={{ color: 'var(--text)' }}>{tip.name}</p>
+          <p className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-dimmer)' }}>{tip.hint}</p>
+        </div>
+      )}
 
       {dragging && (
         // A frame, not a veil: the folder rows stay visible so a drop can aim at one.

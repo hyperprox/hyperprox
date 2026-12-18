@@ -123,6 +123,16 @@ export class ProxmoxClient {
   }
 
   /**
+   * How to open one of Proxmox's websockets (a guest console): its address, the token header and this client's own
+   * connection, so the certificate is checked exactly as for every other call. Only for the API process; the
+   * header is a credential and is never handed to a browser.
+   */
+  websocketTarget(path: string): { url: URL; headers: Record<string, string>; agent: https.Agent } {
+    assertSafeApiPath(path)
+    return { url: new URL(`${this.baseUrl}${path}`), headers: { Authorization: this.authHeader }, agent: this.agent }
+  }
+
+  /**
    * The `data` of a Proxmox answer, whatever the HTTP status. PVE answers most
    * errors as {"data":null}, so a caller that cannot tell "nothing" from
    * "failed" should use fetchStrict instead. Kept as it is for the many callers

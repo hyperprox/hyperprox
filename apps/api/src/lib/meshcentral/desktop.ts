@@ -91,6 +91,17 @@ export interface DesktopHandlers {
   /** Desktop data from the machine, unchanged (the browser joins commands split across messages). */
   onData: (data: Buffer) => void
   onClose: (why: string) => void
+  /** A status line from the agent ("Waiting for user to grant access...", "Denied"), cleaned. */
+  onNotice?: (text: string) => void
+}
+
+/** The agent's console message in a relay control frame, as one short clean line; null for anything else. */
+export function agentNotice(text: string): string | null {
+  let m: any
+  try { m = JSON.parse(text) } catch { return null }
+  if (m?.ctrlChannel !== '102938' || m?.type !== 'console' || typeof m.msg !== 'string') return null
+  const t = m.msg.replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160)
+  return t || null
 }
 
 const NODE_ID = /^node\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
@@ -153,8 +164,10 @@ export async function openDesktop(c: FleetConn, nodeId: string, h: DesktopHandle
             resolve()
             return
           }
-          // Control-channel messages inside the relay: answer pings, ignore the rest (never forwarded to the browser).
-          if (text.includes('"ping"')) relay?.sendText('{"ctrlChannel":"102938","type":"pong"}')
+          // Control-channel messages inside the relay: answer pings; pass on only the agent's own status lines (such as
+          // waiting for the person at the screen to allow the session), as plain text. Nothing else reaches the browser.
+          if (text.includes('"ping"')) { relay?.sendText('{"ctrlChannel":"102938","type":"pong"}'); return }
+          if (joined && h.onNotice) { const n = agentNotice(text); if (n) h.onNotice(n) }
         },
         onBinary: data => { if (joined) h.onData(data) },
         onClose: why => { clearTimeout(t); if (!joined) reject(new DesktopError('offline', 'MeshCentral closed the session before the machine joined.')); end(why) },

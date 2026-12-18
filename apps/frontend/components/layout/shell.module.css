@@ -50,6 +50,20 @@
 /* ── pop-ups (alerts, account) ── */
 .pop { width: min(22rem, calc(100vw - 16px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; color: var(--text-soft); }
 .popHead { padding: 8px 10px 4px; font: 500 .62rem var(--font-mono); letter-spacing: .16em; text-transform: uppercase; color: var(--text-dimmer); }
+.popHeadRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-right: 4px; }
+.popClearAll { border: 1px solid var(--border); background: transparent; border-radius: 6px; padding: 3px 8px; font: 600 .74rem var(--font-body); color: var(--text-soft); cursor: pointer; white-space: nowrap; }
+.popClearAll:hover { border-color: var(--border-strong); color: var(--text-bright); background: var(--hover); }
+.alertClear { flex: 0 0 auto; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: auto; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.alertClear:hover { background: var(--hover); color: var(--text-bright); }
+.alertRestore { flex: 0 0 auto; align-self: flex-start; margin-left: auto; border: 0; background: transparent; font: 600 .74rem var(--font-body); color: var(--accent); cursor: pointer; white-space: nowrap; padding: 2px 4px; }
+.alertRestore:hover { text-decoration: underline; text-underline-offset: 3px; }
+.alertListCleared { max-height: 30vh; }
+.alertListCleared li { opacity: .72; }
+.popUndo { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 4px 2px; padding: 8px 10px; border-radius: 8px; background: var(--ground-deep); border: 1px solid var(--border-strong); font-size: .82rem; color: var(--text-soft); }
+.popUndo button { border: 0; background: transparent; font: 700 .8rem var(--font-body); color: var(--accent); cursor: pointer; }
+.popCleared { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 2px; }
+.popClearedToggle { display: block; width: 100%; padding: 7px 10px; border: 0; background: transparent; text-align: left; font: 500 .78rem var(--font-body); color: var(--text-muted); cursor: pointer; border-radius: 6px; }
+.popClearedToggle:hover { background: var(--hover); color: var(--text-soft); }
 .popEmpty { padding: 10px; font-size: .88rem; color: var(--text-muted); }
 .popLink { display: block; margin-top: 4px; padding: 9px 10px; border-radius: 8px; text-align: center; text-decoration: none; font: 600 .82rem var(--font-body); color: var(--accent); border-top: 1px solid var(--border); }
 .popLink:hover { background: var(--hover); }

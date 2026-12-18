@@ -15,6 +15,7 @@ import { AddHostDialog, ConnectDialog, SaveLayoutDialog, type CredentialDraft } 
 import { HostPalette, type PaletteRemote } from '@/components/terminal/HostPalette'
 import { RemoteAccessDialog, type RemoteAccessTarget } from '@/components/terminal/RemoteAccessDialog'
 import { HostKeyPanel, type HostKeyChange } from '@/components/terminal/HostKeyPanel'
+import { KeyFixDialog, KeyFixPanel } from '@/components/terminal/KeyFixPanel'
 import { useSession } from '@/lib/session'
 import { atLeast, failureText } from '@/lib/api'
 import { askConfirm } from '@/lib/confirm-bus'
@@ -42,6 +43,7 @@ import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRec
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
 import { matchDesktop, type MeshDevice } from '@/lib/deck/desktop'
 import { DesktopDock, type DesktopTarget } from '@/components/terminal/DesktopDock'
+import { isProxmoxGuestId } from '@/lib/deck/console'
 
 /** The narrowest the terminal column gets when the file panel opens beside it. */
 const TERMINAL_MIN = 520
@@ -92,6 +94,8 @@ interface Session {
   attach:  AttachInfo | null
   /** The host offered a different key from the pinned one; the panel checks it with Proxmox. */
   hostKey?: HostKeyChange | null
+  /** Every saved key was refused: the refusal, shown with what HyperProx can do about it (add its key, or the command). */
+  keyRefused?: string | null
 }
 
 const BORDER = 'var(--border)'
@@ -169,6 +173,8 @@ export default function TerminalPage() {
   // focus and once a minute, so a server added or removed elsewhere appears or goes without a reload.
   const [remotes,    setRemotes]    = useState<RemoteCluster[]>([])
   const [accessFor,  setAccessFor]  = useState<RemoteAccessTarget | null>(null)
+  /** A "Refused" row's "Add HyperProx's key" in the host picker: the host, and the check's reason. */
+  const [keyFixFor,  setKeyFixFor]  = useState<{ host: TerminalHost; reason?: string } | null>(null)
   const loadRemotes = useCallback(async (fresh = false) => {
     try {
       const res = await fetch(`/api/terminal/remote-clusters${fresh ? '?fresh=1' : ''}`).then(r => r.json())
@@ -406,7 +412,8 @@ export default function TerminalPage() {
     subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
       : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
     needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
-    actions: meshDevices ? ['terminal', 'desktop'] : ['terminal'],
+    // Proxmox guests always have a screen (their console); other hosts only through a MeshCentral agent.
+    actions: meshDevices || isProxmoxGuestId(h.id) ? ['terminal', 'desktop'] : ['terminal'],
   })
 
   // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
@@ -540,7 +547,7 @@ export default function TerminalPage() {
       setSessions(prev => prev.map(x => (x.key === key ? { ...x, attempt: x.attempt + 1, attach: null } : x)))
     }, wait)
   }
-  const reconnectNow = (sess: Session) => { stopRetry(sess.key); patch(sess.key, { attempt: sess.attempt + 1, attach: null, hostKey: null }) }
+  const reconnectNow = (sess: Session) => { stopRetry(sess.key); patch(sess.key, { attempt: sess.attempt + 1, attach: null, hostKey: null, keyRefused: null }) }
   useEffect(() => () => { Object.values(timers.current).forEach(clearTimeout) }, [])
 
   // Two panes on one host must not share a tmux session — tmux mirrors every
@@ -943,9 +950,9 @@ export default function TerminalPage() {
               </div>
 
               <div className="flex flex-shrink-0 items-center gap-1">
-                {meshDevices && (
+                {(meshDevices || isProxmoxGuestId(active.host.id)) && (
                   <button onClick={() => (desktop?.hostId === active.host.id ? setDesktop(null) : void openDesktop(active.host))} aria-pressed={desktop?.hostId === active.host.id} aria-label="Desktop"
-                    title="Desktop: this host's screen through MeshCentral, beside the terminal" className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    title={isProxmoxGuestId(active.host.id) ? 'Desktop: this guest\'s screen (MeshCentral when it has an agent, otherwise its Proxmox console), beside the terminal' : 'Desktop: this host\'s screen through MeshCentral, beside the terminal'} className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
                     style={desktop?.hostId === active.host.id ? { color: ACCENT, borderColor: ACCENT } : undefined}>
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="9" rx="1" /><path d="M5.5 14h5M8 11.5V14" strokeLinecap="round" /></svg>
                   </button>
@@ -1201,7 +1208,15 @@ export default function TerminalPage() {
                 registerSend={fn => { if (fn) sends.current[sess.key] = fn; else delete sends.current[sess.key] }}
                 onAttach={attach => patch(sess.key, { attach })}
                 onHostKey={hostKey => patch(sess.key, { hostKey })}
-                overlay={sess.hostKey ? (
+                onKeyRefused={message => patch(sess.key, { keyRefused: message })}
+                overlay={sess.keyRefused && !sess.hostKey ? (
+                  <KeyFixPanel
+                    hostId={sess.host.id}
+                    message={sess.keyRefused}
+                    onFixed={message => { setNotice(message); stopRetry(sess.key); patch(sess.key, { keyRefused: null, attempt: sess.attempt + 1, attach: null }) }}
+                    onClose={() => patch(sess.key, { keyRefused: null })}
+                  />
+                ) : sess.hostKey ? (
                   <HostKeyPanel
                     hostId={sess.host.id}
                     change={sess.hostKey}
@@ -1272,8 +1287,8 @@ export default function TerminalPage() {
 
       {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
       {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
-      {!phone && desktop && meshDevices && (
-        <DesktopDock target={desktop} devices={meshDevices} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+      {!phone && desktop && (
+        <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
           width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} />
       )}
       {!phone && dock && !detailsEntry && !desktop && (
@@ -1333,6 +1348,21 @@ export default function TerminalPage() {
           onRemove={removeHost}
           onAddManual={() => setAddingHost(true)}
           onClose={() => setPalette(false)}
+          onAddHyperProxKey={(host, reason) => setKeyFixFor({ host: allHosts.find(x => x.id === host.id) ?? host, reason })}
+        />
+      )}
+      {keyFixFor && (
+        <KeyFixDialog
+          host={keyFixFor.host}
+          reason={keyFixFor.reason}
+          onFixed={message => {
+            const host = keyFixFor.host
+            setKeyFixFor(null); setNotice(message)
+            // Fixed: an open pane on that host connects again; otherwise the host opens, as the panel promised.
+            const open = sessions.find(s => s.host.id === host.id)
+            if (open) { reconnectNow(open); setActiveKey(open.key) } else openOrCard(host)
+          }}
+          onClose={() => setKeyFixFor(null)}
         />
       )}
       {accessFor && (

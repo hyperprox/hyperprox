@@ -143,6 +143,11 @@ const TERMINAL_OPERATOR: Array<[string, RegExp]> = [
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/tmux-sessions$/],
   // A changed host key: the check, and trusting a key Proxmox verified (anything else needs admin, checked in the route).
   ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/hostkey\/(verify|trust)$/],
+  // The host picker's login status: signs in and out with each saved login, no shell (lib/terminal-login-check.ts).
+  ['POST',   /^\/api\/terminal\/login-check$/],
+  // "Add HyperProx's key" on a refused pane: only the Deck's public key, into a managed container, confirmed on the page
+  // and audited (lib/terminal-keyfix.ts). Refused to API tokens in the route.
+  ['POST',   /^\/api\/terminal\/hosts\/[^/]+\/key-fix$/],
   ['PUT',    /^\/api\/terminal\/layouts$/],
   ['PUT',    /^\/api\/terminal\/session-meta$/],
   ['PUT',    /^\/api\/terminal\/snippets$/],
@@ -374,6 +379,13 @@ const MIKROTIK_LAN_GUARD = /^\/api\/plugins\/mikrotik\/lan-guard\/(apply|undo)$/
 // plan (lib/confirm.ts, bound to the request body), so none of these is in the generic confirmation table.
 const MIKROTIK_CONTROL = /^\/api\/plugins\/mikrotik\/(control|change\/(plan|apply)|changes\/[^/]+\/undo)$/
 const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
+// MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops and installing a
+// device group's agent. Operator; each is confirmed in the page and audited, and the routes refuse API tokens
+// themselves. A device's "ask first / show a notice" setting (devices/privacy) is not here: admin, the POST default.
+const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link)$/
+// Its "Connect automatically" (POST /api/plugins/meshcentral/account/(groups|auto)) is admin: the default for a POST.
+const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
+const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
 // Local plug-ins (lib/local-plugins.ts): admin for every method, reads included, and every change confirmed on the page
 // (API tokens are refused there outright by api-tokens.ts, reads too). No local plug-in action asks for the master
 // password any more, so `reconfirm: false` is no longer needed; it is still accepted, and a plug-in that sets it keeps
@@ -602,12 +614,17 @@ export function requiredRole(method: string, path: string): Role | null {
   if (m === 'GET' || m === 'HEAD') {
     // Interactive shells on guests and nodes.
     if (p === '/ws/terminal' || p.startsWith('/ws/terminal/')) return 'operator'
-    // A machine's screen (MeshCentral desktop relay): as sensitive as a shell.
+    // A machine's screen (MeshCentral desktop relay, the Proxmox console): as sensitive as a shell.
     if (p === '/ws/desktop' || p.startsWith('/ws/desktop/')) return 'operator'
+    if (p === '/ws/console' || p.startsWith('/ws/console/')) return 'operator'
+    // "Add a machine": which machines an agent could go on, and a running install's progress.
+    if (MESH_OPERATOR_READ.test(p)) return 'operator'
     // Reading a host's files is as sensitive as a shell on it.
     if (p.startsWith('/api/terminal/sftp/')) return 'operator'
     // A host's Deck settings (user, port, jump host, startup command): the details pane reads them.
     if (p.startsWith('/api/terminal/host-settings/')) return 'operator'
+    // What a refused pane's banner offers (lib/terminal-keyfix.ts): names the container and its node.
+    if (/^\/api\/terminal\/hosts\/[^/]+\/key-fix$/.test(p)) return 'operator'
     // Plug-in probes that reach out on the network (a discovery scan of every guest, a downloader's stuck-import
     // scan): admin, though they are reads.
     if (p === '/api/plugins/discover' || /^\/api\/plugins\/[^/]+\/stuck$/.test(p)) return 'admin'
@@ -629,6 +646,7 @@ export function requiredRole(method: string, path: string): Role | null {
   }
 
   if (m === 'POST' && POWER.test(p)) return 'operator'
+  if (m === 'POST' && (MESH_OPERATOR.test(p) || CONSOLE_OPERATOR.test(p))) return 'operator'
   if (m === 'POST' && HA_CONTROL_ACT.test(p)) return 'operator'
   if (m === 'POST' && QNAP_ACT.test(p)) return 'operator'
   if (m === 'POST' && GITLAB_ACT.test(p)) return 'operator'

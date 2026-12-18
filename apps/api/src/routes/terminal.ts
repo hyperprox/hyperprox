@@ -22,7 +22,7 @@ import { PLUGINS }    from '../plugins'
 import { getSettings } from '../lib/plugin-host'
 import { ipFromLxcNet, macsFromConfig, isHostAddress, isNodeLoginId, resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from '../lib/terminal-targets'
 import { verifyForPane, trustVerdict, hostKeyCheckDeps, HostKeyCheckRefusal } from '../lib/terminal-hostkey'
-import { auditOrThrow } from '../lib/audit'
+import { auditOrThrow, auditCredentialUse } from '../lib/audit'
 import { isTokenContext } from '../lib/auth'
 import { sendFailure } from '../lib/failure'
 import { machineId } from '../lib/guest-id'
@@ -30,6 +30,9 @@ import { loadSessionMeta, saveSessionMeta, normaliseSessionMeta, loadSnippets, s
 import { loadHostSettings, saveHostSettings, normaliseHostSettings, startupFingerprint } from '../lib/terminal-host-settings'
 import { terminalIdKind } from '../lib/terminal-targets'
 import { closeAllSftp } from '../lib/sftp-session'
+import { acceptedIds, forgetLoginChecks, runLoginChecks } from '../lib/terminal-login-check'
+import { PassThrough } from 'node:stream'
+import { planKeyFix, applyKeyFix, keyFixDeps, KeyFixRefusal } from '../lib/terminal-keyfix'
 
 
 export interface TerminalHost {
@@ -227,6 +230,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
         await saveCredential(req.params.id, cred)
         if (address) await saveHostAddress(req.params.id, String(address).trim())
         if (alsoShared) await saveCredential(SHARED_CREDENTIAL_ID, cred)
+        forgetLoginChecks()
         // Held file connections signed in with the old login: closed, so the next use signs in with this one.
         closeAllSftp()
         fastify.log.info({ host: req.params.id, shared: !!alsoShared }, '[terminal] credential saved')
@@ -242,6 +246,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
     try {
       await removeCredential(req.params.id)
+      forgetLoginChecks()
       closeAllSftp()
       return { success: true }
     } catch (e: any) {
@@ -340,6 +345,36 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       }
     },
   )
+
+  // -- Login status ------------------------------------------------------------
+  // The host picker's flag per host: does its saved login still work? Each host is signed in to and straight back out
+  // (no shell, no command), four at a time, answers kept ten minutes. The answers stream back as NDJSON, one line per
+  // host, so the picker fills in as they arrive. Operator (lib/roles.ts). One audit row per run, with counts only.
+  // A line carries an id, a state, a sentence and maybe a fix name: never a username, key or password.
+  fastify.post<{ Body: { ids?: unknown; fresh?: boolean } }>('/login-check', { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (req, reply) => {
+    // Signing in with saved logins is a person at the picker, not an automation.
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot check saved logins.' })
+    const ids = acceptedIds(req.body?.ids)
+    const fresh = req.body?.fresh === true
+    const out = new PassThrough()
+    const line = (o: unknown) => { if (!out.destroyed) out.write(JSON.stringify(o) + '\n') }
+    const counts = { works: 0, refused: 0, 'no-answer': 0, 'not-checked': 0, cached: 0 }
+    line({ t: 'start', total: ids.length })
+    runLoginChecks(ids, {
+      fresh,
+      onResult: r => { counts[r.state]++; if (r.cached) counts.cached++; line({ t: 'result', id: r.id, state: r.state, reason: r.reason, ...(r.fix ? { fix: r.fix } : {}), checkedAt: r.checkedAt, cached: r.cached }) },
+    })
+      .then(async () => {
+        await auditCredentialUse('terminal.login-check', 'deck', {
+          ...auditBy(actorOf(req)), hosts: ids.length, fresh,
+          works: counts.works, refused: counts.refused, noAnswer: counts['no-answer'], notChecked: counts['not-checked'], cached: counts.cached,
+        })
+        line({ t: 'done', total: ids.length })
+      })
+      .catch(e => { fastify.log.error({ err: e }, '[terminal] login check failed'); line({ t: 'error', error: 'The check stopped. The details are in the log.' }) })
+      .finally(() => out.end())
+    return reply.type('application/x-ndjson; charset=utf-8').header('cache-control', 'no-store').header('x-accel-buffering', 'no').send(out)
+  })
 
   // -- Existing tmux sessions ---------------------------------------------------
   // A pane already lives in tmux, so typing `tmux attach` inside it nests one
@@ -521,6 +556,32 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       fastify.log.warn({ host: req.params.host }, '[terminal] pinned host key cleared')
       return { success: true }
     } catch (e: any) {
+      return sendFailure(reply.request, reply, e)
+    }
+  })
+
+  // -- "Add HyperProx's key" on a refused pane (lib/terminal-keyfix.ts) ------------------------------------------
+  // The pane's id decides the container, its node and the key; the browser only says yes. Operator, like the Deck;
+  // the add is confirmed on the page, audited, and refused to API tokens. Containers tagged public, demo or
+  // untrusted are refused with the reason.
+  fastify.get<{ Params: { id: string } }>('/hosts/:id/key-fix', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const refused = terminalIdProblem(req.params.id)
+    if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
+    try { return { success: true, data: await planKeyFix(req.params.id, keyFixDeps()) } }
+    catch (e: any) { return sendFailure(reply.request, reply, e) }
+  })
+
+  fastify.post<{ Params: { id: string }; Body: { confirmed?: boolean } }>('/hosts/:id/key-fix', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot add HyperProx\'s key to a machine.' })
+    const refused = terminalIdProblem(req.params.id)
+    if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
+    try {
+      const data = await applyKeyFix(req.params.id, { ...auditBy(actorOf(req)), confirmed: req.body?.confirmed === true }, keyFixDeps())
+      fastify.log.info({ host: req.params.id, added: data.added }, '[terminal] HyperProx\'s key added to a container')
+      return { success: true, data }
+    } catch (e: any) {
+      if (e instanceof KeyFixRefusal) return reply.status(e.status).send({ success: false, error: e.message })
+      fastify.log.warn({ host: req.params.id, err: e }, '[terminal] adding HyperProx\'s key failed')
       return sendFailure(reply.request, reply, e)
     }
   })

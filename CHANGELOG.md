@@ -21,6 +21,15 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Faster Deck file transfers, file search, and a roomier Files panel
+### New
+- **Search for files in the Deck.** Find files by name (a word or a pattern such as *.mkv) in the open folder and everything below it, optionally only files that contain some text, of one type, over a size or changed recently. Results appear as they are found, and Stop ends the search. Press Ctrl+Shift+F in the panel, or the magnifier.
+    - Technical: GET /api/terminal/sftp/:id/search streams one JSON object per line. It runs find (with grep -I for text) on the host over the panel's SSH connection, every value one single-quoted word. Capped at 1000 results and 60 seconds; skips /proc, /sys and /dev unless asked; operator role; 20 a minute per person; one audit row per search (the text searched for is recorded by length only). A host without a shell is walked through SFTP by name.
+### Improved
+- **Downloads and uploads are much faster.** Files in the Deck move many times faster over a link with some delay, and a stopped download can be resumed.
+    - Technical: 64 SFTP reads or writes of 32 KiB are in flight at once instead of one, with backpressure kept. Downloads answer Range and If-Range (206) and send ETag, Last-Modified and X-Accel-Buffering: no.
+- **A roomier Files panel.** It can be resized by dragging its edge and remembers your width. Long names keep their extension when shortened, size and date move under the name when the panel is narrow, the actions appear over the size and date on hover, and the full name shows in a tooltip.
+
 ## 2026-12-18 — CrowdSec: Protect a website installs again
 ### Fixed
 - **Installing CrowdSec into a website no longer stops at "repository".** The signing key was saved so that apt could not read it, and apt then called CrowdSec's package repository unsigned. A key left behind by an earlier failed try is repaired too.
@@ -331,7 +340,6 @@ know or do before they install. Newest entry at the top.
 ### Before you update
 - Browsing a backup's files (beta) lists files but downloading one depends on Proxmox's file-restore helper, which can time out; the page then offers to restore the whole guest as new instead. The restore over the original, the restore test and the HA stop and start are covered by automated tests but have not yet been run against a live cluster.
 
-
 ## 2026-12-01 — Jellyfin, and media folders in the Catalogue
 ### New
 - Installing Jellyfin from the Catalogue now ends with a working library: pick your media folders, say what each holds (Movies, TV, Music, Photos or Other), and HyperProx mounts them, finishes Jellyfin's setup, creates one library per folder and starts the first scan.
@@ -437,7 +445,6 @@ know or do before they install. Newest entry at the top.
 ### Improved
 - The Skipped list now says why each guest is skipped and offers the fix next to it: Edit policy, Update while stopped?, or "Not updated by HyperProx (Windows)".
     - Technical: `GET`/`PUT /api/updates/policy/editor` (admin, in-page confirmation, never an API token, etag-checked, audited as `updates.policy.edit`); writes through the `yaml` Document API so comments survive, with `.bak-` copies and `.edited.json` beside the file. New policy keys `update_while_stopped`, `never_start`, `note` (guests) and `protected` (nodes).
-
 
 ## 2026-11-30 — Change your mind about a download
 
