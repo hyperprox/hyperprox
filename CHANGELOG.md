@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — No more false "node down" alarms
+### Fixed
+- **No more false "node down" alarms.** A node is only reported down when it really is; a node whose live stats can't be read gets a notice with fix buttons. The Storage card now lists every storage.
+  - Technical: `NodeDown` fires when Proxmox reports the node offline (`pve_up` 0 for 1 minute), or, only when there is no Proxmox status for it, when `up{job="node"}` has been 0 for 2 minutes. A new critical `ProxmoxStatusFeedDown` alert covers every pve target of a cluster failing. Node rules group by (`hpx_cluster`, `node`), and a `NodeDown` is softened only by that cluster's own Proxmox node list. Storages with no size are skipped instead of showing NaN%. The use-address fix runs one at a time and is audited before and after. The Infrastructure page has an error boundary per section.
+
 ## 2026-12-18 — Updates work out of the box
 ### Improved
 - **Updates work out of the box.** Safe update rules are created at install, pinned kernels and held packages are found and protected, and the rules are editable on the Updates page.
