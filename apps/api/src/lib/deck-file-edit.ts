@@ -1,5 +1,5 @@
 // =============================================================================
-//  HyperProx — Deck: edit a text file on a host (hpx-edit, Files > Edit, Edit in the viewer)
+//  HyperProx — Deck: edit a text file on a host (hpx edit, Files > Edit, Edit in the viewer)
 //
 //  loadEditable / saveEditable work on any SFTP connection (a saved login, a remote cluster's container, or one opened
 //  by openSftp for a test), so the same code is what the route runs and what a script can call.

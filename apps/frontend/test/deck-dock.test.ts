@@ -1,5 +1,5 @@
-// The file panel beside the terminal: what hpx-open opens and when a card asks instead, its history, its width, and
-// the "Enable hpx-open on this host?" question.
+// The file panel beside the terminal: what hpx open opens and when a card asks instead, its history, its width, and
+// the "Enable hpx on this host?" question.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DOCK_DEFAULT, DOCK_HISTORY, DOCK_MIN, clampDock, offerRoute, pushDock, stepDock, type DockItem } from '../lib/deck/dock'
@@ -18,10 +18,10 @@ test('a type the panel shows opens in it with no prompt; anything else is a Save
   assert.equal(route('big.pdf', 60e6), 'card', 'over the size cap')
   assert.equal(route('setup.exe', 1e3), 'card', 'a program never opens by itself')
   assert.equal(route('run.sh', 1e3), 'card', 'a script never opens by itself')
-  assert.equal(route('report.pdf', 1e6, 'save'), 'card', 'hpx-get asks to save')
+  assert.equal(route('report.pdf', 1e6, 'save'), 'card', 'hpx get asks to save')
   assert.equal(route('report.pdf', 1e6, 'open', true), 'card', 'a phone has no panel')
   const d = offerDecision('report.pdf', 1e6, {}, 'open')
-  assert.equal(offerRoute(d, 'open', false, 800), 'dock', 'typed hpx-open just now')
+  assert.equal(offerRoute(d, 'open', false, 800), 'dock', 'typed hpx open just now')
   assert.equal(offerRoute(d, 'open', false, 6000), 'card', 'not something the person just asked for: it asks')
   assert.equal(offerRoute(d, 'open', false, Infinity), 'card', 'nothing typed in that pane')
   assert.equal(offerRoute(d, 'open', false, -5), 'card')
@@ -56,7 +56,7 @@ test('Files work on remote nodes and containers; a remote VM (a serial console) 
   assert.ok(!filesFor({ source: 'remote', type: 'qemu' })); assert.ok(filesFor({ source: 'manual', type: 'manual' }))
 })
 
-test('"Enable hpx-open on this host?" is asked for a missing, old or misplaced helper, never after Never, and Not now lasts a day', () => {
+test('"Enable hpx on this host?" is asked for a missing, old or misplaced helper, never after Never, and Not now lasts a day', () => {
   assert.match(helperNeeded({ installed: false })!, /panel beside the terminal/)
   assert.match(helperNeeded({ installed: false, legacy: true })!, /command not found/)
   assert.match(helperNeeded({ installed: true, current: false })!, /newer/)

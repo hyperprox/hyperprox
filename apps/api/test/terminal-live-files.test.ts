@@ -60,7 +60,7 @@ before(async () => {
 })
 after(async () => {
   if (skip) return
-  await asOwner(() => sh(`rm -rf ${SCRATCH} /root/.cache/hpx-offers /usr/local/bin/hpx-open /usr/local/bin/hpx-get /root/.local/bin/hpx-open /root/.local/bin/hpx-get; true`).catch(() => undefined))
+  await asOwner(() => sh(`rm -rf ${SCRATCH} /root/.cache/hpx-offers /usr/local/bin/hpx /usr/local/bin/hpx-open /usr/local/bin/hpx-get /usr/local/bin/hpx-edit /root/.local/bin/hpx /root/.local/bin/hpx-open /root/.local/bin/hpx-get /root/.local/bin/hpx-edit; true`).catch(() => undefined))
   closeAllSftp(); setTerminalTargetDeps(null); setAuditSink(null); if (isUnlocked()) await lock('manual'); await app.close()
 })
 
@@ -84,19 +84,19 @@ test('live: install the helper as root into /usr/local/bin; a login shell finds 
   assert.equal((await call('POST', 'mkdir', { path: SCRATCH })).statusCode, 200)
   const r = await call('POST', 'helper')
   assert.equal(r.statusCode, 200, r.body)
-  assert.deepEqual(r.json().data.files, ['/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get'])
+  assert.deepEqual(r.json().data.files, ['/usr/local/bin/hpx', '/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get', '/usr/local/bin/hpx-edit'])
   assert.equal(r.json().data.verified, true, r.body)
-  const out = await shOut("ls -l /usr/local/bin/hpx-open /usr/local/bin/hpx-get; bash -lc 'command -v hpx-open'; hpx-open --help")
-  assert.match(out, /-rwxr-xr-x.*hpx-open/); assert.match(out, /^\/usr\/local\/bin\/hpx-open$/m); assert.match(out, /Usage: hpx-open FILE/)
-  assert.match(out, /More \(\.\.\.\) > Install hpx-open on this host/)
+  const out = await shOut("ls -l /usr/local/bin/hpx; bash -lc 'command -v hpx'; hpx help")
+  assert.match(out, /-rwxr-xr-x.*hpx/); assert.match(out, /^\/usr\/local\/bin\/hpx$/m); assert.match(out, /Usage: hpx open\|edit\|get \[-v\] FILE/)
+  assert.match(out, /More \(\.\.\.\) > Install hpx on this host/)
   const st = (await call('GET', 'helper')).json().data
   assert.deepEqual([st.installed, st.current, st.found], [true, true, '/usr/local/bin'])
   assert.ok(rows.some(x => x.action === 'deck.sftp.helper_install'))
 })
 
-test('live: an hpx-open offer is taken once, names the file, and a made-up or stale one is refused', { skip }, async () => {
+test('live: an hpx open offer is taken once, names the file, and a made-up or stale one is refused', { skip }, async () => {
   assert.equal((await upload('report.pdf', '%PDF-1.4 test')).statusCode, 200)
-  const out = await shOut(`cd ${SCRATCH} && setsid -w /usr/local/bin/hpx-open report.pdf 2>/dev/null | od -An -c | tr -d ' \\n'`)
+  const out = await shOut(`cd ${SCRATCH} && setsid -w /usr/local/bin/hpx open report.pdf 2>/dev/null | od -An -c | tr -d ' \\n'`)
   const nonce = /5113;hpx;v=1;n=([0-9a-f]{32})/.exec(out)?.[1]
   assert.ok(nonce, out)
   const ok = await call('POST', 'offer', { nonce })

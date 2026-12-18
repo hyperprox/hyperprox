@@ -1,7 +1,7 @@
 'use client'
 // =============================================================================
 //  The Deck's file editor: CodeMirror 6 (bundled, nothing from a CDN) in the panel on the right of the terminal.
-//  Opened by hpx-edit, Files > Edit, or the Edit button in the viewer. Nothing is written until the person presses Save
+//  Opened by hpx edit, Files > Edit, or the Edit button in the viewer. Nothing is written until the person presses Save
 //  (Ctrl/Cmd+S): the server writes a temp file beside the original and renames it, keeping mode and owner, and refuses
 //  a file that changed on the server since it was opened unless the person chooses Overwrite.
 // =============================================================================

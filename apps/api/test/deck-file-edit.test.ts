@@ -188,16 +188,16 @@ test('a folder, a missing file and a file removed while editing are refused', as
   assert.equal(existsSync(p), false, 'never re-created behind the person')
 })
 
-test('the helper installs hpx-edit and its offer is an edit request; it saves nothing', () => {
-  assert.deepEqual([...HELPER_NAMES], ['hpx-open', 'hpx-get', 'hpx-edit']); assert.ok(HELPER_VERSION >= 3)
+test('the helper has hpx edit and its offer is an edit request; it saves nothing', () => {
+  assert.deepEqual([...HELPER_NAMES], ['hpx', 'hpx-open', 'hpx-get', 'hpx-edit']); assert.ok(HELPER_VERSION >= 5)
   assert.deepEqual(parseOffer('edit\n/etc/hosts\n'), { action: 'edit', path: '/etc/hosts' })
   assert.equal(parseOffer('write\n/etc/hosts\n'), null)
-  assert.match(HELPER_SCRIPT, /hpx-edit\) act=edit/); assert.match(HELPER_SCRIPT, /Ctrl\/Cmd\+S/)
+  assert.match(HELPER_SCRIPT, /edit\) act=edit/); assert.match(HELPER_SCRIPT, /Ctrl\/Cmd\+S/)
 })
 
-test('the real hpx-edit script writes an edit offer, refuses binaries and big files up front, and --help describes it', () => {
-  const home = mkdtempSync(join(tmpdir(), 'hpx-home-')); const bin = join(home, 'hpx-edit'); writeFileSync(bin, HELPER_SCRIPT)
-  const run = (args: string[]) => spawnSync('setsid', ['-w', 'sh', bin, ...args], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home }, encoding: 'utf8' })
+test('the real hpx edit writes an edit offer, refuses binaries and big files up front, and --help describes it', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hpx-home-')); const bin = join(home, 'hpx'); writeFileSync(bin, HELPER_SCRIPT)
+  const run = (args: string[]) => spawnSync('setsid', ['-w', 'sh', bin, 'edit', ...args], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home }, encoding: 'utf8' })
   writeFileSync(join(home, 'a.conf'), 'x=1\n'); writeFileSync(join(home, 'b.bin'), Buffer.from([1, 0, 2, 3])); writeFileSync(join(home, 'big.txt'), Buffer.alloc(EDIT_MAX_BYTES + 1, 0x61))
   const ok = run(['a.conf']); assert.equal(ok.status, 0, ok.stderr)
   assert.match(ok.stdout, /\x1b\]5113;hpx;v=1;n=[0-9a-f]{32}\x07/)
@@ -205,7 +205,7 @@ test('the real hpx-edit script writes an edit offer, refuses binaries and big fi
   assert.deepEqual(parseOffer(offer), { action: 'edit', path: join(realpathSync(home), 'a.conf') })
   assert.equal(readFileSync(join(home, 'a.conf'), 'utf8'), 'x=1\n', 'the helper never writes the file')
   assert.match(run(['b.bin']).stderr, /not a text file/); assert.match(run(['big.txt']).stderr, /over 5 MB/)
-  const h = run(['--help']); assert.equal(h.status, 0); assert.match(h.stdout, /hpx-edit FILE/); assert.match(h.stdout, /never saves/)
+  const h = run(['--help']); assert.equal(h.status, 0); assert.match(h.stdout, /hpx edit FILE/); assert.match(h.stdout, /never saves/)
 })
 
 // -- the routes ------------------------------------------------------------------------------------------------------

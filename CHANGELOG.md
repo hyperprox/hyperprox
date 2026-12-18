@@ -34,6 +34,10 @@ know or do before they install. Newest entry at the top.
 ### Improved
 - **Downloads and uploads are much faster.** Files in the Deck move many times faster over a link with some delay, and a stopped download can be resumed.
     - Technical: 64 SFTP reads or writes of 32 KiB are in flight at once instead of one, with backpressure kept. Downloads answer Range and If-Range (206) and send ETag, Last-Modified and X-Accel-Buffering: no.
+- **hpx open and hpx get stay quiet.** They print nothing when the file is sent, so a PDF that opens straight in the panel no longer says to answer a prompt. When the Deck really will ask Save or Ignore, they say so in one line; add -v to see what was sent.
+    - Technical: helper version 4 (the Deck offers the update on hosts with an older copy). Errors only, to stderr; `-v` restores the old message. The helper's list of types the panel opens at once is checked against the Deck's by a test.
+- **One command for files: hpx.** Type `hpx open FILE`, `hpx edit FILE` or `hpx get FILE`; `hpx` on its own lists what it can do. If a server already has a different program called hpx, HyperProx leaves it alone and tells you which commands to use there.
+    - Technical: helper version 5 (the Deck offers the update). Installs `hpx` beside small aliases for the old dashed names; `hpx help`, `hpx version`; the install check is `command -v hpx`. When another `hpx` is in the folder or on a login shell's PATH it is neither replaced nor shadowed: the dashed names are installed as the full helper and the install message says so.
 - **A roomier Files panel.** It can be resized by dragging its edge and remembers your width. Long names keep their extension when shortened, size and date move under the name when the panel is narrow, the actions appear over the size and date on hover, and the full name shows in a tooltip.
 
 ## 2026-12-18 — CrowdSec: Protect a website installs again
@@ -46,9 +50,9 @@ know or do before they install. Newest entry at the top.
 
 ## 2026-12-18 — Edit files in the Deck
 ### New
-- **Edit a file on a host without leaving the terminal.** Type `hpx-edit file`, right-click a file in Files and choose Edit, or press Edit when viewing a text file. It opens in an editor in the side panel with colours for the language, line numbers and search, and Ctrl+S saves it back.
+- **Edit a file on a host without leaving the terminal.** Type `hpx edit file`, right-click a file in Files and choose Edit, or press Edit when viewing a text file. It opens in an editor in the side panel with colours for the language, line numbers and search, and Ctrl+S saves it back.
 - **Saving is careful.** The file is replaced in one step, never left half-written, and keeps its permissions, owner, line endings and character set. If someone changed the file after you opened it, the Deck tells you and lets you reload, see the differences, or overwrite.
-    - Technical: `GET/POST /api/terminal/sftp/:id/edit`; temp file + rename in the same folder, mode and owner restored, size, mtime and checksum compared before the swap. The helper script is version 3 and installs `hpx-edit` beside `hpx-open`. The editor is CodeMirror 6, bundled.
+    - Technical: `GET/POST /api/terminal/sftp/:id/edit`; temp file + rename in the same folder, mode and owner restored, size, mtime and checksum compared before the swap. The helper script is version 3 and adds `hpx edit`. The editor is CodeMirror 6, bundled.
 
 ## 2026-12-16 — Docs sites
 ### New

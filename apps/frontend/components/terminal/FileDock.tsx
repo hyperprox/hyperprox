@@ -1,5 +1,5 @@
 'use client'
-// The file panel on the right of the Deck's terminals: hpx-open shows a file here, beside the shell, without covering
+// The file panel on the right of the Deck's terminals: hpx open shows a file here, beside the shell, without covering
 // it. Resizable from its left edge, closable, with Download in its bar and a back arrow and history for earlier files.
 
 import { useEffect, useRef } from 'react'

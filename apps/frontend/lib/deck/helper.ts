@@ -1,7 +1,7 @@
-// hpx-open on a host: which hosts have files at all, whether to ask "Enable hpx-open on this host?", and "Not now".
+// hpx open on a host: which hosts have files at all, whether to ask "Enable hpx on this host?", and "Not now".
 
 /**
- * Files, hpx-open, drag and drop and the viewers work on every host the Deck reaches over SSH, a remote server's nodes
+ * Files, hpx open, drag and drop and the viewers work on every host the Deck reaches over SSH, a remote server's nodes
  * and containers included. A VM on a remote server is the one exception: its pane is the VM's serial console, which
  * carries no files.
  */
@@ -22,9 +22,9 @@ export interface HelperStatus {
 export function helperNeeded(s: HelperStatus): string | null {
   if (s.choice === 'never') return null
   if (!s.installed) return s.legacy
-    ? 'hpx-open is on this host but in a folder your shells do not look in, so it says "command not found". Install puts it where they do.'
-    : 'hpx-open shows a file from this host in the panel beside the terminal: type hpx-open report.pdf.'
-  if (!s.current) return 'A newer hpx-open is available for this host.'
+    ? 'hpx is on this host but in a folder your shells do not look in, so it says "command not found". Install puts it where they do.'
+    : 'hpx open shows a file from this host in the panel beside the terminal: type hpx open report.pdf.'
+  if (!s.current) return 'A newer hpx is available for this host.'
   return null
 }
 

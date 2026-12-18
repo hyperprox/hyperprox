@@ -1,4 +1,4 @@
-// Deck files on every kind of host, and hpx-open end to end:
+// Deck files on every kind of host, and hpx end to end:
 //   * the helper is installed where the login's shells look (/usr/local/bin for root, ~/.local/bin on PATH otherwise),
 //     reported as working only when a login shell finds it, an old copy root's shells never saw is replaced, and
 //     "Never for this host" is kept and audited;
@@ -20,7 +20,7 @@ import { lock, isUnlocked } from '../src/lib/vault/state'
 import { setCredentialTable } from '../src/lib/credentials'
 import { setAuditSink } from '../src/lib/audit'
 import { setSftpOpenerForTest, setRemoteResolverForTest, closeAllSftp } from '../src/lib/sftp-session'
-import { HELPER_CHECK, HELPER_SCRIPT, HELPER_VERSION, PATH_TAG, helperDir, withPathLine, helperFound } from '../src/lib/deck-file-view'
+import { helperCheck, HELPER_SCRIPT, HELPER_VERSION, PATH_TAG, helperDir, withPathLine, helperFound } from '../src/lib/deck-file-view'
 import { lxcSftpCommand, lxcRunCommand } from '../src/lib/clusters/deck'
 import { fingerprintOf } from '../src/lib/ssh-broker'
 import { requiredRole } from '../src/lib/roles'
@@ -55,8 +55,8 @@ const call = (method: 'GET' | 'POST', id: string, what: string, payload?: any, h
 
 // ---------------------------------------------------------------------------------------------------------------------
 //  A host made of a temp folder. Its home is a real folder; /usr/local/bin is mapped into the temp folder, so nothing
-//  outside it is ever written. `run` answers HELPER_CHECK the way a login shell does: the PATH /etc/profile gives the
-//  login, then the home's ~/.profile, then the first folder on it holding an executable hpx-open.
+//  outside it is ever written. `run` answers helperCheck(name) the way a login shell does: the PATH /etc/profile gives the
+//  login, then the home's ~/.profile, then the first folder on it holding an executable file of that name.
 // ---------------------------------------------------------------------------------------------------------------------
 const ROOT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' // Debian /etc/profile, root
 const USER_PATH = '/usr/local/bin:/usr/bin:/bin' // Debian /etc/profile, anyone else
@@ -82,15 +82,16 @@ function fsHost(user: string) {
     createWriteStream: (p: string, o: any = {}) => createWriteStream(map(p), { flags: o.flags, mode: o.mode }),
   }
   const run = async (command: string) => {
-    if (command !== HELPER_CHECK) throw new Error(`unexpected command ${command}`)
+    const name = /command -v (\S+) \|\|/.exec(command)?.[1] ?? ''
+    if (!name || command !== helperCheck(name)) throw new Error(`unexpected command ${command}`)
     const base = user === 'root' ? ROOT_PATH : USER_PATH
     const profile = join(home, '.profile')
     const path = existsSync(profile)
       ? spawnSync('sh', ['-c', '. "$1" >/dev/null 2>&1; printf %s "$PATH"', 'sh', profile], { env: { PATH: base, HOME: home }, encoding: 'utf8' }).stdout
       : base
     for (const dir of path.split(':')) {
-      const f = map(posix.join(dir, 'hpx-open'))
-      if (existsSync(f) && (statSync(f).mode & 0o111)) return { code: 0, output: `${dir}/hpx-open\n` }
+      const f = map(posix.join(dir, name))
+      if (existsSync(f) && (statSync(f).mode & 0o111)) return { code: 0, output: `${dir}/${name}\n` }
     }
     return { code: 0, output: 'hpx-missing\n' }
   }
@@ -101,7 +102,7 @@ function fsHost(user: string) {
 const runHelper = (file: string, home: string, args: string[]) =>
   spawnSync('setsid', ['-w', 'sh', file, ...args], { cwd: home, env: { PATH: process.env.PATH ?? '', HOME: home }, encoding: 'utf8' })
 
-test('root: hpx-open goes in /usr/local/bin, a login shell finds it, and the real helper\'s offer opens through the Deck\'s own checks', async () => {
+test('root: hpx goes in /usr/local/bin, a login shell finds it, and the real helper\'s offer opens through the Deck\'s own checks', async () => {
   const h = fsHost('root')
   // The copy an earlier version put where root's shells never look.
   mkdirSync(join(h.home, '.local/bin'), { recursive: true })
@@ -120,11 +121,14 @@ test('root: hpx-open goes in /usr/local/bin, a login shell finds it, and the rea
   const r = await call('POST', 'lxc-131', 'helper')
   assert.equal(r.statusCode, 200, r.body)
   const d = r.json().data
-  assert.equal(d.dir, '/usr/local/bin'); assert.deepEqual(d.files, ['/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get', '/usr/local/bin/hpx-edit'])
+  assert.equal(d.dir, '/usr/local/bin'); assert.deepEqual(d.files, ['/usr/local/bin/hpx', '/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get', '/usr/local/bin/hpx-edit'])
+  assert.equal(d.clash, null); assert.match(d.words, /^hpx is installed in \/usr\/local\/bin\. Try: hpx open report\.pdf$/)
   assert.equal(d.verified, true, 'reported as working only because a login shell found it')
   assert.deepEqual(d.profiles, [], 'root\'s start-up files are not touched: /usr/local/bin is already on its PATH')
   assert.deepEqual(d.removed, [join(h.home, '.local/bin/hpx-open')], 'the old copy is gone')
-  assert.equal(statSync(h.map('/usr/local/bin/hpx-open')).mode & 0o777, 0o755)
+  assert.equal(statSync(h.map('/usr/local/bin/hpx')).mode & 0o777, 0o755)
+  assert.equal(readFileSync(h.map('/usr/local/bin/hpx'), 'utf8'), HELPER_SCRIPT)
+  assert.match(readFileSync(h.map('/usr/local/bin/hpx-open'), 'utf8'), /exec "\$d\/hpx" open/, 'the older name is a tiny alias')
   assert.ok(audits.some(a => a.action === 'deck.sftp.helper_install' && a.details?.dir === '/usr/local/bin'))
   const now = (await call('GET', 'lxc-131', 'helper')).json().data
   assert.deepEqual([now.installed, now.current, now.legacy, now.version], [true, true, false, HELPER_VERSION])
@@ -132,7 +136,7 @@ test('root: hpx-open goes in /usr/local/bin, a login shell finds it, and the rea
 
   // The installed script, run as a person would: an offer file, and only a nonce on the terminal.
   writeFileSync(join(h.home, 'report.pdf'), '%PDF-1.4 test')
-  const out = runHelper(h.map('/usr/local/bin/hpx-open'), h.home, ['report.pdf'])
+  const out = runHelper(h.map('/usr/local/bin/hpx'), h.home, ['open', 'report.pdf'])
   assert.equal(out.status, 0, out.stderr)
   const osc = /\x1b\](\d+);([^\x07]*)\x07/.exec(out.stdout)
   assert.ok(osc, JSON.stringify(out.stdout)); assert.equal(osc![1], '5113')
@@ -174,7 +178,7 @@ test('another login: ~/.local/bin is put on PATH once, in ~/.profile and ~/.bash
   setSftpOpenerForTest(null)
 })
 
-test('a login shell that still does not find it: no success, the exact command instead; someone else\'s hpx-open is never replaced', async () => {
+test('a login shell that still does not find it: no success, the exact command instead; someone else\'s hpx-open is never replaced either', async () => {
   const h = fsHost('u')
   // A ~/.profile that HyperProx will not touch (a folder of that name): the PATH line cannot go in.
   mkdirSync(join(h.home, '.profile'))
@@ -195,6 +199,34 @@ test('a login shell that still does not find it: no success, the exact command i
   unlinkSync(root.map('/usr/local/bin/hpx-open')); symlinkSync('/etc/hostname', root.map('/usr/local/bin/hpx-open'))
   assert.equal((await call('POST', 'lxc-134', 'helper')).json().code, 'not_ours')
   assert.equal(readFileSync('/etc/hostname', 'utf8').includes('HyperProx'), false)
+  setSftpOpenerForTest(null)
+})
+
+test('another program called hpx is never replaced: the older names become the full helper, and the install says so once', async () => {
+  const theirs = '#!/bin/sh\necho mine\n'
+  // In the folder HyperProx would use.
+  const root = fsHost('root')
+  writeFileSync(root.map('/usr/local/bin/hpx'), theirs, { mode: 0o755 })
+  setSftpOpenerForTest(() => ({ sftp: root.sftp, home: root.home, host: '10.20.0.36:22', user: 'root', run: root.run }))
+  const d = (await call('POST', 'lxc-136', 'helper')).json().data
+  assert.equal(d.clash, '/usr/local/bin/hpx')
+  assert.deepEqual(d.files, ['/usr/local/bin/hpx-open', '/usr/local/bin/hpx-get', '/usr/local/bin/hpx-edit'])
+  assert.equal(readFileSync(root.map('/usr/local/bin/hpx'), 'utf8'), theirs, 'left alone')
+  for (const f of d.files) assert.equal(readFileSync(root.map(f), 'utf8'), HELPER_SCRIPT, 'the full helper, not an alias to their hpx')
+  assert.equal(d.verified, true, 'checked by the name the person will type')
+  assert.equal(d.words.split('Another program called hpx').length - 1, 1)
+  assert.match(d.words, /^Another program called hpx is already at \/usr\/local\/bin\/hpx, so it was left alone: on this host the commands are hpx-open, hpx-edit and hpx-get\. hpx-open is installed in \/usr\/local\/bin\. Try: hpx-open report\.pdf$/)
+  const now = (await call('GET', 'lxc-136', 'helper')).json().data
+  assert.deepEqual([now.installed, now.current], [true, true])
+  // Found by a login shell somewhere else: someone else's hpx earlier (or later) on PATH is not shadowed either.
+  const u = fsHost('u')
+  writeFileSync(u.map('/usr/local/bin/hpx'), theirs, { mode: 0o755 })
+  setSftpOpenerForTest(() => ({ sftp: u.sftp, home: u.home, host: '10.20.0.37:22', user: 'u', run: u.run }))
+  const e = (await call('POST', 'ssh-box', 'helper')).json().data
+  assert.equal(e.clash, '/usr/local/bin/hpx')
+  assert.equal(existsSync(join(u.home, '.local/bin/hpx')), false)
+  assert.ok(existsSync(join(u.home, '.local/bin/hpx-open')))
+  assert.equal(e.verified, true)
   setSftpOpenerForTest(null)
 })
 
@@ -223,9 +255,12 @@ test('the PATH line and the lookup are strict about what they accept', () => {
   assert.throws(() => withPathLine('', '/home/a b/.local/bin'))
   assert.throws(() => withPathLine('', '/home/x";rm -rf /;"'))
   assert.equal(withPathLine(`x\n${PATH_TAG}\n`, '/usr/local/bin'), null)
-  assert.equal(helperFound('/usr/local/bin/hpx-open\n'), '/usr/local/bin')
+  assert.equal(helperFound('/usr/local/bin/hpx\n'), '/usr/local/bin')
+  assert.equal(helperFound('/usr/local/bin/hpx-open\n'), null, 'hpx is looked for by its own name')
+  assert.equal(helperFound('/usr/local/bin/hpx-open\n', 'hpx-open'), '/usr/local/bin')
   assert.equal(helperFound('hpx-missing\n'), null)
-  assert.equal(helperFound('alias hpx-open=evil\n'), null)
+  assert.equal(helperFound('alias hpx=evil\n'), null)
+  assert.throws(() => helperCheck('rm -rf /'))
 })
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -245,7 +280,7 @@ test('pane ids for remote files: fixed commands with a validated number only', (
   assert.equal(filesFor({ source: 'cluster', type: 'qemu' }), true)
 })
 
-test('remote: a container\'s files come from its own sftp-server through the node, with upload, download, view, hpx-open and delete', { skip: !SFTP_SERVER && 'no sftp-server on this machine' }, async () => {
+test('remote: a container\'s files come from its own sftp-server through the node, with upload, download, view, hpx open and delete', { skip: !SFTP_SERVER && 'no sftp-server on this machine' }, async () => {
   const mod: any = await import('ssh2')
   const { Server, utils } = mod.default ?? mod
   const kp = readableKeyPair(utils)
@@ -301,10 +336,10 @@ test('remote: a container\'s files come from its own sftp-server through the nod
     const part = await call('GET', ct, `view?path=${encodeURIComponent(join(ctHome, 'notes.txt'))}&text=1`, undefined, { range: 'bytes=6-9' })
     assert.equal(part.statusCode, 206); assert.equal(part.body, 'from')
 
-    // hpx-open inside the container: the real helper, its sequence, the offer taken over the container's SFTP.
-    writeFileSync(join(ctHome, 'hpx-open'), HELPER_SCRIPT)
+    // hpx open inside the container: the real helper, its sequence, the offer taken over the container's SFTP.
+    writeFileSync(join(ctHome, 'hpx'), HELPER_SCRIPT)
     writeFileSync(join(ctHome, 'photo.png'), 'png')
-    const out = runHelper(join(ctHome, 'hpx-open'), ctHome, ['photo.png'])
+    const out = runHelper(join(ctHome, 'hpx'), ctHome, ['open', 'photo.png'])
     const nonce = parseHpxOsc(/\x1b\]5113;([^\x07]*)\x07/.exec(out.stdout)?.[1] ?? '')
     assert.ok(nonce, out.stdout + out.stderr)
     const offer = await call('POST', ct, 'offer', { nonce })

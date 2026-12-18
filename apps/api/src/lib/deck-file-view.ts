@@ -1,7 +1,7 @@
 // =============================================================================
 //  HyperProx — Deck: a file the server sends to your screen, and the in-browser viewers' server side
 //
-//  `hpx-open FILE` (installed by the Deck on a click: /usr/local/bin for root, ~/.local/bin otherwise) writes a one-time offer file that holds
+//  `hpx open FILE` (installed by the Deck on a click: /usr/local/bin for root, ~/.local/bin otherwise) writes a one-time offer file that holds
 //  the absolute path, then prints a HyperProx OSC that carries only the offer's nonce. The Deck asks this API to take
 //  the offer: the offer file must exist, be fresh and be the user's own, so text that merely contains the escape
 //  sequence (a log, `cat` of a hostile file) cannot make the Deck fetch anything. The file itself then travels over the
@@ -17,46 +17,95 @@ import { Worker } from 'node:worker_threads'
 export const OFFER_DIR = '.cache/hpx-offers'
 export const NONCE = /^[0-9a-f]{32}$/
 export const OFFER_MAX_AGE_MS = 10 * 60_000
-export const HELPER_VERSION = 3
+export const HELPER_VERSION = 5
 
-/** The names the one script is installed under. */
-export const HELPER_NAMES = ['hpx-open', 'hpx-get', 'hpx-edit'] as const
+/**
+ * The extensions the Deck's panel opens straight away from `hpx open` (apps/frontend/lib/deck/viewer.ts: every type it
+ * can show, less the risky ones, which always get a Save / Ignore card). The helper says "Choose Save or Ignore" only
+ * for a name outside this list, or for `hpx get`. A frontend test keeps the two lists the same.
+ */
+export const PANEL_EXTENSIONS = [
+  'jpg jpeg png gif webp avif bmp svg ico', 'heic heif cr2 cr3 nef arw dng orf rw2 raf pef srw', 'pdf docx xlsx xls ods csv tsv',
+  'md markdown json geojson ipynb yaml yml',
+  'bash zsh py mjs cjs ts tsx jsx go rs c h cpp hpp java kt rb php pl lua sql css scss html htm xml toml ini conf cfg service dockerfile tf hcl nginx',
+  'txt log out err gitignore editorconfig', 'mp4 m4v webm ogv mov', 'mp3 m4a aac oga ogg opus wav flac',
+].join(' ')
 
-/** The helper. One script, installed three times: `hpx-open` (open on screen), `hpx-get` (save to this computer) and `hpx-edit` (edit in the panel). */
+/** The one command. `hpx open|edit|get FILE`, `hpx help`, `hpx version`. */
+export const HELPER_COMMAND = 'hpx'
+
+/**
+ * The older names, kept so nothing that used them breaks: each is a tiny script that runs `hpx <verb>`. When the host
+ * already has another program called hpx, these are installed as the full helper instead (it reads its own name).
+ */
+export const HELPER_ALIASES = { 'hpx-open': 'open', 'hpx-get': 'get', 'hpx-edit': 'edit' } as const
+export type HelperAlias = keyof typeof HELPER_ALIASES
+
+/** Every name the Deck installs: the command, then the older names. */
+export const HELPER_NAMES = [HELPER_COMMAND, ...Object.keys(HELPER_ALIASES)] as readonly string[]
+
+/** The older name as a tiny script that runs `hpx <verb>` from the same folder (or from PATH). */
+export function aliasScript(name: HelperAlias): string {
+  const verb = HELPER_ALIASES[name]
+  return `#!/bin/sh
+# HyperProx Deck file helper v${HELPER_VERSION}: ${name} runs hpx ${verb}.
+d=$(dirname -- "$0"); [ -x "$d/hpx" ] && exec "$d/hpx" ${verb} "$@"; exec hpx ${verb} "$@"
+`
+}
+
+/**
+ * The helper, `hpx`. Installed as hpx (with the older names as aliases), or, when the host already has another hpx,
+ * as the older names themselves: run as hpx-open, hpx-get or hpx-edit it takes the verb from its own name.
+ */
 export const HELPER_SCRIPT = `#!/bin/sh
 # HyperProx Deck file helper v${HELPER_VERSION}. Installed by the Deck when you say Install (it asks once per host), or
-# from More (...) > Install hpx-open on this host. It sends no file data through the terminal: it tells the Deck which
+# from More (...) > Install hpx on this host. It sends no file data through the terminal: it tells the Deck which
 # file you mean, and the Deck fetches it over its own SFTP connection.
 set -u
-me=$(basename "$0")
-case "$me" in hpx-get) act=save ;; hpx-edit) act=edit ;; *) act=open ;; esac
+me=$(basename -- "$0")
+case "$me" in
+  hpx-open|hpx-get|hpx-edit) o=hpx-open e=hpx-edit g=hpx-get u='hpx-open|hpx-edit|hpx-get' ;;
+  *) me=hpx o='hpx open' e='hpx edit' g='hpx get' u='hpx open|edit|get' ;;
+esac
 usage() {
   cat <<EOF
-Usage: $me FILE
+Usage: $u [-v] FILE
 
-Send FILE from this server to the HyperProx Deck in your browser.
+Sends FILE from this server to the HyperProx Deck in your browser.
+It prints nothing when it works.
 
-  hpx-open FILE   show it in the panel on the right of the terminal: photos, PDFs, Word, Excel,
-                  Markdown, text and code, and video or audio your browser can play.
-                  A type the panel cannot show asks first: Save or Ignore.
-  hpx-get FILE    download it to your computer (the Deck asks first: Save or Ignore).
-  hpx-edit FILE   open a text file in the editor in the panel on the right (highlighting, line numbers, search).
-                  Ctrl/Cmd+S saves it back over the Deck's file connection: a temp file beside it, then a rename,
-                  keeping its mode, owner, line endings and character set. Text only, up to 5 MB. If the file
-                  changed on the server since you opened it, the Deck asks: Reload, Overwrite or Show diff.
+  $o FILE   show it in the panel beside the terminal: photos, PDFs, Word, Excel,
+                  Markdown, text and code, video and audio. Other types ask: Save or Ignore.
+  $e FILE   edit a text file (up to 5 MB) in the panel. It never saves by itself:
+                  only the editor's Save (Ctrl/Cmd+S) writes it back.
+  $g FILE    download it to your computer (the Deck asks first: Save or Ignore).
+  -v              also say what was sent.
+EOF
+  [ "$me" = hpx ] && echo "  hpx help        this list.      hpx version   which version this is."
+  cat <<EOF
 
-Nothing runs on your computer, and nothing is saved to it without your click. hpx-edit itself never saves:
-only the Save button in the editor writes the file.
-Works only in a HyperProx Deck terminal; in any other terminal it does nothing.
-
-Install: the Deck offers it the first time you connect to a host (Install / Not now /
-Never for this host). Later: More (...) > Install hpx-open on this host. As root it goes in
-/usr/local/bin; for other users in ~/.local/bin, with that folder added to PATH in
-~/.profile and ~/.bashrc if it is not there already.
+Nothing runs on your computer, and nothing is saved to it without your click. Works only in a
+HyperProx Deck terminal. Install or update: More (...) > Install hpx on this host.
 EOF
 }
+version() { echo "hpx ${HELPER_VERSION} (HyperProx Deck file helper)"; }
+v=0
+case "\${1:-}" in -v|--verbose) v=1; shift ;; esac
+case "$me" in
+  hpx-open) act=open ;; hpx-get) act=save ;; hpx-edit) act=edit ;;
+  *)
+    c=\${1:-help}; [ $# -gt 0 ] && shift
+    case "$c" in
+      open) act=open ;; get) act=save ;; edit) act=edit ;;
+      help|-h|--help) usage; exit 0 ;;
+      version|--version) version; exit 0 ;;
+      *) echo "hpx: no command called $c. Try: hpx help" >&2; exit 2 ;;
+    esac ;;
+esac
+case "\${1:-}" in -v|--verbose) v=1; shift ;; esac
 case "\${1:-}" in
   -h|--help) usage; exit 0 ;;
+  --version) version; exit 0 ;;
   '') usage >&2; exit 2 ;;
 esac
 f=$1
@@ -87,8 +136,17 @@ if [ -n "\${TMUX:-}" ]; then
 else
   emit '\\033]5113;hpx;v=1;n=%s\\007' "$nonce"
 fi
+# Does the panel open this name at once? The same rule as the Deck's (its extension list, less risky types).
+viewable() {
+  b=$(basename -- "$p" | tr '[:upper:]' '[:lower:]')
+  case "$b" in dockerfile|makefile|readme|license|changelog) return 0 ;; esac
+  case "\${b#?}" in *.*) e=\${b##*.} ;; *) return 1 ;; esac
+  case " ${PANEL_EXTENSIONS} " in *" $e "*) return 0 ;; esac
+  return 1
+}
 if [ "$act" = edit ]; then echo "Opened $(basename -- "$p") for editing in the HyperProx Deck." >&2
-else echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2; fi
+elif [ "$v" = 1 ]; then echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2
+elif [ "$act" = save ] || ! viewable; then echo "Choose Save or Ignore in HyperProx." >&2; fi
 `
 
 /** The first line of every version of the helper, so an old copy can be recognised (and only ours is ever replaced). */
@@ -100,7 +158,8 @@ export function helperDir(user: string, home: string): string {
 }
 
 /** The line put in ~/.profile and ~/.bashrc when the helper's folder is not on PATH: guarded, so it never adds it twice. */
-export const PATH_TAG = '# hpx-deck: hpx-open'
+// Lines written by earlier versions end '# hpx-deck: hpx-open', which still contains this tag, so none is added twice.
+export const PATH_TAG = '# hpx-deck: hpx'
 export function pathLine(dir: string): string {
   if (!/^\/[A-Za-z0-9._/-]+$/.test(dir)) throw new Error('Not a folder HyperProx puts the helper in.')
   return `case ":$PATH:" in *":${dir}:"*) ;; *) PATH="${dir}:$PATH"; export PATH ;; esac ${PATH_TAG}`
@@ -112,12 +171,15 @@ export function withPathLine(text: string, dir: string): string | null {
   return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${pathLine(dir)}\n`
 }
 
-/** Asks a login shell where hpx-open is: the same lookup the person's next shell makes. */
-export const HELPER_CHECK = `sh -lc 'command -v hpx-open || echo hpx-missing' 2>/dev/null`
+/** Asks a login shell where a command is (hpx, or hpx-open when hpx is someone else's): the lookup the person's next shell makes. */
+export function helperCheck(name: string = HELPER_COMMAND): string {
+  if (!HELPER_NAMES.includes(name)) throw new Error('Not a name HyperProx installs.')
+  return `sh -lc 'command -v ${name} || echo hpx-missing' 2>/dev/null`
+}
 
-/** The folder hpx-open was found in by HELPER_CHECK's output, or null. */
-export function helperFound(output: string): string | null {
-  const m = /^(\/\S*)\/hpx-open\s*$/m.exec(output)
+/** The folder a helperCheck(name) output found the command in, or null (not found, or an alias or function). */
+export function helperFound(output: string, name: string = HELPER_COMMAND): string | null {
+  const m = new RegExp(`^(\\/\\S*)\\/${name.replace('-', '\\-')}\\s*$`, 'm').exec(output)
   return m ? m[1] : null
 }
 

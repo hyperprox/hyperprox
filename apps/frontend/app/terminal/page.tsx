@@ -219,7 +219,7 @@ export default function TerminalPage() {
   const phone = small || (coarse && narrow)
   const [phoneFiles, setPhoneFiles] = useState<{ id: string; name: string } | null>(null)
 
-  // Files a host sends to the screen (hpx-open, or iTerm2's inline file), the viewer, and the help for it.
+  // Files a host sends to the screen (hpx open, or iTerm2's inline file), the viewer, and the help for it.
   const [offers, setOffers] = useState<PendingOffer[]>([])
   const [viewer, setViewer] = useState<{ target: ViewTarget; maxMB: number } | null>(null)
   const [sendHelp, setSendHelp] = useState(false)
@@ -235,7 +235,7 @@ export default function TerminalPage() {
   const [paneDrag, setPaneDrag] = useState<string | null>(null)
   const cwds = useRef<Record<string, string>>({})
 
-  // The file panel on the right: what hpx-open opened, with its history, and how wide the person left it.
+  // The file panel on the right: what hpx open opened, with its history, and how wide the person left it.
   const [dock, setDock] = useState<DockState | null>(null)
   // Unsaved edits in the editor: anything that would replace or close the panel asks first. Nothing is saved by asking.
   const dockDirty = useRef(false)
@@ -281,11 +281,11 @@ export default function TerminalPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allHosts, openDesktop])
 
-  // When the person last pressed Enter in each pane: an hpx-open they just typed opens with no prompt; anything else asks.
+  // When the person last pressed Enter in each pane: an hpx open they just typed opens with no prompt; anything else asks.
   const lastEnter = useRef<Record<string, number>>({})
 
   // A host asked to send a file. Ignored while broadcast is on (the sequence could come from any pane) and from a pane
-  // that is not the one being worked in; at most 3 per pane per 10 s. hpx-open's nonce is checked against the one-time
+  // that is not the one being worked in; at most 3 per pane per 10 s. hpx open's nonce is checked against the one-time
   // offer file on the host before anything is shown, so text that merely contains the sequence does nothing. A type the
   // panel shows opens in it at once; anything else is a Save / Ignore card, and nothing downloads without that click.
   const handleOffer = async (sess: Session, kind: 'hpx' | 'iterm', data: string) => {
@@ -303,14 +303,14 @@ export default function TerminalPage() {
       o = { id: Date.now() + Math.random(), hostId, hostName: sess.host.name, name: r.data.name, size: r.data.size, path: r.data.path, action: r.data.action }
     } else {
       const f = parseItermFile(data, Math.min(st.viewMaxMB ?? 50, 8) * 1024 * 1024)
-      if (f === 'too-big') { setNotice(`${sess.host.name} tried to send a file through the terminal that is over the 8 MB limit for that. Use hpx-open, or Files.`); return }
+      if (f === 'too-big') { setNotice(`${sess.host.name} tried to send a file through the terminal that is over the 8 MB limit for that. Use hpx open, or Files.`); return }
       if (!f) return
       o = { id: Date.now() + Math.random(), hostId, hostName: sess.host.name, name: f.name, size: f.bytes.length, blob: new Blob([f.bytes as BlobPart]), action: 'open' }
     }
     const d = offerDecision(o.name, o.size, st, o.action)
     const full: PendingOffer = { ...o, kind: d.kind, canOpen: d.canOpen, risky: d.risky }
     if (o.path && offerRoute(d, o.action, phone, Date.now() - (lastEnter.current[sess.key] ?? -Infinity)) === 'dock') {
-      // An hpx-edit offer only opens the editor; it never saves. A file already being edited with changes is not replaced unasked.
+      // An hpx edit offer only opens the editor; it never saves. A file already being edited with changes is not replaced unasked.
       guardDock(() => setDock(prev => pushDock(prev, { hostId, hostName: sess.host.name, path: o.path!, name: o.name, size: o.size, maxMB: st.viewMaxMB ?? 50, ...(o.action === 'edit' ? { mode: 'edit' as const } : {}) })))
       return
     }
@@ -329,7 +329,7 @@ export default function TerminalPage() {
     else if (o.path) a.href = downloadUrl(o.hostId, o.path)
     a.click()
   }
-  // Edit in the panel on the right: from Files (right-click), the viewer's Edit button, or an hpx-edit card.
+  // Edit in the panel on the right: from Files (right-click), the viewer's Edit button, or an hpx edit card.
   const editFile = (hostId: string, path: string, name: string, size: number) => {
     if (phone) return
     guardDock(() => { setViewer(null); setDock(prev => pushDock(prev, { hostId, hostName: allHosts.find(h => h.id === hostId)?.name ?? sessions.find(x => x.host.id === hostId)?.host.name ?? hostId, path, name, size, maxMB: 50, mode: 'edit' })) })
@@ -342,15 +342,15 @@ export default function TerminalPage() {
     setInstalling(true)
     try {
       const r = await fetch(`/api/terminal/sftp/${encodeURIComponent(host.id)}/helper`, { method: 'POST' }).then(x => x.json())
-      if (!r.success) return setNotice(`hpx-open could not be installed on ${host.name}: ${r.error}`)
+      if (!r.success) return setNotice(`hpx could not be installed on ${host.name}: ${r.error}`)
       setSendHelp(false); setHelperAsk(null)
       helperChecked.current[host.id] = true
       if (r.data.verified === false || r.data.command) setNotice(`${host.name}: ${r.data.words}`)
       else setToast(`${host.name}: ${r.data.words}`)
-    } catch (e) { setNotice(`hpx-open could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
+    } catch (e) { setNotice(`hpx could not be installed: ${failureText(e)}`) } finally { setInstalling(false) }
   }
 
-  // "Enable hpx-open on this host?": asked once, the first time a pane on a host connects, when the helper is missing,
+  // "Enable hpx on this host?": asked once, the first time a pane on a host connects, when the helper is missing,
   // old, or somewhere the login's shells do not look. Install / Not now (asked again tomorrow) / Never for this host.
   const [helperAsk, setHelperAsk] = useState<HelperAsk | null>(null)
   const helperChecked = useRef<Record<string, boolean>>({})
@@ -989,8 +989,8 @@ export default function TerminalPage() {
                       )}
                       {filesFor(active.host) && (
                         <button role="menuitem" onClick={() => { setLoginMenu(false); void installHelper(active.host) }} disabled={installing}
-                          title="Puts hpx-open and hpx-get where this login's shells find them: /usr/local/bin for root, ~/.local/bin (added to PATH) for anyone else. Audited."
-                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--text)' }}>{installing ? 'Installing hpx-open…' : 'Install hpx-open on this host'}</button>
+                          title="Puts hpx where this login's shells find it: /usr/local/bin for root, ~/.local/bin (added to PATH) for anyone else. Audited."
+                          className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover disabled:opacity-50" style={{ color: 'var(--text)' }}>{installing ? 'Installing hpx…' : 'Install hpx on this host'}</button>
                       )}
                       <button role="menuitem" onClick={() => { setLoginMenu(false); setSendHelp(true) }}
                         className="w-full rounded px-2.5 py-2 text-left text-[13px] hover:bg-hover" style={{ color: 'var(--text)' }}>How do I send a file to my screen?</button>
@@ -1285,7 +1285,7 @@ export default function TerminalPage() {
         </div>
       </section>
 
-      {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
+      {/* ---- File panel: what hpx open shows, beside the terminal ------------- */}
       {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
       {!phone && desktop && (
         <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}

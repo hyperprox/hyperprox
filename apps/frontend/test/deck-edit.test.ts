@@ -26,7 +26,7 @@ test('the diff view keeps 2 lines of context and elides the rest', () => {
   assert.deepEqual(out.map(x => x.t), ['…', ' ', ' ', '-', '+', ' ', ' ', '…'])
 })
 
-test('hpx-edit offers open the editor for any text file, scripts included, and go straight to the panel only when just typed', () => {
+test('hpx edit offers open the editor for any text file, scripts included, and go straight to the panel only when just typed', () => {
   const d = offerDecision('deploy.sh', 400, { viewMaxMB: 50 }, 'edit')
   assert.deepEqual([d.canOpen, d.risky], [true, false])
   assert.equal(offerDecision('deploy.sh', 400, {}, 'open').risky, true, 'viewing a script is still a warning')
