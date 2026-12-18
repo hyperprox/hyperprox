@@ -9,14 +9,17 @@ import { Fragment, useState } from 'react'
 import type { UpdatesRebootStatus } from '@hyperprox/types'
 import { FlowPipeline, styles } from '@/components/visual/kit'
 import { Badge, Btn, Chevron, ConfirmDialog, Empty, Notice, Panel, TH, THEAD_STYLE, fmtTime } from './ui'
+import { autoRebootRulesText, rollingRebootText, type Rules } from '@/lib/update-rules'
 import { awayText, rollingStages, summaryText, whenText } from '@/lib/auto-reboots'
 
 const STATUS_TONE: Record<string, 'good' | 'warn' | 'crit' | 'muted' | 'accent'> = {
   done: 'good', failed: 'crit', cancelled: 'muted', running: 'accent', paused: 'warn', planned: 'muted', 'awaiting-confirm': 'warn',
 }
 
-export function RebootsCard({ status, error, busy, jobActive, tag, onRebootNow, onRebootGuest, onMakeSafe }: {
+export function RebootsCard({ rules, status, error, busy, jobActive, tag, onRebootNow, onRebootGuest, onMakeSafe }: {
   status: UpdatesRebootStatus | null
+  /** The Update rules, so the card can say what it will do under them. */
+  rules?: Rules | null
   error: string | null
   busy: boolean
   /** Another Updates job is running: Reboot now waits. */
@@ -46,12 +49,13 @@ export function RebootsCard({ status, error, busy, jobActive, tag, onRebootNow, 
     <Panel title="Automatic reboots" tag={tag} right={
       <span className="flex flex-wrap gap-2">
         <Btn small kind="danger" onClick={() => { setAll(false); setAsking(true) }} disabled={busy || jobActive || !!live}
-             title={jobActive ? 'Another Updates job is running.' : undefined}>
+             title={jobActive ? 'Another Updates job is running.' : rollingRebootText(rules, waitingCount)}>
           Reboot now (rolling)
         </Btn>
       </span>
     }>
       <p className="text-sm" style={{ color: 'var(--text-soft)' }}>{summaryText(status)}</p>
+      {autoRebootRulesText(rules) && <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>{autoRebootRulesText(rules)} Reboot now (rolling): {rollingRebootText(rules, waitingCount)}</p>}
       {status.nextWindow && (s.nodes || s.guests || status.queued) && (
         <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
           {status.inWindow ? 'In the window now. ' : ''}Next: {whenText(status.nextWindow.start, tz)} ({tz}).
@@ -186,6 +190,7 @@ export function RebootsCard({ status, error, busy, jobActive, tag, onRebootNow, 
 
       {asking && (
         <ConfirmDialog title="Reboot now, one machine at a time?" onClose={() => setAsking(false)}>
+          <p className="text-sm" style={{ color: 'var(--text-bright)' }}>{rollingRebootText(rules, waitingCount)}</p>
           <ul className="list-disc space-y-1.5 pl-5 text-sm" style={{ color: 'var(--text-soft)' }}>
             <li>Every node must be online and the cluster must stay quorate with the node gone; Ceph must be healthy.</li>
             <li>Each node: Ceph <span className="font-mono">noout</span>, HA guests moved off (guests that cannot move restart with it), reboot, wait for it and Ceph to be clean, then everything back.</li>

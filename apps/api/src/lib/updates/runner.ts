@@ -24,7 +24,7 @@ import type { UpdatesExecutor, GuestListing, LineSink } from './executor'
 import { parseOsdOkToStop, parseCephState, parseOsdFlags, judgeRestoredState, type CephState } from './ceph-safety'
 import { prepareAptCache, type AptCacheHook } from './apt-cache'
 import { SAFETY_SKIP, osdVerdict, osdNames, monVerdict, annotatePlanSafety, withoutSafetyNote } from './ceph-checks'
-import { type PolicyLoad, type Policy, guestPolicy, nodePolicy, effectiveUpgrade } from './policy'
+import { type PolicyLoad, type Policy, guestPolicy, nodePolicy, effectiveUpgrade, anyProtectionBlock } from './policy'
 import { shortReason } from '../redact-addresses'
 import { readInventory, findSelfGuest, selfVmidOf, type InventoryOptions, type InventoryResult } from './inventory'
 import { buildPlan, detailKey, DETAIL, orderNodes } from './planner'
@@ -487,6 +487,8 @@ export class UpdatesRunner {
     const load = this.deps.loadPolicy()
     // A policy file that exists but did not load may be the one that requires a kernel pin: nothing reboots then.
     if (!load.loaded && !load.missing) throw new PolicyRequiredError(load.error)
+    const unprotected = anyProtectionBlock(load.policy)
+    if (unprotected) throw new PolicyRequiredError(unprotected)
     if (!opts.nodes.length && !opts.guests.length) throw new JobStateError('Nothing needs a reboot.')
     const status = await this.exec.clusterStatus()
     const unknown = opts.nodes.filter(n => !status.nodes.some(x => x.name === n))

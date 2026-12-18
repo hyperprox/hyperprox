@@ -14,13 +14,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseDocument, isMap, isSeq, isScalar, YAMLMap, YAMLSeq, Scalar, type Document } from 'yaml'
-import { parsePolicy, policyPath, nodePolicy, type Policy } from './policy'
+import { parsePolicy, policyPath, policyProblem, nodePolicy, type Policy } from './policy'
 
 export type PolicyOp =
   | { kind: 'guest'; vmid: number; include?: boolean; note?: string | null; updateWhileStopped?: boolean; neverStart?: boolean; docker?: 'none' | 'auto' | 'manual'; composeDirs?: string[] }
   | { kind: 'node'; node: string; upgrade?: 'upgrade' | 'dist-upgrade'; addHold?: string; removeHold?: string; requirePin?: string | null; protected?: boolean }
   | { kind: 'warnings'; accepted: string[] }
   | { kind: 'schedule'; enabled?: boolean; cron?: string; windowHours?: number }
+  | { kind: 'rules'; allowNodes?: boolean; allowGuests?: boolean; nodeUpgrade?: 'upgrade' | 'dist-upgrade'; nodeReboot?: 'auto' | 'manual'; guestReboot?: 'never' | 'if-required' | 'auto' }
 
 export class PolicyEditError extends Error {
   constructor(message: string, readonly code: 'invalid' | 'stale' | 'typed' | 'unreadable' = 'invalid') { super(message) }
@@ -131,6 +132,10 @@ function guestSection(doc: Document, vmid: number) {
 
 /** What a typed confirmation is needed for, in words, or null. */
 export function typedNeeded(before: Policy, op: PolicyOp): { word: string; why: string } | null {
+  if (op.kind === 'rules') {
+    if (op.nodeUpgrade === 'dist-upgrade' && before.nodeDefault.upgrade !== 'dist-upgrade') return { word: 'dist-upgrade', why: 'Full upgrades (dist-upgrade) can add or remove packages on every node that is not protected, including kernel packages.' }
+    return null
+  }
   if (op.kind !== 'node' || !isProtectedNode(before, op.node)) return null
   const cur = nodePolicy(before, op.node)
   if (op.removeHold && cur.requireHolds.includes(op.removeHold)) return { word: op.node, why: `Removing the hold on ${op.removeHold} lets an update move ${op.node}'s kernel packages, which can break its GPU driver.` }
@@ -162,6 +167,15 @@ function summarise(op: PolicyOp): string {
     }
     case 'warnings': return `accepted health warnings: ${op.accepted.join(', ') || 'none'}`
     case 'schedule': return 'schedule changed'
+    case 'rules': {
+      const bits: string[] = []
+      if (op.allowNodes !== undefined) bits.push(`nodes ${op.allowNodes ? 'allowed' : 'not updated'}`)
+      if (op.allowGuests !== undefined) bits.push(`guests ${op.allowGuests ? 'allowed' : 'not updated'}`)
+      if (op.nodeUpgrade) bits.push(`nodes use ${op.nodeUpgrade}`)
+      if (op.nodeReboot) bits.push(`node reboots ${op.nodeReboot === 'auto' ? 'automatic' : 'manual'}`)
+      if (op.guestReboot) bits.push(`guest reboots ${op.guestReboot}`)
+      return `update rules: ${bits.join(', ') || 'no change'}`
+    }
   }
 }
 
@@ -196,6 +210,13 @@ export function checkOp(raw: any): PolicyOp {
     if (raw.cron !== undefined && (typeof raw.cron !== 'string' || raw.cron.length > 100)) bad('cron is a five-field cron line')
     if (raw.windowHours !== undefined && (typeof raw.windowHours !== 'number' || !(raw.windowHours > 0 && raw.windowHours <= 48))) bad('windowHours is between 1 and 48')
     return { kind: 'schedule', enabled: raw.enabled, cron: raw.cron, windowHours: raw.windowHours }
+  }
+  if (raw.kind === 'rules') {
+    bool(raw.allowNodes, 'allowNodes'); bool(raw.allowGuests, 'allowGuests')
+    if (raw.nodeUpgrade !== undefined && raw.nodeUpgrade !== 'upgrade' && raw.nodeUpgrade !== 'dist-upgrade') bad('nodeUpgrade is upgrade or dist-upgrade')
+    if (raw.nodeReboot !== undefined && raw.nodeReboot !== 'auto' && raw.nodeReboot !== 'manual') bad('nodeReboot is auto or manual')
+    if (raw.guestReboot !== undefined && !['never', 'if-required', 'auto'].includes(raw.guestReboot)) bad('guestReboot is never, if-required or auto')
+    return { kind: 'rules', allowNodes: raw.allowNodes, allowGuests: raw.allowGuests, nodeUpgrade: raw.nodeUpgrade, nodeReboot: raw.nodeReboot, guestReboot: raw.guestReboot }
   }
   return bad('Unknown change.')
 }
@@ -253,6 +274,20 @@ export function applyOp(doc: Document, op: PolicyOp): void {
     setKey(ceph, 'accepted_warnings', op.accepted, doc)
     return
   }
+  if (op.kind === 'rules') {
+    if (op.allowNodes !== undefined || op.allowGuests !== undefined) {
+      const a = mapAt(doc, ['allow'], true)!
+      if (op.allowNodes !== undefined) setKey(a, 'nodes', op.allowNodes, doc)
+      if (op.allowGuests !== undefined) setKey(a, 'guests', op.allowGuests, doc)
+    }
+    if (op.nodeUpgrade !== undefined || op.nodeReboot !== undefined) {
+      const d = mapAt(doc, ['nodes', 'default'], true)!
+      if (op.nodeUpgrade !== undefined) setKey(d, 'upgrade', op.nodeUpgrade, doc)
+      if (op.nodeReboot !== undefined) setKey(d, 'reboot', op.nodeReboot, doc)
+    }
+    if (op.guestReboot !== undefined) setKey(mapAt(doc, ['guests', 'default'], true)!, 'reboot', op.guestReboot, doc)
+    return
+  }
   if (op.kind === 'schedule') {
     const s = mapAt(doc, ['schedule'], true)!
     if (op.enabled !== undefined) setKey(s, 'enabled', op.enabled, doc)
@@ -273,9 +308,41 @@ export function precheck(args: { op: PolicyOp; etag: string; typed?: string; fil
   if (need && args.typed !== need.word) throw new PolicyEditError(`${need.why} Type ${need.word} to confirm.`, 'typed')
 }
 
-// One writer at a time within this process.
+// One writer at a time within this process: the editor, first-start detection and Reset share it.
 let chain: Promise<unknown> = Promise.resolve()
 const BACKUPS_KEPT = 20
+
+/** Run `fn` with no other policy write in flight. */
+export function withPolicyWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const p = chain.then(fn, fn)
+  chain = p.catch(() => undefined)
+  return p
+}
+
+/**
+ * Back up the old text (0600, beside the file), then write the new text to a temp file and rename it into place.
+ * The file keeps the mode it had; a new file is 0644 like the other config files, whatever the umask.
+ */
+export function writePolicyText(file: string, oldText: string | null, out: string, now?: () => Date): string | null {
+  const at = (now ?? (() => new Date()))()
+  const stamp = at.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')
+  let backup: string | null = null
+  if (oldText !== null) { backup = `${file}.bak-${stamp}`; fs.writeFileSync(backup, oldText, { mode: 0o600 }) }
+  let mode = 0o644
+  try { mode = fs.statSync(file).mode & 0o777 } catch { /* a new file */ }
+  // A notification webhook address is a secret: owner and group only.
+  if (/^\s*webhook_url:\s*\S/m.test(out)) mode &= 0o640
+  const tmp = `${file}.tmp-${process.pid}`
+  const fd = fs.openSync(tmp, 'w', mode)
+  try { fs.fchmodSync(fd, mode); fs.writeFileSync(fd, out); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+  fs.renameSync(tmp, file)
+  try {
+    const dir = path.dirname(file), base = path.basename(file)
+    const olds = fs.readdirSync(dir).filter(f => f.startsWith(`${base}.bak-`)).sort()
+    for (const f of olds.slice(0, Math.max(0, olds.length - BACKUPS_KEPT))) fs.unlinkSync(path.join(dir, f))
+  } catch { /* pruning is best effort */ }
+  return backup
+}
 
 export interface EditResult { view: PolicyEditorView; before: unknown; after: unknown; summary: string; backup: string }
 
@@ -304,31 +371,89 @@ export function editPolicy(args: {
     let after: Policy
     try { after = parsePolicy(out) } catch (e: any) { throw new PolicyEditError(`That change would make the policy invalid: ${e.message}`) }
     const summary = summarise(args.op)
-    const brief = (p: Policy) => ({ exclude: p.exclude, guests: p.guests, nodes: p.nodes, acceptedWarnings: p.acceptedWarnings, schedule: p.schedule })
+    const brief = (p: Policy) => ({ allow: p.allow, nodeDefault: p.nodeDefault, guestDefault: p.guestDefault, exclude: p.exclude, guests: p.guests, nodes: p.nodes, acceptedWarnings: p.acceptedWarnings, schedule: p.schedule })
     const b = brief(before), a = brief(after)
     if (out === text) throw new PolicyEditError('Nothing to change: the policy already says that.')
     await args.audit?.({ summary, before: b, after: a })
 
     const now = (args.now ?? (() => new Date()))()
-    const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-')
-    const backup = `${file}.bak-${stamp}`
-    fs.writeFileSync(backup, text, { mode: 0o600 })
-    const tmp = `${file}.tmp-${process.pid}`
-    const fd = fs.openSync(tmp, 'w', 0o600)
-    try { fs.writeFileSync(fd, out); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
-    fs.renameSync(tmp, file)
+    const backup = writePolicyText(file, text, out, () => now)!
 
     const m = readMeta(file)
     const entry: EditMeta = { by: args.by, at: now.toISOString(), summary }
     try { fs.writeFileSync(metaPath(file), JSON.stringify({ history: [entry, ...m.history].slice(0, 50) }, null, 2), { mode: 0o600 }) } catch { /* the edit itself is done */ }
-    try {
-      const dir = path.dirname(file), base = path.basename(file)
-      const olds = fs.readdirSync(dir).filter(f => f.startsWith(`${base}.bak-`)).sort()
-      for (const f of olds.slice(0, Math.max(0, olds.length - BACKUPS_KEPT))) fs.unlinkSync(path.join(dir, f))
-    } catch { /* pruning is best effort */ }
     return { view: editorView(file), before: b, after: a, summary, backup }
   }
-  const p = chain.then(run, run)
-  chain = p.catch(() => undefined)
-  return p
+  return withPolicyWrite(run)
+}
+
+/** Record a write HyperProx made itself (Reset, detected protections) in the editor's history. */
+export function recordEdit(file: string, entry: EditMeta): void {
+  const m = readMeta(file)
+  try { fs.writeFileSync(metaPath(file), JSON.stringify({ history: [entry, ...m.history].slice(0, 50) }, null, 2), { mode: 0o600 }) } catch { /* best effort */ }
+}
+
+// --- The Update rules card ------------------------------------------------------------------------------------------
+
+export interface RulesView {
+  path: string
+  /** defaults: the safe defaults (plus node protections read from the nodes); customised; error: the file does not load. */
+  state: 'defaults' | 'customised' | 'error' | 'missing'
+  /** Present when the file loads: what the PUT /policy/editor call must send back. */
+  etag?: string
+  /** The file as it stands, for "View as file" (a notification webhook address is hidden). */
+  text: string | null
+  /** The file does not load: why, and the line when it can be found. */
+  error?: { message: string; line?: number }
+  rules?: {
+    allowNodes: boolean; allowGuests: boolean
+    nodeUpgrade: 'upgrade' | 'dist-upgrade'; nodeReboot: 'auto' | 'manual'; guestReboot: 'never' | 'if-required' | 'auto'
+    dockerPulls: boolean; scheduleEnabled: boolean
+    protectedNodes: { node: string; holds: string[]; pin?: string }[]
+  }
+  /** HyperProx is still to read the nodes' holds and pinned kernels into the rules. */
+  detectPending: boolean
+  /** Each node's last read of its holds and pin: read, or failed with the reason. */
+  protection?: { node: string; state: 'read' | 'failed'; reason?: string }[]
+  edited: EditMeta | null
+}
+
+export const hideSecrets = (text: string) => text.replace(/^(\s*webhook_url:\s*)\S.*$/gm, '$1(hidden)')
+
+type SeedLike = { detectPending?: boolean; read?: string[]; unread?: Record<string, string> } | null
+
+/** Per node: read, or why not yet. */
+function protectionRows(seed: SeedLike): NonNullable<RulesView['protection']> {
+  if (!seed) return []
+  const rows: NonNullable<RulesView['protection']> = (seed.read ?? []).map(node => ({ node, state: 'read' as const }))
+  for (const [node, reason] of Object.entries(seed.unread ?? {})) rows.push({ node, state: 'failed', reason })
+  return rows.sort((a, b) => a.node.localeCompare(b.node))
+}
+
+export function rulesView(file: string, state: (text: string) => 'defaults' | 'customised' | 'error', seedOrPending: SeedLike | boolean): RulesView {
+  const seed: SeedLike = typeof seedOrPending === 'boolean' ? { detectPending: seedOrPending } : seedOrPending
+  const detectPending = Boolean(seed?.detectPending)
+  const protection = protectionRows(seed)
+  let text: string
+  try { text = fs.readFileSync(file, 'utf8') }
+  catch (e: any) {
+    if (e?.code === 'ENOENT') return { path: file, state: 'missing', text: null, detectPending, protection, edited: null }
+    return { path: file, state: 'error', text: null, error: { message: `Cannot read the rules file: ${e?.message ?? e}` }, detectPending, protection, edited: null }
+  }
+  const edited = readMeta(file).last
+  const problem = policyProblem(text)
+  if (problem) return { path: file, state: 'error', text: hideSecrets(text), error: problem, detectPending, protection, edited }
+  const p = parsePolicy(text)
+  const protectedNodes = Object.keys(p.nodes).sort().filter(n => isProtectedNode(p, n)).map(node => {
+    const n = nodePolicy(p, node)
+    return { node, holds: n.requireHolds, ...(n.requirePin ? { pin: n.requirePin } : {}) }
+  })
+  return {
+    path: file, state: state(text), etag: sha(text), text: hideSecrets(text), detectPending, protection, edited,
+    rules: {
+      allowNodes: p.allow.nodes, allowGuests: p.allow.guests,
+      nodeUpgrade: p.nodeDefault.upgrade, nodeReboot: p.nodeDefault.reboot, guestReboot: p.guestDefault.reboot,
+      dockerPulls: p.guestDefault.docker !== 'none', scheduleEnabled: p.schedule.enabled, protectedNodes,
+    },
+  }
 }

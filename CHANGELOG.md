@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Updates work out of the box
+### Improved
+- **Updates work out of the box.** Safe update rules are created at install, pinned kernels and held packages are found and protected, and the rules are editable on the Updates page.
+  - Technical: a new install gets `config/updates.yaml` from `config/updates.defaults.yaml` (`apt-get upgrade` only, no automatic reboots, nodes one at a time, no schedule); an install without the file gets the same on next start, audited. An existing file is never overwritten. HyperProx then reads each node's apt holds and pinned kernel into the rules it wrote (`require_holds`, `require_pin`, `protected`), only ever adding protections. Updates → Advanced → Update rules edits the file in place (comments kept, backup beside it, audited), with View as file and Reset to safe defaults, which keeps every node protection.
+
 ## 2026-12-18 — HyperProx 0.11.0-beta
 ### New
 - **HyperProx 0.11.0-beta.** The entries from 16 to 18 December below are in this release, together with these.

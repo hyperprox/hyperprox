@@ -1,0 +1,11 @@
+HP_FREE 9120
+HP_KERNEL 6.8.12-9-pve
+HP_HOLDS_BEGIN
+zfsutils-linux
+HP_HOLDS_END
+HP_PIN_BEGIN
+Automatically selected kernels:
+6.8.12-9-pve
+HP_PIN_END
+HP_KPKG_BEGIN
+HP_KPKG_END

@@ -1,0 +1,14 @@
+HP_FREE 22011
+HP_KERNEL 6.8.12-9-pve
+HP_HOLDS_BEGIN
+HP_HOLDS_END
+HP_PIN_BEGIN
+Manually selected kernels:
+None.
+
+Automatically selected kernels:
+6.8.12-9-pve
+HP_PIN_END
+HP_KPKG_BEGIN
+proxmox-kernel-6.8.12-9-pve-signed install ok installed
+HP_KPKG_END

@@ -28,18 +28,24 @@ README; how releases are cut: `RELEASING.md`.
 
 ## Getting started
 
-1. Copy `config/updates.example.yaml` to `config/updates.yaml` and edit it. The file is
-   git-ignored. Its location can be changed with `UPDATES_POLICY_PATH`.
-2. Open the Updates page and run a **dry run**. It reads what is pending and builds the
-   plan; it executes nothing, not even `apt update`.
-3. Do a real run with the schedule still off, on a day you are watching.
-4. Only then set `schedule.enabled: true`.
+1. Nothing to write by hand. A new install gets `config/updates.yaml` with the safe defaults
+   (`config/updates.defaults.yaml`): nodes get `apt-get upgrade` only, never full or dist-upgrade,
+   and are never rebooted on their own; nodes are updated one at a time; guests are updated and
+   never rebooted; no schedule. An install that has no file gets the same on its next start, with
+   an audit entry. An existing file is never overwritten. The file is git-ignored; its location
+   can be changed with `UPDATES_POLICY_PATH`.
+2. Once HyperProx can reach the nodes it reads each node's apt holds and pinned kernel and writes
+   them into the rules as that node's protections (`require_holds`, `require_pin`, `protected`).
+   It only ever adds protections.
+3. Change the rules on the Updates page, under **Advanced → Update rules**: toggles for what may be
+   updated, the upgrade kind and reboots, saved to the file (comments kept, backup beside it,
+   audited). **View as file** shows the YAML; **Reset to safe defaults** writes the defaults back,
+   keeping every node protection. A file with an error is shown with the line that is wrong.
+4. Open the Updates page and run a **dry run** before the first real run, on a day you are watching.
+   Only then turn the schedule on.
 
-Without a policy file the page still shows what is pending and dry runs work, but a real
-run is refused. This is deliberate: the built-in defaults are the **safe** ones —
-nodes get `apt-get upgrade` and are never rebooted, guests are never rebooted, and no
-Docker image is pulled. (The design's example file uses `dist-upgrade` and
-`reboot: auto` for nodes; you get those only by writing them into your policy.)
+If the rules file cannot be read or has an error, a real run is refused (the page says why and
+offers the reset) and the built-in safe defaults are used for dry runs.
 
 ## What a run does
 
