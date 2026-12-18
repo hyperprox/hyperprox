@@ -11,14 +11,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerGate } from '../src/lib/gate'
 import { authRoutes } from '../src/routes/auth'
-import { terminalSftpRoutes, SEARCHES_PER_MINUTE, resetSearchLimiterForTest } from '../src/routes/terminal-sftp'
+import { terminalSftpRoutes, SEARCHES_PER_MINUTE, resetSearchLimiterForTest, uploadCap, setMaxUploadForTest } from '../src/routes/terminal-sftp'
+import { Readable, Writable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { setBroker } from '../src/lib/vault/broker'
 import { lock, isUnlocked } from '../src/lib/vault/state'
 import { setCredentialTable } from '../src/lib/credentials'
 import { setAuditSink } from '../src/lib/audit'
 import { setSftpOpenerForTest, closeAllSftp } from '../src/lib/sftp-session'
 import { requiredRole } from '../src/lib/roles'
-import { findArgs, findCommand, parseSearch, namePattern, nameRegExp, recordSplitter, searchWithFind, shq, type ExecChannel } from '../src/lib/deck-file-search'
+import { findArgs, findCommand, parseSearch, namePattern, nameRegExp, recordSplitter, searchWithFind, shq, NO_TIMEOUT_MARK, type ExecChannel } from '../src/lib/deck-file-search'
+import { SftpRefusal } from '../src/lib/sftp-session'
 import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
 
@@ -48,10 +51,10 @@ before(async () => {
 after(async () => { resetSearchLimiterForTest(); setSftpOpenerForTest(null); closeAllSftp(); setAuditSink(null); rmSync(top, { recursive: true, force: true }); if (isUnlocked()) await lock('manual'); await app.close() })
 
 /** The command run here by sh, as the host would run it, its output on a channel shaped like ssh2's. */
-function localExec(log: string[] = []) {
+function localExec(log: string[] = [], env?: NodeJS.ProcessEnv) {
   return async (command: string): Promise<ExecChannel> => {
     log.push(command)
-    const p = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const p = spawn('/bin/sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) })
     const ch = new EventEmitter() as any
     ch.stderr = p.stderr
     p.stdout.on('data', d => ch.emit('data', d))
@@ -224,4 +227,46 @@ test('search is for operators, refuses a file as the start, and is rate-limited 
   let limited = false
   for (let i = 0; i < SEARCHES_PER_MINUTE + 2 && !limited; i++) limited = (await search('ssh-box', { path: root, name: 'zzz' })).r.statusCode === 429
   assert.ok(limited)
+})
+
+test('a host without timeout: a text search is refused in words (it could not be stopped there); a name search still runs', { skip: !GNU_FIND && 'needs GNU find' }, async () => {
+  assert.match(findCommand(parseSearch({ name: '', text: 'x' }, '/srv')), new RegExp(NO_TIMEOUT_MARK))
+  assert.doesNotMatch(findCommand(parseSearch({ name: 'x' }, '/srv')), new RegExp(NO_TIMEOUT_MARK))
+  // A PATH with sh, find and grep, but no timeout.
+  const bin = mkdtempSync(join(top, 'bin-'))
+  const real = (n: string) => spawnSync('/bin/sh', ['-c', `command -v ${n}`], { encoding: 'utf8' }).stdout.trim()
+  for (const n of ['sh', 'find', 'grep']) writeFileSync(join(bin, n), `#!/bin/sh\nexec ${real(n)} "$@"\n`, { mode: 0o755 })
+  const env = { PATH: bin }
+  const root = tree()
+  const got: string[] = []
+  await assert.rejects(
+    searchWithFind(localExec([], env), parseSearch({ name: '', text: 'secret' }, root), { onHit: h => got.push(h.path) }),
+    (e: any) => e instanceof SftpRefusal && e.code === 'no_timeout' && /no timeout command/.test(e.message),
+  )
+  assert.deepEqual(got, [], 'nothing was searched')
+  const byName = await searchWithFind(localExec([], env), parseSearch({ name: '*.mkv' }, root), { onHit: h => got.push(h.path) })
+  assert.equal(byName.count, 2)
+})
+
+test('uploads are counted as they stream and stopped past the cap, whatever the request claimed', async () => {
+  const written: Buffer[] = []
+  const sink = () => new Writable({ write(c, _e, cb) { written.push(c); cb() } })
+  let seen = 0
+  await pipeline(Readable.from([Buffer.alloc(4), Buffer.alloc(6)]), uploadCap(10, n => { seen = n }), sink())
+  assert.equal(seen, 10)
+  written.length = 0
+  await assert.rejects(
+    pipeline(Readable.from([Buffer.alloc(6), Buffer.alloc(6), Buffer.alloc(6)]), uploadCap(10), sink()),
+    (e: any) => e instanceof SftpRefusal && e.status === 413,
+  )
+  assert.equal(Buffer.concat(written).length, 6, 'nothing past the cap reached the host')
+  // A declared size over the cap is refused before any connection is made.
+  setMaxUploadForTest(10)
+  let opened = 0
+  setSftpOpenerForTest(() => { opened++; return { sftp: fsSftp() as any, home: top, host: '192.0.2.9:22' } })
+  try {
+    const r = await app.inject({ method: 'POST', url: '/api/terminal/sftp/ssh-box/upload?name=big.bin', headers: { cookie, 'content-type': 'application/octet-stream' }, payload: Buffer.alloc(100) })
+    assert.equal(r.statusCode, 413, r.body)
+    assert.equal(opened, 0)
+  } finally { setMaxUploadForTest() }
 })

@@ -11,7 +11,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { posix } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Transform } from 'node:stream'
 import { validateHeaderValue } from 'node:http'
 import { actorOf, auditBy } from '../lib/http/request-actor'
 import { auditCredentialUse, auditOrThrow } from '../lib/audit'
@@ -31,7 +31,26 @@ import { sftpReadStream, sftpWriteStream } from '../lib/sftp-transfer'
 import { parseSearch, searchWithFind, searchWithSftp, NoShell, type SearchHit, type SearchEnd } from '../lib/deck-file-search'
 import { MissLimiter } from '../lib/plex-art'
 
-const MAX_UPLOAD = 8 * 1024 ** 3
+export const MAX_UPLOAD = 8 * 1024 ** 3
+let maxUpload = MAX_UPLOAD
+/** Test hook: a smaller upload cap. No argument puts the real one back. */
+export function setMaxUploadForTest(bytes?: number): void { maxUpload = bytes ?? MAX_UPLOAD }
+
+/**
+ * Counts the bytes of an upload as they pass and fails the stream past `max`. The body is a raw stream (no parser
+ * reads it), so Fastify's bodyLimit never sees it: this is the cap, whatever Content-Length said.
+ */
+export function uploadCap(max: number, onBytes: (n: number) => void = () => {}): Transform {
+  let bytes = 0
+  return new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      bytes += chunk.length
+      onBytes(bytes)
+      if (bytes > max) return done(new SftpRefusal(`The file is larger than HyperProx accepts (${Math.round(max / 1024 ** 2)} MiB at most).`, 413, 'too_large'))
+      done(null, chunk)
+    },
+  })
+}
 // A photo converted on this server (HEIC, camera RAW) is read whole into memory: capped, and at most two at a time
 // across the whole API; a third gets 429 and the browser tries again shortly.
 const MAX_PREVIEW = 64 * 1024 ** 2
@@ -177,6 +196,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       let target = ''
       try {
         if (!req.body || typeof (req.body as any).pipe !== 'function') throw new SftpRefusal('Send the file as the request body.')
+        const declared = Number(req.headers['content-length'])
+        if (Number.isFinite(declared) && declared > maxUpload) throw new SftpRefusal(`The file is larger than HyperProx accepts (${Math.round(maxUpload / 1024 ** 2)} MiB at most).`, 413, 'too_large')
         const s = await sftpFor(who(req), req.params.id)
         const dir = cleanPath(req.query.dir, s.home)
         target = posix.join(dir, cleanName(req.query.name))
@@ -189,9 +210,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
         const part = `${target}.hpx-${suffix}.part`
         let bytes = 0
         const body = req.body as NodeJS.ReadableStream
-        body.on('data', (c: Buffer) => { bytes += c.length })
         try {
-          await pipeline(body, sftpWriteStream(s.sftp, part, { flags: 'wx', mode: 0o644 }))
+          await pipeline(body, uploadCap(maxUpload, n => { bytes = n }), sftpWriteStream(s.sftp, part, { flags: 'wx', mode: 0o644 }))
           if (exists) await replaceFile(s.sftp, part, target, suffix)
           else await renamePath(s.sftp, part, target)
         } catch (e) {

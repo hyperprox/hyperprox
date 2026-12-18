@@ -105,10 +105,19 @@ export function findArgs(q: SearchQuery): string[] {
   return a
 }
 
-/** The whole command for `sh -c`: time-capped on the host when it has `timeout`. */
+/** What the host prints (on stderr, exit NO_TIMEOUT_EXIT) when a text search is refused for want of `timeout`. */
+export const NO_TIMEOUT_MARK = 'hpx-no-timeout'
+export const NO_TIMEOUT_EXIT = 3
+
+/**
+ * The whole command for `sh -c`: time-capped on the host when it has `timeout`. A name search without it still runs
+ * (find alone ends on its own, and closing the channel stops it); a text search does not: grep over every file can
+ * run on for a very long time after this side gave up, so it is refused there.
+ */
 export function findCommand(q: SearchQuery, seconds = SEARCH_MAX_SECONDS): string {
   const find = findArgs(q).map(shq).join(' ')
-  const script = `if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 ${seconds} ${find}; else exec ${find}; fi`
+  const without = q.text !== undefined ? `echo ${NO_TIMEOUT_MARK} >&2; exit ${NO_TIMEOUT_EXIT}` : `exec ${find}`
+  const script = `if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 ${seconds} ${find}; else ${without}; fi`
   return `sh -c ${shq(script)}`
 }
 
@@ -176,6 +185,10 @@ export async function searchWithFind(exec: Exec, q: SearchQuery, o: RunOpts): Pr
       clearTimeout(timer)
       o.signal?.removeEventListener('abort', onAbort)
       if (code === 124 || code === 137) timedOut = true
+      if (code === NO_TIMEOUT_EXIT && err.includes(NO_TIMEOUT_MARK)) {
+        reject(new SftpRefusal('This host has no timeout command, so HyperProx will not look inside files there (the search could not be stopped on time). Search by name instead.', 400, 'no_timeout'))
+        return
+      }
       const end: SearchEnd = { count, truncated, timedOut, stopped, via: 'find' }
       // No find, or one without -printf (BusyBox): the caller walks it through SFTP instead, when nothing came back yet.
       if (!count && !stopped && !timedOut && (code === 127 || /unrecognized|unknown predicate|invalid predicate|applet not found/i.test(err))) {
