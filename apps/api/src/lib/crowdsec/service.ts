@@ -102,6 +102,10 @@ export interface Overview {
   scenarios: CountView[]
   /** One entry per site that reports into this CrowdSec (a machine), plus the site HyperProx is connected to. */
   sites: SiteView[]
+  /** The same sites merged per website (domain): what the page draws. A website seen by the proxy and by its own agent is one entry. */
+  domains: DomainView[]
+  /** Website names seen but not listed in `domains` (past the per-machine or the page limit). */
+  domainsMore: number
   /** Attacks per hour for the last 24 hours, oldest first. */
   hourly: number[]
   problems: Array<{ id: string; severity: 'bad' | 'warn'; title: string }>
@@ -241,6 +245,85 @@ export function deriveSites(i: { week: any[]; /** The bounded last-24-hours read
   return views.sort((a, b) => Number(b.local) - Number(a.local) || b.attacks24h - a.attacks24h || a.name.localeCompare(b.name))
 }
 
+// ── Websites, merged ─────────────────────────────────────────────────────────
+// A reverse proxy reports every website behind it; a website may also run its own agent. Both see the same domain, so
+// the page works per domain: one entry each, with the layers (proxy, own guard) that cover it. A machine counts as the
+// proxy when it reports two or more websites it was not told it owns, or when its name or method says "proxy".
+/** One machine's view of a domain. `host` is the bucket in that machine's per-website numbers ('' = alerts with no website);
+ *  `hosts` is every bucket of that machine counted here (an own agent's alerts with no website add to its site's name). */
+export interface DomainLayer { kind: 'proxy' | 'own'; machine: string; host: string; hosts: string[]; attacks24h: number; bans: number }
+export interface DomainView {
+  /** Stable and unique per entry: two proxies' "unknown host" entries, or two unnamed sites, share a name but not an id. */
+  id: string
+  /** The website, or the name of the site when no website name is known. Never a machine id. */
+  domain: string
+  /** False for the catch-all entries ("unknown host", "Unnamed site"): alerts that name no website. They are not a site. */
+  named: boolean
+  /** Larger of the layers' counts, not their sum: the proxy and the own agent often flag the same visitor. */
+  attacks24h: number; bans: number; top: CountView | null; lastAttack: string | null; countries: CountView[]
+  layers: DomainLayer[]
+}
+export const MAX_DOMAINS = 200
+/** The name an own agent's alerts go under when none carries a website and nothing names the site. */
+export const UNNAMED_SITE = 'Unnamed site'
+const PROXY_WORDS = /proxy|npm|traefik|caddy|haproxy/i
+export function isProxyMachine(s: SiteView): boolean {
+  const own = new Set(s.labelHosts)
+  const unowned = s.hosts.filter(h => h.host && !own.has(h.host)).length + s.hostsMore
+  return unowned >= 2 || (unowned >= 1 && PROXY_WORDS.test(`${s.name} ${s.method ?? ''}`))
+}
+/** Every domain, busiest first, plus how many website names are not listed: a machine reports at most MAX_HOSTS_SHOWN
+ *  websites (the rest only as a count) and the page lists at most MAX_DOMAINS. */
+export function domainsOverview(sites: SiteView[]): { domains: DomainView[]; more: number } {
+  type Row = { machine: string; kind: DomainLayer['kind']; host: string; attacks24h: number; bans: number; row: HostView | null }
+  const acc = new Map<string, { domain: string; named: boolean; rows: Row[] }>()
+  const add = (key: string, domain: string, r: Row, named = true) => {
+    const e = acc.get(key) ?? { domain, named, rows: [] }
+    e.rows.push(r); acc.set(key, e)
+  }
+  for (const s of sites) {
+    const proxy = isProxyMachine(s)
+    const fallback = s.labelHosts[0] ?? (s.named ? s.name : UNNAMED_SITE)
+    const fallbackNamed = s.labelHosts.length > 0 || s.named
+    const seen = new Set<string>()
+    for (const h of s.hosts) {
+      const domain = h.host || (proxy ? UNKNOWN_HOST : fallback)
+      // A proxy's alerts with no website stay that proxy's own entry: two proxies' unknowns are not one website.
+      const key = h.host ? domain.toLowerCase() : proxy ? `u:${s.machine}` : s.labelHosts[0] ? fallback.toLowerCase() : `m:${s.machine}`
+      seen.add(domain)
+      add(key, domain, { machine: s.machine, kind: proxy ? 'proxy' : 'own', host: h.host, attacks24h: h.attacks24h, bans: h.bans, row: h }, !!h.host || (!proxy && fallbackNamed))
+    }
+    if (proxy) continue
+    // An own agent also covers the websites it was told about and the site itself, even with nothing to report.
+    const quietNames = s.labelHosts.length ? s.labelHosts : s.hosts.length ? [] : [fallback]
+    for (const d of quietNames) if (!seen.has(d)) add(s.labelHosts.length ? d.toLowerCase() : `m:${s.machine}`, d, { machine: s.machine, kind: 'own', host: d, attacks24h: 0, bans: 0, row: null }, fallbackNamed)
+  }
+  const all = [...acc].map(([id, e]): DomainView => {
+    // First each machine's rows add up (its website rows and its no-website rows for the same site), then the larger
+    // machine wins: the proxy and the own agent see the same visitors, so their counts are never summed.
+    const per = new Map<string, DomainLayer & { best: HostView | null }>()
+    for (const r of e.rows) {
+      const l = per.get(r.machine) ?? { kind: r.kind, machine: r.machine, host: r.host, hosts: [], attacks24h: 0, bans: 0, best: null }
+      if (!l.hosts.includes(r.host)) l.hosts.push(r.host)
+      l.attacks24h += r.attacks24h; l.bans += r.bans
+      if (r.row && (!l.best || r.row.attacks24h > l.best.attacks24h)) l.best = r.row
+      per.set(r.machine, l)
+    }
+    const layers = [...per.values()]
+    const lead = [...layers].sort((a, b) => b.attacks24h - a.attacks24h)[0]
+    const last = e.rows.map(r => r.row?.lastAttack).filter((x): x is string => !!x).sort().pop() ?? null
+    return {
+      id, domain: e.domain, named: e.named, attacks24h: Math.max(...layers.map(l => l.attacks24h)), bans: Math.max(...layers.map(l => l.bans)),
+      top: lead.best?.top ?? null, lastAttack: last, countries: lead.best?.countries ?? [],
+      layers: layers.map(({ best: _best, ...l }) => l).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'proxy' ? -1 : 1)),
+    }
+  })
+  all.sort((a, b) => b.attacks24h - a.attacks24h || a.domain.localeCompare(b.domain) || a.id.localeCompare(b.id))
+  const unlisted = sites.reduce((n, s) => n + s.hostsMore, 0)
+  return { domains: all.slice(0, MAX_DOMAINS), more: unlisted + Math.max(0, all.length - MAX_DOMAINS) }
+}
+export const deriveDomains = (sites: SiteView[]): DomainView[] => domainsOverview(sites).domains
+
 const ipOf = (a: any): string => String(a?.source?.ip ?? a?.source?.value ?? '')
 const cleanIp = (v: unknown) => { const s = String(v ?? '').trim(); return isIP(s) ? s : '' }
 
@@ -310,6 +393,8 @@ export async function readOverview(c: LapiClient, opts: { allowlist: boolean; no
   if (blocklist === null) problems.push({ id: 'blocklist', severity: 'warn', title: 'The community blocklist could not be read.' })
   else if (blocklist === 0) problems.push({ id: 'blocklist-empty', severity: 'warn', title: 'The community blocklist is empty. CrowdSec may not be enrolled in it.' })
 
+  const sites = deriveSites({ week: Array.isArray(weekRaw) ? weekRaw : alerts, recent: alerts, blocks, now, labels: parseSiteLabels(opts.sites), localGuest: opts.localGuest })
+  const merged = domainsOverview(sites)
   return {
     generatedAt: new Date(now).toISOString(),
     state: lastQuarter >= 5 ? 'attack' : lastQuarter >= 1 ? 'probing' : 'calm',
@@ -317,7 +402,7 @@ export async function readOverview(c: LapiClient, opts: { allowlist: boolean; no
     feed, blocks: blocks.slice(0, 100),
     countries: tally(a => a.country, a => a.countryName),
     scenarios: tally(a => a.scenario, a => a.label),
-    sites: deriveSites({ week: Array.isArray(weekRaw) ? weekRaw : alerts, recent: alerts, blocks, now, labels: parseSiteLabels(opts.sites), localGuest: opts.localGuest }),
+    sites, domains: merged.domains, domainsMore: merged.more,
     hourly, problems, actions: { allowlist: opts.allowlist },
   }
 }

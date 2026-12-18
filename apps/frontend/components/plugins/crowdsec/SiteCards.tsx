@@ -1,122 +1,86 @@
 'use client'
 
 // =============================================================================
-//  HyperProx — the CrowdSec page: one card per protected site
+//  HyperProx — the CrowdSec page: the protection picture
 //
-//  A site is a machine that reports to this CrowdSec. Each card says what it is called, whether it is protected (a
-//  blocking method is set), watched only, or quiet (no attacks in 7 days: that is good news, not an outage), and how
-//  many attacks and bans it has. Clicking a card narrows the attack feed to that site. An admin can name a site and say
-//  what protects it; the change asks first and is audited by the server.
+//  Internet -> the proxy (one CrowdSec gate) -> the websites behind it. Each website is ONE tile, merged from every layer
+//  that covers it (the proxy, and its own agent when it has one). A tile's tint says how hot it ran in the last 24 hours;
+//  quiet sites fold into "+N quiet sites". A tile opens a drawer with that site's attacks, Show attacks / Edit, and the
+//  technical details. Nothing technical is on the face: no machine ids, no containers. A change asks first and is audited
+//  by the server (the form saves through /api/plugins/crowdsec/sites).
 // =============================================================================
 
 import { useState } from 'react'
-import { apiJson } from '@/lib/api'
 import s from './crowdsec.module.css'
-import { SITE_WORD, ago, compact, hostsText, siteNote, type Site } from './logic'
+import { DomainName, SiteDrawer, LayerBadges } from './SiteDrawer'
+import { ago, compact, heatLevel, heatOf, moreNamesText, realSites, type Domain, type Overview } from './logic'
 
-const API = '/api/plugins/crowdsec'
-
-function NameForm({ site, onDone }: { site: Site; onDone: (saved: boolean) => void }) {
-  const [name, setName] = useState(site.named ? site.name : '')
-  const [guest, setGuest] = useState(site.guest ?? '')
-  const [method, setMethod] = useState(site.method ?? '')
-  const [hosts, setHosts] = useState(hostsText(site.labelHosts ?? []))
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const id = `cs-site-${site.machine}`
-  const save = async () => {
-    setBusy(true); setErr(null)
-    const r = await apiJson(`${API}/sites`, 'POST', { machine: site.machine, name: name.trim(), guest: guest.trim(), method: method.trim(), hosts: hosts.trim() })
-    setBusy(false)
-    if (r.ok) onDone(true); else if (r.error) setErr(r.error)
-  }
+function Tile({ d, max, now, byMachine, onOpen, picked }: { d: Domain; max: number; now: number; byMachine: Map<string, Overview['sites'][number]>; onOpen: () => void; picked: boolean }) {
+  const heat = heatOf(d.attacks24h, max)
   return (
-    <div className={s.form}>
-      <label className={s.lbl} htmlFor={`${id}-n`}>Site name</label>
-      <input id={`${id}-n`} className={s.input} value={name} maxLength={60} placeholder="Site A" onChange={e => setName(e.target.value)} />
-      <label className={s.lbl} htmlFor={`${id}-g`}>Container (node:id, optional)</label>
-      <input id={`${id}-g`} className={s.input} value={guest} maxLength={60} placeholder="node1:101" onChange={e => setGuest(e.target.value.trim())} />
-      <label className={s.lbl} htmlFor={`${id}-m`}>Protected by (optional)</label>
-      <input id={`${id}-m`} className={s.input} value={method} maxLength={80} placeholder="nginx bouncer" onChange={e => setMethod(e.target.value)} />
-      <label className={s.lbl} htmlFor={`${id}-h`}>Website names (optional, comma separated)</label>
-      <input id={`${id}-h`} className={s.input} value={hosts} maxLength={400} placeholder="www.example.com, example.com" onChange={e => setHosts(e.target.value)} />
-      <div className={s.fr}>
-        <button type="button" className={`${s.btn} ${s.fill}`} disabled={busy || !name.trim()} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" className={s.btn} disabled={busy} onClick={() => onDone(false)}>Cancel</button>
-      </div>
-      {err && <p role="status" style={{ margin: 0, fontSize: 13, color: 'var(--warn-2)' }}>{err}</p>}
-    </div>
+    <li>
+      <button type="button" className={`${s.tile} ${picked ? s.picked : ''}`} data-heat={heatLevel(heat)} style={{ ['--heat' as string]: heat }} aria-haspopup="dialog"
+        aria-label={`${d.domain}: ${d.attacks24h} attacks in 24 hours. Open details.`} onClick={onOpen}>
+        <b className={s.tName} title={d.domain}><DomainName name={d.domain} /></b>
+        <LayerBadges d={d} byMachine={byMachine} />
+        <span className={s.tNum}><strong>{compact(d.attacks24h)}</strong><em>attacks · 24 h</em></span>
+        <span className={s.tLine}>{compact(d.bans)} ban{d.bans === 1 ? '' : 's'}{d.top ? ` · ${d.top.label}` : ''}</span>
+        <span className={s.tLast}>{d.lastAttack ? `Last attack ${ago(d.lastAttack, now)}` : 'No attacks in 24 h'}</span>
+        <span className={s.heatBar} aria-hidden="true"><i style={{ width: `${Math.round(heat * 100)}%` }} /></span>
+      </button>
+    </li>
   )
 }
 
-/** The websites behind a reverse proxy: one row each, busiest first; quiet ones are folded away. Clicking a row narrows the attack feed. */
-function HostList({ site, now, hostFilter, onHost }: { site: Site; now: number; hostFilter: string | null; onHost: (h: string | null) => void }) {
+export function SiteCards({ o, now, admin, filter, onFilter, onSaved }: { o: Overview; now: number; admin: boolean; filter: string | null; onFilter: (domain: string | null) => void; onSaved: () => void }) {
+  const [open, setOpen] = useState<string | null>(null)
   const [quiet, setQuiet] = useState(false)
-  const busy = site.hosts.filter(h => h.attacks24h > 0)
-  const idle = site.hosts.filter(h => h.attacks24h === 0)
-  const row = (h: Site['hosts'][number]) => {
-    const on = hostFilter === h.host
-    return (
-      <li key={h.host || '(none)'}>
-        <button type="button" className={`${s.hostRow} ${on ? s.picked : ''}`} aria-pressed={on} onClick={() => onHost(on ? null : h.host)}>
-          <b title={h.name}>{h.name}</b>
-          <span>{compact(h.attacks24h)} attacks · {compact(h.bans)} bans</span>
-          <span>{h.top ? `${h.top.label} (${h.top.count})` : 'no attacks'}{h.lastAttack ? ` · ${ago(h.lastAttack, now)}` : ''}</span>
-        </button>
-      </li>
-    )
-  }
-  return (
-    <div className={s.hosts}>
-      <h4 className={s.lbl}>Sites behind the proxy</h4>
-      {busy.length === 0 && <p className={s.siteLine}>No attacks on any site behind it in the last 24 hours.</p>}
-      <ul className={s.hostList}>{busy.map(row)}</ul>
-      {idle.length > 0 && <button type="button" className={`${s.btn} ${s.sm}`} aria-expanded={quiet} onClick={() => setQuiet(v => !v)}>{quiet ? 'Hide quiet sites' : `Show quiet sites (${idle.length})`}</button>}
-      {quiet && <ul className={s.hostList}>{idle.map(row)}</ul>}
-      {site.hostsMore > 0 && <p className={s.siteLine}>{site.hostsMore} more sites with fewer attacks are not listed.</p>}
-    </div>
-  )
-}
-
-export function SiteCards({ sites, now, admin, filter, onFilter, hostFilter, onHostFilter, onSaved }: { sites: Site[]; now: number; admin: boolean; filter: string | null; onFilter: (m: string | null) => void; hostFilter: string | null; onHostFilter: (h: string | null) => void; onSaved: () => void }) {
-  const [editing, setEditing] = useState<string | null>(null)
-  if (sites.length === 0) return null
+  const { domains, sites } = o
+  if (domains.length === 0) return null
+  const byMachine = new Map(sites.map(x => [x.machine, x]))
+  const busy = domains.filter(d => d.attacks24h > 0)
+  const idle = domains.filter(d => d.attacks24h === 0)
+  const max = Math.max(1, ...domains.map(d => d.attacks24h))
+  const hasProxy = domains.some(d => d.layers.some(l => l.kind === 'proxy'))
+  const drawn = domains.find(d => d.id === open) ?? null
+  const moreNames = moreNamesText(o.domainsMore)
+  const named = realSites(domains).length
   return (
     <section aria-label="Protected sites" className={s.sitesBox}>
       <div className={s.hd}>
         <h2 className={s.h2}>Protected sites</h2>
-        <span className={s.lbl}>{sites.length} site{sites.length === 1 ? '' : 's'} reporting{filter ? ' · feed narrowed' : ''}</span>
-        {filter && <button type="button" className={`${s.btn} ${s.sm}`} onClick={() => { onHostFilter(null); onFilter(null) }}>Show all sites</button>}
+        <span className={s.lbl}>{named} site{named === 1 ? '' : 's'}{hasProxy ? ' behind the proxy' : ''}{filter ? ' · feed narrowed' : ''}</span>
+        {filter && <button type="button" className={`${s.btn} ${s.sm}`} onClick={() => onFilter(null)}>Show all sites</button>}
       </div>
-      <ul className={s.sites}>
-        {sites.map(x => {
-          const on = filter === x.machine
-          const top = x.scenarios[0]
-          return (
-            <li key={x.machine} className={`${s.panel} ${s.site} ${on ? s.picked : ''}`} data-status={x.status}>
-              <div className={s.siteTop}>
-                <h3 className={s.siteName} title={x.name}>{x.name}</h3>
-                <span className={`${s.badge} ${x.status === 'protected' ? s.good : x.status === 'watching' ? s.warn : s.quietChip}`}>{SITE_WORD[x.status]}</span>
-              </div>
-              <p className={s.siteSub} title={x.machine}>{x.local ? 'Connected site' : x.named ? 'Reports to this CrowdSec' : 'Unnamed machine'} · {x.machine}{x.guest ? ` · ${x.guest}` : ''}</p>
-              <div className={s.siteNums}>
-                <div><b>{compact(x.attacks24h)}</b><span className={s.lbl}>attacks 24 h</span></div>
-                <div><b>{compact(x.wouldBan > 0 && x.bans === 0 ? x.wouldBan : x.bans)}</b><span className={s.lbl}>{x.wouldBan > 0 && x.bans === 0 ? 'would have banned' : 'banned now'}</span></div>
-              </div>
-              <p className={s.siteLine}>{top ? <>Top attack: <b>{top.label}</b> ({top.count})</> : 'No attacks in the last 24 hours.'}</p>
-              <p className={s.siteLine}>{siteNote(x)}{x.lastSeen ? ` Last attack ${ago(x.lastSeen, now)}.` : ''}</p>
-              {x.seenAtProxy !== null && <p className={s.siteLine}>Seen at the proxy: <b>{compact(x.seenAtProxy)}</b> attack{x.seenAtProxy === 1 ? '' : 's'}</p>}
-              {x.hosts.some(h => h.host) && <HostList site={x} now={now} hostFilter={on ? hostFilter : null} onHost={h => { onFilter(h === null ? null : x.machine); onHostFilter(h) }} />}
-              {editing === x.machine
-                ? <NameForm site={x} onDone={saved => { setEditing(null); if (saved) onSaved() }} />
-                : <div className={s.fr}>
-                    <button type="button" className={`${s.btn} ${s.sm}`} aria-pressed={on} onClick={() => { onHostFilter(null); onFilter(on ? null : x.machine) }}>{on ? 'Showing its attacks' : 'Show its attacks'}</button>
-                    {admin && x.machine !== 'local' && <button type="button" className={`${s.btn} ${s.sm} ${x.named ? '' : s.fill}`} onClick={() => setEditing(x.machine)}>{x.named ? 'Edit' : 'Name this site'}</button>}
-                  </div>}
-            </li>
-          )
-        })}
-      </ul>
+      <div className={`${s.panel} ${s.map}`}>
+        <div className={s.top2}>
+          <div className={`${s.node} ${s.origin}`}>
+            <svg viewBox="0 0 48 48" width="30" height="30" aria-hidden="true"><circle cx="24" cy="24" r="17" fill="none" stroke="currentColor" strokeWidth="1.6" /><ellipse cx="24" cy="24" rx="7.5" ry="17" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M7 24h34M10 15h28M10 33h28" stroke="currentColor" strokeWidth="1.6" fill="none" /></svg>
+            <span><b>Internet</b><i>{compact(o.totals.attackers24h)} flagged address{o.totals.attackers24h === 1 ? '' : 'es'}</i></span>
+          </div>
+          <span className={s.flow} aria-hidden="true" />
+          <div className={`${s.node} ${s.gate}`} data-state={o.state}>
+            <svg viewBox="0 0 48 48" width="30" height="30" aria-hidden="true"><path d="M24 5 38 10v13c0 9-6 15-14 19C16 38 10 32 10 23V10z" fill="rgba(47,214,232,.10)" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" /><path d="m17 24 5 5 9-10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            <span><b>{hasProxy ? 'Proxy' : 'CrowdSec'}</b><span className={s.lbl}>CrowdSec firewall</span></span>
+            <i>{compact(o.totals.blocksNow)} banned now{o.totals.blocklist ? ` · ${compact(o.totals.blocklist)} on the community blocklist` : ''}</i>
+          </div>
+        </div>
+        <span className={`${s.flow} ${s.drop}`} aria-hidden="true" />
+        <div className={s.rail}>
+          {busy.length === 0 && <p className={s.empty}>No attacks on any site in the last 24 hours.</p>}
+          <ul className={s.tiles}>
+            {busy.map(d => <Tile key={d.id} d={d} max={max} now={now} byMachine={byMachine} picked={filter === d.id} onOpen={() => setOpen(d.id)} />)}
+            {idle.length > 0 && <li><button type="button" className={`${s.tile} ${s.more}`} aria-expanded={quiet} onClick={() => setQuiet(v => !v)}><strong>{quiet ? 'Hide' : `+${idle.length}`}</strong><em>quiet site{idle.length === 1 ? '' : 's'}</em></button></li>}
+          </ul>
+          {quiet && <ul className={s.chips} aria-label="Quiet sites">{idle.map(d => <li key={d.id}><button type="button" className={s.chipBtn} onClick={() => setOpen(d.id)}>{d.domain}</button></li>)}</ul>}
+          {moreNames && <p className={s.legend}>{moreNames}: the busiest are shown.</p>}
+          <p className={s.legend} aria-hidden="true"><i /> Tint shows attacks in 24 h, against the busiest site</p>
+        </div>
+      </div>
+      {drawn && <SiteDrawer d={drawn} sites={sites} feed={o.feed} now={now} admin={admin} filtered={filter === drawn.id}
+        onClose={() => setOpen(null)}
+        onShow={() => { onFilter(drawn.id); setOpen(null); requestAnimationFrame(() => document.getElementById('cs-feed')?.scrollIntoView({ block: 'start' })) }}
+        onSaved={onSaved} />}
     </section>
   )
 }
