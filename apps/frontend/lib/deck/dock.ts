@@ -34,11 +34,15 @@ export function clampDock(width: number, windowWidth: number): number {
   return Math.round(Math.min(Math.max(DOCK_MIN, Number.isFinite(width) ? width : DOCK_DEFAULT), max))
 }
 
+/** How soon after the person pressed Enter in a pane an hpx-open from it opens with no prompt. */
+export const TYPED_WINDOW_MS = 5000
+
 /**
- * What a file a host sent becomes. `dock`: a type the panel shows opens in it at once, no prompt. `card`: anything else
- * (a type it cannot show, too big to show, a program or script, or hpx-get) is a Save / Ignore card; nothing is ever
- * saved to the computer without that click.
+ * What a file a host sent becomes. `dock`: a type the panel shows, asked for by the person (Enter pressed in that pane
+ * within TYPED_WINDOW_MS, as `hpx-open file` is), opens in the panel at once, no prompt. `card`: anything else (a type
+ * it cannot show, too big to show, a program or script, hpx-get, or a request the person did not just make) is a card
+ * that asks first; nothing is ever saved to the computer without that click.
  */
-export function offerRoute(d: { canOpen: boolean; risky: boolean }, action: 'open' | 'save', phone: boolean): 'dock' | 'card' {
-  return !phone && action === 'open' && d.canOpen && !d.risky ? 'dock' : 'card'
+export function offerRoute(d: { canOpen: boolean; risky: boolean }, action: 'open' | 'save', phone: boolean, sinceEnterMs = 0): 'dock' | 'card' {
+  return !phone && action === 'open' && d.canOpen && !d.risky && sinceEnterMs >= 0 && sinceEnterMs <= TYPED_WINDOW_MS ? 'dock' : 'card'
 }

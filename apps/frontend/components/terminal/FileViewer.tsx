@@ -63,8 +63,8 @@ export function FileViewer({ target, viewMaxMB = 50, onClose, docked = false, le
 
   let body: ReactNode
   if (tooBig) body = <Notice text={`${cur.name} is ${humanSize(cur.size)}, over the ${viewMaxMB} MB this host opens in the browser.`} action={<button className={`${styles.btn} ${styles.btnPri}`} onClick={download}>Download</button>} />
-  else if (kind === 'image' || kind === 'photo') body = <Gallery target={cur} onPick={setCur} />
-  else if (kind === 'video' || kind === 'audio') body = <Media target={cur} kind={kind} onDownload={download} />
+  else if (kind === 'image' || kind === 'photo') body = <Gallery target={cur} onPick={setCur} infoOpen={!docked} />
+  else if (kind === 'video' || kind === 'audio') body = <Media target={cur} kind={kind} onDownload={download} autoPlay={!docked} />
   else if (kind === 'download') body = <Notice text={`The Deck does not show ${extOf(cur.name) ? `.${extOf(cur.name)}` : 'this kind of'} file. Download it, and your computer opens it in its own app.`} action={<button className={`${styles.btn} ${styles.btnPri}`} onClick={download}>Download</button>} />
   else body = <Document target={cur} kind={kind} dark={dark} registerPrint={f => { printRef.current = f }} onDownload={download} />
 
@@ -103,13 +103,13 @@ function useBytes(t: ViewTarget, text: boolean): { buf: ArrayBuffer | null; erro
 // --- photos ----------------------------------------------------------------------------------------------------------
 interface Exif { size: number; camera?: string; lens?: string; taken?: string; width?: number; height?: number; exposure?: number; aperture?: number; iso?: number; focal?: number; gps?: { lat: number; lon: number } }
 
-function Gallery({ target, onPick }: { target: ViewTarget; onPick: (t: ViewTarget) => void }) {
+function Gallery({ target, onPick, infoOpen = true }: { target: ViewTarget; onPick: (t: ViewTarget) => void; infoOpen?: boolean }) {
   const [list, setList] = useState<{ name: string; size: number }[]>([])
   const [zoom, setZoom] = useState<'fit' | number>('fit')
   const [rot, setRot] = useState(0)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [exif, setExif] = useState<Exif | null>(null)
-  const [info, setInfo] = useState(true)
+  const [info, setInfo] = useState(infoOpen) // in the narrow side panel the photo comes first; Info opens the details
   const [hideGps, setHideGps] = useState(() => typeof localStorage !== 'undefined' && localStorage.getItem('hpx.deck.hideGps') === '1')
   const [err, setErr] = useState<string | null>(null)
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
@@ -235,7 +235,7 @@ function Thumb({ src }: { src: string }) {
 const Row = ({ k, v }: { k: string; v: string }) => <><dt style={{ color: 'var(--text-dimmer)' }}>{k}</dt><dd className="min-w-0 break-words font-mono text-[11.5px]">{v}</dd></>
 
 // --- video and audio -------------------------------------------------------------------------------------------------
-function Media({ target, kind, onDownload }: { target: ViewTarget; kind: 'video' | 'audio'; onDownload: () => void }) {
+function Media({ target, kind, onDownload, autoPlay = true }: { target: ViewTarget; kind: 'video' | 'audio'; onDownload: () => void; autoPlay?: boolean }) {
   const [bad, setBad] = useState(false)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   useEffect(() => { if (!target.blob) return; const u = URL.createObjectURL(target.blob); setBlobUrl(u); return () => URL.revokeObjectURL(u) }, [target.blob])
@@ -246,8 +246,8 @@ function Media({ target, kind, onDownload }: { target: ViewTarget; kind: 'video'
   return (
     <div className="flex h-full items-center justify-center p-3" style={{ background: '#05070a' }}>
       {kind === 'video'
-        ? <video controls autoPlay playsInline preload="metadata" src={src} onError={() => setBad(true)} className="max-h-full max-w-full" aria-label={target.name} />
-        : <audio controls autoPlay preload="metadata" src={src} onError={() => setBad(true)} className="w-full max-w-xl" aria-label={target.name} />}
+        ? <video controls autoPlay={autoPlay} playsInline preload="metadata" src={src} onError={() => setBad(true)} className="max-h-full max-w-full" aria-label={target.name} />
+        : <audio controls autoPlay={autoPlay} preload="metadata" src={src} onError={() => setBad(true)} className="w-full max-w-xl" aria-label={target.name} />}
     </div>
   )
 }

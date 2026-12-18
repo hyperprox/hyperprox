@@ -24,7 +24,7 @@ import { collectDropped, downloadUrl, broadcastable, forgetsCwd, type Picked } f
 import { FileViewer, type ViewTarget } from '@/components/terminal/FileViewer'
 import { HelperPrompt, OfferCards, PhoneHostCard, SendFileHelp, SendFileTip, type HelperAsk, type PendingOffer } from '@/components/terminal/FileOffers'
 import { FileDock } from '@/components/terminal/FileDock'
-import { DOCK_DEFAULT, clampDock, offerRoute, pushDock, type DockState } from '@/lib/deck/dock'
+import { DOCK_DEFAULT, DOCK_MIN, clampDock, offerRoute, pushDock, type DockState } from '@/lib/deck/dock'
 import { filesFor, helperNeeded, helperLaterToday, rememberHelperLater } from '@/lib/deck/helper'
 import { offerDecision, parseHpxOsc, parseItermFile, rateLimiter } from '@/lib/deck/viewer'
 import { PopPanel } from '@/components/Popover'
@@ -38,6 +38,9 @@ import type { HostSettings } from '@/components/terminal/SessionDetails'
 import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, reconnectDelay, RECONNECT_MAX, type Appearance } from '@/lib/deck/appearance'
 import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRecent, type SessionMeta } from '@/lib/deck/meta'
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
+
+/** The narrowest the terminal column gets when the file panel opens beside it. */
+const TERMINAL_MIN = 520
 
 interface TerminalHost {
   id: string; name: string; vmid: number; node: string
@@ -224,7 +227,12 @@ export default function TerminalPage() {
   const [dock, setDock] = useState<DockState | null>(null)
   const [dockWidth, setDockWidth] = useState(DOCK_DEFAULT)
   useEffect(() => { setDockWidth(clampDock(Number(localStorage.getItem('hpx.deck.dockWidth')) || DOCK_DEFAULT, window.innerWidth)) }, [])
+  // The terminal keeps at least TERMINAL_MIN beside the panel, the session tree and the Files or Snippets panel.
+  const [winWidth, setWinWidth] = useState(1920)
+  useEffect(() => { const f = () => setWinWidth(window.innerWidth); f(); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
   const changeDockWidth = useCallback((w: number) => { setDockWidth(w); localStorage.setItem('hpx.deck.dockWidth', String(w)) }, [])
+  // When the person last pressed Enter in each pane: an hpx-open they just typed opens with no prompt; anything else asks.
+  const lastEnter = useRef<Record<string, number>>({})
 
   // A host asked to send a file. Ignored while broadcast is on (the sequence could come from any pane) and from a pane
   // that is not the one being worked in; at most 3 per pane per 10 s. hpx-open's nonce is checked against the one-time
@@ -251,7 +259,7 @@ export default function TerminalPage() {
     }
     const d = offerDecision(o.name, o.size, st, o.action)
     const full: PendingOffer = { ...o, kind: d.kind, canOpen: d.canOpen, risky: d.risky }
-    if (o.path && offerRoute(d, o.action, phone) === 'dock') {
+    if (o.path && offerRoute(d, o.action, phone, Date.now() - (lastEnter.current[sess.key] ?? -Infinity)) === 'dock') {
       setDock(prev => pushDock(prev, { hostId, hostName: sess.host.name, path: o.path!, name: o.name, size: o.size, maxMB: st.viewMaxMB ?? 50 }))
       return
     }
@@ -1103,6 +1111,7 @@ export default function TerminalPage() {
                 focused={sess.key === activeKey && !detailsEntry}
                 onCwd={p => { cwds.current[sess.key] = p }}
                 onInput={d => {
+                  if (/[\r\n]/.test(d)) lastEnter.current[sess.key] = Date.now()
                   if (broadcast && !narrow && view !== 'tabs' && sess.key === activeKey && broadcastable(d)) for (const o of sessions) if (o.key !== sess.key) sends.current[o.key]?.(d, false, true)
                   return d
                 }}
@@ -1181,7 +1190,7 @@ export default function TerminalPage() {
 
       {/* ---- File panel: what hpx-open shows, beside the terminal ------------- */}
       {!phone && dock && !detailsEntry && (
-        <FileDock dock={dock} width={dockWidth} onWidth={changeDockWidth} onChange={setDock} onClose={() => setDock(null)} />
+        <FileDock dock={dock} width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} onChange={setDock} onClose={() => setDock(null)} />
       )}
 
       {/* ---- Files (SFTP) ---------------------------------------------------- */}

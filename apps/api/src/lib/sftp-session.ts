@@ -20,6 +20,7 @@ import { onLock } from './vault/state'
 import { resolveTerminalTarget, terminalIdProblem, terminalTargetDeps } from './terminal-targets'
 import { isRemoteTerminalId, parseRemoteTerminalId, resolveRemoteConnect, lxcSftpCommand, lxcRunCommand } from './clusters/deck'
 import { ClusterRefusal } from './clusters/registry'
+import { auditCredentialUse } from './audit'
 
 export class SftpRefusal extends Error {
   constructor(message: string, readonly status = 400, readonly code?: string) { super(message); this.name = 'SftpRefusal' }
@@ -102,6 +103,9 @@ async function openRemote(id: string, key: string): Promise<Live> {
     throw new SftpRefusal(`Could not connect to ${r.node} on ${r.clusterName}.`, 502, 'unreachable')
   }
   if (!result?.sftp) throw new SftpRefusal(`Could not open files on ${r.label}.`, 502, 'unreachable')
+  // As a remote terminal is: who, which server, which host. Deliberately not the key.
+  const ctx = currentContext()
+  await auditCredentialUse('deck.remote.sftp.start', `cluster:${r.clusterId}`, { by: ctx?.email, role: ctx?.role, server: r.clusterName, host: r.label, node: r.node, kind: vmid ? 'guest' : 'node' }).catch(() => undefined)
   const { sftp, client } = result
   const home = await new Promise<string>(res => sftp.realpath('.', (err, p) => res(err || !p || p === '/' ? '/root' : p)))
   const run = (command: string) => execOn(client, vmid ? lxcRunCommand(vmid, command) : command)

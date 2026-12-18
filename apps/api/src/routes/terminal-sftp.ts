@@ -18,7 +18,7 @@ import { requireConfirm } from '../lib/confirm'
 import exifr from 'exifr'
 import {
   OFFER_DIR, NONCE, OFFER_MAX_AGE_MS, HELPER_SCRIPT, HELPER_VERSION, parseOffer, viewContentType, VIEW_HEADERS, parseRange,
-  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, HELPER_CHECK, helperFound, helperVersionOf, pathLine,
+  RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, HELPER_CHECK, helperFound, helperVersionOf, pathLine, PATH_TAG,
 } from '../lib/deck-file-view'
 import { loadHelperNever, setHelperNever } from '../lib/deck-helper-prefs'
 import {
@@ -293,16 +293,20 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     if (!s.run) return undefined
     try { return helperFound((await s.run(HELPER_CHECK)).output) } catch { return undefined }
   }
+  /**
+   * Where the helper stands, from file reads only (nothing is run on the host when a pane connects): its copy in the
+   * folder this login's shells use, an old copy in ~/.local/bin that root's shells never look in, and, for a login
+   * other than root, whether ~/.profile has the PATH line.
+   */
   const helperState = async (s: Awaited<ReturnType<typeof sftpFor>>) => {
     const dir = helperDir(s.user, s.home)
-    const found = await lookup(s)
-    const at = found ?? dir
-    const text = await readText(s.sftp, posix.join(at, 'hpx-open'), 64 * 1024).catch(() => null)
-    const version = text == null ? 0 : helperVersionOf(text)
-    const oldText = dir !== posix.join(s.home, '.local/bin') ? await readText(s.sftp, posix.join(s.home, '.local/bin/hpx-open'), 64 * 1024).catch(() => null) : null
-    const legacy = !!oldText && helperVersionOf(oldText) > 0 && found !== posix.join(s.home, '.local/bin')
-    const installed = found === undefined ? version > 0 : !!found
-    return { dir, found: found ?? null, installed, version, current: installed && version >= HELPER_VERSION, legacy, user: s.user }
+    const local = posix.join(s.home, '.local/bin')
+    const ours = async (path: string) => { const t = await readText(s.sftp, path, 64 * 1024).catch(() => null); return t == null ? 0 : helperVersionOf(t) }
+    const version = await ours(posix.join(dir, 'hpx-open'))
+    const onPath = dir !== local || (((await readText(s.sftp, posix.join(s.home, '.profile'), MAX_RC).catch(() => null)) ?? '').includes(PATH_TAG))
+    const legacy = dir !== local && version === 0 && (await ours(posix.join(local, 'hpx-open'))) > 0
+    const installed = version > 0 && onPath
+    return { dir, found: installed ? dir : null, installed, version, current: installed && version >= HELPER_VERSION, legacy: legacy || (version > 0 && !onPath), user: s.user }
   }
 
   // Is the helper there, current, and found by a login shell? And did this person say "Never" for this host?
@@ -331,10 +335,15 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       const s = await sftpFor(who(req), req.params.id)
       const dir = helperDir(s.user, s.home)
       const local = posix.join(s.home, '.local/bin')
-      // Never over someone else's program of the same name.
+      // Never over someone else's program of the same name: only a missing file, or a plain file that is ours, is written.
       for (const name of ['hpx-open', 'hpx-get']) {
-        const text = await readText(s.sftp, posix.join(dir, name), 64 * 1024).catch(() => '')
-        if (text && helperVersionOf(text) === 0) throw new SftpRefusal(`${posix.join(dir, name)} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
+        const at = posix.join(dir, name)
+        const notOurs = new SftpRefusal(`${at} is already there and is not HyperProx's. Nothing was changed.`, 409, 'not_ours')
+        const lst = await lstatPath(s.sftp, at).catch((e: any) => (e?.code === 2 ? null : Promise.reject(notOurs)))
+        if (!lst) continue
+        if ((lst.mode & 0o170000) !== 0o100000) throw notOurs
+        const text = await readText(s.sftp, at, 64 * 1024).catch(() => { throw notOurs })
+        if (!text || helperVersionOf(text) === 0) throw notOurs
       }
       for (const d of dir === local ? [posix.join(s.home, '.local'), dir] : [dir]) await makeDir(s.sftp, d).catch(() => undefined)
       await auditOrThrow('deck.sftp.helper_install', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, user: s.user, version: HELPER_VERSION })
@@ -358,17 +367,30 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       let found = await lookup(s)
       const profiles: string[] = []
       if (found !== undefined && found !== dir) {
+        const edits: Array<{ path: string; next: string; mode: number }> = []
         for (const f of ['.profile', '.bashrc']) {
           const path = posix.join(s.home, f)
+          const lst = await lstatPath(s.sftp, path).catch(() => null)
+          if (lst && (lst.mode & 0o170000) !== 0o100000) continue // a link or anything but a plain file: left alone
+          if (!lst && f === '.bashrc') continue
           let text: string | null
-          try { text = await readText(s.sftp, path, MAX_RC) } catch { continue } // not a plain file, or huge: left alone
-          if (text == null && f === '.bashrc') continue
+          try { text = lst ? await readText(s.sftp, path, MAX_RC) : '' } catch { continue } // huge: left alone
           const next = withPathLine(text ?? '', dir)
-          if (next == null) continue
-          await writeText(s.sftp, path, next, 0o644)
-          profiles.push(path)
+          if (next != null) edits.push({ path, next, mode: lst ? lst.mode & 0o7777 : 0o644 })
         }
-        if (profiles.length) await audit(req, 'helper_path', req.params.id, { dir, files: profiles })
+        if (edits.length) {
+          // Written down before anything changes; each file is written whole beside the old one and swapped in.
+          await auditOrThrow('deck.sftp.helper_path', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), dir, files: edits.map(e => e.path) })
+          for (const e of edits) {
+            const suffix = randomBytes(6).toString('hex'), part = `${e.path}.hpx-${suffix}.part`
+            try {
+              await writeText(s.sftp, part, e.next, e.mode)
+              if (await lstatPath(s.sftp, e.path).then(() => true, () => false)) await replaceFile(s.sftp, part, e.path, suffix)
+              else await renamePath(s.sftp, part, e.path)
+            } catch (err) { await new Promise<void>(r => s.sftp.unlink(part, () => r())); throw err }
+            profiles.push(e.path)
+          }
+        }
         found = await lookup(s)
       }
       const verified = found === undefined ? null : found === dir

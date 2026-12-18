@@ -20,6 +20,11 @@ test('a type the panel shows opens in it with no prompt; anything else is a Save
   assert.equal(route('run.sh', 1e3), 'card', 'a script never opens by itself')
   assert.equal(route('report.pdf', 1e6, 'save'), 'card', 'hpx-get asks to save')
   assert.equal(route('report.pdf', 1e6, 'open', true), 'card', 'a phone has no panel')
+  const d = offerDecision('report.pdf', 1e6, {}, 'open')
+  assert.equal(offerRoute(d, 'open', false, 800), 'dock', 'typed hpx-open just now')
+  assert.equal(offerRoute(d, 'open', false, 6000), 'card', 'not something the person just asked for: it asks')
+  assert.equal(offerRoute(d, 'open', false, Infinity), 'card', 'nothing typed in that pane')
+  assert.equal(offerRoute(d, 'open', false, -5), 'card')
   for (const st of [{ unknownFiles: 'download' }, { fileOffers: 'always' }]) {
     assert.notEqual(offerDecision('deck.pptx', 1e6, st, 'open').auto, 'download', 'nothing downloads without a click')
   }

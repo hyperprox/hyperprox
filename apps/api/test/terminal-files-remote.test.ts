@@ -9,7 +9,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, statSync, readdirSync, createReadStream, createWriteStream, chmodSync, unlinkSync, renameSync, lstatSync, realpathSync } from 'node:fs'
+import { symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, statSync, readdirSync, createReadStream, createWriteStream, chmodSync, unlinkSync, renameSync, lstatSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { registerGate } from '../src/lib/gate'
@@ -74,7 +74,8 @@ function fsHost(user: string) {
     realpath: (p: string, d: any) => cb(() => realpathSync(map(p)), d),
     mkdir: (p: string, d: any) => cb(() => mkdirSync(map(p)), d),
     unlink: (p: string, d: any) => cb(() => unlinkSync(map(p)), d),
-    rename: (a: string, b: string, d: any) => cb(() => renameSync(map(a), map(b)), d),
+    rename: (a: string, b: string, d: any) => cb(() => { if (existsSync(map(b))) throw Object.assign(new Error('exists'), { code: 'EEXIST' }); renameSync(map(a), map(b)) }, d),
+    ext_openssh_rename: (a: string, b: string, d: any) => cb(() => renameSync(map(a), map(b)), d),
     chmod: (p: string, m: number, d: any) => cb(() => chmodSync(map(p), m), d),
     writeFile: (p: string, data: any, o: any, d: any) => cb(() => writeFileSync(map(p), data, { mode: o?.mode }), d),
     createReadStream: (p: string, o: any = {}) => createReadStream(map(p), o),
@@ -107,7 +108,11 @@ test('root: hpx-open goes in /usr/local/bin, a login shell finds it, and the rea
   writeFileSync(join(h.home, '.local/bin/hpx-open'), HELPER_SCRIPT.replace(/v\d+\./, 'v1.'), { mode: 0o755 })
   setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.31:22', user: 'root', run: h.run }))
 
+  let ran = 0
+  const counted = async (c: string) => { ran++; return h.run(c) }
+  setSftpOpenerForTest(() => ({ sftp: h.sftp, home: h.home, host: '10.20.0.31:22', user: 'root', run: counted }))
   const before = (await call('GET', 'lxc-131', 'helper')).json().data
+  assert.equal(ran, 0, 'asking whether to offer the install runs nothing on the host')
   assert.equal(before.installed, false, 'root\'s login shell does not find ~/.local/bin/hpx-open: this was "command not found"')
   assert.equal(before.legacy, true)
   assert.match(helperNeeded(before)!, /command not found/)
@@ -184,6 +189,12 @@ test('a login shell that still does not find it: no success, the exact command i
   const refused = await call('POST', 'lxc-134', 'helper')
   assert.equal(refused.statusCode, 409); assert.equal(refused.json().code, 'not_ours')
   assert.equal(readFileSync(root.map('/usr/local/bin/hpx-open'), 'utf8'), '#!/bin/sh\necho mine\n')
+  // A big program (too big to read for the mark) and a link are refused too: the guard fails closed.
+  writeFileSync(root.map('/usr/local/bin/hpx-open'), Buffer.alloc(200 * 1024, 7), { mode: 0o755 })
+  assert.equal((await call('POST', 'lxc-134', 'helper')).json().code, 'not_ours')
+  unlinkSync(root.map('/usr/local/bin/hpx-open')); symlinkSync('/etc/hostname', root.map('/usr/local/bin/hpx-open'))
+  assert.equal((await call('POST', 'lxc-134', 'helper')).json().code, 'not_ours')
+  assert.equal(readFileSync('/etc/hostname', 'utf8').includes('HyperProx'), false)
   setSftpOpenerForTest(null)
 })
 
@@ -301,10 +312,12 @@ test('remote: a container\'s files come from its own sftp-server through the nod
     assert.equal(offer.json().data.path, join(ctHome, 'photo.png'))
     assert.ok(audits.some(a => a.action === 'deck.sftp.offer' && a.resource === `host:${ct}`))
 
-    // The helper's state comes from a login shell in the container, through the node.
+    // Whether to offer the install is read from files in the container; nothing is run there for it.
+    const before = commands.length
     const st = (await call('GET', ct, 'helper')).json().data
     assert.equal(st.installed, false); assert.equal(st.dir, '/usr/local/bin')
-    assert.ok(commands.some(c => c === lxcRunCommand(101, HELPER_CHECK)))
+    assert.equal(commands.length, before)
+    assert.ok(audits.some(a => a.action === 'deck.remote.sftp.start' && a.resource === 'cluster:c0123456789' && a.details?.host === 'web'), 'a remote files connection is audited like a remote terminal')
 
     const del = await call('POST', ct, 'delete', { path: join(ctHome, 'notes.txt') })
     assert.equal(del.statusCode, 403); assert.equal(del.json().code, 'confirm_required')
