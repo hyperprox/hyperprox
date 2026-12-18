@@ -93,6 +93,8 @@ export class FakeCluster implements UpdatesExecutor {
   rebootIgnored = false
   /** A reboot that keeps the node up on its old boot for this long, then takes it down for good. */
   slowShutdownThenDeadMs: number | null = null
+  /** While set, each guest upgrade waits for this promise, so a test can act in the middle of a run. */
+  aptGate: Promise<void> | null = null
   bootIds = new Map<string, number>()
   snapshots = new Map<number, { name: string; snaptime: number }[]>()
   /** Answers for tagged scripts (`# fake:<tag>` on the first line), by tag. */
@@ -446,6 +448,7 @@ export class FakeCluster implements UpdatesExecutor {
       this.concurrentGuests++
       this.maxConcurrentGuests = Math.max(this.maxConcurrentGuests, this.concurrentGuests)
       await new Promise(res => setImmediate(res))
+      if (this.aptGate) await this.aptGate
       this.concurrentGuests--
       fg.pending = []
       onLine?.('Setting up openssl')
