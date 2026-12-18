@@ -26,7 +26,7 @@ import type { HostPatch, HostSpec } from './proxy/types'
 import { GoDaddyClient }  from './godaddy-client'
 import { dnsRouter, proxiedProblem, type DnsRouter } from './dns-providers'
 import { execInGuest, nodeCredential } from './node-exec'
-import { terminalKeyForNewContainer } from './terminal-keyfix'
+import { terminalKeyForNewContainer, keyForCreate, type NewContainerKey } from './terminal-keyfix'
 import { wizardRecipes, healthProblem, type CatalogueRecipe } from './catalogue'
 import { installScript, manualCommands, distroOf, hostEnv } from './install-script'
 import { assertVmidFree, bridgeInfo, findIpUser, parseCidr } from './wizard-placement'
@@ -106,7 +106,7 @@ export interface ExecDeps {
   /** The address Let's Encrypt is told; '' when none is configured. */
   letsEncryptEmail(): string
   /** The Deck's public key for the new container (lib/terminal-keyfix.ts), or null when there is none to give. */
-  terminalKey?(): Promise<string | null>
+  terminalKey?: NewContainerKey
 }
 
 export interface WizardProxy {
@@ -190,7 +190,7 @@ function defaultDeps(): ExecDeps {
     wanIp: async () => (await GoDaddyClient.getWanIP()).ip,
     resolve4: publicResolve4,
     letsEncryptEmail: () => process.env.LETSENCRYPT_EMAIL ?? process.env.NPM_EMAIL ?? '',
-    terminalKey: () => terminalKeyForNewContainer(),
+    terminalKey: guest => terminalKeyForNewContainer(guest),
   }
 }
 
@@ -215,7 +215,7 @@ export async function stepCreateLXC(
   job: JobState,
   pve: CreatePVE = getPVE(),
   wait: (ms: number) => Promise<unknown> = sleep,
-  terminalKey: string | null = null,
+  terminalKey: string | null | NewContainerKey = null,
 ): Promise<string> {
   void wait
   const f = job.run.fields
@@ -275,6 +275,10 @@ export async function stepCreateLXC(
 
   // 4. Create. Proxmox lets only root@pam set any feature flag other than nesting, and HyperProx signs in
   //    with an API token, so nesting is the only one. The create task also starts the container.
+  // The Deck's PUBLIC key, so the Deck opens a terminal on the new container without a fix. Asked for with the tags
+  // the create sets (this create sets none; createLXC takes none), so a public, demo or untrusted container never
+  // gets it; the asker audits the hand-out.
+  const key = await keyForCreate(terminalKey, { node, vmid: Number(f.vmid), hostname: String(f.hostname), tags: undefined })
   const upid = await pve.createLXC(node, {
     vmid:         f.vmid,
     hostname:     f.hostname,
@@ -290,8 +294,7 @@ export async function stepCreateLXC(
     password:     randomBytes(18).toString('base64url'),
     features:     FEATURES,
     description:  `Deployed by HyperProx AI Wizard — ${new Date().toISOString()}`,
-    // The Deck's PUBLIC key, so the Deck opens a terminal on the new container without a fix.
-    ...(terminalKey ? { ssh_public_keys: terminalKey } : {}),
+    ...(key ? { ssh_public_keys: key } : {}),
   })
   job.lxcVmid = f.vmid
   job.lxcNode = node
@@ -520,7 +523,7 @@ async function runStep(step: StepState, job: JobState, d: ExecDeps): Promise<voi
   try {
     let output: string
     switch (step.type) {
-      case 'create_lxc':        output = await stepCreateLXC(job, d.pve, d.wait, d.terminalKey ? await d.terminalKey().catch(() => null) : null); break
+      case 'create_lxc':        output = await stepCreateLXC(job, d.pve, d.wait, d.terminalKey ?? null); break
       case 'start_and_verify':  output = await stepStartAndVerify(job, d.pve, d.wait);  break
       case 'install_service':   output = await stepInstallService(job, step, d);        break
       case 'health_check':

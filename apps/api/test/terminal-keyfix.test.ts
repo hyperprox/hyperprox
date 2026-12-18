@@ -145,11 +145,23 @@ test("the routes need an operator", () => {
 
 // ── Containers the installers create ─────────────────────────────────────────
 
-test("a new container gets the Deck's shared key, never when tagged untrusted or when there is none", async () => {
-  assert.equal(await terminalKeyForNewContainer(undefined, async () => ({ username: "root", port: 22, privateKey: KP.private })), LINE)
-  assert.equal(await terminalKeyForNewContainer("demo", async () => ({ username: "root", port: 22, privateKey: KP.private })), null)
-  assert.equal(await terminalKeyForNewContainer(undefined, async () => null), null)
-  assert.equal(await terminalKeyForNewContainer(undefined, async () => { throw new Error("locked") }), null)
+test("a new container gets the Deck's shared key, audited; never when tagged untrusted, unaudited or when there is none", async () => {
+  const G = { node: "pve1", vmid: 120, hostname: "npm" }
+  const shared = async () => ({ username: "root", port: 22, privateKey: KP.private })
+  const rows: any[] = []
+  const audit = async (...a: any[]) => { rows.push(a) }
+  assert.equal(await terminalKeyForNewContainer(G, shared, audit), LINE)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0][0], "terminal.key.add")
+  assert.equal(rows[0][1], "lxc:120")
+  assert.equal(rows[0][2].key, keyFingerprint(LINE))
+  assert.ok(!JSON.stringify(rows[0]).includes(BODY), "the fingerprint, not the key")
+  assert.equal(await terminalKeyForNewContainer({ ...G, tags: "web;demo" }, shared, audit), null)
+  assert.equal(await terminalKeyForNewContainer({ ...G, tags: "public-site" }, shared, audit), null)
+  assert.equal(rows.length, 1, "a refused container is not audited as given a key")
+  assert.equal(await terminalKeyForNewContainer(G, async () => null, audit), null)
+  assert.equal(await terminalKeyForNewContainer(G, async () => { throw new Error("locked") }, audit), null)
+  assert.equal(await terminalKeyForNewContainer(G, shared, async () => { throw new Error("audit down") }), null, "no audit row, no key")
 })
 
 test("the Catalogue (and New website) create sends the key as ssh-public-keys", async () => {
@@ -166,4 +178,42 @@ test("the Catalogue (and New website) create sends the key as ssh-public-keys", 
   assert.equal(body!.get("ssh-public-keys"), LINE)
   await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-2", pve)
   assert.equal(body!.has("ssh-public-keys"), false)
+  // The installers' own path: asked with the guest as the create makes it (tags included), the decision is the asker's.
+  const asked: any[] = []
+  await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-3", pve, () => {}, async g => { asked.push(g); return LINE })
+  assert.deepEqual(asked, [{ node: "pve1", vmid: 120, hostname: "npm", tags: undefined }])
+  assert.equal(body!.get("ssh-public-keys"), LINE)
+  await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-4", pve, () => {}, async g => terminalKeyForNewContainer({ ...g, tags: "demo" }, async () => ({ username: "root", port: 22, privateKey: KP.private }), async () => {}))
+  assert.equal(body!.has("ssh-public-keys"), false, "a demo-tagged container is refused the key")
+  await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-5", pve, () => {}, async () => { throw new Error("vault locked") })
+  assert.equal(body!.has("ssh-public-keys"), false, "a failed key lookup is no key, not a failed create")
+})
+
+test("an address more than one container has (across servers) is refused, never guessed", async () => {
+  // The remote server's container has the same private address as home's CT 150.
+  const { d, calls } = deps({ manualAddress: async () => "10.0.0.50", containerConfig: async () => ({ net0: "name=eth0,ip=10.0.0.50/24" }) })
+  const p = await planKeyFix("ssh-dup", d)
+  assert.equal(p.offer, "refused")
+  assert.match(p.words, /more than one container/)
+  await assert.rejects(applyKeyFix("ssh-dup", { by: "a@b", confirmed: true }, d), (e: any) => e instanceof KeyFixRefusal && e.status === 409)
+  assert.equal(calls.run.length, 0)
+  assert.equal(calls.audit.length, 0)
+})
+
+test("the plan route (GET key-fix) is rate-limited", async () => {
+  const Fastify = (await import("fastify")).default
+  const rateLimit = (await import("@fastify/rate-limit")).default
+  const { terminalRoutes } = await import("../src/routes/terminal")
+  const { setKeyFixDeps } = await import("../src/lib/terminal-keyfix")
+  setKeyFixDeps(deps().d)
+  const app = Fastify({ logger: false })
+  try {
+    await app.register(rateLimit, { max: 200, timeWindow: "1 minute" })
+    await app.register(terminalRoutes, { prefix: "/api/terminal" })
+    const codes: number[] = []
+    for (let i = 0; i < 31; i++) codes.push((await app.inject({ method: "GET", url: "/api/terminal/hosts/lxc-150/key-fix" })).statusCode)
+    assert.equal(codes[0], 200)
+    assert.equal(codes.filter(c => c === 200).length, 30)
+    assert.equal(codes.at(-1), 429)
+  } finally { setKeyFixDeps(null); await app.close() }
 })

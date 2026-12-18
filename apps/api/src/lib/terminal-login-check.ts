@@ -15,7 +15,7 @@
 
 import { checkLogin, isAuthRefusal, LoginCheckSkipped, type TerminalCredential } from './ssh-broker'
 import { loadHostSettings, loginsFor } from './terminal-host-settings'
-import { resolveTerminalTarget, terminalIdKind, terminalIdProblem, terminalTargetDeps, type TargetDeps } from './terminal-targets'
+import { resolveTerminalTarget, terminalIdKind, terminalIdProblem, terminalTargetDeps, TerminalTargetError, type TargetDeps } from './terminal-targets'
 
 export type LoginState = 'works' | 'refused' | 'no-answer' | 'not-checked'
 
@@ -29,6 +29,11 @@ export interface LoginCheckResult {
 }
 
 export const LOGIN_CHECK_TTL_MS     = 10 * 60_000
+/**
+ * A login the server turned away is not tried again for this long, even when the picker asks for a fresh check:
+ * repeated wrong logins are exactly what fail2ban (or sshd's own MaxStartups/penalties) bans an address for.
+ */
+export const LOGIN_REFUSED_HOLD_MS  = 60_000
 export const LOGIN_CHECK_CONCURRENCY = 4
 export const LOGIN_CHECK_MAX_IDS    = 200
 
@@ -45,7 +50,9 @@ export function forgetLoginChecks(): void { cache.clear() }
 
 /**
  * Check `ids`, at most `concurrency` at once, calling `onResult` as each answer arrives (cached answers first).
- * `fresh` ignores the cache. A host already being checked is not checked twice.
+ * `fresh` ignores the cache, except for a login the server refused within LOGIN_REFUSED_HOLD_MS: that answer is
+ * kept, so pressing refresh cannot send the same wrong login again and again. A host already being checked is not
+ * checked twice.
  */
 export async function runLoginChecks(ids: string[], opts: {
   fresh?: boolean
@@ -62,7 +69,8 @@ export async function runLoginChecks(ids: string[], opts: {
   const queue: string[] = []
   for (const id of [...new Set(ids)]) {
     const hit = cache.get(id)
-    if (!opts.fresh && hit && now() - hit.checkedAt < LOGIN_CHECK_TTL_MS) emit(hit, true)
+    const age = hit ? now() - hit.checkedAt : Infinity
+    if (hit && age < LOGIN_CHECK_TTL_MS && (!opts.fresh || (isLoginRefusal(hit) && age < LOGIN_REFUSED_HOLD_MS))) emit(hit, true)
     else queue.push(id)
   }
 
@@ -83,6 +91,9 @@ export async function runLoginChecks(ids: string[], opts: {
   await Promise.all(workers)
   return out
 }
+
+/** A refusal of the login itself (one that sent credentials), not a changed host key (which sends none). */
+function isLoginRefusal(r: LoginCheckResult): boolean { return r.state === 'refused' && r.fix === 'add-key' }
 
 /** What a failed sign-in means for the picker. */
 export function classifyLoginError(e: any): Omit<LoginCheckResult, 'id' | 'checkedAt'> {
@@ -127,7 +138,8 @@ export function productionProbe(deps: TargetDeps = memoDeps(terminalTargetDeps()
 
     let target
     try { target = await resolveTerminalTarget(id, settings.port ?? creds[0].port, deps) }
-    catch (e: any) { return { state: 'not-checked', reason: e?.message ?? 'No address is known for it.' } }
+    // Only the target's own refusals are written for people; anything else stays in the log.
+    catch (e: any) { return { state: 'not-checked', reason: e instanceof TerminalTargetError ? e.message : 'Its address could not be worked out.' } }
 
     // Keys first, then a saved password, as a pane does: only a refusal of every login is a refusal.
     let last: any = null

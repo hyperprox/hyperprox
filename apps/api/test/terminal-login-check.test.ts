@@ -18,8 +18,9 @@ import { setTerminalTargetDeps, type TargetDeps } from '../src/lib/terminal-targ
 import { requiredRole } from '../src/lib/roles'
 import {
   runLoginChecks, clearLoginCheckCache, classifyLoginError, productionProbe, acceptedIds,
-  LOGIN_CHECK_TTL_MS, type LoginCheckResult,
+  LOGIN_CHECK_TTL_MS, LOGIN_REFUSED_HOLD_MS, type LoginCheckResult,
 } from '../src/lib/terminal-login-check'
+import { MemoryApiTokenStore, setApiTokenStore, createApiToken } from '../src/lib/api-tokens'
 import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
 import { readableKeyPair } from './ssh-test-keys'
@@ -57,6 +58,27 @@ test('runLoginChecks: answers kept ten minutes, fresh asks again, a failing prob
   const late = await runLoginChecks(['lxc-1'], { probe, now })
   assert.equal(calls, 4)
   assert.equal(late[0].cached, false)
+})
+
+test('runLoginChecks: a refused login is not sent again for a minute, even when asked fresh (fail2ban)', async () => {
+  let t = 5_000_000, calls = 0
+  const now = () => t
+  const probe = async (id: string) => {
+    calls++
+    return id === 'ssh-wrong'
+      ? { state: 'refused' as const, reason: 'refused', fix: 'add-key' as const }
+      : { state: 'refused' as const, reason: 'host key changed' }
+  }
+  await runLoginChecks(['ssh-wrong', 'ssh-moved'], { probe, now })
+  assert.equal(calls, 2)
+  t += LOGIN_REFUSED_HOLD_MS - 1
+  const again = await runLoginChecks(['ssh-wrong', 'ssh-moved'], { probe, now, fresh: true })
+  assert.equal(calls, 3, 'only the changed host key (which sends no login) was asked again')
+  assert.equal(again.find(r => r.id === 'ssh-wrong')!.cached, true)
+  assert.equal(again.find(r => r.id === 'ssh-moved')!.cached, false)
+  t += 2
+  await runLoginChecks(['ssh-wrong'], { probe, now, fresh: true })
+  assert.equal(calls, 4, 'after the hold, fresh asks again')
 })
 
 test('runLoginChecks: a host already being checked is not checked twice', async () => {
@@ -174,6 +196,16 @@ test('works, refused, no answer, not checked: signed in and out, never a session
   assert.equal(sessions, 0, 'no shell, exec or subsystem was ever opened')
 })
 
+test('an address that cannot be worked out: the target\'s own words, never another error\'s text', async () => {
+  const leaky: TargetDeps = { ...deps, manualHosts: async () => { throw new Error('connect ECONNREFUSED 10.0.0.5:5432 user=hyperprox') } }
+  const out = await asOwner(() => runLoginChecks(['ssh-box'], { fresh: true, probe: productionProbe(leaky) }))
+  assert.equal(out[0].state, 'not-checked')
+  assert.doesNotMatch(out[0].reason, /ECONNREFUSED|5432|user=/)
+  const gone: TargetDeps = { ...deps, manualHosts: async () => [] }
+  const out2 = await asOwner(() => runLoginChecks(['ssh-box'], { fresh: true, probe: productionProbe(gone) }))
+  assert.match(out2[0].reason, /no longer in the Terminal/)
+})
+
 test('a changed host key is refused before any login is sent, and offers no key fix', async () => {
   await pin('SHA256:' + 'A'.repeat(43))
   const before_ = authTried
@@ -209,4 +241,18 @@ test('the route: operator, streams one line per host, one audit row with counts,
   assert.equal(rows[0].details?.works, 1)
   assert.equal(rows[0].details?.refused, 1)
   assert.equal(rows[0].details?.hosts, 2)
+})
+
+test('the route refuses an API token: nothing is checked, nothing audited', async () => {
+  const tokens = new MemoryApiTokenStore()
+  setApiTokenStore(tokens)
+  try {
+    const tok = (await createApiToken({ name: 'bot', role: 'admin' }, 'test', tokens)).token
+    auditRows.length = 0
+    const before_ = authTried
+    const res = await app.inject({ method: 'POST', url: '/api/terminal/login-check', headers: { authorization: `Bearer ${tok}` }, payload: { ids: ['ssh-box'], fresh: true } })
+    assert.equal(res.statusCode, 403)
+    assert.equal(authTried, before_, 'no login was sent')
+    assert.equal(auditRows.filter(r => r.action === 'terminal.login-check').length, 0)
+  } finally { setApiTokenStore(null) }
 })

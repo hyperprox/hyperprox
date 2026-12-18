@@ -31,7 +31,7 @@ import { sharedPlexSignin } from './plex-signin-shared'
 import { pickMediaServer, serversFromSettings } from './arr/media-server'
 import { managedSecret, type ManagedProxyRegistration } from './proxy/managed-recipes'
 import { execOnNode } from './node-exec'
-import { terminalKeyForNewContainer } from './terminal-keyfix'
+import { terminalKeyForNewContainer, keyForCreate, type NewContainerKey } from './terminal-keyfix'
 import type { CreatePVE } from './wizard-executor'
 import type { ExecResult } from './node-exec'
 import { setCredential, setCredentials, getProviderCredentials, vaultWritable, deleteProviderCredentials, getCredential } from './credentials'
@@ -240,7 +240,7 @@ export interface InstallDeps {
    * The Deck's public key for a new container (lib/terminal-keyfix.ts), so its terminal opens without a fix: null when
    * there is none to give (no shared key, the vault locked). The real one is the Deck's shared login's public half.
    */
-  terminalKey?: () => Promise<string | null>
+  terminalKey?: NewContainerKey
   /** Proxmox Backup Server's setup steps reach the new server, the vault, its plug-in and the cluster's storage. */
   pbsSetup?:   () => PbsSetupDeps
   /** Ghost's setup requests, given the site's address and the container's shell (default: curl over pct exec). */
@@ -347,7 +347,7 @@ const realDeps = (): InstallDeps => ({
   client:     pve(),
   credential: node => nodeCredential(node),
   exec:       o => execInGuest(o),
-  terminalKey: () => terminalKeyForNewContainer(),
+  terminalKey: guest => terminalKeyForNewContainer(guest),
   probe:      url => fetch(url, { headers: ownHeaders('install-check'), redirect: 'manual', signal: AbortSignal.timeout(4000) })
     .then(async r => ({ status: r.status, body: (await r.text().catch(() => '')).slice(0, 200_000) })).catch(() => null),
   wait:       sleep,
@@ -541,7 +541,7 @@ export function planNet0(plan: Pick<InstallPlan, 'bridge' | 'ip' | 'gateway' | '
  */
 export async function createFromPlan(
   plan: InstallPlan, recipe: CatalogueRecipe, jobId: string, client: CreatePVE, onCreated: () => void = () => {},
-  terminalKey: string | null = null,
+  terminalKey: string | null | NewContainerKey = null,
 ): Promise<void> {
   const enc = encodeURIComponent
   if (plan.downloadTemplate) {
@@ -566,7 +566,10 @@ export async function createFromPlan(
   set('password', randomBytes(18).toString('base64url') + 'Aa1')
   // The Deck's PUBLIC key in root's authorized_keys from the start (Proxmox writes it, 0700/0600), so the Deck opens
   // a terminal on the new container without anyone adding it by hand.
-  if (terminalKey) set('ssh-public-keys', terminalKey)
+  // Asked for with the tags this create sets, so a container made public, demo or untrusted never gets it (and the
+  // hand-out is audited by the asker).
+  const key = await keyForCreate(terminalKey, { node: plan.node, vmid: plan.vmid, hostname: plan.hostname, tags: body.get('tags') ?? undefined })
+  if (key) set('ssh-public-keys', key)
   set('description', `${recipe.name}, installed by HyperProx on ${new Date().toISOString().slice(0, 10)}.\n${installMark(jobId)}`)
   const upid = await client.fetchStrict<string>(`/nodes/${enc(plan.node)}/lxc`, 'POST', body.toString())
   onCreated()
@@ -2152,8 +2155,7 @@ export async function applyPreview(id: string, owner: string, over: Partial<Wiza
       return job
     }
     void runJob(job, recipe, deps, async () => {
-      const terminalKey = deps.terminalKey ? await deps.terminalKey().catch(() => null) : null
-      await createFromPlan(plan, recipe, job.jobId, deps.client, () => { job.created = true; void persistJob(job).catch(e => persistFailed(job, e)) }, terminalKey)
+      await createFromPlan(plan, recipe, job.jobId, deps.client, () => { job.created = true; void persistJob(job).catch(e => persistFailed(job, e)) }, deps.terminalKey ?? null)
       if (recipe.setup === 'pbs' && plan.options?.PBS_LOCATION === 'nas') await mountNasDatastore(job, plan, deps)
       await waitRunning(deps, plan.node, plan.vmid)
       if (recipe.stack === 'arr') {

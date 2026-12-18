@@ -171,18 +171,23 @@ export async function containerForPane(id: string, deps: KeyFixDeps): Promise<Ke
     return g ? asContainer(home, g) : null
   }
   if (!MANUAL_ID.test(id)) return null
-  // A hand-added host is one of the clusters' containers when its saved address is that container's address.
+  // A hand-added host is one of the clusters' containers when its saved address is that container's address. Private
+  // addresses repeat between sites, so every cluster is asked, and an address that more than one container has is
+  // refused: the key must never go to a container the person did not mean.
   const address = await deps.manualAddress(id)
   if (!address || isIP(address) !== 4) return null
+  const hits: KeyFixContainer[] = []
   for (const cluster of [home, ...remotes]) {
     let res: any[]
     try { res = await deps.resources(cluster.id) } catch { continue }
     const running = res.filter(r => r?.type === 'lxc' && r?.status === 'running' && !r?.template)
     const configs = await Promise.all(running.map(r => deps.containerConfig(cluster.id, String(r.node), Number(r.vmid)).catch(() => null)))
-    const hit = running.findIndex((_, i) => ipOf(configs[i]).includes(address))
-    if (hit >= 0) return asContainer(cluster, running[hit])
+    running.forEach((r, i) => { if (ipOf(configs[i]).includes(address)) hits.push(asContainer(cluster, r)) })
   }
-  return null
+  if (hits.length > 1) {
+    throw new KeyFixRefusal(`${address} belongs to more than one container (${hits.map(h => `CT ${h.vmid} on ${h.clusterName}`).join(', ')}), so HyperProx cannot tell which one this host is and will not add its key. Run the command by hand on the right machine.`, 409)
+  }
+  return hits[0] ?? null
 }
 
 /** What the refusal banner offers for this pane. Never throws for an ordinary pane; reads only. */
@@ -195,7 +200,9 @@ export async function planKeyFix(id: string, deps: KeyFixDeps): Promise<KeyFixPl
   const manual = (why: string): KeyFixPlan => ({ offer: 'manual', words: `${why} Run this once on that machine as ${user === 'root' ? 'root' : user}, then reconnect:`, command: manualAddKeyCommand(line, user) })
 
   if (QEMU_ID.test(id)) return manual('This is a VM, so HyperProx cannot add its key from the node.')
-  const c = await containerForPane(id, deps)
+  let c: KeyFixContainer | null
+  try { c = await containerForPane(id, deps) }
+  catch (e) { if (e instanceof KeyFixRefusal) return { offer: 'refused', words: e.message }; throw e }
   if (!c) return manual('This machine is not one of your Proxmox containers, so HyperProx cannot add its key for you.')
   const flagged = untrustedTag(c.tags)
   if (flagged) return { offer: 'refused', words: `${c.name} (CT ${c.vmid}) is tagged "${flagged}", so HyperProx will not add its key there. Containers marked public, demo or untrusted never get HyperProx's key. Sign in with a password, or remove the tag if the container should be trusted.` }
@@ -245,13 +252,47 @@ export function keyFingerprint(line: string): string {
 //  Containers HyperProx creates: the Deck's key from the start
 // ---------------------------------------------------------------------------
 
+/** The container an installer is about to create, as the key decision needs it. */
+export interface NewContainer {
+  node:     string
+  vmid:     number
+  hostname: string
+  /** The Proxmox tags the create sets (raw text as Proxmox takes it), if any. */
+  tags?:    string
+}
+
+/** How an installer asks for the Deck's key for the container it is about to create. */
+export type NewContainerKey = (guest: NewContainer) => Promise<string | null>
+
 /**
  * The public line of the Deck's shared login, for a container HyperProx is about to create (Proxmox's
- * ssh-public-keys), or null: no shared key, the vault locked, or the new container is tagged untrusted.
+ * ssh-public-keys), or null: no shared key, the vault locked, the new container is tagged untrusted, or the audit
+ * row could not be written (no key is handed out without one).
  */
-export async function terminalKeyForNewContainer(tags?: string, read: () => Promise<TerminalCredential | null> = sharedDeckLogin): Promise<string | null> {
-  if (untrustedTag(tags)) return null
-  try { return publicKeyLine(await read()) } catch { return null }
+export async function terminalKeyForNewContainer(
+  guest: NewContainer,
+  read: () => Promise<TerminalCredential | null> = sharedDeckLogin,
+  audit: KeyFixDeps['audit'] = async (action, resource, details) => { const { auditOrThrow } = await import('./audit'); await auditOrThrow(action, resource, details) },
+): Promise<string | null> {
+  if (untrustedTag(guest.tags)) return null
+  let line: string | null
+  try { line = publicKeyLine(await read()) } catch { return null }
+  if (!line) return null
+  try {
+    await audit('terminal.key.add', `lxc:${guest.vmid}`, {
+      host: `lxc-${guest.vmid}`, node: guest.node, vmid: guest.vmid, name: guest.hostname, key: keyFingerprint(line), label: TERMINAL_KEY_COMMENT, at: 'create',
+    })
+  } catch { return null }
+  return line
+}
+
+/**
+ * The key for a create: a fixed line (tests, callers that already decided), or asked for with the guest as the create
+ * will make it, tags included. A failure is no key, never a failed create.
+ */
+export async function keyForCreate(key: string | null | NewContainerKey | undefined, guest: NewContainer): Promise<string | null> {
+  if (typeof key !== 'function') return key ?? null
+  return key(guest).catch(() => null)
 }
 
 async function sharedDeckLogin(): Promise<TerminalCredential | null> {

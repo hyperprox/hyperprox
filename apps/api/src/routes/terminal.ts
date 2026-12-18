@@ -352,6 +352,8 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
   // host, so the picker fills in as they arrive. Operator (lib/roles.ts). One audit row per run, with counts only.
   // A line carries an id, a state, a sentence and maybe a fix name: never a username, key or password.
   fastify.post<{ Body: { ids?: unknown; fresh?: boolean } }>('/login-check', { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (req, reply) => {
+    // Signing in with saved logins is a person at the picker, not an automation.
+    if (isTokenContext()) return reply.status(403).send({ success: false, error: 'An API token cannot check saved logins.' })
     const ids = acceptedIds(req.body?.ids)
     const fresh = req.body?.fresh === true
     const out = new PassThrough()
@@ -562,7 +564,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
   // The pane's id decides the container, its node and the key; the browser only says yes. Operator, like the Deck;
   // the add is confirmed on the page, audited, and refused to API tokens. Containers tagged public, demo or
   // untrusted are refused with the reason.
-  fastify.get<{ Params: { id: string } }>('/hosts/:id/key-fix', async (req, reply) => {
+  fastify.get<{ Params: { id: string } }>('/hosts/:id/key-fix', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
     const refused = terminalIdProblem(req.params.id)
     if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
     try { return { success: true, data: await planKeyFix(req.params.id, keyFixDeps()) } }
