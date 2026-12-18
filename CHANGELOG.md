@@ -21,6 +21,15 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Faster Deck file transfers, file search, and a roomier Files panel
+### New
+- Search in the Deck's Files panel: find files by name (a word or a pattern such as *.mkv) in the open folder and everything below it, optionally only files that contain some text, of one type, over a size or changed recently. Results appear as they are found, and Stop ends the search. Press Ctrl+Shift+F in the panel, or the magnifier.
+  - Technical: GET /api/terminal/sftp/:id/search streams one JSON object per line. It runs find (with grep -I for text) on the host over the panel's SSH connection, every value one single-quoted word. Capped at 1000 results and 60 seconds; skips /proc, /sys and /dev unless asked; operator role; 20 a minute per person; one audit row per search (the text searched for is recorded by length only). A host without a shell is walked through SFTP by name.
+### Improved
+- Downloads and uploads in the Deck's Files panel are many times faster over a link with some delay, and a stopped download can be resumed.
+  - Technical: 64 SFTP reads or writes of 32 KiB are in flight at once instead of one, with backpressure kept. Downloads answer Range and If-Range (206) and send ETag, Last-Modified and X-Accel-Buffering: no.
+- The Files panel can be resized by dragging its edge and remembers your width. Long names keep their extension when shortened, size and date move under the name when the panel is narrow, the actions appear over the size and date on hover, and the full name shows in a tooltip.
+
 ## 2026-12-18 — Edit files in the Deck
 ### New
 - **Edit a file on a host without leaving the terminal.** Type `hpx-edit file`, right-click a file in Files and choose Edit, or press Edit when viewing a text file. It opens in an editor in the side panel with colours for the language, line numbers and search, and Ctrl+S saves it back.
