@@ -76,6 +76,18 @@ The Deck is where connections already live, so MeshCentral machines should appea
 
 Each device will advertise the sessions it can open: `desktop` (Windows first), `terminal`, `files`, each with the role it needs. The picker, whatever it becomes, asks this source for a group per MeshCentral device group and renders sessions as tabs in the Deck's existing workspace. The session id is `mesh:<nodeId>:<kind>`, resolved on the server the way terminal ids are today, so a browser never supplies an address. The picker redesign is a separate piece of work and does not block this one.
 
+## Adding machines
+
+"Add a machine" on the plug-in page puts a device group's own Mesh Agent on a machine. HyperProx signs in to MeshCentral with its service login and runs MeshCentral's own Linux installer (`/meshagents?script=1` with the group's key) on the machine through Remote access's executor: `pct exec` for a container, the QEMU guest agent for a VM (or the saved Deck login when it has none), and the saved Deck login for a hand-added host. Remote clusters work the same way through their own connection. It then waits until the new device is online in that group and shows it. Windows and Mac get MeshCentral's invite link for the group (an expiring link and a QR code); HyperProx does not push the agent to Windows over WinRM, because that needs WinRM opened on every PC and an administrator password sent to each one. Every step needs the operator role, is confirmed in the page and is audited; API tokens are refused.
+
+## Ask first and show a notice
+
+Taking control is invisible by default. Each device can turn on "Ask first" (the person at the screen must allow each session) and "Show a notice" (they are told when one starts). These are MeshCentral's own consent flags, set on the device with `changedevice`; HyperProx changes only the desktop bits and shows any flags the device group sets as fixed. Changing them needs MeshCentral's "Manage devices" right on the group for HyperProx's service login; without it MeshCentral refuses and the page says which right is missing. While MeshCentral waits for the person to answer, the Deck shows the agent's message.
+
+## Proxmox console
+
+Proxmox containers and VMs also have their Proxmox console in the Deck, drawn by noVNC (bundled, never loaded from a CDN). The API asks the guest's node for a `vncproxy` console, opens `vncwebsocket` with its own credentials, signs in with the console's one-time password, and offers the browser an RFB connection with no authentication, so no Proxmox ticket or password reaches the browser. The session is view-only until Take control; until then the API drops keys, mouse, clipboard and resize, and it always drops power commands (xvp). A guest that also has an online MeshCentral agent offers both, MeshCentral first.
+
 ## Security model
 
 - Credentials: vault only, bound to the address, read in core, never in responses, logs, audit entries or error text (a test plants a marker and checks).

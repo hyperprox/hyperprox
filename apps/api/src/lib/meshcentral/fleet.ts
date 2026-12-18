@@ -152,10 +152,13 @@ export function readFleet(c: FleetConn): Promise<Fleet> {
     let meshes: unknown, nodes: unknown, gotMeshes = false, gotNodes = false
     let fleet: Fleet | null = null, waiting = 0
     let buf = Buffer.alloc(0), frag: Buffer[] = []
+    let upgraded: import('node:stream').Duplex | null = null
     const finish = (err: FleetError | null, f?: Fleet) => {
       if (done) return
       done = true; clearTimeout(timer)
       try { req.destroy() } catch { /* gone */ }
+      // The upgraded socket is not the request's any more: close it too, or every read leaves a session open.
+      try { upgraded?.destroy() } catch { /* gone */ }
       if (err) reject(err); else resolve(f!)
     }
     const req = (secure ? https : http).request(u, {
@@ -181,6 +184,8 @@ export function readFleet(c: FleetConn): Promise<Fleet> {
         : 'MeshCentral could not be reached.'))
     })
     req.on('upgrade', (_res, socket, head) => {
+      upgraded = socket
+      if (done) { socket.destroy(); return }
       buf = Buffer.from(head)
       const handle = (text: string) => {
         let m: any
