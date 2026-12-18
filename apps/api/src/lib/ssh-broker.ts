@@ -455,3 +455,60 @@ export function runCommand(
     try { client.connect(config) } catch (e: any) { fail(e) }
   })
 }
+
+/** Why a sign-in test stopped short of a verdict on the login itself. */
+export class LoginCheckSkipped extends Error {
+  constructor(message: string, readonly kind: 'unpinned' | 'changed') { super(message); this.name = 'LoginCheckSkipped' }
+}
+
+/**
+ * Sign in and sign straight out: the login is offered and nothing else happens. No shell, no command, no
+ * subsystem, no pty. Used by the Deck's login status check (lib/terminal-login-check.ts).
+ *
+ * The host key must already be pinned and must match: an unpinned or changed key is refused before any login is
+ * sent (LoginCheckSkipped), and nothing is learned or pinned here. Resolves on success; rejects with the server's
+ * refusal (isAuthRefusal), a network error, or a timeout.
+ */
+export function checkLogin(opts: { host: string; port: number; cred: TerminalCredential; timeoutMs?: number }): Promise<void> {
+  const { host, port, cred } = opts
+  const timeoutMs = opts.timeoutMs ?? 6_000
+  return new Promise((resolve, reject) => {
+    const client = new Client()
+    let settled = false
+    let skipped: Error | null = null
+    const finish = (e: Error | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { client.end() } catch { /* already gone */ }
+      if (e) reject(skipped ?? e); else resolve()
+    }
+    // readyTimeout covers the handshake; this covers a host that accepts the TCP connection and then says nothing.
+    const timer = setTimeout(() => finish(new Error(`Timed out after ${timeoutMs} ms`)), timeoutMs + 500)
+    client.on('error', e => finish(e as Error))
+    client.on('ready', () => finish(null))
+    client.on('close', () => finish(new Error('The connection closed before sign-in finished')))
+    const config: ConnectConfig = {
+      host, port, username: cred.username, readyTimeout: timeoutMs,
+      hostVerifier: (key: Buffer, verified: (ok: boolean) => void) => {
+        const fp = fingerprintOf(key)
+        getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, credentialId(`${host}:${port}`))
+          .then(pinned => {
+            if (!pinned) skipped = new LoginCheckSkipped('Its host key is not pinned yet: open it once to check the key.', 'unpinned')
+            else if (pinned !== fp) skipped = new LoginCheckSkipped('Its host key has changed: open it to review the new key.', 'changed')
+            verified(!!pinned && pinned === fp)
+          })
+          .catch(() => verified(false))
+      },
+    }
+    if (cred.privateKey) {
+      config.privateKey = cred.privateKey
+      if (cred.passphrase) config.passphrase = cred.passphrase
+    } else if (cred.password) {
+      config.password = cred.password
+    } else {
+      return finish(new Error('Credential has neither a password nor a private key'))
+    }
+    try { client.connect(config) } catch (e: any) { finish(e) }
+  })
+}
