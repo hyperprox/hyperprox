@@ -21,6 +21,7 @@ import { matchingStorages, guestsWithoutGroup, coverageFor, guestNodes, jobsFor 
 import { addToBackupJob } from '../src/lib/clusters/guest-actions'
 import { pbsSummary, pbsAnswer } from '../src/lib/pbs/ai-source'
 import { tileOf } from '../src/plugins/pbs'
+import type { JobContext } from '../src/lib/pbs/job-rules'
 import { detailOf } from '../src/lib/pbs'
 import { normaliseFingerprint, probeCertificate } from '../src/lib/clusters/tls-pin'
 import { requiredRole, needsReconfirm } from '../src/lib/roles'
@@ -537,7 +538,7 @@ import { PbsManager, MANAGE_TOKEN_ID, PREVIEW_TTL_MS, runningGroups, keepFrom, c
 
 const T0 = 1_800_000_000
 /** A small PBS: one datastore "tank", snapshots by group, protected flags, running tasks, ACLs and tokens; records who calls what. */
-function manageWorld(o: { running?: string[]; sneaky?: boolean; failManageRead?: boolean; failTokenDelete?: boolean } = {}) {
+function manageWorld(o: { running?: string[]; sneaky?: boolean; failManageRead?: boolean; failTokenDelete?: boolean; jobContexts?: () => Promise<JobContext[]> } = {}) {
   const calls: Array<{ token: string; method: string; path: string; params?: any }> = []
   let snaps = [
     { type: 'vm', id: '200', time: T0 - 3 * 86400, protected: false },
@@ -600,6 +601,7 @@ function manageWorld(o: { running?: string[]; sneaky?: boolean; failManageRead?:
     api: c => api(c.tokenId),
     login: async (_u, _p, _user, password) => { if (password !== PASSWORD) throw new PbsHttpError(401, 'no'); return api('admin-session') },
     now: () => now.t, wait: async () => {},
+    ...(o.jobContexts ? { jobContexts: o.jobContexts } : {}),
   })
   return { svc, io, store, audit, calls, now, acl: () => acl, tokens: () => tokens, snaps: () => snaps }
 }
@@ -905,4 +907,47 @@ test('addToBackupJob: lists the guest, refuses an all-guests job, reads back, sa
   await assert.rejects(() => addToBackupJob(pve, 'b', 300), /does not list guests by number/)
   await assert.rejects(() => addToBackupJob(pve, 'a; rm', 300), /not a backup job id/)
   await assert.rejects(() => addToBackupJob(pve, 'a', 7), /not a guest number/)
+})
+
+// ── "Delete old backups" of a deleted guest ──────────────────────────────────
+
+const ctxWith = (vmids: number[]): JobContext[] => [{ clusterId: 'c1', cluster: 'lab', places: [{ storage: 'pbs1', store: 'tank', ns: '' }],
+  guests: vmids.map(v => ({ vmid: v, kind: 'ct' as const, node: 'node-a', name: `g${v}` })), jobs: [], pools: {} }]
+
+test('deleted guest: admin only, typed ID, refused while the guest exists or no cluster says, audited; then the group goes', async () => {
+  const live = { ids: [101] }
+  const m = manageWorld({ jobContexts: async () => ctxWith(live.ids) })
+  const w = { ...m, id: (await m.svc.addWithLogin(signin({ manage: true }), admin)).id }
+  const req = { action: 'delete-group', store: 'tank', group: { type: 'vm', id: '200' }, confirmId: '200', deletedGuest: true }
+  // Roles: an operator, and an API token even with the admin role, are refused.
+  await assert.rejects(w.svc.manager.preview(w.id, { ...admin, role: 'operator' }, req), (e: any) => e.code === 'forbidden')
+  await assert.rejects(w.svc.manager.preview(w.id, { ...admin, token: 'tok' }, req), (e: any) => e.code === 'token_forbidden')
+  // The typed ID must match.
+  await assert.rejects(w.svc.manager.preview(w.id, admin, { ...req, confirmId: '20' }), (e: any) => e.code === 'confirm')
+  assert.ok(w.audit.some(a => a.details.action === 'delete-deleted-guest.preview' && a.details.result === 'refused:confirm'))
+  // The guest exists (any kind with that number): refused, nothing removed, audited.
+  live.ids = [101, 200]
+  await assert.rejects(w.svc.manager.preview(w.id, admin, req), (e: any) => e.code === 'guest_exists' && e.status === 409)
+  assert.ok(w.audit.some(a => a.details.action === 'delete-deleted-guest.preview' && a.details.result === 'refused:guest_exists' && a.details.item === 'vm/200'))
+  // Gone: the preview lists the unprotected snapshots; restored between preview and apply: refused at apply.
+  live.ids = [101]
+  const p = await w.svc.manager.preview(w.id, admin, req)
+  assert.equal(p.deletedGuest, true)
+  live.ids = [101, 200]
+  await assert.rejects(w.svc.manager.apply(w.id, admin, p.id, p.acks), (e: any) => e.code === 'guest_exists')
+  assert.ok(!w.calls.some(c => c.method === 'DELETE'), 'nothing deleted while the guest exists')
+  live.ids = [101]
+  const p2 = await w.svc.manager.preview(w.id, admin, req)
+  const r = await w.svc.manager.apply(w.id, admin, p2.id, p2.acks)
+  assert.equal(r.removed.length, 2)
+  assert.ok(w.audit.some(a => a.details.action === 'delete-group' && a.details.result === 'removed'))
+})
+
+test('deleted guest: with no managed cluster writing here, HyperProx cannot tell, so it refuses', async () => {
+  const m = manageWorld()
+  const w = { ...m, id: (await m.svc.addWithLogin(signin({ manage: true }), admin)).id }
+  await assert.rejects(w.svc.manager.preview(w.id, admin, { action: 'delete-group', store: 'tank', group: { type: 'vm', id: '200' }, confirmId: '200', deletedGuest: true }), (e: any) => e.code === 'no_cluster')
+  // The plain "delete whole group" of the sheet is unchanged.
+  const p = await w.svc.manager.preview(w.id, admin, { action: 'delete-group', store: 'tank', group: { type: 'vm', id: '200' }, confirmId: '200' })
+  assert.equal(p.deletedGuest, undefined)
 })

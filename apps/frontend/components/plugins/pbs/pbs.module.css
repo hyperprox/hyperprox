@@ -50,6 +50,11 @@
   box-shadow: 0 0 16px -10px color-mix(in srgb, var(--glow-c) var(--glow), transparent); }
 .group[data-state="stale"] { --glow-c: var(--crit); animation: pPulse 2.4s ease-in-out infinite; }
 .group[data-state="verify"] { --glow-c: var(--warn); }
+.group[data-state="unscheduled"] { --glow-c: var(--warn); }
+.group[data-state="deleted"] { --glow-c: var(--text-dimmer); opacity: .82; }
+.group .tag { margin-left: auto; font: 600 .58rem var(--font-mono); font-style: normal; letter-spacing: .08em; text-transform: uppercase; color: var(--glow-c); white-space: nowrap; }
+.tileActs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; min-width: 0; }
+.tileActs button { max-width: 100%; white-space: normal; text-align: left; }
 @keyframes pPulse { 50% { box-shadow: 0 0 24px -6px color-mix(in srgb, var(--glow-c) var(--glow), transparent); } }
 .group b { display: flex; align-items: baseline; gap: 6px; font: 700 1.05rem/1.1 var(--font-display); color: var(--text-bright); letter-spacing: .04em; overflow-wrap: anywhere; }
 .group b small { font: 600 .6rem var(--font-mono); letter-spacing: .12em; color: var(--text-muted); text-transform: uppercase; }

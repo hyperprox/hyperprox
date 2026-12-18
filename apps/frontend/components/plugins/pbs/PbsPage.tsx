@@ -27,6 +27,7 @@ import { DetailsSection, PluginSwitcher } from '@/components/plugins/visual/plug
 import p from './pbs.module.css'
 import { AddToJobButtons, AllowVerify, BackupNowButton, backupTarget, taskLogUrl, useCoverage, type CoverageState } from './PbsFixes'
 import { BackupsPanel } from './PbsBackups'
+import { age, GroupTiles, type Group } from './GroupTiles'
 import { GroupSheet, ManageSettings, MANAGE_WARNING, PreviewModal, StoreManageButtons, type ManagePreview } from './PbsManage'
 
 const API = '/api/plugins/pbs'
@@ -39,7 +40,6 @@ interface Datastore {
   gc: { lastState: string | null; lastEnd: number | null; next: number | null; schedule: string | null; removedBytes: number | null; pendingBytes: number | null }
   estimatedFull: number | null; error: string | null; groups: number | null; snapshots: number | null
 }
-interface Group { store: string; ns: string; type: string; id: string; count: number; newest: number | null; size: number | null; verify: 'ok' | 'failed' | 'none'; failedVerifies: number; stale: boolean; ageHours: number | null }
 interface Job { kind: 'prune' | 'gc' | 'verify' | 'sync'; id: string; store: string; ns: string | null; schedule: string | null; lastEnd: number | null; result: 'ok' | 'failed' | 'never'; detail: string | null; next: number | null }
 interface Task { upid: string; type: string; target: string | null; start: number; end: number | null; status: string }
 interface Reading {
@@ -49,7 +49,6 @@ interface Reading {
 
 const FULL_AT = 0.85
 const size = (b: number | null) => (b === null ? '—' : b >= 1024 ** 4 ? `${(b / 1024 ** 4).toFixed(2)} TiB` : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GiB` : `${Math.round(b / 1024 ** 2)} MiB`)
-const age = (h: number | null) => (h === null ? 'never' : h < 1 ? 'under 1 h' : h < 48 ? `${Math.round(h)} h ago` : `${Math.round(h / 24)} d ago`)
 function when(s: number | null, future = false): string {
   if (!s) return future ? 'not scheduled' : 'never'
   const d = s * 1000 - Date.now()
@@ -112,40 +111,6 @@ function StoreCard({ d, admin, busy, onAct, extra, canVerify = true, onSettings 
   )
 }
 
-function GroupTiles({ groups, staleHours, onOpen }: { groups: Group[]; staleHours: number; onOpen?: (g: Group) => void }) {
-  const places = [...new Set(groups.map(g => `${g.store}\u0000${g.ns}`))]
-  return (
-    <>
-      {places.map(k => {
-        const [store, ns] = k.split('\u0000')
-        const list = groups.filter(g => g.store === store && g.ns === ns)
-        return (
-          <section key={k} aria-label={`${store}${ns ? ` / ${ns}` : ''}`}>
-            <h3 className={p.nsHead}>{store}{ns ? ` / ${ns}` : ' / root'} · {list.length}</h3>
-            <ul className={p.groups}>
-              {list.map(g => {
-                const state = g.stale ? 'stale' : g.verify === 'failed' ? 'verify' : 'ok'
-                const fresh = g.ageHours === null ? 0 : Math.max(0.04, 1 - g.ageHours / Math.max(1, staleHours))
-                return (
-                  <li key={`${g.type}/${g.id}`} className={p.group} data-state={state}
-                    title={`${g.type}/${g.id}: newest ${g.newest ? new Date(g.newest * 1000).toLocaleString() : 'none'}, verify ${g.verify}`}
-                    {...(onOpen ? { role: 'button', tabIndex: 0, style: { cursor: 'pointer' }, onClick: () => onOpen(g), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') onOpen(g) } } : {})}>
-                    <b><small>{g.type}</small>{g.id}</b>
-                    <span className={p.age}>{age(g.ageHours)}{g.stale ? ' · stale' : ''}</span>
-                    <div className={p.fresh} aria-hidden><i style={{ width: `${Math.round(fresh * 100)}%` }} /></div>
-                    <span className={p.meta}><span>{plural(g.count, 'snap')}</span><span>{size(g.size)}</span></span>
-                    <span className={p.meta}><span>verify</span><span style={{ color: g.verify === 'failed' ? 'var(--crit)' : g.verify === 'ok' ? 'var(--good)' : undefined }}>{g.verify === 'none' ? 'not yet' : g.verify}</span></span>
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
-        )
-      })}
-    </>
-  )
-}
-
 const JOB_WORD = { prune: 'Prune', gc: 'GC', verify: 'Verify', sync: 'Sync' } as const
 
 function CoveragePanel({ cov, admin, onDone }: { cov: CoverageState; admin: boolean; onDone: () => void }) {
@@ -195,7 +160,7 @@ function ServerView({ s, onSettings }: { s: Server; onSettings?: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const [preview, setPreview] = useState<ManagePreview | null>(null)
-  const [sheet, setSheet] = useState<Group | null>(null)
+  const [sheet, setSheet] = useState<(Group & { deletedGuest?: boolean }) | null>(null)
   const cov = useCoverage(s.id)
   const logUrl = admin ? taskLogUrl(s.url) : null
   const managed = (store: string) => admin && !!s.manage?.stores.includes(store)
@@ -236,6 +201,15 @@ function ServerView({ s, onSettings }: { s: Server; onSettings?: () => void }) {
   const worst = r ? Math.max(0, ...r.datastores.map(d => d.usedFrac ?? 0)) : 0
   const stale = r ? r.groups.filter(g => g.stale) : []
   const shown = r ? (onlyStale ? stale : r.groups) : []
+  // The tile's own action: delete the old backups of a deleted guest (admin, management on), or put a guest in a job.
+  const clusterFor = (g: Group) => cov.data?.clusters?.find(c => c.storages.some(x => x.datastore === g.store && x.ns === g.ns))
+  const tileActions = (g: Group) => {
+    if (!admin) return null
+    if (g.status === 'deleted' && managed(g.store)) return <button type="button" className={vs.btn} onClick={() => setSheet({ ...g, deletedGuest: true })}>Delete old backups…</button>
+    const c = g.status === 'unscheduled' ? clusterFor(g) : undefined
+    if (c && c.jobs?.length && (g.type === 'vm' || g.type === 'ct')) return <AddToJobButtons c={c} type={g.type} vmid={Number(g.id)} onDone={() => { void cov.check(); void load(true) }} />
+    return null
+  }
 
   return (
     <div className={vs.page}>
@@ -270,18 +244,18 @@ function ServerView({ s, onSettings }: { s: Server; onSettings?: () => void }) {
                 extra={managed(d.store) ? <StoreManageButtons serverId={s.id} store={d.store} onPreview={setPreview} onNote={n => { setNote(n); if (n.ok) void load(true) }} /> : undefined} />)}</div>}
           </Panel>
 
-          <Panel title="Backup groups" sub={`red: no snapshot in ${r.staleHours} h`} actions={
+          <Panel title="Backup groups" sub={r.groups.some(g => g.status && g.status !== 'unknown') ? 'red: older than its backup job allows · amber: in no job · grey: guest deleted' : `red: no snapshot in ${r.staleHours} h`} actions={
             <label className={p.filter}><input type="checkbox" checked={onlyStale} onChange={e => setOnlyStale(e.target.checked)} /> only stale</label>}>
             {admin && stale.length > 0 && (
               <Feed label="Stale backups" items={stale.slice(0, 20).map(g => ({
-                key: `${g.store}/${g.ns}/${g.type}/${g.id}`, tone: 'bad' as const, title: `${g.type}/${g.id}`, detail: `no new backup for ${age(g.ageHours)}`, meta: `${g.store}${g.ns ? `/${g.ns}` : ''}`,
-                action: backupTarget(cov.data?.clusters, g.type, g.id, g.store, g.ns) ? <BackupNowButton cov={cov.data?.clusters} type={g.type} vmid={g.id} store={g.store} ns={g.ns} onDone={() => { void load(true); void cov.check() }} />
+                key: `${g.store}/${g.ns}/${g.type}/${g.id}`, tone: 'bad' as const, title: `${g.type}/${g.id}`, detail: g.status === 'deleted-listed' ? `deleted, but still listed in job ${(g.jobs ?? []).join(', ')}: remove it from the job` : `no new backup for ${age(g.ageHours)}${g.cadence ? ` (${g.cadence.toLowerCase()} job)` : ''}`, meta: `${g.store}${g.ns ? `/${g.ns}` : ''}`,
+                action: g.status === 'deleted-listed' ? undefined : backupTarget(cov.data?.clusters, g.type, g.id, g.store, g.ns) ? <BackupNowButton cov={cov.data?.clusters} type={g.type} vmid={g.id} store={g.store} ns={g.ns} onDone={() => { void load(true); void cov.check() }} />
                   : <small style={{ color: 'var(--text-muted)' }}>{cov.data ? 'HyperProx does not manage the cluster that backs up here, so it cannot start this backup.' : 'Checking which cluster backs this up…'}</small>,
               }))} />
             )}
             {shown.length === 0
               ? <p className="text-sm" style={{ color: onlyStale ? 'var(--good)' : 'var(--text-muted)' }}>{onlyStale ? 'No stale groups.' : 'No backups yet.'}</p>
-              : <GroupTiles groups={shown} staleHours={r.staleHours} onOpen={s.manage && admin ? (g => { if (managed(g.store)) setSheet(g) }) : undefined} />}
+              : <GroupTiles groups={shown} staleHours={r.staleHours} actions={tileActions} onOpen={s.manage && admin ? (g => { if (managed(g.store)) setSheet(g) }) : undefined} />}
             {s.manage && admin && <p className="mt-2 text-[12px]" style={{ color: 'var(--text-dimmer)' }}>Backup management is on for {s.manage.stores.join(', ')}: tap a group to delete snapshots. Protected snapshots are never deleted.</p>}
           </Panel>
 
@@ -330,7 +304,7 @@ function ServerView({ s, onSettings }: { s: Server; onSettings?: () => void }) {
           </div>
         </>
       )}
-      {sheet && <GroupSheet serverId={s.id} store={sheet.store} ns={sheet.ns} type={sheet.type} id={sheet.id} onClose={() => setSheet(null)} onPreview={pv => { setSheet(null); setPreview(pv) }} />}
+      {sheet && <GroupSheet serverId={s.id} store={sheet.store} ns={sheet.ns} type={sheet.type} id={sheet.id} deletedGuest={sheet.deletedGuest} onClose={() => setSheet(null)} onPreview={pv => { setSheet(null); setPreview(pv) }} />}
       {preview && <PreviewModal serverId={s.id} p={preview} onClose={() => setPreview(null)} onDone={m => { setPreview(null); setNote({ text: m, ok: true }); void load(true) }} />}
     </div>
   )
