@@ -133,9 +133,29 @@ export function mergeSpf(spf: string): string {
   return terms.join(' ')
 }
 
+/** RFC 7208 allows 10 DNS lookups per SPF check; past that, receivers treat SPF as failed (permerror). */
+export const SPF_LOOKUP_LIMIT = 10
+
+/**
+ * The lookups this SPF record makes itself: include, a, mx, ptr, exists and redirect. Lookups made inside the
+ * includes are not counted (that needs DNS), so the real total is at least this.
+ */
+export function spfLookups(spf: string): number {
+  return txtJoin(spf).trim().split(/\s+/).slice(1)
+    .filter(t => /^[+?~-]?(include:|exists:|ptr(:|$)|a(:|\/|$)|mx(:|\/|$))/i.test(t) || /^redirect=/i.test(t)).length
+}
+
 // --- Values as each provider stores them -------------------------------------------------
 
-/** GoDaddy stores a TXT value over 255 characters as several quoted strings; Cloudflare splits it itself. */
+/**
+ * THE ONE PLACE a TXT value becomes what a provider is sent. Every TXT write (SPF, verification, DKIM, DMARC) and
+ * the Check's comparison at the provider go through it and its inverse below, so the format can be changed here alone.
+ *
+ * UNCONFIRMED at GoDaddy: values over 255 characters are sent as several quoted 255-character strings. GoDaddy's API
+ * documentation does not say how it treats a long TXT value; this needs one live check (a test record on a domain
+ * the owner chooses, then a resolver lookup) before it is relied on. The Check panel compares raw values, so a wrong
+ * format shows as Wrong there instead of passing quietly. Cloudflare splits long values itself.
+ */
 export function txtForProvider(provider: DnsProviderId, value: string): string {
   if (provider !== 'godaddy' || value.length <= TXT_CHUNK) return value
   const out: string[] = []
@@ -143,8 +163,17 @@ export function txtForProvider(provider: DnsProviderId, value: string): string {
   return out.join(' ')
 }
 
+/**
+ * The exact inverse of txtForProvider: a value in precisely the form it writes is turned back; anything else is
+ * returned raw. This is not general quote-stripping: a value quoted any other way stays as it is.
+ */
+export function txtFromProvider(provider: DnsProviderId, raw: string): string {
+  if (provider !== 'godaddy' || !raw.startsWith('"') || !raw.endsWith('"')) return raw
+  const joined = raw.slice(1, -1).split('" "').join('')
+  return txtForProvider(provider, joined) === raw ? joined : raw
+}
+
 const host = (h: string) => String(h ?? '').trim().toLowerCase().replace(/\.$/, '')
-const sameTxt = (a: string, b: string) => txtJoin(a).replace(/;\s+/g, ';').trim() === txtJoin(b).replace(/;\s+/g, ';').trim()
 
 // --- The plan ----------------------------------------------------------------------------
 
@@ -166,11 +195,13 @@ export interface PlanChange {
   warn?: boolean
 }
 
+export type SetRecord = { data: string; ttl: number; priority?: number }
+
 export interface RecordSetWrite {
   type: 'MX' | 'TXT'
   name: string
-  /** Every value the name should hold afterwards; empty means delete the name. */
-  records: Array<{ data: string; ttl: number; priority?: number }>
+  /** Every value the name should hold afterwards. */
+  records: SetRecord[]
 }
 
 export interface GwsPlan {
@@ -184,17 +215,22 @@ export interface GwsPlan {
   /** Things HyperProx will not fix by itself, in words. */
   notes: string[]
   writes: RecordSetWrite[]
-  /** A fingerprint of the zone and the writes: apply refuses when the zone changed since the preview. */
+  /** A fingerprint of the record sets read and the writes: apply refuses when they changed since the preview. */
   planId: string
 }
 
 const recSet = (records: ZoneRecord[], type: string, name: string) => records.filter(r => r.type === type && r.name === name)
-const keepRec = (r: ZoneRecord) => ({ data: r.data, ttl: r.ttl || NEW_TTL, ...(r.type === 'MX' ? { priority: r.priority ?? 0 } : {}) })
+const keepRec = (r: ZoneRecord | SetRecord & { type?: string }): SetRecord => ({ data: r.data, ttl: r.ttl || NEW_TTL, ...(r.priority !== undefined || (r as any).type === 'MX' ? { priority: r.priority ?? 0 } : {}) })
+/** One value of a set, as compared: MX by priority and host, TXT by its raw stored value (no quote handling). */
+const valueKey = (type: string, r: { data: string; priority?: number }) => (type === 'MX' ? `${r.priority ?? 0} ${host(r.data)}` : r.data)
+const sameSet = (type: string, a: Array<{ data: string; priority?: number }>, b: Array<{ data: string; priority?: number }>) =>
+  JSON.stringify(a.map(r => valueKey(type, r)).sort()) === JSON.stringify(b.map(r => valueKey(type, r)).sort())
 
 export function buildPlan(domain: string, provider: DnsProviderId, records: ZoneRecord[], input: GwsInput): GwsPlan {
   const changes: PlanChange[] = []
   const writes: RecordSetWrite[] = []
   const notes: string[] = []
+  const wire = (v: string) => txtForProvider(provider, v)
 
   // MX at the apex.
   const mx = recSet(records, 'MX', '@')
@@ -221,29 +257,35 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
   const spfs = apexTxt.filter(r => isSpf(r.data))
   const nextApex = apexTxt.map(keepRec)
   let apexChanged = false
+  let spfAfter: string | null = null
   if (spfs.length > 1) {
     notes.push(`${domain} already has ${spfs.length} SPF records, which breaks SPF for every sender. HyperProx will not guess which to keep: merge them into one on the DNS page, then run this again.`)
   } else if (spfs.length === 1) {
     const before = txtJoin(spfs[0].data)
     const merged = mergeSpf(before)
-    if (merged === before.trim().split(/\s+/).join(' ') && /include:_spf\.google\.com/i.test(before)) {
+    spfAfter = merged
+    if (/(^|\s)\+?include:_spf\.google\.com(\s|$)/i.test(before)) {
       changes.push({ action: 'keep', type: 'TXT', name: '@', value: before, why: 'The SPF record already lets Google send for this domain.' })
     } else {
       const i = apexTxt.indexOf(spfs[0])
-      nextApex[i] = { ...nextApex[i], data: merged }
+      nextApex[i] = { ...nextApex[i], data: wire(merged) }
       apexChanged = true
       changes.push({ action: 'change', type: 'TXT', name: '@', value: merged, was: before, why: "Google's servers are added to the existing SPF record; everything else in it stays." })
     }
   } else {
     const spf = `v=spf1 ${SPF_INCLUDE} ~all`
-    nextApex.push({ data: spf, ttl: NEW_TTL })
+    spfAfter = spf
+    nextApex.push({ data: wire(spf), ttl: NEW_TTL })
     apexChanged = true
     changes.push({ action: 'add', type: 'TXT', name: '@', value: spf, why: 'SPF: tells other mail servers that Google may send mail for this domain.' })
   }
-  if (apexTxt.some(r => sameTxt(r.data, input.verification))) {
+  if (spfAfter && spfLookups(spfAfter) > SPF_LOOKUP_LIMIT) {
+    notes.push(`The SPF record will need at least ${spfLookups(spfAfter)} DNS lookups (more inside its includes). Mail servers stop at ${SPF_LOOKUP_LIMIT} and then treat SPF as failed, so mail may land in spam. Remove senders you no longer use from it.`)
+  }
+  if (apexTxt.some(r => r.data === wire(input.verification))) {
     changes.push({ action: 'keep', type: 'TXT', name: '@', value: input.verification, why: 'The verification code is already here.' })
   } else {
-    nextApex.push({ data: input.verification, ttl: NEW_TTL })
+    nextApex.push({ data: wire(input.verification), ttl: NEW_TTL })
     apexChanged = true
     changes.push({ action: 'add', type: 'TXT', name: '@', value: input.verification, why: 'Proves to Google that you own the domain. Other verification records stay.' })
   }
@@ -253,15 +295,15 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
   if (input.dkim) {
     const name = `${input.dkim.selector}._domainkey`
     const cur = recSet(records, 'TXT', name)
-    if (cur.length === 1 && sameTxt(cur[0].data, input.dkim.value)) {
+    if (cur.length === 1 && cur[0].data === wire(input.dkim.value)) {
       changes.push({ action: 'keep', type: 'TXT', name, value: input.dkim.value, why: 'The DKIM key is already here.' })
     } else {
       for (const r of cur) changes.push({ action: 'remove', type: 'TXT', name, value: txtJoin(r.data), why: 'An older key under the same selector, replaced by the one from Google Admin.' })
       changes.push({ action: 'add', type: 'TXT', name, value: input.dkim.value,
-        why: provider === 'godaddy' && input.dkim.value.length > TXT_CHUNK
-          ? `DKIM: signs outgoing mail. The key is longer than ${TXT_CHUNK} characters, so it is saved as ${Math.ceil(input.dkim.value.length / TXT_CHUNK)} strings, as GoDaddy needs.`
+        why: wire(input.dkim.value) !== input.dkim.value
+          ? `DKIM: signs outgoing mail. The key is longer than ${TXT_CHUNK} characters, so it is saved as ${Math.ceil(input.dkim.value.length / TXT_CHUNK)} strings.`
           : 'DKIM: signs outgoing mail so other servers can trust it.' })
-      writes.push({ type: 'TXT', name, records: [{ data: txtForProvider(provider, input.dkim.value), ttl: NEW_TTL }] })
+      writes.push({ type: 'TXT', name, records: [{ data: wire(input.dkim.value), ttl: NEW_TTL }] })
     }
   }
 
@@ -274,7 +316,7 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
       const value = `v=DMARC1; p=none; rua=mailto:${input.dmarc.rua}`
       const others = recSet(records, 'TXT', '_dmarc').map(keepRec)
       changes.push({ action: 'add', type: 'TXT', name: '_dmarc', value, why: 'DMARC in watch-only mode (p=none): nothing is blocked; daily reports go to that address.' })
-      writes.push({ type: 'TXT', name: '_dmarc', records: [...others, { data: value, ttl: NEW_TTL }] })
+      writes.push({ type: 'TXT', name: '_dmarc', records: [...others, { data: wire(value), ttl: NEW_TTL }] })
     }
   }
 
@@ -291,6 +333,15 @@ export function planView(p: GwsPlan) {
 
 // --- The snapshot ------------------------------------------------------------------------
 
+export interface SnapshotSet {
+  type: 'MX' | 'TXT'
+  name: string
+  /** The values setup put there (cumulative over runs). Undo removes exactly these. */
+  added: Array<{ data: string; priority?: number }>
+  /** The values setup took away, with their TTLs. Undo puts exactly these back. */
+  removed: SetRecord[]
+}
+
 export interface GwsSnapshot {
   domain: string
   provider: DnsProviderId
@@ -298,8 +349,8 @@ export interface GwsSnapshot {
   by: string
   /** Every record of the zone when setup first wrote, for the record (and a person, if it ever comes to that). */
   zone: ZoneRecord[]
-  /** Each record set setup changed, as it was before setup first touched it. */
-  sets: Array<{ type: 'MX' | 'TXT'; name: string; before: Array<{ data: string; ttl: number; priority?: number }> }>
+  /** Per record set: exactly what setup added and what it replaced. */
+  sets: SnapshotSet[]
   /** What was set up, for the Check panel. */
   setup: { verification: string; selector: string | null; dkim: string | null; dmarc: boolean }
 }
@@ -312,6 +363,26 @@ export async function readSnapshot(domain: string, store: WizardStore = wizardSt
   return r && r.kind === 'setting' && r.data && typeof r.data === 'object' ? r.data as GwsSnapshot : null
 }
 
+/** Fold one write into a set's record: what it added and what it took away, net of earlier runs. */
+export function foldWrite(prev: SnapshotSet | undefined, type: 'MX' | 'TXT', name: string, before: SetRecord[], after: SetRecord[]): SnapshotSet {
+  const k = (r: { data: string; priority?: number }) => valueKey(type, r)
+  const beforeKeys = new Set(before.map(k)), afterKeys = new Set(after.map(k))
+  let added = [...(prev?.added ?? [])]
+  let removed = [...(prev?.removed ?? [])]
+  for (const r of before) {
+    if (afterKeys.has(k(r))) continue
+    // Taken away now: setup's own earlier value just drops out of `added`; anyone else's is remembered to put back.
+    if (added.some(a => k(a) === k(r))) added = added.filter(a => k(a) !== k(r))
+    else if (!removed.some(x => k(x) === k(r))) removed.push(keepRec(r))
+  }
+  for (const r of after) {
+    if (beforeKeys.has(k(r))) continue
+    if (removed.some(x => k(x) === k(r))) removed = removed.filter(x => k(x) !== k(r))
+    else if (!added.some(a => k(a) === k(r))) added.push({ data: r.data, ...(r.priority !== undefined ? { priority: r.priority } : {}) })
+  }
+  return { type, name, added, removed }
+}
+
 // --- Apply and undo ----------------------------------------------------------------------
 
 export interface GwsDeps {
@@ -322,71 +393,144 @@ export interface GwsDeps {
 
 export interface ApplyOptions { replaceMx: boolean; planId?: string; by: string }
 
+/** A run that stopped after writing some sets: what was written, where it stopped, and what was not tried. */
+export class GwsPartial extends GwsRefusal {
+  constructor(message: string, public done: string[], public failed: string, public notTried: string[], code = 'partial_write', status = 502) {
+    super(status, code, message, { written: done, failed, notWritten: notTried })
+  }
+}
+
+/** One setup or undo at a time per domain: a second one is refused, never interleaved. */
+const busy = new Set<string>()
+async function exclusive<T>(domain: string, fn: () => Promise<T>): Promise<T> {
+  if (busy.has(domain)) throw new GwsRefusal(409, 'domain_busy', `Google Workspace setup or undo is already running on ${domain}. Wait for it to finish.`)
+  busy.add(domain)
+  try { return await fn() } finally { busy.delete(domain) }
+}
+
+/** The record sets this feature reads, each by name (never the whole zone: a big zone's list can be cut short). */
+async function readSets(router: DnsRouter, d: string, input: GwsInput): Promise<ZoneRecord[]> {
+  const names: Array<['MX' | 'TXT', string]> = [['MX', '@'], ['TXT', '@']]
+  if (input.dkim) names.push(['TXT', `${input.dkim.selector}._domainkey`])
+  if (input.dmarc) names.push(['TXT', '_dmarc'])
+  const out: ZoneRecord[] = []
+  for (const [type, name] of names) out.push(...((await router.getRecordsByName(d, type, name)) ?? []).map(r => ({ ...r, type, name })))
+  return out
+}
+
 export async function currentPlan(router: DnsRouter, domain: string, input: GwsInput): Promise<GwsPlan> {
   const d = plainDomain(domain)
   const provider = await router.providerOf(d)
-  const records = (await router.getRecords(d)) ?? []
-  return buildPlan(d, provider, records, input)
+  return buildPlan(d, provider, await readSets(router, d, input), input)
 }
+
+const setName = (w: { type: string; name: string }) => `${w.type} ${w.name}`
 
 export async function applySetup(deps: GwsDeps, domain: string, input: GwsInput, opts: ApplyOptions) {
   const store = deps.store ?? wizardStore()
   const d = plainDomain(domain)
-  const provider = await deps.router.providerOf(d)
-  const records = (await deps.router.getRecords(d)) ?? []
-  const plan = buildPlan(d, provider, records, input)
-  if (opts.planId && opts.planId !== plan.planId) {
-    throw new GwsRefusal(409, 'plan_changed', "The domain's records changed since the preview. Look at the new preview before applying.", { plan: planView(plan) })
-  }
-  if (plan.needsMxConfirm && !opts.replaceMx) {
-    throw new GwsRefusal(409, 'mx_confirm_required', `Mail for ${d} goes to ${plan.foreignMx.map(m => m.data).join(', ')} today. Tick "Replace them" to send it to Google instead.`, { plan: planView(plan) })
-  }
-  if (!plan.writes.length) return { plan: planView(plan), written: [] as string[] }
+  if (!opts.planId) throw new GwsRefusal(400, 'plan_required', 'Look at the preview first: applying needs the preview it confirms.')
+  return exclusive(d, async () => {
+    const provider = await deps.router.providerOf(d)
+    const records = await readSets(deps.router, d, input)
+    const plan = buildPlan(d, provider, records, input)
+    if (opts.planId !== plan.planId) {
+      throw new GwsRefusal(409, 'plan_changed', "The domain's records changed since the preview. Look at the new preview before applying.", { plan: planView(plan) })
+    }
+    if (plan.needsMxConfirm && !opts.replaceMx) {
+      throw new GwsRefusal(409, 'mx_confirm_required', `Mail for ${d} goes to ${plan.foreignMx.map(m => m.data).join(', ')} today. Tick "Replace them" to send it to Google instead.`, { plan: planView(plan) })
+    }
+    if (!plan.writes.length) return { plan: planView(plan), written: [] as string[] }
 
-  // The snapshot first: nothing is written unless the way back is saved.
-  const prev = await readSnapshot(d, store)
-  const sets = [...(prev?.sets ?? [])]
-  for (const w of plan.writes) {
-    if (sets.some(s => s.type === w.type && s.name === w.name)) continue
-    sets.push({ type: w.type, name: w.name, before: recSet(records, w.type, w.name).map(keepRec) })
-  }
-  const snap: GwsSnapshot = {
-    domain: d, provider,
-    at: prev?.at ?? (deps.now?.() ?? new Date()).toISOString(),
-    by: prev?.by ?? opts.by,
-    zone: prev?.zone ?? records.slice(0, MAX_ZONE),
-    sets,
-    setup: { verification: input.verification, selector: input.dkim?.selector ?? prev?.setup.selector ?? null,
-      dkim: input.dkim?.value ?? prev?.setup.dkim ?? null, dmarc: !!input.dmarc || !!prev?.setup.dmarc },
-  }
-  await store.put({ id: ROW(d), kind: 'setting', owner: opts.by, data: snap, expiresAt: null })
+    const prev = await readSnapshot(d, store)
+    let zone = prev?.zone
+    if (!zone) zone = ((await deps.router.getRecords(d).catch(() => [])) ?? []).slice(0, MAX_ZONE)
+    const snap: GwsSnapshot = {
+      domain: d, provider,
+      at: prev?.at ?? (deps.now?.() ?? new Date()).toISOString(),
+      by: prev?.by ?? opts.by,
+      zone,
+      sets: [...(prev?.sets ?? [])],
+      setup: { verification: input.verification, selector: input.dkim?.selector ?? prev?.setup.selector ?? null,
+        dkim: input.dkim?.value ?? prev?.setup.dkim ?? null, dmarc: !!input.dmarc || !!prev?.setup.dmarc },
+    }
+    const save = () => store.put({ id: ROW(d), kind: 'setting', owner: opts.by, data: snap, expiresAt: null })
 
-  const written: string[] = []
-  for (const w of plan.writes) {
-    await deps.router.replaceRecords(d, w.type, w.name, w.records)
-    written.push(`${w.type} ${w.name}`)
-  }
-  return { plan: planView(plan), written }
+    const written: string[] = []
+    for (let i = 0; i < plan.writes.length; i++) {
+      const w = plan.writes[i]
+      const rest = plan.writes.slice(i + 1).map(setName)
+      const read = recSet(records, w.type, w.name)
+      try {
+        // Re-read right before the write: a set changed since the preview is never overwritten.
+        const now = (await deps.router.getRecordsByName(d, w.type, w.name)) ?? []
+        if (!sameSet(w.type, now, read)) {
+          throw new GwsPartial(`${setName(w)} changed since the preview, so HyperProx stopped before writing it.` + (written.length ? ` Already written: ${written.join(', ')}.` : ' Nothing was written.'),
+            written, setName(w), rest, 'plan_changed', 409)
+        }
+        // The way back is saved before each write, so Undo always knows about everything that was written.
+        const i2 = snap.sets.findIndex(s => s.type === w.type && s.name === w.name)
+        const folded = foldWrite(i2 >= 0 ? snap.sets[i2] : undefined, w.type, w.name, read.map(keepRec), w.records)
+        if (i2 >= 0) snap.sets[i2] = folded; else snap.sets.push(folded)
+        await save()
+        await deps.router.replaceRecords(d, w.type, w.name, w.records)
+        written.push(setName(w))
+      } catch (e: any) {
+        if (e instanceof GwsPartial) throw e
+        throw new GwsPartial(`Stopped at ${setName(w)}: ${String(e?.message ?? e).slice(0, 200)}.` + (written.length ? ` Already written: ${written.join(', ')}. Undo puts them back.` : ' Nothing was written.'),
+          written, setName(w), rest)
+      }
+    }
+    return { plan: planView(plan), written }
+  })
 }
+
+export interface UndoConflict { set: string; missing: string[] }
 
 export async function undoSetup(deps: GwsDeps, domain: string) {
   const store = deps.store ?? wizardStore()
   const d = plainDomain(domain)
-  const snap = await readSnapshot(d, store)
-  if (!snap) throw new GwsRefusal(404, 'no_snapshot', `HyperProx has not set up Google Workspace on ${d}, so there is nothing to undo.`)
-  const restored: string[] = []
-  for (const s of snap.sets) {
-    if (!s.before.length) {
-      // A name setup created: delete it if it is still there. A failed read stops the undo (the snapshot stays, so
-      // pressing Undo again finishes it) rather than leaving a record behind silently.
-      if ((await deps.router.getRecordsByName(d, s.type, s.name)).length) await deps.router.deleteRecord(d, s.type, s.name)
-    } else {
-      await deps.router.replaceRecords(d, s.type, s.name, s.before)
+  return exclusive(d, async () => {
+    const snap = await readSnapshot(d, store)
+    if (!snap) throw new GwsRefusal(404, 'no_snapshot', `HyperProx has not set up Google Workspace on ${d}, so there is nothing to undo.`)
+    // Read every set first. A value setup wrote that is no longer there means someone changed it since: refuse, change nothing.
+    const now = new Map<SnapshotSet, ZoneRecord[]>()
+    const conflicts: UndoConflict[] = []
+    for (const s of snap.sets) {
+      const cur = (await deps.router.getRecordsByName(d, s.type, s.name)) ?? []
+      now.set(s, cur)
+      const have = new Set(cur.map(r => valueKey(s.type, r)))
+      const missing = s.added.filter(a => !have.has(valueKey(s.type, a))).map(a => valueKey(s.type, a))
+      if (missing.length) conflicts.push({ set: setName(s), missing })
     }
-    restored.push(`${s.type} ${s.name}`)
-  }
-  await store.delete(ROW(d))
-  return { restored, at: snap.at }
+    if (conflicts.length) {
+      throw new GwsRefusal(409, 'undo_conflict',
+        `Someone changed records that setup wrote, so Undo changed nothing: ${conflicts.map(c => `${c.set} no longer has ${c.missing.map(m => m.length > 60 ? m.slice(0, 57) + '...' : m).join(', ')}`).join('; ')}. Fix these by hand on the DNS page.`,
+        { conflicts })
+    }
+    const restored: string[] = []
+    const left = [...snap.sets]
+    for (const s of snap.sets) {
+      const cur = now.get(s)!
+      const addedKeys = new Set(s.added.map(a => valueKey(s.type, a)))
+      // Keep everything that is there now except what setup added (records others made since stay), then put back what setup replaced.
+      const next: SetRecord[] = cur.filter(r => !addedKeys.has(valueKey(s.type, r))).map(keepRec)
+      for (const r of s.removed) if (!next.some(x => valueKey(s.type, x) === valueKey(s.type, r))) next.push(r)
+      try {
+        if (!next.length) { if (cur.length) await deps.router.deleteRecord(d, s.type, s.name) }
+        else if (!sameSet(s.type, next, cur)) await deps.router.replaceRecords(d, s.type, s.name, next)
+      } catch (e: any) {
+        // What is done is done: the snapshot keeps only the sets still to undo, so pressing Undo again finishes it.
+        await store.put({ id: ROW(d), kind: 'setting', owner: snap.by, data: { ...snap, sets: left }, expiresAt: null })
+        throw new GwsPartial(`Undo stopped at ${setName(s)}: ${String(e?.message ?? e).slice(0, 200)}.` + (restored.length ? ` Already put back: ${restored.join(', ')}.` : ' Nothing was changed.') + ' Press Undo again to finish.',
+          restored, setName(s), left.slice(1).map(setName))
+      }
+      restored.push(setName(s))
+      left.shift()
+    }
+    await store.delete(ROW(d))
+    return { restored, at: snap.at }
+  })
 }
 
 // --- Check -------------------------------------------------------------------------------
@@ -431,6 +575,8 @@ export interface CheckRow {
 type Judge = (values: string[]) => { state: CheckState; words: string }
 
 function judges(setup: GwsSnapshot['setup'] | null, selector: string | null): Array<{ key: CheckRow['key']; label: string; type: 'MX' | 'TXT'; name: string; optional?: boolean; judge: Judge }> {
+  // TXT values are compared raw, exactly as stored (at the provider, through txtFromProvider only) or as a resolver
+  // answers them (its strings joined). Nothing strips quotes here: a long value stored in the wrong form shows as Wrong.
   const out: Array<{ key: CheckRow['key']; label: string; type: 'MX' | 'TXT'; name: string; optional?: boolean; judge: Judge }> = [
     { key: 'mx', label: 'Mail server (MX)', type: 'MX', name: '@', judge: vals => {
       const hs = vals.map(v => host(v.split(/\s+/).pop() ?? ''))
@@ -440,28 +586,32 @@ function judges(setup: GwsSnapshot['setup'] | null, selector: string | null): Ar
       return { state: 'ok', words: hs.includes('aspmx.l.google.com') ? "Mail goes to Google (the older five-server set)." : 'Mail goes to Google.' }
     } },
     { key: 'spf', label: 'Sender check (SPF)', type: 'TXT', name: '@', judge: vals => {
-      const spfs = vals.filter(isSpf)
+      const spfs = vals.filter(v => /^v=spf1(\s|$)/i.test(v))
       if (!spfs.length) return { state: 'missing', words: 'No SPF record: mail from Google may land in spam.' }
       if (spfs.length > 1) return { state: 'wrong', words: 'There are two SPF records; mail servers then ignore both.' }
-      return /(^|\s)\+?include:_spf\.google\.com(\s|$)/i.test(txtJoin(spfs[0])) ? { state: 'ok', words: 'Google is allowed to send for this domain.' }
-        : { state: 'wrong', words: 'The SPF record does not include Google yet.' }
+      if (!/(^|\s)\+?include:_spf\.google\.com(\s|$)/i.test(spfs[0])) return { state: 'wrong', words: 'The SPF record does not include Google yet.' }
+      const n = spfLookups(spfs[0])
+      return n > SPF_LOOKUP_LIMIT ? { state: 'wrong', words: `Google is included, but the record needs at least ${n} DNS lookups; over ${SPF_LOOKUP_LIMIT}, SPF fails.` }
+        : { state: 'ok', words: 'Google is allowed to send for this domain.' }
     } },
     { key: 'verification', label: 'Google verification', type: 'TXT', name: '@', judge: vals => {
-      const codes = vals.map(txtJoin).filter(v => /^google-site-verification=/.test(v))
-      if (setup?.verification) return codes.some(c => c === setup.verification) ? { state: 'ok', words: 'Google can see the verification code.' }
+      const codes = vals.filter(v => /^google-site-verification=/.test(v))
+      if (setup?.verification) return codes.includes(setup.verification) ? { state: 'ok', words: 'Google can see the verification code.' }
         : codes.length ? { state: 'wrong', words: 'A different verification code is there, not the one set up here.' } : { state: 'missing', words: 'The verification code is not there.' }
       return codes.length ? { state: 'ok', words: 'A Google verification code is there.' } : { state: 'missing', words: 'No Google verification code.' }
     } },
   ]
   const sel = selector ?? setup?.selector ?? null
   if (sel) out.push({ key: 'dkim', label: 'Mail signing (DKIM)', type: 'TXT', name: `${sel}._domainkey`, judge: vals => {
-    const keys = vals.map(txtJoin).filter(v => /^v=DKIM1/i.test(v))
-    if (!keys.length) return { state: 'missing', words: `No DKIM key under the selector "${sel}".` }
-    if (setup?.dkim && sel === setup.selector) return keys.some(k => sameTxt(k, setup.dkim!)) ? { state: 'ok', words: 'The DKIM key matches the one from Google Admin.' } : { state: 'wrong', words: 'A different DKIM key is there.' }
-    return { state: 'ok', words: 'A DKIM key is there.' }
+    if (setup?.dkim && sel === setup.selector) {
+      return vals.includes(setup.dkim) ? { state: 'ok', words: 'The DKIM key matches the one from Google Admin.' }
+        : vals.length ? { state: 'wrong', words: 'What is there is not exactly the DKIM value from Google Admin.' } : { state: 'missing', words: `No DKIM key under the selector "${sel}".` }
+    }
+    const keys = vals.filter(v => /^v=DKIM1/i.test(v))
+    return keys.length ? { state: 'ok', words: 'A DKIM key is there.' } : vals.length ? { state: 'wrong', words: 'The value there does not start with v=DKIM1.' } : { state: 'missing', words: `No DKIM key under the selector "${sel}".` }
   } })
   out.push({ key: 'dmarc', label: 'DMARC', type: 'TXT', name: '_dmarc', optional: !setup?.dmarc, judge: vals => {
-    const d = vals.map(txtJoin).filter(v => /^v=DMARC1/i.test(v))
+    const d = vals.filter(v => /^v=DMARC1/i.test(v))
     if (!d.length) return { state: 'missing', words: setup?.dmarc ? 'The DMARC record is not there.' : 'No DMARC record. Optional: it only adds reports and, later, protection against forged mail.' }
     if (d.length > 1) return { state: 'wrong', words: 'Two DMARC records: mail servers then ignore both.' }
     return { state: 'ok', words: 'A DMARC record is there.' }
@@ -475,7 +625,7 @@ export async function checkSetup(router: DnsRouter, domain: string, opts: { sele
   const d = plainDomain(domain)
   const snap = await readSnapshot(d, opts.store ?? wizardStore())
   const selector = opts.selector ? checkedSelector(opts.selector) : null
-  const records = (await router.getRecords(d)) ?? []
+  const provider = await router.providerOf(d)
   const lookup = opts.lookup ?? resolverLookup
   const rows: CheckRow[] = []
   // One lookup per resolver, name and type, shared by the rows that read the same name.
@@ -485,8 +635,14 @@ export async function checkSetup(router: DnsRouter, domain: string, opts: { sele
     if (!cache.has(k)) cache.set(k, lookup(server, type, fqdn(d, name)).catch(() => null))
     return cache.get(k)!
   }
+  const sets = new Map<string, Promise<ZoneRecord[]>>()
+  const atProvider = (type: 'MX' | 'TXT', name: string) => {
+    const k = `${type} ${name}`
+    if (!sets.has(k)) sets.set(k, router.getRecordsByName(d, type, name).then(x => x ?? []))
+    return sets.get(k)!
+  }
   for (const j of judges(snap?.setup ?? null, selector)) {
-    const zoneVals = recSet(records, j.type, j.name).map(r => (j.type === 'MX' ? `${r.priority ?? 0} ${host(r.data)}` : txtJoin(r.data)))
+    const zoneVals = (await atProvider(j.type, j.name)).map(r => (j.type === 'MX' ? `${r.priority ?? 0} ${host(r.data)}` : txtFromProvider(provider, r.data)))
     const atZone = j.judge(zoneVals)
     const resolvers = await Promise.all(PUBLIC_RESOLVERS.map(async r => {
       const vals = await ask(r.id, j.type, j.name)

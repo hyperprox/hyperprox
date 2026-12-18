@@ -6,7 +6,7 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { CheckRows, GoogleWorkspaceDialog, PlanList, type GwsCheck, type GwsPlan } from '../components/dns/GoogleWorkspace'
+import { CheckRows, GoogleWorkspaceDialog, PlanList, WriteReportView, writeReport, type GwsCheck, type GwsPlan } from '../components/dns/GoogleWorkspace'
 
 const noop = () => {}
 
@@ -59,4 +59,16 @@ test('the Check rows: OK with resolvers still catching up, Wrong, and an optiona
   assert.match(html, /1 of 3<\/b> see it yet/)
   assert.match(html, /Quad9: no answer/)
   assert.match(html, /_dmarc\.example\.com/)
+})
+
+test('a run that stopped part way shows which record sets were written, where it stopped and what was not', () => {
+  const e = { message: 'Stopped at TXT @', body: { code: 'partial_write', written: ['MX @'], failed: 'TXT @', notWritten: ['TXT google._domainkey'] } }
+  const r = writeReport(e)!
+  assert.deepEqual(r, { written: ['MX @'], failed: 'TXT @', notWritten: ['TXT google._domainkey'] })
+  const html = renderToStaticMarkup(<WriteReportView report={r} />)
+  assert.match(html, /Written:<\/span> <span class="font-mono">MX @/)
+  assert.match(html, /Stopped at:<\/span> <span class="font-mono">TXT @/)
+  assert.match(html, /Not written:<\/span> <span class="font-mono">TXT google._domainkey/)
+  assert.equal(writeReport({ body: { code: 'bad_verification' } }), null)
+  assert.match(renderToStaticMarkup(<WriteReportView report={r} undo />), /Put back/)
 })

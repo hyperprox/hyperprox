@@ -55,6 +55,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok || json.success === false) {
     const err: any = new Error(json.error || 'HyperProx could not do that.')
     err.code = json.code
+    err.body = json
     throw err
   }
   return json.data as T
@@ -95,6 +96,7 @@ export function GoogleWorkspaceDialog({ domain, providerLabel, onClose, onDone }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string[] | null>(null)
+  const [partial, setPartial] = useState<WriteReport | null>(null)
 
   const body = () => ({
     verification,
@@ -119,6 +121,8 @@ export function GoogleWorkspaceDialog({ domain, providerLabel, onClose, onDone }
       setDone(out.written)
       onDone()
     } catch (e: any) {
+      const report = writeReport(e)
+      if (report && report.written.length) { setPartial(report); setError(e.message); onDone(); return }
       if (e?.code === 'plan_changed') { setError(e.message); await preview(); return }
       setError(failureText(e))
     } finally { setBusy(false) }
@@ -205,8 +209,9 @@ export function GoogleWorkspaceDialog({ domain, providerLabel, onClose, onDone }
               HyperProx keeps a copy of the records it changes. <b>Undo Google Workspace setup</b>, on this page, puts them back.
             </p>
             {error && <p role="alert" className="text-sm" style={{ color: 'var(--crit-soft)' }}>{error}</p>}
+            {partial && <WriteReportView report={partial} />}
             <div className="flex gap-2 justify-end flex-wrap">
-              <button type="button" className={styles.btn} onClick={() => { setPlan(null); setError(null) }}>Back</button>
+              <button type="button" className={styles.btn} onClick={() => { setPlan(null); setError(null); setPartial(null) }}>Back</button>
               <button type="button" className={`${styles.btn} ${styles.btnPri}`} onClick={apply} disabled={!canApply}>
                 {busy ? 'Writing…' : plan.nothingToDo ? 'Nothing to do' : 'Apply these changes'}
               </button>
@@ -274,6 +279,7 @@ export function GoogleWorkspaceCheck({ domain, refreshKey = 0, onUndone }: { dom
   const [askUndo, setAskUndo] = useState(false)
   const [undoing, setUndoing] = useState(false)
   const [undone, setUndone] = useState<string | null>(null)
+  const [undoReport, setUndoReport] = useState<WriteReport | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true); setError(null)
@@ -295,8 +301,14 @@ export function GoogleWorkspaceCheck({ domain, refreshKey = 0, onUndone }: { dom
     try {
       const out = await call<{ restored: string[] }>(`${base(domain)}/undo`, post({}, true))
       setUndone(`Put back as they were: ${out.restored.join(', ')}.`)
+      setUndoReport(null)
       onUndone(); await loadStatus(); await load()
-    } catch (e) { setError(failureText(e)) } finally { setUndoing(false) }
+    } catch (e: any) {
+      setError(e?.message && e?.body ? e.message : failureText(e))
+      const r = writeReport(e)
+      setUndoReport(r && r.written.length ? r : null)
+      if (r && r.written.length) onUndone()
+    } finally { setUndoing(false) }
   }
 
   return (
@@ -315,6 +327,7 @@ export function GoogleWorkspaceCheck({ domain, refreshKey = 0, onUndone }: { dom
       </div>
       {undone && <p role="status" className="text-sm" style={{ color: 'var(--good)' }}>✓ {undone}</p>}
       {error && <p role="alert" className="text-sm" style={{ color: 'var(--crit-soft)' }}>{error}</p>}
+      {undoReport && <WriteReportView report={undoReport} undo />}
       {!check && loading && <p className={`${styles.empty} animate-pulse`}>Asking the DNS provider and the public resolvers…</p>}
       {check && <CheckRows check={check} domain={domain} />}
       {askUndo && (
@@ -361,6 +374,26 @@ export function CheckRows({ check, domain }: { check: GwsCheck; domain: string }
           </li>
         )
       })}
+    </ul>
+  )
+}
+
+/** What a run that stopped part way did: from the API's partial_write / plan_changed answer. */
+export interface WriteReport { written: string[]; failed: string | null; notWritten: string[] }
+
+export function writeReport(e: any): WriteReport | null {
+  const b = e?.body
+  if (!b || !Array.isArray(b.written)) return null
+  return { written: b.written.map(String), failed: typeof b.failed === 'string' ? b.failed : null, notWritten: Array.isArray(b.notWritten) ? b.notWritten.map(String) : [] }
+}
+
+/** Which record sets were written, where it stopped, and which were not tried. */
+export function WriteReportView({ report, undo }: { report: WriteReport; undo?: boolean }) {
+  return (
+    <ul className="text-xs rounded-lg border p-3 flex flex-col gap-1" style={{ borderColor: 'var(--warn)', color: 'var(--text-soft)' }} aria-label={undo ? 'What undo did' : 'What was written'}>
+      {report.written.map(w => <li key={`w-${w}`}><span style={{ color: 'var(--good)' }}>✓ {undo ? 'Put back' : 'Written'}:</span> <span className="font-mono">{w}</span></li>)}
+      {report.failed && <li><span style={{ color: 'var(--crit-soft)' }}>✕ Stopped at:</span> <span className="font-mono">{report.failed}</span></li>}
+      {report.notWritten.map(w => <li key={`n-${w}`}><span style={{ color: 'var(--text-muted)' }}>– Not {undo ? 'put back' : 'written'}:</span> <span className="font-mono">{w}</span></li>)}
     </ul>
   )
 }

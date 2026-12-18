@@ -13,7 +13,7 @@ import { GoDaddyClient } from '../lib/godaddy-client'
 import { dnsRouter, PROVIDER_LABEL, type DnsProviderId, type DnsRouter } from '../lib/dns-providers'
 import { auditCredentialUse } from '../lib/audit'
 import { auditBy, contextActor } from '../lib/http/request-actor'
-import { applySetup, checkSetup, checkedInput, currentPlan, planView, readSnapshot, undoSetup, GwsRefusal, type Lookup } from '../lib/dns-gworkspace'
+import { applySetup, checkSetup, checkedInput, currentPlan, planView, readSnapshot, undoSetup, GwsRefusal, GwsPartial, type Lookup } from '../lib/dns-gworkspace'
 import type { WizardStore } from '../lib/catalogue-store'
 
 export interface DnsRouteDeps {
@@ -182,6 +182,11 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
         const by = contextActor().email
         const out = await applySetup({ router: rt, store: deps.store }, req.params.domain, input, {
           replaceMx: b.replaceMx === true, planId: typeof b.planId === 'string' ? b.planId : undefined, by })
+          .catch(async e => {
+            // A run that stopped part way is audited with what was written and where it stopped, then answered as is.
+            if (e instanceof GwsPartial) await audited('dns.gworkspace.apply.partial', rt, req.params.domain, { written: e.done, failed: e.failed, notWritten: e.notTried, reason: e.code })
+            throw e
+          })
         if (out.written.length) {
           await audited('dns.gworkspace.apply', rt, req.params.domain, { sets: out.written, replacedMx: out.plan.foreignMx.map(m => m.data), dkim: !!input.dkim, dmarc: !!input.dmarc })
         }
@@ -192,7 +197,10 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
     fastify.post<{ Params: { domain: string } }>('/domains/:domain/google-workspace/undo', async (req, r) =>
       wrap(r, async () => {
         const rt = await router()
-        const out = await undoSetup({ router: rt, store: deps.store }, req.params.domain)
+        const out = await undoSetup({ router: rt, store: deps.store }, req.params.domain).catch(async e => {
+          if (e instanceof GwsPartial) await audited('dns.gworkspace.undo.partial', rt, req.params.domain, { restored: e.done, failed: e.failed, notRestored: e.notTried })
+          throw e
+        })
         await audited('dns.gworkspace.undo', rt, req.params.domain, { sets: out.restored, snapshotAt: out.at })
         return out
       }))
