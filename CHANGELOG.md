@@ -21,9 +21,13 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — Backups: real schedules, and deleted guests shown plainly
+### Fixed
+- **Backups page reads each guest's real schedule; deleted guests shown grey with Delete old backups.**
+
 ## 2026-12-18 — Remote desktop: add machines, the Proxmox console, and Connect automatically
 ### New
-- **Connect automatically (admin).** On Plug-ins → MeshCentral, HyperProx signs itself in to MeshCentral with its own "hyperprox" account and keeps the login in the vault, with nothing to type. If the account already exists, its rights are kept and only its password is renewed. For a new account you choose "Full control of all device groups (recommended)" or "Limited: remote control only". It is never a site admin. If no public address is saved yet, it asks you to add MeshCentral's public URL in the plug-in settings first.
+- **Connect automatically (admin).** On Plug-ins → MeshCentral, HyperProx signs itself in to MeshCentral with its own "hyperprox" account and keeps the login in the vault, with nothing to type. If the account already exists, its rights are kept and only its password is renewed. For a new account you choose "Full control of the device groups the admin account created (recommended)" or "Limited: remote control only"; groups other MeshCentral users made are left out. It is never a site admin. If no public address is saved yet, it asks you to add MeshCentral's public URL in the plug-in settings first.
     - Technical: `POST /api/plugins/meshcentral/account/groups` and `/account/auto` (admin, confirmed in the page, audited without the secret, refused to API tokens). HyperProx runs `meshctrl.js` inside MeshCentral's guest as its service user (`runuser`, never root) and stores the login as the plug-in's `login_user` / `login_pass`.
 - **+ Add a machine.** Pick a device group, then a Proxmox container or VM (home or remote cluster) or another Linux machine, and HyperProx installs the MeshCentral agent on it and waits until it shows up online. Windows and Mac get an install link (and QR code) for the group. MeshCentral must be served over HTTPS with certificate checks on; anything else is refused before the installer runs.
     - Technical: operator, confirmed, audited, group key masked in the log; the installer runs through Remote access's executor (`pct exec`, the QEMU guest agent or the saved Deck login) and is fetched over https only.
