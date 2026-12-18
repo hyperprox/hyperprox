@@ -22,6 +22,11 @@ import { parseMachineTarget, inTargetCluster } from '../lib/machine-target'
 import { ConsoleError, findGuest, openPveConsole, type ConsoleHandlers, type ConsoleLink, type GuestTarget } from '../lib/pve-console/console'
 import { ByteQueue, InputFilter, RfbError, serverHandshake } from '../lib/pve-console/rfb'
 import { pveFromEnv } from '../lib/pve-env'
+import { sameOrigin } from '../lib/meshcentral/desktop'
+import { GuestExcludedRefusal, excludedMachineIds, guestExcluded } from '../lib/guest-guard'
+
+/** What the browser may send before the VNC handshake is done (a few dozen bytes are needed); past it, the socket closes. */
+export const PRE_HANDSHAKE_MAX_BYTES = 64 * 1024
 
 export const consoleSessions = new DesktopSessions()
 
@@ -29,8 +34,10 @@ export interface ConsoleRouteDeps {
   sessions: DesktopSessions
   audit:    (action: string, details: Record<string, unknown>) => Promise<unknown> | void
   now:      () => number
-  /** The guest's name, read now from its cluster; throws ConsoleError when it is not there. */
-  guest:    (t: GuestTarget) => Promise<{ name: string; running: boolean }>
+  /** The guest's name, state and Proxmox tags, read now from its cluster; throws ConsoleError when it is not there. */
+  guest:    (t: GuestTarget) => Promise<{ name: string; running: boolean; tags?: unknown }>
+  /** Remote access's "never look inside" list (lib/guest-guard.ts); throws when it cannot be read. */
+  exclusions: () => Promise<string[]>
   open:     (t: GuestTarget, h: ConsoleHandlers) => Promise<ConsoleLink>
 }
 
@@ -40,6 +47,7 @@ const realDeps = (): ConsoleRouteDeps => ({
   now: () => Date.now(),
   guest: t => inTargetCluster(t, () => findGuest(pveFromEnv(), t)),
   open: (t, h) => openPveConsole(t, h),
+  exclusions: () => excludedMachineIds(),
 })
 
 function operatorOnly(r: any): { success: false; code: string; error: string } | null {
@@ -62,11 +70,17 @@ export function buildConsoleRoutes(over: Partial<ConsoleRouteDeps> = {}): Fastif
       if (refused) return reply.status(403).send(refused)
       const t = guestTarget(req.body?.target)
       if (!t) return reply.status(400).send({ success: false, code: 'bad_target', error: 'That is not a Proxmox container or VM.' })
-      let g: { name: string; running: boolean }
+      let g: { name: string; running: boolean; tags?: unknown }
       try { g = await d.guest(t) }
       catch (e) { return reply.status(e instanceof ConsoleError && e.kind === 'not-found' ? 404 : 502).send({ success: false, code: 'no_guest', error: e instanceof ConsoleError ? e.message : 'HyperProx could not read that cluster.' }) }
-      if (!g.running) return reply.status(409).send({ success: false, code: 'stopped', error: `${g.name} is not running, so it has no console. Start it first.` })
       const target = String(req.body?.target)
+      // The one "leave this guest alone" rule (hyperprox-ignore, Remote access's list). Fails closed: no list, no console.
+      let ids: string[]
+      try { ids = await d.exclusions() }
+      catch { return reply.status(503).send({ success: false, code: 'exclusions_unknown', error: 'Remote access\'s exclusion list could not be read, so HyperProx opens no console until it can.' }) }
+      const why = guestExcluded({ id: target, kind: t.kind, vmid: t.vmid, tags: g.tags }, { excludedMachines: ids })
+      if (why) return reply.status(409).send({ success: false, code: 'excluded', error: new GuestExcludedRefusal(g.name, why).message })
+      if (!g.running) return reply.status(409).send({ success: false, code: 'stopped', error: `${g.name} is not running, so it has no console. Start it first.` })
       const s = d.sessions.create({ sid: r.session.sid, email: r.session.email }, target, g.name)
       if (!s) return reply.status(429).send({ success: false, code: 'too_many', error: 'You have the most desktops open that HyperProx allows. Close one first.' })
       await d.audit('console.open', { ...auditBy(r.session.email), guest: g.name, target, mode: 'view' })
@@ -112,6 +126,8 @@ export function buildConsoleWs(over: Partial<ConsoleRouteDeps> = {}): FastifyPlu
       const r = req as any
       const say = (f: ConsoleStatus) => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(f)) }
       const bail = (detail: string) => { say({ t: 'status', state: 'closed', detail }); socket.close() }
+      // A page on another site cannot ride the session cookie into someone's console.
+      if (!sameOrigin(req.headers)) return bail('This console can only be opened from HyperProx itself.')
       if (operatorOnly(r)) return bail('The console needs the operator role.')
       const s = d.sessions.claim(String(req.query.id ?? ''), r.session.sid)
       if (!s) return bail('This console session has expired or was already used. Open it again.')
@@ -151,6 +167,7 @@ export function buildConsoleWs(over: Partial<ConsoleRouteDeps> = {}): FastifyPlu
         if (out.error) finish(out.error.replace(/\.$/, ''))
       }
       let began = false
+      let early = 0
       socket.on('close', () => finish('closed in the Deck'))
       socket.on('message', (data: Buffer, isBinary: boolean) => {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as any)
@@ -159,8 +176,11 @@ export function buildConsoleWs(over: Partial<ConsoleRouteDeps> = {}): FastifyPlu
           if (!began && link && /"t"\s*:\s*"start"/.test(buf.toString('utf8').slice(0, 100))) { began = true; void handshake() }
           return
         }
-        if (piping) toProxmox(buf)
-        else fromBrowser.push(buf)
+        if (piping) { toProxmox(buf); return }
+        // Until the handshake is done everything waits here: capped, so a page cannot fill the API's memory.
+        early += buf.length
+        if (early > PRE_HANDSHAKE_MAX_BYTES) { finish('the browser sent too much before the console was ready'); return }
+        fromBrowser.push(buf)
       })
       const handshake = async () => {
         try {

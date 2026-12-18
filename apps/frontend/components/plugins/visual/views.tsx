@@ -532,7 +532,7 @@ export function MeshView({ v }: { v: MeshVisual }) {
           return (
             <Panel key={g} title={g} sub={`${list.filter(d => d.online).length} OF ${list.length} ONLINE`}>
               <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} now={r.at}
-                action={operator ? <PrivacyControl deviceId={d.id} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>} />)}</ul>
+                action={atLeast(role, 'admin') ? <PrivacyControl deviceId={d.id} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>} />)}</ul>
             </Panel>
           )
         })}

@@ -11,7 +11,7 @@
 //    POST /desktop/:id/mode   operator: { mode: 'control' | 'view' } — Take control / Stop control; audited.
 //    POST /desktop/:id/close  ends the session.
 //
-//    POST /devices/privacy    operator: { deviceId, ask, notice } — whether the person at the screen is asked first
+//    POST /devices/privacy    admin:    { deviceId, ask, notice } — whether the person at the screen is asked first
 //                              and/or shown a notice. Off (invisible) unless set; MeshCentral's own consent flags on
 //                              the device; audited.
 //    GET  /install/targets    operator: the containers, VMs (home and remote clusters) and hand-added hosts.
@@ -114,6 +114,16 @@ function operatorOnly(r: any): { success: false; code: string; error: string } |
   return null
 }
 
+/**
+ * Whether the person at a machine's screen is asked first or shown a notice: a signed-in admin only. Turning it off
+ * makes desktop sessions on that machine invisible to its user, so it is not an operator's call. Off unless set.
+ */
+function adminOnly(r: any): { success: false; code: string; error: string } | null {
+  if (r.apiToken) return { success: false, code: 'token_forbidden', error: 'An API token cannot change this.' }
+  if (!r.session || !hasRole(r.session.role ?? 'viewer', 'admin')) return { success: false, code: 'forbidden', error: 'Changing whether the person at the screen is asked needs the admin role.' }
+  return null
+}
+
 export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): FastifyPluginAsync {
   const d: MeshRouteDeps = { ...realDeps(), ...over }
   type Attempt = { ok: true; fleet: Fleet } | { ok: false; problem: MeshProblem }
@@ -199,7 +209,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
 
     fastify.post<{ Body: { deviceId?: unknown; ask?: unknown; notice?: unknown } }>('/devices/privacy', async (req, reply) => {
       const r = req as any
-      const refused = operatorOnly(r)
+      const refused = adminOnly(r)
       if (refused) return reply.status(403).send(refused)
       const { deviceId, ask, notice } = req.body ?? {}
       if (typeof deviceId !== 'string' || !isBool(ask) || !isBool(notice)) return reply.status(400).send({ success: false, error: 'deviceId, ask and notice are required.' })

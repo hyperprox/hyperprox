@@ -45,10 +45,10 @@ export interface ConsoleDeps {
 const realDeps: ConsoleDeps = { pve: () => pveFromEnv(), open: openMeshSocket }
 
 /** The guest's name and node, read from its cluster now. */
-export async function findGuest(pve: Pve, t: GuestTarget): Promise<{ name: string; node: string; running: boolean }> {
+export async function findGuest(pve: Pve, t: GuestTarget): Promise<{ name: string; node: string; running: boolean; tags: string }> {
   const g = ((await pve.fetchStrict<any[]>('/cluster/resources?type=vm')) ?? []).find(r => r?.type === t.kind && Number(r?.vmid) === t.vmid)
   if (!g) throw new ConsoleError('not-found', `There is no ${t.kind === 'lxc' ? 'container' : 'VM'} ${t.vmid} on that cluster.`)
-  return { name: String(g.name ?? t.vmid), node: String(g.node), running: g.status === 'running' }
+  return { name: String(g.name ?? t.vmid), node: String(g.node), running: g.status === 'running', tags: String(g.tags ?? '') }
 }
 
 /** Open the console. Resolves once Proxmox accepted HyperProx's VNC sign-in; ServerInit then follows ClientInit. */

@@ -379,10 +379,10 @@ const MIKROTIK_LAN_GUARD = /^\/api\/plugins\/mikrotik\/lan-guard\/(apply|undo)$/
 // plan (lib/confirm.ts, bound to the request body), so none of these is in the generic confirmation table.
 const MIKROTIK_CONTROL = /^\/api\/plugins\/mikrotik\/(control|change\/(plan|apply)|changes\/[^/]+\/undo)$/
 const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
-// MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops, installing a
-// device group's agent, a device's "ask first / show a notice" setting. Operator; each is confirmed in the page and
-// audited, and the routes refuse API tokens themselves.
-const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link|devices\/privacy)$/
+// MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops and installing a
+// device group's agent. Operator; each is confirmed in the page and audited, and the routes refuse API tokens
+// themselves. A device's "ask first / show a notice" setting (devices/privacy) is not here: admin, the POST default.
+const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link)$/
 const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
 const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
 // Local plug-ins (lib/local-plugins.ts): admin for every method, reads included, and every change confirmed on the page

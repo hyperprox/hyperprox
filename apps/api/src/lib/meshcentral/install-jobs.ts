@@ -10,7 +10,7 @@
 
 import { randomBytes } from 'node:crypto'
 import type { Fleet, FleetDevice } from './fleet'
-import { findInstalled, installLog, linuxInstallScript } from './install'
+import { findInstalled, installLog, installTransportProblem, linuxInstallScript } from './install'
 import type { ExecResult } from '../node-exec'
 
 export type InstallState = 'running' | 'waiting' | 'done' | 'failed'
@@ -90,6 +90,8 @@ export class InstallJobs {
     if (m.windows) throw new InstallRefusal('windows', `${m.name} runs Windows. Use the install link for this group instead.`)
     if (!m.running) throw new InstallRefusal('stopped', `${m.name} is not running. Start it first.`)
     const c = await this.d.conn()
+    const insecure = installTransportProblem(c)
+    if (insecure) throw new InstallRefusal('insecure_transport', insecure, 409)
     const script = linuxInstallScript({ url: c.url, groupId: o.groupId, insecureTLS: c.insecureTLS })
 
     const job: InstallJob = {

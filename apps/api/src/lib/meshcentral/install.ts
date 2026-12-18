@@ -35,16 +35,28 @@ export function installBase(url: string): string {
   return out
 }
 
+/** Why the installer will not be fetched over this connection, or null when it may be. */
+export function installTransportProblem(o: { url: string; insecureTLS?: boolean }): string | null {
+  if (!/^https:\/\//i.test(installBase(o.url))) {
+    return 'HyperProx installs the agent only from an https:// MeshCentral address: the installer runs as root, so it must not be fetched over plain http. Use the install link instead, or give MeshCentral an https address.'
+  }
+  if (o.insecureTLS) {
+    return 'MeshCentral is set to skip certificate checks, so HyperProx will not have a machine run an installer fetched that way (anyone in between could swap it). Give MeshCentral a trusted certificate, or use the install link instead.'
+  }
+  return null
+}
+
 /**
  * The script a Linux machine runs (as root, on stdin through bash). It needs wget or curl and installs wget with
  * the system's package manager when neither is there. Prints HPX-MESH-INSTALLED on success. Everything it
- * interpolates was validated above, and is single-quoted.
+ * interpolates was validated above, and is single-quoted. The installer is fetched over https with the certificate
+ * checked, never over http and never with checks off: it runs as root.
  */
 export function linuxInstallScript(o: { url: string; groupId: string; insecureTLS?: boolean }): string {
+  const problem = installTransportProblem(o)
+  if (problem) throw new Error(problem)
   const base = installBase(o.url)
   const key = installGroupKey(o.groupId)
-  const k = o.insecureTLS ? ' --no-check-certificate' : ''
-  const kc = o.insecureTLS ? ' -k' : ''
   return [
     'set -eu',
     `SERVER='${base}'`,
@@ -63,7 +75,7 @@ export function linuxInstallScript(o: { url: string; groupId: string; insecureTL
     'trap \'rm -rf "$WORK"\' EXIT',
     'cd "$WORK"',
     'echo "Downloading the installer from MeshCentral..."',
-    `if command -v wget >/dev/null 2>&1; then wget -q${k} -O meshinstall.sh "$SERVER/meshagents?script=1"; else curl -fsS${kc} -o meshinstall.sh "$SERVER/meshagents?script=1"; fi`,
+    'if command -v wget >/dev/null 2>&1; then wget -q --https-only -O meshinstall.sh "$SERVER/meshagents?script=1"; else curl -fsS --proto =https -o meshinstall.sh "$SERVER/meshagents?script=1"; fi',
     'head -c 2 meshinstall.sh | grep -q "#!" || { echo "MeshCentral did not send its install script." >&2; exit 6; }',
     'echo "Running MeshCentral\'s installer for the group..."',
     'bash ./meshinstall.sh "$SERVER" "$GROUP" 2>&1 | tail -n 20',

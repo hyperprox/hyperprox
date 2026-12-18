@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Fastify from 'fastify'
-import { installBase, installGroupKey, installLog, linuxInstallScript, findInstalled } from '../src/lib/meshcentral/install'
+import { requiredRole } from '../src/lib/roles'
+import { installBase, installGroupKey, installLog, linuxInstallScript, findInstalled, installTransportProblem } from '../src/lib/meshcentral/install'
 import { InstallJobs, InstallRefusal, type ResolvedMachine } from '../src/lib/meshcentral/install-jobs'
 import { CONSENT, devicePrivacy, privacyOf, withPrivacy, privacyRefusalText } from '../src/lib/meshcentral/privacy'
 import { parseMachineTarget, targetId } from '../src/lib/machine-target'
@@ -22,7 +23,13 @@ test('linuxInstallScript: MeshCentral\'s own installer for the group, values val
   assert.match(s, /"\$SERVER\/meshagents\?script=1"/)
   assert.match(s, /bash \.\/meshinstall\.sh "\$SERVER" "\$GROUP"/)
   assert.ok(!s.includes('--no-check-certificate'), 'certificates are checked unless the owner said otherwise')
-  assert.match(linuxInstallScript({ url: 'https://remote.example.test', groupId: GROUP, insecureTLS: true }), /wget -q --no-check-certificate/)
+  assert.doesNotMatch(s, /--no-check-certificate|curl[^\n]* -k\b|rejectUnauthorized/)
+  assert.match(s, /wget -q --https-only /)
+  assert.match(s, /curl -fsS --proto =https /)
+  // The installer runs as root: never fetched over http, never with certificate checks off.
+  assert.throws(() => linuxInstallScript({ url: 'https://remote.example.test', groupId: GROUP, insecureTLS: true }), /skip certificate checks/)
+  assert.throws(() => linuxInstallScript({ url: 'http://remote.example.test', groupId: GROUP }), /https:\/\//)
+  assert.equal(installTransportProblem({ url: 'https://remote.example.test' }), null)
   assert.throws(() => linuxInstallScript({ url: "https://x.test/'; rm -rf /; '", groupId: GROUP }))
   assert.throws(() => linuxInstallScript({ url: 'https://user:pw@x.test', groupId: GROUP }), /must not carry a login/)
   assert.throws(() => linuxInstallScript({ url: 'ftp://x.test', groupId: GROUP }))
@@ -100,13 +107,13 @@ function machine(over: Partial<ResolvedMachine> = {}, result = { code: 0, output
   return { m, scripts }
 }
 
-function jobs(m: ResolvedMachine, fleets: Fleet[]) {
+function jobs(m: ResolvedMachine, fleets: Fleet[], conn: { url: string; insecureTLS?: boolean } = { url: 'https://remote.example.test' }) {
   let t = 0, reads = 0
   const audits: string[] = []
   const j = new InstallJobs({
     readFleet: async () => fleets[Math.min(reads++, fleets.length - 1)],
     resolve: async () => m,
-    conn: async () => ({ url: 'https://remote.example.test' }),
+    conn: async () => conn,
     audit: a => { audits.push(a) },
     now: () => t,
     sleep: async ms => { t += ms },
@@ -136,6 +143,16 @@ test('InstallJobs: refuses unknown groups, Windows and stopped machines before r
   await assert.rejects(jobs(m, [fleetOf([])]).j.start({ owner: 'S1', by: {}, groupId: GROUP, target: 'qemu-1' }), (e: any) => e.code === 'windows')
   await assert.rejects(jobs(machine({ running: false }).m, [fleetOf([])]).j.start({ owner: 'S1', by: {}, groupId: GROUP, target: 'lxc-1' }), (e: any) => e.code === 'stopped')
   assert.equal(scripts.length, 0)
+})
+
+test('InstallJobs: an http MeshCentral or one with certificate checks off is refused; nothing runs, nothing audited', async () => {
+  for (const conn of [{ url: 'http://remote.example.test' }, { url: 'https://remote.example.test', insecureTLS: true }]) {
+    const { m, scripts } = machine()
+    const { j, audits } = jobs(m, [fleetOf([])], conn)
+    await assert.rejects(j.start({ owner: 'S1', by: {}, groupId: GROUP, target: 'lxc-238' }), (e: any) => e instanceof InstallRefusal && e.code === 'insecure_transport')
+    assert.equal(scripts.length, 0)
+    assert.deepEqual(audits, [])
+  }
 })
 
 test('InstallJobs: a failed installer is reported with its last lines; one that never appears times out', async () => {
@@ -174,6 +191,7 @@ async function app(session: any, over: Record<string, any> = {}, apiToken?: any)
 }
 
 const OP = { sid: 'S1', email: 'o@example.test', role: 'operator' }
+const ADMIN = { ...OP, role: 'admin' }
 
 test('devices: each device carries its own and its group\'s ask/notice setting, never raw flags', async () => {
   const { f } = await app(OP)
@@ -183,18 +201,23 @@ test('devices: each device carries its own and its group\'s ask/notice setting, 
   assert.equal(d.groups[0].consent, undefined)
 })
 
-test('devices/privacy: operator, sends changedevice with only the desktop bits changed, audited; refusal explained', async () => {
+test('devices/privacy: admin only, sends changedevice with only the desktop bits changed, audited; refusal explained', async () => {
   const viewer = await app({ ...OP, role: 'viewer' })
   assert.equal((await viewer.f.inject({ method: 'POST', url: '/devices/privacy', payload: { deviceId: dev({}).id, ask: true, notice: false } })).statusCode, 403)
-  const tok = await app(OP, {}, { name: 'ci' })
+  const op = await app(OP)
+  const byOp = await op.f.inject({ method: 'POST', url: '/devices/privacy', payload: { deviceId: dev({}).id, ask: false, notice: false } })
+  assert.equal(byOp.statusCode, 403, 'an operator cannot change whether the person at the screen is asked')
+  assert.equal(op.requests.length, 0)
+  assert.equal(requiredRole('POST', '/api/plugins/meshcentral/devices/privacy'), 'admin')
+  const tok = await app(ADMIN, {}, { name: 'ci' })
   assert.equal((await tok.f.inject({ method: 'POST', url: '/devices/privacy', payload: { deviceId: dev({}).id, ask: true, notice: false } })).statusCode, 403)
-  const { f, requests, audits } = await app(OP)
+  const { f, requests, audits } = await app(ADMIN)
   const r = await f.inject({ method: 'POST', url: '/devices/privacy', payload: { deviceId: dev({}).id, ask: true, notice: false } })
   assert.equal(r.statusCode, 200)
   assert.deepEqual(requests[0], { action: 'changedevice', nodeid: dev({}).id, consent: 0x10 | CONSENT.DESKTOP_PROMPT })
   assert.deepEqual(r.json().data.privacy, { ask: true, notice: false, group: { ask: false, notice: true } })
   assert.equal(audits.at(-1)![0], 'meshcentral.privacy')
-  const denied = await app(OP, { answer: { action: 'changedevice', result: 'Access Denied' } })
+  const denied = await app(ADMIN, { answer: { action: 'changedevice', result: 'Access Denied' } })
   const rd = await denied.f.inject({ method: 'POST', url: '/devices/privacy', payload: { deviceId: dev({}).id, ask: false, notice: true } })
   assert.equal(rd.statusCode, 403)
   assert.match(rd.json().error, /Manage devices/)

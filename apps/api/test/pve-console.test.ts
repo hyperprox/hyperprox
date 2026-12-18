@@ -8,7 +8,7 @@ import { openMeshSocket } from '../src/lib/meshcentral/socket'
 import { desEncryptBlock, vncAuthResponse } from '../src/lib/pve-console/des'
 import { ByteQueue, InputFilter, clientHandshake, serverHandshake, messageLength } from '../src/lib/pve-console/rfb'
 import { openPveConsole } from '../src/lib/pve-console/console'
-import { buildConsoleRoutes, buildConsoleWs } from '../src/routes/pve-console'
+import { buildConsoleRoutes, buildConsoleWs, PRE_HANDSHAKE_MAX_BYTES } from '../src/routes/pve-console'
 import { DesktopSessions } from '../src/lib/meshcentral/desktop-sessions'
 
 test('DES: the FIPS 46 worked example', () => {
@@ -158,14 +158,15 @@ test('openPveConsole: vncproxy, token-authenticated websocket, VNC sign-in with 
 
 // -- Routes and the socket --------------------------------------------------------------------------------------------
 
-async function app(session: any, opts: { apiToken?: any; running?: boolean } = {}) {
+async function app(session: any, opts: { apiToken?: any; running?: boolean; tags?: string; exclusions?: () => Promise<string[]> } = {}) {
   const audits: Array<[string, any]> = []
   const sessions = new DesktopSessions()
   const toPve: Buffer[] = []
   let started = 0
   const deps = {
     sessions, audit: (a: string, d: any) => { audits.push([a, d]) }, now: () => Date.now(),
-    guest: async () => ({ name: 'web-1', running: opts.running !== false }),
+    guest: async () => ({ name: 'web-1', running: opts.running !== false, tags: opts.tags ?? '' }),
+    exclusions: opts.exclusions ?? (async () => []),
     open: async (_t: any, h: any) => {
       return { start: () => { started++; setTimeout(() => h.onData(Buffer.from('SERVERINIT')), 5) }, send: (b: Buffer) => { toPve.push(b) }, close: () => {} }
     },
@@ -199,7 +200,7 @@ test('/ws/console: status first, VNC only after start, no authentication offered
     const id = (await a.f.inject({ method: 'POST', url: '/api/console/open', payload: { target: 'lxc-238' } })).json().data.id
     const port = (a.f.server.address() as any).port
     const text: any[] = [], bin: Buffer[] = []
-    const ws = await openMeshSocket(new URL(`http://127.0.0.1:${port}/ws/console/connect?id=${id}`), { 'Sec-WebSocket-Protocol': 'binary' }, {
+    const ws = await openMeshSocket(new URL(`http://127.0.0.1:${port}/ws/console/connect?id=${id}`), { 'Sec-WebSocket-Protocol': 'binary', Origin: `http://127.0.0.1:${port}` }, {
       onText: t => text.push(JSON.parse(t)), onBinary: b => bin.push(b),
     })
     const until = async (fn: () => boolean) => { for (let i = 0; i < 100 && !fn(); i++) await new Promise(r => setTimeout(r, 10)); assert.ok(fn()) }
@@ -234,3 +235,51 @@ test('/ws/console: a second claim, another sign-in or a viewer is refused', asyn
   assert.equal(a.sessions.claim(id, 'S1'), null)
 })
 
+
+test('console/open: a guest HyperProx leaves alone (hyperprox-ignore, the exclusion list) has no console; an unreadable list refuses', async () => {
+  const tagged = await app(OP, { tags: 'web;HyperProx-Ignore' })
+  const r1 = await tagged.f.inject({ method: 'POST', url: '/api/console/open', payload: { target: 'lxc-238' } })
+  assert.equal(r1.statusCode, 409); assert.equal(r1.json().code, 'excluded'); assert.match(r1.json().error, /hyperprox-ignore/)
+  const listed = await app(OP, { exclusions: async () => ['lxc-238'] })
+  const r2 = await listed.f.inject({ method: 'POST', url: '/api/console/open', payload: { target: 'lxc-238' } })
+  assert.equal(r2.statusCode, 409); assert.equal(r2.json().code, 'excluded')
+  const unknown = await app(OP, { exclusions: async () => { throw new Error('db down') } })
+  assert.equal((await unknown.f.inject({ method: 'POST', url: '/api/console/open', payload: { target: 'lxc-238' } })).statusCode, 503)
+  for (const a of [tagged, listed, unknown]) assert.equal(a.audits.length, 0, 'no session was opened')
+})
+
+async function connectWs(headers: (port: number) => Record<string, string>) {
+  const a = await app(OP)
+  await a.f.listen({ port: 0, host: '127.0.0.1' })
+  const id = (await a.f.inject({ method: 'POST', url: '/api/console/open', payload: { target: 'lxc-238' } })).json().data.id
+  const port = (a.f.server.address() as any).port
+  const text: any[] = []
+  let closed = false
+  const ws = await openMeshSocket(new URL(`http://127.0.0.1:${port}/ws/console/connect?id=${id}`), { 'Sec-WebSocket-Protocol': 'binary', ...headers(port) }, {
+    onText: t => text.push(JSON.parse(t)), onBinary: () => {}, onClose: () => { closed = true },
+  } as any)
+  const until = async (fn: () => boolean) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise(r => setTimeout(r, 10)); assert.ok(fn()) }
+  return { a, ws, text, until, closed: () => closed }
+}
+
+test('/ws/console: a page on another site (or no Origin) is refused before anything opens', async () => {
+  for (const headers of [() => ({ Origin: 'https://evil.example' }), () => ({})]) {
+    const c = await connectWs(headers)
+    try {
+      await c.until(() => c.text.some(t => t.state === 'closed'))
+      assert.match(c.text.find(t => t.state === 'closed').detail, /only be opened from HyperProx/)
+      assert.equal(c.a.started(), 0)
+    } finally { await c.a.f.close() }
+  }
+})
+
+test('/ws/console: too much sent before the handshake closes the console', async () => {
+  const c = await connectWs(port => ({ Origin: `http://127.0.0.1:${port}` }))
+  try {
+    await c.until(() => c.text.some(t => t.state === 'ready'))
+    c.ws.sendBinary(Buffer.alloc(PRE_HANDSHAKE_MAX_BYTES + 1))
+    await c.until(() => c.text.some(t => t.state === 'closed'))
+    assert.match(c.text.find(t => t.state === 'closed').detail, /too much before the console was ready/)
+    await c.until(() => c.a.audits.some(x => x[0] === 'console.close'))
+  } finally { await c.a.f.close() }
+})
