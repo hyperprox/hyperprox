@@ -48,6 +48,46 @@ No firewall bouncer is installed, and nothing changes on the proxy, the router o
 container first; every file the install changes is also copied to `/root/crowdsec-backup-<time>` inside it. It needs a
 Debian or Ubuntu container with nginx and about 1 GB of memory. A LiteSpeed or CyberPanel site is left alone.
 
-**Connecting one you already run.** Fill in the plug-in's settings: the Local API address (such as
-`http://site.example.lan:8080`), a machine login and its password (`cscli machines add <name> --auto`). The password is
-kept in the vault. Add the container (`node:id`) to enable the Allow-list button, which runs `cscli allowlists add` in it.
+## Protect your network
+
+When CrowdSec is not connected yet, the plug-in's page and its **Set up** dialog lead with one action: **Install
+CrowdSec for your network** (admins). It puts CrowdSec in one place for the whole network and blocks attackers at your
+reverse proxy. Nothing changes until you have seen the plan and confirmed it.
+
+**The plan** shows:
+- where CrowdSec will run: a small Debian 13 container named `crowdsec` (1 core, 1 GB memory, 8 GB disk) at a fixed
+  address you give, or the one already there;
+- which reverse proxy it guards (found by itself: Nginx Proxy Manager or nginx) and its sites;
+- the **allow-list**, the addresses that are never blocked: yours, your home network ranges, Tailscale
+  (`100.64.0.0/10`) when you use it, HyperProx itself, loopback, and any address you add and tick.
+
+**Your own address.** If you reach HyperProx through a proxy, HyperProx cannot see your real address. The plan then
+shows **Your own address**: give the address the internet sees you at and press **This is me: let it through**. The
+install waits until it is confirmed and ticked, so you cannot block yourself.
+
+**What the install does**, step by step, with each step shown as it runs:
+1. makes (or reuses) the CrowdSec container and installs CrowdSec there; its Local API listens on your own network
+   only, and HyperProx's login goes straight into the vault;
+2. joins the websites you protected before, so they report to it;
+3. installs a CrowdSec agent on the proxy that reads its access logs;
+4. installs CrowdSec's firewall bouncer on the proxy: banned addresses are dropped on ports 80 and 443 only, after the
+   allow-list has been let through;
+5. **self-test**: checks that the proxy still answers every site and that you are not blocked. If a check fails, the
+   firewall part is taken off again by itself and your sites work as before. A timer on the proxy also takes it off if
+   HyperProx is stopped halfway, until the self-test has passed.
+
+**Block at the router too (optional).** With the MikroTik plug-in connected, **Block at the router too** keeps an
+address list on the router from CrowdSec's bans and adds one rule that drops web traffic (ports 80 and 443) from it on
+the internet side. Home network and your own addresses are never added. The change undoes itself after two minutes
+unless you press **Keep it**, so a mistake cannot lock you out.
+
+**The status panel** shows where CrowdSec runs, which parts are protected (websites, proxy, router), the allow-list,
+the latest self-test and what is blocked now. **Turn off network protection** removes the firewall bouncer and its
+rules from the proxy, the router list and rule, and the sync; the CrowdSec container is kept.
+
+## Connecting one you already run
+
+Open **I already run CrowdSec** in the plug-in's settings and fill in the Local API address (such as
+`http://crowdsec.example.lan:8080`), a machine login and its password (`cscli machines add <name> --auto`). The
+password is kept in the vault. The Allow-list button works when HyperProx knows which container CrowdSec runs in, as it
+does after it installed CrowdSec itself.
