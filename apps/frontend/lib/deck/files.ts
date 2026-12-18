@@ -139,3 +139,73 @@ export function broadcastable(d: string): boolean {
   if (d === '\x1b[I' || d === '\x1b[O') return false       // focus in and out
   return true
 }
+
+/**
+ * A long name split for a middle ellipsis: the head is cut when there is no room, the tail (the extension and a few
+ * characters before it) always shows, so "default10x10 (2021).mkv" reads "default10x1….mkv" rather than "default10x…".
+ * A short name is all head.
+ */
+export function splitName(name: string): { head: string; tail: string } {
+  if (name.length <= 16) return { head: name, tail: '' }
+  const ext = /\.[^.\s/]{1,10}$/.exec(name)?.[0] ?? ''
+  const n = ext ? ext.length + 3 : 6
+  if (n >= name.length / 2) return { head: name, tail: '' }
+  return { head: name.slice(0, name.length - n), tail: name.slice(name.length - n) }
+}
+
+/** The panel is narrow below this width: size and date go on a line of their own under the name. */
+export const FILES_NARROW = 460
+export const FILES_MIN = 280
+export const FILES_DEFAULT = 360
+export const FILES_MAX = 1000
+/** The Files panel's width, kept within reason for this window. */
+export function clampFiles(w: number, win: number): number {
+  return Math.round(Math.max(FILES_MIN, Math.min(w, FILES_MAX, Math.max(FILES_MIN, win - 420))))
+}
+/** Where a person's Files width is remembered (per signed-in person on this browser). */
+export function filesWidthKey(email: string | undefined): string { return `hpx.deck.filesWidth:${(email ?? '').toLowerCase()}` }
+
+// -- Search -------------------------------------------------------------------------------------------------------
+
+export interface SearchForm { name: string; text: string; withText: boolean; type: '' | 'f' | 'd'; largerMB: string; within: string; oneFs: boolean; system: boolean }
+export const EMPTY_SEARCH: SearchForm = { name: '', text: '', withText: false, type: '', largerMB: '', within: '', oneFs: false, system: false }
+export interface SearchHit { path: string; kind: FileRow['kind']; size: number; mtime: number }
+export interface SearchEnd { count: number; truncated: boolean; timedOut: boolean; stopped: boolean; via: 'find' | 'sftp'; root: string }
+
+/** The search request for a form, or a reason it cannot be sent. */
+export function searchUrl(hostId: string, root: string, f: SearchForm): string | { problem: string } {
+  const name = f.name.trim()
+  const text = f.withText ? f.text : ''
+  if (!name && !text) return { problem: 'Type a name, or some text to look for.' }
+  if (name.includes('/')) return { problem: 'Search for one name, without a slash.' }
+  const q = new URLSearchParams({ path: root, name })
+  if (text) q.set('text', text)
+  if (f.type) q.set('type', f.type)
+  const mb = f.largerMB.trim()
+  if (mb) {
+    const n = Number(mb)
+    if (!Number.isFinite(n) || n < 0) return { problem: 'Larger than: a number of MB.' }
+    q.set('larger', String(Math.floor(n * 1024 * 1024)))
+  }
+  if (f.within) q.set('within', f.within)
+  if (f.oneFs) q.set('onefs', '1')
+  if (f.system) q.set('system', '1')
+  return `/api/terminal/sftp/${encodeURIComponent(hostId)}/search?${q}`
+}
+
+/** Splits a streamed body into JSON lines as it arrives (a line may span chunks). */
+export function lineReader(onLine: (o: any) => void): (chunk: string, done?: boolean) => void {
+  let rest = ''
+  return (chunk, done) => {
+    rest += chunk
+    const parts = rest.split('\n')
+    rest = done ? '' : parts.pop()!
+    for (const p of parts) { if (p.trim()) { try { onLine(JSON.parse(p)) } catch { /* not a line of ours */ } } }
+  }
+}
+
+/** "Movies/Old/small.mkv" -> { dir: 'Movies/Old', name: 'small.mkv' } */
+export function splitRel(rel: string): { dir: string; name: string } {
+  const i = rel.lastIndexOf('/')
+  return i < 0 ? { dir: '', name: rel } : { dir: rel.slice(0, i), name: rel.slice(i + 1) }
+}

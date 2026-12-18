@@ -11,6 +11,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { posix } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
+import { PassThrough } from 'node:stream'
 import { validateHeaderValue } from 'node:http'
 import { actorOf, auditBy } from '../lib/http/request-actor'
 import { auditCredentialUse, auditOrThrow } from '../lib/audit'
@@ -26,6 +27,9 @@ import { loadHostSettings } from '../lib/terminal-host-settings'
 import {
   sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, contentDisposition, lstatPath, renamePath, makeDir, removeTree,
 } from '../lib/sftp-session'
+import { sftpReadStream, sftpWriteStream } from '../lib/sftp-transfer'
+import { parseSearch, searchWithFind, searchWithSftp, NoShell, type SearchHit, type SearchEnd } from '../lib/deck-file-search'
+import { MissLimiter } from '../lib/plex-art'
 
 const MAX_UPLOAD = 8 * 1024 ** 3
 // A photo converted on this server (HEIC, camera RAW) is read whole into memory: capped, and at most two at a time
@@ -45,7 +49,14 @@ async function readBytes(sftp: any, path: string, start: number, end: number): P
   return Buffer.concat(parts)
 }
 
+/** Searches a person may start in a minute, across all hosts. */
+export const SEARCHES_PER_MINUTE = 20
+let searchLimiter = new MissLimiter(SEARCHES_PER_MINUTE)
+/** Test hook: a fresh limit (many searches in one test file). */
+export function resetSearchLimiterForTest(perMinute = SEARCHES_PER_MINUTE): void { searchLimiter = new MissLimiter(perMinute) }
+
 export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
+  const searches = new Map<string, AbortController>()
   // An upload is the raw file as the request body: no multipart parsing, nothing buffered in memory.
   fastify.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload))
 
@@ -70,6 +81,59 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (e: any) { return fail(reply, e, req.query.path ?? '') }
   })
 
+  // -- Search ------------------------------------------------------------------------------------------------------
+  // Recursive, from a folder, by name (fragment or wildcard), optionally by text inside, type, size and age. find runs on
+  // the host over the held connection; results stream back as one JSON object per line, then a last line that says how
+  // it ended. Closing the request (the Stop button) stops it on the host. Audited once per search, rate-limited per
+  // person, and one search at a time per person and host: a new one stops the one before.
+  fastify.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>('/:id/search', async (req, reply) => {
+    let path = ''
+    try {
+      if (!searchLimiter.allow(who(req))) throw new SftpRefusal('Too many searches in a minute. Wait a moment and try again.', 429, 'rate_limited')
+      const s = await sftpFor(who(req), req.params.id)
+      path = cleanPath(req.query.path, s.home)
+      const q = parseSearch(req.query, path)
+      const st = await statPath(s.sftp, path)
+      if ((st.mode & 0o170000) !== 0o040000) throw new SftpRefusal('Search starts from a folder.')
+      // The text itself is not written down (it may be a secret someone is hunting for); its length is.
+      await audit(req, 'search', req.params.id, {
+        path, name: q.name, ...(q.text !== undefined ? { textLength: q.text.length } : {}), ...(q.type ? { type: q.type } : {}),
+        ...(q.largerThan !== undefined ? { largerThan: q.largerThan } : {}), ...(q.withinMinutes !== undefined ? { withinMinutes: q.withinMinutes } : {}),
+        oneFs: q.oneFs, system: q.system,
+      })
+      const key = `${who(req)}\u0000${req.params.id}`
+      searches.get(key)?.abort()
+      const ac = new AbortController()
+      searches.set(key, ac)
+      // The response closing (finished, or the browser stopped or went away) stops the search on the host.
+      reply.raw.on('close', () => ac.abort())
+      const out = new PassThrough()
+      reply.header('Content-Type', 'application/x-ndjson; charset=utf-8')
+      reply.header('Cache-Control', 'no-store')
+      reply.header('X-Accel-Buffering', 'no')
+      reply.send(out)
+      const line = (o: unknown) => { if (!out.destroyed) out.write(`${JSON.stringify(o)}\n`) }
+      const onHit = (h: SearchHit) => line({ hit: h })
+      void (async () => {
+        let end: SearchEnd | null = null
+        try {
+          if (s.exec) {
+            try { end = await searchWithFind(s.exec, q, { signal: ac.signal, onHit }) }
+            catch (e) { if (!(e instanceof NoShell)) throw e }
+          }
+          if (!end) end = await searchWithSftp(s.sftp, q, { signal: ac.signal, onHit })
+          line({ end: { ...end, root: path } })
+        } catch (e: any) {
+          line({ error: e instanceof SftpRefusal ? e.message : sftpText(e, path), code: e?.code })
+        } finally {
+          if (searches.get(key) === ac) searches.delete(key)
+          out.end()
+        }
+      })()
+      return reply
+    } catch (e: any) { return fail(reply, e, path) }
+  })
+
   fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/download', async (req, reply) => {
     let path = ''
     try {
@@ -81,12 +145,30 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       // a download happened, not after.
       const disposition = contentDisposition(posix.basename(path))
       validateHeaderValue('Content-Disposition', disposition)
-      await audit(req, 'download', req.params.id, { path, size: st.size })
+      // Resume: a byte range is honoured when the file is still the one the download started on (If-Range names its
+      // ETag or date; without If-Range the range is taken as asked, as curl -C does).
+      const size = Number(st.size)
+      const mtime = Number(st.mtime ?? 0)
+      const etag = `"${size.toString(16)}-${mtime.toString(16)}"`
+      const lastModified = new Date(mtime * 1000).toUTCString()
+      const ifRange = req.headers['if-range']
+      const rangeHeader = ifRange && ifRange !== etag && ifRange !== lastModified ? undefined : req.headers.range
+      const range = size > 0 ? parseRange(rangeHeader, size) : null
+      if (range === 'bad') { reply.header('Content-Range', `bytes */${size}`); return reply.status(416).send() }
+      await audit(req, 'download', req.params.id, { path, size: st.size, ...(range ? { range: `${range.start}-${range.end}` } : {}) })
       reply.header('Content-Type', 'application/octet-stream')
-      reply.header('Content-Length', String(st.size))
       reply.header('Content-Disposition', disposition)
       reply.header('X-Content-Type-Options', 'nosniff')
-      return reply.send(s.sftp.createReadStream(path))
+      reply.header('Accept-Ranges', 'bytes')
+      reply.header('ETag', etag)
+      reply.header('Last-Modified', lastModified)
+      // Streamed as it arrives: a proxy in front (nginx) must not hold it back to buffer.
+      reply.header('X-Accel-Buffering', 'no')
+      if (size === 0) { reply.header('Content-Length', '0'); return reply.send('') }
+      const start = range ? range.start : 0, end = range ? range.end : size - 1
+      reply.header('Content-Length', String(end - start + 1))
+      if (range) { reply.status(206); reply.header('Content-Range', `bytes ${start}-${end}/${size}`) }
+      return reply.send(sftpReadStream(s.sftp, path, { start, end }))
     } catch (e: any) { return fail(reply, e, path) }
   })
 
@@ -109,7 +191,7 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
         const body = req.body as NodeJS.ReadableStream
         body.on('data', (c: Buffer) => { bytes += c.length })
         try {
-          await pipeline(body, s.sftp.createWriteStream(part, { flags: 'wx', mode: 0o644 }))
+          await pipeline(body, sftpWriteStream(s.sftp, part, { flags: 'wx', mode: 0o644 }))
           if (exists) await replaceFile(s.sftp, part, target, suffix)
           else await renamePath(s.sftp, part, target)
         } catch (e) {
@@ -188,7 +270,8 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
       if (size === 0) { reply.header('Content-Length', '0'); return reply.send('') }
       reply.header('Content-Length', String(end - start + 1))
       if (range) { reply.status(206); reply.header('Content-Range', `bytes ${start}-${end}/${size}`) }
-      return reply.send(s.sftp.createReadStream(path, { start, end }))
+      reply.header('X-Accel-Buffering', 'no')
+      return reply.send(sftpReadStream(s.sftp, path, { start, end }))
     } catch (e: any) { return fail(reply, e, path) }
   })
 
