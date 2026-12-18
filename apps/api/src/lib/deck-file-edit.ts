@@ -7,6 +7,11 @@
 //  Save never truncates: the new text goes in a temp file beside the original (same folder, same mode and owner), then
 //  replaces it in one rename. Before that, the file is stat'ed again and compared with what was loaded (size, mtime and,
 //  when both match, a checksum): a mismatch is a conflict and nothing is written unless the person chose Overwrite.
+//  The open also records, on the server, where the path really led: the fully resolved real path, every link along the
+//  way, and the file's device and inode when the host can say. A save is refused, even with Overwrite, if any of that has
+//  changed, so a link swapped in after the open cannot redirect the write somewhere else.
+//  Not kept across a save: extended attributes, ACLs, SELinux labels and hard links. The new file is a fresh inode with
+//  the old mode, owner and group only; other names hard-linked to the old file keep the old text.
 //  The server decides what is editable (a file, text, at most 5 MB, line endings and character set that round-trip
 //  exactly); nothing the page sends about that is trusted.
 // =============================================================================
@@ -37,7 +42,24 @@ export interface EditLoad {
   gid: number
   base: EditBase
 }
-export interface EditSaved { path: string; size: number; mtime: number; hash: string; mode: number; uid: number; gid: number }
+/** Where an opened path really led. Kept on the server; never taken from the page. */
+export interface EditIdentity {
+  /** The path with every link in every component resolved. */
+  real: string
+  /** Each component of the path as opened, with its link target ('' when it is not a link). */
+  links: Array<[string, string]>
+  /** "device:inode" of the file, when the host can tell us (null over plain SFTP, which has no inode). */
+  inode: string | null
+}
+/** Asks the host for a file's "device:inode" (null when it cannot). */
+export type InodeOf = (realPath: string) => Promise<string | null>
+
+/** Moved, replaced or redirected since it was opened: refused even with Overwrite. */
+export class EditMoved extends SftpRefusal {
+  constructor() { super('The file at that path is no longer the one you opened (it was replaced or moved, or a link in its path changed). Nothing was saved. Open it again.', 409, 'moved') }
+}
+
+export interface EditSaved { path: string; size: number; mtime: number; hash: string; mode: number; uid: number; gid: number; identity: EditIdentity }
 
 /** The file changed on the host after it was opened. `current` is what is there now. */
 export class EditConflict extends SftpRefusal {
@@ -65,6 +87,32 @@ async function realTarget(sftp: SFTPWrapper, path: string): Promise<string> {
   const l = await lstatPath(sftp, path)
   if ((l.mode & 0o170000) !== 0o120000) return path
   return p<string>(cb => sftp.realpath(path, cb))
+}
+
+/** Record where a path leads now: every component's link target, the fully resolved path, and the inode if available. */
+export async function identify(sftp: SFTPWrapper, path: string, inodeOf?: InodeOf): Promise<EditIdentity> {
+  const links: Array<[string, string]> = []
+  const parts = posix.normalize(path).split('/').filter(Boolean)
+  let at = path.startsWith('/') ? '/' : ''
+  for (const part of parts) {
+    at = at ? posix.join(at, part) : part
+    const l = await lstatPath(sftp, at)
+    const link = (l.mode & 0o170000) === 0o120000 ? await p<string>(cb => (sftp as any).readlink(at, cb)) : ''
+    links.push([at, link])
+  }
+  const real = await p<string>(cb => sftp.realpath(path, cb))
+  const inode = inodeOf ? await inodeOf(real).catch(() => null) : null
+  return { real, links, inode }
+}
+
+const sameIdentity = (a: EditIdentity, b: EditIdentity) =>
+  a.real === b.real && a.inode === b.inode && a.links.length === b.links.length && a.links.every(([q, t], i) => b.links[i][0] === q && b.links[i][1] === t)
+
+/** `stat` run on the host for "device:inode"; used when the connection can run HyperProx's own fixed commands. */
+export const inodeByStat = (run: (command: string) => Promise<{ code: number | null; output: string }>): InodeOf => async real => {
+  const r = await run(`stat -c '%d:%i' -- '${real.replace(/'/g, `'\\''`)}'`)
+  const out = r.output.trim()
+  return r.code === 0 && /^\d+:\d+$/.test(out) ? out : null
 }
 
 /** Detect line endings: every line break CRLF, or every one LF. Anything mixed (or a lone CR) is refused, never rewritten. */
@@ -118,7 +166,7 @@ export function encodeEditable(text: string, o: { encoding: Encoding; eol: Eol; 
 }
 
 /** Open a file for editing. `charset` is the host's remote character set (used only if the file is not valid UTF-8). */
-export async function loadEditable(sftp: SFTPWrapper, path: string, opts: { charset?: string } = {}): Promise<EditLoad> {
+export async function loadEditable(sftp: SFTPWrapper, path: string, opts: { charset?: string; inodeOf?: InodeOf } = {}): Promise<EditLoad & { identity: EditIdentity }> {
   const real = await realTarget(sftp, path)
   const st = await statPath(sftp, real)
   if (!isFile(st.mode)) throw new SftpRefusal('Only a file can be edited.')
@@ -126,7 +174,8 @@ export async function loadEditable(sftp: SFTPWrapper, path: string, opts: { char
   if (size > EDIT_MAX_BYTES) throw new SftpRefusal(`That file is ${(size / 1024 ** 2).toFixed(1)} MB, over the ${EDIT_MAX_BYTES / 1024 ** 2} MB the editor opens: edit it on the host, or download it.`, 413, 'too_large')
   const buf = await readAll(sftp, real, size)
   const d = decodeEditable(buf, opts.charset)
-  return { path, ...d, mode: st.mode & 0o7777, uid: st.uid, gid: st.gid, base: { size: buf.length, mtime: Number(st.mtime), hash: sha(buf) } }
+  const identity = await identify(sftp, path, opts.inodeOf)
+  return { path, ...d, mode: st.mode & 0o7777, uid: st.uid, gid: st.gid, base: { size: buf.length, mtime: Number(st.mtime), hash: sha(buf) }, identity }
 }
 
 export interface SaveInput {
@@ -137,6 +186,8 @@ export interface SaveInput {
   base: EditBase
   /** Save over a changed file (the person chose Overwrite). */
   overwrite?: boolean
+  /** What the open recorded (from the server's own store). Checked even with Overwrite. */
+  identity: EditIdentity
 }
 
 /**
@@ -144,14 +195,19 @@ export interface SaveInput {
  * `overwrite`), SftpRefusal for anything not editable. `beforeCommit` runs after every check and before the file is
  * replaced (the route writes the audit row there, so a failed audit stops the save).
  */
-export async function saveEditable(sftp: SFTPWrapper, path: string, input: SaveInput, hooks: { beforeCommit?: (info: { path: string; size: number; overwrite: boolean }) => Promise<void> } = {}): Promise<EditSaved> {
+export async function saveEditable(sftp: SFTPWrapper, path: string, input: SaveInput, hooks: { beforeCommit?: (info: { path: string; size: number; overwrite: boolean }) => Promise<void>; inodeOf?: InodeOf } = {}): Promise<EditSaved> {
   const buf = encodeEditable(input.text, input)
   const gone = (e: any) => { if (e?.code === 2) throw new SftpRefusal(`${path} no longer exists. Nothing was saved.`, 404, 'gone'); throw e }
   const real = await realTarget(sftp, path).catch(gone)
   const st = await statPath(sftp, real).catch(gone)
   if (!isFile(st.mode)) throw new SftpRefusal('Only a file can be edited.')
   const overwrite = input.overwrite === true
+  const moved = async () => {
+    const now = await identify(sftp, path, hooks.inodeOf).catch(gone)
+    if (!sameIdentity(now, input.identity)) throw new EditMoved()
+  }
   const conflict = async () => {
+    await moved()
     if (overwrite) return
     const cur = await statPath(sftp, real).catch(() => null)
     if (!cur) throw new SftpRefusal(`${path} no longer exists. Nothing was saved.`, 404, 'gone')
@@ -184,7 +240,9 @@ export async function saveEditable(sftp: SFTPWrapper, path: string, input: SaveI
     throw e
   }
   const now = await statPath(sftp, real)
-  return { path, size: Number(now.size), mtime: Number(now.mtime), hash: sha(buf), mode: now.mode & 0o7777, uid: now.uid, gid: now.gid }
+  // The rename made a new inode: what the next save is checked against is the file just written.
+  const identity = await identify(sftp, path, hooks.inodeOf)
+  return { path, size: Number(now.size), mtime: Number(now.mtime), hash: sha(buf), mode: now.mode & 0o7777, uid: now.uid, gid: now.gid, identity }
 }
 
 /** A throwaway SFTP connection to any SSH host with a private key file, for a script or a real-host test (not used by the app). */

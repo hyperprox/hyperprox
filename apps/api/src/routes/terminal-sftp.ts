@@ -21,7 +21,7 @@ import {
   RAW_EXT, HEIC_EXT, largestEmbeddedJpeg, heicToJpeg, exifSummary, helperDir, withPathLine, HELPER_CHECK, helperFound, helperVersionOf, pathLine, PATH_TAG,
 } from '../lib/deck-file-view'
 import { loadHelperNever, setHelperNever } from '../lib/deck-helper-prefs'
-import { loadEditable, saveEditable, EditConflict, type Encoding, type Eol } from '../lib/deck-file-edit'
+import { loadEditable, saveEditable, EditConflict, inodeByStat, type EditIdentity, type Encoding, type Eol } from '../lib/deck-file-edit'
 import { loadHostSettings } from '../lib/terminal-host-settings'
 import {
   sftpFor, deleteRefusal, deleteLands, replaceFile, cleanPath, cleanName, sftpText, SftpRefusal, listDir, statPath, contentDisposition, lstatPath, renamePath, makeDir, removeTree,
@@ -250,21 +250,33 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
   // Open: the text, with the file's own character set, line endings and BOM, and what the page must send back (size,
   // mtime, checksum) so a save can tell the file changed. Save: a temp file beside it, then a rename; mode and owner
   // kept. Only the person's Save click reaches this: an hpx-edit offer never saves. Every open and save is audited.
+  // Where each opened file really led is kept here, on the server, under a random token the page sends back with Save.
   const hostCharset = async (id: string) => (await loadHostSettings(id).catch(() => ({} as { charset?: string }))).charset
-  fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/edit', async (req, reply) => {
+  const opened = new Map<string, { who: string; id: string; path: string; identity: EditIdentity; until: number }>()
+  const OPEN_TTL_MS = 12 * 3600_000, OPEN_MAX = 1000
+  const remember = (token: string, v: { who: string; id: string; path: string; identity: EditIdentity }) => {
+    const now = Date.now()
+    for (const [k, o] of opened) if (o.until < now) opened.delete(k)
+    while (opened.size >= OPEN_MAX) opened.delete(opened.keys().next().value as string)
+    opened.set(token, { ...v, until: now + OPEN_TTL_MS })
+  }
+  const EDIT_LIMIT = { rateLimit: { max: 60, timeWindow: '1 minute' } }
+  fastify.get<{ Params: { id: string }; Querystring: { path?: string } }>('/:id/edit', { config: EDIT_LIMIT }, async (req, reply) => {
     let path = ''
     try {
       const s = await sftpFor(who(req), req.params.id)
       path = cleanPath(req.query.path, s.home)
-      const d = await loadEditable(s.sftp, path, { charset: await hostCharset(req.params.id) })
+      const { identity, ...d } = await loadEditable(s.sftp, path, { charset: await hostCharset(req.params.id), inodeOf: s.run ? inodeByStat(s.run) : undefined })
       await audit(req, 'edit_open', req.params.id, { path, host: s.host, size: d.base.size })
+      const editToken = randomBytes(18).toString('base64url')
+      remember(editToken, { who: who(req), id: req.params.id, path, identity })
       reply.header('Cache-Control', 'private, no-store')
-      return { success: true, data: d }
+      return { success: true, data: { ...d, editToken } }
     } catch (e: any) { return fail(reply, e, path) }
   })
 
-  fastify.post<{ Params: { id: string }; Body: { path?: string; text?: unknown; encoding?: string; eol?: string; bom?: unknown; base?: { size?: unknown; mtime?: unknown; hash?: unknown }; overwrite?: unknown } }>(
-    '/:id/edit', { bodyLimit: 8 * 1024 ** 2 }, async (req, reply) => {
+  fastify.post<{ Params: { id: string }; Body: { path?: string; text?: unknown; encoding?: string; eol?: string; bom?: unknown; base?: { size?: unknown; mtime?: unknown; hash?: unknown }; overwrite?: unknown; editToken?: unknown } }>(
+    '/:id/edit', { bodyLimit: 8 * 1024 ** 2, config: EDIT_LIMIT }, async (req, reply) => {
       let path = ''
       try {
         const b = req.body ?? {}
@@ -276,10 +288,19 @@ export const terminalSftpRoutes: FastifyPluginAsync = async (fastify) => {
         const charset = await hostCharset(req.params.id)
         const encoding: Encoding | null = b.encoding === 'utf-8' ? 'utf-8' : (charset && charset !== 'UTF-8' && b.encoding === charset ? (charset as Encoding) : null)
         if (!encoding) throw new SftpRefusal('That save request is not valid.')
-        const saved = await saveEditable(s.sftp, path, {
-          text: b.text, encoding, eol: b.eol as Eol, bom: b.bom === true, overwrite: b.overwrite === true,
+        const token = typeof b.editToken === 'string' ? b.editToken : ''
+        const o = opened.get(token)
+        if (!o || o.until < Date.now() || o.who !== who(req) || o.id !== req.params.id || o.path !== path) {
+          throw new SftpRefusal('This editor is no longer linked to an open of that file (it expired, or the server restarted). Copy your text, open the file again and paste it. Nothing was saved.', 409, 'reopen')
+        }
+        const { identity, ...saved } = await saveEditable(s.sftp, path, {
+          text: b.text, encoding, eol: b.eol as Eol, bom: b.bom === true, overwrite: b.overwrite === true, identity: o.identity,
           base: { size: b.base.size, mtime: b.base.mtime, hash: typeof b.base.hash === 'string' ? b.base.hash : '' },
-        }, { beforeCommit: info => auditOrThrow('deck.sftp.edit_save', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), path: info.path, host: s.host, size: info.size, overwrite: info.overwrite }) })
+        }, {
+          inodeOf: s.run ? inodeByStat(s.run) : undefined,
+          beforeCommit: info => auditOrThrow('deck.sftp.edit_save', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), path: info.path, host: s.host, size: info.size, overwrite: info.overwrite }),
+        })
+        o.identity = identity; o.until = Date.now() + OPEN_TTL_MS
         return { success: true, data: saved }
       } catch (e: any) {
         if (e instanceof EditConflict) return reply.status(409).send({ success: false, error: e.message, code: 'changed', current: e.current })

@@ -173,7 +173,7 @@ export function FileEditor({ target, lead, onClose, onDirty }: { target: EditTar
     setSaving(true); setNote(null)
     try {
       const r = await fetch(url(target.hostId, ''), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: target.path, text, encoding: l.encoding, eol: l.eol, bom: l.bom, base: l.base, overwrite }) }).then(x => x.json())
+        body: JSON.stringify({ path: target.path, text, encoding: l.encoding, eol: l.eol, bom: l.bom, base: l.base, overwrite, editToken: l.editToken }) }).then(x => x.json())
       if (r.code === 'changed') { setConflict(r.current ?? { size: 0, mtime: 0 }); return }
       if (r.code === 'confirm_cancelled') return
       if (!r.success) { setNote({ ok: false, text: r.error ?? 'It could not be saved.' }); return }

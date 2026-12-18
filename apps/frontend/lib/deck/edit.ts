@@ -78,6 +78,8 @@ export function diffWithContext(d: DiffLine[], context = 2): Array<DiffLine | { 
 export interface EditLoaded {
   path: string; text: string; encoding: string; eol: 'lf' | 'crlf'; bom: boolean; mode: number; uid: number; gid: number
   base: { size: number; mtime: number; hash: string }
+  /** Names the server's record of where this open led; sent back with every save. */
+  editToken: string
 }
 
 /** The words for the badge in the editor's bar: the file's encoding and line endings, as they will be saved. */

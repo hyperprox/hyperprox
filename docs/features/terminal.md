@@ -92,6 +92,14 @@ Deck says **Changed on the server since you opened it** and offers **Reload** (d
 (what differs) and **Overwrite** (your text replaces theirs). Text only, up to 5 MB; a binary file is refused
 with a message. The server checks all of this again on every save, whatever the page sends.
 
+The server also remembers where the file really was when you opened it (every link on the way, and the file
+itself). If the file was replaced, moved, or a folder in its path now points somewhere else, the save is refused,
+even with **Overwrite**: open the file again.
+
+Saving writes a new copy of the file and swaps it in, keeping its permissions, owner and group. It does **not**
+keep extended attributes, ACLs or SELinux labels, and if the file has other hard-linked names they keep the old
+text. For files that rely on those, edit them in the terminal instead.
+
 `hpx-edit` itself never saves anything: it only opens the editor, under the same rules as `hpx-open` (the
 pane you are working in, within 5 seconds of pressing Enter, otherwise a card that asks). Only your Save click
 writes. Every open and save is in the audit log with the host and path. Operators and above, as for Files.

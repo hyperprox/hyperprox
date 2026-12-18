@@ -119,6 +119,15 @@ round-trip, and unchanged since it was opened unless the person chose Overwrite.
 temporary file in the same folder and one rename (never a truncate), with its mode and owner restored; if the
 login cannot keep the owner, nothing is saved.
 
+At open, the server records where the path really led: the fully resolved real path, the link target (if any) of
+every component, and the file's device and inode when the connection can run `stat` (plain SFTP has no inode). This
+record stays on the server under a random token; the page only sends the token back. A save is refused, even with
+Overwrite, if any of it differs, so a link swapped in after the open cannot redirect the write. Open and save are
+rate-limited per client.
+
+Not preserved by a save: extended attributes, POSIX ACLs, SELinux labels and hard links (the new file is a new
+inode; other names for the old one keep the old content). Mode, owner and group are kept.
+
 ## Out of scope
 
 Someone who controls the host as that login can offer any file that login can read. Nothing opens unless the

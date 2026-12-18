@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import Fastify, { type FastifyInstance } from 'fastify'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, readdirSync, lstatSync, symlinkSync, existsSync, chmodSync, chownSync, utimesSync, unlinkSync, renameSync, createReadStream, createWriteStream, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, readdirSync, lstatSync, symlinkSync, existsSync, chmodSync, chownSync, utimesSync, unlinkSync, renameSync, createReadStream, createWriteStream, realpathSync, readlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,6 +31,7 @@ const sftp: any = {
   stat: (p: string, d: any) => cb(() => attrs(statSync(p)), d),
   lstat: (p: string, d: any) => cb(() => attrs(lstatSync(p)), d),
   realpath: (p: string, d: any) => cb(() => realpathSync(p), d),
+  readlink: (p: string, d: any) => cb(() => readlinkSync(p), d),
   unlink: (p: string, d: any) => cb(() => unlinkSync(p), d),
   rename: (a: string, b: string, d: any) => cb(() => renameSync(a, b), d),
   ext_openssh_rename: (a: string, b: string, d: any) => cb(() => renameSync(a, b), d),
@@ -42,8 +43,10 @@ const sftp: any = {
 let n = 0
 const file = (content: string | Buffer, mode = 0o644, name = `f${n++}.txt`) => { const p = join(root, name); writeFileSync(p, content); chmodSync(p, mode); return p }
 const base = (l: Awaited<ReturnType<typeof loadEditable>>) => l.base
+// The host's "device:inode", as `stat` reports it on a real host.
+const inodeOf = async (real: string) => { const st = statSync(real); return `${st.dev}:${st.ino}` }
 const save = (p: string, l: Awaited<ReturnType<typeof loadEditable>>, text: string, extra: object = {}) =>
-  saveEditable(sftp, p, { text, encoding: l.encoding, eol: l.eol, bom: l.bom, base: base(l), ...extra })
+  saveEditable(sftp, p, { text, encoding: l.encoding, eol: l.eol, bom: l.bom, base: base(l), identity: l.identity, ...extra }, { inodeOf: l.identity.inode ? inodeOf : undefined })
 
 test('save writes a temp file in the same folder and renames it: the original is never truncated', async () => {
   const p = file('one\ntwo\n')
@@ -75,6 +78,39 @@ test('a link is kept: the file it points to is replaced', async () => {
   const l = await loadEditable(sftp, link)
   await save(link, l, 'target edited\n')
   assert.ok(lstatSync(link).isSymbolicLink()); assert.equal(readFileSync(real, 'utf8'), 'target edited\n'); assert.equal(statSync(real).mode & 0o777, 0o600)
+})
+
+test('a link swapped in after the open is refused, even with Overwrite; nothing is written anywhere', async () => {
+  const dir = join(root, 'swap'); mkdirSync(dir)
+  const mine = join(dir, 'mine.conf'); writeFileSync(mine, 'mine\n')
+  const other = file('secret\n', 0o600, 'other.conf')
+  const l = await loadEditable(sftp, mine, { inodeOf })
+  // Replace the file with a link to somewhere else, same size and text so no other check would notice.
+  unlinkSync(mine); writeFileSync(other, 'mine\n'); symlinkSync(other, mine)
+  for (const overwrite of [false, true]) {
+    await assert.rejects(save(mine, l, 'pwned\n', { overwrite }), (e: any) => e instanceof SftpRefusal && e.code === 'moved' && e.status === 409)
+  }
+  assert.equal(readFileSync(other, 'utf8'), 'mine\n')
+})
+
+test('a folder in the path swapped for a link is refused; a file replaced by another (new inode) is refused', async () => {
+  const a = join(root, 'pa'); mkdirSync(a); const f = join(a, 'x.txt'); writeFileSync(f, 'x\n')
+  const l = await loadEditable(sftp, f, { inodeOf })
+  const b = join(root, 'pb'); mkdirSync(b); writeFileSync(join(b, 'x.txt'), 'x\n')
+  renameSync(a, join(root, 'pa-old')); symlinkSync(b, a)
+  await assert.rejects(save(f, l, 'y\n', { overwrite: true }), (e: any) => e.code === 'moved')
+  assert.equal(readFileSync(join(b, 'x.txt'), 'utf8'), 'x\n')
+  const g = file('same\n'); const lg = await loadEditable(sftp, g, { inodeOf })
+  const t = g + '.new'; writeFileSync(t, 'same\n'); renameSync(t, g)
+  await assert.rejects(save(g, lg, 'z\n', { overwrite: true }), (e: any) => e.code === 'moved')
+  assert.equal(readFileSync(g, 'utf8'), 'same\n')
+})
+
+test('saving twice from one open works: the identity follows the file just written', async () => {
+  const p = file('one\n'); const l = await loadEditable(sftp, p, { inodeOf })
+  const s1 = await save(p, l, 'two\n')
+  await save(p, { ...l, base: { size: s1.size, mtime: s1.mtime, hash: s1.hash }, identity: s1.identity }, 'three\n')
+  assert.equal(readFileSync(p, 'utf8'), 'three\n')
 })
 
 test('a file changed on the server since it was opened is a conflict; Overwrite saves it', async () => {
@@ -210,7 +246,7 @@ test('routes: a viewer is refused; an operator opens, saves, and both are audite
   assert.equal(o.statusCode, 200, o.body)
   const d = o.json().data
   assert.deepEqual([d.text, d.eol, d.encoding, d.bom], ['port=1\n', 'lf', 'utf-8', false])
-  const body = { path: p, text: 'port=2\n', encoding: d.encoding, eol: d.eol, bom: d.bom, base: d.base }
+  const body = { path: p, text: 'port=2\n', encoding: d.encoding, eol: d.eol, bom: d.bom, base: d.base, editToken: d.editToken }
   writeFileSync(p, 'port=9\nchanged\n')
   const c = await edit('POST', body)
   assert.equal(c.statusCode, 409); assert.equal(c.json().code, 'changed'); assert.match(c.json().error, /Changed on the server since you opened it/)
@@ -223,9 +259,22 @@ test('routes: a viewer is refused; an operator opens, saves, and both are audite
   assert.equal(a.details.path, p); assert.equal(a.details.host, '10.20.0.31:22'); assert.equal(a.details.overwrite, true)
 })
 
+test('routes: a save without the token from an open is refused with nothing written', async () => {
+  const p = file('keep\n', 0o644, 'tok.conf'); const d = (await edit('GET', undefined, cookie, `?path=${encodeURIComponent(p)}`)).json().data
+  assert.equal(typeof d.editToken, 'string'); assert.equal(d.identity, undefined, 'the identity stays on the server')
+  const body = { path: p, text: 'x\n', encoding: 'utf-8', eol: 'lf', bom: false, base: d.base }
+  for (const editToken of [undefined, 'forged']) {
+    const r = await edit('POST', { ...body, editToken, overwrite: true })
+    assert.equal(r.statusCode, 409); assert.equal(r.json().code, 'reopen')
+  }
+  const other = file('other\n', 0o644, 'tok2.conf')
+  assert.equal((await edit('POST', { ...body, path: other, editToken: d.editToken })).json().code, 'reopen', 'a token is for one path')
+  assert.equal(readFileSync(p, 'utf8'), 'keep\n'); assert.equal(readFileSync(other, 'utf8'), 'other\n')
+})
+
 test('routes: the server re-checks binary and size on save, and rejects a character set the host is not set to', async () => {
   const p = file('ok\n', 0o644, 'check.txt'); const d = (await edit('GET', undefined, cookie, `?path=${encodeURIComponent(p)}`)).json().data
-  const body = { path: p, encoding: 'utf-8', eol: 'lf', bom: false, base: d.base }
+  const body = { path: p, encoding: 'utf-8', eol: 'lf', bom: false, base: d.base, editToken: d.editToken }
   assert.equal((await edit('POST', { ...body, text: 'a\0b' })).json().code, 'binary')
   assert.equal((await edit('POST', { ...body, text: 'a'.repeat(EDIT_MAX_BYTES + 1) })).json().code, 'too_large')
   assert.equal((await edit('POST', { ...body, text: 'x', encoding: 'Win1252' })).statusCode, 400)
