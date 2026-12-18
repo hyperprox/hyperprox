@@ -60,6 +60,11 @@ function grouped(list: PaletteHost[], emptyHeadings: string[] = []): Groups {
   return [...byGroup.entries()].sort((a, b) => groupOrder(a[0]) - groupOrder(b[0]) || a[0].localeCompare(b[0]))
 }
 
+/** A red row offers "Add HyperProx's key" only when the check said the key can be added and the page gave the action. */
+export function offersKeyFix(status: LoginStatus | undefined, hasAction: boolean): boolean {
+  return status?.state === 'refused' && status.fix === 'add-key' && hasAction
+}
+
 export function HostPalette({
   hosts, remotes = [], admin = false, openIds, activeHostId, loading, onOpen, onRemove, onAddManual, onClose, onRemoteAccess,
   onAddHyperProxKey,
@@ -76,10 +81,10 @@ export function HostPalette({
   onAddManual: () => void
   onClose: () => void
   /**
-   * The fix for a refused login: "Add HyperProx's key" to that host. Offered on a red row only when given; the
-   * terminal page passes it once that action exists.
+   * The fix for a refused login: "Add HyperProx's key" to that host, with the check's reason for the refusal. Offered on
+   * a red row only when given; the terminal page opens the same add-key panel a refused pane shows.
    */
-  onAddHyperProxKey?: (host: PaletteHost) => void
+  onAddHyperProxKey?: (host: PaletteHost, reason?: string) => void
 }) {
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState<Cursor>({ col: 0, row: 0 })
@@ -198,7 +203,7 @@ export function HostPalette({
     const status: LoginStatus | undefined = stopped ? { state: 'not-checked', reason: 'It is stopped.' } : login.statuses[host.id]
     const flag = status ? legendFor(status.state) : null
     const keyColour = flag && flag.state !== 'not-checked' ? flag.colour : meta
-    const fixable = status?.state === 'refused' && status.fix === 'add-key' && !!onAddHyperProxKey
+    const fixable = offersKeyFix(status, !!onAddHyperProxKey)
     return (
       <div
         key={host.id}
@@ -251,7 +256,7 @@ export function HostPalette({
         </button>
         {fixable && (
           <button
-            onClick={() => { onClose(); onAddHyperProxKey!(host) }}
+            onClick={() => { onClose(); onAddHyperProxKey!(host, status?.reason) }}
             title={`Add HyperProx's key to ${host.name}`}
             className="mr-1 flex-shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px]"
             style={{ color: 'var(--crit)', borderColor: 'color-mix(in srgb, var(--crit) 45%, transparent)' }}

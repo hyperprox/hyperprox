@@ -108,3 +108,32 @@ export function KeyFixPanel({ hostId, message, onFixed, onClose }: {
     </div>
   )
 }
+
+/** What the panel says when it was opened from a red row in the host picker rather than from a refused pane. */
+export function pickerRefusalText(name: string, reason?: string): string {
+  const why = reason?.trim()
+  return `The login check could not sign in to ${name} with its saved login.${why ? ` ${why}` : ''}`
+}
+
+/**
+ * The same add-key panel, over the whole page: opened from a "Refused" row in the host picker, where there is no pane
+ * to lay it over. Escape closes it, as it does the picker.
+ */
+export function KeyFixDialog({ host, reason, onFixed, onClose }: {
+  host: { id: string; name: string }
+  reason?: string
+  onFixed: (message: string) => void
+  onClose: () => void
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return (
+    <div role="dialog" aria-modal="true" aria-label={`Add HyperProx's key to ${host.name}`} data-testid="key-fix-dialog"
+      data-host={host.id} className="fixed inset-0 z-50">
+      <KeyFixPanel hostId={host.id} message={pickerRefusalText(host.name, reason)} onFixed={onFixed} onClose={onClose} />
+    </div>
+  )
+}
