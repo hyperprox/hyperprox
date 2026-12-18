@@ -20,18 +20,48 @@ import { exposition as appChecksExposition } from '../lib/catalogue-standard/mon
 import { apiTokenStore } from '../lib/api-tokens'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { deleteProviderCredentials } from '../lib/credentials'
-import { auditOrThrow } from '../lib/audit'
+import { auditOrThrow, auditCredentialUse } from '../lib/audit'
 import { rememberDismissed } from '../lib/auto-connect'
 import { StaleCache } from '../lib/stale-cache'
 import { onLock } from '../lib/vault/state'
 import { actorOf, actorWords } from '../lib/http/request-actor'
 import { PluginDisconnectRefusal, disconnectPlugin } from '../lib/plugin-disconnect'
-import { explainPluginFailure, explainWithTailnet, type TailnetDeps } from '../lib/plugin-test-reason'
+import { explainPluginFailure, explainWithTailnet, type PluginTestReason, type TailnetDeps } from '../lib/plugin-test-reason'
 import { productionTailnet } from '../lib/plugin-test-tailnet'
 
 export function metricsTokenMatches(offered: string, expected: string): boolean {
   if (!offered || !expected) return false
   return timingSafeEqual(createHash('sha256').update(offered).digest(), createHash('sha256').update(expected).digest())
+}
+
+export interface PluginTestDeps {
+  run(): Promise<Record<string, unknown>>
+  settings(): Promise<Record<string, string>>
+  tailnet(url: string): TailnetDeps
+  /** Written before the test runs (it sends the stored key), and the outcome after. Never a key or an address. */
+  audit(action: string, resource: string, details: Record<string, unknown>): Promise<void>
+  log?(details: Record<string, unknown>): void
+}
+
+/**
+ * One plug-in test: audited, a fresh read, and on failure the reason with what to do (lib/plugin-test-reason.ts).
+ */
+export async function pluginTest(manifest: { id: string; name: string; baseUrlSetting: string }, by: string, d: PluginTestDeps): Promise<({ ok: true } & Record<string, unknown>) | PluginTestReason> {
+  await d.audit('plugin.test', manifest.id, { by })
+  try {
+    const tile = await d.run()
+    await d.audit('plugin.test.result', manifest.id, { by, ok: true })
+    return { ...tile, ok: true }
+  } catch (e: any) {
+    if (e?.name === 'VaultLockedError') throw e
+    const settings = await d.settings().catch(() => ({} as Record<string, string>))
+    const setting = manifest.baseUrlSetting
+    const url = (settings[setting] ?? '').trim() || undefined
+    d.log?.({ plugin: manifest.id, err: e?.message, code: e?.code ?? e?.cause?.code })
+    const reason = await explainWithTailnet(e, { name: manifest.name, url, setting }, d.tailnet(url ?? ''))
+    await d.audit('plugin.test.result', manifest.id, { by, ok: false, kind: reason.kind, ...(reason.permission ? { permission: reason.permission } : {}), offeredTailnet: !!reason.tryAddress })
+    return reason
+  }
 }
 
 export interface PluginRouteDeps {
@@ -271,23 +301,19 @@ export const pluginRoutes: FastifyPluginAsync<PluginRouteDeps> = async (fastify,
   // Save and test: one fresh reading (never a kept one), and when it fails, why in plain words with what to do
   // (lib/plugin-test-reason.ts). When nothing answered and HyperProx is on a tailnet, the same service's tailnet
   // address is tried and offered. 200 either way: a failed test is an answer, not a server fault. Admin (the default
-  // for a POST); never a key or a password in the answer.
+  // for a POST), never an API token (tokenForbidden), audited before and after; never a key or a password in the answer.
   fastify.post<{ Params: { id: string } }>('/:id/test', async (req, reply) => {
     const plugin = findPlugin(req.params.id)
     if (!plugin) return reply.status(404).send({ success: false, error: 'No such plug-in' })
     forgetReadings(plugin.manifest.id)
-    try {
-      const tile = await runPlugin(plugin)
-      return { success: true, data: { ok: true, ...tile } }
-    } catch (e: any) {
-      if (e?.name === 'VaultLockedError') throw e
-      const settings = await getSettings(plugin.manifest.id).catch(() => ({} as Record<string, string>))
-      const setting = plugin.manifest.baseUrlSetting
-      const url = (settings[setting] ?? '').trim() || undefined
-      fastify.log.info({ plugin: plugin.manifest.id, err: e?.message, code: e?.code ?? e?.cause?.code }, '[plugin] test failed')
-      const reason = await explainWithTailnet(e, { name: plugin.manifest.name, url, setting }, tailnetFor(plugin.manifest.id, url ?? ''))
-      return { success: true, data: reason }
-    }
+    const data = await pluginTest(plugin.manifest, actorWords(actorOf(req)), {
+      run: () => runPlugin(plugin) as unknown as Promise<Record<string, unknown>>,
+      settings: () => getSettings(plugin.manifest.id),
+      tailnet: url => tailnetFor(plugin.manifest.id, url),
+      audit: (action, resource, details) => auditCredentialUse(action, `plugin/${resource}`, details),
+      log: details => fastify.log.info(details, '[plugin] test failed'),
+    })
+    return { success: true, data }
   })
 
   fastify.get<{ Params: { id: string } }>('/:id/data', async (req, reply) => {

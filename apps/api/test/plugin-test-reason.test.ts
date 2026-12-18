@@ -223,3 +223,60 @@ test('reachable addresses: LAN first, then the tailnet, then others; the first t
   assert.deepEqual(peersFromStatus(JSON.stringify({ Self: { HostName: 'hpx', TailscaleIPs: ['100.80.1.2'] }, Peer: { a: { HostName: 'photos', DNSName: 'photos.tail1234.ts.net.', TailscaleIPs: ['100.101.102.103'], Online: true } } })).map(p => p.hostname), ['hpx', 'photos'])
   assert.deepEqual(peersFromStatus('not json'), [])
 })
+
+// ── review fixes ─────────────────────────────────────────────────────────────
+
+test('Immich: nothing read is never "Connected", and Limited needs every failure to be a permission', async () => {
+  const down = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+  // Statistics refused, the other two down: nothing was read, so the test fails on the real reason.
+  await assert.rejects(readOverview(immich({
+    '/api/server/statistics': () => { throw refused('/api/server/statistics', 403, 'server.statistics') },
+    '/api/server/version-check': () => { throw down },
+    '/api/queues': () => { throw down },
+  })), (e: any) => explainPluginFailure(e, { name: 'Immich' }).kind === 'unreachable')
+  // Statistics refused, the version check read, the queues failing with a 500: not a Limited connection either.
+  await assert.rejects(readOverview(immich({
+    '/api/server/statistics': () => { throw refused('/api/server/statistics', 403) },
+    '/api/queues': () => { throw refused('/api/queues', 500) },
+  })), (e: any) => e.status === 500)
+  // Statistics refused, the rest read: Limited.
+  const ok = await readOverview(immich({ '/api/server/statistics': () => { throw refused('/api/server/statistics', 403) } }))
+  assert.equal(ok.limited.length, 1)
+})
+
+test('tailnet: names match whole (full MagicDNS name or the guest name), never by first label alone; at most 4 probes', async () => {
+  const probed: string[] = []
+  const d = (peers: any[], names: string[] = []) => tail({ peers: async () => peers, names: async () => names, answers: async u => { probed.push(u); return false } })
+  // "photos.example.lan" is not the machine "photos" on the tailnet.
+  assert.equal(await tailnetAlternative('http://photos.example.lan:2283', d([{ hostname: 'photos', addresses: ['100.101.102.103'] }])), null)
+  assert.equal(probed.length, 0)
+  // The full MagicDNS name matches; so does the guest's name against the MagicDNS short name.
+  const hit = (u: string) => tail({ peers: async () => [{ dnsName: 'photos.tail1234.ts.net.', addresses: ['100.101.102.103'] }], names: async () => ['photos'], answers: async x => x === u })
+  assert.equal(await tailnetAlternative('http://photos.tail1234.ts.net:2283', tail({ peers: async () => [{ dnsName: 'photos.tail1234.ts.net.', addresses: ['100.101.102.103'] }], names: async () => [], answers: async () => true })), 'http://100.101.102.103:2283')
+  assert.equal(await tailnetAlternative('http://10.20.0.43:2283', hit('http://100.101.102.103:2283')), 'http://100.101.102.103:2283')
+  // Six candidates that never answer: four probes, then it stops.
+  probed.length = 0
+  const many = Array.from({ length: 6 }, (_, i) => ({ hostname: 'photos', addresses: [`100.101.102.${10 + i}`] }))
+  assert.equal(await tailnetAlternative('http://10.20.0.43:2283', d(many, ['photos'])), null)
+  assert.equal(probed.length, 4)
+})
+
+test('the test route: never an API token, audited before it runs and with its outcome, no key or address in the audit', async () => {
+  const { tokenForbidden } = await import('../src/lib/api-tokens')
+  assert.equal(tokenForbidden('POST', '/api/plugins/immich/test'), true)
+  assert.equal(tokenForbidden('GET', '/api/plugins/immich/data'), false)
+  const { pluginTest } = await import('../src/routes/plugins')
+  const rows: Array<[string, string, Record<string, unknown>]> = []
+  const deps = (run: () => Promise<any>) => ({
+    run, settings: async () => ({ url: 'http://10.20.0.43:2283', key: KEY }), tailnet: () => tail({ own: () => [] }),
+    audit: async (a: string, r: string, x: Record<string, unknown>) => { rows.push([a, r, x]) },
+  })
+  const m = { id: 'immich', name: 'Immich', baseUrlSetting: 'url' }
+  const good = await pluginTest(m, 'owner@example.test', deps(async () => ({ headline: 'fine' })))
+  assert.equal(good.ok, true)
+  const bad = await pluginTest(m, 'owner@example.test', deps(async () => { throw new PluginHttpError('Immich', 403, '/api/server/statistics', 'server.statistics') }))
+  assert.equal(bad.ok, false); assert.equal((bad as any).kind, 'permission')
+  assert.deepEqual(rows.map(r => r[0]), ['plugin.test', 'plugin.test.result', 'plugin.test', 'plugin.test.result'])
+  assert.deepEqual(rows[3][2], { by: 'owner@example.test', ok: false, kind: 'permission', permission: 'server.statistics', offeredTailnet: false })
+  assert.doesNotMatch(JSON.stringify(rows), new RegExp(`${KEY}|10\\.20\\.0\\.43`))
+})

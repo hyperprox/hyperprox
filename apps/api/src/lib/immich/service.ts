@@ -137,8 +137,12 @@ export async function readOverview(c: Pick<ImmichClient, 'get'>): Promise<Immich
   const version = verR.ok ? versionOf(verR.v) : null
   if (version && cmp(version, IMMICH_MIN_VERSION) < 0) throw new PluginVersionError('Immich', version, `${IMMICH_MIN_VERSION} or newer`)
   if (!statsR.ok && status(statsR.e) !== 403) throw statsR.e
-  const refused = [statsR, checkR, queuesR].filter(r => !r.ok && status(r.e) === 403).length
-  if (refused === 3) throw (statsR as { e: unknown }).e
+  // Connected means something was read. With nothing read, or with the totals refused AND another read failing for a
+  // reason other than a permission, the test fails (on that reason): "Limited" is only for a key missing a permission.
+  const reads = [statsR, checkR, queuesR]
+  const failed = reads.filter((r): r is { ok: false; e: unknown } => !r.ok)
+  if (failed.length === reads.length) throw (failed.find(r => status(r.e) !== 403) ?? failed[0]).e
+  if (!statsR.ok) { const other = failed.find(r => status(r.e) !== 403); if (other) throw other.e }
 
   const limited: ImmichLimit[] = []
   if (!statsR.ok) limited.push(limitOf(statsR.e, 'server.statistics', 'library totals and storage by user'))

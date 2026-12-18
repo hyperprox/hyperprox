@@ -234,24 +234,36 @@ export interface TailnetDeps {
   answers(url: string): Promise<boolean>
 }
 
-const label = (s?: string | null) => String(s ?? '').toLowerCase().replace(/\.$/, '').split('.')[0]
+const full = (s?: string | null) => String(s ?? '').trim().toLowerCase().replace(/\.$/, '')
+/** At most this many tailnet addresses are probed for one test. */
+export const MAX_TAILNET_PROBES = 4
 
 /**
  * For an unreachable address: when HyperProx is on a tailnet and a machine of the same name is on it too, try that
  * machine's tailnet address on the same port and scheme. Returns the URL that answered, or null.
+ *
+ * Names match whole: the address's own host name against a machine's full name or MagicDNS name, and the guest's name
+ * (a single label) against a machine's host name or its MagicDNS short name. "photos.example.lan" never matches a
+ * machine called "photos" by its first label alone. At most MAX_TAILNET_PROBES addresses are tried.
  */
 export async function tailnetAlternative(url: string, d: TailnetDeps): Promise<string | null> {
   const at = hostOf(url)
   if (!at || isTailnetAddress(at.host)) return null
   if (!d.own().length) return null
   const isName = (n: string) => addressRank(n) === null && !n.includes(':') && !/^[\d.]+$/.test(n)
-  const names = new Set([at.host, ...(await d.names(at.host).catch(() => [] as string[]))].filter(isName).map(label).filter(Boolean))
+  const names = new Set([at.host, ...(await d.names(at.host).catch(() => [] as string[]))].filter(isName).map(full).filter(Boolean))
   if (!names.size) return null
   const peers = await d.peers().catch(() => [] as TailnetPeer[])
+  const keysOf = (p: TailnetPeer) => {
+    const dns = full(p.dnsName)
+    return [full(p.hostname), full(p.name), dns, dns.includes('.') ? dns.split('.')[0] : ''].filter(Boolean)
+  }
+  let probes = 0
   for (const p of peers) {
     if (p.online === false) continue
-    if (![p.hostname, p.name, p.dnsName].some(n => names.has(label(n)))) continue
+    if (!keysOf(p).some(k => names.has(k))) continue
     for (const a of p.addresses.filter(isTailnetAddress)) {
+      if (probes++ >= MAX_TAILNET_PROBES) return null
       const alt = withHost(url, a)
       if (await d.answers(alt).catch(() => false)) return alt
     }
