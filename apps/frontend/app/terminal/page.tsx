@@ -259,9 +259,10 @@ export default function TerminalPage() {
   const openDesktop = useCallback(async (host: { id: string; name: string; macs?: string[] }, linkOverride?: string) => {
     const devices = meshDevices ?? []
     const link = linkOverride ?? (await settingsFor(host.id))?.desktop
-    setDesktop({ hostId: host.id, hostName: host.name, match: matchDesktop(host, devices, link) })
+    // The desktop takes the right-hand panel: an editor with unsaved changes asks first.
+    guardDock(() => setDesktop({ hostId: host.id, hostName: host.name, match: matchDesktop(host, devices, link) }))
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meshDevices])
+  }, [meshDevices, guardDock])
   const linkDesktop = useCallback(async (hostId: string, deviceId: string) => {
     const cur = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`).then(r => r.json())
     const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`, {
@@ -434,7 +435,7 @@ export default function TerminalPage() {
         })),
         open: (entry: DeckEntry) => {
           const d = (meshDevices ?? []).find(x => `mesh:${x.id}` === entry.id)
-          if (d) setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } })
+          if (d) guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
           return !!d
         } },
     ]
