@@ -99,6 +99,17 @@ test('DesktopSessions: one claim, same sign-in only, expires unclaimed, per-user
   assert.equal(closed, 'signed out')
 })
 
+test('DesktopSessions.timeLeft counts down from 4 hours after creation', () => {
+  let now = 5_000_000
+  const s = new DesktopSessions(() => now)
+  const a = s.create({ sid: 'S1', email: 'a@example.test' }, NODE, 'x')!
+  assert.equal(s.timeLeft(a), MAX_SESSION_MS)
+  now += MAX_SESSION_MS - 10
+  assert.equal(s.timeLeft(a), 10)
+  now += 100
+  assert.equal(s.timeLeft(a), 0)
+})
+
 test('MAC addresses: from MeshCentral network info and from Proxmox guest configs; device link setting', () => {
   assert.deepEqual(macsOf({ Ethernet: [{ mac: 'aa:bb:cc:00:11:22', address: '10.20.0.5' }], lo: [{ mac: '00:00:00:00:00:00' }] }), ['AA:BB:CC:00:11:22'])
   assert.deepEqual(macsOf(null), [])
@@ -261,9 +272,9 @@ test('desktop/open: operator only, API tokens refused, offline refused, audited 
 const WS: any = createRequire(require.resolve('@fastify/websocket'))('ws')
 test('desktop socket: another site\'s Origin is refused; the 4-hour limit closes a live session on time', async () => {
   const session = { sid: 'S9', email: 'o@example.test', role: 'operator' }
-  // Sessions are created on a clock set back 4 hours less 1.5 s, so the limit falls 1.5 s after opening.
-  let shift = 0
-  const sessions = new DesktopSessions(() => Date.now() + shift)
+  // The 4-hour limit is shortened to 1.5 s for this test; the timer that enforces it is the real one.
+  class ShortSessions extends DesktopSessions { override timeLeft() { return 1500 } }
+  const sessions = new ShortSessions()
   const audits: string[] = []
   const f = Fastify()
   await f.register(fastifyWebsocket)
@@ -275,9 +286,7 @@ test('desktop socket: another site\'s Origin is refused; the 4-hour limit closes
   }))
   const port = await f.listen({ port: 0, host: '127.0.0.1' }).then(u => new URL(u).port)
   const run = (origin: string | undefined) => new Promise<{ frames: any[]; ms: number }>(resolve => {
-    shift = -(MAX_SESSION_MS - 1500)
     const s = sessions.create({ sid: 'S9', email: 'o@example.test' }, NODE, 'front-desk')!
-    shift = 0
     const started = Date.now()
     const ws = new WS(`ws://127.0.0.1:${port}/connect?id=${s.id}`, { headers: origin ? { origin } : {} })
     const frames: any[] = []
