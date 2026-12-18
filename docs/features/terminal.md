@@ -121,7 +121,9 @@ the **file panel on the right** of the terminal: drag its left edge to resize it
 replaces what the panel shows. A type the panel cannot show, a file over the host's size limit, a program or
 script, and `hpx-get FILE` get a card instead that asks **Save** or **Ignore**: nothing is saved to your
 computer without that click. On a phone there is no panel; the host card works as before.
-`hpx-open --help` explains it on the host.
+The command prints nothing when it works, only errors. When the Deck will ask **Save** or **Ignore** (always for
+`hpx-get`; for `hpx-open`, a type the panel cannot show or a program or script) it prints one line:
+`Choose Save or Ignore in HyperProx.` Add `-v` to have it say what it sent. `hpx-open --help` explains it on the host.
 
 ### Edit a file
 

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { viewKind, isRisky, parseHpxOsc, parseItermFile, rateLimiter, offerDecision, isPrivateAddress, sshLinks, languageOf, fetchWhileBusy } from '../lib/deck/viewer'
+import { viewKind, isRisky, parseHpxOsc, parseItermFile, rateLimiter, offerDecision, isPrivateAddress, sshLinks, languageOf, fetchWhileBusy, viewExtensions } from '../lib/deck/viewer'
+import { PANEL_EXTENSIONS } from '../../api/src/lib/deck-file-view'
 
 test('photos and documents open in the Deck; PowerPoint, archives and MKV download', () => {
   for (const [n, k] of [['a.JPG', 'image'], ['b.svg', 'image'], ['c.HEIC', 'photo'], ['d.cr3', 'photo'], ['e.dng', 'photo'], ['r.pdf', 'pdf'], ['w.docx', 'docx'],
@@ -88,4 +89,9 @@ test('a busy photo conversion (429) is tried again with growing waits, then give
   calls = 0; waits.length = 0
   const gave = await fetchWhileBusy('/x', { fetchFn: busyThen(99), sleep: async ms => { waits.push(ms) }, tries: 3, baseMs: 100 })
   assert.equal(gave.status, 429); assert.equal(calls, 3); assert.deepEqual(waits, [100, 200])
+})
+
+test("the host helper's list of types the panel opens at once matches the panel's own (less risky types)", () => {
+  const panel = viewExtensions().filter(e => !isRisky(`x.${e}`)).sort()
+  assert.deepEqual(PANEL_EXTENSIONS.split(' ').sort(), panel)
 })

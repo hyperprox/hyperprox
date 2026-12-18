@@ -17,7 +17,19 @@ import { Worker } from 'node:worker_threads'
 export const OFFER_DIR = '.cache/hpx-offers'
 export const NONCE = /^[0-9a-f]{32}$/
 export const OFFER_MAX_AGE_MS = 10 * 60_000
-export const HELPER_VERSION = 3
+export const HELPER_VERSION = 4
+
+/**
+ * The extensions the Deck's panel opens straight away from hpx-open (apps/frontend/lib/deck/viewer.ts: every type it
+ * can show, less the risky ones, which always get a Save / Ignore card). The helper says "Choose Save or Ignore" only
+ * for a name outside this list, or for hpx-get. A frontend test keeps the two lists the same.
+ */
+export const PANEL_EXTENSIONS = [
+  'jpg jpeg png gif webp avif bmp svg ico', 'heic heif cr2 cr3 nef arw dng orf rw2 raf pef srw', 'pdf docx xlsx xls ods csv tsv',
+  'md markdown json geojson ipynb yaml yml',
+  'bash zsh py mjs cjs ts tsx jsx go rs c h cpp hpp java kt rb php pl lua sql css scss html htm xml toml ini conf cfg service dockerfile tf hcl nginx',
+  'txt log out err gitignore editorconfig', 'mp4 m4v webm ogv mov', 'mp3 m4a aac oga ogg opus wav flac',
+].join(' ')
 
 /** The names the one script is installed under. */
 export const HELPER_NAMES = ['hpx-open', 'hpx-get', 'hpx-edit'] as const
@@ -32,9 +44,12 @@ me=$(basename "$0")
 case "$me" in hpx-get) act=save ;; hpx-edit) act=edit ;; *) act=open ;; esac
 usage() {
   cat <<EOF
-Usage: $me FILE
+Usage: $me [-v] FILE
 
-Send FILE from this server to the HyperProx Deck in your browser.
+Send FILE from this server to the HyperProx Deck in your browser. It prints nothing when it works, only errors;
+when the Deck will ask Save or Ignore, it prints one line: Choose Save or Ignore in HyperProx.
+
+  -v              also say what was sent.
 
   hpx-open FILE   show it in the panel on the right of the terminal: photos, PDFs, Word, Excel,
                   Markdown, text and code, and video or audio your browser can play.
@@ -55,6 +70,8 @@ Never for this host). Later: More (...) > Install hpx-open on this host. As root
 ~/.profile and ~/.bashrc if it is not there already.
 EOF
 }
+v=0
+case "\${1:-}" in -v|--verbose) v=1; shift ;; esac
 case "\${1:-}" in
   -h|--help) usage; exit 0 ;;
   '') usage >&2; exit 2 ;;
@@ -87,8 +104,17 @@ if [ -n "\${TMUX:-}" ]; then
 else
   emit '\\033]5113;hpx;v=1;n=%s\\007' "$nonce"
 fi
+# Does the panel open this name at once? The same rule as the Deck's (its extension list, less risky types).
+viewable() {
+  b=$(basename -- "$p" | tr '[:upper:]' '[:lower:]')
+  case "$b" in dockerfile|makefile|readme|license|changelog) return 0 ;; esac
+  case "\${b#?}" in *.*) e=\${b##*.} ;; *) return 1 ;; esac
+  case " ${PANEL_EXTENSIONS} " in *" $e "*) return 0 ;; esac
+  return 1
+}
 if [ "$act" = edit ]; then echo "Opened $(basename -- "$p") for editing in the HyperProx Deck." >&2
-else echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2; fi
+elif [ "$v" = 1 ]; then echo "Sent $(basename -- "$p") to the HyperProx Deck: answer the prompt in your browser." >&2
+elif [ "$act" = save ] || ! viewable; then echo "Choose Save or Ignore in HyperProx." >&2; fi
 `
 
 /** The first line of every version of the helper, so an old copy can be recognised (and only ours is ever replaced). */

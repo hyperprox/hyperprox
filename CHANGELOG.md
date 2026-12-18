@@ -34,6 +34,8 @@ know or do before they install. Newest entry at the top.
 ### Improved
 - **Downloads and uploads are much faster.** Files in the Deck move many times faster over a link with some delay, and a stopped download can be resumed.
     - Technical: 64 SFTP reads or writes of 32 KiB are in flight at once instead of one, with backpressure kept. Downloads answer Range and If-Range (206) and send ETag, Last-Modified and X-Accel-Buffering: no.
+- **hpx-open and hpx-get stay quiet.** They print nothing when the file is sent, so a PDF that opens straight in the panel no longer says to answer a prompt. When the Deck really will ask Save or Ignore, they say so in one line; add -v to see what was sent.
+    - Technical: helper version 4 (the Deck offers the update on hosts with an older copy). Errors only, to stderr; `-v` restores the old message. The helper's list of types the panel opens at once is checked against the Deck's by a test.
 - **A roomier Files panel.** It can be resized by dragging its edge and remembers your width. Long names keep their extension when shortened, size and date move under the name when the panel is narrow, the actions appear over the size and date on hover, and the full name shows in a tooltip.
 
 ## 2026-12-18 — CrowdSec: Protect a website installs again

@@ -22,6 +22,9 @@ put('text', 'txt log out err gitignore editorconfig')
 put('video', 'mp4 m4v webm ogv mov')
 put('audio', 'mp3 m4a aac oga ogg opus wav flac')
 
+/** Every extension the panel knows. The host helper keeps its own copy (PANEL_EXTENSIONS in the API); a test checks they agree. */
+export const viewExtensions = (): string[] => Object.keys(EXT)
+
 export const extOf = (name: string): string => {
   const base = name.split('/').pop() ?? name
   if (/^(dockerfile|makefile|readme|license|changelog)$/i.test(base)) return base.toLowerCase() === 'dockerfile' ? 'dockerfile' : 'txt'
