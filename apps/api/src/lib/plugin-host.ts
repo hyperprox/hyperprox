@@ -14,6 +14,7 @@
 
 import { getCredential, setCredential, listCredentialKeys } from './credentials'
 import type { PluginVisual } from './plugin-visual-types'
+import { PluginHttpError, PluginWrongAppError, bareForbidden, permissionFromBody, plainHttpToHttps } from './plugin-test-reason'
 
 export const PLUGIN_CATEGORY = 'plugin'
 
@@ -133,6 +134,46 @@ export interface PluginManifest {
    * saveSettings either; the core module owns them.
    */
   coreTransport?: boolean
+  /**
+   * The permission each API path needs, in the app's own names, so a refusal (HTTP 403) can name what the key lacks
+   * when the app does not say. `path` is a prefix; `adminOnly` when the app also wants the key's user to be an admin.
+   */
+  permissions?: PluginPermission[]
+}
+
+export interface PluginPermission { path: string; method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; permission: string; adminOnly?: boolean }
+
+/** The declared permission for one call, the longest matching path first. */
+export function declaredPermission(manifest: Pick<PluginManifest, 'permissions'>, method: string, path: string): PluginPermission | undefined {
+  const p = path.split('?')[0]
+  return [...(manifest.permissions ?? [])]
+    .filter(x => (!x.method || x.method === method) && (p === x.path || p.startsWith(x.path.endsWith('/') ? x.path : `${x.path}/`)))
+    .sort((a, b) => b.path.length - a.path.length)[0]
+}
+
+/** The error for a refused call: the status, and a permission NAME when the app or the manifest gives one. Never the body. */
+export async function httpError(manifest: Pick<PluginManifest, 'name' | 'permissions'>, method: string, path: string, res: { status: number; text: () => Promise<string> }, secrets: string[] = []): Promise<PluginHttpError> {
+  let body = ''
+  if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) body = await res.text().then(t => t.slice(0, 4000)).catch(() => '')
+  const declared = declaredPermission(manifest, method, path)
+  let named = res.status === 403 ? permissionFromBody(body) : undefined
+  // A device that echoes the key back where a permission name would be: never repeated.
+  if (named && secrets.some(k => k.length >= 4 && (k.includes(named!) || named!.includes(k)))) named = undefined
+  const adminOnly = res.status === 403 && !named && !!declared?.adminOnly && bareForbidden(body)
+  return new PluginHttpError(manifest.name, res.status, path.split('?')[0], res.status === 403 ? named ?? declared?.permission : undefined, adminOnly, res.status === 400 && plainHttpToHttps(body))
+}
+
+/**
+ * A brokered call's answer as JSON: a refusal is a PluginHttpError (with the permission it names), an answer that is
+ * not JSON a PluginWrongAppError, and an empty answer to a write null (Sonarr, Radarr and Plex answer a delete, and
+ * some edits, with 200 or 202 and no body).
+ */
+export async function jsonAnswer(manifest: Pick<PluginManifest, 'name' | 'permissions'>, method: string, path: string, res: { ok: boolean; status: number; text: () => Promise<string> }, secrets: string[] = []): Promise<any> {
+  if (!res.ok) throw await httpError(manifest, method, path, res, secrets)
+  const text = await res.text()
+  if ((method === 'DELETE' || method === 'PUT' || method === 'POST' || method === 'PATCH') && !text.trim()) return null
+  try { return JSON.parse(text) }
+  catch { throw new PluginWrongAppError(manifest.name) }
 }
 
 /** A core module's checked transport for a coreTransport plug-in. Read-only GETs are all a plug-in gets. */
@@ -808,13 +849,7 @@ class Requester {
     // Routers and media servers ship self-signed certs. A plug-in cannot turn
     // this on for itself — only its manifest can, and only for its own host.
     const res = await fetchWithTimeout(url.toString(), headers, this.endpoint.insecureTLS, method, body, timeoutMs)
-    if (!res.ok) throw new Error(`${this.manifest.name} returned HTTP ${res.status}`)
-
-    const text = await res.text()
-    // Sonarr, Radarr and Plex answer a delete (and some edits) with 200 or 202 and no body.
-    if ((method === 'DELETE' || method === 'PUT' || method === 'POST' || method === 'PATCH') && !text.trim()) return null
-    try { return JSON.parse(text) }
-    catch { throw new Error(`${this.manifest.name} did not return JSON`) }
+    return jsonAnswer(this.manifest, method, path, res, authSecrets(this.endpoint.auth).map(k => this.settings[k] ?? '').filter(Boolean))
   }
 
   /** A form-encoded POST. Whatever comes back that is not JSON (qBittorrent answers "Ok.") is null. */

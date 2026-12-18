@@ -8,16 +8,69 @@ groups:
   - name: node
     rules:
 
+      # Every rule here groups by (hpx_cluster, node). A remote cluster's node targets carry hpx_cluster and
+      # node="<name>@<cluster>"; home's carry neither hpx_cluster nor the suffix, and neither do the pve exporter's
+      # series, so on (hpx_cluster, node) matches home with home (both sides lack the label) and never home with a remote.
+      # Proxmox (pve_up for node/<name>) decides when it reports the node. With several pve targets each reports every
+      # node, so the node counts as up if any of them says so.
       - alert: NodeDown
-        expr: up{job="node"} == 0
+        expr: max by (hpx_cluster, node) (label_replace(pve_up{id=~"node/.+"}, "node", "$1", "id", "node/(.+)")) == 0
         for: 1m
         labels:
           severity: critical
+          source: proxmox
         annotations:
           summary: "Node {{ $labels.node }} is down"
-          description: "node_exporter on {{ $labels.instance }} has been unreachable for more than 1 minute."
-          title: "Server not reporting"
-          plain: "HyperProx cannot read this server. It is off, or its monitoring (node_exporter) has stopped."
+          description: "Proxmox has reported {{ $labels.node }} offline for more than 1 minute."
+          title: "Server down"
+          plain: "Proxmox reports this server offline: it is off, or it has dropped out of the cluster."
+
+      # No Proxmox status for the node at all (a remote cluster with no pve target, or the pve feed is down): then a
+      # scrape that has failed for 2 minutes is all there is, and it counts as down. HyperProx softens this one only
+      # when its own Proxmox node list for that cluster shows the node online (lib/node-scrape.ts reconcileNodeAlerts).
+      - alert: NodeDown
+        expr: |
+          max by (hpx_cluster, node) (up{job="node"}) == 0
+            unless on (hpx_cluster, node) max by (hpx_cluster, node) (label_replace(pve_up{id=~"node/.+"}, "node", "$1", "id", "node/(.+)"))
+        for: 2m
+        labels:
+          severity: critical
+          source: scrape
+        annotations:
+          summary: "Node {{ $labels.node }} is down"
+          description: "{{ $labels.node }} has not answered for 2 minutes and no Proxmox status for it is available."
+          title: "Server down"
+          plain: "This server has not answered for 2 minutes and Proxmox's status for it cannot be read: it may be off."
+
+      # A node Proxmox reports online whose live stats cannot be read: no exporter, or an address HyperProx cannot
+      # reach. A notice (severity info, not forwarded, not counted as a problem); the dashboard says why and offers a fix.
+      - alert: NodeStatsUnreadable
+        expr: |
+          up{job="node"} == 0
+            and on (hpx_cluster, node) (max by (hpx_cluster, node) (label_replace(pve_up{id=~"node/.+"}, "node", "$1", "id", "node/(.+)")) == 1)
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "HyperProx can't read live stats from {{ $labels.node }}"
+          description: "node_exporter on {{ $labels.instance }} has not answered for 5 minutes, while Proxmox reports {{ $labels.node }} online."
+          title: "Live stats unavailable"
+          plain: "The server is up, but HyperProx cannot read its live stats: its monitoring is not installed, or HyperProx is using an address it cannot reach."
+
+      # The pve exporter is where NodeDown learns what Proxmox says. Every pve target of a cluster failing means
+      # HyperProx has no Proxmox status for any node: that is critical, not a blind chart. (One target down among
+      # several is a MonitoringTargetDown warning; the others still report every node.)
+      - alert: ProxmoxStatusFeedDown
+        expr: max by (hpx_cluster) (up{job="pve"}) == 0
+        for: 3m
+        labels:
+          severity: critical
+          scope: cluster
+        annotations:
+          summary: "Proxmox status feed down"
+          description: "Prometheus has not been able to read Proxmox's cluster status (job pve) for 3 minutes."
+          title: "Proxmox status feed down"
+          plain: "HyperProx cannot read Proxmox's own status, so it can only tell a server is down from it not answering."
 
       # CPU busy = time spent computing: it leaves out idle AND iowait (waiting on a disk), like the dashboard's node card.
       # A box stuck on slow storage has a high load and a low CPU figure; that case is NodeHighIOWait below.
@@ -232,11 +285,14 @@ groups:
           title: "Fan stuck at full speed"
           plain: "A fan has run at full speed for 15 minutes: something is hot, or a sensor or GPU has hung."
 
-      # NodeDown already covers job="node". hyperprox-plugins is left out because HyperProx answers its scrape
+      # NodeStatsUnreadable and NodeDown already cover job="node"; ProxmoxStatusFeedDown covers job="pve" when every pve
+      # target of a cluster is down, so a pve target counts here only while another one still answers. hyperprox-plugins is left out because HyperProx answers its scrape
       # with 423 while it is locked, so it is down every time HyperProx locks itself and up again after the
       # next sign-in: an alert for that would arrive with every lock.
       - alert: MonitoringTargetDown
-        expr: up{job!~"node|hyperprox-plugins"} == 0
+        expr: |
+          up{job!~"node|pve|hyperprox-plugins"} == 0
+            or (up{job="pve"} == 0 unless on (hpx_cluster) (max by (hpx_cluster) (up{job="pve"}) == 0))
         for: 5m
         labels:
           severity: warning

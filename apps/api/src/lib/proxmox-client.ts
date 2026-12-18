@@ -20,7 +20,26 @@ export interface PVEVM {
 
 export interface PVEStorage {
   storage: string; node: string; type: string; status: string
-  total: number; used: number; avail: number; enabled: number; shared: number; plugintype?: string
+  total: number; used: number; avail: number; enabled: number; shared: number; plugintype?: string; active?: number
+}
+
+/**
+ * /cluster/resources?type=storage rows as /nodes/<node>/storage rows: `disk`/`maxdisk` are used/total, `status`
+ * "available" is active. Only the nodes asked for.
+ */
+export function storageFromResources(rows: unknown, nodes: string[]): PVEStorage[] {
+  const want = new Set(nodes)
+  const out: PVEStorage[] = []
+  for (const x of Array.isArray(rows) ? rows : []) {
+    if (!x || x.type !== 'storage' || !want.has(x.node) || typeof x.storage !== 'string') continue
+    const total = Number(x.maxdisk) || 0, used = Number(x.disk) || 0
+    out.push({
+      storage: x.storage, node: x.node, type: String(x.plugintype ?? ''), plugintype: x.plugintype, status: String(x.status ?? ''),
+      total, used, avail: Math.max(0, total - used), enabled: 1, shared: Number(x.shared) ? 1 : 0,
+      active: x.status === 'available' ? 1 : 0,
+    } as PVEStorage)
+  }
+  return out
 }
 
 export interface CephOSD {
@@ -327,10 +346,20 @@ export class ProxmoxClient {
     return s.map(x => ({ ...x, node }))
   }
 
+  /**
+   * Every node's storages. Each node's own list is live (it asks every storage, a Backup Server over the network
+   * included, so one slow storage can make it miss the timeout); a node whose list did not come back is filled from
+   * the cluster's resource list, which Proxmox keeps without asking the storages, so the dashboard is never left
+   * with no storage at all because one read was slow.
+   */
   async getAllStorage(): Promise<PVEStorage[]> {
     const nodes = await this.getNodes()
     const r = await Promise.allSettled(nodes.map(n => this.getStorage(n.node)))
-    return r.filter(x => x.status === 'fulfilled').flatMap(x => (x as any).value)
+    const live = r.flatMap(x => (x.status === 'fulfilled' && Array.isArray(x.value) ? x.value : []))
+    const missing = nodes.map(n => n.node).filter((_, i) => r[i].status !== 'fulfilled' || !Array.isArray((r[i] as any).value))
+    if (!missing.length) return live
+    const res = await this.fetchNode<any[]>('/cluster/resources?type=storage').catch(() => null)
+    return [...live, ...storageFromResources(res, missing)]
   }
 
   async getCephStatus(node: string)  { return this.fetchNode<CephStatus>(`/nodes/${seg(node)}/ceph/status`) }

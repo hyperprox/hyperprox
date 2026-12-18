@@ -48,4 +48,6 @@ export class StaleCache<T> {
 
   /** Forget what is kept (HyperProx locked, or a change made it wrong). Reads under way finish and are kept. */
   clear(): void { this.kept.clear() }
+  /** Drop one key's kept result, so the next read is a fresh one (a plug-in's settings changed). */
+  forget(key: string): void { this.kept.delete(key) }
 }

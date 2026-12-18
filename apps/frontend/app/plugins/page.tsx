@@ -19,6 +19,8 @@ import { AutoConnectPanel } from '@/components/plugins/AutoConnect'
 import { RemovedGuestsNotice } from '@/components/removed-guests/RemovedGuestsNotice'
 import { DisconnectPlugin } from '@/components/plugins/DisconnectPlugin'
 import { setupLead } from '@/components/plugins/setup-leads'
+import { TestProblemNotice } from '@/components/plugins/TestProblem'
+import { limitedRows, testProblem, type TestAnswer, type TestProblem } from '@/lib/plugin-test'
 import { LOCAL_PLUGINS } from '@local-plugins'
 
 interface PluginSetting {
@@ -173,7 +175,8 @@ function LidarrTest({ plugin }: { plugin: PluginCard }) {
 
 function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconnect }: {
   plugin: PluginCard
-  onSave: (values: Record<string, string>) => Promise<string | null | void> | void
+  /** Null when saved and tested; a sentence when it was not saved; the test's reason when it saved but failed. */
+  onSave: (values: Record<string, string>) => Promise<string | TestProblem | null | void> | void
   onClose: () => void
   /** Disconnect: forget every setting (null when it worked, else the error). */
   onDisconnect?: () => Promise<string | null>
@@ -186,7 +189,13 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
     Object.fromEntries(plugin.settings.map(s => [s.key, s.type === 'secret' ? '' : s.value])),
   )
   const [saving, setSaving] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const [err, setErr] = useState<string | TestProblem | null>(null)
+  const submit = async (v: Record<string, string>) => {
+    setSaving(true); setErr(null)
+    const problem = await onSave(v)
+    setSaving(false)
+    if (problem) setErr(problem)
+  }
   // A plug-in that can install itself leads with that one action; its manual fields wait, folded, under their section.
   const Lead = setupLead(plugin.id, plugin.configured)
   const [manual, setManual] = useState(!Lead)
@@ -224,13 +233,7 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6" style={{ background: 'var(--scrim)', backdropFilter: 'blur(4px)' }}>
       <form
-        onSubmit={async e => {
-          e.preventDefault()
-          setSaving(true); setErr(null)
-          const problem = await onSave(values)
-          setSaving(false)
-          if (problem) setErr(problem)
-        }}
+        onSubmit={e => { e.preventDefault(); void submit(values) }}
         className="w-full max-w-md rounded-xl border overflow-y-auto"
         style={{ background: 'linear-gradient(135deg, var(--surface), var(--surface-hi))', borderColor: 'var(--border-strong)', boxShadow: 'var(--shadow)', maxHeight: 'calc(100dvh - 48px)' }}
       >
@@ -264,8 +267,16 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
           ) : fields}
         </div>
 
-        {err && (
+        {typeof err === 'string' && (
           <div role="alert" className="border-t px-6 py-3 text-[13px]" style={{ borderColor: BORDER, color: 'var(--crit)', overflowWrap: 'anywhere' }}>{err}</div>
+        )}
+        {err && typeof err === 'object' && (
+          <TestProblemNotice problem={err} busy={saving} onUseAddress={(setting, url) => {
+            // Only the address changes; a secret left blank keeps the stored one, as on any save.
+            const next = { ...values, [setting]: url }
+            setValues(next)
+            void submit(next)
+          }} />
         )}
         {plugin.id === 'arrstack' && <LidarrTest plugin={plugin} />}
         {onDisconnect && <DisconnectPlugin plugin={plugin} onDisconnect={onDisconnect} />}
@@ -467,7 +478,7 @@ export default function PluginsPage() {
   const configuredCount = plugins.filter(p => p.configured).length
 
   // Returns the problem to show inside the dialog (it stays open with what was typed), or null once saved.
-  const save = async (values: Record<string, string>, plugin?: PluginCard): Promise<string | null> => {
+  const save = async (values: Record<string, string>, plugin?: PluginCard): Promise<string | TestProblem | null> => {
     const p = plugin ?? editing!
     const res = await fetch(`/api/plugins/${p.id}/settings`, {
       method: 'PUT',
@@ -476,9 +487,14 @@ export default function PluginsPage() {
     }).then(r => r.json()).catch(e => ({ success: false, error: failureText(e) }))
     // Settings hold where a stored credential is sent, so saving is confirmed first (the shared dialog).
     if (!res.success) return res.error ?? 'It could not be saved.'
+    // One fresh reading; a failure comes back with its reason and what to do (lib/plugin-test.ts).
+    const test: TestAnswer | null = await fetch(`/api/plugins/${p.id}/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(r => r.json()).then(j => (j?.success ? j.data : { ok: false, error: j?.error })).catch(() => null)
     await load()
-    const out = await readOne(p.id)
-    if (!out.ok && !isNotConfigured(out.error, out.code)) return `Saved, but the test failed: ${out.error ?? 'no answer'}`
+    const problem = testProblem(test)
+    if (problem) return problem
+    const limited = limitedRows(test)
+    if (limited.length) setNotice(`${p.name} is connected, with less: ${limited.join('; ')}.`)
     setEditing(null)
     return null
   }

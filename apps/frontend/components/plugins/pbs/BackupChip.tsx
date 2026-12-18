@@ -31,7 +31,8 @@ export function useBackupStatus(enabled = true): { map: BackupMap | null; reload
   const reload = useCallback(async () => {
     if (!allowed) return
     const r = await apiJson<{ data: { servers: unknown[]; guests: BackupMap } }>(`${API}/backup-status`)
-    if (r.ok && r.body!.data.servers.length) setMap(r.body!.data.guests)
+    const d = r.ok ? r.body?.data : undefined
+    if (d && Array.isArray(d.servers) && d.servers.length && d.guests && typeof d.guests === 'object') setMap(d.guests)
   }, [allowed])
   useEffect(() => { void reload(); if (!allowed) return; const t = setInterval(() => { if (!document.hidden) void reload() }, 90_000); return () => clearInterval(t) }, [reload, allowed])
   return { map, reload }

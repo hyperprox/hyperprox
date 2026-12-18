@@ -19,17 +19,18 @@ export const LEVEL_WORD: Record<Level, string> = { good: 'healthy', warn: 'worth
 export interface StorageRow { key: string; name: string; pct: number; used: number; total: number; nodes: number; note?: string; accepted?: boolean }
 
 /**
- * The storages that are in use, fullest first. Empty ones (nothing used) are left out, a shared storage appears once,
+ * Every storage with a size, fullest first: node-local ones (local, local-lvm), Ceph, NFS/SMB and Backup Server alike.
+ * An empty one is listed too (0%), so a fresh cluster's storages show; a shared storage appears once,
  * network storages that are the same device appear once (countedStorages), and a node-local storage that exists on
  * several nodes (every node's `local`) is one row, showing the fullest node, because five near-identical rows say nothing.
  */
 export function storageRows(storage: unknown, accepted?: AcceptedMap): StorageRow[] {
   const byName = new Map<string, StorageRow>()
   for (const { s, alsoAs } of countedStorages(storage)) {
-    const total = Number(s.total), used = Number(s.used) || 0
-    if (!(used > 0)) continue
+    const total = Number(s.total), raw = Number(s.used)
+    if (!Number.isFinite(total) || total <= 0) continue   // countedStorages skips these already; never a NaN% row
+    const used = Number.isFinite(raw) ? Math.max(0, raw) : 0
     const pct = Math.round((used / total) * 100)
-    if (pct < 1) continue
     const name = String(s.storage)
     const prev = byName.get(name)
     if (!prev) { byName.set(name, { key: name, name, pct, used, total, nodes: 1, note: alsoAs.length ? `${alsoAs.join(', ')} show the same disk` : undefined }); continue }
@@ -94,6 +95,15 @@ export function liveEvents(items: AttnItem[]): EventRow[] {
   return items.filter(x => (x.tone === 'bad' || x.tone === 'warn') && !x.accepted)
     .sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'bad' ? -1 : 1))
     .map(x => ({ key: x.key, tone: x.tone as 'warn' | 'bad', title: x.title, at: x.at ? Date.parse(x.at) || null : null, href: x.href, code: x.code }))
+}
+
+/** A notice: listed apart from the events, never counted as a problem or a warning. */
+export interface NoticeRow { key: string; node: string; title: string; detail?: string }
+
+/** Notices only (alerts of severity info, such as a node whose live stats HyperProx cannot read). */
+export function liveNotices(items: AttnItem[]): NoticeRow[] {
+  return items.filter(x => x.tone === 'note' && !x.accepted)
+    .map(x => ({ key: x.key, node: x.node ?? '', title: x.title, detail: x.detail }))
 }
 
 /** "3 min ago". Null (a reading of now, with no start time) is "now". */

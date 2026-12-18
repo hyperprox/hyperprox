@@ -10,6 +10,8 @@
 //  after (the queue is read again and must show the result).
 // =============================================================================
 
+import { PluginVersionError } from '../plugin-test-reason'
+
 export interface ImmichClient {
   get(path: string, timeoutMs?: number): Promise<any>
   put(path: string, body: unknown, timeoutMs?: number): Promise<any>
@@ -41,7 +43,30 @@ export interface ImmichOverview {
   users: UserUsage[]
   queues: QueueView[]
   problems: ImmichProblem[]
+  /** False when the key may not read the library totals: photos, videos, bytes and users are then unknown, not zero. */
+  statsKnown: boolean
+  /** What the key may not read, by Immich's own permission name. The plug-in still connects, with less. */
+  limited: ImmichLimit[]
 }
+
+export interface ImmichLimit { permission: string; adminOnly: boolean; what: string }
+
+/**
+ * Every call the plug-in makes, the permission Immich checks for it, and whether Immich also wants the key's user to be
+ * an administrator (Immich's server/queue/job controllers: statistics, queues and jobs are admin routes; the version
+ * check is not; /api/server/version is public). The help under the API key field is written from this list.
+ */
+export const IMMICH_PERMISSIONS = [
+  { path: '/api/server/statistics', method: 'GET', permission: 'server.statistics', adminOnly: true },
+  { path: '/api/server/version-check', method: 'GET', permission: 'server.versionCheck', adminOnly: false },
+  { path: '/api/queues', method: 'GET', permission: 'queue.read', adminOnly: true },
+  { path: '/api/queues', method: 'PUT', permission: 'queue.update', adminOnly: true },
+  { path: '/api/jobs', method: 'PUT', permission: 'job.create', adminOnly: true },
+] as const
+
+/** The oldest Immich the plug-in reads: the first with the /api/queues endpoints. The newest major it was written against. */
+export const IMMICH_MIN_VERSION = 'v2.4.0'
+export const IMMICH_TESTED_MAJOR = 3
 
 const int = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0)
 const isQueue = (n: unknown): n is QueueName => (QUEUE_NAMES as readonly string[]).includes(n as string)
@@ -88,14 +113,48 @@ const cmp = (a: string, b: string) => {
   return 0
 }
 
+const status = (e: unknown) => Number((e as any)?.status)
+const settle = <T>(p: Promise<T>) => p.then(v => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }))
+
+function limitOf(e: any, permission: string, what: string): ImmichLimit {
+  const declared = IMMICH_PERMISSIONS.find(p => p.permission === permission)
+  return { permission: typeof e?.permission === 'string' ? e.permission : permission, adminOnly: e?.adminOnly === true || !!declared?.adminOnly, what }
+}
+
+/**
+ * Everything the card shows. A key that lacks a permission for one reading still connects: that reading is left out
+ * and named in `limited`. A refused key (401) or an address that is not Immich fails the whole reading, and so does a
+ * key that may read nothing at all.
+ */
 export async function readOverview(c: Pick<ImmichClient, 'get'>): Promise<ImmichOverview> {
-  const [stats, ver, check, queues] = await Promise.all([
-    c.get('/api/server/statistics', 20_000),
-    c.get('/api/server/version', 15_000).catch(() => null),
-    c.get('/api/server/version-check', 15_000).catch(() => null),
-    c.get('/api/queues', 20_000).catch(() => [] as unknown[]),
+  const [statsR, verR, checkR, queuesR] = await Promise.all([
+    settle(c.get('/api/server/statistics', 20_000)),
+    settle(c.get('/api/server/version', 15_000)),
+    settle(c.get('/api/server/version-check', 15_000)),
+    settle(c.get('/api/queues', 20_000)),
   ])
-  const version = versionOf(ver)
+  for (const r of [statsR, checkR, queuesR]) if (!r.ok && status(r.e) === 401) throw r.e
+  const version = verR.ok ? versionOf(verR.v) : null
+  if (version && cmp(version, IMMICH_MIN_VERSION) < 0) throw new PluginVersionError('Immich', version, `${IMMICH_MIN_VERSION} or newer`)
+  if (!statsR.ok && status(statsR.e) !== 403) throw statsR.e
+  // Connected means something was read. With nothing read, or with the totals refused AND another read failing for a
+  // reason other than a permission, the test fails (on that reason): "Limited" is only for a key missing a permission.
+  const reads = [statsR, checkR, queuesR]
+  const failed = reads.filter((r): r is { ok: false; e: unknown } => !r.ok)
+  if (failed.length === reads.length) throw (failed.find(r => status(r.e) !== 403) ?? failed[0]).e
+  if (!statsR.ok) { const other = failed.find(r => status(r.e) !== 403); if (other) throw other.e }
+
+  const limited: ImmichLimit[] = []
+  if (!statsR.ok) limited.push(limitOf(statsR.e, 'server.statistics', 'library totals and storage by user'))
+  if (!checkR.ok && status(checkR.e) === 403) limited.push(limitOf(checkR.e, 'server.versionCheck', 'whether an update exists'))
+  if (!queuesR.ok && status(queuesR.e) === 403) limited.push(limitOf(queuesR.e, 'queue.read', 'the job queues'))
+  if (version && Number(version.replace(/^v/, '').split('.')[0]) > IMMICH_TESTED_MAJOR) {
+    limited.push({ permission: '', adminOnly: false, what: `Immich ${version} is newer than this plug-in was written for; some numbers may be missing` })
+  }
+
+  const stats = statsR.ok ? statsR.v : null
+  const check = checkR.ok ? checkR.v : null
+  const queues = queuesR.ok ? queuesR.v : []
   const latest = typeof check?.releaseVersion === 'string' ? check.releaseVersion : null
   const update = { latest, available: !!(latest && version && cmp(latest, version) > 0), checkedAt: typeof check?.checkedAt === 'string' ? check.checkedAt : null }
   const qs = (Array.isArray(queues) ? queues : []).map(queueOf).filter((q): q is QueueView => !!q)
@@ -107,7 +166,15 @@ export async function readOverview(c: Pick<ImmichClient, 'get'>): Promise<Immich
     })),
     queues: qs,
     problems: problemsOf(qs, update, version),
+    statsKnown: !!stats,
+    limited,
   }
+}
+
+/** One line for what a limited key cannot read: "Library totals and storage by user: needs server.statistics on an administrator's key". */
+export function limitWords(l: ImmichLimit): string {
+  const what = l.what.charAt(0).toUpperCase() + l.what.slice(1)
+  return l.permission ? `${what}: needs ${l.permission}${l.adminOnly ? " on an administrator's key" : ''}` : what
 }
 
 export class ImmichRefusal extends Error {

@@ -13,7 +13,7 @@
 // =============================================================================
 
 import type { Plugin, PluginContext, PluginDetail, PluginTileData } from '../lib/plugin-host'
-import { readOverview, type ImmichOverview } from '../lib/immich/service'
+import { readOverview, limitWords, IMMICH_PERMISSIONS, type ImmichOverview } from '../lib/immich/service'
 import { composeProvider } from '../lib/app-updates/compose-app'
 import { IMMICH_APP } from '../lib/app-updates/app-sources'
 
@@ -31,26 +31,32 @@ export function tileOf(o: ImmichOverview): PluginTileData {
   const bad = o.problems.filter(p => p.severity === 'bad').length
   const warn = o.problems.length - bad
   const busy = o.queues.reduce((a, q) => a + q.active, 0)
+  const limits = o.limited.map(l => ({ label: 'Limited', value: limitWords(l), tone: 'warn' as const }))
   return {
-    headline: bad ? `${plural(bad, 'problem')} to fix` : `${n(o.photos)} photos, ${n(o.videos)} videos`,
+    headline: bad ? `${plural(bad, 'problem')} to fix` : o.statsKnown ? `${n(o.photos)} photos, ${n(o.videos)} videos` : `Connected${o.version ? `, ${o.version}` : ''}`,
     rows: [
-      { label: 'Library', value: `${n(o.photos)} photos · ${n(o.videos)} videos · ${size(o.bytes)}` },
-      { label: 'Users', value: String(o.users.length) },
+      ...(o.statsKnown ? [
+        { label: 'Library', value: `${n(o.photos)} photos · ${n(o.videos)} videos · ${size(o.bytes)}` },
+        { label: 'Users', value: String(o.users.length) },
+      ] : []),
       { label: 'Version', value: o.version ?? 'unknown', ...(o.update.available ? { tone: 'warn' as const } : {}) },
-      { label: 'Update', value: o.update.available ? `${o.update.latest} available` : 'up to date', tone: o.update.available ? 'warn' as const : 'good' as const },
+      { label: 'Update', value: o.update.available ? `${o.update.latest} available` : o.update.checkedAt || o.update.latest ? 'up to date' : 'not checked', tone: o.update.available ? 'warn' as const : 'good' as const },
       o.problems.length
         ? { label: 'Problem', value: [...o.problems].sort((a, b) => (a.severity === 'bad' ? 0 : 1) - (b.severity === 'bad' ? 0 : 1))[0].title, tone: bad ? 'bad' as const : 'warn' as const }
         : { label: 'Jobs', value: busy ? `${plural(busy, 'job')} running` : 'idle', tone: 'good' as const },
+      ...limits,
     ],
-    tone: bad ? 'bad' : warn ? 'warn' : 'good',
+    tone: bad ? 'bad' : warn || o.limited.length ? 'warn' : 'good',
   }
 }
 
 export function detailOf(o: ImmichOverview): PluginDetail {
   return {
     stats: [
-      { label: 'Photos', value: n(o.photos) }, { label: 'Videos', value: n(o.videos) },
-      { label: 'Storage used', value: size(o.bytes), hint: `${size(o.photoBytes)} photos · ${size(o.videoBytes)} videos` },
+      ...(o.statsKnown ? [
+        { label: 'Photos', value: n(o.photos) }, { label: 'Videos', value: n(o.videos) },
+        { label: 'Storage used', value: size(o.bytes), hint: `${size(o.photoBytes)} photos · ${size(o.videoBytes)} videos` },
+      ] : o.limited.map(l => ({ label: 'Limited', value: l.permission || 'version', hint: limitWords(l), tone: 'warn' as const }))),
       { label: 'Version', value: o.version ?? '—', hint: o.update.available ? `${o.update.latest} available` : undefined, tone: o.update.available ? 'warn' : 'good' },
       { label: 'Problems', value: String(o.problems.length), tone: o.problems.some(p => p.severity === 'bad') ? 'bad' : o.problems.length ? 'warn' : 'good' },
     ],
@@ -61,6 +67,10 @@ export function detailOf(o: ImmichOverview): PluginDetail {
     }],
   }
 }
+
+/** Written from IMMICH_PERMISSIONS, in Immich's own permission names, so the help and the code cannot drift apart. */
+export const KEY_HINT = `Sign in to Immich as an administrator, then Account settings → API keys → New API key, and tick exactly: ${IMMICH_PERMISSIONS.map(p => p.permission).join(', ')}. `
+  + 'The library totals and the queues only answer an administrator\'s key. Without queue.update and job.create the page reads but its fix buttons do not work. Kept in the vault.'
 
 export const immichPlugin: Plugin = {
   appUpdates: [composeProvider(IMMICH_APP)],
@@ -73,9 +83,10 @@ export const immichPlugin: Plugin = {
     icon: '🖼️',
     baseUrlSetting: 'url',
     auth: { kind: 'header', header: 'x-api-key', fromSetting: 'key' },
+    permissions: IMMICH_PERMISSIONS.map(p => ({ ...p })),
     settings: [
       { key: 'url', label: 'Immich address', type: 'url', required: true, hint: 'The address you open Immich at, such as http://immich.example.lan:2283.' },
-      { key: 'key', label: 'API key', type: 'secret', required: true, hint: 'Immich → Account settings → API keys. HyperProx needs server statistics, queue and job permissions only. Kept in the vault.' },
+      { key: 'key', label: 'API key', type: 'secret', required: true, hint: KEY_HINT },
     ],
   },
   async load(ctx: PluginContext): Promise<PluginTileData> { return tileOf(await readOverview({ get: (p, t) => ctx.get(p, { timeoutMs: t }) })) },
@@ -85,9 +96,10 @@ export const immichPlugin: Plugin = {
     return {
       title: 'Immich',
       lines: [
-        `${n(o.photos)} photos and ${n(o.videos)} videos, ${size(o.bytes)} used, ${plural(o.users.length, 'user')}`,
+        o.statsKnown ? `${n(o.photos)} photos and ${n(o.videos)} videos, ${size(o.bytes)} used, ${plural(o.users.length, 'user')}` : 'Library totals not readable with this key',
         `Version ${o.version ?? 'unknown'}${o.update.available ? `, ${o.update.latest} is available` : ', up to date'}`,
         ...o.problems.map(p => p.title),
+        ...o.limited.map(limitWords),
       ],
     }
   },

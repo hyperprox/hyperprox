@@ -14,7 +14,7 @@ export function PolicyStrip({ policy, error, busy, activeJob, onRun, scope, onSc
   onScope: (s: UpdatesScope) => void
 }) {
   const loaded = !!policy?.loaded
-  const why = !loaded ? 'Runs are disabled until the policy file loads.' : activeJob ? 'A job is already active.' : undefined
+  const why = !loaded ? 'Updates are paused until the rules file loads.' : activeJob ? 'A job is already active.' : undefined
   // A dry run executes nothing, so it works without a policy file (it plans with the safe defaults).
   const dryWhy = activeJob ? 'A job is already active.' : undefined
   return (
@@ -23,7 +23,10 @@ export function PolicyStrip({ policy, error, busy, activeJob, onRun, scope, onSc
         <div className="flex flex-wrap items-center gap-2">
           {policy ? (
             <>
-              <Badge tone={loaded ? 'good' : 'warn'}>{loaded ? 'policy loaded' : 'policy not loaded'}</Badge>
+              <Badge tone={!loaded ? 'crit' : policy.rules === 'customised' ? 'accent' : 'good'}>
+                {!loaded ? (policy.error && /No policy file/.test(policy.error) ? 'Rules: being written' : 'Rules file has an error')
+                  : policy.rules === 'customised' ? 'Rules: customised' : policy.rules === 'defaults' ? 'Rules: safe defaults' : 'Rules loaded'}
+              </Badge>
             </>
           ) : (
             <span className="text-sm" style={{ color: 'var(--text-muted)' }}>{error ? 'Policy status unavailable' : 'Reading policy...'}</span>
@@ -68,11 +71,9 @@ export function PolicyStrip({ policy, error, busy, activeJob, onRun, scope, onSc
       ) : null}
       {policy && !loaded && (
         <Notice tone="warn">
-          Runs are disabled until <span className="font-mono">config/updates.yaml</span> exists and validates; a dry run
-          still works and plans with the built-in safe defaults. Copy{' '}
-          <span className="font-mono">config/updates.example.yaml</span> and edit it for this cluster.
+          Updates are paused until the rules load; a dry run still works with the safe defaults.
           {policy.error && <div className="mt-1 font-mono text-xs">{policy.error}</div>}
-          <div className="mt-1 font-mono text-xs" style={{ opacity: 0.8 }}>{policy.path}</div>
+          {!policy.section && <div className="mt-1">Fix it, or reset it, in <b>Update rules</b> below.</div>}
         </Notice>
       )}
     </div>

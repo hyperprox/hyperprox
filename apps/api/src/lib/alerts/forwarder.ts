@@ -37,7 +37,8 @@ export const PROMETHEUS_DOWN_MS = 5 * 60_000
  * message that never clears teaches people to ignore the channel. Change the list with ALERTS_NOT_FORWARDED
  * in .env: alert names separated by commas; set it empty to forward everything.
  */
-export const DEFAULT_NOT_FORWARDED = ['CephHealthWarning']
+// NodeStatsUnreadable is a notice on the dashboard (the node is up; only its live stats cannot be read), not a page.
+export const DEFAULT_NOT_FORWARDED = ['CephHealthWarning', 'NodeStatsUnreadable']
 
 export function notForwardedFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
   const v = env.ALERTS_NOT_FORWARDED

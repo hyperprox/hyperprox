@@ -9,9 +9,9 @@ import { buildAttention } from '../components/dashboard/attention'
 const GiB = 1024 ** 3
 const st = (storage: string, node: string, used: number, total: number, extra: object = {}) => ({ storage, node, used: used * GiB, total: total * GiB, shared: 0, active: 1, enabled: 1, type: 'dir', ...extra })
 
-test('storage: empty and 0% storages are hidden, the fullest comes first', () => {
+test('storage: empty and 0% storages are listed too (a fresh cluster shows its storages), the fullest comes first', () => {
   const rows = storageRows([st('a', 'n1', 50, 100, { shared: 1 }), st('local-lvm', 'n1', 0, 100), st('b', 'n1', 90, 100, { shared: 1 }), st('tiny', 'n1', 0.1, 1000)])
-  assert.deepEqual(rows.map(r => [r.name, r.pct]), [['b', 90], ['a', 50]])
+  assert.deepEqual(rows.map(r => [r.name, r.pct]), [['b', 90], ['a', 50], ['local-lvm', 0], ['tiny', 0]])
 })
 
 test('storage: a node-local storage on five nodes is one row, the fullest node', () => {

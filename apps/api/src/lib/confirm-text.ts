@@ -439,6 +439,7 @@ const RULES: Rule[] = [
   ['PUT', /^\/api\/plugins\/apt-cacher-ng\/caches\/[^/]+\/settings$/, () => 'Save the package cache settings? They decide who may use it.'],
   [/^(PUT|DELETE)$/, /^\/api\/plugins\/([^/]+)\/settings$/, (m, _p, _b) => `Save the connection settings for ${pluginName(m[1])}?`],
   // ── Setup checklist ──
+  ['POST', /^\/api\/setup-checklist\/node-scrapes\/([^/]+)\/use-address$/, m => `Point HyperProx's monitoring of ${m[1]} at the first of its addresses whose exporter answers (LAN, then Tailscale, then others)?`],
   ['POST', /^\/api\/setup-checklist\/([^/]+)\/run$/, m => `Run "${m[1].replace(/[-_]/g, ' ')}" on your nodes? It runs as root.`],
   // ── Clusters, remote access, settings ──
   ['POST', /^\/api\/clusters\/[^/]+\/monitoring\/apply$/, () => 'Install or change monitoring on this cluster\'s nodes?'],
