@@ -21,6 +21,14 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-18 — CrowdSec: Protect a website installs again
+### Fixed
+- **Installing CrowdSec into a website no longer stops at "repository".** The signing key was saved so that apt could not read it, and apt then called CrowdSec's package repository unsigned. A key left behind by an earlier failed try is repaired too.
+    - Technical: the install script runs with `umask 022` and writes the keyring and the apt source with `install -m 0644`; HyperProx's own umask is 077. The suite probe asks curl for its status code, so the expected 404 for a release CrowdSec has not published no longer lands in the log the page shows. The allow-list script no longer writes to an unset `$LOG`.
+### Improved
+- **The proxy address fills itself in.** HyperProx finds the proxy in front of the website in its own proxy list, or else in the website's access log, and asks only when it cannot find one, without an error.
+    - Technical: `POST /api/plugins/crowdsec/install/proxy` (admin, read-only); preview falls back to the same detection when no address is typed and answers `needsProxy` instead of a plain refusal.
+
 ## 2026-12-18 — Edit files in the Deck
 ### New
 - **Edit a file on a host without leaving the terminal.** Type `hpx-edit file`, right-click a file in Files and choose Edit, or press Edit when viewing a text file. It opens in an editor in the side panel with colours for the language, line numbers and search, and Ctrl+S saves it back.

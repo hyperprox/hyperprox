@@ -36,6 +36,10 @@ export function inspectScript(): string {
     '. /etc/os-release 2>/dev/null; echo "CSX1 os ${ID:-unknown} ${VERSION_ID:-0}"',
     'mem=0; while read -r k v _; do if [ "$k" = "MemTotal:" ]; then mem=$((v / 1024)); break; fi; done </proc/meminfo; echo "CSX1 mem $mem"',
     'if command -v nginx >/dev/null 2>&1; then echo "CSX1 nginx yes"; if nginx -T >/tmp/hyperprox-csx.$$ 2>&1; then echo "CSX1 nginxconfig ok"; else echo "CSX1 nginxconfig bad"; fi; else echo "CSX1 nginx no"; fi',
+    // Who talks to nginx: the commonest client addresses in its access logs (the default one and any access_log nginx -T
+    // names). Behind a reverse proxy that is the proxy, which is how the proxy's address is found when HyperProx's own
+    // proxy list does not name it.
+    'if [ -f /tmp/hyperprox-csx.$$ ]; then { echo /var/log/nginx/access.log; grep -E "^[[:space:]]*access_log[[:space:]]+/" /tmp/hyperprox-csx.$$ | sed -E "s/^[[:space:]]*access_log[[:space:]]+([^ ;]+).*/\\1/"; } | sort -u | head -n 6 | while read -r f; do [ -f "$f" ] && tail -n 500 "$f" 2>/dev/null; done | cut -d" " -f1 | grep -E "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" | sort | uniq -c | sort -rn | head -n 5 | sed -E "s/^[[:space:]]*([0-9]+)[[:space:]]+(.*)$/CSX1 peer \\1 \\2/"; fi',
     'if [ -f /tmp/hyperprox-csx.$$ ]; then grep -E "^[[:space:]]*set_real_ip_from[[:space:]]+[0-9.]+;" /tmp/hyperprox-csx.$$ | sed -E "s/^[[:space:]]*set_real_ip_from[[:space:]]+([0-9.]+);.*/CSX1 realip \\1/" | sort -u; grep -q -E "^[[:space:]]*real_ip_header[[:space:]]+X-Forwarded-For;" /tmp/hyperprox-csx.$$ && echo "CSX1 realipheader yes"; rm -f /tmp/hyperprox-csx.$$; fi',
     'if command -v cscli >/dev/null 2>&1 || dpkg -s crowdsec >/dev/null 2>&1; then echo "CSX1 crowdsec yes"; else echo "CSX1 crowdsec no"; fi',
     'if command -v apt-get >/dev/null 2>&1; then echo "CSX1 apt yes"; fi',
@@ -55,10 +59,12 @@ export interface Inspection {
   crowdsec: boolean; apt: boolean; ip: string | null
   /** CrowdSec here was put there by HyperProx (its Local API rule is present), so a lost login can be re-made. */
   ours: boolean
+  /** The commonest client addresses in nginx's access logs, busiest first (behind a proxy, the proxy). */
+  peers: Array<{ ip: string; count: number }>
 }
 
 export function parseInspect(out: string, code = 0): Inspection {
-  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false }
+  const r: Inspection = { os: 'unknown', osVersion: '0', memoryMb: 0, nginx: false, nginxConfigOk: false, realIpFrom: [], realIpHeader: false, crowdsec: false, apt: false, ip: null, ours: false, peers: [] }
   let ended = false
   for (const raw of out.split('\n')) {
     const l = raw.replace(/\r$/, '')
@@ -74,6 +80,7 @@ export function parseInspect(out: string, code = 0): Inspection {
     else if (l === 'CSX1 apt yes') r.apt = true
     else if (l === 'CSX1 ours yes') r.ours = true
     else if ((m = /^CSX1 ip (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[1])) r.ip = m[1]
+    else if ((m = /^CSX1 peer (\d{1,9}) (\d{1,3}(?:\.\d{1,3}){3})$/.exec(l)) && isIPv4(m[2]) && r.peers.length < 5) r.peers.push({ ip: m[2], count: Number(m[1]) })
   }
   if (!ended) {
     const last = out.split('\n').map(x => x.replace(/\r$/, '').trim()).filter(Boolean).pop()
@@ -100,9 +107,34 @@ export interface InstallPlan {
   guestIp: string | null
   /** True when CrowdSec is already here from an earlier HyperProx install: only HyperProx's login is made again. */
   reconnect: boolean
+  /** Where the proxy address came from, when one is used: typed by the person, found in HyperProx's proxy list, or read from nginx's access log. */
+  proxySource?: ProxySource
+  /** Set with a refusal that only needs the proxy's address: the page asks for it rather than showing an error. */
+  needsProxy?: boolean
 }
 
-export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null }): InstallPlan {
+export type ProxySource = 'given' | 'proxy-list' | 'access-log'
+export interface ProxyHint { address: string; source: ProxySource; /** In words, for the page: where it was found. */ detail: string }
+
+/**
+ * The proxy in front of nginx, read from its access log: the commonest client address, when it is a private one and
+ * not the container itself. A public address at the top means visitors reach nginx directly (or the log is someone
+ * else's format), so nothing is guessed.
+ */
+export function proxyFromPeers(i: Pick<Inspection, 'peers' | 'ip'>): ProxyHint | null {
+  const top = i.peers.find(p => !p.ip.startsWith('127.') && p.ip !== i.ip)
+  if (!top || !isPrivateV4(top.ip)) return null
+  return { address: top.ip, source: 'access-log', detail: `nginx's access log: most requests come from ${top.ip}` }
+}
+
+/** The private IPv4 ranges and Tailscale's 100.64/10: where a reverse proxy in a home lab lives. */
+export function isPrivateV4(ip: string): boolean {
+  if (!isIPv4(ip)) return false
+  const [a, b] = ip.split('.').map(Number)
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+}
+
+export function planInstall(i: Inspection, input: { proxyAddress?: string | null; hyperproxAddress: string | null; /** Found by HyperProx (its proxy list), used when none is typed. */ detectedProxy?: ProxyHint | null }): InstallPlan {
   const plan: InstallPlan = { steps: [], addRealIp: null, hyperproxAddress: input.hyperproxAddress ?? '', guestIp: i.ip, reconnect: false }
   const refuse = (refusal: string): InstallPlan => ({ ...plan, refusal, steps: [] })
   if (!input.hyperproxAddress || !isIPv4(input.hyperproxAddress)) return refuse('HyperProx could not work out its own address, so it cannot limit CrowdSec\'s Local API to it. Give HyperProx\'s address as the container sees it and try again.')
@@ -119,9 +151,12 @@ export function planInstall(i: Inspection, input: { proxyAddress?: string | null
   if (!i.ip) return refuse('The container has no address HyperProx can reach it on.')
   const trusted = i.realIpHeader && i.realIpFrom.length > 0
   if (!trusted) {
-    const p = input.proxyAddress ?? ''
-    if (!isIPv4(p)) return refuse('nginx here does not yet read the visitor\'s real address from the proxy in front of it, and CrowdSec would then see only the proxy. Give the proxy\'s address and HyperProx adds the two lines that fix it.')
-    plan.addRealIp = p
+    // Typed by the person, else HyperProx's own proxy list, else nginx's access log; only when all three are empty is it asked for.
+    const typed = input.proxyAddress && isIPv4(input.proxyAddress) ? { address: input.proxyAddress, source: 'given' as const } : null
+    const hint = typed ?? (input.detectedProxy && isIPv4(input.detectedProxy.address) ? input.detectedProxy : null) ?? proxyFromPeers(i)
+    if (!hint) return { ...refuse('nginx here does not yet read the visitor\'s real address from the proxy in front of it, and HyperProx could not find that proxy. Type the proxy\'s address and HyperProx adds the two lines that fix it.'), needsProxy: true }
+    plan.addRealIp = hint.address
+    plan.proxySource = hint.source
   }
   plan.steps = [
     'Add CrowdSec\'s package repository (its signing key is checked against a fixed fingerprint) and install the engine and the nginx bouncer.',
@@ -147,6 +182,7 @@ export const REPO_URL = 'https://packagecloud.io/crowdsec/crowdsec'
  */
 export const REPO_FALLBACK_SUITE: Readonly<Record<'debian' | 'ubuntu', string>> = { debian: 'bookworm', ubuntu: 'noble' }
 const CREDS = '/root/.hyperprox-lapi.yaml'
+export const KEYRING = '/etc/apt/keyrings/crowdsec.gpg'
 const NFT_MARK = '# hyperprox-lapi-rule'
 
 /** The shell that makes HyperProx's login and prints it; the file stays until HyperProx has proved it and kept it (cleanupScript). */
@@ -170,6 +206,10 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
   const nftFile = '/etc/nftables-crowdsec-lapi.nft'
   const out: string[] = [
     'set -u',
+    // HyperProx runs with umask 077, and this shell inherits it: a keyring written 0600 cannot be read by apt's
+    // signature check (it runs as _apt), and apt then calls the repository "not signed". Files here are world-readable
+    // unless made otherwise (the login file is chmod 600 on its own).
+    'umask 022',
     'export LC_ALL=C DEBIAN_FRONTEND=noninteractive',
     'BK=/root/crowdsec-backup-$(date +%Y%m%d%H%M%S)',
     'LOG=/dev/null',
@@ -197,28 +237,33 @@ export function installScript(p: { addRealIp: string | null; hyperproxAddress: s
     'cp -a /etc/nginx "$BK/nginx" || { echo "CSX1 failed backup"; exit 3; }',
     '[ -f /etc/nftables.conf ] && cp -p /etc/nftables.conf "$BK/nftables.conf"',
     'step repository',
+    // An earlier run under umask 077 may have left the keyring 0600, which makes even the first apt update fail.
+    `[ -f ${KEYRING} ] && chmod 0644 ${KEYRING}`,
     'apt-get update -qq >>"$LOG" 2>&1 || fail "apt update"',
     'apt-get install -y -qq curl gnupg ca-certificates apt-transport-https >>"$LOG" 2>&1 || fail "prerequisites"',
     '. /etc/os-release',
-    'mkdir -p /etc/apt/keyrings',
+    'install -d -m 0755 /etc/apt/keyrings || fail "keyring folder"',
     'T=$(mktemp -d) || fail "temp dir"',
     'curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey -o "$T/key.asc" 2>>"$LOG" || fail "download key"',
     'gpg --dearmor < "$T/key.asc" > "$T/key.gpg" 2>/dev/null || fail "read key"',
     `gpg --show-keys --with-colons "$T/key.gpg" 2>/dev/null | grep -q '^fpr:::::::::${REPO_KEY_FPR}:' || fail "repository key does not match"`,
-    'cp "$T/key.gpg" /etc/apt/keyrings/crowdsec.gpg && rm -rf "$T"',
+    `install -m 0644 "$T/key.gpg" ${KEYRING} || fail "keyring"`,
     // CrowdSec's repository has a suite per release, and a new release comes later (Debian 13 "trixie" has none yet:
     // its Release file is a 404, which is why apt update failed). Use the release's own suite when it exists, else the
     // newest one CrowdSec publishes for that distribution (REPO_FALLBACK_SUITE): its packages are static Go builds that
     // run on the newer release, and the signature is still checked against the same fixed key.
     'SUITE="${VERSION_CODENAME:-}"',
     `R="${REPO_URL}/\${ID}"`,
-    'if [ -z "$SUITE" ] || ! curl -fsSL -o /dev/null "$R/dists/$SUITE/InRelease" 2>>"$LOG"; then',
+    // Asked for its status code, so a 404 for a release CrowdSec has not published is an answer, not an error in the log.
+    'if [ -z "$SUITE" ] || [ "$(curl -sSL -o /dev/null -w "%{http_code}" "$R/dists/$SUITE/InRelease" 2>/dev/null)" != 200 ]; then',
     `  case "\${ID}" in ${Object.entries(REPO_FALLBACK_SUITE).map(([d, f]) => `${d}) FB=${f} ;;`).join(' ')} *) FB="" ;; esac`,
     '  [ -n "$FB" ] && [ "$FB" != "$SUITE" ] || fail "no CrowdSec packages for ${ID} ${SUITE:-unknown}"',
     '  echo "CSX1 suite ${SUITE:-none} $FB"',
     '  SUITE=$FB',
     'fi',
-    'echo "deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] $R $SUITE main" > /etc/apt/sources.list.d/crowdsec.list',
+    `echo "deb [signed-by=${KEYRING}] $R $SUITE main" > "$T/crowdsec.list"`,
+    'install -m 0644 "$T/crowdsec.list" /etc/apt/sources.list.d/crowdsec.list || fail "repository file"',
+    'rm -rf "$T"',
     'apt-get update -qq >>"$LOG" 2>&1 || { rm -f /etc/apt/sources.list.d/crowdsec.list; fail "repository"; }',
     'step engine',
     'apt-get install -y -qq crowdsec >>"$LOG" 2>&1 || fail "install crowdsec"',
@@ -331,7 +376,7 @@ export function parseInstall(out: string, code: number | null): InstallResult {
 export function allowlistScript(ip: string): string {
   if (!isIPv4(ip) && !/^[0-9a-f:]+$/i.test(ip)) throw new Error('Refused: not an address.')
   return ['set -u', 'export LC_ALL=C',
-    `cscli allowlists add ${ALLOWLIST} ${shq(ip)} -d "added in HyperProx" >>"$LOG" 2>&1 || true`,
+    `cscli allowlists add ${ALLOWLIST} ${shq(ip)} -d "added in HyperProx" >/dev/null 2>&1 || true`,
     `if cscli allowlists check ${shq(ip)} 2>&1 | grep -q " is allowlisted by "; then echo "CSX1 allowed"; else echo "CSX1 notallowed"; fi`].join('\n')
 }
 export const parseAllowlist = (out: string) => /^CSX1 allowed$/m.test(out)

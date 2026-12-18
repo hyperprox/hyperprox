@@ -195,7 +195,7 @@ export function tokenForbidden(method: string, path: string): boolean {
   // GitLab & Runners: the page's reads (logs, screenshots), every fix and the runner deploy are a signed-in person's act, never a token's.
   if (/^\/api\/plugins\/gitlab\/(overview|jobs\/\d+\/\d+|branches\/\d+|artifact|actions|deploy(\/.*)?)$/.test(p)) return true
   // CrowdSec: attackers' addresses, every block and the install are a signed-in person's act, never a token's.
-  if (/^\/api\/plugins\/crowdsec\/(overview|detail|actions|sites|install\/(options|preview|apply))$/.test(p)) return true
+  if (/^\/api\/plugins\/crowdsec\/(overview|detail|actions|sites|install\/(options|proxy|preview|apply))$/.test(p)) return true
   // Docs: build errors, broken links, a rebuild and re-taken screenshots (a commit to the site's GitLab project) are a signed-in person's act, never a token's.
   if (/^\/api\/plugins\/docs\/(overview|detail|open|rebuild|shots)$/.test(p)) return true
   // Nextcloud actions (fixes, updates, mail, 2FA): a signed-in admin's act, never a token's.

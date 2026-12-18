@@ -352,7 +352,7 @@ const GITLAB_FIX = /^\/api\/plugins\/gitlab\/(actions|deploy)$/
 // (block, unblock, allow-list, protect a website) is admin, confirmed on the page, audited by the route, and refused to
 // API tokens. The gallery card (/api/plugins/crowdsec/data) stays a viewer read.
 const CROWDSEC_READ = /^\/api\/plugins\/crowdsec\/(overview|detail)$/
-const CROWDSEC_ADMIN = /^\/api\/plugins\/crowdsec\/(install\/(options|preview|apply)|actions|sites)$/
+const CROWDSEC_ADMIN = /^\/api\/plugins\/crowdsec\/(install\/(options|proxy|preview|apply)|actions|sites)$/
 const CROWDSEC_FIX = /^\/api\/plugins\/crowdsec\/(install\/apply|actions|sites)$/
 // Docs (routes/docs.ts): the page's reads (build errors, the pages and links of a site) and "Open" are operator; a rebuild and
 // re-taking screenshots (which commits to the site's GitLab project) are admin. All of them are confirmed on the page, audited by
