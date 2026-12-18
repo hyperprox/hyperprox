@@ -8,7 +8,7 @@ import {
   VIEWER_UI, canLockKeyboard, escAction, escHold, isFullscreenShortcut, popoutSize, revealsToolbar, toolbarPinned,
   typingSteps, viewerUi, vncKeysym, wantKeyboardLock, ESC_HOLD_MS, TYPE_MAX, type ViewerEvent,
 } from '../lib/deck/fullscreen'
-import { Toolbar } from '../components/terminal/RemoteFrame'
+import { ClipboardBox, Toolbar, clipboardFor } from '../components/terminal/RemoteFrame'
 
 const run = (...es: ViewerEvent[]) => es.reduce(viewerUi, VIEWER_UI)
 
@@ -117,3 +117,26 @@ test('the toolbar: name, control, Ctrl+Alt+Del, Fit / 1:1, Clipboard, Exit full 
   assert.match(bar({ live: true, onCtrlAltDel: null, cadNote: 'Not over MeshCentral' }), /disabled="" title="Not over MeshCentral">Ctrl\+Alt\+Del/)
 })
 
+test('the machine\'s clipboard is shown only to someone who may control it', () => {
+  const box = (canControl: boolean) => renderToStaticMarkup(
+    <ClipboardBox live={false} canControl={canControl} remoteClip="secret on the machine" clipboard={null} top={12} onType={() => {}} onClose={() => {}} />)
+  const viewer = box(false)
+  assert.ok(!viewer.includes('secret on the machine'))
+  assert.ok(!viewer.includes('Copy to this computer'))
+  assert.ok(viewer.includes('Text to type on the machine'), 'the rest of the box is still there')
+  const controller = box(true)
+  assert.ok(controller.includes('secret on the machine'))
+  assert.ok(controller.includes('Copy to this computer'))
+})
+
+test('Copy to this computer writes through the pop-out window\'s own clipboard while popped out', () => {
+  const mainClip = { writeText: async () => {} } as unknown as Clipboard
+  const popClip = { writeText: async () => {} } as unknown as Clipboard
+  const main = { navigator: { clipboard: mainClip } } as unknown as Window
+  const popup = { navigator: { clipboard: popClip } } as unknown as Window
+  assert.equal(clipboardFor(popup, main), popClip)
+  assert.equal(clipboardFor(null, main), mainClip)
+  assert.equal(clipboardFor(null, undefined), null)
+  const gone = { get navigator(): Navigator { throw new Error('closed') } } as unknown as Window
+  assert.equal(clipboardFor(gone, main), null, 'a closed window never throws into the click')
+})

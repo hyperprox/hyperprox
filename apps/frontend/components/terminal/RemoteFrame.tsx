@@ -238,7 +238,7 @@ export function RemoteFrame(p: RemoteFrameProps) {
             </div>
           </div>
         )}
-        {clip && <ClipboardBox live={p.live} remoteClip={p.remoteClip ?? null} top={ui.full || pinned ? 64 : 12} onType={t => p.onType(t)} onClose={() => setClip(false)} />}
+        {clip && <ClipboardBox live={p.live} canControl={p.canControl} remoteClip={p.remoteClip ?? null} clipboard={clipboardFor(popup)} top={ui.full || pinned ? 64 : 12} onType={t => p.onType(t)} onClose={() => setClip(false)} />}
       </div>
     </div>
   )
@@ -315,8 +315,18 @@ export function Toolbar({ name, dot, status, control, live, onCtrlAltDel, cadNot
   )
 }
 
-/** Type text into the machine (works for any session, as key presses), and show the machine's clipboard when known. */
-function ClipboardBox({ live, remoteClip, top, onType, onClose }: { live: boolean; remoteClip: string | null; top: number; onType: (t: string) => void; onClose: () => void }) {
+/** The clipboard "Copy to this computer" writes to: the pop-out window's own while the screen is in it (the user's
+ *  focus is there, and the opener's clipboard refuses writes from an unfocused page), otherwise this page's. */
+export function clipboardFor(popup: Window | null, main: Window | undefined = typeof window === 'undefined' ? undefined : window): Clipboard | null {
+  try { return (popup ?? main)?.navigator?.clipboard ?? null } catch { return null }
+}
+
+/** Type text into the machine (works for any session, as key presses), and show the machine's clipboard when known.
+ *  The machine's clipboard is shown only to someone allowed to control it. */
+export function ClipboardBox({ live, canControl, remoteClip, clipboard, top, onType, onClose }: {
+  live: boolean; canControl: boolean; remoteClip: string | null; clipboard: Clipboard | null; top: number
+  onType: (t: string) => void; onClose: () => void
+}) {
   const [text, setText] = useState('')
   const [sent, setSent] = useState(false)
   return (
@@ -328,11 +338,11 @@ function ClipboardBox({ live, remoteClip, top, onType, onClose }: { live: boolea
           className="w-full rounded border bg-transparent px-2 py-1 font-mono text-[12px] outline-none" style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }} />
       </label>
       {!live && <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>Take control first: the text is typed as key presses.</p>}
-      {remoteClip && (
+      {canControl && remoteClip && (
         <div className="mt-2">
           <div className="text-[12px]" style={{ color: 'var(--text-dim)' }}>Copied on the machine</div>
           <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap rounded border px-2 py-1 font-mono text-[12px]" style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>{remoteClip}</pre>
-          <button className={`${btn} mt-1`} style={btnStyle} onClick={() => { void navigator.clipboard?.writeText(remoteClip).catch(() => {}) }}>Copy to this computer</button>
+          <button className={`${btn} mt-1`} style={btnStyle} onClick={() => { void clipboard?.writeText(remoteClip).catch(() => {}) }}>Copy to this computer</button>
         </div>
       )}
       <div className="mt-2 flex items-center gap-2">
