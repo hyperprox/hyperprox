@@ -32,5 +32,9 @@ export function realStaticGitDeps(): StaticGitDeps {
       return false
     },
     spawn: p => { void p.catch(() => {}) },
+    // Any answer over TLS with a certificate Node accepts counts: a refused port, a timeout or a bad certificate does not.
+    httpsAnswers: async origin => {
+      try { await fetch(`${origin}/users/sign_in`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(5000) }); return true } catch { return false }
+    },
   }
 }

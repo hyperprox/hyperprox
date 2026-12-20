@@ -116,6 +116,11 @@ export function realSiteDeleteDeps(): SiteDeleteDeps {
       return Object.keys(f).filter(k => f[k]).sort()
     },
     deleteVault: (category, provider) => deleteProviderCredentials(category, provider),
+    revokeGit: async (site, by) => {
+      const { StaticGit } = await import('./static-git')
+      const { realStaticGitDeps } = await import('./static-git-deps')
+      return new StaticGit(realStaticGitDeps()).revoke(site, by, 'delete')
+    },
     vaultName: itemName,
     site: getSite,
     forget: forgetSite,

@@ -711,3 +711,41 @@ test('adopted WordPress: the sign-in works with a chosen admin, and says so when
   assert.ok(ok.json().data.token)
   await forgetSite('wp1')
 })
+
+// ── A site served from GitLab: its deploy token and webhook go with it, always ──
+
+test('a git-served site: the GitLab token and webhook are a locked item, revoked first; a failed revoke keeps the record for Preview again', async () => {
+  const w = world()
+  const git = { repoPath: 'team/garden-site', projectId: 42, sshUrl: 'https://git.example.test/team/garden-site.git', branch: 'main', dir: '', webRoot: '/var/www/site',
+    keyId: null, tokenId: 301, hookId: 7, mode: 'webhook' as const, modeReason: '', releases: [] }
+  const s = recipeSite({ domain: undefined, url: undefined, published: undefined, git }); await recordSite(s)
+  let answer = { ok: false, words: 'HyperProx could not remove the deploy token from team/garden-site in GitLab. GitLab is restarting or unavailable. Try again in a minute.' }
+  const asked: string[] = []
+  w.deps.revokeGit = async (site, by) => { asked.push(`${site.id} ${by}`); return answer }
+  const b = await buildDeletePreview(s, w.deps)
+  assert.deepEqual([item(b, 'git').locked, item(b, 'git').defaultOn, item(b, 'git').detail], [true, true, 'team/garden-site'])
+  const p = new DeletePreviewStore(() => 0)
+  let held = p.take(p.put('sid', s, b).id, 'sid', s.id)
+  // Not ticked by the page: still revoked, since a token left behind still reads the repository.
+  let out = await runDelete(s, held, checkChoice(held.preview, {}), 'admin@example.com', w.deps)
+  assert.deepEqual(out.results.map(r => [r.key, r.outcome]).slice(0, 1), [['git', 'failed']])
+  assert.match(out.results[0].words, /could not remove the deploy token/)
+  assert.equal(out.recordRemoved, false); assert.ok(await getSite(s.id))
+  answer = { ok: true, words: 'Removed the deploy token and the webhook from team/garden-site in GitLab.' }
+  held = p.take(p.put('sid', s, await buildDeletePreview(s, w.deps)).id, 'sid', s.id)
+  out = await runDelete(s, held, checkChoice(held.preview, {}), 'admin@example.com', w.deps)
+  assert.deepEqual(out.results.map(r => [r.key, r.outcome]).slice(0, 1), [['git', 'removed']])
+  assert.equal(out.recordRemoved, true)
+  assert.deepEqual(asked, ['job-1 admin@example.com', 'job-1 admin@example.com'])
+  assert.ok(w.audits.some((a: any) => JSON.stringify(a).includes('"item":"git"')))
+})
+
+test('an adopted git-served site: the git item is added and the "container is never offered" note is still there', async () => {
+  const w = world()
+  const git = { repoPath: 'team/garden-site', projectId: 42, sshUrl: 'https://git.example.test/team/garden-site.git', branch: 'main', dir: '', webRoot: '/var/www/site',
+    keyId: null, tokenId: 301, hookId: 7, mode: 'webhook' as const, modeReason: '', releases: [] }
+  const s = adoptedSite({ recipeId: 'adopted-static', domain: undefined, url: undefined, git }); await recordSite(s)
+  const b = await buildDeletePreview(s, w.deps)
+  assert.ok(item(b, 'git'))
+  assert.ok(b.notes.some(n => /never offered for an adopted site/.test(n)), b.notes.join(' | '))
+})

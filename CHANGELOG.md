@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-20 — Websites linked to GitLab: safer links, plainer answers
+### Fixed
+- **Websites linked to GitLab:** a warning and a **Use https** button for unencrypted links; unlinking or deleting a site now removes its GitLab deploy key and webhook; re-check says the real reason it failed.
+  - Technical: `POST /api/sites/:id/git/unlink` and `/git/https` (admin, confirmed, audited `site.git.unlink`, `site.git.revoke`, `site.git.https`); `/git/recheck` verifies project, branch, `site-deploy check` and the hook (codes `repo_unreachable`, `key_refused`, `branch_missing`, `webhook_missing`, `container_unreachable`); site delete gets a locked `git` item revoked first; a revoke is refused (audited `host_mismatch`) when the GitLab plug-in now points at another server.
+
 ## 2026-12-18 — CrowdSec for your whole network
 ### New
 - **CrowdSec for your whole network:** one button installs CrowdSec centrally and blocks attackers at your reverse proxy, with your own addresses protected, a self-test and an automatic undo; optional router blocking.

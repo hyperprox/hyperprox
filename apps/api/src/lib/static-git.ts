@@ -44,6 +44,8 @@ export interface StaticGitDeps {
   hookArrived(siteId: string, since: number): Promise<boolean>
   /** Run the deploy a webhook asked for after the answer has gone. */
   spawn(p: Promise<unknown>): void
+  /** Whether this origin (https://host[:port]) answers over TLS with a certificate that checks out. Missing: never offered. */
+  httpsAnswers?(origin: string): Promise<boolean>
 }
 
 // ── input checks ─────────────────────────────────────────────────────────────
@@ -106,7 +108,7 @@ export function secretMatches(given: unknown, expected: string | undefined): boo
 // ── what runs in the container ───────────────────────────────────────────────
 /** /usr/local/bin/site-deploy. No ${...} here: this is a template literal. */
 export const SITE_DEPLOY_SCRIPT = String.raw`#!/bin/bash
-# site-deploy deploy|poll|rollback|hash DIR|revert|timer on|off
+# site-deploy deploy|poll|rollback|hash DIR|revert|check|url URL|timer on|off
 umask 022
 STATE=/var/lib/site; REL=$STATE/releases; SRC=$STATE/src; META=$STATE/meta
 cmd="$1"
@@ -206,6 +208,21 @@ case "$cmd" in
     switch "$REL/$prev"
     cat "$META/$prev" > "$STATE/commit" 2>/dev/null; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error"
     report ;;
+  check)
+    # Can the site's own credentials still read the branch? Used by re-check; it changes nothing.
+    export GIT_TERMINAL_PROMPT=0
+    export GIT_ASKPASS=/etc/hyperprox/git-askpass GIT_DEPLOY_USER
+    [ -f /etc/hyperprox/deploy_key ] && export GIT_SSH_COMMAND="ssh -i /etc/hyperprox/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/hyperprox/known_hosts -o BatchMode=yes -o ConnectTimeout=15"
+    out=$(timeout 40 git ls-remote --heads "$GIT_URL" "refs/heads/$GIT_BRANCH" 2>&1); rc=$?
+    if [ "$rc" -ne 0 ]; then echo "HPX_CHECK_FAIL $(printf '%s' "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"; exit 0; fi
+    if [ -n "$out" ]; then echo HPX_CHECK_OK; else echo HPX_CHECK_NOBRANCH; fi
+    exit 0 ;;
+  url)
+    # Point the site at another clone address (http to https), keeping every other setting.
+    grep -v '^GIT_URL=' /etc/hyperprox/site-git.env > /etc/hyperprox/site-git.env.new
+    printf 'GIT_URL=%q\n' "$2" >> /etc/hyperprox/site-git.env.new
+    chmod 600 /etc/hyperprox/site-git.env.new; mv -f /etc/hyperprox/site-git.env.new /etc/hyperprox/site-git.env
+    echo HPX_URL ;;
   status)
     [ -L "$WEB_ROOT" ] && report
     [ -s "$STATE/last-error" ] && echo "HPX_LASTERR $(head -c 300 "$STATE/last-error" | tr '\n' ' ')"
@@ -242,7 +259,7 @@ UNIT
       systemctl disable --now site-deploy-poll.timer >/dev/null 2>&1; rm -f /etc/systemd/system/site-deploy-poll.timer /etc/systemd/system/site-deploy-poll.service; systemctl daemon-reload
     fi
     echo HPX_TIMER "$2" ;;
-  *) echo "usage: site-deploy deploy|poll|rollback|revert|timer on|off|hash DIR"; exit 2 ;;
+  *) echo "usage: site-deploy deploy|poll|rollback|revert|check|url URL|timer on|off|hash DIR"; exit 2 ;;
 esac
 `
 
@@ -349,6 +366,30 @@ export function hookFailure(e: unknown): string {
   return `The webhook could not be set up (${glError(e).message.slice(0, 120)}).`
 }
 
+/** Plain http on either path a secret takes: the clone (the deploy token) or GitLab's push to HyperProx (the webhook secret). */
+export function plainHttpOf(cloneUrl: string, publicUrl: string | undefined): { clone: boolean; webhook: boolean } {
+  return { clone: /^http:\/\//i.test(cloneUrl), webhook: !!publicUrl && /^http:\/\//i.test(publicUrl) }
+}
+/** The same address over https. */
+export const httpsOf = (url: string) => url.replace(/^http:\/\//i, 'https://')
+
+/** What `site-deploy check` found, as the reason a person reads. null: the site's credentials read the branch. */
+export function checkFailure(output: string, g: Pick<GitSite, 'branch' | 'repoPath' | 'sshUrl'>): GitSiteRefusal | null {
+  if (/^HPX_CHECK_OK$/m.test(output)) return null
+  const host = (() => { try { return new URL(g.sshUrl).host } catch { return 'GitLab' } })()
+  if (/^HPX_CHECK_NOBRANCH$/m.test(output)) return new GitSiteRefusal(409, 'branch_missing', `The branch ${g.branch} is not in ${g.repoPath} any more, so there is nothing to publish. Push the branch again, or connect the site to another branch.`)
+  const why = output.match(/^HPX_CHECK_FAIL (.*)$/m)?.[1] ?? output.trim().split('\n').slice(-1)[0] ?? ''
+  if (/Authentication failed|Access denied|HTTP Basic|could not read (Username|Password)|terminal prompts disabled|Permission denied \(publickey|returned error: 40[13]|\b40[13]\b/i.test(why))
+    return new GitSiteRefusal(409, 'key_refused', `GitLab refused the site's deploy token for ${g.repoPath}. It was probably revoked or has expired in GitLab. Disconnect the site from GitLab and connect it again to make a new one.`)
+  if (/not found|does not appear to be a git repository|returned error: 404|\b404\b/i.test(why))
+    return new GitSiteRefusal(409, 'repo_unreachable', `The site's container reached ${host}, but there is no repository ${g.repoPath} there any more.`)
+  if (/resolve host|Failed to connect|Connection refused|timed out|No route to host|Network is unreachable|SSL|certificate|TLS/i.test(why) || !why)
+    return new GitSiteRefusal(503, 'repo_unreachable', `The site's container could not reach the repository at ${host}${why ? ` (${why.trim().slice(0, 160)})` : ''}. The site is still served; pushes will not publish until it can.`)
+  return new GitSiteRefusal(502, 'repo_unreachable', `The site's container could not read ${g.repoPath}: ${why.trim().slice(0, 200)}`)
+}
+
+const isNotFound = (e: unknown) => /HTTP 404/.test(String((e as any)?.message ?? e))
+
 export class StaticGit {
   constructor(private d: StaticGitDeps) {}
 
@@ -425,17 +466,34 @@ export class StaticGit {
     if (!first.ok) { await undo(); throw new GitSiteRefusal(502, 'first_pull_failed', first.error ?? 'The first pull failed.') }
     site.git = { repoPath: path, projectId, sshUrl, branch, dir, webRoot, keyId: null, tokenId, hookId: null, mode: 'polling', modeReason: 'Not checked yet.',
       lastCommit: first.commit, lastDeployedAt: first.at, lastError: null, releases: first.releases }
+    site.git.plainHttp = await this.plainHttp(site.git.sshUrl)
     await this.d.save(site)
-    await this.d.audit('site.git.connect', `site:${site.id}`, { by: who, project: path, branch, dir: dir || '/' })
+    await this.d.audit('site.git.connect', `site:${site.id}`, { by: who, project: path, branch, dir: dir || '/', ...(site.git.plainHttp ? { plainHttp: true } : {}) })
     await this.checkMode(site.id)
     return (await this.d.load(site.id))!
   }
 
-  /** Register (or re-test) the webhook, and set the container's timer to match what GitLab can reach. */
-  async checkMode(siteId: string): Promise<SiteRecord> {
+  /** Whether a secret travels over plain http, and the https address to offer when GitLab answers on it. Undefined: all https. */
+  private async plainHttp(cloneUrl: string): Promise<GitSite['plainHttp']> {
+    const p = plainHttpOf(cloneUrl, this.d.publicUrl())
+    if (!p.clone && !p.webhook) return undefined
+    let httpsUrl: string | null = null
+    if (p.clone && this.d.httpsAnswers) {
+      const origin = (() => { try { return new URL(httpsOf(cloneUrl)).origin } catch { return '' } })()
+      if (origin && await this.d.httpsAnswers(origin).catch(() => false)) httpsUrl = origin
+    }
+    return { ...p, httpsUrl }
+  }
+
+  /**
+   * Re-check (verify): the project, the branch, the site's own deploy token (from the container, the way a pull reads it)
+   * and the webhook, each refused with its real reason. Then, as always, the webhook is re-tested and the timer set to match.
+   */
+  async checkMode(siteId: string, verify = false): Promise<SiteRecord> {
     const site = await this.site(siteId, true)
     const g = site.git!
     const c = await this.conn()
+    if (verify) await this.verifyLink(site, c)
     const base = this.d.publicUrl()
     let mode: GitSite['mode'] = 'polling', reason = '', hint: string | undefined
     if (!base) reason = 'HyperProx has no public address saved, so GitLab has nowhere to send a push.'
@@ -455,6 +513,7 @@ export class StaticGit {
     }
     g.mode = mode; g.modeReason = mode === 'webhook' ? 'GitLab tells HyperProx on every push.' : hint ? reason : `${reason} Checking every 5 minutes instead.`
     g.modeHint = hint
+    g.plainHttp = await this.plainHttp(g.sshUrl)
     // Reinstall the container's deploy script first, so a site connected by an older release gets the current timer and service units.
     const t = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}`).catch(e => ({ code: 1, output: String(e?.message ?? e) }))
     const timerFailed = t.code !== 0
@@ -465,6 +524,124 @@ export class StaticGit {
       const why = (t.output.split('\n').find(l => l.startsWith('HPX_ERROR '))?.slice(10) ?? t.output.trim().split('\n').slice(-1)[0] ?? '').slice(0, 200)
       throw new GitSiteRefusal(502, 'timer_failed', `Pushes will not publish yet: the container's automatic check is not running${why ? ` (${why})` : ''}. The site is still served. Use re-check to repair it.`)
     }
+    return site
+  }
+
+  /** The checks behind re-check, in the order a fault would show: GitLab, the project, the branch, the site's token, the webhook. */
+  private async verifyLink(site: SiteRecord, c: GitlabClient): Promise<void> {
+    const g = site.git!
+    const host = (() => { try { return new URL(g.sshUrl).host } catch { return 'GitLab' } })()
+    await c.get(`/api/v4/projects/${g.projectId}`).catch(e => {
+      const m = String(e?.message ?? e)
+      if (isNotFound(e)) throw new GitSiteRefusal(404, 'repo_unreachable', `GitLab has no project ${g.repoPath} any more, or the saved GitLab token can no longer see it.`)
+      if (unavailable(e, m)) throw new GitSiteRefusal(503, 'repo_unreachable', `GitLab at ${host} could not be reached, so nothing was checked. The site is still served. Try again when GitLab is up.`)
+      throw glError(e)
+    })
+    await c.get(`/api/v4/projects/${g.projectId}/repository/branches/${encodeURIComponent(g.branch)}`).catch(e => {
+      if (isNotFound(e)) throw new GitSiteRefusal(409, 'branch_missing', `The branch ${g.branch} is not in ${g.repoPath} any more, so there is nothing to publish. Push the branch again, or connect the site to another branch.`)
+      throw glError(e)
+    })
+    // The site's own token, read the way a pull reads it. The script is reinstalled first, so an older container has `check`.
+    const r = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy check`).catch(e => ({ code: null, output: `HPX_UNREACHABLE ${String(e?.message ?? e)}` }))
+    if (r.output.startsWith('HPX_UNREACHABLE') || (r.code !== 0 && !/^HPX_CHECK_/m.test(r.output)))
+      throw new GitSiteRefusal(502, 'container_unreachable', `The site's container could not be reached to test its access to GitLab: ${r.output.replace(/^HPX_UNREACHABLE /, '').trim().split('\n').slice(-1)[0].slice(0, 160)}`)
+    const bad = checkFailure(r.output, g)
+    if (bad) throw bad
+    // A webhook HyperProx added and someone removed in GitLab: add it again (below); say so plainly when that fails.
+    if (g.hookId) {
+      const gone = await c.get(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}`).then(() => false, e => { if (isNotFound(e)) return true; throw glError(e) })
+      if (gone) {
+        const was = g.hookId
+        g.hookId = null; await this.d.save(site)
+        const base = this.d.publicUrl()
+        if (base) {
+          const v = await this.d.vaultGet(site.id)
+          try {
+            const h = await c.post(`/api/v4/projects/${g.projectId}/hooks`, { url: `${base}/api/sites/${encodeURIComponent(site.id)}/git/hook`, token: v.webhook_secret, push_events: true, push_events_branch_filter: g.branch, enable_ssl_verification: true })
+            g.hookId = Number(h?.id) || null; await this.d.save(site)
+            await this.d.audit('site.git.hook.readded', `site:${site.id}`, { project: g.repoPath, was, now: g.hookId })
+          } catch (e) {
+            throw new GitSiteRefusal(409, 'webhook_missing', `The webhook HyperProx added to ${g.repoPath} was removed in GitLab, and adding it again failed: ${hookFailure(e)} Pushes are picked up every 5 minutes until it is back.`)
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Revoke what HyperProx made in GitLab for this site: the deploy token (or older SSH key) and the webhook. Each is read
+   * back by its delete: 404 is already gone. Whatever is gone is forgotten at once, so a retry only does what is left.
+   */
+  async revoke(site: SiteRecord, who: string, why: 'unlink' | 'delete'): Promise<{ ok: boolean; removed: string[]; failed: string[]; words: string }> {
+    const g = site.git
+    if (!g) return { ok: true, removed: [], failed: [], words: 'Nothing was linked to GitLab.' }
+    const items: Array<{ label: string; field: 'keyId' | 'tokenId' | 'hookId'; path: string }> = []
+    if (g.keyId) items.push({ label: 'the deploy key', field: 'keyId', path: `deploy_keys/${g.keyId}` })
+    if (g.tokenId) items.push({ label: 'the deploy token', field: 'tokenId', path: `deploy_tokens/${g.tokenId}` })
+    if (g.hookId) items.push({ label: 'the webhook', field: 'hookId', path: `hooks/${g.hookId}` })
+    const removed: string[] = [], failed: string[] = [], reasons: string[] = []
+    const conn = items.length ? await this.d.gitlab().catch(() => null) : null
+    // Only ever revoke on the GitLab the site was linked to: a plug-in since pointed at another server could hold a project
+    // with the same number, and deleting its token or hook there would break someone else's work.
+    if (conn) {
+      const hostOf = (u: string | undefined) => { try { return u ? new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).host.toLowerCase() : '' } catch { return '' } }
+      const now = hostOf((() => { try { return this.cloneAddress(conn, g.repoPath) } catch { return conn.url } })()), linked = hostOf(g.sshUrl)
+      if (!now || !linked || now !== linked) {
+        const words = `HyperProx did not revoke anything: this site was linked to GitLab at ${linked || 'an unknown address'}, but the GitLab plug-in now points at ${now || 'no saved address'}. Point the plug-in back at ${linked || 'the GitLab the site came from'}, then use Retry.`
+        g.revokeFailed = words
+        if (await this.d.load(site.id)) await this.d.save(site)
+        await this.d.audit('site.git.revoke', `site:${site.id}`, { by: who, why, project: g.repoPath, ok: false, removed: [], failed: items.map(i => i.label), error: 'host_mismatch', linked, now })
+        return { ok: false, removed: [], failed: items.map(i => i.label), words }
+      }
+    }
+    for (const it of items) {
+      if (!conn) { failed.push(it.label); continue }
+      try { await conn.client.del(`/api/v4/projects/${g.projectId}/${it.path}`); removed.push(it.label); g[it.field] = null }
+      catch (e) {
+        if (isNotFound(e)) { removed.push(`${it.label} (already gone)`); g[it.field] = null; continue }
+        failed.push(it.label); reasons.push(glError(e).message)
+      }
+    }
+    if (!conn && items.length) reasons.push('GitLab is not connected in the GitLab plug-in\'s settings, so HyperProx cannot reach it.')
+    g.revokeFailed = failed.length ? `HyperProx could not remove ${failed.join(' and ')} from ${g.repoPath} in GitLab. ${[...new Set(reasons)].join(' ')}`.trim() : null
+    if (await this.d.load(site.id)) await this.d.save(site)
+    // Deleting the site: its GitLab secrets in the vault go once nothing in GitLab can use them.
+    if (why === 'delete' && !failed.length) await this.d.vaultClear(site.id).catch(() => {})
+    await this.d.audit('site.git.revoke', `site:${site.id}`, { by: who, why, project: g.repoPath, ok: !failed.length, removed, failed, ...(reasons.length ? { error: reasons.join(' ').slice(0, 300) } : {}) })
+    return { ok: !failed.length, removed, failed, words: failed.length ? g.revokeFailed! : removed.length ? `Removed ${removed.join(' and ')} from ${g.repoPath} in GitLab.` : 'Nothing was left in GitLab to remove.' }
+  }
+
+  /** Stop serving from GitLab. Refused, with the site left linked, while anything HyperProx made there cannot be revoked. */
+  async disconnect(siteId: string, who: string): Promise<SiteRecord> {
+    const site = await this.site(siteId, true)
+    const r = await this.unlink(site, true, who)
+    if (!r.ok) {
+      await this.d.audit('site.git.unlink', `site:${site.id}`, { by: who, ok: false, failed: r.failed })
+      throw new GitSiteRefusal(502, 'revoke_failed', `${r.words} The site is still linked, so nothing is left behind unnoticed. Use Retry when GitLab is reachable.`)
+    }
+    await this.d.audit('site.git.unlink', `site:${site.id}`, { by: who, ok: true, removed: r.removed })
+    return (await this.d.load(site.id)) ?? site
+  }
+
+  /** Clone over https instead of plain http, when GitLab answers on it. The site's token is tested on the new address first. */
+  async useHttps(siteId: string, who: string): Promise<SiteRecord> {
+    const site = await this.site(siteId, true)
+    const g = site.git!
+    if (!/^http:\/\//i.test(g.sshUrl)) throw new GitSiteRefusal(409, 'already_https', 'This site already pulls from GitLab over https.')
+    const to = httpsOf(g.sshUrl)
+    const origin = new URL(to).origin
+    if (!this.d.httpsAnswers || !(await this.d.httpsAnswers(origin).catch(() => false))) throw new GitSiteRefusal(409, 'no_https', `GitLab does not answer on ${origin} with a valid certificate, so the site stays on http.`)
+    const r = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy url ${shq(to)}\n/usr/local/bin/site-deploy check`).catch(e => ({ code: 1, output: String(e?.message ?? e) }))
+    const bad = r.code === 0 ? checkFailure(r.output, { ...g, sshUrl: to }) : new GitSiteRefusal(502, 'container_unreachable', `The site's container could not be changed: ${r.output.trim().split('\n').slice(-1)[0]?.slice(0, 160) ?? ''}`)
+    if (bad) {
+      await this.d.run(site, `/usr/local/bin/site-deploy url ${shq(g.sshUrl)}`).catch(() => {})
+      await this.d.audit('site.git.https', `site:${site.id}`, { by: who, ok: false, error: bad.message.slice(0, 200) })
+      throw new GitSiteRefusal(bad.status, bad.code, `${bad.message} The site stays on http.`)
+    }
+    g.sshUrl = to
+    g.plainHttp = await this.plainHttp(to)
+    await this.d.save(site)
+    await this.d.audit('site.git.https', `site:${site.id}`, { by: who, ok: true, to: origin })
     return site
   }
 
@@ -517,17 +694,19 @@ export class StaticGit {
     return { status: 202, body: { success: true, accepted: true } }
   }
 
-  /** Stop serving from git: the key and hook are removed from GitLab, the secrets from the vault, the old folder put back if it exists. */
-  private async unlink(site: SiteRecord, restore: boolean): Promise<void> {
-    const g = site.git!
-    const c = await this.d.gitlab().catch(() => null)
-    if (c && g.keyId) await c.client.del(`/api/v4/projects/${g.projectId}/deploy_keys/${g.keyId}`).catch(() => {})
-    if (c && g.tokenId) await c.client.del(`/api/v4/projects/${g.projectId}/deploy_tokens/${g.tokenId}`).catch(() => {})
-    if (c && g.hookId) await c.client.del(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}`).catch(() => {})
-    if (restore) await this.d.run(site, `/usr/local/bin/site-deploy revert`)
+  /**
+   * Stop serving from git: the key or token and the hook are revoked in GitLab first. Only when that worked are the
+   * secrets cleared from the vault, the old folder put back and the link forgotten; otherwise the site stays linked and
+   * says what is left (revokeFailed), so nothing is orphaned without a word.
+   */
+  private async unlink(site: SiteRecord, restore: boolean, who: string): Promise<{ ok: boolean; removed: string[]; failed: string[]; words: string }> {
+    const r = await this.revoke(site, who, 'unlink')
+    if (!r.ok) return r
+    if (restore) await this.d.run(site, `/usr/local/bin/site-deploy revert`).catch(() => null)
     await this.d.vaultClear(site.id).catch(() => {})
     delete site.git
     await this.d.save(site)
+    return r
   }
 
   /** Move a site's current folder into a new private GitLab project and serve it from there, proving the served files are identical. */
@@ -587,8 +766,9 @@ echo HPX_PUSHED`)
     const after = source ? String(Number(post.output.match(/HPX_PAGES (\d+)/)?.[1] ?? -1)) : post.output.trim().match(/[0-9a-f]{64}$/)?.[0]
     const same = source ? post.code === 0 && Number(after) === pagesBefore && pagesBefore > 0 : post.code === 0 && after === before
     if (!same) {
-      await this.unlink(connected, true)
-      await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: false, reverted: true, before: source ? pagesBefore : before, after: after ?? null })
+      const un = await this.unlink(connected, true, who)
+      await this.d.audit('site.git.adopt', `site:${site.id}`, { by: who, ok: false, reverted: un.ok, before: source ? pagesBefore : before, after: after ?? null })
+      if (!un.ok) throw new GitSiteRefusal(409, 'hash_mismatch', `The files served from GitLab did not match the old site, and undoing the link failed: ${un.words} The site is still linked to GitLab; use Retry on its card.`)
       throw new GitSiteRefusal(409, 'hash_mismatch', source
         ? 'The site built from GitLab did not have the same pages as the old one, so the old site is back and unchanged. The new GitLab project was left in place.'
         : 'The files served from GitLab were not identical to the old folder, so the old folder is back and the site is unchanged. The new GitLab project was left in place.')

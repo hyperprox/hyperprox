@@ -182,6 +182,13 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     : (e?.name === 'VaultLockedError' ? reply.status(503).send({ success: false, code: 'vault_locked', error: 'The vault is locked.' })
       : sendFailure(reply.request, reply, e, 'The site could not be updated from GitLab. The details are in the log.', { status: 502 }))
   const who = (q: FastifyRequest) => auditBy(d.whoami()).by ?? 'unknown'
+  /** The git actions are a signed-in admin's; each refusal names the action, not "delete" (the guard above is for deleting). */
+  const gitGuard = (q: FastifyRequest, reply: FastifyReply, what: string): boolean => {
+    if (q.apiToken) { void reply.status(403).send({ success: false, code: 'token_forbidden', error: `An API token cannot ${what}. An admin has to do it, signed in.` }); return false }
+    if (!q.session) { void reply.status(403).send({ success: false, code: 'not_signed_in', error: `Sign in as an admin to ${what}.` }); return false }
+    if (!hasRole(roleOf(q), 'admin')) { void reply.status(403).send({ success: false, code: 'forbidden', error: `Only an admin can ${what}. You are signed in as ${roleOf(q) === 'operator' ? 'an operator' : `a ${roleOf(q)}`}.` }); return false }
+    return true
+  }
 
   return async (fastify) => {
     // POST /:id/git/hook — GitLab's push webhook. No session: it carries the site's secret, checked in constant time.
@@ -195,39 +202,49 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
 
     // GET /git/projects?q= — GitLab projects the saved token can see, for the wizard's list
     fastify.get<{ Querystring: { q?: string } }>('/git/projects', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
+      if (!gitGuard(q, reply, 'list GitLab projects')) return
       try { return reply.send({ success: true, data: { projects: await (await staticGit()).projects(String(q.query.q ?? '')) } }) } catch (e) { return gitFail(reply, e) }
     })
 
     // POST /:id/git/connect | deploy | rollback | recheck | adopt — admin, a person's decision (tokens refused)
     fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/connect', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
+      if (!gitGuard(q, reply, 'connect a site to GitLab')) return
       try { return reply.send({ success: true, data: view(await (await staticGit()).connect(q.params.id, q.body ?? {}, who(q))) }) } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string } }>('/:id/git/deploy', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
+      if (!gitGuard(q, reply, 'deploy a site from GitLab')) return
       try {
         const g = await staticGit(), r = await g.deploy(q.params.id, 'manual', who(q))
         return reply.status(r.ok ? 200 : 502).send({ success: r.ok, data: { commit: r.commit ?? null, unchanged: r.unchanged ?? false }, ...(r.ok ? {} : { error: r.error }) })
       } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string } }>('/:id/git/rollback', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
+      if (!gitGuard(q, reply, 'roll a site back')) return
       try {
         const r = await (await staticGit()).rollback(q.params.id, who(q))
         return reply.status(r.ok ? 200 : 409).send({ success: r.ok, data: { commit: r.commit ?? null }, ...(r.ok ? {} : { error: r.error }) })
       } catch (e) { return gitFail(reply, e) }
     })
     fastify.get<{ Params: { id: string } }>('/:id/git', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
+      if (!gitGuard(q, reply, "read a site's GitLab link")) return
       try { reply.header('Cache-Control', 'no-store'); return reply.send({ success: true, data: view(await (await staticGit()).refresh(q.params.id)) }) } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string } }>('/:id/git/recheck', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
-      try { return reply.send({ success: true, data: view(await (await staticGit()).checkMode(q.params.id)) }) } catch (e) { return gitFail(reply, e) }
+      if (!gitGuard(q, reply, "re-check a site's GitLab link")) return
+      try { return reply.send({ success: true, data: view(await (await staticGit()).checkMode(q.params.id, true)) }) } catch (e) { return gitFail(reply, e) }
+    })
+    // POST /:id/git/unlink — revoke the deploy token and webhook in GitLab, then stop serving from it (refused, still linked, if revoking fails)
+    fastify.post<{ Params: { id: string } }>('/:id/git/unlink', async (q, reply) => {
+      if (!gitGuard(q, reply, 'disconnect a site from GitLab')) return
+      try { return reply.send({ success: true, data: view(await (await staticGit()).disconnect(q.params.id, who(q))) }) } catch (e) { return gitFail(reply, e) }
+    })
+    // POST /:id/git/https — pull over https instead of plain http, when GitLab answers there
+    fastify.post<{ Params: { id: string } }>('/:id/git/https', async (q, reply) => {
+      if (!gitGuard(q, reply, 'switch a site to https')) return
+      try { return reply.send({ success: true, data: view(await (await staticGit()).useHttps(q.params.id, who(q))) }) } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/adopt', async (q, reply) => {
-      if (!deleteGuard(q, reply)) return
+      if (!gitGuard(q, reply, 'move a site into GitLab')) return
       try {
         const r = await (await staticGit()).adopt(q.params.id, q.body ?? {}, who(q))
         return reply.send({ success: true, data: { site: view(r.site), hash: r.hash, project: r.projectPath } })
