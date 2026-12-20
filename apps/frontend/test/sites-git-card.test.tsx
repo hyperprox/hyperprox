@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { GitMessage, GitPicker } from '../components/sites/GitSource'
+import { GitMessage, GitPicker, GitCard, PlainHttpWarning } from '../components/sites/GitSource'
 
 const src = readFileSync(new URL('../components/sites/GitSource.tsx', import.meta.url), 'utf8')
 const card = readFileSync(new URL('../components/sites/SiteUpdatesCard.tsx', import.meta.url), 'utf8')
@@ -37,4 +37,25 @@ test('the updates card says "Operating-system packages are on the Updates page" 
 test('polling because GitLab blocks local webhooks is neutral: no warn tone, the admin hint folded behind "Want instant updates?"', () => {
   assert.match(src, /info\.mode === 'webhook' \? 'good' : info\.modeHint \? 'accent' : 'warn'/)
   assert.match(src, /\{info\.modeHint && <details[^>]*><summary[^>]*>Want instant updates\?<\/summary>/)
+})
+
+test('plain http: the warning names what travels unencrypted, and offers https only when GitLab answers there', () => {
+  const offered = renderToStaticMarkup(<PlainHttpWarning p={{ clone: true, webhook: false, httpsUrl: 'https://git.example.test' }} busy={false} onHttps={() => {}} />)
+  assert.match(offered, /role="alert"/); assert.match(offered, /deploy token crosses the network unencrypted/)
+  assert.match(offered, /GitLab also answers on <span class="font-mono">https:\/\/git\.example\.test<\/span>/); assert.match(offered, />Use https<\/button>/)
+  assert.doesNotMatch(offered, /webhook secret/)
+  const none = renderToStaticMarkup(<PlainHttpWarning p={{ clone: true, webhook: true, httpsUrl: null }} busy={false} onHttps={() => {}} />)
+  assert.doesNotMatch(none, /Use https/); assert.match(none, /did not answer on https/); assert.match(none, /webhook secret is unencrypted/)
+})
+
+const info = { repoPath: 'team/garden-site', branch: 'main', dir: '', webRoot: '/var/www/site', mode: 'webhook' as const, modeReason: 'GitLab tells HyperProx on every push.', releases: [] }
+test('the card: Re-check and Disconnect for a linked site; a failed revoke shows what is still in GitLab with a Retry', () => {
+  const linked = renderToStaticMarkup(<GitCard siteId="s1" siteName="Garden" git={info} adoptable onChange={() => {}} />)
+  assert.match(linked, />Re-check<\/button>/); assert.match(linked, />Disconnect from GitLab<\/button>/)
+  assert.doesNotMatch(linked, /Plain http warning/)
+  const stuck = renderToStaticMarkup(<GitCard siteId="s1" siteName="Garden" git={{ ...info, revokeFailed: 'HyperProx could not remove the deploy token from team/garden-site in GitLab.' }} adoptable onChange={() => {}} />)
+  assert.match(stuck, /aria-label="Not removed from GitLab"/); assert.match(stuck, /Still in GitLab: HyperProx could not remove the deploy token/)
+  assert.match(stuck, />Retry<\/button>/); assert.doesNotMatch(stuck, />Disconnect from GitLab</)
+  const http = renderToStaticMarkup(<GitCard siteId="s1" siteName="Garden" git={{ ...info, plainHttp: { clone: true, webhook: false, httpsUrl: null } }} adoptable onChange={() => {}} />)
+  assert.match(http, /aria-label="Plain http warning"/)
 })

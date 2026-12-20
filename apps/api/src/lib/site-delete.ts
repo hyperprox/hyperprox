@@ -35,7 +35,7 @@ import { auditBy } from './http/request-actor'
 
 export const DELETE_PREVIEW_TTL_MS = 10 * 60_000
 
-export type ItemKind = 'record' | 'dns' | 'proxy' | 'cert' | 'container' | 'backups' | 'vault'
+export type ItemKind = 'record' | 'dns' | 'proxy' | 'cert' | 'container' | 'backups' | 'vault' | 'git'
 export type ItemState = 'present' | 'gone' | 'unknown' | 'mismatch'
 
 export interface DeleteItem {
@@ -71,6 +71,7 @@ type Target =
   | { kind: 'container'; node: string; vmid: number; hostname: string }
   | { kind: 'backups'; vmid: number; jobs: string[] }
   | { kind: 'vault'; category: string; provider: string }
+  | { kind: 'git' }
 
 export interface DeletePreview {
   id: string
@@ -123,6 +124,8 @@ export interface SiteDeleteDeps {
   /** The item's key names (never values); [] when it is empty or missing. Throws while the vault is locked. */
   vaultKeys(category: string, provider: string): Promise<string[]>
   deleteVault(category: string, provider: string): Promise<void>
+  /** Revoke the deploy token (or key) and webhook HyperProx made in GitLab for a git-served site; read back by each delete. */
+  revokeGit?(site: SiteRecord, by: string): Promise<{ ok: boolean; words: string }>
   /** The vault's display name for an item. */
   vaultName(category: string, provider: string): string
   site(id: string): Promise<SiteRecord | undefined>
@@ -167,6 +170,12 @@ export async function buildDeletePreview(site: SiteRecord, d: SiteDeleteDeps): P
 
   if (!adopted) await containerItems(site, d, items, targets)
   if (!adopted && site.vault) await vaultItem(site, site.vault, d, items, targets)
+  // What HyperProx added to a GitLab project goes with the site, always: a deploy token left behind still reads the repository.
+  if (site.git && (site.git.keyId || site.git.tokenId || site.git.hookId)) {
+    items.push({ key: 'git', kind: 'git', label: 'Its GitLab deploy token and webhook', detail: site.git.repoPath, state: 'present', offered: true, locked: true, defaultOn: true, owned: true,
+      notes: ['HyperProx added these to the GitLab project for this site, so they are revoked with it. If GitLab cannot be reached, the site record is kept and Preview again retries.'] })
+    targets.set('git', { kind: 'git' })
+  }
   else notes.push(`The container (CT ${site.vmid}) is never offered for an adopted site: HyperProx did not make it.`)
   return { items, targets, notes }
 }
@@ -375,6 +384,7 @@ export class DeletePreviewStore {
 export function checkChoice(p: DeletePreview, raw: { items?: unknown; confirm?: unknown }): Set<string> {
   const keys = new Set(Array.isArray(raw.items) ? raw.items.filter((k): k is string => typeof k === 'string') : [])
   keys.add('record')
+  if (p.items.some(i => i.key === 'git')) keys.add('git')
   const confirm = (raw.confirm && typeof raw.confirm === 'object' ? raw.confirm : {}) as Record<string, unknown>
   for (const k of keys) {
     const it = p.items.find(i => i.key === k)
@@ -388,7 +398,7 @@ export function checkChoice(p: DeletePreview, raw: { items?: unknown; confirm?: 
   return keys
 }
 
-const ORDER: ItemKind[] = ['proxy', 'cert', 'dns', 'container', 'backups', 'vault', 'record']
+const ORDER: ItemKind[] = ['git', 'proxy', 'cert', 'dns', 'container', 'backups', 'vault', 'record']
 const running = new Set<string>()
 
 /**
@@ -495,6 +505,12 @@ async function doItem(site: SiteRecord, it: DeleteItem, t: Target, by: string, d
       await d.deleteVault(t.category, t.provider)
       const left = await d.vaultKeys(t.category, t.provider)
       return left.length ? r('failed', `The vault item still holds ${left.join(', ')} after the delete.`) : r('removed', `Removed the vault item ${d.vaultName(t.category, t.provider)} (${before.join(', ')}; read back).`)
+    }
+    case 'git': {
+      if (!d.revokeGit) return r('failed', 'HyperProx cannot reach its GitLab connection here, so the deploy token and webhook were kept.')
+      const cur = (await d.site(site.id)) ?? site
+      const out = await d.revokeGit(cur, by)
+      return r(out.ok ? 'removed' : 'failed', out.words)
     }
     case 'record': {
       if (!(await d.site(site.id))) return r('already-gone', 'The site record is already gone.')

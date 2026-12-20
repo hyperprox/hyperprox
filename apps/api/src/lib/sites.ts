@@ -445,6 +445,11 @@ export interface GitSite {
   modeHint?: string
   lastCommit?: string; lastDeployedAt?: number; lastHookAt?: number; lastError?: string | null
   releases: Array<{ id: string; commit: string }>
+  /** Set when a secret travels over plain http: the clone (the deploy token) or GitLab's push to HyperProx (the webhook
+   *  secret). httpsUrl: GitLab's https address, when it answered there with a valid certificate. */
+  plainHttp?: { clone: boolean; webhook: boolean; httpsUrl: string | null }
+  /** What HyperProx made in GitLab and could not revoke on the last unlink or delete, in words; cleared once it is gone. */
+  revokeFailed?: string | null
 }
 
 export interface SiteRecord {

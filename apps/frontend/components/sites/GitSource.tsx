@@ -14,6 +14,27 @@ export interface GitSel { project: GitProject | null; branch: string; dir: strin
 export interface GitInfo {
   repoPath: string; branch: string; dir: string; webRoot: string; mode: 'webhook' | 'polling'; modeReason: string; modeHint?: string
   lastCommit?: string; lastDeployedAt?: number; lastError?: string | null; releases: Array<{ id: string; commit: string }>
+  /** A secret travels over plain http: the clone (deploy token) or GitLab's push to HyperProx (webhook secret). */
+  plainHttp?: { clone: boolean; webhook: boolean; httpsUrl: string | null }
+  /** What HyperProx could not revoke in GitLab on the last disconnect. */
+  revokeFailed?: string | null
+}
+
+/** Plain http on the clone or the webhook: what travels unencrypted, and the way out. */
+export function PlainHttpWarning({ p, busy, onHttps }: { p: NonNullable<GitInfo['plainHttp']>; busy: boolean; onHttps: () => void }) {
+  return (
+    <div role="alert" aria-label="Plain http warning" style={{ fontSize: 13, border: '1px solid var(--warn)', borderRadius: 6, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <b style={{ color: 'var(--warn)' }}>Not encrypted: plain http</b>
+      {p.clone && <span>This site pulls from GitLab over plain http, so its deploy token crosses the network unencrypted. Anyone who can see the traffic can copy it and read the repository.</span>}
+      {p.webhook && <span>GitLab sends pushes to HyperProx over plain http, so the webhook secret is unencrypted on the way. Set an https public address in Settings, then re-check.</span>}
+      {p.clone && (p.httpsUrl
+        ? <span className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
+            <span>GitLab also answers on <span className="font-mono">{p.httpsUrl}</span>.</span>
+            <button type="button" className={`${styles.btn} ${styles.btnPri}`} disabled={busy} onClick={onHttps}>{busy ? 'Switching…' : 'Use https'}</button>
+          </span>
+        : <span>GitLab did not answer on https with a valid certificate, so there is nothing to switch to yet. Put GitLab behind https, change its address in the GitLab plug-in, then re-check.</span>)}
+    </div>
+  )
 }
 export const emptyGitSel: GitSel = { project: null, branch: 'main', dir: '' }
 
@@ -79,6 +100,7 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
   const [info, setInfo] = useState<GitInfo | null>(git)
   const [busy, setBusy] = useState('')
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
+  const [failedPath, setFailedPath] = useState('')
   const [open, setOpen] = useState<'' | 'connect' | 'adopt'>('')
   const [sel, setSel] = useState<GitSel>(emptyGitSel)
   const [name, setName] = useState(siteName), [webRoot, setWebRoot] = useState('/var/www/site')
@@ -93,8 +115,12 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
     setBusy(key); setMsg(null)
     const r = await apiJson<any>(`${base}/${path}`, 'POST', body)
     setBusy('')
-    if (!r.ok) { setMsg({ text: r.error ?? 'That did not work.', ok: false }); onChange(); return false }
-    setMsg({ text: ok ?? 'Done.', ok: true }); setOpen(''); onChange(); return true
+    if (!r.ok) { setFailedPath(path); setMsg({ text: r.error ?? 'That did not work.', ok: false }); onChange(); return false }
+    setFailedPath(''); setMsg({ text: ok ?? 'Done.', ok: true }); setOpen('')
+    // The answer is the site as it is now (unlink: no longer linked); show it without waiting for the list to reload.
+    if (path === 'unlink') setInfo(null)
+    else if (r.body?.data?.git !== undefined) setInfo(r.body.data.git)
+    onChange(); return true
   }, [base, onChange])
 
   if (!info) {
@@ -135,13 +161,20 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
       <span style={muted}>{info.modeReason}</span>
       {info.modeHint && <details style={muted}><summary style={{ cursor: 'pointer' }}>Want instant updates?</summary><span>{info.modeHint}</span></details>}
       <span style={{ fontSize: 13 }}>Deployed <span className="font-mono">{info.lastCommit?.slice(0, 8) ?? '—'}</span> · {ago(info.lastDeployedAt)} · {info.releases.length} release{info.releases.length === 1 ? '' : 's'} kept</span>
+      {info.plainHttp && (info.plainHttp.clone || info.plainHttp.webhook) && <PlainHttpWarning p={info.plainHttp} busy={busy === 'h'} onHttps={() => void act('h', 'https', undefined, 'Switched: the site now pulls from GitLab over https.')} />}
+      {info.revokeFailed && <div role="alert" aria-label="Not removed from GitLab" style={{ fontSize: 13, color: 'var(--crit-soft)', border: '1px solid var(--crit)', borderRadius: 6, padding: '6px 8px', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+        <span style={{ flex: '1 1 240px' }}>Still in GitLab: {info.revokeFailed}</span>
+        <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('u', 'unlink', undefined, 'Disconnected. The deploy token and webhook were removed from GitLab.')}>{busy === 'u' ? 'Retrying…' : 'Retry'}</button>
+      </div>}
       {info.lastError && <div role="alert" style={{ fontSize: 13, color: 'var(--crit-soft)', border: '1px solid var(--crit)', borderRadius: 6, padding: '6px 8px' }}>Last pull failed: {info.lastError}</div>}
       <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
         <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('d', 'deploy', undefined, 'Deployed.')}>{busy === 'd' ? 'Deploying…' : 'Deploy now'}</button>
         <button type="button" className={styles.btn} disabled={!!busy || info.releases.length < 2} onClick={() => void act('r', 'rollback', undefined, 'Rolled back to the previous release.')}>{busy === 'r' ? 'Rolling back…' : 'Roll back to previous'}</button>
-        {info.mode === 'polling' && <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('k', 'recheck', undefined, 'Checked the webhook again.')}>{busy === 'k' ? 'Checking…' : 'Check webhook'}</button>}
+        <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('k', 'recheck', undefined, info.mode === 'webhook' ? 'Checked: the project, the branch, the site\'s token and the webhook all work.' : 'Checked: the project, the branch and the site\'s token work. The webhook was tested again.')}>{busy === 'k' ? 'Checking…' : info.mode === 'polling' ? 'Re-check (and webhook)' : 'Re-check'}</button>
+        {!info.revokeFailed && <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('u', 'unlink', undefined, 'Disconnected. The deploy token and webhook were removed from GitLab.')}>{busy === 'u' ? 'Disconnecting…' : 'Disconnect from GitLab'}</button>}
       </div>
       {msg && <GitMessage msg={msg} />}
+      {msg && !msg.ok && failedPath === 'unlink' && !info.revokeFailed && <button type="button" className={styles.btn} style={{ alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => void act('u', 'unlink', undefined, 'Disconnected. The deploy token and webhook were removed from GitLab.')}>Retry</button>}
     </div>
   )
 }

@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased — Websites from GitLab: safer links, plainer answers
+### Fixed
+- **Websites served from GitLab warn about plain http and clean up after themselves.** A site linked over plain http now says that its access token and webhook secret travel unencrypted, and offers **Use https** when GitLab answers there. **Disconnect from GitLab** and deleting the site revoke the access token and webhook HyperProx added; if GitLab cannot be reached, the site stays linked and says what is left, with a **Retry**. **Re-check** now says the real reason when something is wrong: GitLab unreachable, the access token refused, the branch missing, the webhook removed, or that only an admin can do it.
+  - Technical: `POST /api/sites/:id/git/unlink` and `/git/https` (admin, confirmed, audited `site.git.unlink`, `site.git.revoke`, `site.git.https`); `/git/recheck` verifies project, branch, `site-deploy check` and the hook (codes `repo_unreachable`, `key_refused`, `branch_missing`, `webhook_missing`, `container_unreachable`); site delete gets a locked `git` item revoked first.
+
 ## 2026-12-18 — CrowdSec for your whole network
 ### New
 - **CrowdSec for your whole network:** one button installs CrowdSec centrally and blocks attackers at your reverse proxy, with your own addresses protected, a self-test and an automatic undo; optional router blocking.
