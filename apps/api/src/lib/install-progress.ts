@@ -43,7 +43,13 @@ const DLSTATUS = /^dlstatus:[^:]*:[0-9.]+:Retrieving file (\d+) of (\d+)/
 const PMSTATUS = /^pmstatus:([^:]+):[0-9.]+:(Unpacking|Installing|Preparing to configure|Setting up|Configuring|Removing|Installed|Configured)\b/
 const LIST_REFRESH = /^(Hit|Get|Ign|Err):\d+ |^Fetched |^Reading package lists|^Building dependency tree|^Reading state information/
 
-interface AptRun { packages: number; removals: number; got: Set<string>; unpacked: Set<string>; setUp: Set<string>; removed: Set<string>; last: string }
+/** Counts, never lists: hostile output cannot make them large (each is capped at COUNT_CAP). */
+interface AptRun { packages: number; removals: number; got: number; unpacked: number; setUp: number; removed: number; last: string }
+/** No apt run is this big; a count past it is output that is not apt's, and is not believed. */
+export const COUNT_CAP = 10_000
+/** The longest unfinished line kept between chunks (a line with no end is cut, not stored whole). */
+export const MAX_PARTIAL = 4 * MAX_LINE
+const inc = (n: number, cap: number) => Math.min(n + 1, cap)
 
 const clip = (s: string, n: number) => s.length > n ? `${s.slice(0, n - 1)}…` : s
 const bare = (pkg: string) => pkg.replace(/:[a-z0-9]+$/, '')
@@ -59,11 +65,12 @@ export class ProgressTracker {
   private lastLine = ''
 
   feed(chunk: string): void {
-    const text = (this.partial + chunk).replace(ANSI, '')
-    // A carriage return ends a line too: curl and wget redraw one line with it.
-    const lines = text.split(/\r\n|\n|\r/)
-    this.partial = lines.pop() ?? ''
-    for (const l of lines) this.line(l)
+    // A carriage return ends a line too: curl and wget redraw one line with it. Terminal codes are stripped per finished
+    // line, so the unfinished one (at most MAX_PARTIAL long) is the only text looked at twice.
+    const lines = (this.partial + chunk).split(/\r\n|\n|\r/)
+    const rest = lines.pop() ?? ''
+    this.partial = rest.length > MAX_PARTIAL ? rest.slice(-MAX_PARTIAL) : rest
+    for (const l of lines) this.line(l.replace(ANSI, ''))
   }
 
   private line(raw: string): void {
@@ -76,10 +83,8 @@ export class ProgressTracker {
 
     const sum = SUMMARY.exec(l)
     if (sum) {
-      const packages = Number(sum[1]) + Number(sum[2]), removals = Number(sum[3])
-      this.run = packages + removals > 0
-        ? { packages, removals, got: new Set(), unpacked: new Set(), setUp: new Set(), removed: new Set(), last: '' }
-        : null
+      const packages = Math.min(Number(sum[1]) + Number(sum[2]), COUNT_CAP), removals = Math.min(Number(sum[3]), COUNT_CAP)
+      this.run = packages + removals > 0 ? { packages, removals, got: 0, unpacked: 0, setUp: 0, removed: 0, last: '' } : null
       this.runOver = !this.run
       this.refreshing = false
       return
@@ -87,16 +92,18 @@ export class ProgressTracker {
     const run = this.run
     let m: RegExpExecArray | null
     if (run && !this.runOver) {
-      if ((m = GET_PKG.exec(l))) { run.got.add(m[1]); run.last = `Downloading ${m[1]}`; return this.settle() }
-      if ((m = DLSTATUS.exec(l))) { for (let i = run.got.size; i < Math.min(Number(m[1]), run.packages); i++) run.got.add(`#${i}`); return this.settle() }
-      if ((m = UNPACK.exec(l)))   { run.unpacked.add(bare(m[1])); run.last = `Unpacking ${bare(m[1])}`; return this.settle() }
-      if ((m = SETUP.exec(l)))    { run.setUp.add(bare(m[1])); run.last = `Setting up ${bare(m[1])}`; return this.settle() }
-      if ((m = REMOVE.exec(l)))   { run.removed.add(bare(m[1])); run.last = `Removing ${bare(m[1])}`; return this.settle() }
+      if ((m = GET_PKG.exec(l))) { run.got = inc(run.got, run.packages); run.last = `Downloading ${m[1]}`; return this.settle() }
+      if ((m = DLSTATUS.exec(l))) { run.got = Math.max(run.got, Math.min(Number(m[1]) || 0, run.packages)); return this.settle() }
+      if ((m = UNPACK.exec(l)))   { run.unpacked = inc(run.unpacked, run.packages); run.last = `Unpacking ${bare(m[1])}`; return this.settle() }
+      if ((m = SETUP.exec(l)))    { run.setUp = inc(run.setUp, run.packages); run.last = `Setting up ${bare(m[1])}`; return this.settle() }
+      if ((m = REMOVE.exec(l)))   { run.removed = inc(run.removed, run.removals); run.last = `Removing ${bare(m[1])}`; return this.settle() }
       if ((m = PMSTATUS.exec(l))) {
+        // Status-Fd repeats a package across its stages ("Installing", then "Installed"): only the first of each counts.
         const pkg = bare(m[1]), act = m[2]
-        if (act === 'Unpacking' || act === 'Installing' || act === 'Installed') { run.unpacked.add(pkg); run.last = `Unpacking ${pkg}` }
-        else if (act === 'Removing') { run.removed.add(pkg); run.last = `Removing ${pkg}` }
-        else { run.setUp.add(pkg); run.last = `Setting up ${pkg}` }
+        if (act === 'Installed' || act === 'Configured' || act === 'Preparing to configure') return
+        if (act === 'Unpacking' || act === 'Installing') { run.unpacked = inc(run.unpacked, run.packages); run.last = `Unpacking ${pkg}` }
+        else if (act === 'Removing') { run.removed = inc(run.removed, run.removals); run.last = `Removing ${pkg}` }
+        else { run.setUp = inc(run.setUp, run.packages); run.last = `Setting up ${pkg}` }
         return this.settle()
       }
       return
@@ -114,9 +121,9 @@ export class ProgressTracker {
     const r = this.run
     if (!r) return null
     // dpkg only starts once apt has every file, so the first unpack means the downloads are all in (cached ones print no Get).
-    const got = r.unpacked.size || r.setUp.size ? r.packages : Math.min(r.got.size, r.packages)
+    const got = r.unpacked || r.setUp ? r.packages : r.got
     const total = r.packages * 3 + r.removals
-    const done = got + Math.min(r.unpacked.size, r.packages) + Math.min(r.setUp.size, r.packages) + Math.min(r.removed.size, r.removals)
+    const done = got + r.unpacked + r.setUp + r.removed
     return { done: Math.min(done, total), total, got }
   }
 
@@ -125,7 +132,7 @@ export class ProgressTracker {
     const c = this.counts()
     if (c && this.run && !this.runOver) {
       const r = this.run
-      const stage = r.unpacked.size || r.setUp.size || r.removed.size || !r.packages
+      const stage = r.unpacked || r.setUp || r.removed || !r.packages
         ? (r.last || (r.packages ? `Installing ${r.packages} packages` : `Removing ${r.removals} packages`))
         : `Downloading ${c.got}/${r.packages} packages`
       return { kind: 'packages', percent: Math.floor((c.done / c.total) * 100), stage: clip(stage, MAX_STAGE), done: c.done, total: c.total, tail }
@@ -133,4 +140,29 @@ export class ProgressTracker {
     const stage = this.refreshing ? 'Refreshing package lists' : (this.lastLine ? clip(this.lastLine, MAX_STAGE) : 'Starting')
     return { kind: 'working', stage, tail }
   }
+}
+
+/**
+ * Takes secrets out of streamed output before it is kept anywhere: each value becomes ***. Output arrives in chunks,
+ * so a secret can be split across two; the last (longest secret - 1) characters are held back until the next chunk
+ * or flush(), and so are never shown before they have been checked whole.
+ */
+export class Redactor {
+  private held = ''
+  private readonly secrets: string[]
+  private readonly keep: number
+  constructor(values: Iterable<string>, minLength = 6) {
+    this.secrets = [...new Set([...values].filter(v => typeof v === 'string' && v.length >= minLength))].sort((a, b) => b.length - a.length)
+    this.keep = this.secrets.length ? this.secrets[0].length - 1 : 0
+  }
+  private scrub(t: string): string { for (const x of this.secrets) t = t.split(x).join('***'); return t }
+  /** The part of the output so far that is safe to keep. */
+  push(chunk: string): string {
+    if (!this.secrets.length) return chunk
+    const t = this.scrub(this.held + chunk)
+    this.held = t.slice(Math.max(0, t.length - this.keep))
+    return t.slice(0, t.length - this.held.length)
+  }
+  /** The rest, at the end of the output. */
+  flush(): string { const t = this.scrub(this.held); this.held = ''; return t }
 }

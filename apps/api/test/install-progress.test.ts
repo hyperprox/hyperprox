@@ -4,7 +4,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { ProgressTracker, TAIL_LINES, type StepProgress } from "../src/lib/install-progress"
+import { ProgressTracker, Redactor, TAIL_LINES, COUNT_CAP, MAX_PARTIAL, type StepProgress } from "../src/lib/install-progress"
 
 const fixture = (n: string) => readFileSync(join(__dirname, "fixtures", "apt", n), "utf8")
 const APT = fixture("install-web-stack.txt")
@@ -99,4 +99,41 @@ test("a second apt run starts its own count", () => {
 test("nothing to install is not a run", () => {
   const t = new ProgressTracker(); t.feed("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n")
   assert.equal(t.view().kind, "working")
+})
+
+// ── Review fixes: bounded counts, bounded unfinished line, secrets redacted ──
+
+test("hostile counts cannot hang it: huge summary and dlstatus numbers are capped, and answer at once", () => {
+  const t = new ProgressTracker()
+  const t0 = Date.now()
+  t.feed("0 upgraded, 999999999 newly installed, 999999999 to remove and 0 not upgraded.\n")
+  t.feed("dlstatus:1:0:Retrieving file 999999999 of 999999999\n")
+  for (let i = 0; i < 50_000; i++) t.feed("Get:1 http://10.20.0.5/debian trixie/main amd64 junk amd64 1 [1 kB]\n")
+  const v = t.view()
+  assert.ok(Date.now() - t0 < 5000)
+  assert.equal(v.total, COUNT_CAP * 3 + COUNT_CAP)
+  assert.ok(v.done! <= COUNT_CAP)
+})
+
+test("an endless line with no line break is cut, not kept whole", () => {
+  const t = new ProgressTracker()
+  for (let i = 0; i < 200; i++) t.feed("x".repeat(10_000))
+  assert.ok((t as any).partial.length <= MAX_PARTIAL)
+  t.feed("\n")
+  assert.ok(t.view().tail.at(-1)!.length <= 240)
+})
+
+test("a secret is *** even when the output splits it across chunks, and nothing is lost", () => {
+  const pw = "Zq9-hunter2-Kx7"
+  const out = `start\nDB_PASSWORD=${pw}\nadmin ${pw} ok\nend\n`
+  for (const size of [1, 3, 7, 1000]) {
+    const r = new Redactor([pw, "short", "10.20.0.41x"])
+    let kept = ""
+    for (let i = 0; i < out.length; i += size) kept += r.push(out.slice(i, i + size))
+    kept += r.flush()
+    assert.ok(!kept.includes(pw), `chunk ${size}`)
+    assert.equal(kept, out.split(pw).join("***"))
+  }
+  const none = new Redactor(["abc"]) // under six characters: not treated as a secret
+  assert.equal(none.push("abc def"), "abc def")
 })

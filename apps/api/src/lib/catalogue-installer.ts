@@ -87,7 +87,7 @@ import { DEFAULT_CACHE_GB } from './aptcache/recipe'
 import { checkChoices, planStandard, type PlanItem, type StandardChoices } from './catalogue-standard/plan'
 import { runStandardSteps, standardSteps, type StepLike } from './catalogue-standard/steps'
 import type { FixDeps as StandardFixDeps } from './catalogue-standard/fix'
-import { ProgressTracker, type StepProgress } from './install-progress'
+import { ProgressTracker, Redactor, type StepProgress } from './install-progress'
 import {
   planPublish, runPublish, cleanupPublish, recordSite, listSites, realPublishDeps, PUBLISH_STEPS, publishDns, publishAfterInstall, publishCheck,
   type PublishDeps, type PublishPlan, type PublishLedger, type PublishInput,
@@ -866,11 +866,16 @@ async function runJob(
     // Package counts and the latest lines, for the step's own progress line (never a guessed percentage).
     const tracker = new ProgressTracker()
     s3.progress = tracker.view()
+    // Every value handed to the script (passwords, keys, tokens; 6 characters or more) is ***, before the output
+    // reaches the log, the progress tail or the store. A script that echoes its environment shows no secret.
+    const redact = new Redactor([...Object.values(env), ...(admin ? [admin.password] : []), ...extra.map(x => x.value)])
+    const keep = (text: string) => { if (!text) return; job.log = (job.log + text).slice(-20_000); tracker.feed(text); s3.progress = tracker.view() }
     const run = await deps.exec({
       host: nodeIp, cred, vmid: job.vmid!, script: installScript(recipe, distro, env),
       timeoutMs: 20 * 60_000,
-      onData: chunk => { job.log = (job.log + chunk).slice(-20_000); tracker.feed(chunk); s3.progress = tracker.view() },
+      onData: chunk => keep(redact.push(chunk)),
     })
+    keep(redact.flush())
     if (run.timedOut) { const m = 'The install ran for twenty minutes without finishing.'; if (recipe.stack === 'arr') return await arrFail(m); throw new Error(m) }
     if (run.code !== 0) { const m = `The install script exited ${run.code}. See the log below.`; if (recipe.stack === 'arr') return await arrFail(m); throw new Error(m) }
     s3.status = 'done'

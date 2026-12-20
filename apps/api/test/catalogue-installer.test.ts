@@ -225,3 +225,29 @@ test("the install step shows counted package progress while apt runs, and its st
   assert.ok(mid.progress.tail.length > 0)
   assert.equal(job.steps.find(s => s.id === "install")!.progress, undefined)
 })
+
+test("a password handed to the script and echoed by it never reaches the job, the store or the job's page", async () => {
+  const { buildCatalogueRoutes } = await import("../src/routes/catalogue")
+  const Fastify = (await import("fastify")).default
+  const deps = installDeps("debian", [])
+  let pw = ""
+  deps.exec = async o => {
+    const m = /GF_SECURITY_ADMIN_PASSWORD=(\S+)/.exec(o.script)
+    if (!m) return { code: 0, output: "", timedOut: false } as any
+    pw = m[1]
+    const out = `0 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.\nconfig: password=${pw} set\nSetting up grafana (1) ...\n`
+    for (let i = 0; i < out.length; i += 5) o.onData(out.slice(i, i + 5))
+    return { code: 0, output: "", timedOut: false } as any
+  }
+  const job = await done((await startInstall({ recipeId: "grafana", intoVmid: 130, owner: "a@example.com" }, deps)).jobId)
+  assert.equal(job.status, "completed")
+  assert.ok(pw.length >= 16)
+  assert.match(job.log, /password=\*\*\* set/)
+  assert.ok(!JSON.stringify(job).includes(pw), "not in the log, the steps or the progress tail")
+  const a = Fastify()
+  a.register(buildCatalogueRoutes({ whoami: () => "a@example.com" }))
+  const res = await a.inject({ method: "GET", url: `/jobs/${job.jobId}` })
+  assert.equal(res.statusCode, 200)
+  const { adminCredential: _shownOnce, ...data } = res.json().data
+  assert.ok(!JSON.stringify(data).includes(pw))
+})
