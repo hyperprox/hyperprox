@@ -41,6 +41,7 @@ export const NAV: NavGroup[] = [
       { href: '/infrastructure', label: 'Infrastructure', keywords: 'nodes guests vms containers', icon: I('M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01') },
       { href: '/storage', label: 'Storage', keywords: 'ceph disks pools nas backup iso templates', icon: I('M4 5c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3') },
       { href: '/backups', label: 'Backups', keywords: 'backup restore jobs vzdump pbs snapshot protect notes prune', icon: I('M4 7a8 3 0 1 0 16 0 8 3 0 0 0-16 0zM4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5') },
+      { href: '/firewall', label: 'Firewall', keywords: 'firewall rules ipset alias security group ports', icon: I('M12 3 4 7v5c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V7zM8 12h8M12 8v8') },
       { href: '/updates', label: 'Updates', keywords: 'packages apt upgrade', icon: I('M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5') },
       { href: '/ha', label: 'High availability', keywords: 'ha failover rules', icon: I('M12 3 4 7v5c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V7zM9 12l2 2 4-4') },
       { href: '/balance', label: 'Load balancing', keywords: 'balance balancing load placement move migrate guests nodes where why plan uneven rebalance', icon: I('M4 4h6v6H4zM14 14h6v6h-6zM10 7h4a3 3 0 0 1 3 3v4M7 10v4a3 3 0 0 0 3 3h4') },

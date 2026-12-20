@@ -35,6 +35,10 @@ know or do before they install. Newest entry at the top.
 - **Catalogue installs show real progress:** percentage from packages actually installed, what step it's on, and a Show details view; reloading the page brings the install back.
 - **Inside long steps.** While a step like "Install WordPress" installs packages, it shows a percentage counted from the packages downloaded, unpacked and set up, and a line saying what it is doing now ("Downloading 12/40 packages", "Setting up php8.4-fpm"). Work that cannot be measured shows a moving bar and the time spent, never a made-up percentage. **Show details** opens the latest output, and reloading the page brings the install back into view.
   - Technical: `lib/install-progress.ts` counts apt/dpkg output (and `APT::Status-Fd` lines) into `InstallStep.progress`; steps gain `startedAt`; `GET /api/catalogue/jobs/:id` adds `serverNow` and leaves the full log out while the job runs; script output is redacted (every value passed to the script, 6+ characters, becomes `***`); the page restores `?job=` or the newest running install.
+## Unreleased — Firewall
+### New
+- **A Firewall page for the whole cluster:** rules, options, aliases, IP sets and security groups for the datacenter, each node and each guest, in plain English at phone width. Every change is checked first so it cannot lock HyperProx or the nodes out, and is undone on its own after 3 minutes unless you press Keep.
+  - Technical: routes under `/api/firewall` (`overview`, `level`, `pending`, `preview`, `apply`, `pending/:id/keep`, `pending/:id/undo`); the pending change and its countdown are kept on the server, with a systemd-timer undo armed on the node.
 
 ## 2026-12-18 — CrowdSec for your whole network
 ### New
