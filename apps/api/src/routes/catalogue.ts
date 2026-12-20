@@ -518,7 +518,11 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
     const { adminCredential: _ref, owner: _owner, ...rest } = job
     const admin = await readAdminCredential(job)
     const site = await siteOfJob(job).catch(() => null)
-    return reply.send({ success: true, data: { ...rest, site, retry: site ? null : retryOffer(job), ...(admin ? { adminCredential: { ...admin, savedInVault: true } } : {}) } })
+    // serverNow: the page times a step it cannot measure from the step's startedAt, against this clock, not its own.
+    // While it runs the page polls every 2.5 s and shows only the running step's tail (in its progress), so the whole
+    // log is sent once the job has ended, not on every poll.
+    if (rest.status === 'running') rest.log = ''
+    return reply.send({ success: true, data: { ...rest, serverNow: Date.now(), site, retry: site ? null : retryOffer(job), ...(admin ? { adminCredential: { ...admin, savedInVault: true } } : {}) } })
   })
 
   // ── Node logins ──────────────────────────────────────────────────────────

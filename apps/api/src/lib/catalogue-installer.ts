@@ -87,6 +87,7 @@ import { DEFAULT_CACHE_GB } from './aptcache/recipe'
 import { checkChoices, planStandard, type PlanItem, type StandardChoices } from './catalogue-standard/plan'
 import { runStandardSteps, standardSteps, type StepLike } from './catalogue-standard/steps'
 import type { FixDeps as StandardFixDeps } from './catalogue-standard/fix'
+import { ProgressTracker, Redactor, type StepProgress } from './install-progress'
 import {
   planPublish, runPublish, cleanupPublish, recordSite, listSites, realPublishDeps, PUBLISH_STEPS, publishDns, publishAfterInstall, publishCheck,
   type PublishDeps, type PublishPlan, type PublishLedger, type PublishInput,
@@ -96,6 +97,10 @@ export type Phase = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
 export interface InstallStep {
   id: string; label: string; status: Phase; detail?: string
+  /** When the step began running (ms), so the page can show the time spent on a step it cannot measure. */
+  startedAt?: number
+  /** What is happening inside a long step, counted from its output (lib/install-progress.ts); never estimated. */
+  progress?: StepProgress
 }
 
 export interface InstallJob {
@@ -482,6 +487,7 @@ function step(job: InstallJob, id: string): InstallStep {
   if (job.cancelRequested) throw new InstallCancelled()
   const s = job.steps.find(x => x.id === id)!
   s.status = 'running'
+  s.startedAt = Date.now()
   void persistJob(job).catch(e => persistFailed(job, e))
   return s
 }
@@ -857,14 +863,23 @@ async function runJob(
       return (await deps.client.fetchStrict<any>(`${base}/status/current`))?.status === 'stopped'
     }
     const arrFail = async (msg: string): Promise<never> => { throw new Error(`${msg} ${stoppedSentence(await stopApps(arrSh, arrStopContainer))}`) }
+    // Package counts and the latest lines, for the step's own progress line (never a guessed percentage).
+    const tracker = new ProgressTracker()
+    s3.progress = tracker.view()
+    // Every value handed to the script (passwords, keys, tokens; 6 characters or more) is ***, before the output
+    // reaches the log, the progress tail or the store. A script that echoes its environment shows no secret.
+    const redact = new Redactor([...Object.values(env), ...(admin ? [admin.password] : []), ...extra.map(x => x.value)])
+    const keep = (text: string) => { if (!text) return; job.log = (job.log + text).slice(-20_000); tracker.feed(text); s3.progress = tracker.view() }
     const run = await deps.exec({
       host: nodeIp, cred, vmid: job.vmid!, script: installScript(recipe, distro, env),
       timeoutMs: 20 * 60_000,
-      onData: chunk => { job.log = (job.log + chunk).slice(-20_000) },
+      onData: chunk => keep(redact.push(chunk)),
     })
+    keep(redact.flush())
     if (run.timedOut) { const m = 'The install ran for twenty minutes without finishing.'; if (recipe.stack === 'arr') return await arrFail(m); throw new Error(m) }
     if (run.code !== 0) { const m = `The install script exited ${run.code}. See the log below.`; if (recipe.stack === 'arr') return await arrFail(m); throw new Error(m) }
     s3.status = 'done'
+    s3.progress = undefined
 
     // Proxmox Backup Server: its own setup steps (certificate pin, health, tokens, plug-in, optional storage).
     if (recipe.setup === 'pbs') {

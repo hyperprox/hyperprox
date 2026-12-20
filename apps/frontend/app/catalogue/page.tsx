@@ -24,6 +24,7 @@ import { Page, HudHeader, Panel, Pill, Tiles, styles } from '@/components/visual
 import { RunningInstalls } from '@/components/catalogue/RunningInstalls'
 import { RunSteps, HORIZONTAL_MAX } from '@/components/visual/RunSteps'
 import { RollbackSteps } from '@/components/catalogue/RollbackSteps'
+import { StepProgress, runningStep, jobToRestore, rememberJob, type StepProgressData } from '@/components/catalogue/StepProgress'
 import { installActions, type RollbackView } from '@/lib/install-actions'
 import { NodeLoginAction } from '@/components/vault/NodeLoginAction'
 import { pointNetworkSteps } from '@/components/plugins/dns-blocker/logic'
@@ -46,10 +47,10 @@ interface Running {
   service?: string; url?: string
 }
 interface NodeLogin { node: string; address: string | null; hasLogin: boolean }
-interface Step { id: string; label: string; status: string; detail?: string }
+interface Step { id: string; label: string; status: string; detail?: string; startedAt?: number; progress?: StepProgressData }
 interface Job {
   jobId: string; recipeId: string; status: string; steps: Step[]
-  log: string; vmid?: number; node?: string; ip?: string; url?: string; error?: string
+  log: string; serverNow?: number; vmid?: number; node?: string; ip?: string; url?: string; error?: string
   /** This install created its container (so a failed one can be cleaned up), and whether that was done. */
   created?: boolean; removed?: boolean
   /** Cancel was asked for, and how it ended; the roll-back's steps and plain summary. */
@@ -74,7 +75,15 @@ export default function CataloguePage() {
   const [nodes,   setNodes]   = useState<NodeLogin[]>([])
   const [canInstall, setCanInstall] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [job,     setJob]     = useState<Job | null>(null)
+  const [job,     setJobState] = useState<Job | null>(null)
+  // The server's clock minus this page's, so a step's time spent is right even when the two disagree.
+  const [clockOffset, setClockOffset] = useState(0)
+  // Every job shown in full is named in the address, so a reload comes back to it (see the restore below).
+  const setJob = useCallback((j: Job | null) => {
+    setJobState(j)
+    if (typeof j?.serverNow === 'number') setClockOffset(j.serverNow - Date.now())
+    rememberJob(j ? j.jobId : null)
+  }, [])
   const [notice,  setNotice]  = useState<string | null>(null)
   const [wizard,  setWizard]  = useState<Recipe | null>(null)
   // Settings the wizard starts from: an extra Unmanic worker or Tdarr node starts from the main one's address.
@@ -124,6 +133,20 @@ export default function CataloguePage() {
     if (r) { setWizardOpts(undefined); setWizard(r) }
   }, [asked, recipes, canInstall])
 
+  // A reload during an install comes back to it: the job the address names, else the newest one running.
+  const [restored, setRestored] = useState(false)
+  useEffect(() => {
+    if (restored || job || typeof window === 'undefined') return
+    setRestored(true)
+    void (async () => {
+      const r = await apiJson<{ data: { jobs: Array<{ jobId: string; startedAt?: number }> } }>('/api/catalogue/wizard/running')
+      const id = jobToRestore(new URLSearchParams(window.location.search).get('job'), r.ok ? r.body?.data.jobs ?? [] : [])
+      if (!id) return
+      const res = await fetch(`/api/catalogue/jobs/${id}`).then(x => x.json()).catch(() => null)
+      if (res?.success) setJob(res.data); else rememberJob(null)
+    })()
+  }, [restored, job, setJob])
+
   // An install runs for minutes. Poll rather than guess when it is done.
   useEffect(() => {
     if (!job || !installActions(job).watching) return
@@ -135,7 +158,7 @@ export default function CataloguePage() {
       }
     }, 2500)
     return () => clearInterval(id)
-  }, [job, load])
+  }, [job, load, setJob])
 
   // Every install goes through the wizard: nothing is placed or numbered without being shown first.
   const install = (r: Recipe) => {
@@ -289,6 +312,7 @@ export default function CataloguePage() {
           <div style={{ marginBottom: 14 }}>
             <RunSteps label="Install steps" steps={job.steps} />
           </div>
+          {installActions(job).watching && (() => { const cur = runningStep(job.steps); return cur ? <StepProgress step={cur} clockOffsetMs={clockOffset} /> : null })()}
           {job.steps.length <= HORIZONTAL_MAX && <ul className={styles.feed} style={{ marginBottom: 12 }} aria-label="Install step detail">
             {job.steps.map(s => (
               <li key={s.id} data-tone={s.status === 'done' ? 'ok' : s.status === 'failed' ? 'bad' : s.status === 'running' ? 'warn' : 'off'}>
@@ -392,7 +416,7 @@ export default function CataloguePage() {
               <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Removes only what this install made: its container, public name, proxy host, certificate and generated login. Anything it reused is left alone.</span>
             </div>
           )}
-          {job.log && (
+          {job.log && !installActions(job).watching && (
             <pre className="font-mono overflow-auto"
               style={{ margin: 0, borderRadius: 8, padding: 12, fontSize: 10, lineHeight: 1.6, background: 'var(--ground-deep)', border: `1px solid ${BORDER}`, color: 'var(--text-muted)', maxHeight: 260 }}>
               {job.log.slice(-6000)}

@@ -76,3 +76,16 @@ test("running installs: the gate class is the wizard's (a signed-in read, no con
   assert.equal(needsConfirm("GET", "/api/catalogue/wizard/running"), false)
   assert.equal(needsReconfirm("GET", "/api/catalogue/wizard/running"), false)
 })
+
+test("while a job runs its poll carries no full log (the running step's tail is enough); once it ends, the log is sent", async () => {
+  const job: any = { jobId: "0b4d7c1e-1111-4a2b-9c3d-000000000009", owner: "a@example.com", recipeId: "gitea", status: "running", log: "line\n".repeat(4000),
+    steps: [{ id: "install", label: "Install Gitea", status: "running", progress: { kind: "working", stage: "line", tail: ["line"] } }] }
+  const a = Fastify()
+  a.register(buildCatalogueRoutes({ whoami: () => "a@example.com", job: () => job }))
+  const running = (await a.inject({ method: "GET", url: `/jobs/${job.jobId}` })).json().data
+  assert.equal(running.log, "")
+  assert.deepEqual(running.steps[0].progress.tail, ["line"])
+  assert.equal(job.log.length, 20000, "the job itself keeps its log")
+  job.status = "failed"
+  assert.equal((await a.inject({ method: "GET", url: `/jobs/${job.jobId}` })).json().data.log.length, 20000)
+})
