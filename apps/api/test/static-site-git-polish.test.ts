@@ -14,6 +14,7 @@ type Fault = Error & { status?: number; reason?: string }
 const http = (code: number, reason?: string): Fault => Object.assign(new Error(`GitLab returned HTTP ${code}`), { status: code, ...(reason ? { reason } : {}) })
 
 function world(o: { gitlabUrl?: string; publicUrl?: string; httpsAnswers?: boolean } = {}) {
+  const at = { url: o.gitlabUrl ?? "https://git.example.test" }
   const calls: Array<{ method: string; path: string; body?: any }> = []
   /** A fault per "METHOD path" (exact), thrown once per call while set. */
   const faults = new Map<string, Fault>()
@@ -46,7 +47,7 @@ function world(o: { gitlabUrl?: string; publicUrl?: string; httpsAnswers?: boole
   /** What `site-deploy check` prints; deploys print a good release. */
   const box = { check: "HPX_CHECK_OK", unreachable: false, connected: true, hookArrives: true }
   const deps: StaticGitDeps = {
-    gitlab: async () => box.connected ? { client, url: o.gitlabUrl ?? "https://git.example.test" } : null,
+    gitlab: async () => box.connected ? { client, url: at.url } : null,
     run: async (_s, script) => {
       scripts.push(script)
       if (box.unreachable) throw new Error("connect ECONNREFUSED 10.20.0.31:22")
@@ -68,7 +69,7 @@ function world(o: { gitlabUrl?: string; publicUrl?: string; httpsAnswers?: boole
   }
   const sg = new StaticGit(deps)
   const connect = () => sg.connect("s1", { projectId: 42, branch: "main", dir: "", webRoot: "/var/www/site" }, "admin@example.test")
-  return { sg, deps, calls, faults, hooks, tokens, sites, vault, audits, scripts, box, connect }
+  return { sg, deps, calls, faults, hooks, tokens, sites, vault, audits, scripts, box, connect, at }
 }
 
 const refusal = async (p: Promise<unknown>): Promise<GitSiteRefusal> => {
@@ -286,4 +287,20 @@ test("routes: re-check, disconnect and https refuse a token and a non-admin by w
   r = await app.inject({ method: "POST", url: "/api/sites/s1/git/unlink" })
   assert.equal(r.statusCode, 200); assert.equal(r.json().data.git, null)
   await app.close()
+})
+
+test("revoke: refused, nothing deleted, when the GitLab plug-in now points at another server than the site was linked to", async () => {
+  const w = world(); await w.connect()
+  w.at.url = "https://other-git.example.test"
+  const deletes = w.calls.filter(c => c.method === "DELETE").length
+  const e = await refusal(w.sg.disconnect("s1", "admin@example.test"))
+  assert.equal(e.code, "revoke_failed")
+  assert.match(e.message, /^HyperProx did not revoke anything: this site was linked to GitLab at git\.example\.test, but the GitLab plug-in now points at other-git\.example\.test\./)
+  assert.equal(w.calls.filter(c => c.method === "DELETE").length, deletes, "no delete reached the other server")
+  assert.ok(w.sites.get("s1")!.git!.tokenId, "still linked, so Retry can finish it")
+  const a = w.audits.find(x => x.action === "site.git.revoke")!
+  assert.deepEqual([a.details.ok, a.details.error, a.details.linked, a.details.now], [false, "host_mismatch", "git.example.test", "other-git.example.test"])
+  // Back on the right server (http and https are the same host): Retry works.
+  w.at.url = "http://git.example.test/"
+  assert.equal((await w.sg.disconnect("s1", "a")).git, undefined)
 })

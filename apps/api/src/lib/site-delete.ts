@@ -170,13 +170,13 @@ export async function buildDeletePreview(site: SiteRecord, d: SiteDeleteDeps): P
 
   if (!adopted) await containerItems(site, d, items, targets)
   if (!adopted && site.vault) await vaultItem(site, site.vault, d, items, targets)
+  else notes.push(`The container (CT ${site.vmid}) is never offered for an adopted site: HyperProx did not make it.`)
   // What HyperProx added to a GitLab project goes with the site, always: a deploy token left behind still reads the repository.
   if (site.git && (site.git.keyId || site.git.tokenId || site.git.hookId)) {
     items.push({ key: 'git', kind: 'git', label: 'Its GitLab deploy token and webhook', detail: site.git.repoPath, state: 'present', offered: true, locked: true, defaultOn: true, owned: true,
       notes: ['HyperProx added these to the GitLab project for this site, so they are revoked with it. If GitLab cannot be reached, the site record is kept and Preview again retries.'] })
     targets.set('git', { kind: 'git' })
   }
-  else notes.push(`The container (CT ${site.vmid}) is never offered for an adopted site: HyperProx did not make it.`)
   return { items, targets, notes }
 }
 

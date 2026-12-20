@@ -581,6 +581,19 @@ export class StaticGit {
     if (g.hookId) items.push({ label: 'the webhook', field: 'hookId', path: `hooks/${g.hookId}` })
     const removed: string[] = [], failed: string[] = [], reasons: string[] = []
     const conn = items.length ? await this.d.gitlab().catch(() => null) : null
+    // Only ever revoke on the GitLab the site was linked to: a plug-in since pointed at another server could hold a project
+    // with the same number, and deleting its token or hook there would break someone else's work.
+    if (conn) {
+      const hostOf = (u: string | undefined) => { try { return u ? new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).host.toLowerCase() : '' } catch { return '' } }
+      const now = hostOf(conn.url), linked = hostOf(g.sshUrl)
+      if (!now || !linked || now !== linked) {
+        const words = `HyperProx did not revoke anything: this site was linked to GitLab at ${linked || 'an unknown address'}, but the GitLab plug-in now points at ${now || 'no saved address'}. Point the plug-in back at ${linked || 'the GitLab the site came from'}, then use Retry.`
+        g.revokeFailed = words
+        if (await this.d.load(site.id)) await this.d.save(site)
+        await this.d.audit('site.git.revoke', `site:${site.id}`, { by: who, why, project: g.repoPath, ok: false, removed: [], failed: items.map(i => i.label), error: 'host_mismatch', linked, now })
+        return { ok: false, removed: [], failed: items.map(i => i.label), words }
+      }
+    }
     for (const it of items) {
       if (!conn) { failed.push(it.label); continue }
       try { await conn.client.del(`/api/v4/projects/${g.projectId}/${it.path}`); removed.push(it.label); g[it.field] = null }

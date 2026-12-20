@@ -739,3 +739,13 @@ test('a git-served site: the GitLab token and webhook are a locked item, revoked
   assert.deepEqual(asked, ['job-1 admin@example.com', 'job-1 admin@example.com'])
   assert.ok(w.audits.some((a: any) => JSON.stringify(a).includes('"item":"git"')))
 })
+
+test('an adopted git-served site: the git item is added and the "container is never offered" note is still there', async () => {
+  const w = world()
+  const git = { repoPath: 'team/garden-site', projectId: 42, sshUrl: 'https://git.example.test/team/garden-site.git', branch: 'main', dir: '', webRoot: '/var/www/site',
+    keyId: null, tokenId: 301, hookId: 7, mode: 'webhook' as const, modeReason: '', releases: [] }
+  const s = adoptedSite({ recipeId: 'adopted-static', domain: undefined, url: undefined, git }); await recordSite(s)
+  const b = await buildDeletePreview(s, w.deps)
+  assert.ok(item(b, 'git'))
+  assert.ok(b.notes.some(n => /never offered for an adopted site/.test(n)), b.notes.join(' | '))
+})
