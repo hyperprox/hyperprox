@@ -585,7 +585,7 @@ export class StaticGit {
     // with the same number, and deleting its token or hook there would break someone else's work.
     if (conn) {
       const hostOf = (u: string | undefined) => { try { return u ? new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).host.toLowerCase() : '' } catch { return '' } }
-      const now = hostOf(conn.url), linked = hostOf(g.sshUrl)
+      const now = hostOf((() => { try { return this.cloneAddress(conn, g.repoPath) } catch { return conn.url } })()), linked = hostOf(g.sshUrl)
       if (!now || !linked || now !== linked) {
         const words = `HyperProx did not revoke anything: this site was linked to GitLab at ${linked || 'an unknown address'}, but the GitLab plug-in now points at ${now || 'no saved address'}. Point the plug-in back at ${linked || 'the GitLab the site came from'}, then use Retry.`
         g.revokeFailed = words
