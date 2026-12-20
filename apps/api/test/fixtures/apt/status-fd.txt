@@ -1,0 +1,7 @@
+0 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.
+dlstatus:1:0:Retrieving file 1 of 2
+dlstatus:2:50:Retrieving file 2 of 2
+pmstatus:dpkg-exec:0:Running dpkg
+pmstatus:mariadb-common:12.5:Installing mariadb-common (amd64)
+pmstatus:mariadb-client:25:Installing mariadb-client (amd64)
+pmstatus:mariadb-common:50:Configuring mariadb-common (amd64)

@@ -518,7 +518,8 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
     const { adminCredential: _ref, owner: _owner, ...rest } = job
     const admin = await readAdminCredential(job)
     const site = await siteOfJob(job).catch(() => null)
-    return reply.send({ success: true, data: { ...rest, site, retry: site ? null : retryOffer(job), ...(admin ? { adminCredential: { ...admin, savedInVault: true } } : {}) } })
+    // serverNow: the page times a step it cannot measure from the step's startedAt, against this clock, not its own.
+    return reply.send({ success: true, data: { ...rest, serverNow: Date.now(), site, retry: site ? null : retryOffer(job), ...(admin ? { adminCredential: { ...admin, savedInVault: true } } : {}) } })
   })
 
   // ── Node logins ──────────────────────────────────────────────────────────

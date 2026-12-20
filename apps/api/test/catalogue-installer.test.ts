@@ -192,3 +192,36 @@ test("a Vaultwarden install gets a generated ADMIN_TOKEN, kept in the vault and 
   assert.ok(!logged.join("").includes(token))
   assert.deepEqual(await readAdminCredential(job, deps), { user: "/admin", password: token })
 })
+
+// ── Real progress inside the install step (#153) ─────────────────────────────
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+test("the install step shows counted package progress while apt runs, and its start time; none once it is done", async () => {
+  const apt = readFileSync(join(__dirname, "fixtures", "apt", "install-web-stack.txt"), "utf8")
+  let release!: () => void
+  const ready = new Promise<void>(r => { release = r })
+  const seen: any[] = []
+  const deps = installDeps("debian", [])
+  let jobId = ""
+  deps.exec = async o => {
+    await ready
+    const half = apt.indexOf("Unpacking php8.4-cli")
+    o.onData(apt.slice(0, half))
+    seen.push(structuredClone(getInstallJob(jobId)!.steps.find(s => s.id === "install")))
+    o.onData(apt.slice(half))
+    return { code: 0, output: "", timedOut: false } as any
+  }
+  const started = await startInstall({ recipeId: "gitea", intoVmid: 130 }, deps)
+  jobId = started.jobId; release()
+  const job = await done(jobId)
+  assert.equal(job.status, "completed")
+  const mid = seen[0]
+  assert.equal(mid.status, "running")
+  assert.equal(typeof mid.startedAt, "number")
+  assert.equal(mid.progress.kind, "packages")
+  assert.equal(mid.progress.stage, "Unpacking php8.4-common")
+  assert.equal(mid.progress.percent, Math.floor((6 + 4) / 18 * 100))
+  assert.ok(mid.progress.tail.length > 0)
+  assert.equal(job.steps.find(s => s.id === "install")!.progress, undefined)
+})

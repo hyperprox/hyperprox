@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased
+### Improved
+- **Installs show real progress inside long steps.** While a step like "Install WordPress" installs packages, it shows a percentage counted from the packages downloaded, unpacked and set up, and a line saying what it is doing now ("Downloading 12/40 packages", "Setting up php8.4-fpm"). Work that cannot be measured shows a moving bar and the time spent, never a made-up percentage. **Show details** opens the latest output, and reloading the page brings the install back into view.
+  - Technical: `lib/install-progress.ts` counts apt/dpkg output (and `APT::Status-Fd` lines) into `InstallStep.progress`; steps gain `startedAt`; `GET /api/catalogue/jobs/:id` adds `serverNow`; the page restores `?job=` or the newest running install.
+
 ## 2026-12-18 — CrowdSec for your whole network
 ### New
 - **CrowdSec for your whole network:** one button installs CrowdSec centrally and blocks attackers at your reverse proxy, with your own addresses protected, a self-test and an automatic undo; optional router blocking.
