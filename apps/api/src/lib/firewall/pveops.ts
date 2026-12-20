@@ -1,0 +1,152 @@
+// =============================================================================
+//  HyperProx — Firewall: reading a firewall file through the Proxmox API, and the API calls a change or an undo makes
+//  Nothing here writes a file: every change is a Proxmox API call, so Proxmox checks and applies it itself.
+// =============================================================================
+
+import type { Pve } from '../pbs/guest-backups/context'
+import {
+  basePath, normOptions, normRule, ruleEq, withDigest, scopeLevel, type Alias, type Group, type IpSet, type Level, type Op, type Options, type Rule, type RuleInput, type Scope, type ScopeState,
+} from './model'
+
+export interface Call { method: 'POST' | 'PUT' | 'DELETE'; path: string; body: string }
+const enc = encodeURIComponent
+type P = Record<string, string | number | undefined>
+/** Like Proxmox's own form posts: empty values are dropped, except where `keepEmpty` names them (to clear a comment). */
+const form = (p: P, keepEmpty: string[] = []): string => new URLSearchParams(Object.entries(p).filter(([k, v]) => v !== undefined && (v !== '' || keepEmpty.includes(k))).map(([k, v]) => [k, String(v)] as [string, string])).toString()
+
+// ── reading ──────────────────────────────────────────────────────────────────
+
+const arr = (x: unknown): any[] => (Array.isArray(x) ? x : [])
+
+export async function readState(pve: Pve, level: Level): Promise<ScopeState> {
+  const l = scopeLevel(level)
+  const base = basePath(l)
+  const scope: Scope = l.kind === 'cluster' ? 'cluster' : l.kind === 'node' ? `node:${l.node}` : `guest:${(l as any).vmid}`
+  const get = <T>(p: string) => pve.fetchStrict<T>(p, 'GET', undefined, 15_000)
+  const [opts, rules] = await Promise.all([get<any>(`${base}/options`), get<any[]>(`${base}/rules`)])
+  const state: Omit<ScopeState, 'digest'> = { scope, options: normOptions(l, opts), rules: arr(rules).map(normRule).sort((a, b) => a.pos - b.pos).map((r, i) => ({ ...r, pos: i })), aliases: [], ipsets: [], groups: [] }
+  if (l.kind === 'cluster' || l.kind === 'guest') {
+    const [aliases, sets] = await Promise.all([get<any[]>(`${base}/aliases`), get<any[]>(`${base}/ipset`)])
+    state.aliases = arr(aliases).map(a => ({ name: String(a.name), cidr: String(a.cidr), ...(a.comment ? { comment: String(a.comment) } : {}) }))
+    state.ipsets = await Promise.all(arr(sets).map(async (s): Promise<IpSet> => {
+      const es = arr(await get<any[]>(`${base}/ipset/${enc(String(s.name))}`))
+      return { name: String(s.name), ...(s.comment ? { comment: String(s.comment) } : {}), entries: es.map(e => ({ cidr: String(e.cidr), ...(Number(e.nomatch) === 1 ? { nomatch: true } : {}), ...(e.comment ? { comment: String(e.comment) } : {}) })) }
+    }))
+  }
+  if (l.kind === 'cluster') {
+    state.groups = await Promise.all(arr(await get<any[]>('/cluster/firewall/groups')).map(async (g): Promise<Group> => ({
+      group: String(g.group), ...(g.comment ? { comment: String(g.comment) } : {}),
+      rules: arr(await get<any[]>(`/cluster/firewall/groups/${enc(String(g.group))}`)).map(normRule).sort((a, b) => a.pos - b.pos).map((r, i) => ({ ...r, pos: i })),
+    })))
+  }
+  return withDigest(state)
+}
+
+// ── the calls ────────────────────────────────────────────────────────────────
+
+const ruleParams = (r: RuleInput | Rule): P => ({
+  type: r.type, action: r.action, enable: r.enable, source: r.source, dest: r.dest, proto: r.proto, dport: r.dport, sport: r.sport, macro: r.macro, iface: r.iface, log: r.log, comment: r.comment, 'icmp-type': r['icmp-type'],
+})
+const RULE_OPTIONAL = ['source', 'dest', 'proto', 'dport', 'sport', 'macro', 'iface', 'log', 'comment', 'icmp-type'] as const
+
+/** Where a level's rules live: a security group's rules are the group itself (POST adds, `<group>/<pos>` changes), every other level has /rules. */
+const rulesAt = (l: Level): string => (l.kind === 'group' ? basePath(l) : `${basePath(l)}/rules`)
+const addRule = (rp: string, r: RuleInput | Rule, pos: number): Call => ({ method: 'POST', path: rp, body: form({ ...ruleParams(r), pos }) })
+function updateRule(rp: string, pos: number, old: Rule | undefined, r: RuleInput | Rule): Call {
+  const gone = RULE_OPTIONAL.filter(k => old && old[k] !== undefined && r[k] === undefined)
+  return { method: 'PUT', path: `${rp}/${pos}`, body: form({ ...ruleParams(r), ...(gone.length ? { delete: gone.join(',') } : {}) }) }
+}
+const putOptions = (base: string, set: Options, del: string[]): Call => ({ method: 'PUT', path: `${base}/options`, body: form({ ...set, ...(del.length ? { delete: del.join(',') } : {}) }) })
+const delEntry = (base: string, set: string, cidr: string): Call => ({ method: 'DELETE', path: `${base}/ipset/${enc(set)}/${enc(cidr)}`, body: '' })
+
+/** The calls for one op, given the state it starts from. Positions are always sent, never left to Proxmox's default. */
+export function opCalls(o: Op, before: ScopeState): Call[] {
+  const lvl = 'level' in o ? o.level : ({ kind: 'cluster' } as Level)
+  const base = basePath(lvl)
+  const list = lvl.kind === 'group' ? before.groups.find(g => g.group === lvl.group)?.rules ?? [] : before.rules
+  switch (o.op) {
+    case 'options.set': return [putOptions(base, o.set, o.delete)]
+    case 'rule.add': return [addRule(rulesAt(lvl), o.rule, o.pos ?? o.rule.pos ?? 0)]
+    case 'rule.update': return [updateRule(rulesAt(lvl), o.pos, list[o.pos], o.rule)]
+    case 'rule.delete': return [{ method: 'DELETE', path: `${rulesAt(lvl)}/${o.pos}`, body: '' }]
+    case 'rule.move': return [{ method: 'PUT', path: `${rulesAt(lvl)}/${o.pos}`, body: form({ moveto: o.to }) }]
+    case 'alias.add': return [{ method: 'POST', path: `${base}/aliases`, body: form({ name: o.name, cidr: o.cidr, comment: o.comment }) }]
+    case 'alias.update': {
+      const cur = before.aliases.find(a => a.name === o.name)
+      return [{ method: 'PUT', path: `${base}/aliases/${enc(o.name)}`, body: form({ cidr: o.cidr ?? cur?.cidr, comment: o.comment }, ['comment']) }]
+    }
+    case 'alias.delete': return [{ method: 'DELETE', path: `${base}/aliases/${enc(o.name)}`, body: '' }]
+    case 'ipset.add': return [{ method: 'POST', path: `${base}/ipset`, body: form({ name: o.name, comment: o.comment }) }]
+    // Never "force": the entries are taken out first, one by one, so nothing is removed that was not listed.
+    case 'ipset.delete': return [...(before.ipsets.find(s => s.name === o.name)?.entries ?? []).map(e => delEntry(base, o.name, e.cidr)), { method: 'DELETE', path: `${base}/ipset/${enc(o.name)}`, body: '' }]
+    case 'ipset.entry.add': return [{ method: 'POST', path: `${base}/ipset/${enc(o.name)}`, body: form({ cidr: o.cidr, nomatch: o.nomatch ? 1 : undefined, comment: o.comment }) }]
+    case 'ipset.entry.delete': return [delEntry(base, o.name, o.cidr)]
+    case 'group.add': return [{ method: 'POST', path: '/cluster/firewall/groups', body: form({ group: o.group, comment: o.comment }) }]
+    case 'group.delete': {
+      const n = before.groups.find(g => g.group === o.group)?.rules.length ?? 0
+      return [...Array.from({ length: n }, (_, i): Call => ({ method: 'DELETE', path: `/cluster/firewall/groups/${enc(o.group)}/${n - 1 - i}`, body: '' })), { method: 'DELETE', path: `/cluster/firewall/groups/${enc(o.group)}`, body: '' }]
+    }
+  }
+}
+
+// ── going back to a snapshot ─────────────────────────────────────────────────
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+function rulesCalls(rp: string, cur: Rule[], want: Rule[]): Call[] {
+  if (cur.length === want.length && cur.every((r, i) => ruleEq(r, want[i]))) return []
+  // Put the wanted rules in at 0..n-1 (the old ones are pushed down), then delete what is left below them.
+  return [...want.map((r, i) => addRule(rp, r, i)), ...cur.map((): Call => ({ method: 'DELETE', path: `${rp}/${want.length}`, body: '' }))]
+}
+const eKey = (e: { cidr: string; nomatch?: boolean; comment?: string }) => JSON.stringify([e.cidr, !!e.nomatch, e.comment ?? ''])
+
+/**
+ * The calls that turn the file `cur` into `want` (an undo). Order matters: things rules use are made before the rules,
+ * and removed after them; the firewall is turned off first and on last, so it is never half-built while on.
+ */
+export function restoreCalls(level: Level, cur: ScopeState, want: ScopeState): Call[] {
+  const l = scopeLevel(level), base = basePath(l)
+  const out: Call[] = [], optsCalls: Call[] = []
+  const del = Object.keys(cur.options).filter(k => !(k in want.options))
+  if (!sameJson(cur.options, want.options)) optsCalls.push(putOptions(base, want.options, del))
+  const first = Number(want.options.enable ?? 0) !== 1
+  if (first) out.push(...optsCalls)
+  // aliases
+  for (const a of want.aliases) {
+    const c = cur.aliases.find(x => x.name === a.name)
+    if (!c) out.push({ method: 'POST', path: `${base}/aliases`, body: form({ name: a.name, cidr: a.cidr, comment: a.comment }) })
+    else if (c.cidr !== a.cidr || (c.comment ?? '') !== (a.comment ?? '')) out.push({ method: 'PUT', path: `${base}/aliases/${enc(a.name)}`, body: form({ cidr: a.cidr, comment: a.comment ?? '' }, ['comment']) })
+  }
+  // ip sets
+  for (const s of want.ipsets) {
+    const c = cur.ipsets.find(x => x.name === s.name)
+    if (!c) out.push({ method: 'POST', path: `${base}/ipset`, body: form({ name: s.name, comment: s.comment }) })
+    const have = new Map((c?.entries ?? []).map(e => [e.cidr, e]))
+    for (const e of s.entries) {
+      const h = have.get(e.cidr)
+      if (!h) out.push({ method: 'POST', path: `${base}/ipset/${enc(s.name)}`, body: form({ cidr: e.cidr, nomatch: e.nomatch ? 1 : undefined, comment: e.comment }) })
+      else if (eKey(h) !== eKey(e)) out.push({ method: 'PUT', path: `${base}/ipset/${enc(s.name)}/${enc(e.cidr)}`, body: form({ nomatch: e.nomatch ? 1 : 0, comment: e.comment ?? '' }, ['comment']) })
+    }
+    const wantC = new Set(s.entries.map(e => e.cidr))
+    for (const e of c?.entries ?? []) if (!wantC.has(e.cidr)) out.push(delEntry(base, s.name, e.cidr))
+  }
+  // security groups (datacenter file): make them and their rules before the datacenter rules use them
+  for (const g of want.groups) {
+    const c = cur.groups.find(x => x.group === g.group)
+    if (!c) out.push({ method: 'POST', path: '/cluster/firewall/groups', body: form({ group: g.group, comment: g.comment }) })
+    out.push(...rulesCalls(`/cluster/firewall/groups/${enc(g.group)}`, c?.rules ?? [], g.rules))
+  }
+  out.push(...rulesCalls(rulesAt(l), cur.rules, want.rules))
+  // what the snapshot did not have, after nothing uses it
+  for (const g of cur.groups) if (!want.groups.some(x => x.group === g.group)) {
+    for (let i = g.rules.length - 1; i >= 0; i--) out.push({ method: 'DELETE', path: `/cluster/firewall/groups/${enc(g.group)}/${i}`, body: '' })
+    out.push({ method: 'DELETE', path: `/cluster/firewall/groups/${enc(g.group)}`, body: '' })
+  }
+  for (const s of cur.ipsets) if (!want.ipsets.some(x => x.name === s.name)) { for (const e of s.entries) out.push(delEntry(base, s.name, e.cidr)); out.push({ method: 'DELETE', path: `${base}/ipset/${enc(s.name)}`, body: '' }) }
+  for (const a of cur.aliases) if (!want.aliases.some(x => x.name === a.name)) out.push({ method: 'DELETE', path: `${base}/aliases/${enc(a.name)}`, body: '' })
+  if (!first) out.push(...optsCalls)
+  return out
+}
+
+export async function runCalls(pve: Pve, calls: Call[]): Promise<void> {
+  for (const c of calls) await pve.fetchStrict(c.path, c.method, c.body || undefined, 20_000)
+}

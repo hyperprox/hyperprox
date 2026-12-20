@@ -75,6 +75,10 @@ const REMOTE_OK: Array<[string, RegExp]> = [
   // are read-only, built from that cluster's own inventory and policy.
   ['GET',    new RegExp(`^/api/updates/(policy|inventory|targets|plan|jobs|jobs/[A-Za-z0-9]{1,64}|check|nodes/${N}/reboot-preview)$`)],
   ['POST',   new RegExp(`^/api/updates/(jobs|jobs/[A-Za-z0-9]{1,64}/(confirm|resume|cancel|rollback)|nodes/${N}/reboot|check|preview|targets/discover)$`)],
+  // The firewall (routes/firewall.ts): one service per cluster id (lib/firewall/index.ts) with its own pending change and countdown, every
+  // Proxmox call and node script running inside that cluster's context. The countdown runs on the server, so it survives the browser.
+  ['GET',    /^\/api\/firewall\/(overview|level|pending)$/],
+  ['POST',   /^\/api\/firewall\/(preview|apply|pending\/[A-Za-z0-9]{1,64}\/(keep|undo))$/],
   // Home Assistant control (routes/ha-control.ts) names its instance in the path and, on a remote cluster's page,
   // reaches only the instances linked to that cluster.
   ['GET',    /^\/api\/plugins\/home-assistant\/instances(\/h[0-9a-f]{8}\/(status|health|devices)|\/default\/(status|health|devices))?$/],

@@ -57,6 +57,8 @@ export interface ConfirmNames {
   requestsFix?: (choices: unknown) => string | null
   /** A Tunarr channel's number and name from the last reading, for the Live TV confirmation. */
   tunarrChannel?: (id: unknown) => string | null
+  /** What a checked firewall change does, from the plan the apply uses (never from the body): where, one line per step, the countdown, and whether it turns the datacenter firewall on. */
+  firewallPlan?: (previewId: unknown) => { where: string; lines: string[]; minutes: number; enable: boolean } | null
 }
 const names: ConfirmNames = {}
 export function setConfirmNames(n: ConfirmNames): void { Object.assign(names, n) }
@@ -369,6 +371,15 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/backups\/contents\/delete$/, (_m, _p, b) => `Remove the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} for good? It cannot be brought back.`],
   ['POST', /^\/api\/backups\/restore\/new$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} as a NEW guest ${backupNum(b?.newId)} on ${str(b?.node, 40)}, disks on ${str(b?.targetStorage)}? ${b?.disconnected === false ? 'Its network is connected, so it can clash with the original.' : 'Its network starts disconnected.'} The original is not touched.`],
   ['POST', /^\/api\/backups\/restore\/over$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} OVER the existing guest ${volGuest(b?.volid)}? The guest is stopped and its current disks are replaced by the backup. ${b?.safety === 'none' ? 'Nothing of the current state is kept.' : b?.safety === 'snapshot' ? 'A snapshot of the current state is kept first.' : 'A backup of the current state is made first.'}`],
+  // The firewall (routes/firewall.ts): the sentence comes from the checked plan the server holds, never from the request body.
+  ['POST', /^\/api\/firewall\/apply$/, (_m, _p, b) => {
+    const n = names.firewallPlan?.(b?.previewId) ?? null
+    const lines = n ? n.lines.map(l => str(l, 200)).filter(Boolean).join('; ') : ''
+    return n ? `Apply to ${str(n.where, 80)}: ${lines}? ${n.enable ? 'This turns the datacenter firewall on. ' : ''}It is undone on its own in ${Math.max(1, Math.round(Number(n.minutes) || 3))} minutes unless you press Keep.`
+      : 'Apply the firewall change you checked? It is undone on its own in 3 minutes unless you press Keep.'
+  }],
+  ['POST', /^\/api\/firewall\/pending\/[^/]+\/keep$/, () => 'Keep the firewall change? The automatic undo is cancelled.'],
+  ['POST', /^\/api\/firewall\/pending\/[^/]+\/undo$/, () => 'Undo the firewall change now? The rules go back to how they were before it.'],
   ['POST', /^\/api\/backups\/files\/download$/, (_m, _p, b) => `Download ${str(b?.path, 120) || 'this file'} from the backup of guest ${volGuest(b?.volid)}?`],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/actions\/verify$/, () => 'Start a verify on this backup server now? It reads every backup and can take hours.'],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage\/apply$/, () => 'Apply these backup changes on the backup server?'],

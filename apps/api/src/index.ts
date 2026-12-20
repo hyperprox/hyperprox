@@ -66,6 +66,7 @@ import { plexSigninRoutes }     from './routes/plex-signin'
 import { pbsRoutes }            from './routes/pbs'
 import { pbsBackupsRoutes }     from './routes/pbs-backups'
 import { backupsRoutes }        from './routes/backups'
+import { firewallRoutes }       from './routes/firewall'
 import { nextcloudRoutes }      from './routes/nextcloud'
 import { haproxyRoutes }        from './routes/haproxy'
 import { k3sRoutes }            from './routes/k3s'
@@ -287,6 +288,7 @@ async function main() {
   await server.register(pbsRoutes,             { prefix: '/api/plugins/pbs' })
   await server.register(pbsBackupsRoutes,      { prefix: '/api/plugins/pbs' })
   await server.register(backupsRoutes,         { prefix: '/api/backups' })
+  await server.register(firewallRoutes,        { prefix: '/api/firewall' })
   await server.register(nextcloudRoutes,       { prefix: '/api/plugins/nextcloud' })
   await server.register(haproxyRoutes,         { prefix: '/api/plugins/haproxy' })
   await server.register(k3sRoutes,             { prefix: '/api/plugins/k3s' })

@@ -14,6 +14,11 @@
 const ALLOWED_PVE = [
   /\/etc\/pve\/nodes\/[A-Za-z0-9.-]+\/lxc\/\d+\.conf(\.tmp\.hpx\.[A-Za-z0-9_.*$]*)?/g,
   /\/etc\/pve\/ceph\.conf/g,
+  // The firewall's on-node undo (lib/firewall/service.ts) copies and restores exactly these three files, and names no other /etc/pve path:
+  // the datacenter's, one node's, one guest's (with the temp name the restore writes before renaming it into place).
+  /\/etc\/pve\/firewall\/cluster\.fw(\.hpxtmp)?/g,
+  /\/etc\/pve\/firewall\/\d+\.fw(\.hpxtmp)?/g,
+  /\/etc\/pve\/nodes\/[A-Za-z0-9.-]+\/host\.fw(\.hpxtmp)?/g,
 ]
 
 // The record reads, as whole lines only (leading spaces allowed). Nothing before or after on that line.
