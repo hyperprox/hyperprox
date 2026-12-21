@@ -14,7 +14,7 @@ import { CATALOGUE, CATEGORY_LABELS, findRecipe } from '../lib/catalogue'
 import { standardRoutes } from './catalogue-standard'
 import {
   getInstallJob, cancelInstall, startRollback, retryInstall, retryOffer, siteOfJob, dismissInstall, readAdminCredential, previewInstall, applyPreview, removeFailedInstall, getPreview, cleanupCandidates, runningInstalls,
-  wizardView, identityView, placementFor, spreadNodes, nextIdOf, checkIdentity, readVmidRule, saveVmidRule, WizardRefusal, finishSeerr, seerrWaiting,
+  wizardView, identityView, placementFor, spreadNodes, nextIdOf, checkIdentity, readVmidRule, saveVmidRule, WizardRefusal, VmidRuleInputError, finishSeerr, seerrWaiting,
   transcodeHardware, homeAssistantUsb, readNamingSettings, saveNamingSettings, detectFromView, proposeFor, readLiveAddresses, notePartial,
   type InstallJob, type WizardDeps, type WizardInput,
 } from '../lib/catalogue-installer'
@@ -125,7 +125,8 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
   await fastify.register(standardRoutes(deps.detected), { prefix: '/standard' })
 
   // GET / — what can be installed, and what is already here
-  fastify.get('/', async (_req, reply) => {
+  fastify.get('/', async (req, reply) => {
+    const admin = hasRole((req.session?.role ?? 'viewer') as Role, 'admin')
     const [addrs, nodes] = await Promise.all([
       nodeAddresses(),
       pve().getNodes().catch(() => [] as any[]),
@@ -155,7 +156,8 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       vm: r.install.kind === 'vm',
       // A recipe whose integration already has an address is not offered as a
       // fix for a problem the user does not have.
-      installedAt,
+      // Where an app is configured is an address: admins read it, anyone else only learns that it is.
+      installedAt: admin || !installedAt ? installedAt : 'configured',
       detectable: Boolean(r.detect?.length),
       builtIn: r.builtIn ?? null,
       info: r.info ?? null,
@@ -171,7 +173,8 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       data: {
         recipes,
         websites,
-        nodes: logins,
+        // Node addresses and whether a login is stored are admin matters (canInstall below still tells a viewer).
+        nodes: admin ? logins : [],
         // Everything here runs through pct exec, so this is the gate.
         canInstall: logins.some(l => l.hasLogin),
       },
@@ -206,7 +209,7 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
       const status = { 'not-found': 404, expired: 410, used: 409, changed: 409 }[e.code]
       return reply.status(status).send({ success: false, code: e.code, error: e.message, problems: e.problems })
     }
-    return reply.status(500).send({ success: false, error: (e as Error).message })
+    return sendFailure(reply.request, reply, e, 'The install wizard could not finish that. The details are in the log.')
   }
 
   // GET /wizard/pbs/nas — the NAS HyperProx knows, for a backup server's datastore (admin, like every wizard route).
@@ -326,7 +329,10 @@ export function buildCatalogueRoutes(overrides: Partial<CatalogueRouteDeps> = {}
   })
   fastify.put<{ Body: { vmidRule?: unknown } }>('/wizard/settings', async (req, reply) => {
     try { return reply.send({ success: true, data: { vmidRule: await saveVmidRule(req.body?.vmidRule, deps.wizard) } }) }
-    catch (e: any) { return reply.status(400).send({ success: false, error: e.message }) }
+    catch (e: any) {
+      if (e instanceof VmidRuleInputError) return reply.status(400).send({ success: false, error: e.message })
+      return refusal(reply, e)
+    }
   })
 
   // POST /wizard/preview — check the whole plan against the cluster and hold it server-side

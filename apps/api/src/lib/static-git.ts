@@ -732,8 +732,11 @@ export class StaticGit {
     const projectId = Number(project?.id)
     if (!projectId || !project?.path_with_namespace) throw new GitSiteRefusal(502, 'no_project', 'GitLab did not return the new project.')
     const sshUrl = this.cloneAddress(conn, String(project.path_with_namespace))
+    // The project above was made by this call and is empty until the push lands: if the push cannot happen, it is removed
+    // again, so a retry with the same name is not blocked by a leftover.
+    const dropNewProject = () => c.del(`/api/v4/projects/${projectId}`).catch(() => {})
     // A write token, for the first push only: made now, gone before this returns.
-    const tmp = await this.makeToken(c, projectId, `hyperprox-first-push-${site.id}`, 'HyperProx first push (temporary)', true)
+    const tmp = await this.makeToken(c, projectId, `hyperprox-first-push-${site.id}`, 'HyperProx first push (temporary)', true).catch(async e => { await dropNewProject(); throw e })
     // What goes into the first commit: a static site's served folder, or a built site's source without what the build makes.
     const copy = source
       ? `mkdir "$W/repo"; tar -C ${shq(source)} --exclude=./node_modules --exclude=./dist --exclude=./.astro --exclude=./.git -cf - . | tar -C "$W/repo" -xf -`
@@ -757,7 +760,13 @@ git -c user.name=HyperProx -c user.email=hyperprox@localhost add -Af
 git -c user.name=HyperProx -c user.email=hyperprox@localhost commit -q -m "${source ? 'Initial site source' : 'Initial site files'}, moved in by HyperProx"
 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$W/ask" git push -q ${shq(sshUrl)} HEAD:refs/heads/main
 echo HPX_PUSHED`)
-    } finally { await c.del(`/api/v4/projects/${projectId}/deploy_tokens/${tmp.id}`).catch(() => {}) }
+    } catch (e) {
+      await c.del(`/api/v4/projects/${projectId}/deploy_tokens/${tmp.id}`).catch(() => {})
+      await dropNewProject()
+      throw e
+    }
+    await c.del(`/api/v4/projects/${projectId}/deploy_tokens/${tmp.id}`).catch(() => {})
+    if (pushed.code !== 0 || !pushed.output.includes('HPX_PUSHED')) await dropNewProject()
     if (pushed.code !== 0 || !pushed.output.includes('HPX_PUSHED')) throw new GitSiteRefusal(502, 'push_failed', `The first push to GitLab failed, and the site was not changed: ${pushed.output.trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
     const connected = await this.connect(siteId, { projectId, branch: 'main', dir: '', webRoot }, who)
     const post = await this.d.run(connected, source

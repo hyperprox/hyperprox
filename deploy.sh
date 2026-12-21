@@ -99,8 +99,23 @@ if ! grep -q '^VAULT_ADMIN_TOKEN_HASH=' .env 2>/dev/null || [ ! -s config/vault-
   exit 1
 fi
 
-docker compose up -d --no-deps vault >/dev/null
 chmod 600 .env
+
+# The lockfile's settings (overrides, allowBuilds in pnpm-workspace.yaml) need pnpm 10, and the build uses the exact pnpm
+# the repo pins ("packageManager" in package.json, the one CI tests with), not whatever pnpm@10 is newest.
+# Done first, before this install's configuration is touched: if npm or its registry cannot be reached, the deploy
+# stops here with nothing changed.
+pnpm_unreachable() {
+  echo "✗ Could not install pnpm $1: npm is missing or the npm registry cannot be reached. Nothing was changed. Check this machine's internet access, then deploy again." >&2
+  exit 1
+}
+PNPM_WANT="$(node -p "require('./package.json').packageManager.split('@')[1]" 2>/dev/null || true)"
+if [ -n "$PNPM_WANT" ] && [ "$(pnpm --version 2>/dev/null || true)" != "$PNPM_WANT" ]; then
+  echo "→ Installing pnpm $PNPM_WANT (the version this release is built and tested with)..."
+  npm install -g "pnpm@$PNPM_WANT" >/dev/null 2>&1 || pnpm_unreachable "$PNPM_WANT"
+elif [ -z "$PNPM_WANT" ] && ! command -v pnpm >/dev/null; then
+  npm install -g pnpm@10 >/dev/null 2>&1 || pnpm_unreachable 10
+fi
 
 # Per-install settings this version expects (METRICS_TOKEN, pve.yml, Grafana behind /grafana/, no npm
 # profile). Idempotent, restarts nothing, and runs before the build because NEXT_PUBLIC_* is baked in.
@@ -131,11 +146,6 @@ if ! NGINX_T="$(docker compose run --rm --no-deps -T nginx nginx -t -q 2>&1)"; t
   exit 1
 fi
 
-# The lockfile's settings (overrides, allowBuilds in pnpm-workspace.yaml) need pnpm 10; pnpm 9 refuses a frozen install.
-if [ "$(pnpm --version 2>/dev/null | cut -d. -f1)" -lt 10 ] 2>/dev/null || ! command -v pnpm >/dev/null; then
-  echo "→ Installing pnpm 10 (this version's lockfile needs it)..."
-  npm install -g pnpm@10 >/dev/null
-fi
 # Build in a scratch copy of the tree (the code, the git-ignored local plug-ins, the per-install .env.production),
 # never in the live one: the running API and frontend are not touched until the build has finished.
 # Builds are heavy (next build alone wants 2 GB), and CT 751 has 8 GB for everything: one build at a time on this
@@ -178,11 +188,6 @@ tar -C "$HYPERPROX_DIR" --exclude=node_modules --exclude=.next --exclude=apps/ap
 export GIT_SHA="$(git rev-parse --short=7 HEAD 2>/dev/null || true)" GIT_DESCRIBE="$(git describe --tags --always 2>/dev/null || true)"
 
 cd "$STAGE"
-# The lockfile's settings (overrides, allowBuilds in pnpm-workspace.yaml) need pnpm 10; pnpm 9 refuses a frozen install.
-if [ "$(pnpm --version 2>/dev/null | cut -d. -f1)" -lt 10 ] 2>/dev/null || ! command -v pnpm >/dev/null; then
-  echo "→ Installing pnpm 10 (this version's lockfile needs it)..."
-  npm install -g pnpm@10 >/dev/null
-fi
 echo "→ Installing dependencies..."
 pnpm install --frozen-lockfile >/dev/null
 (cd apps/api && npx prisma generate --schema ./prisma/schema.prisma >/dev/null)
@@ -222,6 +227,9 @@ printf '%s\n' "${GIT_SHA:-}" > "$RELEASES/$RELID/sha"
 cd "$HYPERPROX_DIR"
 rm -rf --one-file-system -- "$STAGE"
 flock -u 8   # the build is done; the next build on this machine can start
+# What this release runs on, written for build-only releases too (hyperprox-release warns when a rollback crosses a change).
+DEPS_NOW="$(cat pnpm-lock.yaml apps/api/prisma/schema.prisma | sha256sum | cut -d' ' -f1)"
+printf '%s\n' "$DEPS_NOW" > "$RELEASES/$RELID/deps"
 if [ -n "${HYPERPROX_DEPLOY_BUILD_ONLY:-}" ]; then
   echo "✓ Build-only: release $RELID is built in $RELEASES/$RELID; nothing live was changed."
   exit 0
@@ -232,13 +240,18 @@ wait_until_idle hold   # the build took minutes: ask again, with the flag up, be
 # The live tree's dependencies change only when the lockfile or the Prisma schema did (the API runs from the live
 # node_modules). Skipped otherwise, so a deploy does not rewrite what the running API has loaded.
 DEPS_STAMP="$RELEASES/.live-deps"
-DEPS_NOW="$(cat pnpm-lock.yaml apps/api/prisma/schema.prisma | sha256sum | cut -d' ' -f1)"
 if [ "$(cat "$DEPS_STAMP" 2>/dev/null)" != "$DEPS_NOW" ]; then
   echo "→ Updating the live dependencies (the lockfile or schema changed)..."
-  pnpm install --frozen-lockfile >/dev/null
+  # Download everything first: a failed download (network, disk) stops here with the live node_modules untouched.
+  # The install then reads only the local store, so it has nothing left to fail on part-way.
+  pnpm fetch >/dev/null
+  pnpm install --frozen-lockfile --offline >/dev/null
   (cd apps/api && npx prisma generate --schema ./prisma/schema.prisma >/dev/null)
   printf '%s\n' "$DEPS_NOW" > "$DEPS_STAMP"
 fi
+
+# The bundled vault is recreated only now, with the other live steps: a deploy that failed above changed nothing.
+docker compose up -d --no-deps vault >/dev/null
 
 # Migrations last, after everything that can still fail: a type error, a failed build or missing assets
 # stop the deploy with the live database untouched, so the running API keeps the schema it expects. The new

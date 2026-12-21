@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import Fastify from "fastify"
 import { buildCatalogueRoutes } from "../src/routes/catalogue"
 import { getInstallJob } from "../src/lib/catalogue-installer"
+import { ProxmoxClient } from "../src/lib/proxmox-client"
 import { requestContext } from "../src/lib/auth"
 import { FakePve, deps, INPUT } from "./fakes/catalogue-pve"
 
@@ -88,4 +89,42 @@ test("while a job runs its poll carries no full log (the running step's tail is 
   assert.equal(job.log.length, 20000, "the job itself keeps its log")
   job.status = "failed"
   assert.equal((await a.inject({ method: "GET", url: `/jobs/${job.jobId}` })).json().data.log.length, 20000)
+})
+
+function withRole(role: string) {
+  return (req: any, _res: any, done: () => void) => { req.session = { role, email: `${role}@example.com`, sid: "s" }; done() }
+}
+
+test("an unexpected wizard failure never sends its own text; a bad vmid rule still says why (R-004)", async () => {
+  const a = Fastify()
+  a.register(buildCatalogueRoutes({ whoami: () => "a@example.com", wizard: deps(new FakePve(), { readRule: async () => { throw new Error("ssh root@10.9.8.7: /var/lib/secret unreadable") }, saveRule: async () => { throw new Error("pg 10.9.8.7:5432 refused") } }) }))
+  const r = await a.inject({ method: "GET", url: "/wizard/settings" })
+  assert.equal(r.statusCode, 500)
+  assert.ok(!/10\.9\.8\.7|secret/.test(r.body), r.body)
+  const bad = await a.inject({ method: "PUT", url: "/wizard/settings", payload: { vmidRule: { kind: "nonsense" } } })
+  assert.equal(bad.statusCode, 400)
+  assert.match(bad.json().error, /next-free/)
+  const lost = await a.inject({ method: "PUT", url: "/wizard/settings", payload: { vmidRule: { kind: "next-free" } } })
+  assert.equal(lost.statusCode, 500)
+  assert.ok(!/10\.9\.8\.7/.test(lost.body), lost.body)
+})
+
+test("GET / gives a viewer the recipes but no node addresses, logins or configured addresses; an admin gets all (R-006)", async (t) => {
+  t.mock.method(ProxmoxClient.prototype, "getNodes", async () => [{ node: "node-a", status: "online" }] as any)
+  t.mock.method(ProxmoxClient.prototype, "fetchNode", async () => [{ type: "node", name: "node-a", ip: "10.9.8.7" }] as any)
+  const mk = (role: string) => {
+    const a = Fastify()
+    a.addHook("onRequest", withRole(role))
+    a.register(buildCatalogueRoutes({ whoami: () => "a@example.com", wizard: deps(new FakePve()) }))
+    return a
+  }
+  const v = (await mk("viewer").inject({ method: "GET", url: "/" })).json().data
+  assert.ok(v.recipes.length > 0)
+  assert.deepEqual(v.nodes, [])
+  assert.ok(!JSON.stringify(v).includes("10.9.8.7"))
+  assert.ok(v.recipes.every((r: any) => r.installedAt === null || r.installedAt === "configured"))
+  assert.equal(typeof v.canInstall, "boolean")
+  const ad = (await mk("admin").inject({ method: "GET", url: "/" })).json().data
+  assert.ok(ad.nodes.length > 0 && ad.nodes.every((n: any) => "address" in n && "hasLogin" in n))
+  assert.equal(ad.canInstall, v.canInstall)
 })

@@ -166,7 +166,7 @@ branch install is offered that branch's new commits on the alpha channel, a mirr
 mirror. A re-run that names neither keeps what `.env` already says.
 
 The installer sets everything up in `/opt/hyperprox`: it installs what HyperProx runs on (Docker,
-Node.js 20 and pnpm 10), builds HyperProx, creates its built-in vault and starts its services, then checks
+Node.js 22 and pnpm 10), builds HyperProx, creates its built-in vault and starts its services, then checks
 that every container really runs (a container that keeps restarting fails the install, with its last log
 lines). It asks first if you run it directly on a Proxmox node rather than in a container. Inside a
 container it turns AppArmor off for that container, because Docker cannot run there with it on.

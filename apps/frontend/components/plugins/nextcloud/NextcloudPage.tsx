@@ -15,9 +15,10 @@
 //  confirmation, as with the other secure actions.
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { BusyNote, CopyButton, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { HudHeader, Icon, Panel, Pill, styles as vs } from '@/components/visual/kit'
@@ -273,16 +274,19 @@ function InstanceView({ inst }: { inst: Instance }) {
   const [guide, setGuide] = useState<Check | null>(null)
   const [update, setUpdate] = useState<UpdatePreview | 'loading' | null>(null)
   const [busy, setBusy] = useState(false)
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const load = useCallback(async (fresh = false) => {
-    if (inFlight.current) return
-    inFlight.current = true; setLoading(true)
+    const t = gate.start(fresh)
+    if (t === null) return
+    setLoading(true)
     const r = await apiJson<{ data: { ok: boolean; reading?: Reading; error?: string; job?: Job | null } }>(`${API}/instances/${inst.id}/reading${fresh ? '?fresh=1' : ''}`)
-    inFlight.current = false; setLoading(false)
+    gate.done(t)
+    if (!gate.isLatest(t)) return
+    setLoading(false)
     setData(r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read Nextcloud.' })
     if (r.ok && r.body!.data.job) setJob(j => (j && j.id !== r.body!.data.job!.id && j.state === 'running' ? j : r.body!.data.job!))
-  }, [inst.id])
+  }, [inst.id, gate])
 
   useEffect(() => {
     void load()

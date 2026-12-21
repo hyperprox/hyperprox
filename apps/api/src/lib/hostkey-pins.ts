@@ -141,6 +141,43 @@ export async function pinSource(host: string, port = 22): Promise<PinSource | nu
   return SOURCES.includes(s as PinSource) ? (s as PinSource) : null
 }
 
+const GRANDFATHERED = 'hostkey-grandfathered'
+const GRANDFATHER_DONE = 'hostkey-grandfather-done'
+
+/** The ids read at startup, kept until they can be saved (a write needs a signed-in session; a read only needs the vault unlocked). */
+let startupSnapshot: string[] | null = null
+
+/**
+ * Takes the grandfather snapshot at API startup (or when the vault first unlocks after it), so a pin the Terminal
+ * learns after a deploy is not counted as already trusted. A failure is the caller's to log: the first unattended
+ * command takes the snapshot instead.
+ */
+export async function snapshotGrandfatheredPins(): Promise<void> {
+  if (await getCredential(CATEGORY, GRANDFATHER_DONE, 'all')) return
+  startupSnapshot ??= (await listCredentialKeys(CATEGORY, PIN)).map(r => r.key)
+  await grandfatheredPins()
+}
+
+/**
+ * One-time, at startup (or on the first use after upgrade, if startup could not): every pin that exists then (any source, terminal-auto included) is
+ * remembered by id, so unattended one-off commands keep working on hosts that were already trusted. Pins learned
+ * after that must be confirmed. Returns the remembered ids.
+ */
+export async function grandfatheredPins(): Promise<string[]> {
+  const parse = (v: string | null | undefined): string[] => { try { const a = JSON.parse(v ?? '[]'); return Array.isArray(a) ? a.filter(x => typeof x === 'string') : [] } catch { return [] } }
+  if (await getCredential(CATEGORY, GRANDFATHER_DONE, 'all')) return parse(await getCredential(CATEGORY, GRANDFATHERED, 'all'))
+  const ids = startupSnapshot ?? (await listCredentialKeys(CATEGORY, PIN)).map(r => r.key)
+  await setCredential(CATEGORY, GRANDFATHERED, 'all', JSON.stringify(ids), false)
+  await setCredential(CATEGORY, GRANDFATHER_DONE, 'all', new Date().toISOString(), false)
+  return ids
+}
+
+/** May an unattended command trust the pin on host:port? Confirmed or verified, or already trusted before the upgrade. */
+export async function unattendedPinTrusted(host: string, port: number): Promise<boolean> {
+  if (isConfirmedSource(await pinSource(host, port))) return true
+  return (await grandfatheredPins()).includes(pinId(host, port))
+}
+
 export function isConfirmedSource(s: PinSource | null): boolean { return s !== null && CONFIRMED.includes(s) }
 
 /** Pin host:port to fingerprint and record how. */

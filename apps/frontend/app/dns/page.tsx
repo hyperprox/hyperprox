@@ -2,6 +2,7 @@
 
 import { mailDestination, mxFailureText } from '@/lib/dns-mx'
 import { failureText } from '@/lib/api'
+import { IN_PAGE } from '@/lib/confirm-bus'
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useFocusTrap } from '@/lib/focus-trap'
 import { alpha } from '@/lib/theme'
@@ -10,6 +11,7 @@ import { dnsLoadState, CONNECT_DNS_HREF } from '@/lib/dns-state'
 import { Details, GlowBars, HudHeader, Page, Panel, Pill, styles, type StatChip } from '@/components/visual/kit'
 import { GlobeIcon, SplitIcon, MailIcon, CheckCircleIcon, WrenchIcon, LockIcon } from '@/components/dns/icons'
 import { GoogleWorkspaceDialog, GoogleWorkspaceCheck } from '@/components/dns/GoogleWorkspace'
+import { createReadGate } from '@/lib/read-gate'
 
 // ---------------------------------------------------------------------------
 //  Types
@@ -323,7 +325,7 @@ function RecordModal({ record, domain, provider, onClose, onSave, wanIp, existin
           const keep = new Set(mxList.records.map(r => `${r.priority}|${r.data.replace(/\.$/, '').toLowerCase()}`))
           const failedOld: string[] = []
           for (const old of existingMx.filter(r => !keep.has(`${r.priority}|${String(r.data).replace(/\.$/, '').toLowerCase()}`))) {
-            const res = await fetch(recordPath(domain, old), { method: 'DELETE' }).catch(() => null)
+            const res = await fetch(recordPath(domain, old), { method: 'DELETE', headers: IN_PAGE }).catch(() => null)
             const j = await res?.json().catch(() => null)
             if (!j?.success) failedOld.push(String(old.data))
           }
@@ -649,7 +651,7 @@ function DeleteModal({ record, domain, onClose, onDelete }: {
   const handleDelete = async () => {
     setDeleting(true)
     try {
-      const res = await fetch(recordPath(domain, record), { method: 'DELETE' })
+      const res = await fetch(recordPath(domain, record), { method: 'DELETE', headers: IN_PAGE })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || json.success === false) throw new Error(json.error || 'The DNS provider refused to delete this record.')
       onDelete(); onClose()
@@ -784,11 +786,16 @@ export default function DNSPage() {
   }, [])
 
   // Load records for active domain
+  // Only the newest request may show its answer: a slower reply for a domain picked earlier is dropped, so one domain's
+  // records never sit under another's name (where an edit or delete would then act on the wrong rows).
+  const [recGate] = useState(createReadGate)
   const loadRecords = useCallback(async (domain: string) => {
+    const t = recGate.start(true)!
     setRecLoading(true); setRecError(null)
     try {
       const res  = await fetch(`/api/dns/domains/${enc(domain)}/records`)
       const json = await res.json().catch(() => null)
+      if (!recGate.isLatest(t)) return
       if (json?.success) {
         setRecords(json.data)
         setRecordCounts(prev => ({ ...prev, [domain]: json.data.length }))
@@ -798,10 +805,11 @@ export default function DNSPage() {
         setRecError(failureText(json?.error ?? 'The DNS provider did not return the records.'))
       }
     } catch (e: any) {
+      if (!recGate.isLatest(t)) return
       setRecords([])
       setRecError(failureText(e))
-    } finally { setRecLoading(false) }
-  }, [])
+    } finally { recGate.done(t); if (recGate.isLatest(t)) setRecLoading(false) }
+  }, [recGate])
 
   useEffect(() => {
     if (!activeDomain) return

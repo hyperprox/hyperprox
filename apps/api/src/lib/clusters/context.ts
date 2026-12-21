@@ -13,7 +13,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { FastifyInstance } from 'fastify'
-import { HOME_ID, clusterRow, validClusterId } from './registry'
+import { HOME_ID, ClusterRefusal, clusterRow, validClusterId } from './registry'
 import type { ClusterRow } from './store'
 import { normalisePath } from '../roles'
 
@@ -29,7 +29,7 @@ export function currentRemote(): ClusterRow | null {
   const c = clusterContext.getStore()
   if (!c || c.kind !== 'remote') return null
   const r = clusterRow(c.id)
-  if (!r || r.kind !== 'remote') throw new Error('That cluster was removed while this request was running.')
+  if (!r || r.kind !== 'remote') throw new ClusterRefusal('That cluster was removed while this request was running.')
   return r
 }
 
@@ -38,7 +38,7 @@ export function isRemoteContext(): boolean { return clusterContext.getStore()?.k
 /** Run fn as if a request for cluster `id` had arrived (background jobs, cluster routes with :id). */
 export function runInCluster<T>(id: string, fn: () => T): T {
   const r = clusterRow(id)
-  if (!r) throw new Error(`No such cluster: ${id}`)
+  if (!r) throw new ClusterRefusal(`No such cluster: ${id}`)
   return clusterContext.run({ id: r.id, kind: r.kind }, fn)
 }
 

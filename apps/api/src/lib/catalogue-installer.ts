@@ -1883,6 +1883,9 @@ async function resolveTemplate(client: Pick<CreatePVE, 'fetchStrict'>, node: str
 }
 
 /** Thrown by applyPreview; `code` says how the route answers. */
+/** A vmid rule the person typed that is not valid: its message says what to fix, so it is safe to show. */
+export class VmidRuleInputError extends Error {}
+
 export class WizardRefusal extends Error {
   constructor(message: string, public code: 'not-found' | 'expired' | 'used' | 'changed', public problems: string[] = []) { super(message) }
 }
@@ -2665,8 +2668,8 @@ export async function saveVmidRule(raw: unknown, over: Partial<WizardDeps> = {})
   const r: any = raw
   if (r?.kind === 'pattern') {
     const bad = patternProblem(String(r.pattern ?? ''))
-    if (bad) throw new Error(bad)
-  } else if (r?.kind !== 'next-free') throw new Error('The rule is "next-free" or "pattern".')
+    if (bad) throw new VmidRuleInputError(bad)
+  } else if (r?.kind !== 'next-free') throw new VmidRuleInputError('The rule is "next-free" or "pattern".')
   const rule = parseRule(r)
   await wizardDeps(over).saveRule(rule)
   return rule

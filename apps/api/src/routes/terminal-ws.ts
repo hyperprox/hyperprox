@@ -102,9 +102,12 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
         return bail(terminalConnectText(e, t.node, t.port))
       }
       const { channel, client, persistent, session } = result
+      // The tab was closed while the connection was being made: nobody is left to teardown, so close it here.
+      if (socket.readyState !== socket.OPEN) { try { channel.end() } catch { /* gone */ } try { client.end() } catch { /* gone */ } return }
       // Audit: who, which server, which host, and when. Deliberately not the key.
       const audited = { ...who, server: t.clusterName, host: t.label, node: t.node, kind: t.command ? 'guest' : 'node' }
-      await auditCredentialUse('deck.remote.session.start', `cluster:${t.clusterId}`, { ...audited, startedAt: new Date(started).toISOString() })
+      // Not awaited, so the handlers below are attached at once (see the local pane).
+      void auditCredentialUse('deck.remote.session.start', `cluster:${t.clusterId}`, { ...audited, startedAt: new Date(started).toISOString() })
       send({ t: 'status', state: 'ready', persistent, session: persistent ? session : undefined })
       // Streaming UTF-8 decoders (one per stream), so a character split across packets arrives whole.
       const out = codecFor('UTF-8'), err = codecFor('UTF-8')
@@ -196,9 +199,15 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     const { channel, client, persistent, created, session, hostKeyLearned, fingerprint } = result
+    // The tab was closed while the connection was being made: nobody is left to teardown, so close it here.
+    if (socket.readyState !== socket.OPEN) { try { channel.end() } catch { /* gone */ } try { client.end() } catch { /* gone */ } return }
 
     // Audit: who opened what, and for how long. Deliberately not the credential.
     fastify.log.info({ host, port, user: cred.username, persistent }, '[terminal] session opened')
+    const who = { by: req.session!.email, role: req.session!.role, ...(req.apiToken?.name ? { token: req.apiToken.name } : {}) }
+    const audited = { ...who, id, host, port, user: cred.username, startedAt: new Date(started).toISOString() }
+    // Not awaited: the close and message handlers below must be attached before any await, or a tab closed meanwhile leaks the channel.
+    void auditCredentialUse('deck.session.start', `host:${id}`, audited)
 
     send({
       t: 'status',
@@ -217,11 +226,16 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     // shell this connect created. A reattached tmux session is already running something; typing into it is not wanted.
     if (settings.startup && q.startup === '1' && created) setTimeout(() => { try { channel.write(codec.encode(settings.startup + '\n')) } catch { /* closed already */ } }, 400)
 
+    let ended = false
     const teardown = (why: string) => {
       fastify.log.info(
         { host, port, user: cred!.username, seconds: Math.round((Date.now() - started) / 1000), why },
         '[terminal] session closed',
       )
+      if (!ended) {
+        ended = true
+        void auditCredentialUse('deck.session.end', `host:${id}`, { ...audited, endedAt: new Date().toISOString(), seconds: Math.round((Date.now() - started) / 1000), why })
+      }
       try { channel.end() } catch { /* already gone */ }
       try { client.end()  } catch { /* already gone */ }
       if (socket.readyState === socket.OPEN) {

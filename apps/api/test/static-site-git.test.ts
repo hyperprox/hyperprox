@@ -237,6 +237,17 @@ test("adopt: a mismatch puts the old folder back and leaves nothing of git mode 
   assert.ok(w.audits.some(a => a.a === "site.git.adopt" && a.d.reverted === true))
 })
 
+test("adopt: a failed first push deletes the project this call just made, so a retry with the same name works", async () => {
+  const w = world({ publicUrl: "https://hpx.example.test", hookArrives: true })
+  const existing = w.addProject("other")   // a project that was already there is never touched
+  const run = w.deps.run
+  w.deps.run = async (s, script) => script.includes("HPX_PUSHED") ? { code: 1, output: "fatal: could not push" } : run(s, script)
+  await assert.rejects(() => new StaticGit(w.deps).adopt("s1", { name: "Docs Site", webRoot: "/var/www/site" }, "a"), (e: any) => e.code === "push_failed")
+  const created = [...w.projects.keys()].filter(id => id !== existing).at(-1)!
+  const deleted = w.calls.filter(c => c.method === "DELETE" && /^\/api\/v4\/projects\/\d+$/.test(c.path)).map(c => c.path)
+  assert.deepEqual(deleted, [`/api/v4/projects/${created}`])
+})
+
 test("inputs: branch, folder and web root are checked", () => {
   assert.equal(cleanDir("/public/"), "public"); assert.equal(cleanDir("/"), ""); assert.equal(cleanDir(""), "")
   for (const bad of ["../x", "a/../b", "a b", ".git", "a;b"]) assert.throws(() => cleanDir(bad), bad)

@@ -14,10 +14,11 @@
 //  ask first. Admins only (the API refuses everyone else).
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { askConfirm } from '@/lib/confirm-bus'
+import { askConfirm, IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { ReadFailed } from '@/components/plugins/visual/keep-last-notice'
@@ -159,18 +160,19 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
   const [sel, setSel] = useState<{ b: BackendView; s: ServerView } | null>(null)
   const [manage, setManage] = useState<BackendView | null>(null)
   const [lb, setLb] = useState(false)
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const [readAt, setReadAt] = useState<Date | null>(null)
-  const load = useCallback(async () => {
-    if (inFlight.current) return
-    inFlight.current = true
+  const load = useCallback(async (force = false) => {
+    const t = gate.start(force)
+    if (t === null) return
     const r = await apiJson<{ data: { ok: boolean; reading?: Reading; error?: string } }>(`${API}/instances/${inst.id}/reading`)
-    inFlight.current = false
+    gate.done(t)
+    if (!gate.isLatest(t)) return
     if (r.ok) setReadAt(new Date())
     const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read HAProxy.' }
     setData(prev => keepLast(prev, d))
-  }, [inst.id])
+  }, [inst.id, gate])
 
   // Live: every 10 seconds while the tab is visible (one socket read in the guest each time).
   useEffect(() => {
@@ -179,9 +181,10 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
     return () => clearInterval(t)
   }, [load])
 
-  const act = async (action: string, body: Record<string, unknown>, key = action): Promise<boolean> => {
+  // inPage: this page already showed its own confirmation, so the API's one is exchanged without a second dialog.
+  const act = async (action: string, body: Record<string, unknown>, key = action, inPage = false): Promise<boolean> => {
     setBusy(key); setNote(null)
-    const r = await apiJson<{ data: { message: string; scope: Note['scope'] } }>(`${API}/instances/${inst.id}/actions/${action}`, 'POST', body)
+    const r = await apiJson<{ data: { message: string; scope: Note['scope'] } }>(`${API}/instances/${inst.id}/actions/${action}`, 'POST', body, inPage ? IN_PAGE : undefined)
     setBusy(null)
     setNote(r.ok ? { text: r.body!.data.message, ok: true, scope: r.body!.data.scope } : { text: r.error ?? 'That did not work.', ok: false })
     void load()
@@ -193,12 +196,12 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
     if (f.confirm && !(await askConfirm({ summary: f.confirm }))) return
     let server = p.server
     if (f.id === 'ready' && !server) server = data?.reading?.backends.find(x => x.name === p.backend)?.servers.find(s => s.state === 'maint' || s.state === 'drain')?.name
-    void act(f.id, { backend: p.backend, ...(server ? { server } : {}) }, `${p.id}:${f.id}`)
+    void act(f.id, { backend: p.backend, ...(server ? { server } : {}) }, `${p.id}:${f.id}`, !!f.confirm)
   }
 
   const disconnect = async () => {
     if (!(await askConfirm({ summary: `Disconnect ${inst.name} from HyperProx? HAProxy itself keeps running untouched, and HyperProx will not connect it again by itself.` }))) return
-    const r = await apiJson(`${API}/instances/${inst.id}`, 'DELETE')
+    const r = await apiJson(`${API}/instances/${inst.id}`, 'DELETE', undefined, IN_PAGE)
     if (r.ok) onRemoved(); else setNote({ text: r.error ?? 'Could not disconnect.', ok: false })
   }
 
@@ -207,7 +210,7 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
   return (
     <div className={vs.page}>
       {!data && <BusyNote>Reading {inst.name}…</BusyNote>}
-      {data && !data.ok && <ReadFailed error={data.error} hasReading={!!data.reading} readAt={readAt} every="10 seconds" onRetry={() => void load()} />}
+      {data && !data.ok && <ReadFailed error={data.error} hasReading={!!data.reading} readAt={readAt} every="10 seconds" onRetry={() => void load(true)} />}
       {r && s && (
         <>
           <HudHeader level={2} label={`${inst.name} overview`} eyebrow={`HAProxy ${r.version ?? ''} · ${inst.guest.kind === 'lxc' ? 'CT' : 'VM'} ${inst.guest.vmid}`} title={inst.name}
@@ -215,7 +218,7 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
             chips={hudChips(r)}
             actions={
               <div className={h.toolbar}>
-                <button type="button" className={vs.btn} onClick={() => void load()}><Icon name="check" size={14} /> Refresh</button>
+                <button type="button" className={vs.btn} onClick={() => void load(true)}><Icon name="check" size={14} /> Refresh</button>
                 {inst.saves && <button type="button" className={`${vs.btn} ${vs.btnPri}`} onClick={() => setLb(true)}>Proxy load balancing</button>}
                 <button type="button" className={vs.btn} onClick={() => void disconnect()}>Disconnect</button>
                 <small>live · every 10 s{readAt ? ` · read ${readAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}</small>
@@ -242,7 +245,7 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
       )}
       {sel && <ServerSheet b={sel.b} s={sel.s} saves={inst.saves} busy={busy} onClose={() => setSel(null)} act={act} />}
       {manage && <BackendSheet b={manage} saves={inst.saves} algorithms={algorithms} busy={busy} onClose={() => setManage(null)} act={act} />}
-      {lb && <LoadBalanceModal inst={inst} algorithms={algorithms} onClose={() => setLb(false)} onDone={(m, ok = true) => { setLb(false); setNote({ text: m, ok, scope: 'saved' }); void load() }} />}
+      {lb && <LoadBalanceModal inst={inst} algorithms={algorithms} onClose={() => setLb(false)} onDone={(m, ok = true) => { setLb(false); setNote({ text: m, ok, scope: 'saved' }); void load(true) }} />}
     </div>
   )
 }
@@ -257,14 +260,14 @@ function Persist({ saves, value, onChange, what }: { saves: boolean; value: bool
   )
 }
 
-function ServerSheet({ b, s, saves, busy, onClose, act }: { b: BackendView; s: ServerView; saves: boolean; busy: string | null; onClose: () => void; act: (a: string, body: Record<string, unknown>, key?: string) => Promise<boolean> }) {
+function ServerSheet({ b, s, saves, busy, onClose, act }: { b: BackendView; s: ServerView; saves: boolean; busy: string | null; onClose: () => void; act: (a: string, body: Record<string, unknown>, key?: string, inPage?: boolean) => Promise<boolean> }) {
   const [weight, setWeight] = useState(String(s.weight))
   const [persist, setPersist] = useState(false)
   const base = { backend: b.name, server: s.name }
   const run = async (action: string, body: Record<string, unknown>, confirmId?: string) => {
     const c = confirmId ? confirmText(confirmId, b.name, s.name, persist) : null
     if (c && !(await askConfirm({ summary: c }))) return
-    if (await act(action, { ...base, ...body, persist }, action)) onClose()
+    if (await act(action, { ...base, ...body, persist }, action, !!c)) onClose()
   }
   return (
     <Sheet title={s.name} sub={`${STATE[s.state].word} · in ${b.name}`} onClose={onClose}>
@@ -316,7 +319,7 @@ function useGuests() {
   return guests
 }
 
-function BackendSheet({ b, saves, algorithms, busy, onClose, act }: { b: BackendView; saves: boolean; algorithms: Record<string, string>; busy: string | null; onClose: () => void; act: (a: string, body: Record<string, unknown>, key?: string) => Promise<boolean> }) {
+function BackendSheet({ b, saves, algorithms, busy, onClose, act }: { b: BackendView; saves: boolean; algorithms: Record<string, string>; busy: string | null; onClose: () => void; act: (a: string, body: Record<string, unknown>, key?: string, inPage?: boolean) => Promise<boolean> }) {
   const guests = useGuests()
   const [algo, setAlgo] = useState(b.algorithm ?? 'roundrobin')
   const [mode, setMode] = useState<'guest' | 'address'>('guest')
@@ -337,7 +340,7 @@ function BackendSheet({ b, saves, algorithms, busy, onClose, act }: { b: Backend
           </select>
           <small style={{ color: 'var(--text-soft)' }}>{algorithms[algo]}</small>
           <div className={h.row}><button type="button" className={`${vs.btn} ${vs.btnPri}`} disabled={busy !== null || algo === b.algorithm}
-            onClick={async () => { const c = confirmText('balance', b.name, null, true); if (c && await askConfirm({ summary: c })) void act('balance', { backend: b.name, algorithm: algo }).then(ok => ok && onClose()) }}>Use {algo} (saved)</button></div>
+            onClick={async () => { const c = confirmText('balance', b.name, null, true); if (c && await askConfirm({ summary: c })) void act('balance', { backend: b.name, algorithm: algo }, 'balance', true).then(ok => ok && onClose()) }}>Use {algo} (saved)</button></div>
         </>) : <small style={{ color: 'var(--text-dim)' }}>Currently {b.algorithm ?? 'unknown'}. Changing it needs the Data Plane API (a Catalogue install has it): HAProxy cannot change it at runtime.</small>}
       </div>
       <div className={h.group}><span>Add a server</span>
@@ -431,7 +434,7 @@ function LoadBalanceModal({ inst, algorithms, onClose, onDone }: { inst: Instanc
     if (!(await askConfirm({ summary: `Create the backend for ${f.name} across ${f.guests.length} guests${f.hostname ? ` for ${f.hostname}` : ''}? It is saved to HAProxy's configuration (checked with haproxy -c, then HAProxy reloads).` }))) return
     setBusy(true); setErr(null)
     const body = lbBody(f)
-    const r = await apiJson<{ data: { message: string; publishJob?: string; publishProblem?: string } }>(`${API}/instances/${inst.id}/load-balance`, 'POST', body)
+    const r = await apiJson<{ data: { message: string; publishJob?: string; publishProblem?: string } }>(`${API}/instances/${inst.id}/load-balance`, 'POST', body, IN_PAGE)
     setBusy(false)
     if (!r.ok) { setErr(r.error ?? 'That did not work.'); return }
     if (r.body!.data.publishJob) setJob({ id: r.body!.data.publishJob, steps: [], status: 'running' })

@@ -122,8 +122,8 @@ export class NginxProvider implements ProxyProvider {
     const r = await this.cfg.exec([
       'set -u', 'umask 022',
       `printf '%s' '${b64(text)}' | base64 -d > ${tmp} || exit 4`,
-      `if [ -e ${f} ]; then cp -p ${f} ${bak}; had=1; else had=0; fi`,
-      `mv -f ${tmp} ${f}`,
+      `if [ -e ${f} ]; then cp -p ${f} ${bak} || { rm -f ${tmp}; echo HPX_FAILED; exit 4; }; had=1; else had=0; fi`,
+      `mv -f ${tmp} ${f} || { rm -f ${tmp}; echo HPX_FAILED; exit 4; }`,
       'if ! out=$(nginx -t 2>&1); then',
       `  if [ "$had" = 1 ]; then mv -f ${bak} ${f}; else rm -f ${f}; fi`,
       '  echo HPX_REFUSED; printf %s "$out" | tail -n 5; exit 3',

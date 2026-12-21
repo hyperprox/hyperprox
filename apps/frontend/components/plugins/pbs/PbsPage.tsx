@@ -14,9 +14,10 @@
 //  lacks, is shown as it came). Nothing here deletes, prunes or forgets.
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { IN_PAGE, askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Notice, PrimaryButton } from '@/components/vault/ui'
 import { Feed, HudHeader, Icon, Panel, RingGauge, styles as vs } from '@/components/visual/kit'
@@ -165,16 +166,19 @@ function ServerView({ s, onSettings }: { s: Server; onSettings?: () => void }) {
   const logUrl = admin ? taskLogUrl(s.url) : null
   const managed = (store: string) => admin && !!s.manage?.stores.includes(store)
   const managedStores = admin ? (s.manage?.stores ?? []) : []
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const load = useCallback(async (fresh = false) => {
-    if (inFlight.current) return
-    inFlight.current = true; setLoading(true)
+    const t = gate.start(fresh)
+    if (t === null) return
+    setLoading(true)
     const r = await apiJson<{ data: { ok: boolean; reading?: Reading; error?: string } }>(`${API}/instances/${s.id}/reading${fresh ? '?fresh=1' : ''}`)
-    inFlight.current = false; setLoading(false)
+    gate.done(t)
+    if (!gate.isLatest(t)) return
+    setLoading(false)
     const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the backup server.' }
     setData(prev => keepLast(prev, d))
-  }, [s.id])
+  }, [s.id, gate])
 
   // Backups change hourly at most: every two minutes while the tab is visible.
   useEffect(() => {

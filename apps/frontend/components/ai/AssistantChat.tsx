@@ -16,6 +16,7 @@ import { pickOllamaModel } from '@/lib/ollama-model'
 import { assistantMode, exampleChips, CONNECT_MODEL_WORDS } from '@/lib/ai-assistant-mode'
 import { BoxIcon, SplitIcon, GlobeIcon, HourglassIcon, LockIcon, GearIcon, BoltIcon } from '@/app/ai/icons'
 import { CLUSTER_HEADER, apiJson } from '@/lib/api'
+import { replyOf } from '@/lib/ai-reply'
 import { ClusterPicker, ClusterChip, ActionCard, type ActionCardData, type ClusterRef } from '@/components/ai/ClusterAssistant'
 import { SourcesUsed } from '@/components/ai/SourcesUsed'
 import { sourcesUsed } from '@/lib/ai-sources'
@@ -340,6 +341,9 @@ export function AssistantChat() {
   const [liveJob,     setLiveJob]     = useState<JobProgress | null>(null)
   const chatRef = useRef<HTMLDivElement>(null)
   const wsRef   = useRef<WebSocket | null>(null)
+  // The job poll after Execute: stopped when this panel goes away.
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current) }, [])
 
   useEffect(() => {
     void (async () => {
@@ -419,17 +423,12 @@ export function AssistantChat() {
     setPlanning(true)
     setMessages(m => [...m, { role: 'user', content: userMsg }])
 
-    const res  = await fetch('/api/ai/wizard/plan', {
-      method:  'POST',
-      // The cluster picked above; home sends nothing, as before.
-      headers: { 'Content-Type': 'application/json', ...((forCluster ?? clusterId) !== 'home' ? { [CLUSTER_HEADER]: forCluster ?? clusterId } : {}) },
-      // The model override only means anything for Ollama, where the dropdown
-      // lists what is installed. Cloud models are set once, in Settings.
-      body:    JSON.stringify(activeProv === 'ollama'
-        ? { prompt: userMsg, provider: activeProv, model: shownModel }
-        : { prompt: userMsg, provider: activeProv }),
-    })
-    const data = await res.json()
+    // The cluster picked above is sent as a header; home sends nothing, as before. The model override only means anything
+    // for Ollama, where the dropdown lists what is installed. Cloud models are set once, in Settings.
+    // apiJson never throws, so a dropped connection or a proxy error page cannot leave the input stuck on "planning".
+    const data = replyOf(await apiJson('/api/ai/wizard/plan', 'POST',
+      activeProv === 'ollama' ? { prompt: userMsg, provider: activeProv, model: shownModel } : { prompt: userMsg, provider: activeProv },
+      (forCluster ?? clusterId) !== 'home' ? { [CLUSTER_HEADER]: forCluster ?? clusterId } : undefined))
     setPlanning(false)
 
     if (data.ok && data.website) {
@@ -465,12 +464,7 @@ export function AssistantChat() {
   const handleExecute = async () => {
     if (!plan || !planId) return
     setExecuting(true)
-    const res  = await fetch('/api/ai/wizard/execute', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ planId }),
-    })
-    const data = await res.json()
+    const data = replyOf(await apiJson('/api/ai/wizard/execute', 'POST', { planId }))
     setExecuting(false)
 
     if (data.ok) {
@@ -488,12 +482,13 @@ export function AssistantChat() {
       }
       setLiveJob(seedJob)
       // REST polling fallback in case WS misses events
+      if (pollRef.current) clearInterval(pollRef.current)
       const pollId = setInterval(async () => {
-        const r = await fetch(`/api/ai/wizard/jobs/${data.jobId}`)
-        const j = await r.json()
+        const j = replyOf(await apiJson(`/api/ai/wizard/jobs/${data.jobId}`))
         if (j.ok) setLiveJob(j)
-        if (j.status === 'completed' || j.status === 'failed') clearInterval(pollId)
+        if (j.status === 'completed' || j.status === 'failed') { clearInterval(pollId); if (pollRef.current === pollId) pollRef.current = null }
       }, 2000)
+      pollRef.current = pollId
     } else {
       // A refused execute has used the plan up (expired, already run, or the
       // cluster changed since it was checked). Say why; it must be planned again.

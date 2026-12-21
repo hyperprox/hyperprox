@@ -12,7 +12,7 @@ import type { PrismaClient } from '@prisma/client'
 import { currentContext } from '../lib/auth'
 import { ownerOf } from './ai'
 import { contextIsAdmin } from '../lib/http/request-actor'
-import { sendRefusal } from '../lib/failure'
+import { sendFailure, sendRefusal } from '../lib/failure'
 import { GuestConfigService, GuestConfigRefusal, PORTABLE_REFRESH_MS, type GuestId, type PreviewInput, type Preview } from '../lib/guest-config/service'
 import { redactForViewer } from '../lib/guest-config/devices'
 import { redactText, redactValue } from '../lib/guest-config/secrets'
@@ -102,8 +102,7 @@ function fail(reply: FastifyReply, e: unknown) {
     return sendRefusal(reply, 423, 'locked', 'HyperProx is locked — sign in to read or edit guest configs.', { locked: true })
   if (e instanceof GuestExcludedRefusal || e instanceof ExclusionsUnknownRefusal) return sendRefusal(reply, e.status, e.code, e.message)
   if (e instanceof GuestConfigRefusal) return sendRefusal(reply, STATUS[e.code], e.code, e.message, { problems: e.problems })
-  // Unchanged from before the shared envelope: the error's own text (a follow-up may make this sendFailure).
-  return sendRefusal(reply, 500, 'internal', (e as Error)?.message ?? String(e))
+  return sendFailure(reply.request, reply, e, 'The guest settings could not be read or changed. The details are in the log.', { adminDetail: true })
 }
 
 function guestOf(p: { node: string; type: string; vmid: string }): GuestId {

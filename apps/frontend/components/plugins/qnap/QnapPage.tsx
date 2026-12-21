@@ -13,9 +13,10 @@
 //  the NAS's name typed). Nothing here deletes data.
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { IN_PAGE, askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { useClusters } from '@/lib/clusters'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
@@ -78,16 +79,19 @@ function NasView({ n }: { n: Nas }) {
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const [power, setPower] = useState<Power | null>(null)
   const [typed, setTyped] = useState('')
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const load = useCallback(async (fresh = false) => {
-    if (inFlight.current) return
-    inFlight.current = true; setBusy(true)
+    const t = gate.start(fresh)
+    if (t === null) return
+    setBusy(true)
     const r = await apiJson<{ data: { ok: boolean; reading?: Reading; error?: string; held?: boolean } }>(`${API}/instances/${n.id}/reading${fresh ? '?fresh=1' : ''}`)
-    inFlight.current = false; setBusy(false)
+    gate.done(t)
+    if (!gate.isLatest(t)) return
+    setBusy(false)
     const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the NAS.' }
     setData(prev => keepLast(prev, d))
-  }, [n.id])
+  }, [n.id, gate])
 
   // A NAS changes slowly: every 60 seconds while the tab is visible.
   useEffect(() => {

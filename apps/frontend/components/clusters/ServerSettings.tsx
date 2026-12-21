@@ -200,7 +200,9 @@ function NodesSection({ c, onChanged }: { c: ClusterInfo; onChanged: () => void 
     const r = await apiJson<{ loginsCleared?: string[] }>(`/api/clusters/${c.id}/connection`, 'POST', { nodeAddresses: addrs })
     if (!r) return
     const cleared = (r as any).body?.loginsCleared ?? []
-    if (r.ok) { setErr(null); setInfo(cleared.length ? `Saved. ${cleared.join(', ')} changed address, so its saved login and host key were removed: press Verify keys (with the login) to set it up again.` : 'Node addresses saved.') }
+    const failed: string[] = (r as any).body?.loginsFailed ?? []
+    if (r.ok && failed.length) { setInfo(null); setErr(`Saved, but the old login or host key for ${failed.join(', ')} could not be removed. Remove it from the node list before trusting the new address.`) }
+    else if (r.ok) { setErr(null); setInfo(cleared.length ? `Saved. ${cleared.join(', ')} changed address, so its saved login and host key were removed: press Verify keys (with the login) to set it up again.` : 'Node addresses saved.') }
     else { setInfo(null); setErr((r as any).error ?? 'Not saved') }
     if (r.ok) { onChanged(); void load() }
   }

@@ -11,7 +11,7 @@ import type { FastifyPluginAsync, FastifyReply } from 'fastify'
 import { answerData } from '../lib/http/answer'
 import { GoDaddyClient } from '../lib/godaddy-client'
 import { dnsRouter, PROVIDER_LABEL, type DnsProviderId, type DnsRouter } from '../lib/dns-providers'
-import { auditCredentialUse } from '../lib/audit'
+import { auditCredentialUse, auditOrThrow } from '../lib/audit'
 import { auditBy, contextActor } from '../lib/http/request-actor'
 import { applySetup, checkSetup, checkedInput, currentPlan, planView, readSnapshot, undoSetup, GwsRefusal, GwsPartial, type Lookup } from '../lib/dns-gworkspace'
 import type { WizardStore } from '../lib/catalogue-store'
@@ -20,6 +20,8 @@ export interface DnsRouteDeps {
   router(): Promise<DnsRouter | null>
   wanIp(): Promise<{ ip: string; source: string }>
   audit(action: string, resource: string, details?: Record<string, unknown>): Promise<void>
+  /** A record write's row, written before the write; when it throws, nothing is written (default: auditOrThrow). */
+  auditBefore?(action: string, resource: string, details?: Record<string, unknown>): Promise<void>
   /** Google Workspace setup: where its snapshots live (default: the catalogue's settings table). */
   store?: WizardStore
   /** Google Workspace Check: how a public resolver is asked (default: node:dns against 1.1.1.1, 8.8.8.8, 9.9.9.9). */
@@ -30,6 +32,7 @@ const defaultDeps: DnsRouteDeps = {
   router: dnsRouter,
   wanIp: () => GoDaddyClient.getWanIP(),
   audit: auditCredentialUse,
+  auditBefore: auditOrThrow,
 }
 
 /** No DNS provider has been set up yet: a state to show ("Connect a DNS provider"), not a failure. */
@@ -76,10 +79,13 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
     return r
   }
   /** One audit row per write: who, which provider, which zone, type and name. Never a value or a credential. */
-  const audited = async (action: string, r: DnsRouter, zone: string, details: Record<string, unknown>) => {
+  const audited = async (action: string, r: DnsRouter, zone: string, details: Record<string, unknown>, write = deps.audit) => {
     const provider = await r.providerOf(zone).catch(() => 'unknown')
-    await deps.audit(action, `dns:${provider}`, { ...auditBy(contextActor()), zone: String(zone).toLowerCase(), ...details })
+    await write(action, `dns:${provider}`, { ...auditBy(contextActor()), zone: String(zone).toLowerCase(), ...details })
   }
+  /** A record create, change or delete leaves its row first: with no row, the provider is not called. */
+  const auditedBefore = (action: string, r: DnsRouter, zone: string, details: Record<string, unknown>) =>
+    audited(action, r, zone, details, deps.auditBefore ?? deps.audit)
   const idOf = (q: any) => (typeof q?.id === 'string' && q.id ? q.id : undefined)
 
   return async (fastify) => {
@@ -116,9 +122,9 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
       '/domains/:domain/records', async (req, r) =>
         wrap(r, async () => {
           const rt = await router()
-          await rt.createRecord(req.params.domain, req.body)
           const b: any = req.body ?? {}
-          await audited('dns.record.create', rt, req.params.domain, { type: String(b.type ?? '').toUpperCase(), name: String(b.name ?? ''), proxied: b.proxied === true })
+          await auditedBefore('dns.record.create', rt, req.params.domain, { type: String(b.type ?? '').toUpperCase(), name: String(b.name ?? ''), proxied: b.proxied === true })
+          await rt.createRecord(req.params.domain, req.body)
         }))
 
     // PUT /api/dns/domains/:domain/records/:type/:name[?id=] — a proxied record stays proxied unless the body says otherwise
@@ -126,10 +132,10 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
       '/domains/:domain/records/:type/:name', async (req, r) =>
         wrap(r, async () => {
           const rt = await router()
-          await rt.updateRecord(req.params.domain, req.params.type, req.params.name, req.body, { id: idOf(req.query) })
           const b: any = req.body ?? {}
-          await audited('dns.record.update', rt, req.params.domain, { type: req.params.type.toUpperCase(), name: req.params.name,
+          await auditedBefore('dns.record.update', rt, req.params.domain, { type: req.params.type.toUpperCase(), name: req.params.name,
             ...(typeof b.proxied === 'boolean' ? { proxied: b.proxied } : {}) })
+          await rt.updateRecord(req.params.domain, req.params.type, req.params.name, req.body, { id: idOf(req.query) })
         }))
 
     // DELETE /api/dns/domains/:domain/records/:type/:name[?id=] — with an id, only that one value (Cloudflare)
@@ -137,8 +143,8 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
       '/domains/:domain/records/:type/:name', async (req, r) =>
         wrap(r, async () => {
           const rt = await router()
+          await auditedBefore('dns.record.delete', rt, req.params.domain, { type: req.params.type.toUpperCase(), name: req.params.name, one: Boolean(idOf(req.query)) })
           await rt.deleteRecord(req.params.domain, req.params.type, req.params.name, { id: idOf(req.query) })
-          await audited('dns.record.delete', rt, req.params.domain, { type: req.params.type.toUpperCase(), name: req.params.name, one: Boolean(idOf(req.query)) })
         }))
 
     // GET /api/dns/wan

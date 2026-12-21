@@ -837,3 +837,19 @@ test('host key: a different existing pin is never replaced from here', async () 
   await assert.rejects(svc.pinHostKey('node-pve-a', fp, 'a'), /different key is pinned.*Terminal/)
   assert.deepEqual(saved, [])
 })
+
+test('a sweep goes on to the next provider when one provider cannot be read, and revokes its keys', async () => {
+  const store = new MemoryRemoteStore()
+  await store.addPendingRevoke({ provider: 'tailscale', keyId: 'broken-provider-key', revokeAfter: new Date(0), reason: 'manual' })
+  await store.addPendingRevoke({ provider: 'netbird', keyId: 'good-provider-key', revokeAfter: new Date(0), reason: 'manual' })
+  const prov = fakeProvider()
+  const logs: string[] = []
+  const svc = new RemoteAccessService({
+    store, exec: world().exec, provider: async id => { if (id === 'tailscale') throw new Error('settings unreadable'); return prov.p },
+    providerSettings: async () => ({ tags: [] }), settleMs: 0, sleep: async () => undefined, log: m => { logs.push(m) },
+  })
+  await svc.sweep()
+  assert.ok(prov.revoked.has('good-provider-key'), 'the other provider was still swept')
+  assert.deepEqual((await store.listPendingRevokes()).map(r => r.keyId), ['broken-provider-key'])
+  assert.ok(logs.some(l => /settings unreadable/.test(l)))
+})

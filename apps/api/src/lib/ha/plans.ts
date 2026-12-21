@@ -644,9 +644,15 @@ export class HaPlanner {
       const partial = done.length ? ` These calls had already gone through: ${done.join('; ')}.` : ' Nothing was changed.'
       return { ok: false, planId: plan.id, message: `Proxmox refused: ${why}.${partial}`, mismatch: [], done }
     }
-    if (plan.expect.maintenance) await this.waitMaintenance(plan.expect.maintenance)
-    const after = await readSnapshot(pve, { configs: 'none' })
-    const mismatch = compare(plan.expect, after)
+    // The writes are done: whatever happens to the read-back, the audit row is written with what was sent.
+    let mismatch: string[]
+    try {
+      if (plan.expect.maintenance) await this.waitMaintenance(plan.expect.maintenance)
+      const after = await readSnapshot(pve, { configs: 'none' })
+      mismatch = compare(plan.expect, after)
+    } catch (e: any) {
+      mismatch = [`the result could not be read back from Proxmox (${redactText(String(e?.message ?? e), undefined, extra)})`]
+    }
     const ok = mismatch.length === 0
     await this.d.audit(`ha.${plan.action}`, 'ha', { ...auditBy(actor), ok, mismatch, done, plan: plan.title, changes: plan.changes })
     return {

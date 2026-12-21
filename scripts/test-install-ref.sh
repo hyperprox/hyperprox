@@ -71,4 +71,17 @@ out="$(clone_repo 2>&1; echo "REPO_URL=$REPO_URL")"
 check "an existing clone with another HYPERPROX_REPO_URL says it applies to a fresh clone only" '[[ "$out" == *"applies to a fresh clone only"*"fetches from its origin, $up"* ]]'
 check "  and names the origin it really fetches from"             '[[ "$(clone_repo >/dev/null 2>&1; echo "$REPO_URL")" == "$up" ]]'
 
+# R-156: a folder that is not a HyperProx clone is not deleted unasked; an empty one is cloned into; --force replaces.
+run_with_spinner() { shift; "$@" >/dev/null 2>&1; }
+HYPERPROX_DIR="${tmp}/stranger"; mkdir -p "$HYPERPROX_DIR"; echo precious > "$HYPERPROX_DIR/notes.txt"
+INSTALL_REF=""; HYPERPROX_REF=""; HYPERPROX_REPO_URL=""; REPO_URL="$up"; FORCE_REPLACE=false
+rc=0; out="$(clone_repo 2>&1)" || rc=$?
+check "a non-empty folder that is not a clone is refused and left alone" '[[ $rc -ne 0 && "$out" == *"--force"* && "$(cat "$HYPERPROX_DIR/notes.txt")" == precious ]]'
+rm -rf "$HYPERPROX_DIR"; mkdir -p "$HYPERPROX_DIR"
+clone_repo >/dev/null 2>&1 || true
+check "an empty folder is cloned into" '[[ -d "$HYPERPROX_DIR/.git" ]]'
+rm -rf "$HYPERPROX_DIR"; mkdir -p "$HYPERPROX_DIR"; echo precious > "$HYPERPROX_DIR/notes.txt"; FORCE_REPLACE=true
+clone_repo >/dev/null 2>&1 || true
+check "--force replaces it" '[[ -d "$HYPERPROX_DIR/.git" && ! -e "$HYPERPROX_DIR/notes.txt" ]]'
+
 exit "$fail"

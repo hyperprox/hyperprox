@@ -34,6 +34,8 @@ import { buildPlain, type PlainData } from '../lib/arr-queue/plain'
 import { ACTIONS, ActionRefusal, DESTRUCTIVE, REMOVE_CHOICES, runAction, runTorrentRemove, type ActionName, type ActionRequest } from '../lib/arr-queue/actions'
 import { auditOrThrow } from '../lib/audit'
 import { hasRole } from '../lib/roles'
+import { sendFailure } from '../lib/failure'
+import { scrubServiceErrors } from '../lib/arr-upcoming/logic'
 import { MissLimiter } from '../lib/plex-art'
 import { requestsStuckCount } from '../lib/arr-queue/stuck-hook'
 
@@ -83,7 +85,7 @@ export function buildArrQueueRoutes(deps: {
   let memo: { startedAt: number; doneAt: number | null; p: Promise<QueueAnswer> } | null = null
 
   return async (fastify) => {
-    fastify.get('/queue', async (_req, reply) => {
+    fastify.get('/queue', async (req, reply) => {
       const t = now()
       const fresh = memo && (memo.doneAt === null ? t - memo.startedAt <= STALE_MS : t - memo.doneAt <= ttl)
       if (!fresh) {
@@ -105,8 +107,11 @@ export function buildArrQueueRoutes(deps: {
         work.catch(() => {})
       }
       const cur = memo!
-      try { return { success: true, data: await cur.p } } catch (e) {
-        return reply.status(502).send({ success: false, code: 'queue_failed', error: msg(e) })
+      try {
+        const data = await cur.p
+        return { success: true, data: scrubServiceErrors(data, !!req.session && hasRole(req.session.role, 'admin')) }
+      } catch (e) {
+        return sendFailure(req, reply, e, 'The queue could not be read.', { adminDetail: true, status: 502 })
       }
     })
 

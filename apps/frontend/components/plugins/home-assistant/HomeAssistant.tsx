@@ -13,10 +13,11 @@
 //  An instance linked to a remote cluster is amber everywhere, home is teal.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { IN_PAGE, askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { useClusters } from '@/lib/clusters'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
@@ -203,19 +204,20 @@ export function DevicesView({ inst }: { inst: Instance }) {
   const [sheet, setSheet] = useState<null | { id: string; kind: 'light' | 'controls' }>(null)
   const [confirm, setConfirm] = useState<null | { phrase: string; name: string; run: (typed: string) => void }>(null)
   const [typed, setTyped] = useState('')
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
-  const load = useCallback(async () => {
-    if (inFlight.current) return
-    inFlight.current = true
+  const load = useCallback(async (force = false) => {
+    const t = gate.start(force)
+    if (t === null) return
     const r = await apiJson<{ data: DevicesData }>(`${API}/instances/${inst.id}/devices`)
-    inFlight.current = false
+    gate.done(t)
+    if (!gate.isLatest(t)) return
     setData(r.ok ? r.body!.data : { areas: [], unreachable: true, error: r.error })
-  }, [inst.id])
+  }, [inst.id, gate])
 
   // Live state: every 5 seconds while the tab is visible and nothing is being changed.
   useEffect(() => {
-    void load()
+    void load(true)
     const t = setInterval(() => { if (!document.hidden && !busy && !bulk) void load() }, 5000)
     return () => clearInterval(t)
   }, [load, busy, bulk])
@@ -237,7 +239,7 @@ export function DevicesView({ inst }: { inst: Instance }) {
       const note = { text: res.message, ok: res.changed }
       setNotes(n => ({ ...n, [d.entityId]: note }))
       if (!quiet) setLast(note)
-      if (!quiet) void load()
+      if (!quiet) void load(true)
       return true
     }
     patch(d.entityId, before)
@@ -290,7 +292,7 @@ export function DevicesView({ inst }: { inst: Instance }) {
     for (const { d, c } of list) if (await send(d, c, undefined, undefined, undefined, true)) ok++
     setBulk(null)
     setLast({ ok: ok === list.length, text: `${label}: ${ok} of ${list.length} done.${skipped ? ` ${skipped} security device${skipped === 1 ? ' was' : 's were'} left alone; open each to confirm.` : ''}` })
-    void load()
+    void load(true)
   }
   const quick = (want: (d: Device) => boolean, action: string) => {
     const hits = all.map(x => x.d).filter(d => !d.unavailable && want(d) && ctl(d, action))

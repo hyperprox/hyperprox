@@ -25,6 +25,7 @@ import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
 import { liveNodeShell } from '../src/lib/guest-config/pve-adapter'
 import { runInCluster } from '../src/lib/clusters/context'
+import { ClusterRefusal } from '../src/lib/clusters/registry'
 import { saveRemoteNodeLogin, remoteNodeLogins, clusterRow } from '../src/lib/clusters/registry'
 import { requestContext } from '../src/lib/auth'
 import { needsReconfirm } from '../src/lib/roles'
@@ -166,6 +167,38 @@ test('2: PATCH takes only name and note; address and node addresses go through t
   assert.equal(await asOwner(() => runInCluster(REMOTE, () => pinnedKey('10.0.0.9', 22))), null, 'and the old pin with it')
   assert.equal(await asOwner(() => pinnedKey('10.0.0.9', 22)), 'SHA256:' + 'B'.repeat(43), 'a home pin on the same address is not touched')
   assert.equal(clusterRow(REMOTE)!.nodeAddresses.pve, '203.0.113.5')
+})
+
+test('R-042: a node whose saved login could not be removed is reported, not counted as cleared', { skip: !haveOpenssl && 'openssl not installed' }, async () => {
+  await addRemote()
+  await asOwner(() => saveRemoteNodeLogin(REMOTE, 'pve', JSON.stringify({ username: 'root', port: 22, password: 'pw' })))
+  await call('POST', '/api/auth/reconfirm', { password: 'owner master password' })
+  const realUpsert = broker.upsertSecret.bind(broker), realMany = broker.upsertSecrets.bind(broker), realDel = broker.deleteSecret.bind(broker)
+  broker.upsertSecret = async () => { throw new Error('vault write failed at 10.9.8.7') }
+  broker.upsertSecrets = async () => { throw new Error('vault write failed at 10.9.8.7') }
+  broker.deleteSecret = async () => { throw new Error('vault write failed at 10.9.8.7') }
+  let r
+  try { r = await call('POST', `/api/clusters/${REMOTE}/connection`, { nodeAddresses: { pve: '203.0.113.6' } }) } finally { broker.upsertSecret = realUpsert; broker.upsertSecrets = realMany; broker.deleteSecret = realDel }
+  assert.equal(r.statusCode, 200, r.body)
+  assert.deepEqual(r.json().loginsCleared, [], 'nothing was cleared')
+  assert.deepEqual(r.json().loginsFailed, ['pve'])
+  assert.ok(!/10\.9\.8\.7/.test(r.body), r.body)
+})
+
+test('R-005: a message HyperProx wrote for the user still reaches the admin', { skip: !haveOpenssl && 'openssl not installed' }, async () => {
+  const store = await addRemote()
+  store.upsert = async () => { throw new ClusterRefusal('No saved login for that node.') }
+  const r = await call('PATCH', `/api/clusters/${REMOTE}`, { name: 'Renamed once more' })
+  assert.equal(r.json().error, 'No saved login for that node.')
+})
+
+test('R-005: an unexpected failure on a cluster route does not send its own text', { skip: !haveOpenssl && 'openssl not installed' }, async () => {
+  const store = await addRemote()
+  store.upsert = async () => { throw new Error('connect ECONNREFUSED 10.9.8.7:8006') }
+  const r = await call('PATCH', `/api/clusters/${REMOTE}`, { name: 'Renamed again' })
+  assert.equal(r.statusCode, 502, r.body)
+  assert.ok(!/ECONNREFUSED|10\.9\.8\.7/.test(r.body), r.body)
+  assert.ok(r.json().error)
 })
 
 // ── 3: the Plex token goes only to the Plex it was saved for ────────────────

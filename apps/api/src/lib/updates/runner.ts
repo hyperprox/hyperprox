@@ -624,11 +624,14 @@ export class UpdatesRunner {
     if (!peer) throw new JobStateError('No node is online to run the commands from.')
     const cleared: string[] = [], still: string[] = []
     const ha = await this.exec.haStatus().catch(() => null)
+    if (!ha) still.push(`HA maintenance on ${left.node} (its state could not be read)`)
     if (ha?.maintenanceNodes.includes(left.node)) {
       const r = await this.exec.nodeExec(peer, haMaintenance(left.node, false), undefined, 120_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false }))
       if (r.code === 0) cleared.push(`HA maintenance on ${left.node}`); else still.push(`HA maintenance on ${left.node} (the command failed)`)
     }
-    if (await this.exec.cephPresent().catch(() => false)) {
+    const cephKnown = await this.exec.cephPresent().then(v => v as boolean | null, () => null)
+    if (cephKnown === null) still.push('Ceph noout (whether Ceph is present could not be read)')
+    if (cephKnown) {
       let noout = false
       try { noout = await this.nooutSet() } catch { still.push('Ceph noout (its state could not be read)') }
       if (noout) {

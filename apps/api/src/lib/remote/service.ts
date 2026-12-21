@@ -362,7 +362,7 @@ export class RemoteAccessService {
           .filter(r => new Date(r.revokeAfter).getTime() <= this.now() || (o.startup && r.reason === 'install'))
         for (const r of due) {
           let p: RemoteProvider | null
-          try { p = await this.d.provider(r.provider) } catch { return }       // locked: try again after unlock
+          try { p = await this.d.provider(r.provider) } catch (e) { this.d.log?.(`[remote] sweep: ${r.provider}: ${msg(e)}`); continue }   // locked or unreadable: this row stays for the next sweep
           if (!p) { await this.d.store.notePendingRevokeFailure(r.id, `${PROVIDER_LABEL[r.provider]} is not configured`); continue }
           await this.revokeDurably(p, r.id, r.keyId)
         }

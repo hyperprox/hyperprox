@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { apiJson } from '@/lib/api'
+import { followJob } from '@/lib/follow-job'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { BusyNote, Notice } from '@/components/vault/ui'
 import s from './crowdsec.module.css'
@@ -109,13 +110,16 @@ export function NetworkFlow({ onDone, onClose, resume }: { onDone: () => void; o
   // The job: polled until it ends. A failed one may have been put back; it says so.
   useEffect(() => {
     if (!job || job.status !== 'running') return
-    const t = setTimeout(() => {
-      void apiJson<{ data: NetJob }>(`${NET}/jobs/${encodeURIComponent(job.id)}`).then(r => {
-        if (r.ok) { setJob(r.body!.data); if (r.body!.data.status === 'done') onDone() }
-        else setMsg({ text: r.error ?? 'Lost track of the install; reload the page to see where it got to.', ok: false })
-      })
-    }, JOB_POLL_MS)
-    return () => clearTimeout(t)
+    return followJob<NetJob>({
+      read: async () => {
+        const r = await apiJson<{ data: NetJob }>(`${NET}/jobs/${encodeURIComponent(job.id)}`)
+        return r.ok ? { ok: true, value: r.body!.data } : { ok: false, error: r.error ?? 'Lost track of the install; trying again.' }
+      },
+      onJob: j => { setJob(j); if (j.status === 'done') onDone() },
+      onError: m => setMsg(m ? { text: m, ok: false } : null),
+      isDone: j => j.status !== 'running',
+      delayMs: JOB_POLL_MS, retryMs: JOB_POLL_MS * 2,
+    })
   }, [job, onDone])
 
   const install = async () => {

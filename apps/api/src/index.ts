@@ -126,13 +126,14 @@ import { verifyHomeHostKeys }   from './lib/setup-checklist'
 import { prismaPlugin }         from './plugins/prisma'
 import { registerGate }         from './lib/gate'
 import { maintenanceHook }      from './lib/maintenance-hook'
-import { attachUnlockState, setStateLogger } from './lib/vault/state'
+import { attachUnlockState, setStateLogger, onUnlock, isUnlocked } from './lib/vault/state'
 import { installLockAlerts }    from './lib/vault/lock-alert'
 import { setApiTokenStore, PrismaApiTokenStore } from './lib/api-tokens'
 import { setNotifyService } from './lib/notify'
 import { productionNotifyService } from './lib/notify/service'
 import { loadSavedPublicUrl } from './lib/notify/public-url'
 import { migrationSettled } from './lib/credentials'
+import { snapshotGrandfatheredPins } from './lib/hostkey-pins'
 import { loadPolicy as loadUpdatesPolicy } from './lib/updates/policy'
 import { loadCertsPolicy } from './lib/certs/policy'
 import { productionAlertForwarder } from './lib/alerts/forwarder'
@@ -358,6 +359,11 @@ async function main() {
   const alerts = installLockAlerts({ log: vaultLog })
   const attached = await attachUnlockState()
   server.log.info(`[vault] unlock state: ${attached.mode}${attached.mode === 'keyholder' ? (attached.reachable ? ', keyholder reachable' : ', keyholder NOT reachable') : ' (a restart locks)'}`)
+  // Which host keys were already pinned before this version is fixed now, not at the first unattended command, so a key
+  // learned after a deploy is not counted as trusted. It needs the vault open: now if the keyholder carried it, else at the next unlock.
+  const takePinSnapshot = () => { void snapshotGrandfatheredPins().catch(e => server.log.warn({ err: e?.message }, '[hostkeys] could not take the pre-upgrade pin snapshot yet; the first unattended command takes it')) }
+  onUnlock(takePinSnapshot)
+  if (isUnlocked()) takePinSnapshot()
   // Seeds the lock channel from LOCK_ALERT_* (file only: no vault, no Postgres needed) before the
   // start-up lock alert below, then starts working the outbox.
   await notify.start()

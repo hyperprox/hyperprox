@@ -7,7 +7,6 @@ import { FastifyInstance } from 'fastify'
 import axios from 'axios'
 
 import { clusterPower }  from '../lib/power'
-import { ProxmoxClient } from '../lib/proxmox-client'
 import { prometheusBase } from '../lib/service-health'
 import { sendFailure } from '../lib/failure'
 import { livePve, pveFromEnv } from '../lib/pve-env'
@@ -51,6 +50,24 @@ async function cephPools(): Promise<Array<{ pool?: number; pool_name?: string }>
     poolCache = { at: Date.now(), pools: Array.isArray(pools) ? pools : [] }
   } catch { poolCache = { at: Date.now(), pools: [] } }   // no Ceph, or it did not answer: the number stays
   return poolCache.pools
+}
+
+/** Longest window and densest sampling a range query may ask of Prometheus (the dashboards use an hour at 60 s). */
+export const MAX_RANGE_SECONDS = 7 * 24 * 3600
+export const MIN_STEP_SECONDS = 15
+export const MAX_RANGE_POINTS = 11000
+
+/**
+ * The step to ask Prometheus for, or why the request is refused. Unix seconds only. A window over 7 days is refused;
+ * a step finer than the minimum, or one that would return too many points, is widened rather than refused, so no
+ * chart selection fails.
+ */
+export function rangeStep(start: unknown, end: unknown, step: unknown): { step: number } | { error: string } {
+  const [s, e, st] = [start, end, step].map(v => (typeof v === 'string' && /^\d{1,12}(\.\d+)?$/.test(v) ? Number(v) : NaN))
+  if (![s, e, st].every(Number.isFinite)) return { error: 'start, end and step must be numbers (Unix seconds).' }
+  if (e <= s) return { error: 'end must be after start.' }
+  if (e - s > MAX_RANGE_SECONDS) return { error: 'That time range is too long: at most 7 days.' }
+  return { step: Math.ceil(Math.max(st, MIN_STEP_SECONDS, (e - s) / MAX_RANGE_POINTS)) }
 }
 
 export async function prometheusRoutes(fastify: FastifyInstance) {
@@ -98,15 +115,9 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
    */
   fastify.get('/api/prometheus/power', async (_req, reply) => {
     try {
-      const pve = new ProxmoxClient(
-        process.env.PROXMOX_HOST!,
-        Number(process.env.PROXMOX_PORT ?? 8006),
-        `${process.env.PROXMOX_USER}!${process.env.PROXMOX_TOKEN_ID}`,
-        process.env.PROXMOX_TOKEN_SECRET!,
-      )
-      const names = await pve.getNodes()
-        .then(ns => ns.filter((n: any) => n.status === 'online').map((n: any) => n.node))
-        .catch(() => [] as string[])
+      // A failed read is an error, not an empty list: "no power data" must not look like "nothing is drawing power".
+      const names = (await livePve().getNodes())
+        .filter((n: any) => n.status === 'online').map((n: any) => n.node)
 
       return reply.send({ success: true, data: await clusterPower(names) })
     } catch (e: any) {
@@ -119,7 +130,7 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
   fastify.get<{ Querystring: { q: string } }>('/api/prometheus/query', async (req, reply) => {
     try {
       const { q } = req.query
-      if (!q) return reply.status(400).send({ error: 'Missing query param q' })
+      if (typeof q !== 'string' || !q || q.length > 2000) return reply.status(400).send({ error: 'Missing query param q' })
 
       const { data } = await axios.get(`${PROMETHEUS}/api/v1/query`, {
         params: { query: q },
@@ -139,10 +150,12 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
     async (req, reply) => {
       try {
         const { q, start, end, step = '60' } = req.query
-        if (!q || !start || !end) return reply.status(400).send({ error: 'Missing params' })
+        if (typeof q !== 'string' || !q || q.length > 2000 || !start || !end) return reply.status(400).send({ error: 'Missing params' })
+        const asked = rangeStep(start, end, step)
+        if ('error' in asked) return reply.status(400).send({ error: asked.error })
 
         const { data } = await axios.get(`${PROMETHEUS}/api/v1/query_range`, {
-          params: { query: q, start, end, step },
+          params: { query: q, start, end, step: asked.step },
           timeout: 10000,
         })
         return reply.send({ success: true, data: data.data })

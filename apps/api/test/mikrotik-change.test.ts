@@ -296,6 +296,17 @@ test('apply: audit, backup, then the safety switch is on the router BEFORE the f
   assert.equal((await d.store.readBackup('r-test', out.id))!.startsWith('# export hyperprox-a1b2c3d0'), true)
 })
 
+test('apply: a history entry that cannot be saved after a verified change is reported, not hidden', async () => {
+  const r = makeRouter(); const { d, audit } = engine(r)
+  const real = d.store.save.bind(d.store)
+  let n = 0
+  d.store.save = async (k: string, e: any) => { if (e.status === 'applied' && ++n > 0) throw new Error('disk full'); return real(k, e) }
+  const out = await applyPlan(d, await blockPlan(r))
+  assert.match(out.message, /history/i)
+  assert.ok(out.warning && /history/i.test(out.warning))
+  assert.ok(audit.includes('mikrotik.change.history-not-saved'))
+})
+
 test('the router script the switch carries is the inverse, run on the router: put in place by the engine, text checked', async () => {
   const r = makeRouter(); const { d } = engine(r)
   const plan = await blockPlan(r)

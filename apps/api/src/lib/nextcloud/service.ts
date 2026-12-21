@@ -248,7 +248,16 @@ export class NextcloudService {
         if (!made) return
         if (made.id) {
           await this.d.audit('nextcloud.app_password.revoke', `guest:${machineKey(guest)}`, { ...auditBy(actor), user: made.uid, token: made.id, why }).catch(() => {})
-          await this.run(guest, occScript(dep.occ, 'delete-app-password', { uid: made.uid, id: made.id }), 60_000).catch(() => {})
+          const r = await this.run(guest, occScript(dep.occ, 'delete-app-password', { uid: made.uid, id: made.id }), 60_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e) }))
+          if (r.code !== 0) {
+            // The instance is not saved yet, so there is no record to put it on: the audit row and the alert say it.
+            const left = `the revoke failed (${String(r.output ?? '').trim().slice(0, 120) || `exit ${r.code}`})`
+            await this.d.audit('nextcloud.app_password.left', `guest:${machineKey(guest)}`, { ...auditBy(actor), user: made.uid, credentialId: made.id, why: left }).catch(() => {})
+            await this.d.alert?.(`An app password HyperProx made in ${name} is still there`, [
+              `HyperProx could not revoke the app password named HyperProx for ${made.uid} (token ${made.id}): ${left}`,
+              `Delete it under that user's Security settings in Nextcloud.`,
+            ]).catch(() => {})
+          }
         }
       }
       try {

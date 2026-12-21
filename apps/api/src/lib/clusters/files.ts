@@ -208,7 +208,7 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
     'chmod 600 /root/.ssh/authorized_keys.hpx-tmp', 'mv -f /root/.ssh/authorized_keys.hpx-tmp /root/.ssh/authorized_keys',
     `grep -c -F ${q(`${MARK}:${tag}`)} /root/.ssh/authorized_keys`,
   ].join('\n'))
-  if (install.code !== 0 || !/^1\s*$/m.test(install.output)) throw new Error(`Installing the key on ${o.dstNode} did not work.`)
+  if (install.code !== 0 || !/^1\s*$/m.test(install.output)) throw new ClusterRefusal(`Installing the key on ${o.dstNode} did not work.`)
   const key: SendKey = { private: kp.private, public: kp.public, knownHosts, dstAddress }
   await setCredential(KEY_CATEGORY, pairProvider(o.src, o.dst), pairField(o.dstNode, root), JSON.stringify(key), true)
   await auditCredentialUse('cluster.files.key', `cluster:${o.dst}`, { ...auditBy(o.by), from: o.src, node: o.dstNode, folder: root })
@@ -526,10 +526,10 @@ export class CopyRunner {
       const { srcRoot, dstRoot } = await recheckJob(j, this.runner)
       const sameNode = j.srcCluster === j.dstCluster && j.srcNode === j.dstNode
       const key = sameNode ? null : await sendKey(j.srcCluster, j.dstCluster, j.dstNode, dstRoot)
-      if (!sameNode && !key) throw new Error('The sending key is gone; set up sending again.')
+      if (!sameNode && !key) throw new ClusterRefusal('The sending key is gone; set up sending again.')
       const out = await this.runner.run(j.srcCluster, j.srcNode, await launchScript(j, key, j.dstPath === dstRoot ? '.' : j.dstPath.slice(dstRoot.length + 1), srcRoot, sameNode ? dstRoot : ''))
-      if (/NO-RSYNC/.test(out.output)) throw new Error(`rsync is not installed on ${j.srcNode}.`)
-      if (!/STARTED|ALREADY-RUNNING/.test(out.output)) throw new Error(`The copy did not start on ${j.srcNode}.`)
+      if (/NO-RSYNC/.test(out.output)) throw new ClusterRefusal(`rsync is not installed on ${j.srcNode}.`)
+      if (!/STARTED|ALREADY-RUNNING/.test(out.output)) throw new ClusterRefusal(`The copy did not start on ${j.srcNode}.`)
       await jobs.update(j.id, { state: 'running', startedAt: j.startedAt ?? new Date(), attempts: j.attempts + 1, error: null, progress: { phase: 'copy' } })
     } catch (e: any) {
       const error = plainJobError(e?.message ?? String(e))

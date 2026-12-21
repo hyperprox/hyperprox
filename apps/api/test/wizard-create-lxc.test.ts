@@ -152,6 +152,16 @@ test("waitForTask: a failed task throws its exit status and log tail", async () 
     (e: Error) => /unable to create CT/.test(e.message) && /TASK ERROR: boom/.test(e.message))
 })
 
+test("waitForTask: a task that finishes with WARNINGS: n succeeds, and the warnings are surfaced", async () => {
+  const seen: string[] = []
+  await clientWith([{ status: "stopped", exitstatus: "WARNINGS: 2" }], ["WARNING: something harmless", "TASK WARNINGS: 2"])
+    .waitForTask("n", UPID, { sleep: async () => {}, onWarnings: (s: string, tail: string) => { seen.push(s, tail) } })
+  assert.equal(seen[0], "WARNINGS: 2")
+  assert.match(seen[1], /something harmless/)
+  // Other statuses, including one that only looks similar, still fail.
+  await assert.rejects(clientWith([{ status: "stopped", exitstatus: "WARNINGS: x" }]).waitForTask("n", UPID, { sleep: async () => {} }), /failed/)
+})
+
 test("waitForTask: gives up after the timeout", async () => {
   await assert.rejects(
     clientWith([{ status: "running" }]).waitForTask("n", UPID, { timeoutMs: 4000, intervalMs: 2000, sleep: async () => {} }),

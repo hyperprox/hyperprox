@@ -170,6 +170,20 @@ test-setup:
   script:
     - bash scripts/ci-test-tmp.sh node --test apps/setup/test/*.test.mjs
 
+# The installer, nginx-front, env-lock and release-switch checks written as shell scripts. Only the ones that need no
+# Docker run here; the Docker-backed suites (test-grafana-*, test-monitoring-front, test-nginx-front) are run by hand
+# on a machine with Docker.
+test-scripts:
+  extends: .pnpm
+  stage: test
+  needs: [install]
+  script:
+    - |
+      for t in bootstrap-node-login bootstrap-standalone ci-fresh-install ci-private-names cli-status env-lock install-checks install-config install-dns install-ref installer-ui release-switch; do
+        echo "== scripts/test-$t.sh"
+        bash "scripts/test-$t.sh"
+      done
+
 test-hardware:
   extends: .pnpm
   stage: test

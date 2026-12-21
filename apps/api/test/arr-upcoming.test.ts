@@ -290,3 +290,22 @@ test('routes: signed in only; /upcoming is read-only and holds no key; /art is a
     assert.equal((await a.inject({ method: 'GET', url: '/api/plugins/arrstack/art/radarr/6', headers: { cookie } })).statusCode, 429)
   } finally { await a.close() }
 })
+
+test("routes: a viewer gets a fixed phrase for an unreachable service, an admin keeps the detail (R-007)", async () => {
+  const dead = fakeArr({ "/api/v3/calendar": new Error("connect ECONNREFUSED 10.9.8.7:7878") })
+  const a = Fastify({ logger: false })
+  await registerGate(a)
+  await a.register(authRoutes, { prefix: "/api/auth" })
+  await a.register(buildArrUpcomingRoutes({ sonarr: async () => null, radarr: async () => dead, cache: new ArtCache(), limiter: new MissLimiter(3), now: () => NOW }), { prefix: "/api/plugins/arrstack" })
+  await a.ready()
+  try {
+    const v = await signIn(a, "viewer@example.com", "viewer master password")
+    const vr = await a.inject({ method: "GET", url: "/api/plugins/arrstack/upcoming", headers: { cookie: v.cookie } })
+    assert.equal(vr.statusCode, 200, vr.body)
+    assert.ok(!/ECONNREFUSED|10\.9\.8\.7|7878/.test(vr.body), vr.body)
+    assert.equal(JSON.parse(vr.body).data.services.radarr.error, "could not be reached")
+    const ad = await signIn(a, "admin@example.com", "admin master password")
+    const ar = await a.inject({ method: "GET", url: "/api/plugins/arrstack/upcoming?tz=UTC", headers: { cookie: ad.cookie } })
+    assert.match(JSON.parse(ar.body).data.services.radarr.error, /ECONNREFUSED/)
+  } finally { await a.close() }
+})

@@ -90,7 +90,7 @@ export interface DeckKey extends TerminalCredential { createdAt?: string; create
 export async function deckKey(clusterId: string, node: string): Promise<DeckKey | null> {
   const raw = await getCredential(SSH_CATEGORY, clusterId, field(node))
   if (!raw) return null
-  try { return JSON.parse(raw) as DeckKey } catch { throw new Error(`The saved terminal key for ${node} is not readable.`) }
+  try { return JSON.parse(raw) as DeckKey } catch { throw new ClusterRefusal(`The saved terminal key for ${node} is not readable.`) }
 }
 
 /** The nodes of one server that have terminal access set up. */

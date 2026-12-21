@@ -229,7 +229,7 @@ export function RecipeBrowser(p: {
             ))}
             <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
               {act(current)}{p.extra?.(current)}
-              {current.installedAt && <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-dim)' }}>installed {fmtInstalled(current.installedAt)}</span>}
+              {current.installedAt && <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-dim)' }}>installed{isNaN(new Date(current.installedAt).getTime()) ? '' : ` ${fmtInstalled(current.installedAt)}`}</span>}
               {!p.canInstall && <span style={{ fontSize: 13, color: 'var(--warn)' }}>needs a node login</span>}
             </div>
           </aside>

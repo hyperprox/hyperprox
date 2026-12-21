@@ -224,3 +224,26 @@ test('HA guest start/stop goes through HA state; non-HA guests and reboots are l
   const locked = await haPowerHook({ node: 'node-a', vmid: 901, type: 'lxc', action: 'stop' }, ADMIN, { ...deps, isLocked: () => true })
   assert.equal(locked.handled && locked.status, 423)
 })
+
+test('apply: a failed read-back after the writes still writes the audit row and reports a mismatch', async () => {
+  const run = async (failAt: number | null) => {
+    const f = threeNodes()
+    const { p, audit } = planner(f)
+    const plan = await p.preview({ action: 'protect', sid: 'ct:901' }, ADMIN)
+    const start = f.calls.length
+    const orig = f.fetchStrict.bind(f)
+    f.fetchStrict = (async (path: string, method = 'GET', body?: string) => {
+      if (failAt !== null && f.calls.length - start >= failAt) throw new Error('timeout reading Proxmox')
+      return orig(path, method, body)
+    }) as typeof f.fetchStrict
+    const r = await p.apply(plan.id, ADMIN)
+    return { r, audit, total: f.calls.length - start, f }
+  }
+  const base = await run(null)
+  const out = await run(base.total - 8)   // the final read-back is eight reads
+  assert.equal(out.f.resources[0]?.sid, 'ct:901', 'the write went through')
+  assert.equal(out.r.ok, false)
+  assert.match(out.r.mismatch.join(' '), /could not be read back/)
+  assert.equal(out.audit.at(-1).details.ok, false)
+  assert.deepEqual(out.audit.at(-1).details.done, out.r.done)
+})

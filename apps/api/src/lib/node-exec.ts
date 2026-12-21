@@ -18,6 +18,7 @@
 
 import { schedulerNodeCredential } from './scheduler-credential'
 import { Client } from 'ssh2'
+import { exitStatus } from './ssh-broker'
 import type { ConnectConfig } from 'ssh2'
 import {
   credentialId, fingerprintOf,
@@ -269,7 +270,12 @@ function execPinned(opts: ExecOptions): Promise<ExecResult> {
         }
         stream.on('data', take)
         stream.stderr?.on('data', take)
-        stream.on('close', (code: number) => finish({ code: code ?? 0, output: out, timedOut }))
+        let exit: { code?: number | null; signal?: string | null } = {}
+        stream.on('exit', (code: number | null, signal?: string | null) => { exit = { code, signal } })
+        stream.on('close', (code?: number | null, signal?: string | null) => {
+          const r = exitStatus(exit.code ?? code, exit.signal ?? signal)
+          finish({ code: r.code, output: out + r.note, timedOut })
+        })
         if (opts.input !== undefined) stream.end(opts.input)
       })
     })

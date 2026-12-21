@@ -496,7 +496,7 @@ export class ProxmoxClient {
    */
   async waitForTask(
     node: string, upid: string,
-    opts: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+    opts: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; onWarnings?: (exitstatus: string, logTail: string) => void } = {},
   ): Promise<void> {
     const timeoutMs  = opts.timeoutMs  ?? 120_000
     const intervalMs = opts.intervalMs ?? 2_000
@@ -513,6 +513,8 @@ export class ProxmoxClient {
       if (st?.status === 'stopped') {
         if (st.exitstatus === 'OK') return
         const log = await tail()
+        // Proxmox ends a task that succeeded but logged warnings with "WARNINGS: n": a success, with the warnings said.
+        if (st.exitstatus && /^WARNINGS: \d+$/.test(st.exitstatus)) { opts.onWarnings?.(st.exitstatus, log); return }
         throw new Error(`Proxmox task failed (${st.exitstatus ?? 'unknown'})${log ? `:\n${log}` : ''}`)
       }
       if (waited >= timeoutMs) {

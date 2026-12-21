@@ -21,6 +21,50 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased — Review fixes: commands, updates, audit and errors
+### Fixed
+- A command that was killed or whose connection dropped is now reported as failed instead of successful, and one-off Terminal setup commands now time out instead of hanging.
+- Opening a local Terminal shell, saving or removing a Terminal login, adding or removing a manual host and turning on tmux persistence are now recorded in the audit log. Removing a manual host can no longer delete a node login. A Terminal tab closed while still connecting no longer leaves a session open.
+- Fixed a database connection leak in the periodic host-key check.
+- Closing a Terminal tab while it was still connecting no longer leaves the connection open, and keys typed in that moment are no longer lost.
+- One-off commands on a remote server's machines now find that server's own confirmed host key, so installing tmux there works.
+- Which host keys count as trusted from before an upgrade is now fixed when HyperProx starts, so a key learned after an update is not trusted without confirmation.
+- A release switch that fails part-way now starts the API again instead of leaving it stopped.
+- Deploying now checks that the pinned pnpm can be installed before changing anything, and says so plainly when the npm registry cannot be reached; builds that only prepare a release now record their dependency stamp too.
+- Plug-in pages: Refresh and the re-read after a fix are no longer ignored while a background update runs, and an older slow answer can no longer overwrite a newer one.
+- DNS: switching domains quickly no longer shows one domain's records under another's name.
+- MeshCentral and CrowdSec install progress keeps following the job after a brief network error.
+- The plug-ins page no longer piles up overlapping reads.
+- AI assistant and AI settings no longer get stuck after a dropped connection or error page; the settings page offers Retry.
+- One-off commands such as enabling tmux no longer run against a host whose key was only learned on first connect and never confirmed. Hosts already pinned before this update keep working; confirm the key of any new host in its key check first.
+- Updates no longer change the running install's libraries until they are fully downloaded.
+- If a new version fails to restart, HyperProx now goes back to the previous version automatically; a rollback that crosses a library change warns you.
+- The API is stopped before its files are swapped during an update.
+- Updates build with the exact pnpm version the project pins.
+- The installer sets up Node 22, and refuses to delete a non-empty folder that is not a HyperProx install unless you pass --force.
+- The setup wizard checks its key before reading requests and caps request size.
+- Guest settings, install wizard and remote-server errors no longer show internal error text (messages written for the user still show); details stay in the log.
+- The catalogue list hides node addresses and saved-login status from non-admins.
+- The Arr schedule and queue show viewers a plain "could not be reached" instead of the raw error.
+- Changing a remote node's address now tells you if its old saved login or host key could not be removed.
+- Make safe no longer clears its "left on" record when HyperProx cannot read the HA or Ceph state.
+- A router change that was applied but could not be saved to history now says so.
+- An HA change whose read-back fails still gets its audit entry and is reported as unverified.
+- An NGINX proxy-host write whose file move fails is now reported as failed.
+- A Nextcloud app password HyperProx made but could not revoke is now audited and raises an alert.
+- Guest config changes and restarts no longer treat an unreadable pending-changes list as "nothing pending".
+- One remote-access provider that fails to load no longer stops key revocation for the others.
+- Proxmox tasks that finish with warnings are now treated as successful.
+- A plug-in device that sends headers and then stalls its body now times out.
+- A failed first push when moving a site into GitLab now removes the empty project it created.
+- Saving an AI provider's key or address now asks you to confirm, is recorded in the audit log, and rejects addresses that are not web addresses.
+- HAProxy changes and DNS record deletes are confirmed on the page, and DNS changes are recorded before they are made.
+- Revealing, sending or generating a stored secret is now recorded in the audit log.
+- Connecting an Ollama server refuses addresses that point back at HyperProx itself, except the local AI on its usual port.
+- Network, power and Ollama detection now follow the cluster you are viewing.
+- Free-form metric queries need the operator role; chart queries are limited to 7 days and use a sensible minimum step.
+  - Technical: whole-repo review of 2026-12-21, high and medium rows. Existing installs: host keys pinned before this update stay trusted for one-off commands; saving an AI provider, HAProxy changes and DNS record deletes now ask for confirmation; `GET /api/prometheus/query` is operator only; the installer refuses a non-empty non-clone folder without `--force`.
+
 ## Unreleased
 ### New
 - **Google Workspace mail in one step.** On the DNS page, paste the verification code (and, if you like, the DKIM key) from Google Admin, see exactly which records will be added, changed or replaced, and apply. An existing SPF record is merged, never doubled; mail going to another host is only replaced after you tick a box; a Check panel shows each record as OK, Missing or Wrong and how far it has reached public resolvers; and Undo puts the old records back.

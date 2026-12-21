@@ -8,6 +8,10 @@ import { FastifyPluginAsync } from 'fastify'
 import { getCredential, setCredential } from '../lib/credentials'
 import { prometheusBase } from '../lib/service-health'
 import { sendFailure } from '../lib/failure'
+import { livePve } from '../lib/pve-env'
+import { auditOrThrow } from '../lib/audit'
+import { auditBy, actorOf } from '../lib/http/request-actor'
+import { checkServiceUrl } from '../lib/safe-url'
 
 // ── Model catalog ─────────────────────────────────────────────────────────────
 
@@ -157,15 +161,7 @@ async function ollamaFetch<T>(path: string, opts?: RequestInit): Promise<T> {
 
 async function getSystemHardware() {
   try {
-    const { ProxmoxClient } = await import('../lib/proxmox-client')
-    const host   = process.env.PROXMOX_HOST ?? ''
-    const port   = Number(process.env.PROXMOX_PORT ?? 8006)
-    const token  = `${process.env.PROXMOX_USER ?? 'root@pam'}!${process.env.PROXMOX_TOKEN_ID ?? ''}`
-    const secret = process.env.PROXMOX_TOKEN_SECRET ?? ''
-
-    if (!host || !secret) return null
-
-    const client = new ProxmoxClient(host, port, token, secret)
+    const client = livePve()
     const nodes  = await client.getNodes()
 
     let totalRamGB  = 0
@@ -255,15 +251,7 @@ export const ollamaRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /api/ai/detect — scan cluster for running Ollama instances
   fastify.get('/detect', async (req, reply) => {
     try {
-      const { ProxmoxClient } = await import('../lib/proxmox-client')
-      const host   = process.env.PROXMOX_HOST ?? ''
-      const port   = Number(process.env.PROXMOX_PORT ?? 8006)
-      const token  = `${process.env.PROXMOX_USER ?? 'root@pam'}!${process.env.PROXMOX_TOKEN_ID ?? ''}`
-      const secret = process.env.PROXMOX_TOKEN_SECRET ?? ''
-
-      if (!host || !secret) return reply.send({ ok: true, found: [] })
-
-      const client    = new ProxmoxClient(host, port, token, secret)
+      const client    = livePve()
       const resources = await client.getClusterResources('vm')
       const found: Array<{ url: string; name: string; vmid: number }> = []
 
@@ -355,18 +343,21 @@ export const ollamaRoutes: FastifyPluginAsync = async (fastify) => {
 
   // POST /api/ai/connect — save Ollama URL
   fastify.post<{ Body: { url: string } }>('/connect', async (req, reply) => {
-    const { url } = req.body
-    if (!url) return reply.status(400).send({ error: 'url is required' })
+    const checked = await checkServiceUrl(req.body?.url)
+    if (!checked.ok) return reply.status(400).send({ ok: false, code: 'bad_address', error: checked.reason })
+    const url = checked.url.toString().replace(/\/+$/, '')
 
     // Test connection
     try {
-      const res = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(5000) })
+      const res = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(5000), redirect: 'error' })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
     } catch (err: any) {
       req.log.warn({ err, url }, '[ollama] connection test failed')
       return reply.status(400).send({ ok: false, code: 'unreachable', error: `Cannot reach Ollama at ${url}. Check the address and that Ollama is running.` })
     }
 
+    try { await auditOrThrow('ai.ollama.connect', 'ai:ollama', { ...auditBy(actorOf(req)), host: checked.url.host }) }
+    catch { return reply.status(503).send({ ok: false, code: 'audit_unavailable', error: 'The change was not saved because it could not be recorded in the audit log.' }) }
     await setCredential('ai', 'ollama', 'url', url, false)
     return reply.send({ ok: true })
   })
