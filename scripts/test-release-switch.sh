@@ -52,4 +52,13 @@ check "R-150: a rollback across a dependency change says so" '[[ "$out" == *"dep
 d="${tmp}/e"; setup "$d"; echo aaa > "$d/releases/old/deps"; echo aaa > "$d/releases/new/deps"; run "$d"
 check "R-150: no such warning when the dependencies did not change" '[[ "$out" != *"not rolled back"* ]]'
 
+# a swap that fails after the API was stopped must not leave it stopped
+mkdir -p "${tmp}/failcp"; printf '#!/usr/bin/env bash\nexit 1\n' > "${tmp}/failcp/cp"; chmod +x "${tmp}/failcp/cp"
+d="${tmp}/f"; setup "$d"
+out="$(HYPERPROX_DIR="$d" SYSTEMD_DIR="$d/systemd" PATH="${tmp}/failcp:${tmp}/stubs:$PATH" HPX_STUB_LOG="$d/log" HPX_HEALTH_TIMEOUT=2 HPX_HEALTH_EDGE= \
+  bash "${here}/bin/hyperprox-release" activate new 2>&1)"; rc=$?
+check "a failed swap exits non-zero" '[[ $rc -ne 0 ]]'
+check "a failed swap starts the API again, after stopping it" '[[ "$(tail -n 1 "$d/log")" == start* ]] && grep -q "^stop" "$d/log"'
+check "a failed swap leaves the old API dist in place" '[[ "$(cat "$d/apps/api/dist/id")" == old ]]'
+
 exit $fail

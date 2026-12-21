@@ -96,6 +96,14 @@ gate() {
   done
 }
 
+# After a failure between stop_api and restart_services: the previous release back in place, and the API started.
+recover_api() {
+  echo "✗ The switch failed before the restart; putting the previous release back." >&2
+  if [ "$2" = 1 ]; then swap_api "$1" || true; point_current "$1" || true
+  elif [ ! -d "$API/dist" ] && [ -d "$API/dist.old" ]; then mv "$API/dist.old" "$API/dist" || true; fi
+  "$SYSTEMCTL" start hyperprox-api || true
+}
+
 activate() {
   local id="$1" prev
   [ -d "$R/$id/frontend" ] && [ -d "$R/$id/api-dist" ] || { echo "✗ $R/$id is not a finished release" >&2; exit 1; }
@@ -110,11 +118,17 @@ activate() {
   fi
   [ "$prev" = "$id" ] && { log "release $id is already live"; return 0; }
 
+  # Anything that fails between the stop and the restart must not leave the API down: put the previous build back
+  # (or, if the failed swap lost dist, its .old copy) and start it. Cleared once the restart has been issued.
+  PREV_RELEASE="$prev"; SWAPPED=0   # globals: a trap runs after the function's locals are gone
+  trap 'rc=$?; trap - EXIT; [ "$rc" -eq 0 ] || recover_api "$PREV_RELEASE" "$SWAPPED"; exit "$rc"' EXIT
   stop_api
   swap_api "$id"
+  SWAPPED=1
   point_current "$id"
   ensure_dropin
   printf '%s\n' "$prev" > "$R/previous"
+  trap - EXIT
   restart_services
   if gate; then
     log "release $id is live (previous: $prev)"
