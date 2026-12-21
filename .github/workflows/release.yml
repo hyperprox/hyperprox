@@ -33,6 +33,7 @@ jobs:
           for tag in $(git tag --list 'v[0-9]*' --sort=-v:refname | head -5); do
             if gh release view "$tag" >/dev/null 2>&1; then echo "= $tag already published"; continue; fi
             if [ "$(git cat-file -t "$tag")" != tag ]; then echo "! $tag is not an annotated tag, skipped"; continue; fi
+            if ! git -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v "$tag" >/dev/null 2>&1; then echo "! $tag is not signed by a key in .github/allowed_signers, skipped"; continue; fi
             version="${tag#v}"
             notes="RELEASE_NOTES/${version}.md"
             if git cat-file -e "$tag:$notes" 2>/dev/null; then
