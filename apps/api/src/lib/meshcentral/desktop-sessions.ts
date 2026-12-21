@@ -15,6 +15,8 @@ export interface DesktopOwner { sid: string; email: string }
 export interface DesktopSession {
   id:        string
   owner:     DesktopOwner
+  /** The MeshCentral connection (server id) the device belongs to. */
+  server:    string
   deviceId:  string
   device:    string
   mode:      DesktopMode
@@ -52,9 +54,9 @@ export class DesktopSessions {
   /** Open count for one sign-in (unclaimed ones included, so a burst cannot get round the cap). */
   count(sid: string): number { this.sweep(); return [...this.all.values()].filter(s => s.owner.sid === sid).length }
 
-  create(owner: DesktopOwner, deviceId: string, device: string): DesktopSession | null {
+  create(owner: DesktopOwner, deviceId: string, device: string, server = 'default'): DesktopSession | null {
     if (this.count(owner.sid) >= PER_USER_MAX) return null
-    const s: DesktopSession = { id: randomBytes(24).toString('hex'), owner, deviceId, device, mode: 'view', created: this.now(), attached: null }
+    const s: DesktopSession = { id: randomBytes(24).toString('hex'), owner, server, deviceId, device, mode: 'view', created: this.now(), attached: null }
     this.all.set(s.id, s)
     return s
   }

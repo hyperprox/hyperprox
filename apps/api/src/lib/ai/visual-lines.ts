@@ -66,8 +66,20 @@ export function visualLines(v: PluginVisual): string[] {
       break
     }
     case 'meshcentral': {
-      if (!v.connected) out.push(`Not connected to MeshCentral yet: ${v.needs.join(' ') || 'nothing to show'}`)
-      else out.push(`${plural(v.devices?.length ?? 0, 'device')}, ${v.devices?.filter(d => d.online).length ?? 0} online.`)
+      if (!v.connected) { out.push(`Not connected to MeshCentral yet: ${v.needs.join(' ') || 'nothing to show'}`); break }
+      const devices = v.devices ?? []
+      out.push(`${plural(devices.length, 'device')}, ${devices.filter(d => d.online).length} online.`)
+      // With several servers, each line names the server its device is on.
+      const several = (v.servers?.length ?? new Set(devices.map(d => d.server ?? d.serverName)).size) > 1
+      if (several) {
+        for (const sv of v.servers ?? []) {
+          const mine = devices.filter(d => d.server === sv.id)
+          out.push(sv.ok ? `${sv.name}: ${plural(mine.length, 'device')}, ${mine.filter(d => d.online).length} online.` : `${sv.name}: not answering.`)
+        }
+      }
+      for (const d of devices.slice(0, 25)) {
+        out.push(`${d.name}: ${d.online ? 'online' : 'offline'}${d.os ? `, ${d.os}` : ''}${d.group ? `, group ${d.group}` : ''}${several && d.serverName ? `, on ${d.serverName}` : ''}.`)
+      }
       break
     }
   }

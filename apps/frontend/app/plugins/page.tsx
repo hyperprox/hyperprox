@@ -10,7 +10,6 @@
 // =============================================================================
 
 import { failureText } from '@/lib/api'
-import { MeshGroupsChecklist } from '@/components/plugins/MeshGroupsChecklist'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AUTO_CONNECT_PLUGINS, autoConnectWord, isNotConfigured, type AutoConnectSummary } from '@/lib/plugin-status'
 import Link from 'next/link'
@@ -19,6 +18,7 @@ import { PlexSignIn } from '@/components/plugins/plex/SignIn'
 import { AutoConnectPanel } from '@/components/plugins/AutoConnect'
 import { RemovedGuestsNotice } from '@/components/removed-guests/RemovedGuestsNotice'
 import { DisconnectPlugin } from '@/components/plugins/DisconnectPlugin'
+import { MeshConnections } from '@/components/plugins/visual/MeshConnections'
 import { setupLead } from '@/components/plugins/setup-leads'
 import { TestProblemNotice } from '@/components/plugins/TestProblem'
 import { limitedRows, testProblem, type TestAnswer, type TestProblem } from '@/lib/plugin-test'
@@ -238,7 +238,7 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6" style={{ background: 'var(--scrim)', backdropFilter: 'blur(4px)' }}>
       <form
         onSubmit={e => { e.preventDefault(); void submit(values) }}
-        className="w-full max-w-md rounded-xl border overflow-y-auto"
+        className={`w-full ${plugin.id === 'meshcentral' ? 'max-w-2xl' : 'max-w-md'} rounded-xl border overflow-y-auto`}
         style={{ background: 'linear-gradient(135deg, var(--surface), var(--surface-hi))', borderColor: 'var(--border-strong)', boxShadow: 'var(--shadow)', maxHeight: 'calc(100dvh - 48px)' }}
       >
         <div className="flex items-center gap-3 border-b px-6 py-4" style={{ borderColor: BORDER }}>
@@ -263,7 +263,7 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
             </div>
           )}
           {Lead && <Lead onClose={onClose} />}
-          {Lead ? (
+          {plugin.id === 'meshcentral' ? <MeshConnections /> : Lead ? (
             <details open={manual} onToggle={e => setManual((e.currentTarget as HTMLDetailsElement).open)} className="rounded-lg border px-4 py-3" style={{ borderColor: BORDER }}>
               <summary className="cursor-pointer font-display text-[15px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--accent)' }}>{folded}</summary>
               <div className="mt-4 flex flex-col gap-4">{fields}</div>
@@ -283,12 +283,11 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
           }} />
         )}
         {plugin.id === 'arrstack' && <LidarrTest plugin={plugin} />}
-        {plugin.id === 'meshcentral' && plugin.configured && plugin.connected !== false && <MeshGroupsChecklist />}
-        {onDisconnect && <DisconnectPlugin plugin={plugin} onDisconnect={onDisconnect} />}
+        {onDisconnect && plugin.id !== 'meshcentral' && <DisconnectPlugin plugin={plugin} onDisconnect={onDisconnect} />}
         <div className="flex justify-end gap-2 border-t px-6 py-4" style={{ borderColor: BORDER }}>
           <button type="button" onClick={onClose}
-            className={styles.btn}>{manual ? 'Cancel' : 'Close'}</button>
-          {manual && <button type="submit"
+            className={styles.btn}>{manual && plugin.id !== 'meshcentral' ? 'Cancel' : 'Close'}</button>
+          {manual && plugin.id !== 'meshcentral' && <button type="submit"
             disabled={saving} className={`${styles.btn} ${styles.btnPri}`}>{saving ? 'Saving…' : 'Save and test'}</button>}
         </div>
       </form>

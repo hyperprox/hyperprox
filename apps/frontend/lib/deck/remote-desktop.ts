@@ -50,6 +50,6 @@ export const meshcentralProvider: RemoteDesktopProvider<MeshDevice> = {
   },
   hasDesktop: d => d.desktop ?? 'unknown',
   openDesktop: (d, show) => show(d),
-  openTerminal: d => openMeshLink(d.id, 'terminal'),
-  openFiles: d => openMeshLink(d.id, 'files'),
+  openTerminal: d => openMeshLink(d.server, d.id, 'terminal'),
+  openFiles: d => openMeshLink(d.server, d.id, 'files'),
 }

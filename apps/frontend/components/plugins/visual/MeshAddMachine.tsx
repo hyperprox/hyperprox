@@ -3,7 +3,8 @@
 //
 // Add a machine puts a device group's own Mesh Agent on a machine. Proxmox containers and VMs (home and remote
 // clusters) and hand-added Linux hosts are installed by HyperProx itself; Windows and Mac get MeshCentral's install
-// page for the group as a link and a QR code. Everything here is confirmed, needs the operator role, and is audited
+// page for the group as a link and a QR code; "Copy a command" gives MeshCentral's own install commands to paste
+// (MeshInstallCommands.tsx). Everything here is confirmed, needs the operator role, and is audited
 // by the API. The page never sees the MeshCentral login.
 
 import { useEffect, useMemo, useState } from 'react'
@@ -11,8 +12,11 @@ import QRCode from 'qrcode'
 import { apiJson } from '@/lib/api'
 import { followJob } from '@/lib/follow-job'
 import { styles as s } from '@/components/visual/kit'
+import { MeshInstallCommands } from './MeshInstallCommands'
 
-export interface MeshGroup { id: string; name: string }
+export interface MeshGroup { id: string; name: string; server?: string; serverName?: string }
+/** A group is told apart across servers by its server too (ids are only unique within one MeshCentral). */
+export const groupKey = (g: { id: string; server?: string }) => `${g.server ?? ''}|${g.id}`
 interface Target { id: string; name: string; kind: 'lxc' | 'qemu' | 'host'; cluster: string | null; running: boolean; via: string }
 interface Job {
   id: string; machine: string; group: string; state: 'running' | 'waiting' | 'done' | 'failed'; detail: string; log: string[]
@@ -20,14 +24,14 @@ interface Job {
 }
 export interface Privacy { ask: boolean; notice: boolean; group: { ask: boolean; notice: boolean } }
 
-type Tab = 'proxmox' | 'linux' | 'link'
+type Tab = 'proxmox' | 'linux' | 'link' | 'commands'
 
 const field = { background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 6, padding: '6px 8px', fontSize: 13, minWidth: 0 } as const
 const label = { display: 'block', fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-dim)', margin: '10px 0 4px' } as const
 
 export function AddMachine({ groups, onInstalled }: { groups: MeshGroup[]; onInstalled: () => void }) {
   const [open, setOpen] = useState(false)
-  const [group, setGroup] = useState(groups[0]?.id ?? '')
+  const [group, setGroup] = useState(groups[0] ? groupKey(groups[0]) : '')
   const [tab, setTab] = useState<Tab>('proxmox')
   const [targets, setTargets] = useState<Target[] | null>(null)
   const [problems, setProblems] = useState<string[]>([])
@@ -37,7 +41,7 @@ export function AddMachine({ groups, onInstalled }: { groups: MeshGroup[]; onIns
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => { if (!group && groups[0]) setGroup(groups[0].id) }, [groups, group])
+  useEffect(() => { if (!group && groups[0]) setGroup(groupKey(groups[0])) }, [groups, group])
   useEffect(() => {
     if (!open || targets) return
     void apiJson<{ data: { targets: Target[]; problems: string[] } }>('/api/plugins/meshcentral/install/targets').then(r => {
@@ -61,11 +65,14 @@ export function AddMachine({ groups, onInstalled }: { groups: MeshGroup[]; onIns
 
   const list = useMemo(() => (targets ?? []).filter(t => (tab === 'linux' ? t.kind === 'host' : t.kind !== 'host')), [targets, tab])
   const chosen = list.find(t => t.id === pick) ?? null
-  const groupName = groups.find(g => g.id === group)?.name ?? ''
+  const sel = groups.find(g => groupKey(g) === group)
+  const groupName = sel ? `${sel.name}${sel.serverName && groups.some(g => g.server !== sel.server) ? ` on ${sel.serverName}` : ''}` : ''
+  const groupId = sel?.id ?? ''
+  const serverId = sel?.server
 
   const install = async () => {
     setBusy(true); setErr(null); setConfirm(false)
-    const r = await apiJson<{ data: Job }>('/api/plugins/meshcentral/install', 'POST', { groupId: group, target: pick })
+    const r = await apiJson<{ data: Job }>('/api/plugins/meshcentral/install', 'POST', { groupId, target: pick, ...(serverId ? { serverId } : {}) })
     setBusy(false)
     if (r.ok && r.body?.data) setJob(r.body.data); else setErr(r.error ?? 'The install did not start.')
   }
@@ -86,17 +93,17 @@ export function AddMachine({ groups, onInstalled }: { groups: MeshGroup[]; onIns
 
       <label style={label} htmlFor="mesh-add-group">Device group</label>
       <select id="mesh-add-group" value={group} onChange={e => { setGroup(e.target.value); setJob(null) }} style={{ ...field, width: '100%' }}>
-        {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+        {groups.map(g => <option key={groupKey(g)} value={groupKey(g)}>{g.name}{g.serverName && groups.some(x => x.server !== g.server) ? ` · ${g.serverName}` : ''}</option>)}
       </select>
 
       <div role="tablist" aria-label="Kind of machine" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '12px 0 4px' }}>
-        {([['proxmox', 'Proxmox guest'], ['linux', 'Other Linux'], ['link', 'Windows / Mac']] as const).map(([id, text]) => (
+        {([['proxmox', 'Proxmox guest'], ['linux', 'Other Linux'], ['link', 'Windows / Mac'], ['commands', 'Copy a command']] as const).map(([id, text]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={s.btn} onClick={() => { setTab(id); setPick(''); setConfirm(false); setJob(null) }}
             style={tab === id ? { borderColor: 'var(--hx-accent)', color: 'var(--hx-accent)' } : undefined}>{text}</button>
         ))}
       </div>
 
-      {tab === 'link' ? <InstallLink group={group} groupName={groupName} /> : (
+      {tab === 'commands' ? (groupId ? <div style={{ marginTop: 8 }}><MeshInstallCommands key={group} serverId={serverId} groupId={groupId} /></div> : null) : tab === 'link' ? <InstallLink group={group} groupId={groupId} serverId={serverId} groupName={groupName} /> : (
         <>
           <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-soft)' }}>
             {tab === 'proxmox'
@@ -156,7 +163,7 @@ function JobView({ job }: { job: Job }) {
   )
 }
 
-function InstallLink({ group, groupName }: { group: string; groupName: string }) {
+function InstallLink({ group, groupId, serverId, groupName }: { group: string; groupId: string; serverId?: string; groupName: string }) {
   const [hours, setHours] = useState(24)
   const [link, setLink] = useState<{ url: string; expires: number } | null>(null)
   const [qr, setQr] = useState<string | null>(null)
@@ -167,7 +174,7 @@ function InstallLink({ group, groupName }: { group: string; groupName: string })
   useEffect(() => { if (link) QRCode.toDataURL(link.url, { margin: 1, width: 200 }).then(setQr).catch(() => setQr(null)) }, [link])
   const make = async () => {
     setBusy(true); setErr(null)
-    const r = await apiJson<{ data: { url: string; expires: number } }>('/api/plugins/meshcentral/install/link', 'POST', { groupId: group, hours })
+    const r = await apiJson<{ data: { url: string; expires: number } }>('/api/plugins/meshcentral/install/link', 'POST', { groupId, hours, ...(serverId ? { serverId } : {}) })
     setBusy(false)
     if (r.ok && r.body?.data) setLink(r.body.data); else setErr(r.error ?? 'MeshCentral did not make a link.')
   }
@@ -202,14 +209,14 @@ function InstallLink({ group, groupName }: { group: string; groupName: string })
 }
 
 /** A machine's "ask first / show a notice" setting. Off (invisible) unless set; the group's own setting adds to it. */
-export function PrivacyControl({ deviceId, name, privacy, onChanged }: { deviceId: string; name: string; privacy?: Privacy; onChanged: () => void }) {
+export function PrivacyControl({ deviceId, serverId, name, privacy, onChanged }: { deviceId: string; serverId?: string; name: string; privacy?: Privacy; onChanged: () => void }) {
   const [p, setP] = useState(privacy ?? { ask: false, notice: false, group: { ask: false, notice: false } })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   useEffect(() => { if (privacy) setP(privacy) }, [privacy])
   const save = async (next: { ask: boolean; notice: boolean }) => {
     setBusy(true); setErr(null)
-    const r = await apiJson<{ data: { privacy: Privacy } }>('/api/plugins/meshcentral/devices/privacy', 'POST', { deviceId, ...next })
+    const r = await apiJson<{ data: { privacy: Privacy } }>('/api/plugins/meshcentral/devices/privacy', 'POST', { deviceId, ...(serverId ? { serverId } : {}), ...next })
     setBusy(false)
     if (r.ok && r.body?.data) { setP(r.body.data.privacy); onChanged() } else setErr(r.error ?? 'That did not work.')
   }

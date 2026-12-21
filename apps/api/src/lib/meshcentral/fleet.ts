@@ -11,6 +11,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { randomBytes } from 'node:crypto'
 import { parseFrame } from '../app-updates/net'
+import { PinnedAgent, CertificateChangedError } from '../clusters/tls-pin'
 
 export type FleetProblemId = 'not-connected' | 'unreachable' | 'auth' | 'origin' | 'protocol'
 
@@ -18,7 +19,13 @@ export class FleetError extends Error {
   constructor(readonly id: Exclude<FleetProblemId, 'not-connected'>, message: string) { super(message); this.name = 'FleetError' }
 }
 
-export interface FleetConn { url: string; user: string; pass: string; insecureTLS?: boolean; timeoutMs?: number; skipDetails?: boolean }
+/** `fingerprint`: the one certificate this server may present (SHA-256, "AB:CD:..."); verification is otherwise on unless `insecureTLS` (legacy). */
+export interface FleetConn { url: string; user: string; pass: string; insecureTLS?: boolean; fingerprint?: string; timeoutMs?: number; skipDetails?: boolean }
+
+/** The agent that enforces a connection's pin, or undefined when it has none. */
+export function pinnedAgent(c: { fingerprint?: string }): PinnedAgent | undefined {
+  return c.fingerprint ? new PinnedAgent(c.fingerprint) : undefined
+}
 
 export type OsFamily = 'windows' | 'linux' | 'mac' | 'other'
 
@@ -216,7 +223,7 @@ export function readFleet(c: FleetConn): Promise<Fleet> {
         'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
         'x-meshauth': auth, 'User-Agent': 'HyperProx',
       },
-      ...(secure ? { rejectUnauthorized: !c.insecureTLS } : {}),
+      ...(secure ? (c.fingerprint ? { agent: pinnedAgent(c) } : { rejectUnauthorized: !c.insecureTLS }) : {}),
     })
     const timer = setTimeout(() => finish(new FleetError('unreachable', `MeshCentral did not answer within ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs)
     req.on('response', res => {
@@ -225,6 +232,7 @@ export function readFleet(c: FleetConn): Promise<Fleet> {
       finish(s === 401 || s === 403 ? new FleetError('auth', AUTH_TEXT) : new FleetError('protocol', `MeshCentral answered HTTP ${s} instead of opening its control channel. Is this the MeshCentral address?`))
     })
     req.on('error', (e: any) => {
+      if (e instanceof CertificateChangedError) return finish(new FleetError('unreachable', 'MeshCentral\'s certificate changed: it is not the one you trusted, so HyperProx sent it nothing. Check the server, then trust the new certificate in the plug-in\'s settings.'))
       const m = `${e?.code ?? ''} ${e?.message ?? ''}`
       finish(new FleetError('unreachable', /CERT|SELF_SIGNED|certificate/i.test(m)
         ? 'MeshCentral uses a certificate HyperProx does not trust. Turn on "Accept a self-signed certificate" if you run it yourself.'

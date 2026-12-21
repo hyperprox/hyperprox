@@ -6,6 +6,9 @@
 
 export interface MeshDevice {
   id: string
+  /** The MeshCentral server it belongs to, and its name (absent from an API that has only one server). */
+  server?: string
+  serverName?: string
   name: string
   os: string | null
   osFamily: 'windows' | 'linux' | 'mac' | 'other'

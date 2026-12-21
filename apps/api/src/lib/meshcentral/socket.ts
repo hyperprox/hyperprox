@@ -72,6 +72,7 @@ export function openMeshSocket(url: URL, headers: Record<string, string>, h: Mes
     })
     req.on('error', (e: any) => {
       const m = `${e?.code ?? ''} ${e?.message ?? ''}`
+      if (e?.code === 'cert_changed') return fail(new MeshSocketError('unreachable', 'MeshCentral\'s certificate changed: it is not the one you trusted, so HyperProx sent it nothing.'))
       fail(new MeshSocketError('unreachable', /CERT|SELF_SIGNED|certificate/i.test(m) ? 'MeshCentral uses a certificate HyperProx does not trust.' : 'MeshCentral could not be reached.'))
     })
     req.on('upgrade', (_res, socket: Duplex, head: Buffer) => {

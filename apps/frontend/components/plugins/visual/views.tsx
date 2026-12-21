@@ -465,12 +465,15 @@ function LogRow({ l }: { l: RouterVisual['log'][number] }) {
 type MeshDevice = NonNullable<MeshVisual['devices']>[number] & { privacy?: Privacy }
 
 interface MeshProblemView { id: string; message: string; fixes: Array<{ id: 'retest' | 'settings'; label: string }> }
+export interface MeshServerReading { id: string; name: string; origin: 'catalogue' | 'external'; ok: boolean; problem?: MeshProblemView; devices?: number; online?: number }
 interface MeshFleetReading {
   ok: boolean
   at: number
   devices?: MeshDevice[]
-  groups?: Array<{ id: string; name: string; total: number; online: number }>
+  groups?: Array<{ id: string; name: string; total: number; online: number; server?: string; serverName?: string }>
   problem?: MeshProblemView
+  /** One entry per connected MeshCentral server (an API with a single server may leave it out). */
+  servers?: MeshServerReading[]
 }
 
 const OS_GLYPH: Record<string, string> = { windows: 'WIN', linux: 'LNX', mac: 'MAC', other: 'DEV' }
@@ -485,7 +488,7 @@ function seen(ms: number | null | undefined, now: number): string {
  * One computer in the fleet. `action` is the slot under it: on the MeshCentral page, its "ask first / show a notice"
  * setting (the desktop itself opens from the Deck). Without one, a disabled placeholder keeps the layout.
  */
-export function FleetTile({ d, action, now }: { d: MeshDevice; action?: ReactNode; now?: number }) {
+export function FleetTile({ d, action, now, showServer }: { d: MeshDevice; action?: ReactNode; now?: number; showServer?: boolean }) {
   return (
     <li className={pg.fl} data-online={d.online} aria-label={`${d.name}, ${d.online ? 'online' : 'offline'}`}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -496,10 +499,27 @@ export function FleetTile({ d, action, now }: { d: MeshDevice; action?: ReactNod
       <small>{d.os ?? 'unknown OS'} · {d.online ? 'online' : 'offline'}</small>
       {!d.online && now !== undefined && <small>{seen(d.lastSeen, now)}</small>}
       {d.group && <small>{d.group}</small>}
+      {d.serverName && (showServer ?? true) && <small data-testid="mesh-server-label" style={{ color: 'var(--hx-accent)' }}>{d.serverName}</small>}
       <div style={{ marginTop: 'auto' }}>
         {action ?? <button type="button" className={s.btn} disabled aria-disabled="true" style={{ width: '100%' }} title="Remote desktop is coming next">Remote desktop · Coming next</button>}
       </div>
     </li>
+  )
+}
+
+/** One server that could not be read: what is wrong and the buttons that fix it (its own Test again, the settings). */
+export function MeshServerProblem({ server, busy, onRetest, many }: { server: MeshServerReading; busy: boolean; onRetest: (id: string) => void; many: boolean }) {
+  const p = server.problem
+  return (
+    <section className={pg.ghost} aria-label={`MeshCentral server ${server.name}`} role="status" data-testid="mesh-server-problem">
+      <h2>{many ? `${server.name} needs attention` : p?.id === 'not-connected' ? 'Connect MeshCentral' : 'MeshCentral needs attention'}</h2>
+      <p style={{ margin: 0 }}>{p?.message ?? 'MeshCentral could not be read.'}</p>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+        {p?.fixes.map(f => f.id === 'retest'
+          ? <button key={f.id} type="button" className={s.btn} disabled={busy} onClick={() => onRetest(server.id)}>{busy ? 'Testing...' : f.label}</button>
+          : <span key={f.id} className={s.btn}><PluginSettingsLink id="meshcentral">{f.label}</PluginSettingsLink></span>)}
+      </div>
+    </section>
   )
 }
 
@@ -525,31 +545,35 @@ export function MeshView({ v }: { v: MeshVisual }) {
     // The page's device rows carry the fields matching reads (macs, name, hostname); the rest are not used by it.
     return hosts.find(h => matchDesktop(h, all as unknown as Parameters<typeof matchDesktop>[1]).device?.id === id)?.id ?? null
   }
-  const retest = async () => {
+  const retest = async (serverId?: string) => {
     setBusy(true)
-    await apiJson('/api/plugins/meshcentral/test', 'POST', {})
+    await apiJson('/api/plugins/meshcentral/test', 'POST', serverId ? { serverId } : {})
     await read()
     setBusy(false)
   }
   if (!r) return <section className={pg.ghost} aria-label="MeshCentral"><h2>MeshCentral</h2><p style={{ margin: 0 }} role="status">Reading your machines...</p></section>
   if (r.ok && r.devices) {
-    const groups = [...new Set(r.devices.map(d => d.group ?? 'Devices'))]
+    const many = (r.servers?.length ?? 0) > 1
+    const gk = (d: MeshDevice) => `${d.server ?? ''}|${d.group ?? 'Devices'}`
+    const groups = [...new Set(r.devices.map(gk))]
     const online = r.devices.filter(d => d.online).length
     return (
       <>
         <p className={s.note} style={{ color: 'var(--text-muted)', margin: '0 0 8px' }}>
-          {online} of {r.devices.length} machines online - read {new Date(r.at).toLocaleTimeString()}, refreshed every 30 seconds
+          {online} of {r.devices.length} machines online{many ? ` on ${r.servers!.length} servers` : ''} - read {new Date(r.at).toLocaleTimeString()}, refreshed every 30 seconds
         </p>
-        {operator && <AddMachine groups={(r.groups ?? []).map(g => ({ id: g.id, name: g.name }))} onInstalled={() => void read()} />}
+        {(r.servers ?? []).filter(x => !x.ok).map(x => <MeshServerProblem key={x.id} server={x} many={many} busy={busy} onRetest={id => void retest(id)} />)}
+        {operator && <AddMachine groups={(r.groups ?? []).map(g => ({ id: g.id, name: g.name, server: g.server, serverName: g.serverName }))} onInstalled={() => void read()} />}
         {r.devices.length === 0 && <section className={pg.ghost}><h2>No machines yet</h2><p style={{ margin: 0 }}>Connected to MeshCentral, but no machine has installed its agent. Use Add a machine above.</p></section>}
         {groups.map(g => {
-          const list = r.devices!.filter(d => (d.group ?? 'Devices') === g)
+          const list = r.devices!.filter(d => gk(d) === g)
+          const title = list[0]?.group ?? 'Devices'
           return (
-            <Panel key={g} title={g} sub={`${list.filter(d => d.online).length} OF ${list.length} ONLINE`}>
-              <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} now={r.at}
+            <Panel key={g} title={many && list[0]?.serverName ? `${title} · ${list[0].serverName}` : title} sub={`${list.filter(d => d.online).length} OF ${list.length} ONLINE`}>
+              <ul className={pg.fleet}>{list.map(d => <FleetTile key={`${d.server ?? ''}|${d.id}`} d={d} now={r.at} showServer={many}
                 action={<>
                   <MeshDeviceActions d={d} hostId={hostOf(d.id)} operator={operator} />
-                  {atLeast(role, 'admin') ? <PrivacyControl deviceId={d.id} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>}
+                  {atLeast(role, 'admin') ? <PrivacyControl deviceId={d.id} serverId={d.server} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>}
                 </>} />)}</ul>
             </Panel>
           )
@@ -558,6 +582,10 @@ export function MeshView({ v }: { v: MeshVisual }) {
     )
   }
   const p = r.problem
+  const failed = (r.servers ?? []).filter(x => !x.ok && x.problem)
+  if (failed.length > 1) {
+    return <>{failed.map(x => <MeshServerProblem key={x.id} server={x} many busy={busy} onRetest={id => void retest(id)} />)}</>
+  }
   return (
     <section className={pg.ghost} aria-label="MeshCentral" role="status">
       <h2>{p?.id === 'not-connected' ? 'Connect MeshCentral' : 'MeshCentral needs attention'}</h2>

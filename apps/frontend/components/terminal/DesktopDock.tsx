@@ -67,7 +67,7 @@ export function DesktopDock({ target, devices, width, onWidth, onClose, canContr
       {noDesktop
         ? <NoDesktop target={target} message={isContainerId(target.hostId) ? 'A container has no desktop — open its terminal.' : display?.desktop === false && display.message ? display.message : NO_DESKTOP} onClose={onClose} onTerminal={onTerminal} canOpen={canControl} />
         : shown === 'mesh' && device
-        ? <DesktopView key={device.id} device={device} canControl={canControl} onClose={onClose} switcher={switcher} />
+        ? <DesktopView key={`${device.server ?? ''}|${device.id}`} device={device} canControl={canControl} onClose={onClose} switcher={switcher} />
         : shown === 'console' && target.hostId
           ? <ConsoleView key={target.hostId} guestId={target.hostId} guestName={target.hostName} canControl={canControl} onClose={onClose} switcher={switcher} />
           : <NotSetUp target={target} devices={devices} onClose={onClose} onLink={onLink} />}
@@ -161,7 +161,7 @@ function NotSetUp({ target, devices, onClose, onLink }: { target: DesktopTarget;
             <div className="flex gap-2">
               <select aria-label="MeshCentral machine" value={pick} onChange={e => setPick(e.target.value)} className="min-w-0 flex-1 rounded border bg-transparent px-2 py-1 text-[12px]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }}>
                 <option value="" style={{ background: 'var(--surface)' }}>Choose a machine…</option>
-                {list.map(d => <option key={d.id} value={d.id} style={{ background: 'var(--surface)' }}>{d.name} · {d.group}{d.online ? '' : ' (offline)'}</option>)}
+                {list.map(d => <option key={`${d.server ?? ''}|${d.id}`} value={d.id} style={{ background: 'var(--surface)' }}>{d.name} · {d.group}{d.serverName && new Set(list.map(x => x.server)).size > 1 ? ` · ${d.serverName}` : ''}{d.online ? '' : ' (offline)'}</option>)}
               </select>
               <button className={btn} style={btnStyle} disabled={!pick || busy} onClick={async () => {
                 setBusy(true); setErr(null)
@@ -220,7 +220,7 @@ function DesktopView({ device, canControl, onClose, switcher }: { device: MeshDe
     let draw: Promise<void> = Promise.resolve()
     ;(async () => {
       try {
-        const s = await post('/api/plugins/meshcentral/desktop/open', { deviceId: device.id })
+        const s = await post('/api/plugins/meshcentral/desktop/open', { deviceId: device.id, ...(device.server ? { serverId: device.server } : {}) })
         if (gone) { void post(`/api/plugins/meshcentral/desktop/${s.id}/close`).catch(() => {}); return }
         sid.current = s.id
         const sock = new WebSocket(`${wsBase()}/desktop/connect?id=${encodeURIComponent(s.id)}`)
@@ -263,7 +263,7 @@ function DesktopView({ device, canControl, onClose, switcher }: { device: MeshDe
       try { ws.current?.close() } catch { /* gone */ }
       if (sid.current) void post(`/api/plugins/meshcentral/desktop/${sid.current}/close`).catch(() => {})
     }
-  }, [device.id, canvas, styleCanvas])
+  }, [device.id, device.server, canvas, styleCanvas])
 
   const setRemoteMode = async (m: 'view' | 'control') => {
     if (!sid.current) return

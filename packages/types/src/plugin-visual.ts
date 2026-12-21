@@ -144,7 +144,7 @@ export interface MeshVisual {
   needs:     string[]
   /** One tile per device once connected. `id` is MeshCentral's node id, for the remote-desktop action to come. */
   devices?:  Array<{
-    id: string; name: string; os: string | null; online: boolean; group: string | null; osFamily?: 'windows' | 'linux' | 'mac' | 'other'; lastSeen?: number | null
+    id: string; /** The MeshCentral server it belongs to, and its name. */ server?: string; serverName?: string; name: string; os: string | null; online: boolean; group: string | null; osFamily?: 'windows' | 'linux' | 'mac' | 'other'; lastSeen?: number | null
     /** Network-card MACs and hostname, for finding the Deck host this machine is. */
     macs?: string[]; hostname?: string | null
     /** From the agent's capabilities: 'no' for a headless server or a container. */
@@ -152,6 +152,8 @@ export interface MeshVisual {
     /** False when its device group is not one HyperProx may open. */
     openable?: boolean
   }>
+  /** The connected MeshCentral servers, once read. */
+  servers?: Array<{ id: string; name: string; ok: boolean }>
 }
 
 export interface JellyfinSessionVisual {

@@ -398,9 +398,14 @@ const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
 // MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops and installing a
 // device group's agent. Operator; each is confirmed in the page and audited, and the routes refuse API tokens
 // themselves. A device's "ask first / show a notice" setting (devices/privacy) is not here: admin, the POST default.
-const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|devices\/link|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link)$/
+const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|devices\/link|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link|install-commands\/copied)$/
 // Its "Connect automatically" (POST /api/plugins/meshcentral/account/(groups|auto)) is admin: the default for a POST.
-const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
+// The copy-paste install commands (GET install-commands, and POST install-commands/copied above) are operator too: they
+// make an expiring invite link and are audited, and the routes refuse API tokens.
+const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/(install\/(targets|jobs\/[a-f0-9]{24})|install-commands)$/
+// The servers HyperProx is connected to (/connections, its certificate probe and trust) and managing their device groups and
+// users (/manage, which may sign in as a Catalogue server's administrator): admin for every method, reads included.
+const MESH_ADMIN = /^\/api\/plugins\/meshcentral\/(connections|manage)(\/|$)/
 const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
 // Local plug-ins (lib/local-plugins.ts): admin for every method, reads included, and every change confirmed on the page
 // (API tokens are refused there outright by api-tokens.ts, reads too). No local plug-in action asks for the master
@@ -612,7 +617,7 @@ export function requiredRole(method: string, path: string): Role | null {
   if (SETUP_CHECKLIST.test(p)) return 'admin'
   if (ASUS_DIAGNOSTICS.test(p)) return 'admin'
   if (MIKROTIK_LAN_GUARD.test(p)) return 'admin'
-  if (MIKROTIK_CONTROL.test(p)) return 'admin'
+  if (MIKROTIK_CONTROL.test(p) || MESH_ADMIN.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && NEXTCLOUD_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_OPERATOR_READ.test(p)) return 'operator'

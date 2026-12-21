@@ -7,6 +7,8 @@ import { buildArrVisual, downloadState, failingFromHealth } from '../src/plugins
 import { buildUnmanicVisual, baseName } from '../src/plugins/unmanic'
 import { buildRouterVisual, logLevel } from '../src/plugins/mikrotik'
 import { buildMeshVisual } from '../src/plugins/meshcentral'
+import { visualLines } from '../src/lib/ai/visual-lines'
+import { meshFleet } from '../src/demo/fixtures/plugins'
 import { addressesInConfig, guestNamesFrom } from '../src/lib/guest-names'
 
 // ── Plex ─────────────────────────────────────────────────────────────────────
@@ -199,4 +201,52 @@ test('meshcentral: not connected, says what is needed, shows no devices and no c
   assert.ok(Array.isArray(v.needs))
   assert.equal(JSON.stringify(v).includes('pw'), false)
   assert.equal(buildMeshVisual(undefined).publicUrl, null)
+})
+
+const meshDevice = (name: string, server: string, serverName: string, online = true) =>
+  ({ id: `node//${name}`, name, os: 'Debian 13', online, group: 'Servers', server, serverName, macs: ['02:00:00:00:00:01'], hostname: `${name}.lan` })
+
+test('meshcentral: connected servers put their devices in the reading, each naming its server', () => {
+  const v = buildMeshVisual('https://mesh.example.com', { ok: true, servers: [{ id: 'default', name: 'Office mesh', ok: true }], devices: [meshDevice('files', 'default', 'Office mesh')] })
+  assert.equal(v.connected, true)
+  assert.deepEqual(v.servers, [{ id: 'default', name: 'Office mesh', ok: true }])
+  assert.equal(v.devices?.[0].serverName, 'Office mesh')
+  // An unreadable fleet (locked, or nothing answers) reads as not connected, with no devices.
+  const off = buildMeshVisual('https://mesh.example.com', { ok: false, servers: [], devices: [] })
+  assert.equal(off.connected, false)
+  assert.equal(off.devices, undefined)
+})
+
+test('meshcentral knowledge lines: one server, device lines carry no server label', () => {
+  const lines = visualLines({ kind: 'meshcentral', connected: true, publicUrl: null, needs: [],
+    servers: [{ id: 'default', name: 'Office mesh', ok: true }], devices: [meshDevice('files', 'default', 'Office mesh'), meshDevice('desk', 'default', 'Office mesh', false)] })
+  assert.equal(lines[0], '2 devices, 1 online.')
+  assert.ok(lines.includes('files: online, Debian 13, group Servers.'))
+  assert.ok(lines.includes('desk: offline, Debian 13, group Servers.'))
+  assert.ok(!lines.some(l => l.includes('Office mesh')))
+})
+
+test('meshcentral knowledge lines: several servers, every device line names its server; no MAC or hostname', () => {
+  const lines = visualLines({ kind: 'meshcentral', connected: true, publicUrl: null, needs: [],
+    servers: [{ id: 'default', name: 'Office mesh', ok: true }, { id: 'm0a1b2c3d', name: 'Lab mesh', ok: true }, { id: 'm11111111', name: 'Shed mesh', ok: false }],
+    devices: [meshDevice('files', 'default', 'Office mesh'), meshDevice('bench', 'm0a1b2c3d', 'Lab mesh', false)] })
+  assert.equal(lines[0], '2 devices, 1 online.')
+  assert.ok(lines.includes('Office mesh: 1 device, 1 online.'))
+  assert.ok(lines.includes('Lab mesh: 1 device, 0 online.'))
+  assert.ok(lines.includes('Shed mesh: not answering.'))
+  assert.ok(lines.includes('files: online, Debian 13, group Servers, on Office mesh.'))
+  assert.ok(lines.includes('bench: offline, Debian 13, group Servers, on Lab mesh.'))
+  assert.ok(!lines.join(' ').includes('02:00:00') && !lines.join(' ').includes('.lan'))
+})
+
+test('meshcentral demo fixture: two invented servers, devices and groups tagged, and the lines name each server', () => {
+  const f = meshFleet()
+  assert.deepEqual(f.servers.map(x => x.name), ['Office mesh', 'Lab mesh'])
+  assert.ok(f.devices.length >= 4 && f.devices.every(d => d.serverName && f.servers.some(s => s.id === d.server)))
+  assert.ok(f.groups.every(g => f.servers.some(s => s.id === g.server && s.name === g.serverName)))
+  for (const s of f.servers) assert.equal(s.devices, f.devices.filter(d => d.server === s.id).length)
+  const lines = visualLines({ kind: 'meshcentral', connected: true, publicUrl: null, needs: [], servers: f.servers, devices: f.devices })
+  const deviceLines = lines.filter(l => f.devices.some(d => l.startsWith(`${d.name}:`)))
+  assert.equal(deviceLines.length, f.devices.length)
+  assert.ok(deviceLines.every(l => / on (Office|Lab) mesh\.$/.test(l)))
 })

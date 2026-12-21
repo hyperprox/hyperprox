@@ -33,6 +33,7 @@
 
 import { isSafeAbsPath, isUserName } from '../app-updates/versions'
 import { shq } from '../shell'
+import { normaliseFingerprint } from '../clusters/tls-pin'
 import { MESH_GROUP_ID } from './install'
 
 /** The account HyperProx signs in as. */
@@ -53,9 +54,13 @@ export const GROUP_RIGHTS_FLAGS = ['--remotecontrol', '--noterminal', '--nofiles
 /** MeshCentral's "Device details" right (MESHRIGHT_DEVICEDETAILS). */
 export const DEVICE_DETAILS_BIT = 0x100000
 
-/** Adds "Device details" to the one addmeshuser request for user//hyperprox, as meshctrl has no flag for it. */
+/**
+ * Adds "Device details" to the one addmeshuser request for hyperprox, as meshctrl has no flag for it. meshctrl's
+ * AddUserToDeviceGroup sends the --userid as a user NAME (`usernames`, MeshCentral 1.1.x; older ones sent `userids`), so
+ * the scripts pass the bare name: `user//hyperprox` there is looked up as a name and nothing is added (found on a real install).
+ */
 export const DEVICE_DETAILS_PRELOAD =
-  'const s=JSON.stringify;JSON.stringify=function(v,...r){if(v&&v.action==="addmeshuser"&&Array.isArray(v.userids)&&v.userids[0]==="user//hyperprox")v.meshadmin|=0x100000;return s.call(this,v,...r)}'
+  'const s=JSON.stringify;JSON.stringify=function(v,...r){if(v&&v.action==="addmeshuser"&&((Array.isArray(v.userids)&&/^(user\\/\\/)?hyperprox$/.test(v.userids[0]))||(Array.isArray(v.usernames)&&v.usernames[0]==="hyperprox")))v.meshadmin|=0x100000;return s.call(this,v,...r)}'
 
 /**
  * Kept: turns the one EditUser request for user//hyperprox into MeshCentral's "changeuserpass" (only the password; no
@@ -106,6 +111,12 @@ const GROUPS = [
   'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let g=[];try{g=JSON.parse(s).filter(mine).map(x=>({id:String(x._id),name:String(x.name)}))}catch{process.exit(6)}',
   'process.stdout.write("HPX_GROUPS "+Buffer.from(JSON.stringify(g)).toString("base64")+"\\n");',
   'const want=process.env.HPX_WANT||"";if(want&&!g.some(x=>x.id===want))process.exitCode=5})',
+].join('')
+
+/** Exits 0 when user//hyperprox is in at least one device group (has a link), 1 when it is in none, 6 when unreadable. */
+const MEMBER = [
+  'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let u;try{u=JSON.parse(s).find(x=>x._id==="user//hyperprox")}catch{process.exit(6)}',
+  'process.exitCode=u&&Object.keys(u.links||{}).length?0:1})',
 ].join('')
 
 /** Prints the id of every device group (HPX_CREATOR's only), one a line, safe to put in a command; fails (6) when unreadable. */
@@ -262,14 +273,20 @@ export function accountScript(t: MeshServerTarget, plan: AccountPlan): string {
       `HPX_MC_PASS="$PASS" MC AddUser --user ${ACCOUNT_USER} --pass @HPX_PASS@ --realname 'HyperProx service' >&2 </dev/null || { echo "HPX_ERR add_user"; exit 3; }`,
     )
     if (plan.mode === 'full') {
-      steps.push(`while IFS= read -r G; do MC AddUserToDeviceGroup --id "$G" --userid ${ACCOUNT_ID} --fullrights >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }; done <<<"$IDS"`)
+      steps.push(`while IFS= read -r G; do MC AddUserToDeviceGroup --id "$G" --userid ${ACCOUNT_USER} --fullrights >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }; done <<<"$IDS"`)
+      // Older MeshCentral looks --userid up as an id (user//name), not a name: when the bare name left the account in no group, retry with the id.
+      steps.push(`USERS=$(MC ListUsers --json) || { echo "HPX_ERR list_users"; exit 3; }`,
+        `if ! "$NODE" "$T/member.js" <<<"$USERS"; then while IFS= read -r G; do MC AddUserToDeviceGroup --id "$G" --userid user//${ACCOUNT_USER} --fullrights >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }; done <<<"$IDS"; fi`)
     } else {
-      steps.push(`EXTRA="$T/devdetails.js" MC AddUserToDeviceGroup --id "$GROUP" --userid ${ACCOUNT_ID} ${GROUP_RIGHTS_FLAGS.join(' ')} >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }`)
+      steps.push(`EXTRA="$T/devdetails.js" MC AddUserToDeviceGroup --id "$GROUP" --userid ${ACCOUNT_USER} ${GROUP_RIGHTS_FLAGS.join(' ')} >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }`)
+      steps.push(`USERS=$(MC ListUsers --json) || { echo "HPX_ERR list_users"; exit 3; }`,
+        `if ! "$NODE" "$T/member.js" <<<"$USERS"; then EXTRA="$T/devdetails.js" MC AddUserToDeviceGroup --id "$GROUP" --userid user//${ACCOUNT_USER} ${GROUP_RIGHTS_FLAGS.join(' ')} >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }; fi`)
     }
   }
   return asServiceUser(t, [
     ...files('groups.js', GROUPS),
     ...files('check.js', CHECK),
+    ...(plan.mode === 'kept' ? [] : files('member.js', MEMBER)),
     ...(plan.mode === 'kept' ? files('passwd.js', PASSWORD_PRELOAD) : []),
     ...(plan.mode === 'full' ? files('ids.js', GROUP_IDS) : []),
     ...(plan.mode === 'limited' ? files('devdetails.js', DEVICE_DETAILS_PRELOAD) : []),
@@ -381,4 +398,23 @@ export function scrub(text: string, pass?: string): string {
   let out = text.replace(/^HPX_PASS .*$/gm, 'HPX_PASS [hidden]')
   if (pass) out = out.split(pass).join('[hidden]')
   return out
+}
+
+/**
+ * Run as root in MeshCentral's guest: prints HPX_IP (its first address) and HPX_FP (the SHA-256 fingerprint of the
+ * certificate MeshCentral serves on its own, read from its data folder). Reads only; no secret is touched.
+ */
+export function addressScript(t: Pick<MeshServerTarget, 'dataDir'>): string {
+  return [
+    `printf 'HPX_IP %s\\n' "$(hostname -I 2>/dev/null | awk '{print $1}')"`,
+    `F=$(openssl x509 -noout -fingerprint -sha256 -in ${shq(`${t.dataDir}/webserver-cert-public.crt`)} 2>/dev/null) && printf 'HPX_FP %s\\n' "\${F#*=}"`,
+    'exit 0',
+  ].join('\n')
+}
+
+/** What addressScript printed: an IPv4 address and a normalised fingerprint, each null when absent or malformed. */
+export function parseAddress(output: string): { ip: string | null; fingerprint: string | null } {
+  const ip = /^HPX_IP (\d{1,3}(?:\.\d{1,3}){3})\s*$/m.exec(output)?.[1] ?? null
+  const fp = /^HPX_FP (\S+)\s*$/m.exec(output)?.[1]
+  return { ip, fingerprint: fp ? normaliseFingerprint(fp) : null }
 }

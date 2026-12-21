@@ -539,17 +539,18 @@ export default function TerminalPage() {
   }, [])
 
   // ?desktop=<MeshCentral node id> — how the MeshCentral page's Open desktop lands here.
-  const [pendingDesktop, setPendingDesktop] = useState<string | null>(null)
+  const [pendingDesktop, setPendingDesktop] = useState<{ id: string; server?: string } | null>(null)
   const [confirmDesktop, setConfirmDesktop] = useState<MeshDevice | null>(null)
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('desktop')
-    if (id) { setPendingDesktop(id); window.history.replaceState({}, '', '/terminal') }
+    const q = new URLSearchParams(window.location.search)
+    const id = q.get('desktop')
+    if (id) { setPendingDesktop({ id, server: q.get('server') ?? undefined }); window.history.replaceState({}, '', '/terminal') }
   }, [])
   useEffect(() => {
     if (!pendingDesktop) return
     if (meshAvailable === false) { setPendingDesktop(null); return setNotice('No remote-desktop plug-in is set up, so that machine cannot be opened here.') }
     if (!meshDevices) return
-    const d = meshDevices.find(x => x.id === pendingDesktop)
+    const d = meshDevices.find(x => x.id === pendingDesktop.id && (!pendingDesktop.server || x.server === pendingDesktop.server))
     setPendingDesktop(null)
     if (!d) return setNotice('MeshCentral does not list that machine for HyperProx’s login.')
     // A link can come from anywhere: the person confirms here before any session opens.

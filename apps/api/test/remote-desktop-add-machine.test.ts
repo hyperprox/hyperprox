@@ -231,12 +231,20 @@ test('install/link: MeshCentral invite for the group, built on the saved address
   assert.equal(r.statusCode, 200)
   assert.equal(r.json().data.url, 'https://remote.example.test/agentinvite?c=INVITE-COOKIE-0123456789')
   assert.deepEqual(requests[0], { action: 'createInviteLink', meshid: GROUP, expire: 48, flags: 2 })
-  assert.deepEqual(audits.at(-1), ['meshcentral.install.link', { by: 'o@example.test', group: 'Lab', hours: 48 }])
+  assert.deepEqual(audits.at(-1), ['meshcentral.install.link', { by: 'o@example.test', group: 'Lab', hours: 48, server: 'remote.example.test' }])
   assert.equal((await f.inject({ method: 'POST', url: '/install/link', payload: { groupId: GROUP, hours: 500 } })).statusCode, 400)
   assert.equal((await f.inject({ method: 'POST', url: '/install/link', payload: { groupId: OTHER } })).statusCode, 404)
   assert.ok(!r.body.includes('SECRET'))
 })
 
+
+test('install/link: a padded MeshCentral cookie (= at the end, @ and $ inside) is accepted', async () => {
+  const cookie = 'O09IPOt4E1OYikc$Z8XsXOmVTHYELXvnM8g@vHglTFW6YxViDR7aOSfm=='
+  const { f } = await app(OP, { answer: { action: 'createInviteLink', expire: 2, cookie } } as any)
+  const r = await f.inject({ method: 'POST', url: '/install/link', payload: { groupId: GROUP, hours: 2 } })
+  assert.equal(r.statusCode, 200)
+  assert.equal(r.json().data.url, `https://remote.example.test/agentinvite?c=${encodeURIComponent(cookie)}`)
+})
 test('install: operator starts a job and follows it; bad input refused', async () => {
   const { f } = await app(OP)
   assert.equal((await f.inject({ method: 'POST', url: '/install', payload: { groupId: 'nope', target: 'lxc-238' } })).statusCode, 400)

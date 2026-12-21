@@ -96,6 +96,11 @@ export const DETECT: Record<string, Fingerprint[]> = {
     path: '/api/config',
     match: a => { const j = json(a); return j && /^open webui$/i.test(String(j.name ?? '')) ? { version: str(j.version) } : null },
   }],
+  // MeshCentral's sign-in page: its own title and the agent-invite script only it serves.
+  meshcentral: [{
+    path: '/',
+    match: a => (a.status === 200 && /<title[^>]*>\s*MeshCentral\b/i.test(a.body) && /meshcentral|agentinvite/i.test(a.body.replace(/<title[^>]*>[^<]*<\/title>/i, '')) ? { version: null } : null),
+  }],
   // LLDAP's web page names itself in its title.
   lldap: [{
     path: '/',
