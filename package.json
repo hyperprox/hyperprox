@@ -2,6 +2,7 @@
   "name": "hyperprox",
   "version": "0.11.0-beta",
   "private": true,
+  "engines": { "node": ">=22" },
   "packageManager": "pnpm@10.33.0",
   "description": "Your Proxmox infrastructure, hypercharged.",
   "scripts": {

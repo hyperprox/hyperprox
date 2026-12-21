@@ -5,7 +5,7 @@
 #  Targets:  Proxmox LXC (privileged), bare metal, VM
 #  Usage:    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
 #            — or —
-#            bash install.sh [--no-build] [--dev] [--ref=REF]
+#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force]
 #
 #  --ref=REF (or HYPERPROX_REF) installs a release tag, branch or commit instead of main; the in-app updater
 #  (Updates page) takes it from there. HYPERPROX_REPO_URL clones a mirror or fork instead of GitHub.
@@ -23,10 +23,12 @@ export DEBIAN_FRONTEND=noninteractive
 # ── Flags ────────────────────────────────────────────────────────────────────
 SKIP_BUILD=false
 DEV_MODE=false
+FORCE_REPLACE=false
 for arg in "$@"; do
   case $arg in
     --no-build) SKIP_BUILD=true ;;
     --dev)      DEV_MODE=true ;;
+    --force)    FORCE_REPLACE=true ;;
     --ref=*)    HYPERPROX_REF="${arg#--ref=}" ;;
   esac
 done
@@ -35,7 +37,7 @@ done
 HYPERPROX_DIR="/opt/hyperprox"
 REPO_URL="${HYPERPROX_REPO_URL:-https://github.com/hyperprox/hyperprox.git}"
 INSTALL_REF="${HYPERPROX_REF:-}"
-NODE_VERSION="20"
+NODE_VERSION="22"
 # 10: pnpm-workspace.yaml carries overrides and allowBuilds, which pnpm 9 ignores, so a frozen install fails.
 PNPM_VERSION="10"
 PNPM_EXACT="10.33.0"   # matches "packageManager" in package.json
@@ -808,9 +810,16 @@ clone_repo() {
     return
   fi
 
-  if [[ -d "${HYPERPROX_DIR}" ]]; then
-    warn "${HYPERPROX_DIR} exists but is not a git repo — removing"
-    rm -rf "${HYPERPROX_DIR}"
+  # A folder that is not a HyperProx clone is never deleted unasked: it may be someone's files. Empty is fine (git
+  # clones into it); anything else needs --force.
+  if [[ -d "${HYPERPROX_DIR}" && -n "$(ls -A "${HYPERPROX_DIR}" 2>/dev/null)" ]]; then
+    if [[ "${FORCE_REPLACE:-false}" == true ]]; then
+      warn "${HYPERPROX_DIR} exists but is not a git repo — removing it (--force)"
+      rm -rf "${HYPERPROX_DIR}"
+    else
+      die "${HYPERPROX_DIR} exists, is not empty and is not a HyperProx clone. Move it away, or run again with --force to replace it."
+      return 1
+    fi
   fi
 
   run_with_spinner "Cloning repository" \
