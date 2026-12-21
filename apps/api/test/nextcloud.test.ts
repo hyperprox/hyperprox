@@ -1023,3 +1023,16 @@ test('trusted proxies: only a real address or a narrow network, added after what
   assert.equal(ACTIONS['background-cron'].secure, false)
   assert.deepEqual(occArgs('set-cron-mode'), ['background:cron'])
 })
+
+test('add: when the revoke of a just-made app password fails, it is audited as left over and an alert is raised', async () => {
+  let made = false
+  const alerts: string[] = []
+  const g = fakeGuest({
+    parts: { t: () => (made ? `[{"id":3,"name":"Firefox","lastActivity":1,"type":0},{"id":42,"name":"HyperProx","lastActivity":${NOW / 1000},"type":1}]` : '[{"id":3,"name":"Firefox","lastActivity":1,"type":0}]') },
+    scripts: [[/user:auth-tokens:add/, () => { made = true; return `app password:\n${'A'.repeat(72)}\n` }], [/user:auth-tokens:delete/, 'boom', 1]],
+  })
+  const s = service(g, { ocs: () => async () => { throw new Error('HTTP 401') }, alert: async t => { alerts.push(t) } })
+  await assert.rejects(added(s, { user: 'alice', createAppPassword: true }), /web login did not work/)
+  assert.ok(s.audits.some(a => a.action === 'nextcloud.app_password.left' && a.details.credentialId === 42), 'audited as left over')
+  assert.equal(alerts.length, 1)
+})
