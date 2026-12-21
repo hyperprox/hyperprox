@@ -564,3 +564,26 @@ test('round 3: the HMAC key is loaded once for concurrent first uses, and forgot
   await (s2 as any).hmacs([['lxc.mount.entry', 'x']])
   assert.equal(loads, 2)
 })
+
+test('an unreadable /pending after a write is a problem, not "nothing pending", and the restart is still offered', async () => {
+  const { service, pve } = setup({}, { status: 'running' })
+  const orig = pve.get.bind(pve)
+  ;(pve as any).get = async (path: string, ...a: any[]) => { if (path.endsWith('/pending')) throw new Error('timeout'); return (orig as any)(path, ...a) }
+  const p = await service.preview(OWNER, CT, { kind: 'edit', edit: { cores: 2, mounts: { add: [{ kind: 'volume', storage: 'fast-ssd', sizeGb: 2, mp: '/data' }] } } })
+  const r = await service.apply(OWNER, p.id)
+  assert.equal(r.ok, false)
+  assert.ok(r.outcome!.problems.some(x => /pending changes could not be read/.test(x)), JSON.stringify(r.outcome?.problems))
+  assert.equal(r.restartOffered, true)
+})
+
+test('an unreadable /pending after a restart is a problem, not "the pending block is gone"', async () => {
+  const { service, pve } = setup({}, { status: 'running' })
+  let p = await service.preview(OWNER, CT, { kind: 'edit', edit: { mounts: { add: [{ kind: 'volume', storage: 'fast-ssd', sizeGb: 2, mp: '/data' }] } } })
+  await service.apply(OWNER, p.id)
+  const rs = await service.preview(OWNER, CT, { kind: 'restart', after: p.id })
+  const orig = pve.get.bind(pve)
+  ;(pve as any).get = async (path: string, ...a: any[]) => { if (path.endsWith('/pending')) throw new Error('timeout'); return (orig as any)(path, ...a) }
+  const r = await service.apply(OWNER, rs.id)
+  assert.equal(r.ok, false)
+  assert.ok(r.restart!.problems.some(x => /pending changes could not be read/.test(x)), JSON.stringify(r.restart!.problems))
+})

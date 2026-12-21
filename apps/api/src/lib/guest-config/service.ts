@@ -727,16 +727,17 @@ export class GuestConfigService {
       }
 
       const after = await this.d.pve.get<PveConfig>(`${this.base(p.guest)}/config`).catch(() => null)
-      const pending = await this.d.pve.get<PendingRow[]>(`${this.base(p.guest)}/pending`).catch(() => [] as PendingRow[])
+      const pending = await this.d.pve.get<PendingRow[]>(`${this.base(p.guest)}/pending`).catch(() => null)
       const outcome = after ? verifyOutcome(p.guest.type, p.before, after, pending ?? [], p.plan) : null
-      const problems = [...(failed ? [`Proxmox refused a step: ${failed}`] : []), ...(outcome?.problems ?? []), ...(after ? [] : ['The config could not be read back after the write'])]
-      const ok = !failed && !!outcome?.ok
+      const problems = [...(failed ? [`Proxmox refused a step: ${failed}`] : []), ...(outcome?.problems ?? []), ...(after ? [] : ['The config could not be read back after the write']),
+        ...(pending ? [] : ['The pending changes could not be read back, so a restart may still be needed'])]
+      const ok = !failed && !!outcome?.ok && !!pending
       const row = await this.record(p, owner, after, ok, problems, steps, fileAfter)
       if (ok) await this.updateGpuState(p, row?.id ?? null).catch(e => problems.push(`The GPU toggle state could not be stored: ${e?.message ?? e}`))
       const pendingKeys = outcome?.pendingKeys ?? []
       return {
         ok, outcome: outcome ? { ...outcome, problems, ok } : null, pendingKeys,
-        restartOffered: p.guest.running && (pendingKeys.length > 0 || !!p.file), historyId: row?.id ?? null,
+        restartOffered: p.guest.running && (pendingKeys.length > 0 || !!p.file || !pending), historyId: row?.id ?? null,
       }
     } finally { this.applying.delete(id) }
   }
@@ -948,9 +949,10 @@ export class GuestConfigService {
 
     // Outcome, not self-report: the pending block is gone, the raw lines are the same lines, the devices are (not) there.
     const after = await this.d.pve.get<PveConfig>(`${this.base(g)}/config`).catch(() => null)
-    const pending = await this.d.pve.get<PendingRow[]>(`${this.base(g)}/pending`).catch(() => [] as PendingRow[])
-    r.pendingAfter = pendingKeysOf(pending)
-    if (r.pendingAfter.length) r.problems.push(`Still pending after the restart: ${r.pendingAfter.join(', ')}`)
+    const pending = await this.d.pve.get<PendingRow[]>(`${this.base(g)}/pending`).catch(() => null)
+    r.pendingAfter = pendingKeysOf(pending ?? [])
+    if (!pending) r.problems.push('The pending changes could not be read after the restart, so it is not known that they were applied')
+    else if (r.pendingAfter.length) r.problems.push(`Still pending after the restart: ${r.pendingAfter.join(', ')}`)
     const expectRaw = ((p.plan.meta as any)?.rawLines ?? []) as Array<[string, string]>
     if (after) {
       r.rawSurvived = JSON.stringify(rawLines(after)) === JSON.stringify(expectRaw)
