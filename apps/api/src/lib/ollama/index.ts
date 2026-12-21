@@ -73,7 +73,6 @@ export async function findOllamaGuest(addr: string): Promise<Found | null> {
   const r = await resolveGuest(addr, PLUGIN_ID)
   return r.guest && r.how ? { guest: r.guest, addr, cluster: r.cluster, how: r.how } : null
 }
-export function _resetOllamaGuestCache(): void { forgetGuestResolution() }
 
 /** The guest and the choices for the plug-in page: what was found, how, and (always) the list to pick from. */
 export async function guestView(): Promise<{ guest: GuestView | null; choices: GuestChoice[] }> {
@@ -166,7 +165,6 @@ export function productionOllama(): OllamaService {
 
 let svc: OllamaService | null = null
 export function ollamaService(): OllamaService { return svc ?? (svc = productionOllama()) }
-export function setOllamaService(s: OllamaService | null): void { svc = s }
 
 /** The card's reads: three GETs, nothing else. */
 export function installOllamaPluginTransport(): void {

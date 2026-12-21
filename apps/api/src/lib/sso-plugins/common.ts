@@ -6,7 +6,6 @@
 //  guest an address belongs to, and the route builder every one of the three pages uses.
 // =============================================================================
 
-import { randomBytes } from 'node:crypto'
 import type { FastifyPluginAsync } from 'fastify'
 import { getSettings, webAddressProblem } from '../plugin-host'
 import { stripAddresses } from '../redact-addresses'
@@ -37,15 +36,6 @@ export const text = (e: unknown, hide: string[] = []): string => {
   let t = String((e as any)?.message ?? e).replace(/[\u0000-\u001f]/g, ' ')
   for (const h of hide) if (h && h.length >= 4) t = t.split(h).join('[hidden]')
   return stripAddresses(t).slice(0, 200)
-}
-
-/** A random password or secret: letters and digits only, so it survives any form or file. */
-export function randomSecret(len = 24): string {
-  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const b = randomBytes(len)
-  let out = ''
-  for (let i = 0; i < len; i++) out += A[b[i] % A.length]
-  return out
 }
 
 export const asObject = (b: unknown): Record<string, unknown> => {
@@ -125,7 +115,6 @@ export function jsonClient(base: string, hide: string[], defaults: Record<string
 // ── the guest an address belongs to ────────────────────────────────────────
 
 export interface FoundGuest { guest: ClusterGuest }
-export function _resetGuestCache(): void { forgetGuestResolution() }
 
 /** The running guest of the home cluster the address belongs to (lib/guest-resolve.ts: a pick, a fixed or reported address, a name). */
 export async function findGuestByUrl(addr: string, plugin = 'authelia'): Promise<FoundGuest | null> {

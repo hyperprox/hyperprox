@@ -137,10 +137,4 @@ export async function cachedFetch<T>(fetch: (url: string) => Promise<T>, url: st
   }
 }
 
-/** The same one-hour cache for a plain-text source. */
-export const cachedText = cachedFetch
-
 // --- Words ------------------------------------------------------------------------------------------------------------
-
-/** What the dialog says when a source could not be read. */
-export const NO_CHANGELOG = 'No changelog available'

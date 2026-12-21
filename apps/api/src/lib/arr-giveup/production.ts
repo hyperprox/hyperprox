@@ -38,8 +38,6 @@ export function giveUpService(prisma?: unknown, log?: (m: string) => void): Give
   return shared
 }
 
-/** Tests and the demo build set their own (or none). */
-export function setGiveUpService(s: GiveUpService | null): void { shared = s }
 export function currentGiveUpService(): GiveUpService | null { return shared }
 
 /** The timer: a tick every 15 minutes, the first two minutes after start. Returns the stop. */

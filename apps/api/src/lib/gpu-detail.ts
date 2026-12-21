@@ -174,7 +174,6 @@ export function parseGpuDetail(out: string): NodeDetail {
 
 const CACHE_MS = 10_000
 const cache = new Map<string, { at: number; value: NodeDetail | null }>()
-export function _resetGpuDetailCache(): void { cache.clear() }
 
 export async function readNodeDetail(node: string, hostOf: (node: string) => Promise<string>, now: number = Date.now()): Promise<NodeDetail | null> {
   const hit = cache.get(node)

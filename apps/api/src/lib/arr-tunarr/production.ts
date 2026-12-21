@@ -50,6 +50,3 @@ export function tunarrService(): TunarrService {
   })
   return shared
 }
-
-/** Tests and the demo build set their own (or none). */
-export function setTunarrService(s: TunarrService | null): void { shared = s }

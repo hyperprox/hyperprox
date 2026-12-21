@@ -54,8 +54,6 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-export const versionGte = (a: string, b: string) => compareVersions(a, b) >= 0
-
 /**
  * Whether `version` falls in a range as GitHub advisories write them: comparators joined by
  * commas or spaces (`< 1.1.60`, `>= 1.0.0, < 1.2.3`), alternatives joined by `||`. A range it

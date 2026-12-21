@@ -213,4 +213,3 @@ export function docsService(): DocsService {
   })
   return svc
 }
-export function setDocsService(s: DocsService | null): void { svc = s }

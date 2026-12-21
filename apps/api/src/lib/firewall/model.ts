@@ -319,9 +319,6 @@ export function cleanOps(raw: unknown, groups: ReadonlySet<string> = new Set()):
   return { ops, level, scope }
 }
 
-/** The ops an op list needs to read, as levels (for the service to resolve which API base each hits). */
-export const opLevel = (o: Op): Level => ('level' in o ? o.level : { kind: 'cluster' })
-
 function listFor(s: ScopeState, l: Level): Rule[] {
   if (l.kind === 'group') { const g = s.groups.find(x => x.group === l.group); if (!g) return bad(`There is no security group called ${l.group}.`, 'no_such_group'); return g.rules }
   return s.rules

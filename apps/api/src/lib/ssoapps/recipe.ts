@@ -397,5 +397,3 @@ export const AUTHENTIK_RECIPE: CatalogueRecipe = {
   setup: 'ssoapp',
   install: { kind: 'compose', dir: '/opt/app', compose: AUTHENTIK_COMPOSE },
 }
-
-export const SSO_APP_RECIPES = [LLDAP_RECIPE, AUTHELIA_RECIPE, AUTHENTIK_RECIPE]

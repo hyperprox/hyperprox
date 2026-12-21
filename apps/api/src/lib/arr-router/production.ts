@@ -37,8 +37,6 @@ export function routerService(prisma?: unknown, log?: (m: string) => void): Rout
   return shared
 }
 
-/** Tests and the demo build set their own (or none). */
-export function setRouterService(s: RouterService | null): void { shared = s }
 export function currentRouterService(): RouterService | null { return shared }
 
 /** The timer: a tick every minute, the first one a minute after start. Returns the stop. */

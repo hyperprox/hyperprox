@@ -79,7 +79,6 @@ export function productionFwdProxy(): FwdProxyService {
 
 let svc: FwdProxyService | null = null
 export function fwdProxyService(): FwdProxyService { return svc ?? (svc = productionFwdProxy()) }
-export function setFwdProxyService(s: FwdProxyService | null): void { svc = s }
 
 export function installFwdProxyPluginTransport(): void {
   setPluginTransport(PROXY_ID, async (method, path) => {

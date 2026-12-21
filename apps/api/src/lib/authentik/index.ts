@@ -40,7 +40,6 @@ export function productionAuthentik(): AuthentikService {
 
 let svc: AuthentikService | null = null
 export function authentikService(): AuthentikService { return svc ?? (svc = productionAuthentik()) }
-export function setAuthentikService(s: AuthentikService | null): void { svc = s }
 
 const list = (r: any): any[] => (Array.isArray(r?.results) ? r.results : [])
 const SCOPES = ['openid', 'email', 'profile'] as const

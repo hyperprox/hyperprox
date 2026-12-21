@@ -12,11 +12,9 @@
 
 import type { PrismaClient } from '@prisma/client'
 import type { PveConfig } from '../keys'
-import { redactConfig, redactText, isSecretKey, REDACTED, maskConfig } from '../secrets'
+import { redactConfig, redactText, isSecretKey, REDACTED } from '../secrets'
 
 export { isSecretKey, REDACTED }
-/** For display: "set" or "not set" in place of a secret's value; other values redacted by pattern. */
-export const maskSecrets = maskConfig
 export const redactSecrets = redactConfig
 
 export const KEEP_VERSIONS = 50
@@ -196,38 +194,6 @@ export class PrismaHistoryStore implements HistoryStore {
     }, { isolationLevel: 'Serializable' })
   }
   async listGpu() { return ((await (this.db as any).guestGpuState.findMany()) as any[]).map(this.gpuRow) }
-}
-
-/** The most recent successful "GPU off" not yet followed by a successful "GPU on". */
-export function openGpuOff(rows: HistoryRow[]): HistoryRow | null {
-  for (const r of rows) {   // newest first
-    if (r.outcome !== 'ok') continue
-    if (r.kind === 'gpu-on') return null
-    if (r.kind === 'gpu-off') return r
-  }
-  return null
-}
-
-/** devN entries HyperProx wrote for a GPU, key → value, across this guest's history. */
-export function managedGpuEntries(rows: HistoryRow[]): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const r of [...rows].reverse()) {
-    if (r.outcome !== 'ok') continue
-    const m = (r.meta as any)?.gpuManaged
-    if (m && typeof m === 'object') Object.assign(out, m)
-  }
-  return out
-}
-
-/** Raw GPU lines HyperProx wrote (raw edits, Portable GPU), across this guest's history. */
-export function managedRawLines(rows: HistoryRow[]): Array<[string, string]> {
-  const out: Array<[string, string]> = []
-  for (const r of rows) {
-    if (r.outcome !== 'ok') continue
-    const m = (r.meta as any)?.gpuManagedRaw
-    if (Array.isArray(m)) for (const l of m) if (Array.isArray(l) && l.length === 2 && !out.some(o => o[0] === l[0] && o[1] === l[1])) out.push([String(l[0]), String(l[1])])
-  }
-  return out
 }
 
 /** A key from before the description marker: "lxc/123" or "lxc/123/<16 hex>". */

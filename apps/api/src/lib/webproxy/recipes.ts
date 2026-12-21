@@ -43,9 +43,6 @@ export const ENVOY_SHA256: Record<'amd64' | 'arm64', string> = {
   arm64: 'b9d6d1e06dd5838a3506de9f4deebad3de9a2ce6cadb87cd76222ca286213baf',
 }
 
-export const NGINX_STATUS = 'http://127.0.0.1:8081/nginx_status'
-export const CADDY_ADMIN = 'http://127.0.0.1:2019'
-export const ENVOY_ADMIN = 'http://127.0.0.1:9901'
 /** The path each proxy's own health answer lives on (the installer's check, and a load balancer's). */
 export const HEALTH_PATH = '/hpx-healthz'
 

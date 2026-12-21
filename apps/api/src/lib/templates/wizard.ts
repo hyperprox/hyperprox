@@ -13,7 +13,6 @@ import type { ClusterView, LiveRead } from '../catalogue-installer'
 import { checkIdentity } from '../catalogue-installer'
 import { namingPolicy, type NamingSettings } from '../naming'
 import type { VmidRule } from '../wizard-placement'
-import { scoreNodes, recommend } from '../wizard-placement'
 import { generatePassword, generateSshKey } from './keys'
 import { CI_USER, checksumFromSums, CLOUD_IMAGES, ctNet0, ipConfig0, isPublicKey, parseVolid, rewriteVmNet } from './model'
 import { availableCt, downloadCt, downloadUrl, formBody as form, guestRows, TemplateRefusal, targets, waitTask, type Pve } from './service'
@@ -90,7 +89,6 @@ const PLANS = new Map<string, Plan>()
 const JOBS = new Map<string, JobState>()
 export const PLAN_TTL_MS = 10 * 60_000
 export const getJob = (id: string) => JOBS.get(id)
-export const clearTemplateState = () => { PLANS.clear(); JOBS.clear() }
 
 const sweep = (now: number) => { for (const [k, p] of PLANS) if (p.expires < now) PLANS.delete(k) }
 export const vaultProvider = (kind: 'ct' | 'vm', vmid: number) => `guest-${kind}-${vmid}`
@@ -110,11 +108,6 @@ function stepsFor(i: PlanInput, needsVault: boolean): Plan['steps'] {
   if (i.ha) s.push({ id: 'ha', label: 'Add to high availability' })
   if (i.backupJob) s.push({ id: 'backup', label: `Add to backup job ${i.backupJob}` })
   return s
-}
-
-/** Where a new guest of this size fits best: the placement advisor's own scoring, one line. */
-export function suggestNode(view: ClusterView, need: { cores: number; memoryMb: number; diskGb: number; storage?: string }): { node: string; reason: string; storage: string } | null {
-  return recommend(scoreNodes(view.nodes, view.storages, need), view.nodes)
 }
 
 function clean(raw: any): PlanInput {

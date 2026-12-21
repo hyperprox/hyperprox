@@ -27,6 +27,3 @@ export function betterCopyService(): BetterCopyService {
   })
   return shared
 }
-
-/** Tests set their own. */
-export function setBetterCopyService(s: BetterCopyService | null): void { shared = s }

@@ -6,7 +6,7 @@
 //  anything it does not show: no session id, no password, no query log line.
 // =============================================================================
 
-import type { DnsHistoryPoint, DnsKind, DnsReading, Problem, UpstreamRow } from './types'
+import type { DnsHistoryPoint, DnsReading, Problem, UpstreamRow } from './types'
 
 /** A reading before the probes and the problem list are added. */
 export type BaseReading = Omit<DnsReading, 'problems' | 'answering'>
@@ -28,10 +28,6 @@ export const bare = (a: string) => a.replace(/:53$/, '').replace(/#53$/, '')
 
 /** Count, name and the like for a list row: only a plain host name or address, cut short. */
 const domainOf = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9._:-]{1,253}$/.test(v) ? v : null)
-
-export function emptyBlocklists(): DnsReading['blocklists'] {
-  return { domains: null, lists: null, updatedAt: null, ageHours: null, stale: false }
-}
 
 /** Age in hours of an instant, and whether that is stale. */
 export function listAge(updatedMs: number | null, now: number): Pick<DnsReading['blocklists'], 'updatedAt' | 'ageHours' | 'stale'> {
@@ -293,5 +289,3 @@ export function problemsOf(r: Omit<DnsReading, 'problems'>, name: string): Probl
   }
   return out
 }
-
-export const kindOfReading = (r: { kind: DnsKind }) => r.kind

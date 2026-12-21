@@ -44,4 +44,3 @@ export function takeFlow(state: string, cookieFlowId: string, now = Date.now()):
 }
 
 export function resetFlows(): void { flows.clear() }
-export function flowCount(): number { return flows.size }

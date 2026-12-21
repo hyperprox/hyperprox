@@ -163,6 +163,4 @@ export function arrVpnService(log?: (m: string) => void, prisma?: unknown): VpnS
   return shared
 }
 
-/** Tests set their own (or none). */
-export function setArrVpnService(s: VpnService | null): void { shared = s }
 export function currentArrVpnService(): VpnService | null { return shared }

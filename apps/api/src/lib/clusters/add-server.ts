@@ -314,4 +314,3 @@ export function addJob(owner: string, id: string): AddJob | null {
   return j && j.owner === owner ? view(j) : null
 }
 const view = (j: HeldJob): AddJob => ({ id: j.id, status: j.status, startedAt: j.startedAt, finishedAt: j.finishedAt, answer: j.answer })
-export function forgetAddJobs(): void { addJobs.clear() }

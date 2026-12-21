@@ -259,8 +259,6 @@ export function scriptEnv(i: ScriptInput): Record<string, string> {
   }
 }
 
-export const STOP_SCRIPT = (kind: TcKind) => `cd ${APP_DIR[kind]} && docker compose stop >/dev/null 2>&1 && echo "@@stopped apps"\n`
-
 // ── Plex Media Server: not Docker, the package from Plex's own repository ────────────────────────────────────────
 
 /**

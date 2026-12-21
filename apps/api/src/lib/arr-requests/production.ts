@@ -45,9 +45,6 @@ export function requestsService(log?: (m: string) => void): RequestsService {
   return shared
 }
 
-/** Tests and the demo build set their own (or none). */
-export function setRequestsService(s: RequestsService | null): void { shared = s }
-
 // How many things in the requests need a person (failed requests, and faults in Seerr's own links), as one number
 // for the Arr Stack summary. It never waits for Seerr: it answers with the last count and refreshes in the background
 // at most every 30 seconds, from the same cached readings the Requests tab uses.
