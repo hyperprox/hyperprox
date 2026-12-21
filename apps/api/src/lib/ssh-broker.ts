@@ -478,7 +478,8 @@ export function runCommand(
       // with no pin is refused before any login is sent: this runs a command as that login, unattended.
       hostVerifier: (key: Buffer, verified: (ok: boolean) => void) => {
         const fp = fingerprintOf(key)
-        getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, credentialId(`${host}:${port}`))
+        // The pin at this cluster's own id (hostkey-pins pinId), the same one unattendedPinTrusted reads.
+        import('./hostkey-pins').then(m => m.pinnedKey(host, port))
           .then(async pinned => {
             if (!pinned) refusal = new HostKeyRefusedError(`${host}:${port} has no pinned host key yet (it presents ${fp}). Open it in a Terminal pane first, check the key it shows, then try again.`)
             else if (pinned !== fp) refusal = new HostKeyRefusedError(`Host key for ${host}:${port} has changed (pinned ${pinned}, offered ${fp}). Refusing to connect.`)
