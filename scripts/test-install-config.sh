@@ -7,6 +7,11 @@
 #
 #   bash scripts/test-install-config.sh        (as root, for the chown checks; needs docker for the last part)
 set -euo pipefail
+if [ "$(id -u)" != 0 ]; then
+  # hyperprox-config gives Prometheus and Grafana their data folders (chown), which only root can do.
+  echo "skip  install config checks (need root: hyperprox-config chowns the data folders)"
+  exit 0
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cfg="${here}/bin/hyperprox-config"
