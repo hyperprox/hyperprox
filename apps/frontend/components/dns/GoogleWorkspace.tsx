@@ -122,7 +122,7 @@ export function GoogleWorkspaceDialog({ domain, providerLabel, onClose, onDone }
       onDone()
     } catch (e: any) {
       const report = writeReport(e)
-      if (report && report.written.length) { setPartial(report); setError(e.message); onDone(); return }
+      if (report && (report.written.length || report.partly)) { setPartial(report); setError(e.message); onDone(); return }
       if (e?.code === 'plan_changed') { setError(e.message); await preview(); return }
       setError(failureText(e))
     } finally { setBusy(false) }
@@ -379,12 +379,13 @@ export function CheckRows({ check, domain }: { check: GwsCheck; domain: string }
 }
 
 /** What a run that stopped part way did: from the API's partial_write / plan_changed answer. */
-export interface WriteReport { written: string[]; failed: string | null; notWritten: string[] }
+export interface WriteReport { written: string[]; failed: string | null; notWritten: string[]; /** The set it stopped at may hold part of its write. */ partly?: boolean }
 
 export function writeReport(e: any): WriteReport | null {
   const b = e?.body
   if (!b || !Array.isArray(b.written)) return null
-  return { written: b.written.map(String), failed: typeof b.failed === 'string' ? b.failed : null, notWritten: Array.isArray(b.notWritten) ? b.notWritten.map(String) : [] }
+  return { written: b.written.map(String), failed: typeof b.failed === 'string' ? b.failed : null, notWritten: Array.isArray(b.notWritten) ? b.notWritten.map(String) : [],
+    ...(b.partlyWritten === true ? { partly: true } : {}) }
 }
 
 /** Which record sets were written, where it stopped, and which were not tried. */
@@ -392,7 +393,7 @@ export function WriteReportView({ report, undo }: { report: WriteReport; undo?: 
   return (
     <ul className="text-xs rounded-lg border p-3 flex flex-col gap-1" style={{ borderColor: 'var(--warn)', color: 'var(--text-soft)' }} aria-label={undo ? 'What undo did' : 'What was written'}>
       {report.written.map(w => <li key={`w-${w}`}><span style={{ color: 'var(--good)' }}>✓ {undo ? 'Put back' : 'Written'}:</span> <span className="font-mono">{w}</span></li>)}
-      {report.failed && <li><span style={{ color: 'var(--crit-soft)' }}>✕ Stopped at:</span> <span className="font-mono">{report.failed}</span></li>}
+      {report.failed && <li><span style={{ color: 'var(--crit-soft)' }}>✕ Stopped at:</span> <span className="font-mono">{report.failed}</span>{report.partly ? ' (may be partly written)' : ''}</li>}
       {report.notWritten.map(w => <li key={`n-${w}`}><span style={{ color: 'var(--text-muted)' }}>– Not {undo ? 'put back' : 'written'}:</span> <span className="font-mono">{w}</span></li>)}
     </ul>
   )

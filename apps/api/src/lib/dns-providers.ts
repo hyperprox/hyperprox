@@ -154,7 +154,12 @@ const relOf = (zone: string, fqdn: string) => {
   const n = String(fqdn ?? '').toLowerCase().replace(/\.$/, '')
   return n === zone ? '@' : n.endsWith('.' + zone) ? n.slice(0, -(zone.length + 1)) : n
 }
-const unquote = (s: string) => (s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s)
+/**
+ * Cloudflare's TXT content without the quotes around a single string. A long value listed as several quoted strings
+ * ("a" "b") is left as it is: taking only the outer quotes would leave a" "b, which is neither the value nor a form
+ * that writes back correctly. Callers that compare values join the strings (dns-gworkspace txtFromProvider).
+ */
+const unquote = (s: string) => (/^"(?:[^"\\]|\\.)*"$/.test(s) ? s.slice(1, -1) : s)
 
 function fromCf(zone: string, r: CfRecord): ZoneRecord {
   const name = relOf(zone, r.name)
@@ -269,9 +274,14 @@ export function cloudflareBackend(cf: Pick<CloudflareClient, 'listZones' | 'list
       const { id, recs } = await named(zone, type, name)
       const have = recs.map(r => ({ r, z: fromCf(zone, r) }))
       const keep = new Set<string>()
+      // An MX is the same record only at the same priority too: a kept host at another priority is replaced, not kept.
+      const mxHost = (v: unknown) => String(v ?? '').trim().toLowerCase().replace(/\.$/, '')
+      const same = (h: { z: ZoneRecord }, w: Omit<RecordInput, 'type' | 'name'>) => type === 'MX'
+        ? mxHost(h.z.data) === mxHost(w.data) && (h.z.priority ?? 10) === (w.priority ?? 10)
+        : h.z.data === String(w.data)
       for (const w of wanted) {
-        const same = have.find(h => !keep.has(h.r.id) && h.z.data === String(w.data))
-        if (same) { keep.add(same.r.id); continue }
+        const match = have.find(h => !keep.has(h.r.id) && same(h, w))
+        if (match) { keep.add(match.r.id); continue }
         await cf.createRecord(id, toCf(zone, { ...w, type, name } as RecordInput))
       }
       for (const h of have) if (!keep.has(h.r.id)) await cf.deleteRecord(id, h.r.id)

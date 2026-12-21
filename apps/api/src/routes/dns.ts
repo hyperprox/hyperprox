@@ -160,13 +160,13 @@ export function makeDnsRoutes(deps: DnsRouteDeps = defaultDeps): FastifyPluginAs
     // (lib/api-tokens.ts tokenForbidden); the preview and the writes are admin (roles.ts default for a POST); apply
     // and undo are confirmed on the page (roles.ts needsConfirm) and audited. Reads are viewer.
 
-    // GET /api/dns/domains/:domain/google-workspace — has HyperProx set it up here, when and by whom
+    // GET /api/dns/domains/:domain/google-workspace — has HyperProx set it up here, and when (viewer: no admin's email)
     fastify.get<{ Params: { domain: string } }>('/domains/:domain/google-workspace', async (req, r) =>
       wrap(r, async () => {
         const rt = await router()
         const d = (await rt.route(req.params.domain)).zone
         const s = await readSnapshot(d, deps.store)
-        return s ? { setUp: true, at: s.at, by: s.by, sets: s.sets.map(x => `${x.type} ${x.name}`), selector: s.setup.selector } : { setUp: false }
+        return s ? { setUp: true, at: s.at, sets: s.sets.map(x => `${x.type} ${x.name}`), selector: s.setup.selector } : { setUp: false }
       }))
 
     // POST /api/dns/domains/:domain/google-workspace/preview — what would be added, changed and removed. Writes nothing.
