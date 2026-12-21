@@ -1404,11 +1404,19 @@ function sendJson(res, status, data) {
   res.end(body)
 }
 
+const MAX_BODY = 64 * 1024
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let body = ''
-    req.on('data', chunk => { body += chunk })
+    let size = 0, over = false
+    req.on('data', chunk => {
+      if (over) return   // the rest is read and thrown away; nothing more is kept
+      size += chunk.length
+      if (size > MAX_BODY) { over = true; body = ''; const e = new Error('Body too large'); e.code = 'TOO_LARGE'; return reject(e) }
+      body += chunk
+    })
     req.on('end', () => {
+      if (over) return
       try { resolve(body ? JSON.parse(body) : {}) } catch { reject(new Error('Invalid JSON')) }
     })
     req.on('error', reject)
@@ -1439,15 +1447,18 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: 'Not found' })
   }
 
-  let body = {}
-  try { body = await readBody(req) } catch { return sendJson(res, 400, { error: 'Invalid JSON' }) }
-
   // Every setup route needs the setup key. They configure the Proxmox connection and create the only
   // admin login, and this server listens on all interfaces until setup finishes: without the key,
   // anyone who could reach it — or any page the owner opened meanwhile — could replace the admin or
   // repoint Proxmox. The installer generates the key and prints it in the wizard link.
   if (!setupKeyOk(req)) {
     return sendJson(res, 401, { error: 'setup_key_required', message: 'Open the setup link printed by the installer (it ends in #k=...).' })
+  }
+
+  let body = {}
+  try { body = await readBody(req) } catch (e) {
+    if (e && e.code === 'TOO_LARGE') { res.setHeader('Connection', 'close'); return sendJson(res, 413, { error: 'Request too large' }) }
+    return sendJson(res, 400, { error: 'Invalid JSON' })
   }
 
   const route = url.replace('/api/setup/', '')

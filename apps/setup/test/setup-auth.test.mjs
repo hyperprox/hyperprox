@@ -67,3 +67,16 @@ test('complete does not demand an admin account', async () => {
 test('the wizard page itself still loads without the key', async () => {
   assert.equal((await fetch(`http://127.0.0.1:${PORT}/`)).status, 200)
 })
+
+// R-017: the key is checked before the body is read, and the body is capped.
+test('a call without the key is refused before its body is read (bad JSON still gets 401)', async () => {
+  const r = await fetch(`http://127.0.0.1:${PORT}/api/setup/complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' })
+  assert.equal(r.status, 401)
+})
+
+test('a body over 64 KB is refused with 413, even with the key', async () => {
+  const r = await fetch(`http://127.0.0.1:${PORT}/api/setup/complete`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-setup-key': KEY }, body: JSON.stringify({ pad: 'x'.repeat(70 * 1024) }),
+  })
+  assert.equal(r.status, 413)
+})
