@@ -15,7 +15,7 @@ import { useSession } from '@/lib/session'
 import { GhostButton, Notice, PrimaryButton } from '@/components/vault/ui'
 import { HudHeader, Page, Panel, Pill } from '@/components/visual/kit'
 import {
-  levelQuery, problemsOf, sameLevel, stage as stageInto, tabsFor, errorWords, scopeOf, type Level, type LevelKind, type Op, type Outcome, type Overview, type Pending, type PendingAnswer, type Preview, type State, type TabId,
+  NO_UNDO_TIMER, levelQuery, problemsOf, sameLevel, stage as stageInto, tabsFor, errorWords, scopeOf, type Level, type LevelKind, type Op, type Outcome, type Overview, type Pending, type PendingAnswer, type Preview, type State, type TabId,
 } from '@/lib/firewall-view'
 import { API, Card, ErrorLine, Field, Row, SEL, Small, useBusy, write } from '@/components/firewall/ui'
 import { PendingBanner } from '@/components/firewall/PendingBanner'
@@ -38,6 +38,8 @@ export default function FirewallPage() {
   const [preview, setPreview] = useState<Preview | null>(null)
   const [overrides, setOverrides] = useState<string[]>([])
   const [phrase, setPhrase] = useState('')
+  const [needNoUndo, setNeedNoUndo] = useState(false)
+  const [noUndo, setNoUndo] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   const [last, setLast] = useState<Outcome | null>(null)
   const [skew, setSkew] = useState(0)
@@ -72,7 +74,7 @@ export default function FirewallPage() {
   const stage = (o: Op): boolean => {
     const r = stageInto(tray, o)
     if (!r.ok) { setTrayMsg(r.words); return false }
-    setTrayMsg(''); setTray(r.tray); setPreview(null); setOverrides([]); setPhrase('')
+    setTrayMsg(''); setTray(r.tray); setPreview(null); setOverrides([]); setPhrase(''); setNeedNoUndo(false); setNoUndo(false)
     return true
   }
   const done = () => { void loadPending(); void loadOv(); void loadLevel(level) }
@@ -80,13 +82,15 @@ export default function FirewallPage() {
   const check = async () => {
     setTrayMsg('')
     const r = await b.run(async () => { const x = await apiJson<{ data: Preview }>(`${API}/preview`, 'POST', { ops: tray }); return { ok: x.ok, data: x.body?.data, error: x.ok ? undefined : errorWords(x.status, x.code, x.error), cancelled: false } })
-    if (r.ok && r.data) { setPreview(r.data); setOverrides([]); setPhrase('') }
+    if (r.ok && r.data) { setPreview(r.data); setOverrides([]); setPhrase(''); setNeedNoUndo(false); setNoUndo(false) }
   }
   const apply = async () => {
     if (!preview) return
-    const r = await b.run(() => write<any>('/apply', 'POST', { previewId: preview.previewId, overrides, ...(preview.needsPhrase ? { phrase: phrase.trim() } : {}) }))
-    if (r.ok) { setTray([]); setPreview(null); setOverrides([]); setPhrase(''); done() }
+    const r = await b.run(() => write<any>('/apply', 'POST', { previewId: preview.previewId, overrides: noUndo ? [...overrides, NO_UNDO_TIMER] : overrides, ...(preview.needsPhrase ? { phrase: phrase.trim() } : {}) }))
+    if (r.ok) { setTray([]); setPreview(null); setOverrides([]); setPhrase(''); setNeedNoUndo(false); setNoUndo(false); done() }
     else if (r.code === 'changed') setPreview(null)
+    else if (r.code === 'no_undo_timer') setNeedNoUndo(true)
+    else if (r.code === 'apply_conflict') { setTray([]); setPreview(null); done() }
   }
   const pick = (l: Level) => { setLevel(l); setTab('rules') }
   const fix = (action: string, p: { vmid?: number; node?: string }) => {
@@ -181,9 +185,9 @@ export default function FirewallPage() {
         <Panel title="Your changes" sub={tray.length ? `${tray.length} waiting` : 'none waiting'} id="tray">
           {trayMsg && <Notice kind="warn">{trayMsg}</Notice>}
           {pending && <Notice kind="info">A change is waiting for Keep or Undo (above). Another one can be applied once that is settled.</Notice>}
-          <Tray tray={tray} name={guestName} canChange={admin} preview={preview} overrides={overrides} setOverrides={setOverrides} phrase={phrase} setPhrase={setPhrase}
+          <Tray tray={tray} name={guestName} canChange={admin} preview={preview} overrides={overrides} setOverrides={setOverrides} phrase={phrase} setPhrase={setPhrase} noUndo={{ needed: needNoUndo, on: noUndo, set: setNoUndo }}
             busy={b.busy} error={b.error} onRemove={i => { setTray(t => t.filter((_, j) => j !== i)); setPreview(null); setOverrides([]) }}
-            onClear={() => { setTray([]); setPreview(null); setOverrides([]); setPhrase(''); setTrayMsg('') }} onCheck={check} onApply={apply} />
+            onClear={() => { setTray([]); setPreview(null); setOverrides([]); setPhrase(''); setTrayMsg(''); setNeedNoUndo(false); setNoUndo(false) }} onCheck={check} onApply={apply} />
         </Panel>
       )}
     </Page>

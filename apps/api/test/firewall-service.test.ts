@@ -180,9 +180,10 @@ test('apply: snapshot, the undo armed on the node, the change made through the A
 test('apply without a login on the node still works, and says the on-node undo is not armed and why', async () => {
   for (const mode of ['none', 'fail-arm'] as const) {
     const h = harness(fakeCluster(), { exec: mode })
-    const r = await apply(h, [allow443])
+    const r = await apply(h, [allow443], { overrides: ['no-undo-timer'] })   // without its own override this is refused (firewall-review.test.ts)
     assert.equal(r.pending.fallback.armed, false)
     assert.match(r.pending.fallback.why!, /could not be armed/)
+    assert.deepEqual(r.pending.overrides, ['no-undo-timer'])
     assert.equal(h.live().length, 1)
   }
 })
@@ -370,9 +371,9 @@ test('the scripts sent to a node are fixed text, name only the three firewall fi
   assert.match(armScript(tok, 'cluster', 240), /exit 0|restore\.sh/)
 })
 
-test('roles: reading is operator, what is waiting is viewer, checking and every change are admin, and the three changes are confirmed', () => {
+test('roles: reading is operator, what is waiting is operator too, checking and every change are admin, and the three changes are confirmed', () => {
   for (const p of ['/api/firewall/overview', '/api/firewall/level']) assert.equal(requiredRole('GET', p), 'operator', p)
-  assert.equal(requiredRole('GET', '/api/firewall/pending'), 'viewer')
+  assert.equal(requiredRole('GET', '/api/firewall/pending'), 'operator')
   const writes: Array<[string, string]> = [['POST', '/api/firewall/preview'], ['POST', '/api/firewall/apply'], ['POST', '/api/firewall/pending/abc123/keep'], ['POST', '/api/firewall/pending/abc123/undo']]
   for (const [m, p] of writes) assert.equal(requiredRole(m, p), 'admin', p)
   for (const [m, p] of writes.slice(1)) assert.equal(needsConfirm(m, p), true, `${p} is confirmed`)

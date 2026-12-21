@@ -200,6 +200,8 @@ export interface ScopeState {
   /** Datacenter scope only. */
   groups: Group[]
   digest: string
+  /** Proxmox's own digest of the file as it was read (sent back with every write so Proxmox refuses it if someone else changed the file). Not part of `digest`. */
+  pveDigest?: string
 }
 
 export function digestOf(s: Omit<ScopeState, 'digest'>): string {
@@ -524,12 +526,16 @@ export interface FlowResult { id: string; words: string; hard: boolean; before: 
 export interface CheckResult { ok: boolean; hard: FlowResult[]; soft: FlowResult[]; notes: string[]; flows: FlowResult[] }
 export interface PendingView {
   id: string; scope: Scope; level: Level; summary: string[]; by: string; at: number; deadline: number
-  state: 'armed' | 'reverting' | 'revert_failed'; tries: number
+  state: 'armed' | 'reverting' | 'revert_failed' | 'conflict'; tries: number
+  /** Plain words, set when the state is 'conflict': what was found and what to do. */
+  conflict?: string
+  /** The overrides this change was applied with (soft check ids, and 'no-undo-timer'). */
+  overrides: string[]
   fallback: { armed: boolean; node?: string; why?: string }
   /** Server clock when answered, so a page can show the countdown without trusting its own clock. */
   now: number
 }
-export interface OutcomeView { id: string; outcome: 'kept' | 'undone' | 'timed_out' | 'failed'; at: number; by: string; summary: string[]; words: string }
+export interface OutcomeView { id: string; outcome: 'kept' | 'undone' | 'timed_out' | 'failed' | 'conflict'; at: number; by: string; summary: string[]; words: string }
 export interface OverviewView {
   clusterName: string | null
   enabled: boolean

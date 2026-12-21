@@ -13,7 +13,7 @@ import { CheckView, Tray } from '../components/firewall/Tray'
 import { PendingBanner } from '../components/firewall/PendingBanner'
 import { AliasesTab, GroupsTab, IpSetsTab, OptionsTab, RulesTab } from '../components/firewall/Tabs'
 import {
-  canApply, clock, formFromRule, levelQuery, newRuleForm, opWords, problemsOf, projectOptions, projectRules, ruleFromForm, ruleProblems, ruleWords, secondsLeft, stage,
+  canApply, clock, errorWords, NO_UNDO_TIMER, formFromRule, levelQuery, newRuleForm, opWords, problemsOf, projectOptions, projectRules, ruleFromForm, ruleProblems, ruleWords, secondsLeft, stage,
   tabsFor, type Level, type Op, type Overview, type Pending, type Preview, type Rule, type State,
 } from '../lib/firewall-view'
 
@@ -149,4 +149,39 @@ test('nothing is a wide table, the nav has Firewall, and the remote cluster page
   assert.ok(fw && /ipset/.test(fw.keywords ?? ''))
   assert.match(fs.readFileSync(path.join(root, 'app/clusters/[id]/page.tsx'), 'utf8'), /\/firewall/)
   assert.match(fs.readFileSync(path.join(root, 'app/clusters/[id]/firewall/page.tsx'), 'utf8'), /firewall\/page/)
+})
+
+test('the conflict state says plainly that nothing was undone, why, and what to do; only an admin gets the one button', () => {
+  const now = 1_800_000_000_000
+  const p: Pending = { id: 'x', summary: ['Allow TCP 443 on guest 101'], by: 'owner', deadline: now - 1000, fallback: { armed: false }, state: 'conflict', conflict: 'The firewall file was changed by someone else after HyperProx applied its change. HyperProx did NOT undo it.' }
+  const a = renderToStaticMarkup(<PendingBanner pending={p} now={now} role="admin" last={null} onDone={() => {}} />)
+  assert.match(a, /NOT undone/); assert.match(a, /changed by someone else/); assert.match(a, /I have looked/)
+  assert.ok(!/Keep these changes|Undo now|armed on the node|Undone automatically/.test(a), 'no countdown, no Keep, no Undo, no claim of a second undo')
+  const o = renderToStaticMarkup(<PendingBanner pending={p} now={now} role="operator" last={null} onDone={() => {}} />)
+  assert.match(o, /NOT undone/); assert.ok(!/I have looked<\/button>/.test(o)); assert.match(o, /An admin can close this/)
+  const l = renderToStaticMarkup(<PendingBanner pending={null} now={now} role="admin" last={{ id: 'x', outcome: 'conflict', at: now, by: 'owner', summary: [], words: 'Closed by owner: the rules were left as they were found.' }} onDone={() => {}} />)
+  assert.match(l, /left as it was found/)
+})
+
+test('without the undo on the node: a refusal shows its own box, Apply waits for it, and the override id is the one the server expects', () => {
+  const pv = prev()
+  const base = { tray: [{ op: 'options.set', level: cluster, set: { enable: 1 }, delete: [] }] as Op[], name: () => undefined, canChange: true, preview: pv, overrides: [] as string[], setOverrides: () => {}, phrase: '', setPhrase: () => {}, busy: false, error: '', onRemove: () => {}, onClear: () => {}, onCheck: () => {}, onApply: () => {} }
+  const none = renderToStaticMarkup(<Tray {...base} noUndo={{ needed: false, on: false, set: () => {} }} />)
+  assert.ok(!/without the undo on the node/i.test(none), 'the box is not there until the server refused')
+  const need = renderToStaticMarkup(<Tray {...base} noUndo={{ needed: true, on: false, set: () => {} }} />)
+  assert.match(need, /The undo on the node itself could not be set up/); assert.match(need, /nothing puts the old rules back/); assert.match(need, /apply without the undo on the node/)
+  assert.deepEqual(canApply(pv, [], '', { needed: true, on: false }).ok, false); assert.match(canApply(pv, [], '', { needed: true, on: false }).why, /Tick the box below/)
+  assert.deepEqual(canApply(pv, [], '', { needed: true, on: true }), { ok: true, why: '' })
+  assert.equal(canApply(pv, [], '').ok, true)
+  assert.equal(NO_UNDO_TIMER, 'no-undo-timer')
+})
+
+test('the new refusals are said in words, not as the home-cluster message', () => {
+  assert.match(errorWords(422, 'no_undo_timer', undefined), /Tick the box/)
+  assert.match(errorWords(409, 'apply_conflict', undefined), /Someone else changed the firewall/)
+  assert.match(errorWords(409, 'conflict', undefined), /Someone else changed the firewall/)
+  assert.equal(errorWords(409, 'conflict', 'Server words.'), 'Server words.')
+  assert.match(errorWords(503, 'cluster_unreadable', undefined), /cannot check the change/)
+  assert.match(errorWords(410, 'expired', undefined), /cannot be kept now/)
+  assert.match(errorWords(409, undefined, undefined), /home cluster/)
 })

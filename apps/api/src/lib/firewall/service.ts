@@ -20,12 +20,21 @@ import {
   type Rule, type RuleView, type Scope, type ScopeState, type ApplyView,
 } from './model'
 import { netOf, simulate, worldWith, type GuestInfo, type NodeInfo, type World } from './simulate'
-import { opCalls, readState, restoreCalls, runCalls } from './pveops'
+import { opCalls, readState, restoreCalls, runCalls, isDigestConflict } from './pveops'
+import { publish, type NotifyEventInput } from '../notify'
 
 export interface PendingRec {
   id: string; scope: Scope; level: Level; summary: string[]; by: string; at: number; deadline: number
-  state: 'armed' | 'reverting' | 'revert_failed'; tries: number
+  state: 'armed' | 'reverting' | 'revert_failed' | 'conflict'; tries: number
   snapshot: ScopeState
+  /** The digest of the file as HyperProx left it after applying. The undo puts the snapshot back only while the file still has it; otherwise somebody changed it since and the undo would erase their edit. */
+  appliedDigest?: string
+  /** True once an undo has written its first step: the file then is neither the applied one nor the snapshot, so that is not a conflict. */
+  restoreStarted?: boolean
+  /** Plain words, set with state 'conflict'. */
+  conflict?: string
+  /** Soft check ids ticked, and 'no-undo-timer' when applied without the undo on the node. */
+  overrides: string[]
   fallback: { node: string; token: string } | null; fallbackWhy: string | null
 }
 export interface FwStore { load(): { pending: PendingRec | null; last: OutcomeView | null }; save(v: { pending: PendingRec | null; last: OutcomeView | null }): void }
@@ -43,12 +52,16 @@ export interface FirewallDeps {
   clearTimer?: (h: unknown) => void
   revertSeconds?: number
   retryMs?: number
+  /** Sends an alert (the notifications of lib/notify by default). */
+  alert?: (e: NotifyEventInput) => Promise<void>
   clusterId?: string
   newId?: () => string
 }
 export interface ReqCtx { adminIp?: string | null; webPort?: number }
 
-interface Plan { id: string; sid: string; expires: number; scope: Scope; level: Level; ops: Op[]; digest: string; lines: string[]; enable: boolean }
+interface Plan { id: string; sid: string; expires: number; scope: Scope; level: Level; ops: Op[]; digest: string; lines: string[]; enable: boolean; check: CheckResult | null }
+/** The override that lets a change go ahead although the undo on the node itself could not be armed. */
+export const NO_UNDO_TIMER = 'no-undo-timer'
 
 const FIREWALL_DIR = '/var/lib/hyperprox/fw-revert'
 /** The file a scope lives in on a node. These are the only /etc/pve paths these scripts name (lib/clusters/script-guard.ts allows exactly these). */
@@ -166,9 +179,13 @@ export class FirewallArea {
     return v
   }
 
-  private async nodeInfos(): Promise<{ nodes: NodeInfo[]; clusterName: string | null }> {
-    const st = await this.d.pve.fetchStrict<any[]>('/cluster/status').catch(() => [] as any[])
+  private async nodeInfos(): Promise<{ nodes: NodeInfo[]; clusterName: string | null; unreadable: string[] }> {
+    const unreadable: string[] = []
+    let statusErr: string | null = null
+    const st = await this.d.pve.fetchStrict<any[]>('/cluster/status').catch((e): any[] => { statusErr = wordsOf(e); return [] })
     const rows = (Array.isArray(st) ? st : [])
+    if (statusErr) unreadable.push(`HyperProx could not read the list of nodes from Proxmox (${statusErr})`)
+    else if (!rows.some(r => r?.type === 'node' && NODE_RE.test(String(r.name)))) unreadable.push('Proxmox gave no list of nodes')
     const clusterName = rows.find(r => r?.type === 'cluster')?.name ?? null
     const nodes = await limited(rows.filter(r => r?.type === 'node' && NODE_RE.test(String(r.name))), 5, async (r): Promise<NodeInfo> => {
       const address = typeof r.ip === 'string' && r.ip ? r.ip : null
@@ -184,10 +201,11 @@ export class FirewallArea {
             iface = ifn; if (Number.isInteger(bits) && bits >= 0 && bits <= 32) netCidr = netOf(address, bits)
           }
         }
-      } catch { /* no network answer: the checks that need it say unsure */ }
+      } catch (e) { if (Number(r.online) === 1) unreadable.push(`reading the network of node ${String(r.name)} failed (${wordsOf(e)})`) }
+      if (!address) unreadable.push(`Proxmox gave no address for node ${String(r.name)}`)
       return { node: String(r.name), address, online: Number(r.online) === 1, netCidr, iface, tailscale }
     })
-    return { nodes, clusterName }
+    return { nodes, clusterName, unreadable }
   }
 
   private async guestRows(): Promise<Array<{ vmid: number; name: string; node: string; type: 'lxc' | 'qemu'; config: Record<string, any> | null }>> {
@@ -201,8 +219,10 @@ export class FirewallArea {
   }
 
   /** Everything the lock-out check and the pages need. The datacenter and node files always; guests only the ones asked for. */
-  private async world(ctx: ReqCtx, needGuests: number[] = []): Promise<{ w: World; guests: Awaited<ReturnType<FirewallArea['guestRows']>>; clusterName: string | null; selfHow: string }> {
-    const { nodes, clusterName } = await this.nodeInfos()
+  private async world(ctx: ReqCtx, needGuests: number[] = [], strict = false): Promise<{ w: World; guests: Awaited<ReturnType<FirewallArea['guestRows']>>; clusterName: string | null; selfHow: string }> {
+    const { nodes, clusterName, unreadable } = await this.nodeInfos()
+    // A check made without knowing every node's address, or the cluster's node list at all, would call a cut "fine". Checking and applying refuse instead.
+    if (strict && unreadable.length) throw new FwRefusal('cluster_unreadable', `The lock-out check cannot be made, so nothing was changed: ${unreadable.join('; ')}. Fix that, or try again in a moment.`, 503, { unreadable })
     const cluster = await readState(this.d.pve, { kind: 'cluster' })
     const hosts: World['hosts'] = {}
     await limited(nodes, 4, async n => {
@@ -242,7 +262,7 @@ export class FirewallArea {
   private groupsView(dc: ScopeState): GroupView[] { return dc.groups.map(g => ({ group: g.group, ...(g.comment ? { comment: g.comment } : {}), rules: this.view(g.rules, 'group', { clusterAliases: dc.aliases, aliases: dc.aliases }) })) }
 
   private pendingView(p: PendingRec | null = this.pending): PendingView | null {
-    return p ? { id: p.id, scope: p.scope, level: p.level, summary: p.summary, by: p.by, at: p.at, deadline: p.deadline, state: p.state, tries: p.tries, fallback: { armed: !!p.fallback, ...(p.fallback ? { node: p.fallback.node } : {}), ...(p.fallbackWhy ? { why: p.fallbackWhy } : {}) }, now: this.now() } : null
+    return p ? { id: p.id, scope: p.scope, level: p.level, summary: p.summary, by: p.by, at: p.at, deadline: p.deadline, state: p.state, tries: p.tries, ...(p.conflict ? { conflict: p.conflict } : {}), overrides: p.overrides ?? [], fallback: { armed: !!p.fallback, ...(p.fallback ? { node: p.fallback.node } : {}), ...(p.fallbackWhy ? { why: p.fallbackWhy } : {}) }, now: this.now() } : null
   }
 
   async pendingAnswer(): Promise<PendingAnswer> { return { pending: this.pendingView(), last: this.last } }
@@ -311,9 +331,12 @@ export class FirewallArea {
       // The file is named by the first step that has a level; the steps are then checked in full against the real groups.
       const named = Array.isArray(body?.ops) ? (body.ops as any[]).find(o => o && typeof o === 'object' && o.level) : null
       const level0: Level = named ? scopeLevel(cleanLevel(named.level)) : { kind: 'cluster' }
-      const { w, guests } = await this.world(ctx, level0.kind === 'guest' ? [level0.vmid] : [])
-      const { ops, level, scope } = cleanOps(body?.ops, new Set(w.cluster.groups.map(g => g.group)))
-      await this.resolveLevel(level, guests)
+      const { w, guests } = await this.world(ctx, level0.kind === 'guest' ? [level0.vmid] : [], true)
+      const cleaned = cleanOps(body?.ops, new Set(w.cluster.groups.map(g => g.group)))
+      const { level, scope } = cleaned
+      // The node and type of a guest come from the cluster, never from the request: the writes go to the guest's real address.
+      const real = await this.resolveLevel(level, guests)
+      const ops = cleaned.ops.map(o => ('level' in o && o.level.kind === 'guest' ? { ...o, level: real } : o)) as Op[]
       if (level.kind === 'node' && !w.nodes.some(n => n.node === level.node)) throw new FwRefusal('no_such_node', `There is no node ${level.node}.`, 404)
       const before: ScopeState = scope === 'cluster' ? w.cluster : scope.startsWith('node:') ? w.hosts[scope.slice(5)] : w.guests[Number(scope.slice(6))].state
       const after = applyOps(before, ops)
@@ -322,19 +345,22 @@ export class FirewallArea {
       const lines = ops.map(o => { const l = describeOp(o, st, names); st = applyOps(st, [o]); return l })
       const check: CheckResult = simulate(w, worldWith(w, after))
       const enable = turnsClusterOn(before, ops)
-      const plan: Plan = { id: (this.d.newId ?? (() => Math.random().toString(16).slice(2, 18).padEnd(16, '0')))(), sid: actor.sid, expires: this.now() + 600_000, scope, level, ops, digest: before.digest, lines, enable }
+      const plan: Plan = { id: (this.d.newId ?? (() => Math.random().toString(16).slice(2, 18).padEnd(16, '0')))(), sid: actor.sid, expires: this.now() + 600_000, scope, level: real, ops, digest: before.digest, lines, enable, check }
       for (const [k, p] of this.plans) if (p.expires < this.now()) this.plans.delete(k)
       this.plans.set(plan.id, plan)
-      return { previewId: plan.id, scope, level, basis: { scope, digest: before.digest }, summary: lines, check, needsPhrase: enable, phrase: PHRASE, expiresAt: plan.expires, revertSeconds: this.secs }
+      return { previewId: plan.id, scope, level: real, basis: { scope, digest: before.digest }, summary: lines, check, needsPhrase: enable, phrase: PHRASE, expiresAt: plan.expires, revertSeconds: this.secs }
     } catch (e) { throw permissionRefusal(e) ?? e }
   }
 
   /** The words the confirmation shows for a checked change (lib/confirm-text.ts). */
-  planWords(previewId: unknown): { where: string; lines: string[]; minutes: number; enable: boolean } | null {
+  planWords(previewId: unknown, overrides: unknown = []): { where: string; lines: string[]; minutes: number; enable: boolean; overrides: string[] } | null {
     const p = typeof previewId === 'string' ? this.plans.get(previewId) : undefined
     if (!p || p.expires < this.now()) return null
     const where = p.scope === 'cluster' ? (p.level.kind === 'group' ? 'the datacenter firewall' : 'the datacenter firewall') : p.scope.startsWith('node:') ? `the firewall of node ${p.scope.slice(5)}` : `the firewall of guest ${p.scope.slice(6)}`
-    return { where, lines: p.lines.slice(0, 20), minutes: Math.round(this.secs / 60), enable: p.enable }
+    // The confirmation names every override being used, in the words of the check that was shown, so ticking a box is never silent.
+    const ids = (Array.isArray(overrides) ? overrides : []).filter((x): x is string => typeof x === 'string').slice(0, 20)
+    const said = ids.map(id => id === NO_UNDO_TIMER ? 'apply without the undo that waits on the node itself' : (() => { const f = p.check?.flows.find(x => x.id === id); return f ? `apply although it would cut off: ${firstSentence(f.words)}` : `apply anyway: ${id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)}` })())
+    return { where, lines: p.lines.slice(0, 20), minutes: Math.round(this.secs / 60), enable: p.enable, overrides: said }
   }
 
   // ── apply ───────────────────────────────────────────────────────────────────
@@ -351,20 +377,23 @@ export class FirewallArea {
   async apply(actor: Actor, body: { previewId?: unknown; overrides?: unknown; phrase?: unknown }, ctx: ReqCtx = {}): Promise<ApplyView> {
     const what: Record<string, unknown> = { action: 'apply' }
     try { this.guard(actor) } catch (e: any) { await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
-    this.limit(actor, 'apply', 10)
+    try { this.limit(actor, 'apply', 10) } catch (e: any) { await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
+    const ticked = Array.isArray(body?.overrides) ? body.overrides.filter((x): x is string => typeof x === 'string').slice(0, 30) : []
+    if (ticked.length) what.overrides = ticked
     const plan = typeof body?.previewId === 'string' ? this.plans.get(body.previewId) : undefined
     try {
       if (!plan || plan.expires < this.now() || plan.sid !== actor.sid) throw new FwRefusal('plan_gone', 'That check has expired or is not yours. Check the change again.', 410)
       Object.assign(what, { scope: plan.scope, changes: plan.lines })
       if (this.pending || this.applying) {
         const p = this.pending
+        if (p?.state === 'conflict') throw new FwRefusal('busy', `${p.by}'s firewall change at ${hhmm(p.at)} needs a look first: ${p.conflict ?? 'the rules changed after it'} Press "I have looked" on the banner to close it.`, 409, { pending: this.pendingView() })
         throw new FwRefusal('busy', p ? `${p.by} changed the firewall at ${hhmm(p.at)} and it has not been kept or undone yet. Keep or undo that first.` : 'Another firewall change is being applied right now.', 409, { pending: this.pendingView() })
       }
       this.applying = true
       let result: PendingRec
       try { result = await this.applyLocked(actor, plan, body, ctx) } finally { this.applying = false }
       this.plans.delete(plan.id)
-      await this.audit(actor, { ...what, result: 'applied', deadline: result.deadline, fallback: result.fallback ? result.fallback.node : null })
+      await this.audit(actor, { ...what, overrides: result.overrides, result: 'applied', deadline: result.deadline, fallback: result.fallback ? result.fallback.node : null })
       return { pending: this.pendingView(result)! }
     } catch (e: any) {
       const perm = permissionRefusal(e)
@@ -374,7 +403,7 @@ export class FirewallArea {
   }
 
   private async applyLocked(actor: Actor, plan: Plan, body: { overrides?: unknown; phrase?: unknown }, ctx: ReqCtx): Promise<PendingRec> {
-    const { w, guests } = await this.world(ctx, plan.level.kind === 'guest' ? [plan.level.vmid] : [])
+    const { w, guests } = await this.world(ctx, plan.level.kind === 'guest' ? [plan.level.vmid] : [], true)
     const before: ScopeState = plan.scope === 'cluster' ? w.cluster : plan.scope.startsWith('node:') ? w.hosts[plan.scope.slice(5)] : w.guests[Number(plan.scope.slice(6))]?.state
     if (!before) throw new FwRefusal('changed', 'That guest or node is not there any more. Check the change again.', 409)
     if (before.digest !== plan.digest) throw new FwRefusal('changed', 'The firewall changed since you checked this change (someone else, or Proxmox). Check it again so you see what is there now.', 409)
@@ -382,6 +411,7 @@ export class FirewallArea {
     const check = simulate(w, worldWith(w, after))   // never the old answer
     if (check.hard.length) throw new FwRefusal('would_lock_out', `This change would cut off something that cannot be overridden: ${check.hard.map(f => firstSentence(f.words)).join('; ')}. Nothing was changed.`, 422, { check })
     const overrides = new Set(Array.isArray(body?.overrides) ? body.overrides.filter((x): x is string => typeof x === 'string') : [])
+    const used: string[] = check.soft.map(f => f.id).filter(id => overrides.has(id))
     const missing = check.soft.filter(f => !overrides.has(f.id))
     if (missing.length) throw new FwRefusal('needs_override', `This change would cut off: ${missing.map(f => firstSentence(f.words)).join('; ')}. Tick "apply anyway" for each, or change the rules. Nothing was changed.`, 422, { check, needs: missing.map(f => f.id) })
     if (plan.enable && body?.phrase !== PHRASE) throw new FwRefusal('phrase_needed', `Turning the datacenter firewall on needs you to type exactly: ${PHRASE}`, 422)
@@ -392,12 +422,33 @@ export class FirewallArea {
     // The node-side undo first: if HyperProx dies half way, the node still puts the file back.
     const fbNode = plan.scope === 'cluster' ? await this.apiNode(w.nodes) : plan.scope.startsWith('node:') ? plan.scope.slice(5) : (guests.find(g => g.vmid === Number(plan.scope.slice(6)))?.node ?? null)
     const arm = await this.run(fbNode, armScript(token, plan.scope, this.secs + 60))
-    const rec: PendingRec = { id, scope: plan.scope, level, summary: plan.lines, by: actor.email, at: this.now(), deadline: this.now() + this.secs * 1000, state: 'armed', tries: 0, snapshot, fallback: arm.ok && fbNode ? { node: fbNode, token } : null, fallbackWhy: arm.ok ? null : `the on-node undo could not be armed: ${arm.why}` }
+    // No undo on the node itself means that if HyperProx stops while the change waits, nothing puts the rules back. That needs its own, plainly worded override.
+    if (!arm.ok || !fbNode) {
+      if (!overrides.has(NO_UNDO_TIMER)) {
+        if (fbNode) await this.run(fbNode, disarmScript(token), 10_000)   // a half-armed timer must not be left behind
+        throw new FwRefusal('no_undo_timer', `The undo that waits on the node itself could not be set up (${arm.why || 'no login for the node'}). Without it, if HyperProx stops while the change is waiting, nothing puts the old rules back, and a wrong rule stays until someone fixes it by hand. Nothing was changed. To go ahead anyway, tick "apply without the undo on the node".`, 422, { needs: [NO_UNDO_TIMER], why: arm.why || 'no login for the node' })
+      }
+      used.push(NO_UNDO_TIMER)
+    }
+    const rec: PendingRec = { overrides: used, id, scope: plan.scope, level, summary: plan.lines, by: actor.email, at: this.now(), deadline: this.now() + this.secs * 1000, state: 'armed', tries: 0, snapshot, fallback: arm.ok && fbNode ? { node: fbNode, token } : null, fallbackWhy: arm.ok ? null : `the on-node undo could not be armed: ${arm.why}` }
     this.pending = rec; this.save()   // recorded before the first write, so a crash leaves a record to undo
+    let written = 0
     try {
       let st = before
-      for (const o of plan.ops) { await runCalls(this.d.pve, opCalls(o, st)); st = applyOps(st, [o]) }
+      // Every write carries Proxmox's digest: the first the one read with the state that was checked, then one re-read per write.
+      for (const o of plan.ops) { await runCalls(this.d.pve, opCalls(o, st), level, written === 0 ? before.pveDigest : undefined, () => { written++ }); st = applyOps(st, [o]) }
+      rec.appliedDigest = (await readState(this.d.pve, level)).digest   // what HyperProx left: the undo restores only while the file is still this
     } catch (e) {
+      if (isDigestConflict(e)) {
+        // Someone else changed the file. Nothing HyperProx made is undone by overwriting their work.
+        if (written === 0) {
+          this.clear(); this.pending = null; this.save()
+          if (rec.fallback) await this.run(rec.fallback.node, disarmScript(rec.fallback.token), 10_000)
+          throw new FwRefusal('changed', 'Proxmox refused the change because the firewall file was changed by someone else a moment ago. Nothing was changed. Check the change again.', 409)
+        }
+        await this.markConflict(rec, `Someone else changed the firewall while HyperProx was applying (${written} step${written === 1 ? '' : 's'} were already made). HyperProx did NOT put the old rules back, so their edit is not erased.`, actor, 'apply')
+        throw new FwRefusal('apply_conflict', `Someone else changed the firewall while this was being applied, so it stopped half way. HyperProx did not undo the steps already made, so as not to erase their edit. Look at the rules on this page.`, 409, { pending: this.pendingView() })
+      }
       const ok = await this.revert(id, 'failed', actor)
       const perm = permissionRefusal(e)
       if (perm) throw perm
@@ -421,15 +472,27 @@ export class FirewallArea {
   async keep(actor: Actor, id: string): Promise<PendingAnswer> {
     const what = { action: 'keep', change: id }
     try { this.guard(actor) } catch (e: any) { await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
-    this.limit(actor, 'keep', 20)
+    try { this.limit(actor, 'keep', 20) } catch (e: any) { await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
     try {
       const p = this.pending
       if (!p || p.id !== id) throw new FwRefusal('no_pending', 'There is no change waiting to be kept. It may already have been undone.', 404)
-      if (p.state !== 'armed' || this.now() >= p.deadline) throw new FwRefusal('expired', 'The time ran out and the change is being undone. It cannot be kept now.', 410)
+      if (p.state === 'conflict') {   // the person has looked at what is there: close it, nothing is changed
+        this.clear()
+        this.last = { id: p.id, outcome: 'conflict', at: this.now(), by: actor.email, summary: p.summary, words: `Closed by ${actor.email} at ${hhmm(this.now())}: the rules were left as they were found.` }
+        this.pending = null; this.save()
+        await this.audit(actor, { ...what, scope: p.scope, changes: p.summary, result: 'conflict_closed' })
+        return this.pendingAnswer()
+      }
+      // Between the checks and the end, the countdown may have run out and the server may have begun the undo: look again after every wait.
+      const live = () => this.pending === p && p.state === 'armed' && !this.reverting && this.now() < p.deadline
+      const gone = () => new FwRefusal('expired', 'The time ran out and the change is being undone. It cannot be kept now.', 410)
+      if (!live()) throw new FwRefusal('expired', 'The time ran out and the change is being undone. It cannot be kept now.', 410)
       try { await this.d.pve.fetchStrict('/version', 'GET', undefined, 8000) } catch (e) { throw new FwRefusal('unreachable', `HyperProx cannot reach Proxmox right now (${wordsOf(e)}), so it will not keep the change: the automatic undo stays.`, 502) }
+      if (!live()) throw gone()
       if (p.fallback) {
         const r = await this.run(p.fallback.node, disarmScript(p.fallback.token), 15_000)
         if (!r.ok) throw new FwRefusal('disarm_failed', `The undo that waits on ${p.fallback.node} could not be switched off (${r.why}), so the change is NOT kept: the automatic undo keeps running.`, 502)
+        if (!live()) throw gone()
       }
       this.clear()
       this.last = { id: p.id, outcome: 'kept', at: this.now(), by: actor.email, summary: p.summary, words: `Kept by ${actor.email} at ${hhmm(this.now())}.` }
@@ -442,28 +505,63 @@ export class FirewallArea {
   async undo(actor: Actor, id: string): Promise<PendingAnswer> {
     const what = { action: 'undo', change: id }
     try { this.guard(actor) } catch (e: any) { await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
-    this.limit(actor, 'undo', 20)
-    const p = this.pending
-    if (!p || p.id !== id) throw new FwRefusal('no_pending', 'There is no change waiting. It may already have been undone or kept.', 404)
-    if (this.reverting) throw new FwRefusal('busy', 'The change is already being undone.', 409)
-    const ok = await this.revert(id, 'undo', actor)
-    if (!ok) throw new FwRefusal('revert_failed', `The undo did not work (${this.pending?.state === 'revert_failed' ? 'Proxmox refused it' : 'see the log'}). HyperProx keeps trying, and the undo armed on the node still fires.`, 502)
-    return this.pendingAnswer()
+    try { this.limit(actor, 'undo', 20) } catch (e: any) { await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
+    try {
+      const p = this.pending
+      if (!p || p.id !== id) throw new FwRefusal('no_pending', 'There is no change waiting. It may already have been undone or kept.', 404)
+      if (p.state === 'conflict') throw new FwRefusal('conflict', `${p.conflict ?? 'The rules changed after this change.'} Nothing will be put back automatically: look at the rules, then press "I have looked" to close this.`, 409, { pending: this.pendingView() })
+      if (this.reverting) throw new FwRefusal('busy', 'The change is already being undone.', 409)
+      const ok = await this.revert(id, 'undo', actor)
+      if (!ok) {
+        if (this.pending?.state === 'conflict') throw new FwRefusal('conflict', `${this.pending.conflict} Nothing was put back: look at the rules, then press "I have looked" to close this.`, 409, { pending: this.pendingView() })
+        throw new FwRefusal('revert_failed', `The undo did not work (${this.pending?.state === 'revert_failed' ? 'Proxmox refused it' : 'see the log'}). HyperProx keeps trying, and the undo armed on the node still fires.`, 502)
+      }
+      return this.pendingAnswer()
+    } catch (e: any) { if (e instanceof FwRefusal) await this.audit(actor, { ...what, result: `refused:${e.code}` }); throw e }
+  }
+
+  /** The file changed after HyperProx's change: the undo is NOT done (it would erase somebody's edit). The change stays on the page, in words, until a person has looked. */
+  private async markConflict(p: PendingRec, what: string, actor: Actor | null, reason: string): Promise<void> {
+    this.clear()
+    p.state = 'conflict'
+    p.conflict = `${what} What is there now was left exactly as found. Look at the rules, then press "I have looked" to close this.`
+    this.reverting = false
+    this.save()
+    // The undo on the node leaves a file alone when it is not what HyperProx wrote; switching it off as well makes that certain.
+    let off = ''
+    if (p.fallback) { const r = await this.run(p.fallback.node, disarmScript(p.fallback.token), 15_000); if (!r.ok) off = ` The undo waiting on ${p.fallback.node} could not be switched off (${r.why}); it leaves the file alone because it changed.` }
+    await this.audit(actor, { action: 'revert', change: p.id, reason, scope: p.scope, changes: p.summary, result: 'conflict', words: p.conflict + off })
+    const say = (this.d.alert ?? ((e) => publish(e)))
+    try {
+      await say({ type: 'firewall.conflict', severity: 'warning', title: 'A firewall change was not undone because the rules changed after it', lines: [p.conflict + off, `The change: ${p.summary.slice(0, 3).join('; ')}`], where: 'Firewall page', link: '/firewall', fingerprint: `firewall-conflict:${p.id}` })
+    } catch { /* an alert that cannot be sent must not hide the banner */ }
   }
 
   /** Puts the snapshot back through the API. true when it worked (the pending change is then gone). */
   private async revert(id: string, reason: 'timeout' | 'undo' | 'failed' | 'startup', actor: Actor | null): Promise<boolean> {
     const p = this.pending
-    if (!p || p.id !== id || this.reverting) return false
+    if (!p || p.id !== id || this.reverting || p.state === 'conflict') return false
     this.reverting = true
     this.clear()
     p.state = 'reverting'; this.save()
+    let wrote = 0
     try {
       const cur = await readState(this.d.pve, p.level)
-      await runCalls(this.d.pve, restoreCalls(p.level, cur, p.snapshot))
+      if (this.pending !== p) { this.reverting = false; return false }
+      // Only while the file is still what HyperProx left. A later edit by someone else (or Proxmox) is never overwritten with the old snapshot.
+      if (reason !== 'failed' && p.appliedDigest && !p.restoreStarted && cur.digest !== p.appliedDigest) {
+        await this.markConflict(p, 'The firewall file was changed by someone else after HyperProx applied its change, so putting the old rules back would erase their edit. HyperProx did NOT undo it.', actor, reason)
+        return false
+      }
+      await runCalls(this.d.pve, restoreCalls(p.level, cur, p.snapshot), p.level, cur.pveDigest, () => { wrote++; if (!p.restoreStarted) { p.restoreStarted = true; this.save() } })
+      if (this.pending !== p) { this.reverting = false; return false }
       const now = await readState(this.d.pve, p.level)
       if (now.digest !== p.snapshot.digest) throw new Error('the file read back is not the one that was saved')
     } catch (e) {
+      if (isDigestConflict(e) && wrote === 0 && reason !== 'failed' && this.pending === p) {
+        await this.markConflict(p, 'Proxmox refused the undo because the firewall file was changed by someone else a moment ago, so putting the old rules back would erase their edit. HyperProx did NOT undo it.', actor, reason)
+        return false
+      }
       p.tries++; p.state = 'revert_failed'; this.save()
       if (p.fallback) await this.run(p.fallback.node, forceScript(p.fallback.token), 10_000)
       await this.audit(actor, { action: 'revert', change: id, reason, scope: p.scope, result: 'failed', error: wordsOf(e), tries: p.tries })

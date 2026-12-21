@@ -235,14 +235,16 @@ export function guestVerdict(w: World, vmid: number, dir: 'in' | 'out', f: Flow)
 const rank: Record<VerdictWord, number> = { allow: 0, unsure: 1, block: 2 }
 const worst = (vs: V[]): V => vs.reduce((a, b) => (rank[b.v] > rank[a.v] ? b : a), vs[0] ?? { v: 'allow', because: 'nothing to check' })
 
-interface FlowDef { id: string; words: string; hard: boolean; run: (w: World) => V[] }
+/** One answer for one pair (or one node, or one port) of a flow. The key names the pair, so before and after are compared pair by pair, never in aggregate. */
+type Pair = V & { key: string }
+interface FlowDef { id: string; words: string; hard: boolean; run: (w: World) => Pair[] }
 
 function flowDefs(w: World): FlowDef[] {
   const defs: FlowDef[] = []
   const nodes = w.nodes.filter(n => n.address)
-  const toEvery = (src: string | null, proto: string, port: number): ((x: World) => V[]) => x => nodes.map(n => {
+  const toEvery = (src: string | null, proto: string, port: number): ((x: World) => Pair[]) => x => nodes.map(n => {
     const v = hostVerdict(x, n.node, 'in', { src, dst: n.address, proto, port, ...(n.iface ? { iface: n.iface } : {}) })
-    return { ...v, because: `on ${n.node}: ${v.because}` }
+    return { ...v, key: n.node, because: `on ${n.node}: ${v.because}` }
   })
   defs.push({ id: 'hyperprox-web', hard: true, words: `HyperProx${w.self ? ` (${w.self})` : ''} reaching Proxmox on port 8006 of every node. HyperProx manages the cluster through it.`, run: toEvery(w.self, 'tcp', 8006) })
   defs.push({ id: 'hyperprox-ssh', hard: false, words: `HyperProx${w.self ? ` (${w.self})` : ''} reaching SSH (port 22) on every node.`, run: toEvery(w.self, 'tcp', 22) })
@@ -251,25 +253,26 @@ function flowDefs(w: World): FlowDef[] {
     defs.push({ id: 'admin-ssh', hard: false, words: `Your computer (${w.admin}) reaching SSH (port 22) on every node.`, run: toEvery(w.admin, 'tcp', 22) })
   }
   if (nodes.length > 1) {
+    // Every ordered pair of nodes, one by one: traffic leaves the source node (OUT on it) and arrives at the target (IN on it).
+    const pairs = <T,>(each: (a: NodeInfo, b: NodeInfo) => T[]): T[] => nodes.flatMap(a => nodes.filter(b => b.node !== a.node).flatMap(b => each(a, b)))
     defs.push({
       id: 'cluster-traffic', hard: true,
-      words: 'The nodes talking to each other (cluster traffic, UDP 5405). If this stops, the nodes lose each other, and with high availability on they are fenced (restarted) within about a minute, before an automatic undo could run. The undo also needs the cluster in agreement to save anything.',
-      run: x => nodes.flatMap(a => nodes.filter(b => b.node !== a.node).map(b => {
-        const f: Flow = { src: a.address, dst: b.address, proto: 'udp', port: 5405 }
-        const out = hostVerdict(x, a.node, 'out', f), inn = hostVerdict(x, b.node, 'in', { ...f, ...(b.iface ? { iface: b.iface } : {}) })
-        const v = worst([out, inn])
-        return { ...v, because: `${a.node} to ${b.node}: ${v.because}` }
+      words: 'The nodes talking to each other (cluster traffic, UDP 5405 to 5412). If this stops, the nodes lose each other, and with high availability on they are fenced (restarted) within about a minute, before an automatic undo could run. The undo also needs the cluster in agreement to save anything.',
+      run: x => pairs((a, b) => [5405, 5406, 5407, 5408, 5409, 5410, 5411, 5412].map((port): Pair => {
+        const f: Flow = { src: a.address, dst: b.address, proto: 'udp', port }
+        const v = worst([hostVerdict(x, a.node, 'out', f), hostVerdict(x, b.node, 'in', { ...f, ...(b.iface ? { iface: b.iface } : {}) })])
+        return { ...v, key: `${a.node}>${b.node}:${port}`, because: `${a.node} to ${b.node} port ${port}: ${v.because}` }
       })),
     })
     if (w.ceph) {
       defs.push({
         id: 'ceph', hard: false,
         words: 'Ceph storage traffic between the nodes (ports 3300, 6789 and 6800 to 7300). Blocking it makes storage slow or unavailable.',
-        run: x => nodes.flatMap(a => nodes.filter(b => b.node !== a.node).flatMap(b => [3300, 6789, 6800, 7300].map(port => {
+        run: x => pairs((a, b) => [3300, 6789, 6800, 7300].map((port): Pair => {
           const f: Flow = { src: a.address, dst: b.address, proto: 'tcp', port }
           const v = worst([hostVerdict(x, a.node, 'out', f), hostVerdict(x, b.node, 'in', { ...f, ...(b.iface ? { iface: b.iface } : {}) })])
-          return { ...v, because: `${a.node} to ${b.node} port ${port}: ${v.because}` }
-        }))),
+          return { ...v, key: `${a.node}>${b.node}:${port}`, because: `${a.node} to ${b.node} port ${port}: ${v.because}` }
+        })),
       })
     }
   }
@@ -282,8 +285,8 @@ function flowDefs(w: World): FlowDef[] {
         const base = { dst: n.address, ...(n.iface ? { iface: n.iface } : {}) }
         const t = n.tailscale!
         return [
-          { ...hostVerdict(x, n.node, 'in', { ...base, src: '198.51.100.7', proto: 'udp', port: 41641 }) },
-          ...[8006, 22].map(port => hostVerdict(x, n.node, 'in', { src: '100.64.0.1', dst: t.address ?? n.address, proto: 'tcp', port, iface: t.iface })),
+          { key: `${n.node}:41641`, ...hostVerdict(x, n.node, 'in', { ...base, src: '198.51.100.7', proto: 'udp', port: 41641 }) },
+          ...[8006, 22].map(port => ({ key: `${n.node}:${port}`, ...hostVerdict(x, n.node, 'in', { src: '100.64.0.1', dst: t.address ?? n.address, proto: 'tcp', port, iface: t.iface }) })),
         ].map(v => ({ ...v, because: `on ${n.node}: ${v.because}` }))
       }),
     })
@@ -293,28 +296,42 @@ function flowDefs(w: World): FlowDef[] {
     defs.push({
       id: 'hyperprox-guest-out', hard: true,
       words: `HyperProx's own guest (${id}) reaching Proxmox on port 8006 of every node. Its own firewall decides this.`,
-      run: x => nodes.map(n => { const v = guestVerdict(x, id, 'out', { src: w.self, dst: n.address, proto: 'tcp', port: 8006 }); return { ...v, because: `to ${n.node}: ${v.because}` } }),
+      run: x => nodes.map(n => { const v = guestVerdict(x, id, 'out', { src: w.self, dst: n.address, proto: 'tcp', port: 8006 }); return { ...v, key: n.node, because: `to ${n.node}: ${v.because}` } }),
     })
     if (w.admin) defs.push({
       id: 'hyperprox-guest-web', hard: false,
       words: `Your browser (${w.admin}) reaching HyperProx itself (port ${w.webPort}). Its own guest's firewall decides this.`,
-      run: x => [guestVerdict(x, id, 'in', { src: w.admin, dst: w.self, proto: 'tcp', port: w.webPort })],
+      run: x => [{ key: 'web', ...guestVerdict(x, id, 'in', { src: w.admin, dst: w.self, proto: 'tcp', port: w.webPort }) }],
     })
   }
   return defs
 }
 
-/** Runs the flows against the files before and after a change and says what the change breaks. */
+/**
+ * Is this pair a problem? A pair that worked and no longer surely does is one. For a hard flow (cluster traffic, SSH between
+ * the nodes, HyperProx's own way into Proxmox) a pair that was only "unsure" and is now surely blocked is one too: a change must
+ * never be what turns a maybe into a certain cut.
+ */
+const violates = (hard: boolean, b: VerdictWord, a: VerdictWord): boolean => (b === 'allow' && a !== 'allow') || (hard && b === 'unsure' && a === 'block')
+
+/** Runs the flows against the files before and after a change and says what the change breaks. Pair by pair: one cut node is a problem even when the others are fine. */
 export function simulate(before: World, after: World): CheckResult {
   const flows: FlowResult[] = []
+  const bad = new Set<string>()
   const notes: string[] = []
   if (!before.self) notes.push("HyperProx could not work out its own address, so the checks for its own access are weaker: any rule that names an address counts as unsure.")
   for (const d of flowDefs(after)) {
-    const b = worst(d.run(before)), a = worst(d.run(after))
-    flows.push({ id: d.id, words: d.words, hard: d.hard, before: b.v, after: a.v, because: a.v === 'allow' ? a.because : a.because })
-    if (b.v !== 'allow' && a.v !== 'allow') notes.push(`${d.words.split(/\.\s/)[0].replace(/\.$/, '')} is already ${b.v === 'block' ? 'blocked' : 'uncertain'} before this change (${b.because}), so it is not counted against it.`)
+    const bs = new Map(d.run(before).map(e => [e.key, e] as const))
+    const as = d.run(after).map(a => ({ a, b: bs.get(a.key) ?? { ...a, v: 'allow' as VerdictWord } }))
+    const offending = as.filter(({ a, b }) => violates(d.hard, b.v, a.v))
+    // What is shown is the worst offending pair, else the worst pair after.
+    const pick = offending.length ? offending.reduce((x, y) => (rank[y.a.v] > rank[x.a.v] ? y : x)) : as.reduce((x, y) => (rank[y.a.v] > rank[x.a.v] ? y : x), as[0])
+    if (!pick) continue
+    flows.push({ id: d.id, words: d.words, hard: d.hard, before: pick.b.v, after: pick.a.v, because: pick.a.because })
+    if (offending.length) bad.add(d.id)
+    else if (pick.b.v !== 'allow' && pick.a.v !== 'allow') notes.push(`${d.words.split(/\.\s/)[0].replace(/\.$/, '')} is already ${pick.b.v === 'block' ? 'blocked' : 'uncertain'} before this change (${pick.b.because}), so it is not counted against it.`)
   }
-  const problems = flows.filter(f => f.before === 'allow' && f.after !== 'allow')
+  const problems = flows.filter(f => bad.has(f.id))
   return { ok: problems.length === 0, hard: problems.filter(f => f.hard), soft: problems.filter(f => !f.hard), notes, flows }
 }
 

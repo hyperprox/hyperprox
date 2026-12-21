@@ -30,7 +30,7 @@ function ctxOf(req: FastifyRequest) {
 
 export const firewallRoutes: FastifyPluginAsync = async (fastify) => {
   const svc = () => firewallArea()
-  setConfirmNames({ firewallPlan: id => svc().planWords(id) })
+  setConfirmNames({ firewallPlan: (id, overrides) => svc().planWords(id, overrides) })
   // A change left waiting when the server stopped is undone, or its countdown carries on, as soon as the server is back.
   void resumeFirewall()
 

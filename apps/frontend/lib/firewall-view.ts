@@ -45,7 +45,11 @@ export interface Check { ok: boolean; hard: FlowView[]; soft: FlowView[]; notes:
 export interface Preview { previewId: string; summary: string[]; check: Check; needsPhrase: boolean; phrase?: string }
 
 export interface Pending {
-  id: string; state?: 'armed' | 'reverting' | 'revert_failed'; summary?: string[] | string; by?: string
+  id: string; state?: 'armed' | 'reverting' | 'revert_failed' | 'conflict'; summary?: string[] | string; by?: string
+  /** With state 'conflict': what was found, in words. The rules were changed by someone else after HyperProx's change, so the undo was NOT done. */
+  conflict?: string
+  /** What this change was applied with: the ids of warnings ticked, and 'no-undo-timer'. */
+  overrides?: string[]
   /** Epoch milliseconds (or an ISO time). */
   at?: number | string; deadline: number | string
   /** Whether the on-node backup undo is armed, and why not when it is not. */
@@ -54,7 +58,7 @@ export interface Pending {
   /** The server's clock when it answered: the countdown follows it, not the browser's clock. */
   now?: number
 }
-export interface Outcome { id: string; outcome: 'kept' | 'undone' | 'timed_out' | 'failed'; at: number; by: string; summary: string[]; words: string }
+export interface Outcome { id: string; outcome: 'kept' | 'undone' | 'timed_out' | 'failed' | 'conflict'; at: number; by: string; summary: string[]; words: string }
 /** GET /pending answers the pending change (or null) and the last finished one. */
 export interface PendingAnswer { pending: Pending | null; last: Outcome | null }
 
@@ -340,11 +344,15 @@ export const flowId = (f: FlowView | string): string => (typeof f === 'string' ?
 export const flowText = (f: FlowView | string): string => (typeof f === 'string' ? f : f.words)
 
 /** Whether Apply may be pressed: no hard problem, every soft problem ticked, the phrase typed when it is asked for. */
-export function canApply(p: Preview | null, overrides: string[], phrase: string): { ok: boolean; why: string } {
+/** The override that lets a change go ahead when the undo that waits on the node itself could not be set up. */
+export const NO_UNDO_TIMER = 'no-undo-timer'
+
+export function canApply(p: Preview | null, overrides: string[], phrase: string, noUndo?: { needed: boolean; on: boolean }): { ok: boolean; why: string } {
   if (!p) return { ok: false, why: 'Check the changes first.' }
   if (p.check.hard.length) return { ok: false, why: 'A problem that cannot be overridden is listed above. Change the rules until it is gone.' }
   const missing = p.check.soft.filter(f => !overrides.includes(f.id))
   if (missing.length) return { ok: false, why: 'Tick "I understand, apply anyway" on each warning, or change the rules.' }
+  if (noUndo?.needed && !noUndo.on) return { ok: false, why: 'The undo on the node could not be set up. Tick the box below to go ahead without it, or fix the login for the node.' }
   if (p.needsPhrase && phrase.trim() !== (p.phrase ?? 'turn on the firewall')) return { ok: false, why: `Type exactly: ${p.phrase ?? 'turn on the firewall'}` }
   return { ok: true, why: '' }
 }
@@ -363,6 +371,10 @@ export const fallbackArmed = (p: Pending) => (typeof p.fallback === 'object' && 
 export const fallbackWhy = (p: Pending) => (typeof p.fallback === 'object' && p.fallback ? p.fallback.why : undefined) ?? p.fallbackWhy
 
 export function errorWords(status: number | undefined, code: string | undefined, error: string | undefined): string {
+  if (code === 'no_undo_timer') return error ?? 'The undo that waits on the node itself could not be set up, so nothing was changed. Tick the box to apply without it.'
+  if (code === 'cluster_unreadable') return error ?? 'HyperProx could not read the nodes of the cluster, so it cannot check the change. Nothing was changed.'
+  if (code === 'apply_conflict' || code === 'conflict') return error ?? 'Someone else changed the firewall, so HyperProx did not undo anything. Look at the rules.'
+  if (code === 'expired') return error ?? 'The time ran out and the change is being undone. It cannot be kept now.'
   if (status === 409 && code === 'changed') return 'The firewall changed since you checked. Nothing was applied. Check again to see the new state.'
   if (status === 409 && code === 'busy') return error ?? 'Another firewall change is in progress or waiting for Keep or Undo. Finish that one first.'
   if (status === 409) return 'The firewall is for the home cluster for now. Open the page on that cluster.'

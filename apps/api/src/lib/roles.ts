@@ -289,9 +289,9 @@ const BACKUPS_ADMIN_READ = /^\/api\/backups\/(files|runs(\/[^/]+)?|download\/[0-
 const BACKUPS_OPERATOR_READ = /^\/api\/backups\/(overview|restore\/options|storages\/[^/]+\/contents)$/
 const BACKUPS_RECONFIRM = /^\/api\/backups\/(jobs(\/(?!preview$)[^/]+(\/(enable|disable|run))?)?|backup-now|contents\/(notes|protect|delete)|restore\/(new|over)|files\/download)$/
 // The firewall (routes/firewall.ts, lib/firewall): reading rules and what they say about guests is operator; what is waiting to be
-// kept or undone is viewer (the default for a read). Checking a change is admin and not confirmed (it writes nothing); applying,
+// kept or undone is operator too (it names who changed what). Checking a change is admin and not confirmed (it writes nothing); applying,
 // keeping and undoing are admin and re-confirmed.
-const FIREWALL_OPERATOR_READ = /^\/api\/firewall\/(overview|level)$/
+const FIREWALL_OPERATOR_READ = /^\/api\/firewall\/(overview|level|pending)$/
 const FIREWALL_RECONFIRM = /^\/api\/firewall\/(apply|pending\/[A-Za-z0-9]{1,64}\/(keep|undo))$/
 const PBS_BACKUPS_OPERATOR_READ = /^\/api\/plugins\/pbs\/(backup-status|instances\/[^/]+\/backups(\/restore\/options)?)$/
 // Nextcloud (routes/nextcloud.ts). The instance list and a reading are viewer (trimmed by the route below admin). The

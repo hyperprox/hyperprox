@@ -24,7 +24,8 @@ export async function readState(pve: Pve, level: Level): Promise<ScopeState> {
   const scope: Scope = l.kind === 'cluster' ? 'cluster' : l.kind === 'node' ? `node:${l.node}` : `guest:${(l as any).vmid}`
   const get = <T>(p: string) => pve.fetchStrict<T>(p, 'GET', undefined, 15_000)
   const [opts, rules] = await Promise.all([get<any>(`${base}/options`), get<any[]>(`${base}/rules`)])
-  const state: Omit<ScopeState, 'digest'> = { scope, options: normOptions(l, opts), rules: arr(rules).map(normRule).sort((a, b) => a.pos - b.pos).map((r, i) => ({ ...r, pos: i })), aliases: [], ipsets: [], groups: [] }
+  const pveDigest = typeof opts?.digest === 'string' && opts.digest ? opts.digest : undefined
+  const state: Omit<ScopeState, 'digest'> = { scope, ...(pveDigest ? { pveDigest } : {}), options: normOptions(l, opts), rules: arr(rules).map(normRule).sort((a, b) => a.pos - b.pos).map((r, i) => ({ ...r, pos: i })), aliases: [], ipsets: [], groups: [] }
   if (l.kind === 'cluster' || l.kind === 'guest') {
     const [aliases, sets] = await Promise.all([get<any[]>(`${base}/aliases`), get<any[]>(`${base}/ipset`)])
     state.aliases = arr(aliases).map(a => ({ name: String(a.name), cidr: String(a.cidr), ...(a.comment ? { comment: String(a.comment) } : {}) }))
@@ -150,6 +151,26 @@ export function restoreCalls(level: Level, cur: ScopeState, want: ScopeState): C
   return out
 }
 
-export async function runCalls(pve: Pve, calls: Call[]): Promise<void> {
-  for (const c of calls) await pve.fetchStrict(c.path, c.method, c.body || undefined, 20_000)
+/** Where a level's file digest is read: every file answers it on its options (security groups live in the datacenter file). */
+export const digestPath = (level: Level): string => { const l = scopeLevel(level); return l.kind === 'cluster' || l.kind === 'group' ? '/cluster/firewall/options' : `${basePath(l)}/options` }
+/** A refusal from Proxmox because the file was changed by someone else since it was read. */
+export const isDigestConflict = (e: unknown): boolean => /digest|detected modified configuration|changed by other/i.test(String((e as any)?.message ?? e ?? ''))
+
+/**
+ * Makes the calls in order. EVERY write carries Proxmox's `digest` of the file, so Proxmox itself refuses it if anyone changed
+ * the file since: the first call uses `firstDigest` (read together with the state that was checked), every later call re-reads
+ * the digest because each write changes it. `onWrite` is told after each call that went through.
+ */
+export async function runCalls(pve: Pve, calls: Call[], level: Level, firstDigest?: string, onWrite?: () => void): Promise<void> {
+  let digest = firstDigest
+  for (const c of calls) {
+    if (digest === undefined) { const o = await pve.fetchStrict<any>(digestPath(level), 'GET', undefined, 15_000); digest = typeof o?.digest === 'string' ? o.digest : undefined }
+    const d = digest === undefined ? '' : `digest=${encodeURIComponent(digest)}`
+    // Proxmox reads a DELETE's parameters from the query string, a POST's and PUT's from the form body.
+    const path = c.method === 'DELETE' && d ? `${c.path}${c.path.includes('?') ? '&' : '?'}${d}` : c.path
+    const body = c.method === 'DELETE' ? '' : [c.body, d].filter(Boolean).join('&')
+    await pve.fetchStrict(path, c.method, body || undefined, 20_000)
+    onWrite?.()
+    digest = undefined
+  }
 }

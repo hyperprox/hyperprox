@@ -58,7 +58,7 @@ export interface ConfirmNames {
   /** A Tunarr channel's number and name from the last reading, for the Live TV confirmation. */
   tunarrChannel?: (id: unknown) => string | null
   /** What a checked firewall change does, from the plan the apply uses (never from the body): where, one line per step, the countdown, and whether it turns the datacenter firewall on. */
-  firewallPlan?: (previewId: unknown) => { where: string; lines: string[]; minutes: number; enable: boolean } | null
+  firewallPlan?: (previewId: unknown, overrides?: unknown) => { where: string; lines: string[]; minutes: number; enable: boolean; overrides?: string[] } | null
 }
 const names: ConfirmNames = {}
 export function setConfirmNames(n: ConfirmNames): void { Object.assign(names, n) }
@@ -373,10 +373,14 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/backups\/restore\/over$/, (_m, _p, b) => `Restore the backup of guest ${volGuest(b?.volid)} from ${volWhen(b?.volid)} OVER the existing guest ${volGuest(b?.volid)}? The guest is stopped and its current disks are replaced by the backup. ${b?.safety === 'none' ? 'Nothing of the current state is kept.' : b?.safety === 'snapshot' ? 'A snapshot of the current state is kept first.' : 'A backup of the current state is made first.'}`],
   // The firewall (routes/firewall.ts): the sentence comes from the checked plan the server holds, never from the request body.
   ['POST', /^\/api\/firewall\/apply$/, (_m, _p, b) => {
-    const n = names.firewallPlan?.(b?.previewId) ?? null
+    const n = names.firewallPlan?.(b?.previewId, b?.overrides) ?? null
     const lines = n ? n.lines.map(l => str(l, 200)).filter(Boolean).join('; ') : ''
-    return n ? `Apply to ${str(n.where, 80)}: ${lines}? ${n.enable ? 'This turns the datacenter firewall on. ' : ''}It is undone on its own in ${Math.max(1, Math.round(Number(n.minutes) || 3))} minutes unless you press Keep.`
-      : 'Apply the firewall change you checked? It is undone on its own in 3 minutes unless you press Keep.'
+    // Every override being used is said out loud: a ticked box is a decision to go ahead against a warning.
+    const ids = Array.isArray(b?.overrides) ? b.overrides.filter((x: unknown) => typeof x === 'string').slice(0, 10).map((x: string) => str(x.replace(/[^A-Za-z0-9_-]/g, ''), 40)) : []
+    const ov = n ? (n.overrides ?? []).map(x => str(x, 200)) : ids.map((x: string) => `override ${x}`)
+    const overs = ov.length ? ` You are overriding: ${ov.join('; ')}.` : ''
+    return n ? `Apply to ${str(n.where, 80)}: ${lines}? ${n.enable ? 'This turns the datacenter firewall on. ' : ''}It is undone on its own in ${Math.max(1, Math.round(Number(n.minutes) || 3))} minutes unless you press Keep.${overs}`
+      : `Apply the firewall change you checked? It is undone on its own in 3 minutes unless you press Keep.${overs}`
   }],
   ['POST', /^\/api\/firewall\/pending\/[^/]+\/keep$/, () => 'Keep the firewall change? The automatic undo is cancelled.'],
   ['POST', /^\/api\/firewall\/pending\/[^/]+\/undo$/, () => 'Undo the firewall change now? The rules go back to how they were before it.'],

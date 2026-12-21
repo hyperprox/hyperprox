@@ -44,12 +44,14 @@ export function CheckView({ preview, overrides, setOverrides, phrase, setPhrase 
   )
 }
 
-export function Tray({ tray, name, canChange, preview, overrides, setOverrides, phrase, setPhrase, busy, error, onRemove, onClear, onCheck, onApply }: {
+export function Tray({ tray, name, canChange, preview, overrides, setOverrides, phrase, setPhrase, busy, error, noUndo, onRemove, onClear, onCheck, onApply }: {
   tray: Op[]; name: (vmid: number) => string | undefined; canChange: boolean; preview: Preview | null; overrides: string[]; setOverrides: (o: string[]) => void
+  /** Set after the server refused because the undo on the node could not be set up: the box that lets the change go ahead without it. */
+  noUndo?: { needed: boolean; on: boolean; set: (v: boolean) => void }
   phrase: string; setPhrase: (p: string) => void; busy: boolean; error: string; onRemove: (i: number) => void; onClear: () => void; onCheck: () => void; onApply: () => void
 }) {
   if (!tray.length) return <Small>Nothing staged. Changes you make here wait in this tray; nothing reaches Proxmox until you check and apply them.</Small>
-  const can = canApply(preview, overrides, phrase)
+  const can = canApply(preview, overrides, phrase, noUndo)
   return (
     <div className="flex flex-col gap-2">
       <Small>{tray.length} change{tray.length === 1 ? '' : 's'} for {scopeWords(opScope(tray[0]))}. Not applied yet.</Small>
@@ -64,6 +66,13 @@ export function Tray({ tray, name, canChange, preview, overrides, setOverrides, 
       {tray.length > 1 && <Small>Positions count after the changes above them. If you remove one, check again.</Small>}
       <ErrorLine error={error} />
       {preview && <CheckView preview={preview} overrides={overrides} setOverrides={setOverrides} phrase={phrase} setPhrase={setPhrase} />}
+      {preview && noUndo?.needed && (
+        <Card tone="warn">
+          <b style={{ color: 'var(--warn-2)' }}>The undo on the node itself could not be set up.</b>
+          <Small>HyperProx still undoes the change by itself after 3 minutes. But if HyperProx stops while the change is waiting, nothing puts the old rules back, and a wrong rule stays until someone fixes it by hand.</Small>
+          <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--warn-2)' }}><input type="checkbox" className="mt-1" checked={noUndo.on} onChange={e => noUndo.set(e.target.checked)} aria-label="Apply without the undo on the node" /><span><b>I understand, apply without the undo on the node.</b></span></label>
+        </Card>
+      )}
       {canChange ? (
         <>
           <Row>
