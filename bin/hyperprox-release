@@ -73,7 +73,12 @@ ensure_dropin() {
   fi
 }
 
-restart_services() { "$SYSTEMCTL" restart hyperprox-api hyperprox-frontend; }
+# A restart that fails (the API waits for the vault, and gives up after a minute) must not end the script: the health
+# gate that follows is what decides whether to go back, so the caller treats a failed restart as "not up yet".
+restart_services() { "$SYSTEMCTL" restart hyperprox-api hyperprox-frontend || echo "  a service did not restart cleanly; the health check decides" >&2; }
+
+# The API is stopped before its dist is replaced, so a lazy import in the running process can never load new files.
+stop_api() { "$SYSTEMCTL" stop hyperprox-api || true; }
 
 # 200 from every URL within HEALTH_TIMEOUT seconds.
 gate() {
@@ -105,6 +110,7 @@ activate() {
   fi
   [ "$prev" = "$id" ] && { log "release $id is already live"; return 0; }
 
+  stop_api
   swap_api "$id"
   point_current "$id"
   ensure_dropin
@@ -116,10 +122,15 @@ activate() {
     return 0
   fi
   echo "✗ Release $id did not come up healthy; going back to $prev." >&2
+  # The libraries (node_modules, the Prisma client) are the live ones and are not kept per release.
+  if [ -f "$R/$prev/deps" ] && [ -f "$R/$id/deps" ] && [ "$(cat "$R/$prev/deps")" != "$(cat "$R/$id/deps")" ]; then
+    echo "! $id changed the dependencies; they are not rolled back, so $prev runs on the newer ones. If it does not start, deploy $prev's code again." >&2
+  fi
+  stop_api
   swap_api "$prev"
   point_current "$prev"
   restart_services
-  if gate; then echo "↩ Rolled back to $prev; it is serving again. The new build stays in $R/$id. A database migration, if there was one, is not undone." >&2
+  if gate; then echo "↩ Rolled back to $prev; it is serving again. The new build stays in $R/$id. A database migration, if there was one, is not undone, and neither are changed dependencies." >&2
   else echo "✗ The rollback to $prev did not come up either. Check: journalctl -u hyperprox-api -u hyperprox-frontend" >&2; fi
   exit 1
 }
