@@ -18,7 +18,7 @@ import { useState } from 'react'
 import { apiJson } from '@/lib/api'
 import { CANCELLED_CODE } from '@/lib/confirm-bus'
 import { styles as s } from '@/components/visual/kit'
-import { TrustPanel, type Certificate } from './MeshConnections'
+import { TrustPanel, type Certificate } from './MeshTrust'
 
 export interface MeshServerView { vmid: number; name: string; node: string; /** A connection already follows this guest. */ known?: boolean }
 export interface MeshGroupView { id: string; name: string }

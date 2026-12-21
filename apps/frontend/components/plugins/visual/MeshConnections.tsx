@@ -17,6 +17,9 @@ import { CANCELLED_CODE } from '@/lib/confirm-bus'
 import { Pill, styles as s } from '@/components/visual/kit'
 import { MeshGroupsChecklist } from '@/components/plugins/MeshGroupsChecklist'
 import { MeshAutoConnect } from './MeshAutoConnect'
+import { CertificateBox, TrustPanel, type Certificate } from './MeshTrust'
+
+export { CertificateBox, TrustPanel, type Certificate }
 
 export interface ConnectionStatus { ok: boolean; problem?: { id: string; message: string } }
 export interface ConnectionRow {
@@ -24,7 +27,6 @@ export interface ConnectionRow {
   url: string; user: string; hasLogin: boolean; fingerprint: string | null; insecureTLS: boolean
   status: ConnectionStatus | null
 }
-export interface Certificate { url: string; fingerprint: string; subject: string; issuer: string; validFrom: string; validTo: string; altNames: string[] }
 
 export type FixId = 'retest' | 'address' | 'login' | 'trust'
 export interface Fix { id: FixId; label: string }
@@ -44,18 +46,6 @@ export function fixesFor(c: ConnectionRow): Fix[] {
 const field = { background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 6, padding: '6px 8px', fontSize: 13, minWidth: 0, width: '100%' } as const
 const lab = { display: 'block', fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-dim)', margin: '10px 0 4px' } as const
 const card = { border: '1px solid var(--border-strong)', borderRadius: 10, padding: '12px 14px', background: 'var(--ground)' } as const
-
-export function CertificateBox({ cert }: { cert: Certificate }) {
-  return (
-    <dl data-testid="mesh-certificate" style={{ margin: '8px 0 0', display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '2px 10px', fontSize: 12.5 }}>
-      <dt style={{ color: 'var(--text-dim)' }}>Fingerprint</dt><dd style={{ margin: 0, fontFamily: 'var(--font-mono, monospace)', overflowWrap: 'anywhere' }}>{cert.fingerprint}</dd>
-      <dt style={{ color: 'var(--text-dim)' }}>Issued to</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{cert.subject}</dd>
-      <dt style={{ color: 'var(--text-dim)' }}>Issued by</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{cert.issuer}</dd>
-      <dt style={{ color: 'var(--text-dim)' }}>Valid</dt><dd style={{ margin: 0 }}>{cert.validFrom} to {cert.validTo}</dd>
-      {cert.altNames.length > 0 && <><dt style={{ color: 'var(--text-dim)' }}>Names</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{cert.altNames.join(', ')}</dd></>}
-    </dl>
-  )
-}
 
 export function ConnectionCard({ c, busy, onFix, onEdit, onRemove, children }: {
   c: ConnectionRow; busy: boolean; onFix: (id: FixId) => void; onEdit: () => void; onRemove: () => void; children?: ReactNode
@@ -88,26 +78,6 @@ export function ConnectionCard({ c, busy, onFix, onEdit, onRemove, children }: {
       </div>
       {children}
     </section>
-  )
-}
-
-/** Shows the certificate a server presents and pins it on a confirmed click; used from a card and from the add form. */
-export function TrustPanel({ url, busy, cert, error, onRead, onTrust, trustLabel }: {
-  url: string; busy: boolean; cert: Certificate | null; error: string | null
-  onRead: () => void; onTrust: () => void; trustLabel: string
-}) {
-  return (
-    <div data-testid="mesh-trust" style={{ marginTop: 10 }}>
-      <button type="button" className={s.btn} disabled={busy || !url} onClick={onRead}>{busy ? 'Reading the certificate...' : cert ? 'Read it again' : 'Show its certificate'}</button>
-      {error && <p role="alert" style={{ margin: '6px 0 0', color: 'var(--crit-soft)', fontSize: 13 }}>{error}</p>}
-      {cert && (
-        <>
-          <CertificateBox cert={cert} />
-          <p style={{ margin: '8px 0 6px', fontSize: 12.5, color: 'var(--text-muted)' }}>Compare this fingerprint with the one MeshCentral shows for its own certificate. HyperProx will accept only this certificate and refuse any other.</p>
-          {trustLabel && <button type="button" className={`${s.btn} ${s.btnPri ?? ''}`} disabled={busy} onClick={onTrust}>{trustLabel}</button>}
-        </>
-      )}
-    </div>
   )
 }
 
