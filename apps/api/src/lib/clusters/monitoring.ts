@@ -24,7 +24,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { hardware } from '../hardware'
 import { execOnNode, nodeCredential } from '../node-exec'
-import { clusterRow, setMonitoring } from './registry'
+import { ClusterRefusal, clusterRow, setMonitoring } from './registry'
 import type { NodeMonitoring } from './store'
 import { runInCluster, currentRemote } from './context'
 import { remoteNodeLabel } from './overview'
@@ -135,7 +135,7 @@ export function productionMonitoringDeps(): MonitoringDeps {
       // nodeCredential follows the cluster context: this cluster's login, never a home one.
       const node = Object.entries(currentRow().nodeAddresses).find(([, a]) => a === host)?.[0]
       const cred = node ? await nodeCredential(node) : null
-      if (!cred) throw new Error('No saved login for that node.')
+      if (!cred) throw new ClusterRefusal('No saved login for that node.')
       const r = await execOnNode({ host, cred, command: 'bash -s', input: script, requirePin: true, timeoutMs: 10 * 60_000 })
       return { code: r.code, output: r.output }
     },
@@ -160,7 +160,7 @@ export function productionMonitoringDeps(): MonitoringDeps {
 
 function currentRow() {
   const r = currentRemote()
-  if (!r) throw new Error('Monitoring installs run for a remote cluster only.')
+  if (!r) throw new ClusterRefusal('Monitoring installs run for a remote cluster only.')
   return r
 }
 
@@ -450,7 +450,7 @@ export interface Question { id: 'server-metrics' | 'amd-gpu' | 'intel-gpu' | 'pr
 export async function scanMonitoring(clusterId: string, deps: MonitoringDeps = productionMonitoringDeps()) {
   return runInCluster(clusterId, async () => {
     const row = clusterRow(clusterId)
-    if (!row || row.kind !== 'remote') throw new Error('Monitoring here is for a remote server.')
+    if (!row || row.kind !== 'remote') throw new ClusterRefusal('Monitoring here is for a remote server.')
     const nodes = await deps.nodes()
     const facts: NodeFacts[] = []
     for (const node of nodes) {

@@ -25,6 +25,7 @@ import { FakeBroker } from './fakes/fake-broker'
 import { signIn } from './fakes/app'
 import { liveNodeShell } from '../src/lib/guest-config/pve-adapter'
 import { runInCluster } from '../src/lib/clusters/context'
+import { ClusterRefusal } from '../src/lib/clusters/registry'
 import { saveRemoteNodeLogin, remoteNodeLogins, clusterRow } from '../src/lib/clusters/registry'
 import { requestContext } from '../src/lib/auth'
 import { needsReconfirm } from '../src/lib/roles'
@@ -182,6 +183,13 @@ test('R-042: a node whose saved login could not be removed is reported, not coun
   assert.deepEqual(r.json().loginsCleared, [], 'nothing was cleared')
   assert.deepEqual(r.json().loginsFailed, ['pve'])
   assert.ok(!/10\.9\.8\.7/.test(r.body), r.body)
+})
+
+test('R-005: a message HyperProx wrote for the user still reaches the admin', { skip: !haveOpenssl && 'openssl not installed' }, async () => {
+  const store = await addRemote()
+  store.upsert = async () => { throw new ClusterRefusal('No saved login for that node.') }
+  const r = await call('PATCH', `/api/clusters/${REMOTE}`, { name: 'Renamed once more' })
+  assert.equal(r.json().error, 'No saved login for that node.')
 })
 
 test('R-005: an unexpected failure on a cluster route does not send its own text', { skip: !haveOpenssl && 'openssl not installed' }, async () => {
