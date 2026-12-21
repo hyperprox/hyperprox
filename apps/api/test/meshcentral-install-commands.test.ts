@@ -104,6 +104,14 @@ test('install-commands: hours default to a day, are bounded, and never 0 (never-
   assert.ok(requests.every(x => x.cmd.expire !== 0))
 })
 
+test('install-commands: MeshCentral\'s real cookie (@ and $ for + and /, = padding, as 1.3.2 sends it) makes the invite', async () => {
+  const cookie = 'NLvfh7Kh914LNN$S3SkTmFIC4Xk@ojyvSuhLGnKqU8aecrhIIxHaRw7UKWiccCu5@bIw=='
+  const { f } = await app(admin, { answer: cmd => ({ action: cmd.action, meshid: GA, url: `https://10.20.0.41:443/agentinvite?c=${cookie}`, expire: 5, cookie }) })
+  const d = (await get(f, `?groupId=${encodeURIComponent(GA)}&hours=5`)).json().data
+  assert.equal(d.invite.url, `https://mesh-a.example.com/agentinvite?c=${encodeURIComponent(cookie)}`)
+  assert.equal(d.fallback, null)
+})
+
 test('install-commands: when MeshCentral will not make an invite, the group\'s download addresses instead, and it says so', async () => {
   for (const answer of [
     () => ({ action: 'createInviteLink', result: 'Not allowed' }),

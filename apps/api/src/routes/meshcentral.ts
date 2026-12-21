@@ -247,6 +247,8 @@ export const GROUP_REFUSAL = 'HyperProx may not open machines in this device gro
 
 /** Install links last from one hour to one week; a day unless asked. */
 export const LINK_HOURS = { min: 1, max: 168, default: 24 }
+/** createInviteLink's cookie: MeshCentral's base64 with + and / swapped for @ and $, ending in = padding (seen on 1.3.2). */
+const INVITE_COOKIE = /^[A-Za-z0-9@$_.~-]{16,2048}={0,2}$/
 
 /** The fleet as the page gets it: each device with its own and its group's "ask first / notice" setting. */
 function withPrivacyView(f: Fleet, allowed?: Set<string>) {
@@ -692,7 +694,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       try { answer = await d.request(c, { action: 'createInviteLink', meshid: groupId, expire: h, flags: 2 }) }
       catch (err) { return reply.status(502).send({ success: false, code: 'mesh_unreachable', error: err instanceof MeshCommandError ? err.message : 'MeshCentral did not answer as expected.' }) }
       const no = refusal(answer)
-      const cookie = typeof answer.cookie === 'string' && /^[A-Za-z0-9@$_.~-]{16,2048}$/.test(answer.cookie) ? answer.cookie : null
+      const cookie = typeof answer.cookie === 'string' && INVITE_COOKIE.test(answer.cookie) ? answer.cookie : null
       if (no || !cookie) return reply.status(502).send({ success: false, code: 'mesh_refused', error: `MeshCentral did not make an install link${no ? ` (${no})` : ''}.` })
       // Built on the address the owner saved, not the one MeshCentral would name (it may name its internal port).
       const url = `${installBase(c.url)}/agentinvite?c=${encodeURIComponent(cookie)}`
@@ -739,7 +741,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       try {
         const answer = await d.request(c, { action: 'createInviteLink', meshid: group.id, expire: h, flags: 2 })
         const no = refusal(answer)
-        const cookie = typeof answer.cookie === 'string' && /^[A-Za-z0-9@$_.~-]{16,2048}$/.test(answer.cookie) ? answer.cookie : null
+        const cookie = typeof answer.cookie === 'string' && INVITE_COOKIE.test(answer.cookie) ? answer.cookie : null
         if (no) reason = `MeshCentral refused to make an invite link (${no}). HyperProx's login needs "Edit device group" or "Manage devices" on this group.`
         else if (!cookie) reason = 'This MeshCentral did not make an invite link.'
         else invite = { url: `${base}/agentinvite?c=${encodeURIComponent(cookie)}`, hours: h, expires: d.now() + h * 3600_000 }
@@ -1035,7 +1037,8 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       const before = Number(u.passchange) || 0
       const event = await ctl.send(
         { action: 'changeuserpass', userid: u._id, pass, removeMultiFactor, ...(mustChange ? { resetNextLogin: true } : {}) },
-        { quiet: true, timeoutMs: 6_000, match: x => x?.action === 'event' && x.event?.action === 'accountchange' && String(x.event?.userid ?? '').toLowerCase() === String(u._id).toLowerCase() },
+        // event.userid is whoever made the change (HyperProx's login); the changed user is event.account._id (MeshCentral 1.3.2).
+        { quiet: true, timeoutMs: 6_000, match: x => x?.action === 'event' && x.event?.action === 'accountchange' && String(x.event?.account?._id ?? '').toLowerCase() === String(u._id).toLowerCase() },
       )
       if (event?.action === 'changeuserpass') { const no = refusal(event); if (no) throw new ManageFail(409, 'mesh_refused', `MeshCentral refused (${no}).`) }
       const after = await findUser(ctl, u._id)

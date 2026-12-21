@@ -23,7 +23,7 @@ const viewer = { sid: 'S3', email: 'v@example.test', role: 'viewer' }
 const ADMIN_PASS = 'CATALOGUE-ADMIN-PASS'
 
 /** A small MeshCentral: its users and groups, answering the control channel's commands the way the server does. */
-function fakeMesh(o: { siteadmin?: number; silent?: boolean; passchange?: boolean; refuse?: string; unreachable?: boolean } = {}) {
+function fakeMesh(o: { siteadmin?: number; silent?: boolean; passchange?: boolean; refuse?: string; unreachable?: boolean; event?: boolean } = {}) {
   const users: Record<string, any> = {
     'user//hyperprox': { _id: 'user//hyperprox', name: 'hyperprox', siteadmin: o.siteadmin ?? SITE_FULL, ...(o.passchange === false ? {} : { passchange: 100 }) },
     'user//admin': { _id: 'user//admin', name: 'admin', siteadmin: SITE_FULL, ...(o.passchange === false ? {} : { passchange: 100 }) },
@@ -63,8 +63,14 @@ function fakeMesh(o: { siteadmin?: number; silent?: boolean; passchange?: boolea
             assert.equal(typeof cmd.removeMultiFactor, 'boolean')
             const u = users[cmd.userid]
             if (cmd.removeMultiFactor) for (const k of ['otpsecret', 'otphkeys', 'otpkeys', 'otpekey', 'otpduo', 'otpdev']) delete u[k]
-            if (cmd.pass && o.passchange !== false) u.passchange = Math.floor(Date.now() / 1000)
             assert.equal(opts?.quiet, true, 'changeuserpass is sent quiet')
+            if (o.event) {
+              // As MeshCentral 1.3.2 words it: userid is who made the change, account is the changed user. passchange is in
+              // seconds, so a change in the same second as the account was made does not move it.
+              const ev = { action: 'event', event: { action: 'accountchange', msgid: 75, userid: `user//${c.user}`, account: { _id: cmd.userid, name: u.name } } }
+              return opts?.match?.(ev) ? ev : null
+            }
+            if (cmd.pass && o.passchange !== false) u.passchange = Math.floor(Date.now() / 1000)
             return null
           }
         }
@@ -369,6 +375,13 @@ test('password reset on a server that keeps no passchange: no error counts as su
   assert.equal(r.statusCode, 200, r.body)
   assert.equal(r.json().data.verified, false)
   assert.match(r.json().data.note, /does not confirm a password change/)
+})
+
+test('password reset: MeshCentral\'s accountchange event names the changed user in account._id (userid is the actor) and confirms it', async () => {
+  const { f } = await app(admin, { mesh: fakeMesh({ event: true }) })
+  const r = await post(f, '/manage/users/password', { userId: 'user//dana' })
+  assert.equal(r.statusCode, 200)
+  assert.equal(r.json().data.verified, true)
 })
 
 test('password reset MeshCentral silently ignored (passchange unchanged) is a failure, not a timeout', async () => {
