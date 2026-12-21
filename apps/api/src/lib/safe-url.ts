@@ -52,6 +52,10 @@ export async function checkServiceUrl(raw: unknown, resolve: (host: string) => P
   const c = checkHttpUrl(raw)
   if (!c.ok) return c
   const host = c.url.hostname.toLowerCase().replace(/\.$/, '')
+  // The managed local AI (the installer's Ollama beside HyperProx) listens on loopback port 11434: that one port is allowed.
+  const bare = host.replace(/^\[|\]$/g, '')
+  const loopback = host === 'localhost' || host.endsWith('.localhost') || blockedAddress(bare) === 'loopback'
+  if (loopback && c.url.port === '11434') return c
   const refuse = (why: string): UrlCheck => ({ ok: false, reason: `That address points at ${why}. Use the address of the Ollama server on your network.` })
   if (BLOCKED_NAMES.has(host) || host.endsWith('.localhost')) return refuse('this machine')
   const literal = blockedAddress(host)

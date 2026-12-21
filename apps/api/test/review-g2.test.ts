@@ -74,8 +74,12 @@ test('model select: no body is a 400, not a 500; a failing audit stores nothing'
 // ── R-013: Ollama connect ────────────────────────────────────────────────────────────────────────────────────────
 test('checkServiceUrl: loopback, link-local, metadata and non-http are refused; a LAN address and a LAN name pass', async () => {
   const none = async () => [] as string[]
-  for (const u of ['http://127.0.0.1:11434', 'http://localhost:11434', 'http://[::1]:11434', 'http://0.0.0.0', 'http://169.254.169.254/latest', 'http://metadata.google.internal', 'ftp://10.0.0.5', 'file:///etc/passwd', 'http://user:pw@10.0.0.5', 'nonsense'])
+  for (const u of ['http://127.0.0.1:9', 'http://localhost:80', 'http://[::1]:9', 'http://0.0.0.0', 'http://169.254.169.254/latest', 'http://metadata.google.internal', 'ftp://10.0.0.5', 'file:///etc/passwd', 'http://user:pw@10.0.0.5', 'nonsense'])
     assert.equal((await checkServiceUrl(u, none)).ok, false, u)
+  for (const u of ['http://127.0.0.1:11434', 'http://localhost:11434', 'http://[::1]:11434'])
+    assert.equal((await checkServiceUrl(u, none)).ok, true, `${u}: the managed local Ollama port`)
+  for (const u of ['http://127.0.0.1:8080', 'http://localhost:22', 'http://127.0.0.1', 'http://169.254.169.254:11434'])
+    assert.equal((await checkServiceUrl(u, none)).ok, false, `${u}: any other loopback port stays refused`)
   assert.equal((await checkServiceUrl('http://evil.example.com', async () => ['127.0.0.1'])).ok, false, 'a name that resolves to loopback')
   for (const u of ['http://10.0.0.5:11434', 'http://172.16.4.2:11434', 'http://10.0.0.20:11434', 'https://ollama.lan:11434'])
     assert.equal((await checkServiceUrl(u, async () => ['10.0.0.20'])).ok, true, u)
