@@ -93,3 +93,26 @@ test('the flag is up while idle is confirmed, down while waiting, and always gon
   assert.notEqual(failing.status, 0)
   assert.equal(fs.existsSync(flag), false)
 })
+
+// R-149/R-153/R-154: nothing live changes before the build; the live install cannot fail on the network part-way;
+// pnpm is the pinned version, installed once.
+test('the live vault container and live dependencies change only after the build and the second idle check', () => {
+  const build = at(/npx next build/)
+  const hold = lines.findIndex(l => /^wait_until_idle hold\b/.test(l.trim()))
+  const vault = at(/docker compose up -d --no-deps vault/)
+  assert.ok(vault > build && vault > hold, 'the vault is recreated after the build and the idle check')
+})
+
+test('the live dependency install downloads first and then installs offline', () => {
+  const fetchAt = at(/^\s*pnpm fetch\b/)
+  const live = lines.findIndex((l, i) => i > fetchAt && /pnpm install --frozen-lockfile --offline/.test(l))
+  assert.ok(live > fetchAt, 'pnpm fetch, then an offline install that has nothing left to download')
+  assert.ok(fetchAt > at(/Updating the live dependencies/))
+})
+
+test('pnpm is installed once, at the version package.json pins', () => {
+  const installs = lines.filter(l => !l.trim().startsWith('#') && /npm install -g "?pnpm/.test(l))
+  assert.ok(installs.some(l => /pnpm@\$PNPM_WANT/.test(l)), 'the pinned version')
+  assert.equal(installs.filter(l => /pnpm@10['"\s>]/.test(l)).length, 1, 'only the fallback names a bare pnpm@10')
+  assert.equal(lines.filter(l => /need pnpm 10/.test(l)).length, 1, 'the duplicate block is gone')
+})
