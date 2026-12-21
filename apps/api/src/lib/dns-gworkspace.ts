@@ -10,7 +10,7 @@
 //      host are listed as "will be replaced" and nothing is written until the person says so (replaceMx).
 //    - SPF: never a second SPF record. An existing one gets include:_spf.google.com merged in, keeping its other
 //      mechanisms and its ~all / -all. Two SPF records already (a broken zone) are left for a person to sort out.
-//    - The verification TXT, the DKIM TXT at <selector>._domainkey (split into 255-character strings at GoDaddy) and,
+//    - The verification TXT, the DKIM TXT at <selector>._domainkey (sent whole; the provider splits it) and,
 //      only when asked and only when the domain has none, a DMARC record at _dmarc.
 //    - Every value is built here from checked parts. Nothing the browser sends becomes a record type or a record
 //      name: the codes are checked against Google's formats, the selector is one DNS label.
@@ -43,8 +43,6 @@ export const SPF_INCLUDE = 'include:_spf.google.com'
 export const DEFAULT_SELECTOR = 'google'
 /** A new record's TTL (one hour): short enough that a mistake does not linger. */
 export const NEW_TTL = 3600
-/** One TXT string is at most 255 characters on the wire; GoDaddy wants longer values given as several. */
-export const TXT_CHUNK = 255
 
 export class GwsRefusal extends Error {
   constructor(public status: number, public code: string, message: string, public extra?: Record<string, unknown>) { super(message) }
@@ -151,26 +149,18 @@ export function spfLookups(spf: string): number {
  * THE ONE PLACE a TXT value becomes what a provider is sent. Every TXT write (SPF, verification, DKIM, DMARC) and
  * the Check's comparison at the provider go through it and its inverse below, so the format can be changed here alone.
  *
- * UNCONFIRMED at GoDaddy: values over 255 characters are sent as several quoted 255-character strings. GoDaddy's API
- * documentation does not say how it treats a long TXT value; this needs one live check (a test record on a domain
- * the owner chooses, then a resolver lookup) before it is relied on. The Check panel compares raw values, so a wrong
- * format shows as Wrong there instead of passing quietly. Cloudflare splits long values itself.
+ * Both providers take a long value whole and split it into 255-character strings themselves. Checked live at GoDaddy
+ * (2026-12-21, a 400-character test record): sent as one string it is served as two strings that join back exactly;
+ * sent pre-split as "a" "b", GoDaddy kept the quotes as text and the record resolved with literal quotes in it, which
+ * breaks DKIM. So nothing is quoted or split here.
  */
-export function txtForProvider(provider: DnsProviderId, value: string): string {
-  if (provider !== 'godaddy' || value.length <= TXT_CHUNK) return value
-  const out: string[] = []
-  for (let i = 0; i < value.length; i += TXT_CHUNK) out.push(`"${value.slice(i, i + TXT_CHUNK)}"`)
-  return out.join(' ')
+export function txtForProvider(_provider: DnsProviderId, value: string): string {
+  return value
 }
 
-/**
- * The exact inverse of txtForProvider: a value in precisely the form it writes is turned back; anything else is
- * returned raw. This is not general quote-stripping: a value quoted any other way stays as it is.
- */
-export function txtFromProvider(provider: DnsProviderId, raw: string): string {
-  if (provider !== 'godaddy' || !raw.startsWith('"') || !raw.endsWith('"')) return raw
-  const joined = raw.slice(1, -1).split('" "').join('')
-  return txtForProvider(provider, joined) === raw ? joined : raw
+/** The inverse of txtForProvider. A value someone stored with literal quotes stays as it is, so the Check shows it as Wrong. */
+export function txtFromProvider(_provider: DnsProviderId, raw: string): string {
+  return raw
 }
 
 const host = (h: string) => String(h ?? '').trim().toLowerCase().replace(/\.$/, '')
@@ -300,9 +290,7 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
     } else {
       for (const r of cur) changes.push({ action: 'remove', type: 'TXT', name, value: txtJoin(r.data), why: 'An older key under the same selector, replaced by the one from Google Admin.' })
       changes.push({ action: 'add', type: 'TXT', name, value: input.dkim.value,
-        why: wire(input.dkim.value) !== input.dkim.value
-          ? `DKIM: signs outgoing mail. The key is longer than ${TXT_CHUNK} characters, so it is saved as ${Math.ceil(input.dkim.value.length / TXT_CHUNK)} strings.`
-          : 'DKIM: signs outgoing mail so other servers can trust it.' })
+        why: 'DKIM: signs outgoing mail so other servers can trust it.' })
       writes.push({ type: 'TXT', name, records: [{ data: wire(input.dkim.value), ttl: NEW_TTL }] })
     }
   }

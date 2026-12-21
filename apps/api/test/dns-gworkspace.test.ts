@@ -27,7 +27,7 @@ import { signIn } from './fakes/app'
 
 const DOMAIN = 'example.com'
 const VERIFY = 'google-site-verification=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde'
-// A 2048-bit RSA public key is 392 base64 characters: the whole value is over 255, so GoDaddy needs it split.
+// A 2048-bit RSA public key is 392 base64 characters: the whole value is over 255, so it goes out as two DNS strings.
 const KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'q'.repeat(340) + 'IDAQAB'
 const DKIM = `v=DKIM1; k=rsa; p=${KEY}`
 
@@ -148,17 +148,17 @@ test('MX: Google hosts mixed with another host still count as another host', () 
 
 // ── DKIM ──────────────────────────────────────────────────────────────────────
 
-test('DKIM: a long key is split into 255-character strings at GoDaddy, one string at Cloudflare; both read back the same', async () => {
-  const split = txtForProvider('godaddy', DKIM)
-  assert.match(split, /^"[^"]{255}" "[^"]{1,255}"$/)
-  assert.equal(txtJoin(split), DKIM)
+test('DKIM: a long key is sent whole to GoDaddy and Cloudflare, never pre-split with quotes (each provider splits it)', async () => {
+  // Live at GoDaddy, a value sent as "a" "b" was served with the quotes as text; sent whole, it joined back exactly.
+  assert.ok(DKIM.length > 255)
+  assert.equal(txtForProvider('godaddy', DKIM), DKIM)
   assert.equal(txtForProvider('cloudflare', DKIM), DKIM)
-  assert.equal(txtForProvider('godaddy', 'v=DKIM1; k=rsa; p=short'), 'v=DKIM1; k=rsa; p=short', 'short values are left whole')
 
   const z = fakeGoDaddy([A])
   await run({ router: z.router, store: new MemoryWizardStore() }, DOMAIN, input({ dkim: { value: DKIM } }), { replaceMx: false, by: 'a' })
   const rec = z.zone().find(r => r.type === 'TXT' && r.name === 'google._domainkey')!
-  assert.equal(rec.data, split)
+  assert.equal(rec.data, DKIM)
+  assert.ok(!rec.data.includes('"'), 'no quote characters reach GoDaddy')
 
   const cf = new FakeCloudflare()
   cf.addZone(DOMAIN)
@@ -308,21 +308,22 @@ test('Undo refuses, changing nothing, when someone changed a record setup wrote'
   assert.ok(await store.get('dns-gworkspace:example.com'), 'the snapshot is kept')
 })
 
-test('long TXT format lives in one function pair; its inverse only undoes exactly what it wrote', () => {
-  const w = txtForProvider('godaddy', DKIM)
-  assert.equal(txtFromProvider('godaddy', w), DKIM)
-  assert.equal(txtFromProvider('godaddy', '"short quoted"'), '"short quoted"', 'other quoting is left raw')
-  assert.equal(txtFromProvider('godaddy', `"${DKIM.slice(0, 100)}" "${DKIM.slice(100)}"`), `"${DKIM.slice(0, 100)}" "${DKIM.slice(100)}"`, 'a split at another place is left raw')
-  assert.equal(txtFromProvider('cloudflare', w), w)
+test('long TXT format lives in one function pair; a value stored with literal quotes reads back raw (Check shows Wrong)', () => {
+  assert.equal(txtFromProvider('godaddy', txtForProvider('godaddy', DKIM)), DKIM)
+  const quoted = `"${DKIM.slice(0, 255)}" "${DKIM.slice(255)}"`
+  assert.equal(txtFromProvider('godaddy', quoted), quoted, 'the old pre-split form is not mistaken for the key')
+  assert.equal(txtFromProvider('cloudflare', DKIM), DKIM)
 })
 
 test('Check compares raw values: a resolver answering with literal quotes is Wrong, not OK', async () => {
   const z = fakeGoDaddy([A])
   const store = new MemoryWizardStore()
   await run({ router: z.router, store }, DOMAIN, input({ dkim: { value: DKIM } }), { replaceMx: false, by: 'a' })
-  // If GoDaddy stored the quotes as part of the text, resolvers would answer with them: that must read as Wrong.
+  // A value sent pre-split as "a" "b" is stored by GoDaddy with the quotes as text (seen live), and resolvers answer
+  // with them joined in: that must read as Wrong.
+  const quoted = `"${DKIM.slice(0, 255)}" "${DKIM.slice(255)}"`
   const lookup: Lookup = async (server, type, fqdn) =>
-    type === 'TXT' && fqdn === `google._domainkey.${DOMAIN}` ? [server === '1.1.1.1' ? DKIM : txtForProvider('godaddy', DKIM)] : []
+    type === 'TXT' && fqdn === `google._domainkey.${DOMAIN}` ? [server === '1.1.1.1' ? DKIM : quoted] : []
   const c = await checkSetup(z.router, DOMAIN, { lookup, store })
   const dkim = c.rows.find(r => r.key === 'dkim')!
   assert.equal(dkim.state, 'ok', 'at the provider: exactly what was written')
@@ -370,7 +371,7 @@ test('each set is read again right before its write; a set changed mid-run stops
   assert.ok(z.zone().some(r => r.data === 'sneaky=1'))
 })
 
-test('SPF: over 10 lookups is warned about; a merged SPF over 255 characters goes through the same split', async () => {
+test('SPF: over 10 lookups is warned about; a merged SPF over 255 characters is written whole', async () => {
   const many = 'v=spf1 ' + Array.from({ length: 10 }, (_, i) => `include:s${i}.example.net`).join(' ') + ' -all'
   assert.equal(spfLookups(many), 10)
   assert.equal(spfLookups('v=spf1 a mx ip4:192.0.2.0/24 exists:%{i}.example.net redirect=_spf.example.net'), 4)
@@ -380,8 +381,7 @@ test('SPF: over 10 lookups is warned about; a merged SPF over 255 characters goe
   assert.ok(mergeSpf(long).length > 255)
   const q = buildPlan(DOMAIN, 'godaddy', [{ type: 'TXT', name: '@', data: long, ttl: 600 }], input())
   const spf = q.writes.find(w => w.name === '@' && w.type === 'TXT')!.records.find(r => txtJoin(r.data).startsWith('v=spf1'))!
-  assert.equal(spf.data, txtForProvider('godaddy', mergeSpf(long)))
-  assert.notEqual(spf.data, mergeSpf(long), 'split, not written as one long string')
+  assert.equal(spf.data, mergeSpf(long), 'one string; GoDaddy splits it on the wire')
 })
 
 test('the apex TXT set is read by name, not from the whole-zone list', async () => {
