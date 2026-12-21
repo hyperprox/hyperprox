@@ -81,6 +81,17 @@ test('a locked HyperProx says so and does nothing', async () => {
   assert.match(r.json().error, /HyperProx is locked — sign in/)
 })
 
+test('an unexpected failure never sends its own text to the browser (R-003)', async () => {
+  const s = makeService()
+  s.pve.get = async () => { throw new Error('ssh root@10.9.8.7 failed: cat /var/lib/pve-secret/x: permission denied') }
+  const a = Fastify()
+  a.register(buildGuestConfigRoutes(() => ({ service: s.service, whoami: () => OWNER, isAdmin: () => true })))
+  const r = await a.inject({ method: 'GET', url: '/guests/node-a/lxc/901' })
+  assert.equal(r.statusCode, 500)
+  assert.ok(!/10\.9\.8\.7|pve-secret|permission denied/.test(r.body), r.body)
+  assert.ok(r.json().error)
+})
+
 test('the VPN slot: the stub says not available for every guest; a source that throws reads as unknown, never blank', async () => {
   const g = [{ node: 'node-a', type: 'lxc' as const, vmid: 901, name: 'web' }]
   assert.equal((await vpnStatuses(g, notAvailableVpn)).get('lxc/901')!.state, 'not-available')
