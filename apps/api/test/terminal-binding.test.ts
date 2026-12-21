@@ -587,3 +587,37 @@ test('a host address must be an IP address or a host name: anything that could s
   for (const a of ['192.0.2.7', '2001:db8::1', 'box-1.example.com', 'localhost']) assert.ok(isHostAddress(a), a)
   for (const a of [evil, 'a b', 'host/path', 'u@host', '-lead.example', 'x'.repeat(64) + '.example', '', '[2001:db8::1]']) assert.ok(!isHostAddress(a), a)
 })
+
+test('a local Terminal shell is audited at start and end; credential and manual-host changes leave a row without the secret', async () => {
+  const owner = await signIn(app, 'owner@example.com', 'owner master password')
+  await asOwner(async () => { await saveCredential('ssh-box', BOX_LOGIN); await setCredential('deck', 'hostkey', `127.0.0.1:${sshPort}`, hostFp, false) })
+  auditRows.length = 0
+  const { ws, frames, closed } = openWs('/ws/terminal/term?id=ssh-box&startup=0', owner.cookie)
+  for (let i = 0; i < 40 && !frames.some(f => f.t === 'status' && f.state === 'ready'); i++) await new Promise(r => setTimeout(r, 100))
+  ws.close(); await closed
+  for (let i = 0; i < 20 && !auditRows.some(a => a.action === 'deck.session.end'); i++) await new Promise(r => setTimeout(r, 50))
+  const start = auditRows.find(a => a.action === 'deck.session.start')!
+  assert.ok(start, JSON.stringify(auditRows)); assert.equal(start.details?.by, 'owner@example.com'); assert.equal(start.details?.host, '127.0.0.1')
+  assert.ok(auditRows.find(a => a.action === 'deck.session.end'), 'the end is audited too')
+  assert.doesNotMatch(JSON.stringify(auditRows), new RegExp(PW))
+
+  auditRows.length = 0
+  const put = await app.inject({ method: 'PUT', url: '/api/terminal/credentials/ssh-box', headers: { cookie: owner.cookie }, payload: { username: 'admin', password: 'new-secret-pw' } })
+  assert.equal(put.statusCode, 200, put.body)
+  const del = await app.inject({ method: 'DELETE', url: '/api/terminal/credentials/ssh-box', headers: { cookie: owner.cookie } })
+  assert.equal(del.statusCode, 200, del.body)
+  const add = await app.inject({ method: 'POST', url: '/api/terminal/manual-hosts', headers: { cookie: owner.cookie }, payload: { name: 'x', address: '192.0.2.77' } })
+  assert.equal(add.statusCode, 200, add.body)
+  for (const a of ['deck.credential.save', 'deck.credential.remove', 'deck.manual_host.add']) assert.ok(auditRows.some(r => r.action === a), `${a}: ${JSON.stringify(auditRows)}`)
+  assert.doesNotMatch(JSON.stringify(auditRows), /new-secret-pw/)
+})
+
+test('DELETE /manual-hosts/:id refuses a node login, the shared login and a guest id, and removes nothing', async () => {
+  const owner = await signIn(app, 'owner@example.com', 'owner master password')
+  await asOwner(async () => { await saveCredential('node-a', NODE_LOGIN); await saveCredential('_shared', { username: 'guest', password: 'shared-pw', port: 22 }) })
+  for (const id of ['node-a', '_shared', 'lxc-101']) {
+    const r = await app.inject({ method: 'DELETE', url: `/api/terminal/manual-hosts/${id}`, headers: { cookie: owner.cookie } })
+    assert.equal(r.statusCode, 400, `${id}: ${r.body}`)
+  }
+  await asOwner(async () => { assert.ok(await getCredential('deck', 'ssh', 'node-a'), 'node login kept'); assert.ok(await getCredential('deck', 'ssh', '_shared'), 'shared login kept') })
+})

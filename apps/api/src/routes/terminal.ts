@@ -227,6 +227,8 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       try {
+        // Ids and facts only, never the secret.
+        await auditOrThrow('deck.credential.save', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null), username: cred.username, port: cred.port, kind: privateKey ? 'key' : 'password', alsoShared: !!alsoShared })
         await saveCredential(req.params.id, cred)
         if (address) await saveHostAddress(req.params.id, String(address).trim())
         if (alsoShared) await saveCredential(SHARED_CREDENTIAL_ID, cred)
@@ -245,6 +247,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
     const refused = terminalIdProblem(req.params.id)
     if (refused) return reply.status(isNodeLoginId(req.params.id) ? 403 : 400).send({ success: false, error: refused })
     try {
+      await auditOrThrow('deck.credential.remove', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null) })
       await removeCredential(req.params.id)
       forgetLoginChecks()
       closeAllSftp()
@@ -267,6 +270,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
       if (!isHostAddress(address)) return reply.status(400).send({ success: false, error: 'The address must be an IPv4 or IPv6 address or a host name' })
 
       try {
+        await auditOrThrow('deck.manual_host.add', 'host:manual', { ...auditBy(req.session ? actorOf(req) : null), name, address, port })
         const host = await saveManualHost({ name, address, port })
         fastify.log.info({ id: host.id, address }, '[terminal] manual host added')
         return { success: true, data: host }
@@ -277,7 +281,10 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
   )
 
   fastify.delete<{ Params: { id: string } }>('/manual-hosts/:id', async (req, reply) => {
+    // Only a manual host's own id: never a node login, the shared login or another host's saved login.
+    if (terminalIdKind(req.params.id) !== 'manual') return reply.status(400).send({ success: false, error: 'That is not a manual host.' })
     try {
+      await auditOrThrow('deck.manual_host.remove', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null) })
       await removeManualHost(req.params.id)
       await removeCredential(req.params.id)
       closeAllSftp()
@@ -320,6 +327,7 @@ export const terminalRoutes: FastifyPluginAsync = async (fastify) => {
         'command -v tmux >/dev/null 2>&1 && echo TMUX_OK || { echo TMUX_MISSING; exit 91; }'
 
       try {
+        await auditOrThrow('deck.enable_persistence', `host:${req.params.id}`, { ...auditBy(req.session ? actorOf(req) : null) })
         const { code, output } = await runCommand({ host, port, cred, command })
 
         if (output.includes('ALREADY')) {
