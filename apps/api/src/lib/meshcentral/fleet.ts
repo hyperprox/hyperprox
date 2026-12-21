@@ -85,7 +85,11 @@ function knownCaps(id: string, raw: unknown, now: number): number | null {
   return caps
 }
 
-export interface FleetGroup { id: string; name: string; total: number; online: number; consent: number }
+export interface FleetGroup {
+  id: string; name: string; total: number; online: number; consent: number
+  /** MeshCentral's creatorid of the group (user/<domain>/<name>), when it says: which groups HyperProx may open by default. */
+  creator: string | null
+}
 export interface Fleet { at: number; groups: FleetGroup[]; devices: FleetDevice[] }
 
 const NODE_ID = /^node\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
@@ -110,9 +114,10 @@ const clean = (v: unknown, max = 120) => typeof v === 'string' ? v.replace(/[\u0
 export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): Fleet {
   const groupName = new Map<string, string>()
   const groupConsent = new Map<string, number>()
+  const groupCreator = new Map<string, string | null>()
   if (Array.isArray(meshes)) for (const m of meshes) {
     const id = norm((m as any)?._id)
-    if (MESH_ID.test(id)) { groupName.set(id, clean((m as any).name) || 'Unnamed group'); groupConsent.set(id, flags((m as any).consent)) }
+    if (MESH_ID.test(id)) { groupName.set(id, clean((m as any).name) || 'Unnamed group'); groupConsent.set(id, flags((m as any).consent)); groupCreator.set(id, clean((m as any).creatorid, 200) || null) }
   }
   const devices: FleetDevice[] = []
   if (nodes && typeof nodes === 'object') for (const [meshId, list] of Object.entries(nodes as Record<string, unknown>)) {
@@ -138,9 +143,9 @@ export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): F
   }
   devices.sort((a, b) => a.group.localeCompare(b.group) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
   const byGroup = new Map<string, FleetGroup>()
-  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0, consent: groupConsent.get(id) ?? 0 })
+  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0, consent: groupConsent.get(id) ?? 0, creator: groupCreator.get(id) ?? null })
   for (const d of devices) {
-    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0, consent: 0 }
+    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0, consent: 0, creator: null }
     g.total++; if (d.online) g.online++
     byGroup.set(d.groupId, g)
   }

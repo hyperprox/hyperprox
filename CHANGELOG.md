@@ -27,7 +27,7 @@ know or do before they install. Newest entry at the top.
   - Technical: `agent.caps` bit 1 decides (`capabilitiesOf` in `lib/meshcentral/fleet.ts`; the last real answer is kept a day while an agent's core restarts); containers and VMs with `vga: none`/`serial0-3` have no console desktop (`lib/pve-console/display.ts`, `GET /api/console/display`, cached 10 min); `POST /desktop/open` refuses with `no_desktop`.
 ### New
 - **Each machine on the MeshCentral page has Open desktop, Open terminal and Files buttons.** Open desktop shows its screen inside HyperProx; Open terminal opens its terminal in the Deck when it is one of your guests or hosts, otherwise MeshCentral's terminal; Files opens MeshCentral's file browser when the machine supports it.
-  - Technical: operator only; `POST /api/plugins/meshcentral/devices/link` (`view: terminal|files`, audited as `meshcentral.terminal.link` / `meshcentral.files.link`, address only, never the login); Deck deep link `/terminal?desktop=<node id>`.
+  - Technical: operator only; `POST /api/plugins/meshcentral/devices/link` (`view: terminal|files`, audited as `meshcentral.terminal.link` / `meshcentral.files.link`, address only, never the login); Deck deep link `/terminal?desktop=<node id>`, confirmed in the page before a session opens. Desktop, terminal and files open only machines in allowed device groups (new `desktop_groups` setting; empty means the groups HyperProx's own account created). `GET /api/console/display` is operator only and checks the guest exclusion list first.
 
 ## Unreleased — Deck terminal: copy, paste and scrolling work
 ### Fixed

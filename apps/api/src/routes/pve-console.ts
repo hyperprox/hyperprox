@@ -5,7 +5,7 @@
 //                                   audited; returns a one-time session id the Deck attaches to within 30 s.
 //    POST /api/console/:id/mode     operator: { mode: 'control' | 'view' }; audited.
 //    POST /api/console/:id/close    ends the session.
-//    GET  /api/console/display?target=  signed in: whether the guest has a screen (a container or a VM with vga none
+//    GET  /api/console/display?target=  operator, never an API token; excluded guests refused first: whether the guest has a screen (a container or a VM with vga none
 //                                   or serial has none), read from its config and kept for 10 minutes.
 //    GET  /ws/console/connect?id=   the console. Text frames are HyperProx's status messages; binary frames are VNC.
 //
@@ -81,17 +81,27 @@ export function buildConsoleRoutes(over: Partial<ConsoleRouteDeps> = {}): Fastif
     const displays = new Map<string, { at: number; v: GuestDisplay }>()
     fastify.get<{ Querystring: { target?: string } }>('/display', async (req, reply) => {
       const r = req as any
-      if (!r.session && !r.apiToken) return reply.status(401).send({ success: false, code: 'unauthorised', error: 'Sign in first.' })
+      const refused = operatorOnly(r)
+      if (refused) return reply.status(403).send(refused)
       const t = guestTarget(req.query?.target)
       if (!t) return reply.status(400).send({ success: false, code: 'bad_target', error: 'That is not a Proxmox container or VM.' })
       const key = String(req.query.target)
+      // The same "leave this guest alone" rule as the console, checked before anything is read from the guest.
+      let ids: string[]
+      try { ids = await d.exclusions() }
+      catch { return reply.status(503).send({ success: false, code: 'exclusions_unknown', error: 'Remote access\'s exclusion list could not be read, so HyperProx reads nothing about this guest until it can.' }) }
+      let g: { name: string; running: boolean; tags?: unknown }
+      try { g = await d.guest(t) }
+      catch (e) { return reply.status(e instanceof ConsoleError && e.kind === 'not-found' ? 404 : 502).send({ success: false, code: 'no_guest', error: e instanceof ConsoleError ? e.message : 'HyperProx could not read that cluster.' }) }
+      const why = guestExcluded({ id: key, kind: t.kind, vmid: t.vmid, tags: g.tags }, { excludedMachines: ids })
+      if (why) return reply.status(409).send({ success: false, code: 'excluded', error: new GuestExcludedRefusal(g.name, why).message })
       const now = d.now()
       let hit = displays.get(key)
       if (!hit || now - hit.at > DISPLAY_TTL_MS) {
         let vga: string | null = null
         if (t.kind === 'qemu') {
           try { vga = await d.vga(t) }
-          catch (e) { return reply.status(e instanceof ConsoleError && e.kind === 'not-found' ? 404 : 502).send({ success: false, code: 'no_guest', error: e instanceof ConsoleError ? e.message : 'HyperProx could not read that cluster.' }) }
+          catch { return reply.status(502).send({ success: false, code: 'no_guest', error: 'HyperProx could not read that guest\'s display setting.' }) }
         }
         hit = { at: now, v: guestDisplay(t.kind, vga) }
         if (displays.size > 2000) displays.clear()

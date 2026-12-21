@@ -11,7 +11,7 @@ import { styles as s } from '@/components/visual/kit'
 
 export interface MeshActionDevice {
   id: string; name: string; online: boolean
-  desktop?: 'yes' | 'no' | 'unknown'; terminal?: boolean; files?: boolean
+  desktop?: 'yes' | 'no' | 'unknown'; terminal?: boolean; files?: boolean; openable?: boolean
 }
 
 const ROLE = 'Needs the operator role'
@@ -25,7 +25,7 @@ export function MeshDeviceActions({ d, hostId, operator }: {
   const [err, setErr] = useState<string | null>(null)
   const noDesktop = d.desktop === 'no'
   const link = (view: 'terminal' | 'files') => { setErr(null); openMeshLink(d.id, view).catch((e: any) => setErr(e?.message ?? 'That did not open.')) }
-  const off = !d.online ? `${d.name} is offline` : null
+  const off = d.openable === false ? 'Not in a device group HyperProx may open' : !d.online ? `${d.name} is offline` : null
   const btn = (label: string, why: string | null, act: (() => void) | string, title: string) => {
     const blocked = !operator ? ROLE : why
     if (blocked) return <button type="button" className={s.btn} disabled aria-disabled="true" title={blocked}>{label}</button>

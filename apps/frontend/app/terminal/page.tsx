@@ -533,6 +533,7 @@ export default function TerminalPage() {
 
   // ?desktop=<MeshCentral node id> — how the MeshCentral page's Open desktop lands here.
   const [pendingDesktop, setPendingDesktop] = useState<string | null>(null)
+  const [confirmDesktop, setConfirmDesktop] = useState<MeshDevice | null>(null)
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get('desktop')
     if (id) { setPendingDesktop(id); window.history.replaceState({}, '', '/terminal') }
@@ -542,7 +543,8 @@ export default function TerminalPage() {
     const d = meshDevices.find(x => x.id === pendingDesktop)
     setPendingDesktop(null)
     if (!d) return setNotice('MeshCentral does not list that machine for HyperProx’s login.')
-    setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } })
+    // A link can come from anywhere: the person confirms here before any session opens.
+    setConfirmDesktop(d)
   }, [pendingDesktop, meshDevices])
 
   useEffect(() => {
@@ -1327,6 +1329,21 @@ export default function TerminalPage() {
       </section>
 
       {/* ---- File panel: what hpx open shows, beside the terminal ------------- */}
+      {confirmDesktop && (
+        <div role="dialog" aria-modal="true" aria-label="Open this desktop?" className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.45)' }}>
+          <div className="w-full max-w-md rounded border p-4 text-[13px]" style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }}>
+            <p className="mb-3">Open the desktop of <b style={{ color: 'var(--text)' }}>{confirmDesktop.name}</b>? It opens view-only; taking control is a separate step. This is recorded in the audit log.</p>
+            <div className="flex justify-end gap-2">
+              <button className="rounded border px-3 py-1" style={{ borderColor: 'var(--border-strong)' }} onClick={() => setConfirmDesktop(null)}>Cancel</button>
+              <button className="rounded border px-3 py-1" style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} onClick={() => {
+                const d = confirmDesktop
+                setConfirmDesktop(null)
+                guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
+              }}>Open desktop</button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
       {!phone && desktop && (
         <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} onTerminal={terminalFor} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}

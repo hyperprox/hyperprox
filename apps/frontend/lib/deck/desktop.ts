@@ -19,6 +19,8 @@ export interface MeshDevice {
   /** The agent can open MeshCentral's terminal / file browser. */
   terminal?: boolean
   files?: boolean
+  /** False when the machine's device group is not one HyperProx may open (desktop, terminal, files). */
+  openable?: boolean
 }
 
 export interface DesktopHost { id: string; name: string; macs?: string[] }

@@ -149,6 +149,8 @@ export interface MeshVisual {
     macs?: string[]; hostname?: string | null
     /** From the agent's capabilities: 'no' for a headless server or a container. */
     desktop?: 'yes' | 'no' | 'unknown'; terminal?: boolean; files?: boolean
+    /** False when its device group is not one HyperProx may open. */
+    openable?: boolean
   }>
 }
 

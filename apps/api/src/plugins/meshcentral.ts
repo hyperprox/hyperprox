@@ -519,6 +519,8 @@ export const meshcentralPlugin: Plugin = {
         hint: 'The password MeshCentral shows once when the token is created. It is kept in the vault and never shown again.' },
       { key: 'insecure_tls', label: 'Accept a self-signed certificate on the public URL', type: 'toggle', required: false,
         hint: 'Turn on only if MeshCentral uses a certificate your browser does not trust.' },
+      { key: 'desktop_groups', label: 'Device groups HyperProx may open', type: 'text', required: false,
+        hint: 'MeshCentral group ids (mesh//...), comma separated. Empty: only the groups HyperProx\'s own account created. Desktop, terminal and files open only in these groups.' },
     ],
   },
 
