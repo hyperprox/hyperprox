@@ -22,6 +22,7 @@ import {
 import { netOf, simulate, worldWith, type GuestInfo, type NodeInfo, type World } from './simulate'
 import { opCalls, readState, restoreCalls, runCalls, isDigestConflict, StateConflict, type DigestChain } from './pveops'
 import { publish, type NotifyEventInput } from '../notify'
+import { appLog } from '../log-once'
 
 export interface PendingRec {
   id: string; scope: Scope; level: Level; summary: string[]; by: string; at: number; deadline: number
@@ -169,7 +170,7 @@ export class FirewallArea {
   private async audit(actor: Actor | null, d: Record<string, unknown>): Promise<void> {
     try { await this.d.audit('firewall', this.res(), { ...auditBy(actor ? actor.email : 'system'), ...(actor?.token ? { via: `api:${actor.token}` } : {}), ...d }) } catch { /* the audit store being down must not undo a revert */ }
   }
-  private save() { try { this.d.store.save({ pending: this.pending, last: this.last }) } catch (e) { console.error('[firewall] could not save the pending change:', wordsOf(e)) } }
+  private save() { try { this.d.store.save({ pending: this.pending, last: this.last }) } catch (e) { appLog.error(`[firewall] could not save the pending change: ${wordsOf(e)}`) } }
 
   // ── reading the cluster ─────────────────────────────────────────────────────
 

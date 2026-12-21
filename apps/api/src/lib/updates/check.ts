@@ -520,7 +520,7 @@ export class UpdatesChecker {
       gap,
       guarded,
       onMachine: e => {
-        if (e.state === 'doing') this.setItem(e.key, e.key.startsWith('node:') ? { lists: 'doing' } : { lists: 'doing' })
+        if (e.state === 'doing') this.setItem(e.key, { lists: 'doing' })
         else this.setItem(e.key, e.state === 'skipped' && e.reason === 'not running' ? { lists: 'na' } : { lists: 'done', state: 'waiting' })
         if (e.state === 'failed') this.deps.log?.(`[updates] check: apt update on ${e.name} failed: ${shortReason(e.reason ?? '')}`, 'warn')
       },

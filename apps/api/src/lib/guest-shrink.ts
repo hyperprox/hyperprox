@@ -16,6 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { GuestPve } from './guest-config/service'
 import { DiskRefusal, describeDisk, readDisks, type GuestRef } from './guest-disk'
+import { appLog } from './log-once'
 
 const GIB = 1024 ** 3
 export const MARGIN = 1.15
@@ -75,7 +76,7 @@ function persistStrict(): void {
 }
 /** Same, for steps where the job must carry on: the failure is logged and shown on the job. */
 function persist(job?: ShrinkJob): void {
-  try { persistStrict() } catch (e) { console.error('[guest-shrink]', (e as Error).message); if (job) job.warning = (e as Error).message }
+  try { persistStrict() } catch (e) { appLog.error(`[guest-shrink] ${(e as Error).message}`); if (job) job.warning = (e as Error).message }
 }
 function loadJobs(): ShrinkJob[] {
   const dir = dataDir(); if (!dir) return []

@@ -14,6 +14,7 @@ import { HOME_ID } from '../clusters/registry'
 import { currentClusterId, runInCluster } from '../clusters/context'
 import { nodeAddressInContext } from '../clusters/nodes'
 import { FirewallArea, type FirewallDeps, type FwStore } from './service'
+import { appLog } from '../log-once'
 
 const instances = new Map<string, FirewallArea>()
 
@@ -93,7 +94,7 @@ export async function resumeFirewall(): Promise<void> {
     try {
       if (instances.has(id)) continue
       const a = build(id); instances.set(id, a)
-      void a.resume().catch(e => console.error('[firewall] resume failed:', String((e as Error)?.message ?? e)))
-    } catch (e) { console.error('[firewall] could not resume', id, String((e as Error)?.message ?? e)) }
+      void a.resume().catch(e => appLog.error(`[firewall] resume failed: ${String((e as Error)?.message ?? e)}`))
+    } catch (e) { appLog.error(`[firewall] could not resume ${id} ${String((e as Error)?.message ?? e)}`) }
   }
 }
