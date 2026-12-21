@@ -239,6 +239,10 @@ const DNS_ACT = /^\/api\/plugins\/(pihole|adguard)\/instances\/[^/]+\/actions$/
 // The guests a blocker could be tied to (routes: GET .../guests) map the cluster: admin, though a read.
 const DNS_ADMIN_READ = /^\/api\/plugins\/(pihole|adguard)\/guests$/
 const DNS_RECONFIRM = /^\/api\/plugins\/(pihole|adguard)\/instances(\/[^/]+(\/secure-actions)?)?$/
+// Google Workspace mail on a domain (routes/dns.ts): applying the records and undoing them change where a domain's mail
+// goes, so both are confirmed on the page (the preview is the confirmation; the page marks it IN_PAGE). The preview and
+// the Check are not. Admin (the default for a POST), and every path is refused to API tokens (lib/api-tokens.ts).
+const DNS_GWORKSPACE_CONFIRM = /^\/api\/dns\/domains\/[^/]+\/google-workspace\/(apply|undo)$/
 // ASUS routers (routes/asus.ts). Reads are viewer (trimmed by the route below operator). Every write is admin, the
 // default for a POST/PUT/DELETE: finding a router on the LAN, every change to a router (it stores an admin login)
 // and rebooting one. All but the search and the certificate read are also re-confirmed, which keeps API tokens off
@@ -387,7 +391,7 @@ const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
 // MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops and installing a
 // device group's agent. Operator; each is confirmed in the page and audited, and the routes refuse API tokens
 // themselves. A device's "ask first / show a notice" setting (devices/privacy) is not here: admin, the POST default.
-const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link)$/
+const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|devices\/link|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link)$/
 // Its "Connect automatically" (POST /api/plugins/meshcentral/account/(groups|auto)) is admin: the default for a POST.
 const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
 const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
@@ -742,6 +746,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (HA_CONTROL_RECONFIRM.test(p)) return true
   if (QNAP_RECONFIRM.test(p)) return true
   if (DNS_RECONFIRM.test(p)) return true
+  if (m === 'POST' && DNS_GWORKSPACE_CONFIRM.test(p)) return true
   if (ASUS_RECONFIRM.test(p)) return true
   if (m === 'POST' && (ASUS_DEVICE_NAME.test(p) || ASUS_IDENTIFY_SETTINGS.test(p))) return true
   if (PBS_RECONFIRM.test(p)) return true

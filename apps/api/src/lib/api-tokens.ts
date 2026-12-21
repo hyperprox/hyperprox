@@ -160,6 +160,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   // Local plug-ins are for a signed-in person only, reads included (lib/local-plugins.ts).
   if (p === '/api/local' || p.startsWith('/api/local/')) return true
   if (p === '/ws' || p.startsWith('/ws/')) return true
+  // Google Workspace mail setup on a domain (preview, apply, undo, check): a signed-in admin's act, never a token's.
+  if (/^\/api\/dns\/domains\/[^/]+\/google-workspace(\/|$)/.test(p)) return true
   // Load balancing: moving a guest, running or scheduling a plan, and turning automatic balancing (or its applying) on
   // are a signed-in admin's act, never a token's.
   if (m === 'POST' && (p === '/api/placement/plans' || /^\/api\/placement\/guests\/(lxc|qemu)\/\d+\/move$/.test(p))) return true

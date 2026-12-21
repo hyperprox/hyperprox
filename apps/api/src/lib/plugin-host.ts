@@ -13,6 +13,7 @@
 // =============================================================================
 
 import { getCredential, setCredential, listCredentialKeys } from './credentials'
+import { canonicalIp, classifyAddress } from './notify/ssrf'
 import type { PluginVisual } from './plugin-visual-types'
 import { PluginHttpError, PluginWrongAppError, bareForbidden, permissionFromBody, plainHttpToHttps } from './plugin-test-reason'
 
@@ -29,6 +30,21 @@ export interface PluginSetting {
   section?: string
   /** An address that must be http or https and carry no login in it (a saved value is checked on save). */
   webAddress?: boolean
+  /** Plain http:// only to a private or LAN address (a private IP, localhost, a one-word name, .local/.lan/.home.arpa/.internal). */
+  lanHttpOnly?: boolean
+}
+
+const LAN_NAME = /^(localhost|[a-z0-9-]+|.+\.(local|lan|home\.arpa|internal))$/i
+
+/** True for https, or for http to a private or LAN address. A login sent over plain http to a public host is refused. */
+export function httpOnLanOnly(v: string): boolean {
+  let u: URL
+  try { u = new URL(v.trim()) } catch { return true } // webAddress reports a bad address
+  if (u.protocol !== 'http:') return true
+  const host = u.hostname.replace(/^\[|\]$/g, '')
+  const ip = canonicalIp(host)
+  if (ip) return classifyAddress(ip) === 'private' || classifyAddress(ip) === 'loopback'
+  return LAN_NAME.test(host)
 }
 
 /** Why a saved address is refused, in words, or null. Empty is fine (it clears the setting). */
@@ -134,6 +150,11 @@ export interface PluginManifest {
    * saveSettings either; the core module owns them.
    */
   coreTransport?: boolean
+  /**
+   * Settings that, when turned on (a toggle set to yes), weaken how the plug-in's login is protected in transit: the
+   * same save must enter the login's secret again (settingsChangeProblem), as when its address moves.
+   */
+  reaskOn?: string[]
   /**
    * The permission each API path needs, in the app's own names, so a refusal (HTTP 403) can name what the key lacks
    * when the app does not say. `path` is a prefix; `adminOnly` when the app also wants the key's user to be an admin.
@@ -607,6 +628,16 @@ export function settingsChangeProblem(manifest: PluginManifest, stored: Record<s
       return `${e.label}'s address now points somewhere else, so enter ${labels.join(' and ')} again in the same save.`
     }
   }
+  const on = (v: string | undefined) => /^(1|yes|true|on)$/i.test((v ?? '').trim())
+  for (const key of manifest.reaskOn ?? []) {
+    if (!on(values[key]) || on(stored[key])) continue
+    const missing = authSecrets(manifest.auth).filter(k => manifest.settings.find(x => x.key === k)?.type === 'secret' && !(values[k] ?? '').trim())
+    if (missing.length) {
+      const what = manifest.settings.find(x => x.key === key)?.label ?? key
+      const labels = missing.map(k => manifest.settings.find(x => x.key === k)?.label ?? k)
+      return `Turning on "${what}" needs ${labels.join(' and ')} entered again in the same save.`
+    }
+  }
   return null
 }
 
@@ -624,6 +655,10 @@ export async function saveSettings(
     if (setting.webAddress && typeof v === 'string') {
       const bad = webAddressProblem(setting.label, v)
       if (bad) throw new PluginSettingsError(bad)
+    }
+    if (setting.lanHttpOnly && typeof v === 'string') {
+      const bad = v.split(/[\s,]+/).filter(Boolean).find(x => !httpOnLanOnly(x))
+      if (bad) throw new PluginSettingsError(`${setting.label}: plain http:// is only allowed to a private or LAN address. Use https:// for ${bad}.`)
     }
   }
   const problem = settingsChangeProblem(manifest, await getSettings(manifest.id), values)
