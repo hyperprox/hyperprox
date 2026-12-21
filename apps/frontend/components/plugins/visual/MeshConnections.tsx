@@ -8,6 +8,7 @@
 //  (lib/confirm-bus.ts) and audited by the API; a login is never shown, only whether one is saved. A server with a
 //  self-signed certificate is trusted by pinning that one certificate (shown with its fingerprint first), never by
 //  turning certificate checks off. "Connect automatically" finds MeshCentral in the cluster and adds what the admin picks.
+//  "Manage groups and users" (MeshManage.tsx) opens on a connected server where HyperProx may act as a site administrator.
 // =============================================================================
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
@@ -19,6 +20,7 @@ import { MeshGroupsChecklist } from '@/components/plugins/MeshGroupsChecklist'
 import { MeshAutoConnect } from './MeshAutoConnect'
 import { CertificateBox, TrustPanel, type Certificate } from './MeshTrust'
 import { MeshInstallCommands } from './MeshInstallCommands'
+import { MeshManage } from './MeshManage'
 
 export { CertificateBox, TrustPanel, type Certificate }
 
@@ -153,6 +155,7 @@ export function MeshConnections() {
   const [certErr, setCertErr] = useState<string | null>(null)
   const [certBusy, setCertBusy] = useState(false)
   const [adding, setAdding] = useState<string | null>(null)
+  const [managing, setManaging] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     const r = await apiJson<{ data: { connections: ConnectionRow[] } }>('/api/plugins/meshcentral/connections')
@@ -218,6 +221,12 @@ export function MeshConnections() {
               <div style={{ marginTop: 10 }}>
                 <button type="button" className={s.btn} aria-expanded={adding === c.id} onClick={() => setAdding(adding === c.id ? null : c.id)}>{adding === c.id ? 'Close Add a machine' : '+ Add a machine'}</button>
                 {adding === c.id && <div style={{ marginTop: 10 }}><MeshInstallCommands serverId={c.id} onSetAddress={() => { setAdding(null); setMode({ edit: c.id }) }} /></div>}
+              </div>
+            )}
+            {c.status?.ok && (
+              <div style={{ marginTop: 10 }}>
+                <button type="button" className={s.btn} aria-expanded={managing === c.id} onClick={() => setManaging(managing === c.id ? null : c.id)}>{managing === c.id ? 'Close Manage' : 'Manage groups and users'}</button>
+                {managing === c.id && <div style={{ marginTop: 10 }}><MeshManage serverId={c.id} onEditLogin={() => { setManaging(null); setMode({ edit: c.id }) }} /></div>}
               </div>
             )}
           </ConnectionCard>

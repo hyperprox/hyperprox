@@ -37,6 +37,21 @@
 //                              why. Audited (who, server, group, invite hours). 409 no_address without a saved address.
 //    POST /install-commands/copied  operator, never an API token: { serverId, groupId, kind } — a command was copied; audited.
 //
+//    Group and user management (lib/meshcentral/manage.ts), admin only and never an API token, reads included:
+//    GET  /manage             ?serverId&fresh=1 — `manage: { available, reason, via: 'siteadmin' | 'catalogue-admin', next }`:
+//                              HyperProx's login is a full site administrator there (MeshCentral's userinfo, cached 30 s),
+//                              or the server came from the Catalogue and its administrator login is in the vault.
+//    GET  /manage/overview    ?serverId — device groups (members, rights presets) and users (2FA, protected accounts).
+//                              Confirmed only when it signs in with the Catalogue's administrator login.
+//    POST /manage/groups, /manage/groups/rename, /manage/groups/delete      createmesh / editmesh / deletemesh
+//    POST /manage/users, /manage/users/remove                              adduser (generated password) / deleteuser
+//    POST /manage/users/password, /manage/users/2fa/remove                 changeuserpass (no reply on success: read again)
+//    POST /manage/members, /manage/members/remove                          addmeshuser (preset or raw rights) / removemeshuser
+//                              Every write is confirmed and audited. Each use of the Catalogue's administrator login is
+//                              confirmed and audited (meshcentral.manage.elevated) and the login is never returned. A
+//                              password HyperProx makes goes to the vault before MeshCentral gets it and is returned once.
+//                              HyperProx's own sign-in accounts are not changed from here (409 protected_account).
+//
 //    POST /account/groups     admin, never an API token: where MeshCentral runs, its device groups and whether the
 //                              `hyperprox` account exists, read inside its guest as MeshCentral's own user
 //                              (lib/meshcentral/account.ts). { vmid? }.
@@ -66,7 +81,11 @@ import { auditBy } from '../lib/http/request-actor'
 import { openDesktop, hasInput, sameOrigin, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
 import { desktopSessions, CONTROL_IDLE_MS, type DesktopSessions } from '../lib/meshcentral/desktop-sessions'
 import { trackSocket } from '../lib/session-sockets'
-import { meshRequest, refusal, MeshCommandError } from '../lib/meshcentral/control'
+import { meshRequest, openMeshControl, refusal, MeshCommandError, type MeshControl } from '../lib/meshcentral/control'
+import {
+  FORCE_2FA_LIMIT, RIGHTS_PRESETS, USER_ID, USER_NAME, cleanGroupName, manageInfo, newPassword, rightsFrom, shapeGroups, shapeUsers, twoFactorOf, userIdOf,
+  type ManageInfo,
+} from '../lib/meshcentral/manage'
 import { devicePrivacy, privacyRefusalText, withPrivacy } from '../lib/meshcentral/privacy'
 import { InstallJobs, InstallRefusal, type InstallDeps } from '../lib/meshcentral/install-jobs'
 import { listInstallTargets, resolveInstallMachine, type InstallTarget } from '../lib/meshcentral/install-machines'
@@ -119,6 +138,10 @@ export interface MeshRouteDeps {
   probe:    (host: string, port: number) => Promise<PresentedCertificate>
   /** Whether the MeshCentral plug-in is set up; the remote-desktop routes are absent (404) until it is. */
   installed: () => Promise<boolean>
+  /** One control channel for several commands (group and user management). */
+  control:  (c: FleetConn) => Promise<MeshControl>
+  /** The site administrator login a Catalogue install kept in the vault for that guest, or null. Never returned by a route. */
+  adminLogin: (vmid: number) => Promise<{ user: string; pass: string } | null>
 }
 
 export interface MeshAccountDeps {
@@ -151,6 +174,11 @@ const realDeps = (): MeshRouteDeps => ({
   resolve: resolveInstallMachine,
   account: realAccount(),
   probe: (host, port) => probeCertificate(host, port),
+  control: c => openMeshControl(c),
+  adminLogin: async vmid => {
+    const v = await (await import('../lib/credentials')).getProviderCredentials('apps', `meshcentral-${vmid}`)
+    return v.admin_user && v.admin_password ? { user: v.admin_user, pass: v.admin_password } : null
+  },
   // Set up and at least one complete connection (an address and a login), the Catalogue's or one run elsewhere.
   installed: async () => {
     const p = findPlugin('meshcentral')
@@ -761,6 +789,378 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       return { success: true, data: res.ok ? { ok: true, at: res.fleet.at, devices: res.fleet.devices.length, online: res.fleet.devices.filter(x => x.online).length, groups: res.fleet.groups.length } : { ok: false, at: d.now(), problem: res.problem } }
     })
 
+    // ---- Group and user management (lib/meshcentral/manage.ts): admin only, never an API token, reads included. Writes are
+    // confirmed in the page and audited. A Catalogue server's administrator login (from the vault) is used only after a
+    // confirm, every use is audited as meshcentral.manage.elevated, and it is never returned. ----
+    const MANAGE_TTL_MS = 30_000
+    const manageCache = new Map<string, { at: number; key: string; info: ManageInfo }>()
+    const limits = { force2fa: FORCE_2FA_LIMIT }
+    /** Whether HyperProx may manage this server, from MeshCentral's own userinfo (cached 30 s; `refresh` reads again). */
+    const rightsOf = async (e: ServerEntry, refresh = false): Promise<ManageInfo> => {
+      const key = `${e.settings.login_user ?? ''}|${e.settings.public_url ?? ''}|${e.meta.origin}|${e.meta.vmid ?? ''}`
+      const hit = manageCache.get(e.meta.id)
+      if (!refresh && hit && hit.key === key && d.now() - hit.at <= MANAGE_TTL_MS) return hit.info
+      const c = connection(e.settings)
+      if ('fixes' in c) return { available: false, via: null, reason: c.message, next: { text: `Save ${e.meta.name}'s address and login first (Edit).`, fix: 'login' }, limits }
+      let siteadmin = 0
+      try {
+        const ctl = await d.control(c)
+        try { siteadmin = Number(ctl.user?.siteadmin) || 0 } finally { ctl.close() }
+      } catch (err) {
+        return { available: false, via: null, reason: err instanceof MeshCommandError ? err.message : 'MeshCentral did not answer as expected.', next: { text: 'Check that the server answers, then check again.', fix: 'retest' }, limits }
+      }
+      const vmid = e.meta.origin === 'catalogue' ? e.meta.vmid : undefined
+      const catalogueLogin = vmid && (siteadmin >>> 0) !== 0xFFFFFFFF ? (await d.adminLogin(vmid).catch(() => null))?.user ?? null : null
+      const info = manageInfo({ server: e.meta.name, user: c.user, siteadmin, origin: e.meta.origin, catalogueLogin })
+      manageCache.set(e.meta.id, { at: d.now(), key, info })
+      return info
+    }
+    class ManageFail extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message) } }
+    type Managed = { e: ServerEntry; info: ManageInfo; conn: FleetConn; elevated: boolean; guarded: Set<string> }
+    /** The server to manage and the login to manage it with, or the answer already sent (409 manage_unavailable with the next step). */
+    const manageFor = async (req: any, reply: any): Promise<Managed | null> => {
+      const e = await pick(req, reply)
+      if (!e || e === 'none') return null
+      const info = await rightsOf(e)
+      if (!info.available) { reply.status(409).send({ success: false, code: 'manage_unavailable', error: info.reason, manage: info }); return null }
+      const c = connOf(e, reply)
+      if (!c) return null
+      const guarded = new Set([userIdOf(c.user)])
+      if (info.via === 'siteadmin') return { e, info, conn: c, elevated: false, guarded }
+      const login = e.meta.vmid ? await d.adminLogin(e.meta.vmid).catch(() => null) : null
+      if (!login) {
+        manageCache.delete(e.meta.id)
+        const again = await rightsOf(e, true)
+        reply.status(409).send({ success: false, code: 'manage_unavailable', error: again.reason, manage: again })
+        return null
+      }
+      guarded.add(userIdOf(login.user))
+      return { e, info, conn: { ...c, user: login.user, pass: login.pass }, elevated: true, guarded }
+    }
+    /**
+     * Confirm (every write; a read only when it uses the administrator login), record the administrator login's use, then
+     * run on one control channel. Null when the answer was already sent.
+     */
+    const runManaged = async <T>(req: any, reply: any, m: Managed, a: { action: string; summary: string | null }, fn: (ctl: MeshControl) => Promise<T>): Promise<T | null> => {
+      const elevatedText = `HyperProx signs in to ${m.e.meta.name} as its administrator "${m.conn.user}" (the login the Catalogue kept in the vault) to do this.`
+      const summary = a.summary === null ? (m.elevated ? `Read the users and device groups of ${m.e.meta.name}. ${elevatedText}` : null) : m.elevated ? `${a.summary}. ${elevatedText}` : a.summary
+      if (summary && !(await d.account.confirm(req, reply, summary))) return null
+      if (m.elevated) await d.audit('meshcentral.manage.elevated', { ...auditBy(req.session.email), server: m.e.meta.name, account: m.conn.user, action: a.action })
+      let ctl: MeshControl
+      try { ctl = await d.control(m.conn) } catch (err) {
+        reply.status(502).send({ success: false, code: 'mesh_unreachable', error: err instanceof MeshCommandError ? err.message : 'MeshCentral did not answer as expected.' })
+        return null
+      }
+      try { return await fn(ctl) } catch (err) {
+        if (err instanceof ManageFail) reply.status(err.status).send({ success: false, code: err.code, error: err.message })
+        else reply.status(502).send({ success: false, code: 'mesh_unreachable', error: err instanceof MeshCommandError ? err.message : 'MeshCentral did not answer as expected.' })
+        return null
+      } finally { ctl.close() }
+    }
+    const readList = async (ctl: MeshControl, action: 'users' | 'meshes'): Promise<any[]> => {
+      const m = await ctl.send({ action }, { match: x => x?.action === action && (Array.isArray(x[action]) || x.result !== undefined) })
+      if (!m || !Array.isArray(m[action])) throw new ManageFail(502, 'mesh_refused', `MeshCentral would not list its ${action === 'users' ? 'users' : 'device groups'}${m?.result ? ` (${String(m.result).slice(0, 120)})` : ''}.`)
+      return m[action]
+    }
+    const findUser = async (ctl: MeshControl, id: string) => (await readList(ctl, 'users')).find(u => typeof u?._id === 'string' && u._id.toLowerCase() === id.toLowerCase()) ?? null
+    const findGroup = async (ctl: MeshControl, id: string) => (await readList(ctl, 'meshes')).find(g => g?._id === id && !g.deleted) ?? null
+    /**
+     * A write MeshCentral may answer, or not (some refusals and some successes send nothing). A refusal is 409; no answer
+     * is checked by reading again (`landed`), and only a change that does not show is a failure.
+     */
+    const write = async (ctl: MeshControl, command: Record<string, unknown>, what: string, landed: () => Promise<boolean>, match?: (m: Record<string, any>) => boolean): Promise<{ reply: Record<string, any> | null }> => {
+      const answer = await ctl.send(command, { quiet: true, timeoutMs: 10_000, ...(match ? { match } : {}) })
+      if (answer && answer.action === command.action) {
+        // addmeshuser words its result per user ("Added user x"): its success / failed counts decide, in the route.
+        if (answer.success !== undefined || answer.failed !== undefined) return { reply: answer }
+        const no = refusal(answer)
+        if (no) throw new ManageFail(409, 'mesh_refused', `MeshCentral refused to ${what} (${no}).`)
+        return { reply: answer }
+      }
+      if (!(await landed())) throw new ManageFail(502, 'mesh_unconfirmed', `MeshCentral did not say it would ${what}, and the change does not show. Read again, then try again.`)
+      return { reply: answer }
+    }
+    const done = (m: Managed) => { memos.delete(m.e.meta.id) }
+    const str = (v: unknown) => typeof v === 'string' ? v : ''
+    const badRequest = (reply: any, error: string) => reply.status(400).send({ success: false, code: 'bad_request', error })
+    const refuseGuarded = (reply: any, m: Managed, id: string) => {
+      if (!m.guarded.has(id.toLowerCase())) return false
+      reply.status(409).send({ success: false, code: 'protected_account', error: `HyperProx signs in to ${m.e.meta.name} with that account, so it is not changed from here. Change it in MeshCentral itself.` })
+      return true
+    }
+
+    fastify.get<{ Querystring: { serverId?: unknown; fresh?: unknown } }>('/manage', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const e = await pick(req, reply)
+      if (!e || e === 'none') return reply
+      const manage = await rightsOf(e, req.query?.fresh === '1')
+      return { success: true, data: { server: { id: e.meta.id, name: e.meta.name, origin: e.meta.origin }, manage, presets: RIGHTS_PRESETS } }
+    })
+
+    fastify.get<{ Querystring: { serverId?: unknown } }>('/manage/overview', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      const out = await runManaged(req, reply, m, { action: 'read', summary: null }, async ctl => {
+        const meshes = await readList(ctl, 'meshes'), users = await readList(ctl, 'users')
+        return { groups: shapeGroups(meshes, m.guarded), users: shapeUsers(users, m.guarded) }
+      })
+      if (!out) return reply
+      return { success: true, data: { server: { id: m.e.meta.id, name: m.e.meta.name, origin: m.e.meta.origin }, manage: m.info, presets: RIGHTS_PRESETS, ...out } }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; name?: unknown; desc?: unknown } }>('/manage/groups', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const name = cleanGroupName(req.body?.name)
+      if (!name) return badRequest(reply, 'Give the device group a name (up to 64 characters).')
+      const desc = str(req.body?.desc).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 1024)
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      const out = await runManaged(req, reply, m, { action: 'group.create', summary: `Create the device group "${name}" on ${m.e.meta.name}` }, async ctl => {
+        const { reply: a } = await write(ctl, { action: 'createmesh', meshname: name, meshtype: 2, ...(desc ? { desc } : {}) }, `create the group "${name}"`,
+          async () => (await readList(ctl, 'meshes')).some(g => g?.name === name && !g.deleted))
+        return { id: typeof a?.meshid === 'string' ? a.meshid : null }
+      })
+      if (!out) return reply
+      done(m)
+      await d.audit('meshcentral.manage.group.create', { ...auditBy(r.session.email), server: m.e.meta.name, group: name, elevated: m.elevated })
+      return { success: true, data: { id: out.id, name } }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; groupId?: unknown; name?: unknown } }>('/manage/groups/rename', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const groupId = str(req.body?.groupId), name = cleanGroupName(req.body?.name)
+      if (!MESH_GROUP.test(groupId)) return badRequest(reply, 'Pick a device group.')
+      if (!name) return badRequest(reply, 'Give the device group a name (up to 64 characters).')
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      let old = ''
+      const out = await runManaged(req, reply, m, { action: 'group.rename', summary: `Rename a device group on ${m.e.meta.name} to "${name}"` }, async ctl => {
+        const g = await findGroup(ctl, groupId)
+        if (!g) throw new ManageFail(404, 'no_group', 'MeshCentral does not show that device group. Read again.')
+        old = String(g.name ?? '')
+        await write(ctl, { action: 'editmesh', meshid: groupId, meshname: name }, `rename "${old}"`, async () => (await findGroup(ctl, groupId))?.name === name)
+        return true
+      })
+      if (!out) return reply
+      done(m)
+      await d.audit('meshcentral.manage.group.rename', { ...auditBy(r.session.email), server: m.e.meta.name, group: old, to: name, elevated: m.elevated })
+      return { success: true, data: { id: groupId, name } }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; groupId?: unknown } }>('/manage/groups/delete', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const groupId = str(req.body?.groupId)
+      if (!MESH_GROUP.test(groupId)) return badRequest(reply, 'Pick a device group.')
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      let old = ''
+      const out = await runManaged(req, reply, m, { action: 'group.delete', summary: `Delete a device group on ${m.e.meta.name}, and remove every machine in it from MeshCentral (their agents stop connecting)` }, async ctl => {
+        const g = await findGroup(ctl, groupId)
+        if (!g) throw new ManageFail(404, 'no_group', 'MeshCentral does not show that device group. Read again.')
+        old = String(g.name ?? '')
+        await write(ctl, { action: 'deletemesh', meshid: groupId }, `delete "${old}"`, async () => !(await findGroup(ctl, groupId)))
+        return true
+      })
+      if (!out) return reply
+      done(m)
+      await d.audit('meshcentral.manage.group.delete', { ...auditBy(r.session.email), server: m.e.meta.name, group: old, elevated: m.elevated })
+      return { success: true }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; username?: unknown; email?: unknown } }>('/manage/users', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const username = str(req.body?.username).trim()
+      if (!USER_NAME.test(username)) return badRequest(reply, 'A user name is letters, digits and . _ @ - (up to 64), starting with a letter or digit.')
+      const email = str(req.body?.email).trim()
+      if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return badRequest(reply, 'That email address does not look right. Leave it blank or fix it.')
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      const id = userIdOf(username)
+      const password = newPassword()
+      const out = await runManaged(req, reply, m, { action: 'user.add', summary: `Add the MeshCentral user "${username}" on ${m.e.meta.name} with a password HyperProx makes (kept in the vault, shown to you once)` }, async ctl => {
+        if (await findUser(ctl, id)) throw new ManageFail(409, 'user_exists', `${m.e.meta.name} already has a user "${username}". Reset that user's password instead.`)
+        // Kept before MeshCentral has it: a password that exists only on the server is a lockout.
+        try { await d.store.saveUserPassword(m.e.meta.id, username, password) } catch { throw new ManageFail(503, 'vault', 'HyperProx could not keep the new password in the vault, so it did not add the user. Sign in to unlock the vault and try again.') }
+        await write(ctl, { action: 'adduser', username, pass: password, ...(email ? { email } : {}) }, `add "${username}"`, async () => !!(await findUser(ctl, id)))
+        return true
+      })
+      if (!out) return reply
+      await d.audit('meshcentral.manage.user.add', { ...auditBy(r.session.email), server: m.e.meta.name, user: username, elevated: m.elevated })
+      return { success: true, data: { user: { id, name: username }, password, shownOnce: true } }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; userId?: unknown } }>('/manage/users/remove', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const userId = str(req.body?.userId)
+      if (!USER_ID.test(userId)) return badRequest(reply, 'Pick a user.')
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      if (refuseGuarded(reply, m, userId)) return reply
+      let name = ''
+      const out = await runManaged(req, reply, m, { action: 'user.remove', summary: `Remove the MeshCentral user ${userId.split('/')[2]} from ${m.e.meta.name}: they can no longer sign in there` }, async ctl => {
+        const u = await findUser(ctl, userId)
+        if (!u) throw new ManageFail(404, 'no_user', 'MeshCentral does not list that user. Read again.')
+        name = String(u.name ?? userId.split('/')[2])
+        await write(ctl, { action: 'deleteuser', userid: u._id }, `remove "${name}"`, async () => !(await findUser(ctl, userId)))
+        return true
+      })
+      if (!out) return reply
+      done(m)
+      await d.audit('meshcentral.manage.user.remove', { ...auditBy(r.session.email), server: m.e.meta.name, user: name, elevated: m.elevated })
+      return { success: true }
+    })
+
+    /**
+     * changeuserpass: MeshCentral sends no reply on success (and nothing on most refusals). The accountchange event for the
+     * user ends the wait early; otherwise the user is read again: a newer passchange (password) or no 2FA left (2FA) is
+     * success. A server that keeps no passchange cannot be checked, so a send without an error counts, and says so.
+     */
+    const changePass = async (ctl: MeshControl, u: Record<string, any>, pass: string, removeMultiFactor: boolean, mustChange: boolean): Promise<{ verified: boolean }> => {
+      const since = Math.floor(d.now() / 1000) - 5
+      const before = Number(u.passchange) || 0
+      const event = await ctl.send(
+        { action: 'changeuserpass', userid: u._id, pass, removeMultiFactor, ...(mustChange ? { resetNextLogin: true } : {}) },
+        { quiet: true, timeoutMs: 6_000, match: x => x?.action === 'event' && x.event?.action === 'accountchange' && String(x.event?.userid ?? '').toLowerCase() === String(u._id).toLowerCase() },
+      )
+      if (event?.action === 'changeuserpass') { const no = refusal(event); if (no) throw new ManageFail(409, 'mesh_refused', `MeshCentral refused (${no}).`) }
+      const after = await findUser(ctl, u._id)
+      if (!after) throw new ManageFail(404, 'no_user', 'MeshCentral no longer lists that user. Read again.')
+      if (removeMultiFactor && !pass) {
+        if (twoFactorOf(after)) throw new ManageFail(502, 'mesh_unconfirmed', 'MeshCentral did not remove the two-factor sign-in: it still shows. HyperProx\'s login may lack the right to change this user (MeshCentral refuses without a reply). Read again, then try again.')
+        return { verified: true }
+      }
+      const changed = Number(after.passchange) || 0
+      if (changed && changed > before && changed >= since) return { verified: true }
+      if (event?.action === 'event') return { verified: true }
+      if (!changed && !before) return { verified: false }
+      throw new ManageFail(502, 'mesh_unconfirmed', 'MeshCentral did not take the new password (it sends no reply, and the user\'s password date did not change). The server\'s password rules may refuse it, or the login may lack the right. The password kept in the vault is not in use.')
+    }
+
+    fastify.post<{ Body: { serverId?: unknown; userId?: unknown; mustChange?: unknown } }>('/manage/users/password', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const userId = str(req.body?.userId)
+      if (!USER_ID.test(userId)) return badRequest(reply, 'Pick a user.')
+      const mustChange = req.body?.mustChange === true
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      if (refuseGuarded(reply, m, userId)) return reply
+      const short = userId.split('/')[2]
+      const password = newPassword()
+      const out = await runManaged(req, reply, m, { action: 'user.password', summary: `Give the MeshCentral user ${short} on ${m.e.meta.name} a new password HyperProx makes (kept in the vault, shown to you once)${mustChange ? '; they must change it at their next sign-in' : ''}` }, async ctl => {
+        const u = await findUser(ctl, userId)
+        if (!u) throw new ManageFail(404, 'no_user', 'MeshCentral does not list that user. Read again.')
+        if (!USER_NAME.test(short)) throw new ManageFail(409, 'bad_user', 'HyperProx cannot keep a password for that user name. Reset it in MeshCentral itself.')
+        try { await d.store.saveUserPassword(m.e.meta.id, short, password) } catch { throw new ManageFail(503, 'vault', 'HyperProx could not keep the new password in the vault, so it did not change it. Sign in to unlock the vault and try again.') }
+        return changePass(ctl, u, password, false, mustChange)
+      })
+      if (!out) return reply
+      await d.audit('meshcentral.manage.user.password', { ...auditBy(r.session.email), server: m.e.meta.name, user: short, mustChange, verified: out.verified, elevated: m.elevated })
+      return {
+        success: true,
+        data: {
+          user: { id: userId, name: short }, password, shownOnce: true, verified: out.verified,
+          ...(out.verified ? {} : { note: 'MeshCentral does not confirm a password change and this server keeps no date to check, so HyperProx can only say it reported no error. Try signing in as the user to be sure.' }),
+        },
+      }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; userId?: unknown } }>('/manage/users/2fa/remove', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const userId = str(req.body?.userId)
+      if (!USER_ID.test(userId)) return badRequest(reply, 'Pick a user.')
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      if (refuseGuarded(reply, m, userId)) return reply
+      const short = userId.split('/')[2]
+      const out = await runManaged(req, reply, m, { action: 'user.2fa.remove', summary: `Turn off every two-factor sign-in (authenticator app, security keys, email and SMS codes) for the MeshCentral user ${short} on ${m.e.meta.name}; their password stays` }, async ctl => {
+        const u = await findUser(ctl, userId)
+        if (!u) throw new ManageFail(404, 'no_user', 'MeshCentral does not list that user. Read again.')
+        if (!twoFactorOf(u)) throw new ManageFail(409, 'no_2fa', `${short} has no two-factor sign-in to remove.`)
+        return changePass(ctl, u, '', true, false)
+      })
+      if (!out) return reply
+      await d.audit('meshcentral.manage.user.2fa.remove', { ...auditBy(r.session.email), server: m.e.meta.name, user: short, elevated: m.elevated })
+      return { success: true }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; groupId?: unknown; userId?: unknown; preset?: unknown; rights?: unknown } }>('/manage/members', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const groupId = str(req.body?.groupId), userId = str(req.body?.userId)
+      if (!MESH_GROUP.test(groupId)) return badRequest(reply, 'Pick a device group.')
+      if (!USER_ID.test(userId)) return badRequest(reply, 'Pick a user.')
+      const rights = rightsFrom(req.body?.preset, req.body?.rights)
+      if (rights === null) return badRequest(reply, `Pick ${RIGHTS_PRESETS.map(p => `"${p.label}"`).join(', ')}, or a rights number from 1 to 4294967295.`)
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      if (refuseGuarded(reply, m, userId)) return reply
+      const preset = RIGHTS_PRESETS.find(p => p.rights === rights)
+      const short = userId.split('/')[2]
+      let group = ''
+      const out = await runManaged(req, reply, m, { action: 'member.set', summary: `Give the MeshCentral user ${short} "${preset?.label ?? `rights ${rights}`}" in a device group on ${m.e.meta.name}` }, async ctl => {
+        const g = await findGroup(ctl, groupId)
+        if (!g) throw new ManageFail(404, 'no_group', 'MeshCentral does not show that device group. Read again.')
+        group = String(g.name ?? '')
+        if (!(await findUser(ctl, userId))) throw new ManageFail(404, 'no_user', 'MeshCentral does not list that user. Read again.')
+        const landed = async () => (Number((await findGroup(ctl, groupId))?.links?.[userId]?.rights) >>> 0) === (rights >>> 0)
+        const { reply: a } = await write(ctl, { action: 'addmeshuser', meshid: groupId, userid: userId, meshadmin: rights }, `give ${short} those rights in "${group}"`, landed)
+        if (a && (a.success !== undefined || a.failed !== undefined)) {
+          const count = (v: unknown) => Array.isArray(v) ? v.length : Number(v) || 0
+          if (count(a.failed) > 0 || count(a.success) === 0) throw new ManageFail(409, 'mesh_refused', `MeshCentral did not give ${short} those rights${typeof a.result === 'string' && a.result ? ` (${a.result.slice(0, 160)})` : ''}.`)
+        }
+        return true
+      })
+      if (!out) return reply
+      done(m)
+      await d.audit('meshcentral.manage.member.set', { ...auditBy(r.session.email), server: m.e.meta.name, group, user: short, rights, preset: preset?.id ?? 'custom', elevated: m.elevated })
+      return { success: true, data: { rights, preset: preset?.id ?? 'custom' } }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; groupId?: unknown; userId?: unknown } }>('/manage/members/remove', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const groupId = str(req.body?.groupId), userId = str(req.body?.userId)
+      if (!MESH_GROUP.test(groupId)) return badRequest(reply, 'Pick a device group.')
+      if (!USER_ID.test(userId)) return badRequest(reply, 'Pick a user.')
+      const m = await manageFor(req, reply)
+      if (!m) return reply
+      if (refuseGuarded(reply, m, userId)) return reply
+      const short = userId.split('/')[2]
+      let group = ''
+      const out = await runManaged(req, reply, m, { action: 'member.remove', summary: `Take the MeshCentral user ${short} out of a device group on ${m.e.meta.name}: they lose access to its machines` }, async ctl => {
+        const g = await findGroup(ctl, groupId)
+        if (!g) throw new ManageFail(404, 'no_group', 'MeshCentral does not show that device group. Read again.')
+        group = String(g.name ?? '')
+        await write(ctl, { action: 'removemeshuser', meshid: groupId, userid: userId }, `take ${short} out of "${group}"`, async () => !(await findGroup(ctl, groupId))?.links?.[userId])
+        return true
+      })
+      if (!out) return reply
+      done(m)
+      await d.audit('meshcentral.manage.member.remove', { ...auditBy(r.session.email), server: m.e.meta.name, group, user: short, elevated: m.elevated })
+      return { success: true }
+    })
+
     // ---- The servers themselves: admin only, never an API token, confirmed in the page and audited (never the password). ----
     const connectionFailure = (reply: any, e: unknown) => {
       if (e instanceof ConnectionInputError) return reply.status(e.status).send({ success: false, code: 'bad_connection', error: e.message })
@@ -798,7 +1198,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (!(await d.account.confirm(req, reply, `Change the MeshCentral server "${meta.name}"${b.url !== undefined ? ' (its address)' : ''}${b.pass ? ' (a new login)' : ''}`))) return reply
       try {
         const next = await d.store.update(meta.id, { name: b.name, url: b.url, user: b.user, pass: b.pass, fingerprint: b.fingerprint })
-        memos.delete(meta.id); last.delete(meta.id)
+        memos.delete(meta.id); last.delete(meta.id); manageCache.delete(meta.id)
         await d.audit('meshcentral.connection.edit', { ...auditBy(r.session.email), server: next.name, id: next.id, renamed: next.name !== meta.name, address: b.url !== undefined, login: !!b.pass })
         return { success: true, data: { id: next.id, name: next.name, origin: next.origin } }
       } catch (e) { return connectionFailure(reply, e) }
@@ -813,7 +1213,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (!(await d.account.confirm(req, reply, `Disconnect HyperProx from the MeshCentral server "${meta.name}" and forget its login`))) return reply
       try {
         await d.store.remove(meta.id)
-        memos.delete(meta.id); last.delete(meta.id)
+        memos.delete(meta.id); last.delete(meta.id); manageCache.delete(meta.id)
         await d.audit('meshcentral.connection.remove', { ...auditBy(r.session.email), server: meta.name, id: meta.id })
         return { success: true }
       } catch (e) { return connectionFailure(reply, e) }
@@ -842,7 +1242,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (!(await d.account.confirm(req, reply, `Trust only the certificate ${fp} for the MeshCentral server "${meta.name}" (HyperProx will refuse any other)`))) return reply
       try {
         await d.store.trust(meta.id, fp)
-        memos.delete(meta.id); last.delete(meta.id)
+        memos.delete(meta.id); last.delete(meta.id); manageCache.delete(meta.id)
         await d.audit('meshcentral.connection.trust', { ...auditBy(r.session.email), server: meta.name, id: meta.id, fingerprint: fp })
         return { success: true, data: { fingerprint: fp } }
       } catch (e) { return connectionFailure(reply, e) }

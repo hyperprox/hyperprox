@@ -12,6 +12,8 @@
 //
 //    plugin/meshcentral.pending-<vmid>  name, login_user, login_pass: a login "Connect automatically" made for a guest
 //                                  whose address it could not find, kept until the admin enters one. Not a connection.
+//    plugin/meshcentral.users-<id>  one key per MeshCentral user: the last password HyperProx made for that user on
+//                                  connection <id> (group and user management). Removed with the connection.
 //
 //  Migration is a read, not a move: with no list saved yet and a public_url set, the list is the one connection
 //  "default". Nothing is written until someone edits a connection.
@@ -60,6 +62,7 @@ export class ConnectionInputError extends Error {
 }
 
 const providerFor = (id: string) => id === DEFAULT_ID ? PLUGIN_ID : `${PLUGIN_ID}.${id}`
+const usersProvider = (id: string) => `${PLUGIN_ID}.users-${id}`
 export function validConnectionId(id: string): boolean { return id === DEFAULT_ID || ID_RE.test(id) }
 
 function cleanName(v: unknown): string {
@@ -236,6 +239,12 @@ export class ConnectionStore {
     return this.serial(async () => { await this.io.set(CATEGORY, providerFor(id), 'desktop_groups', ids.join(','), false) })
   }
 
+  /** Keep the password HyperProx made for a MeshCentral user on this server (masked; never returned by a route). */
+  async saveUserPassword(id: string, username: string, pass: string): Promise<void> {
+    if (!validConnectionId(id) || !/^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/.test(username)) throw new ConnectionInputError('That is not a MeshCentral user name HyperProx can keep a password for.')
+    await this.io.set(CATEGORY, usersProvider(id), username.toLowerCase(), pass, true)
+  }
+
   /** The logins waiting for an address, in the same vault. */
   pendingLogins(): PendingLogins { return new PendingLogins(this.io) }
 
@@ -245,6 +254,7 @@ export class ConnectionStore {
       if (!list.some(i => i.id === id)) throw new ConnectionInputError('No such MeshCentral server.', 404)
       if (id === DEFAULT_ID) { for (const k of CONNECTION_KEYS) await this.io.del(CATEGORY, PLUGIN_ID, k) }
       else await this.io.remove(CATEGORY, providerFor(id))
+      await this.io.remove(CATEGORY, usersProvider(id))
       await this.saveIndex(list.filter(i => i.id !== id))
     })
   }

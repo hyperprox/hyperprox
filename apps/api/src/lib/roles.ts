@@ -396,8 +396,9 @@ const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|devices
 // The copy-paste install commands (GET install-commands, and POST install-commands/copied above) are operator too: they
 // make an expiring invite link and are audited, and the routes refuse API tokens.
 const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/(install\/(targets|jobs\/[a-f0-9]{24})|install-commands)$/
-// The servers HyperProx is connected to (/connections, its certificate probe and trust): admin for every method, reads included.
-const MESH_ADMIN = /^\/api\/plugins\/meshcentral\/connections(\/|$)/
+// The servers HyperProx is connected to (/connections, its certificate probe and trust) and managing their device groups and
+// users (/manage, which may sign in as a Catalogue server's administrator): admin for every method, reads included.
+const MESH_ADMIN = /^\/api\/plugins\/meshcentral\/(connections|manage)(\/|$)/
 const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/
 // Local plug-ins (lib/local-plugins.ts): admin for every method, reads included, and every change confirmed on the page
 // (API tokens are refused there outright by api-tokens.ts, reads too). No local plug-in action asks for the master
