@@ -21,7 +21,17 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
-## Unreleased — Review fixes: commands, updates, audit and errors
+## 2026-12-21 — HyperProx 0.12.0-beta
+### New
+- **HyperProx 0.12.0-beta.** The entries from 18 December (after 0.11.0-beta) to 21 December below are in this release, together with these.
+- **A Firewall page for the whole cluster:** rules, options, aliases, IP sets and security groups, every change checked first so it cannot lock you out, and undone on its own unless you keep it.
+- **MeshCentral from the Catalogue**, several MeshCentral servers at once, copy-paste agent install commands, and device groups and users managed from the plug-in.
+- **CrowdSec for your whole network**, blocking attackers at your reverse proxy with an automatic undo.
+- **Google Workspace mail in one step** on the DNS page.
+### Fixed
+- **A whole-codebase review:** commands that fail are reported as failed, more actions are confirmed and audited, internal error text stays off the page, and updates roll back on their own if the new version will not start.
+
+## 2026-12-21 — Review fixes: commands, updates, audit and errors
 ### Fixed
 - A command that was killed or whose connection dropped is now reported as failed instead of successful, and one-off Terminal setup commands now time out instead of hanging.
 - Opening a local Terminal shell, saving or removing a Terminal login, adding or removing a manual host and turning on tmux persistence are now recorded in the audit log. Removing a manual host can no longer delete a node login. A Terminal tab closed while still connecting no longer leaves a session open.
@@ -65,7 +75,7 @@ know or do before they install. Newest entry at the top.
 - Free-form metric queries need the operator role; chart queries are limited to 7 days and use a sensible minimum step.
   - Technical: whole-repo review of 2026-12-21, high and medium rows. Existing installs: host keys pinned before this update stay trusted for one-off commands; saving an AI provider, HAProxy changes and DNS record deletes now ask for confirmation; `GET /api/prometheus/query` is operator only; the installer refuses a non-empty non-clone folder without `--force`.
 
-## Unreleased — MeshCentral server in the Catalogue
+## 2026-12-21 — MeshCentral server in the Catalogue
 ### New
 - **MeshCentral is in the Catalogue.** It installs the server in its own container (npm, its own user, systemd, HTTPS on its own certificate), makes HyperProx's own limited MeshCentral account with its login in the vault, connects the MeshCentral plug-in and allows its device groups. Removing or rolling back the install disconnects the plug-in.
 - **More than one MeshCentral server.** The plug-in can be connected to several servers at once (up to 20, each with its own name, address and login). Machines from every server are listed together, each labelled with its server, and a desktop, terminal or files link opens on the server the machine belongs to. Installing MeshCentral from the Catalogue now adds a server instead of replacing the one you had, and removing that install removes only its own server. "Connect automatically" lists every MeshCentral it finds and adds the ones you pick. Adding, changing and removing a server are admin actions, each confirmed and recorded in the audit log (never the password).
@@ -81,18 +91,18 @@ know or do before they install. Newest entry at the top.
 - Connect automatically adds the `hyperprox` account to its device groups again by its full id when an older MeshCentral looked the bare name up wrongly and left it in none.
 - The Catalogue's MeshCentral configuration no longer enables login tokens (`allowLoginToken`), which nothing used.
 
-## Unreleased
+## 2026-12-21 — Google Workspace mail in one step
 ### New
 - **Google Workspace mail in one step.** On the DNS page, paste the verification code (and, if you like, the DKIM key) from Google Admin, see exactly which records will be added, changed or replaced, and apply. An existing SPF record is merged, never doubled; mail going to another host is only replaced after you tick a box; a Check panel shows each record as OK, Missing or Wrong and how far it has reached public resolvers; and Undo puts the old records back.
   - Technical: `POST /api/dns/domains/:domain/google-workspace/{preview,apply,undo}` (admin; apply and undo confirmed in page) and `GET …/google-workspace[/check]`; every path refused to API tokens. Snapshot kept in the catalogue settings table (`dns-gworkspace:<domain>`). Long TXT values (DKIM) are sent whole; GoDaddy and Cloudflare split them into 255-character DNS strings themselves (checked live at GoDaddy: a pre-quoted split is stored with the quotes as text). `apps/api/src/lib/dns-gworkspace.ts`, `apps/frontend/components/dns/GoogleWorkspace.tsx`.
   - Review fixes: the MX record is written last, so a run that stops part way leaves mail routing as it was; a write that fails is no longer recorded as done (a run that wrote nothing leaves nothing to undo, and Undo of a part-written run puts back exactly what landed); at Cloudflare, a kept Google mail server is moved to priority 1 and long TXT values listed as several quoted strings are read joined; the preview's fingerprint no longer depends on the order a provider lists records in; the status answer no longer names the admin who set it up.
 
-## Unreleased — Firewall and Google Workspace review fixes
+## 2026-12-21 — Firewall and Google Workspace review fixes
 ### Fixed
 - **The firewall refuses a change it cannot fully check, and Google Workspace Undo can always be finished.** If HyperProx cannot read the guest list or tell which guest it runs in, it no longer skips its own guest's firewall: it says why and changes nothing. Behind a reverse proxy it also checks that the proxy can still reach it. An Undo that stops part way no longer turns into a permanent "someone changed the records" refusal.
   - Technical: `lib/firewall/service.ts` `world()` adds a failed `/cluster/resources` read and an unidentified HyperProx guest to `unreadable` (strict mode refuses, 503 `cluster_unreadable`); the guest is found by static `ip=`, then the MAC of a local interface, then for DHCP guests the LXC `/interfaces` or QEMU agent `network-get-interfaces` address (checks and applies only), then a unique host-name match; stopped guests are ruled out. `routes/firewall.ts` `ctxOf` passes the connection's peer and local port when the request was forwarded, and `simulate.ts` adds the soft flow `hyperprox-guest-proxy`. `lib/dns-gworkspace.ts` saves the resolved sets with a new `exempt` list (the new values of a partly landed pending write, and every added value of a set whose undo write may have partly landed) instead of copies that had lost `pending`.
 
-## Unreleased — MeshCentral: no desktop where there is none
+## 2026-12-21 — MeshCentral: no desktop where there is none
 ### Fixed
 - **MeshCentral no longer tries to open a desktop on a machine that has none.** Servers without a screen and containers now say "No desktop on this machine — open its terminal." and offer the terminal instead, in the Deck and on the MeshCentral page.
   - Technical: `agent.caps` bit 1 decides (`capabilitiesOf` in `lib/meshcentral/fleet.ts`; the last real answer is kept a day while an agent's core restarts); containers and VMs with `vga: none`/`serial0-3` have no console desktop (`lib/pve-console/display.ts`, `GET /api/console/display`, cached 10 min); `POST /desktop/open` refuses with `no_desktop`.
@@ -100,24 +110,26 @@ know or do before they install. Newest entry at the top.
 - **Each machine on the MeshCentral page has Open desktop, Open terminal and Files buttons, and admins choose which MeshCentral device groups HyperProx may open.** Everything that worked before keeps working. Open desktop shows its screen inside HyperProx; Open terminal opens its terminal in the Deck when it is one of your guests or hosts, otherwise MeshCentral's terminal; Files opens MeshCentral's file browser when the machine supports it.
   - Technical: operator only; `POST /api/plugins/meshcentral/devices/link` (`view: terminal|files`, audited as `meshcentral.terminal.link` / `meshcentral.files.link`, address only, never the login); Deck deep link `/terminal?desktop=<node id>`, confirmed in the page before a session opens. Desktop, terminal and files open only machines in allowed device groups: until the list (`desktop_groups`) is stored every visible group counts, so an upgrade breaks nothing; it is seeded once, audited with who, on a first connect or when an admin opens it; groups HyperProx's own `hyperprox` service account creates join it by themselves, and admins tick others under "Device groups HyperProx may open" in the plug-in's settings (`GET /groups`, `POST /groups/allowed`, confirmed, audited). The remote-desktop routes answer 404 until the plug-in is set up and connected (to any MeshCentral server, the Catalogue's or one run elsewhere), and the Deck calls nothing of MeshCentral's until then (`lib/deck/remote-desktop.ts` provider interface; `connected` on `GET /api/plugins`). Turning on the self-signed-certificate setting needs the login token entered again, and a plain `http://` MeshCentral address must be a private or LAN one. `GET /api/console/display` is operator only and checks the guest exclusion list first.
 
-## Unreleased — Deck terminal: copy, paste and scrolling work
+## 2026-12-21 — Deck terminal: copy, paste and scrolling work
 ### Fixed
 - **Deck terminal: copying reaches your computer's clipboard, and scrolling back works,** including in tmux sessions, on plain http and on phones, with a Copy and Paste right-click menu and a "Copied" note.
   - Technical: `lib/deck/clipboard.ts` (navigator.clipboard of the terminal's own window, hidden-textarea `execCommand('copy')` fallback; Ctrl+Shift+C / Cmd+C, Ctrl+C only with a selection; Ctrl+Shift+V / Cmd+V via the native paste event, bracketed by xterm); every paste (keys, menu, snippets, and OSC 52 text) has the bracketed-paste markers, C0 controls other than tab/LF/CR, DEL and C1 controls removed, so it cannot end a bracketed paste early; `@xterm/addon-clipboard` for OSC 52, write only, behind the new `osc52` appearance setting (off by default); copy on select now on by default. Scrolling: tmux attaches with `mouse on` for the Deck's session only, and a session the Deck creates gets `history-limit` 10,000 (when lower) on that session alone, never `-g` (`tmuxAttachCommand`); touch drags and Shift+PageUp/PageDown become wheel reports for programs in the alternate screen (`lib/deck/scroll.ts`); xterm keeps 10,000 lines; the terminal gets a full-size scrollbar instead of the app's 4 px one.
+
+## 2026-12-21 — Firewall
+### New
+- **A Firewall page for the whole cluster:** rules, options, aliases, IP sets and security groups for the datacenter, each node and each guest, in plain English at phone width. Every change is checked first so it cannot lock HyperProx or the nodes out, and is undone on its own after 3 minutes unless you press Keep.
+  - Technical: routes under `/api/firewall` (`overview`, `level`, `pending`, `preview`, `apply`, `pending/:id/keep`, `pending/:id/undo`); the pending change and its countdown are kept on the server, with a systemd-timer undo armed on the node.
 
 ## 2026-12-20 — Websites linked to GitLab: safer links, plainer answers
 ### Fixed
 - **Websites linked to GitLab:** a warning and a **Use https** button for unencrypted links; unlinking or deleting a site now removes its GitLab deploy key and webhook; re-check says the real reason it failed.
   - Technical: `POST /api/sites/:id/git/unlink` and `/git/https` (admin, confirmed, audited `site.git.unlink`, `site.git.revoke`, `site.git.https`); `/git/recheck` verifies project, branch, `site-deploy check` and the hook (codes `repo_unreachable`, `key_refused`, `branch_missing`, `webhook_missing`, `container_unreachable`); site delete gets a locked `git` item revoked first; a revoke is refused (audited `host_mismatch`) when the GitLab plug-in now points at another server.
+
 ## 2026-12-20 — Catalogue installs show real progress
 ### Improved
 - **Catalogue installs show real progress:** percentage from packages actually installed, what step it's on, and a Show details view; reloading the page brings the install back.
 - **Inside long steps.** While a step like "Install WordPress" installs packages, it shows a percentage counted from the packages downloaded, unpacked and set up, and a line saying what it is doing now ("Downloading 12/40 packages", "Setting up php8.4-fpm"). Work that cannot be measured shows a moving bar and the time spent, never a made-up percentage. **Show details** opens the latest output, and reloading the page brings the install back into view.
   - Technical: `lib/install-progress.ts` counts apt/dpkg output (and `APT::Status-Fd` lines) into `InstallStep.progress`; steps gain `startedAt`; `GET /api/catalogue/jobs/:id` adds `serverNow` and leaves the full log out while the job runs; script output is redacted (every value passed to the script, 6+ characters, becomes `***`); the page restores `?job=` or the newest running install.
-## Unreleased — Firewall
-### New
-- **A Firewall page for the whole cluster:** rules, options, aliases, IP sets and security groups for the datacenter, each node and each guest, in plain English at phone width. Every change is checked first so it cannot lock HyperProx or the nodes out, and is undone on its own after 3 minutes unless you press Keep.
-  - Technical: routes under `/api/firewall` (`overview`, `level`, `pending`, `preview`, `apply`, `pending/:id/keep`, `pending/:id/undo`); the pending change and its countdown are kept on the server, with a systemd-timer undo armed on the node.
 
 ## 2026-12-18 — CrowdSec for your whole network
 ### New
