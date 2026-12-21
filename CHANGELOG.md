@@ -21,6 +21,10 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased — MeshCentral server in the Catalogue
+### New
+- **MeshCentral is in the Catalogue.** It installs the server in its own container (npm, its own user, systemd, HTTPS on its own certificate), makes HyperProx's own limited MeshCentral account with its login in the vault, connects the MeshCentral plug-in and allows its device groups. Removing or rolling back the install disconnects the plug-in.
+
 ## Unreleased — MeshCentral: no desktop where there is none
 ### Fixed
 - **MeshCentral no longer tries to open a desktop on a machine that has none.** Servers without a screen and containers now say "No desktop on this machine — open its terminal." and offer the terminal instead, in the Deck and on the MeshCentral page.

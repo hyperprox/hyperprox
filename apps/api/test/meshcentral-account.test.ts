@@ -131,7 +131,7 @@ test('new account: full control of the groups the admin account created is the d
   assert.deepEqual(res.json().data, { user: 'hyperprox', mode: 'full', groups: 2, server: { vmid: 150, name: 'mesh-test', node: 'node-a' }, publicUrl: true })
   assert.match(a.summaries[0], /create its own MeshCentral account "hyperprox" on mesh-test with full control of the device groups the admin account created \(not groups other MeshCentral users made, and not a site administrator\)/)
   const script = a.runs[0]
-  assert.match(script, /while IFS= read -r G; do MC AddUserToDeviceGroup --id "\$G" --userid user\/\/hyperprox --fullrights /)
+  assert.match(script, /while IFS= read -r G; do MC AddUserToDeviceGroup --id "\$G" --userid hyperprox --fullrights /)
   assert.match(script, /IDS=\$\(HPX_CREATOR="\$ADMINID" "\$NODE" "\$T\/ids\.js"/, 'only the admin account\'s groups')
   assert.match(script, /MC AddUser --user hyperprox --pass @HPX_PASS@ /)
   assert.doesNotMatch(script, /RemoveUser|devdetails|--siteadmin|--rights\b/, 'no reset, no Device details bit on full rights, no site rights')
@@ -166,7 +166,7 @@ test('new account, limited: one group with the old flags plus Device details', a
   assert.match(script, /^U='meshsvc'$/m)
   assert.match(script, /runuser -u "\$U" -- bash -s <<'HPX_INNER'/)
   assert.match(script, /\[ "\$\(id -u "\$U"\)" != 0 \] \|\| \{ echo "HPX_ERR root"/, 'refuses to run as root')
-  assert.match(script, new RegExp(`AddUserToDeviceGroup --id "\\$GROUP" --userid user//hyperprox ${GROUP_RIGHTS_FLAGS.join(' ')} `))
+  assert.match(script, new RegExp(`AddUserToDeviceGroup --id "\\$GROUP" --userid hyperprox ${GROUP_RIGHTS_FLAGS.join(' ')} `))
   assert.match(script, /^GROUP='mesh\/\/AbCdEfGh12345678'$/m)
   assert.ok(script.includes(DEVICE_DETAILS_PRELOAD), 'the Device details preload')
   assert.ok(DEVICE_DETAILS_PRELOAD.includes('v.meshadmin|=0x100000'))
@@ -277,8 +277,8 @@ if(cmd==='AddUser'){rec.pass=val('--pass');const op=JSON.parse(JSON.stringify({a
 if(cmd==='EditUser'){const op=JSON.parse(JSON.stringify({action:'edituser',userid:val('--userid'),responseid:'meshctrl'}));rec.sent=op
   if(op.action==='changeuserpass'){me(op.userid).pass=op.pass;done();JSON.parse(JSON.stringify({action:'event',event:{action:'accountchange',account:{_id:op.userid}}}));return}}
 if(cmd==='AddUserToDeviceGroup'){let perm=0;if(a.includes('--fullrights'))perm=0xFFFFFFFF;if(a.includes('--remotecontrol'))perm|=8;if(a.includes('--noterminal'))perm|=512;if(a.includes('--nofiles'))perm|=1024;if(a.includes('--noamt'))perm|=2048;if(a.includes('--limitedevents'))perm|=8192
-const sent=JSON.parse(JSON.stringify({action:'addmeshuser',userids:[val('--userid')],meshadmin:perm}));rec.sent=sent
-const u=me(val('--userid'));u.links={...(u.links||{}),[val('--id')]:{rights:sent.meshadmin}}}
+const sent=JSON.parse(JSON.stringify({action:'addmeshuser',usernames:[val('--userid')],meshadmin:perm}));rec.sent=sent
+const u=me('user//'+val('--userid'));u.links={...(u.links||{}),[val('--id')]:{rights:sent.meshadmin}}}
 done()
 `)
   const run = (plan: Parameters<typeof accountScript>[1]) => {
@@ -418,4 +418,17 @@ test('Catalogue install: the address it wires up, then Connect automatically, ac
   assert.ok(audits.some(a => a[0] === 'meshcentral.groups.seeded'))
   const after = await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: NODE, view: 'terminal' } })
   assert.equal(after.statusCode, 200, 'active and connected: the machine opens')
+})
+
+test("Device details preload: adds 0x100000 to hyperprox's addmeshuser whether meshctrl sends usernames (1.1.x) or userids", () => {
+  const run = (op: any) => {
+    const saved = JSON.stringify
+    try {
+      new Function(DEVICE_DETAILS_PRELOAD)()
+      return JSON.parse(JSON.stringify(op))
+    } finally { JSON.stringify = saved }
+  }
+  assert.equal(run({ action: "addmeshuser", usernames: ["hyperprox"], meshadmin: 8 }).meshadmin, 8 | 0x100000)
+  assert.equal(run({ action: "addmeshuser", userids: ["user//hyperprox"], meshadmin: 8 }).meshadmin, 8 | 0x100000)
+  assert.equal(run({ action: "addmeshuser", usernames: ["someone"], meshadmin: 8 }).meshadmin, 8)
 })

@@ -243,6 +243,12 @@ const NOT_FOUND = 'HyperProx did not find MeshCentral running in any guest it ca
 const vmidOf = (v: unknown): number | undefined | null =>
   v === undefined || v === null ? undefined : Number.isInteger(v) && (v as number) > 0 && (v as number) < 1e9 ? v as number : null
 
+let catalogueSeed: ((fleet?: Fleet) => Promise<void>) | null = null
+/** The Catalogue's MeshCentral install connected the plug-in: seed its group allowlist now, with the routes' own seedOnConnect. */
+export async function seedMeshcentralOnConnect(): Promise<void> {
+  if (catalogueSeed) await catalogueSeed()
+}
+
 export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): FastifyPluginAsync {
   const d: MeshRouteDeps = { ...realDeps(), ...over }
   type Attempt = { ok: true; fleet: Fleet } | { ok: false; problem: MeshProblem }
@@ -283,6 +289,8 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (f) await withAllowlist(f)
     } catch { /* seeded on first use instead */ }
   }
+  // The routes the server mounts (no test overrides) lend this seed to the Catalogue's install, which connects the plug-in.
+  if (!Object.keys(over).length) catalogueSeed = seedOnConnect
   const absent = { success: false, code: 'plugin_not_installed', error: 'The MeshCentral plug-in is not set up.' }
   /** The remote-desktop routes exist only while the plug-in is set up. */
   const gate = async (reply: any): Promise<boolean> => {

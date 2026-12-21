@@ -75,6 +75,7 @@ import { OPENWEBUI_SETUP_STEPS } from './openwebui/recipe'
 import { openwebuiPreview } from './openwebui/preview'
 import { runOpenWebuiSetup } from './openwebui/setup'
 import { SSO_SETUP_STEPS, runSsoAppSetup } from './ssoapps/setup'
+import { MESHCENTRAL_SETUP_STEPS, runMeshcentralSetup, meshcentralUrl } from './meshcentral/catalogue'
 import { SSO_APP_PORTS, SSO_APP_NAMES, isSsoApp } from './ssoapps/recipe'
 import { HA_SETUP_STEPS, usbList } from './homeassistant/recipe'
 import { createHaVm, imageFor, runHaSetup, type HaSetupDeps } from './homeassistant/job'
@@ -194,7 +195,7 @@ export interface InstallJob {
   /** 'vm': what this job made is a virtual machine (Home Assistant OS), so clean-up uses the machine's API, not the container's. */
   guest?: 'vm'
   /** The plug-in this install connected by itself, so clean-up can disconnect it again (Immich, Open WebUI: its settings; Home Assistant: the instance it added). */
-  connected?: { plugin: string; instanceId?: string }
+  connected?: { plugin: string; instanceId?: string; /** MeshCentral: the address the plug-in was given. */ url?: string }
   /** Home Assistant: what happened with the proxy's trust (the lines to add by hand when HyperProx could not), for the finished page. */
   haTrustNote?: string
 }
@@ -259,6 +260,8 @@ export interface InstallDeps {
   gitlabReady?: () => Promise<boolean>
   /** HAProxy's setup: the Proxy page, its plug-in and Prometheus (lib/haproxy/setup.ts). */
   haproxySetup?: () => HaproxySetupDeps
+  /** MeshCentral: the plug-in's first-connect seed of its group allowlist (tests hand one in). */
+  meshSeed?: () => Promise<void>
   /** HyperProx's own addresses, which may read HAProxy's /metrics. */
   scrapers?:   () => string[]
   /**
@@ -681,6 +684,7 @@ const STEPS = (recipe: CatalogueRecipe, first: string, publish?: PublishPlan, ba
       : recipe.setup === 'immich' ? IMMICH_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : recipe.setup === 'jellyfin' ? JELLYFIN_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : recipe.setup === 'openwebui' ? OPENWEBUI_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
+      : recipe.setup === 'meshcentral' ? MESHCENTRAL_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : recipe.setup === 'ssoapp' ? SSO_SETUP_STEPS.map(x => ({ id: x.id, label: x.label, status: 'pending' as Phase }))
       : [{ id: 'wire',      label: 'Configure the integration', status: 'pending' as Phase }]),
     ...(recipe.registersProxy ? [{ id: 'proxy', label: 'Add it to the Proxy page', status: 'pending' as Phase }] : []),
@@ -1013,8 +1017,13 @@ async function runJob(
       await publishAfterInstall(ctx.publish!, recipe, job.ip, job.owner, job.ledger, pubHooks, deps.publish)
     }
     const s4 = step(job, 'verify')
-    const url = job.ip ? `http://${job.ip}:${recipe.port}` : ''
-    if (url) {
+    // MeshCentral answers only HTTPS, on its own certificate: its setup checks it from inside the container instead.
+    const ownTls = recipe.setup === 'meshcentral'
+    const url = job.ip ? (ownTls ? meshcentralUrl(job.ip) : `http://${job.ip}:${recipe.port}`) : ''
+    if (url && ownTls) {
+      job.url = url
+      s4.detail = 'checked by the setup below, over HTTPS'
+    } else if (url) {
       await verifyAnswers(recipe, deps, s4, url)
       job.url = url
       if (early && s4.status !== 'done') throw new Error(s4.detail ?? `${url} did not answer.`)
@@ -1024,14 +1033,19 @@ async function runJob(
     }
 
     // Immich and Open WebUI: the administrator, HyperProx's own key, the plug-in and the checks, over the container's own address.
-    const appSetup = recipe.setup === 'immich' || recipe.setup === 'openwebui' || recipe.setup === 'ssoapp' || recipe.setup === 'jellyfin'
+    const appSetup = recipe.setup === 'immich' || recipe.setup === 'openwebui' || recipe.setup === 'ssoapp' || recipe.setup === 'jellyfin' || recipe.setup === 'meshcentral'
     if (appSetup) {
       const arr = deps.arr?.()
       if (!job.ip || !admin || !job.vaultItem || !arr) throw new Error(`${recipe.name} needs its address, its generated login and the vault to be set up.`)
       const sd = { sh: arrSh, http: arr.http, wait: deps.wait, saveSecrets: deps.saveSecrets, savePluginSettings: async (id: string, v: Record<string, string>) => { await arr.savePluginSettings(id, v); job.connected = { plugin: id }; await persistJob(job).catch(e => persistFailed(job, e)) }, pluginSettings: arr.pluginSettings }
       const vault = { category: job.vaultItem.category, provider: job.vaultItem.provider }
       const ip = job.ip.split('/')[0]
-      if (recipe.setup === 'ssoapp' && isSsoApp(recipe.id)) {
+      if (recipe.setup === 'meshcentral') {
+        // HyperProx's own MeshCentral account, its login in the vault, the plug-in connected and its group allowlist seeded.
+        const seed = deps.meshSeed ?? (async () => { const { seedMeshcentralOnConnect } = await import('../routes/meshcentral'); await seedMeshcentralOnConnect() })
+        const out = await runMeshcentralSetup({ ip, ...(early && ctx.publish ? { publicUrl: `https://${ctx.publish.domain}` } : {}) }, id => step(job, id), { ...sd, seed })
+        if (out.connected && job.connected?.plugin === 'meshcentral') { job.connected = { ...job.connected, url: out.url }; await persistJob(job).catch(e => persistFailed(job, e)) }
+      } else if (recipe.setup === 'ssoapp' && isSsoApp(recipe.id)) {
         const out = await runSsoAppSetup({ app: recipe.id, ip, admin: { user: admin.user, password: admin.password }, token: extra.find(x => x.vaultKey === 'bootstrap_token')?.value }, id => step(job, id), sd)
         void out
       } else if (recipe.setup === 'jellyfin') {
@@ -3004,13 +3018,16 @@ async function removeConnection(job: InstallJob, deps: WizardDeps): Promise<stri
   const pc = deps.pluginCreds ?? realPluginCreds
   if (!c) return ''
   const port = isSsoApp(c.plugin) ? SSO_APP_PORTS[c.plugin] : c.plugin === 'immich' ? 2283 : c.plugin === 'openwebui' ? 8080 : 8123
-  const mine = job.ip ? `http://${job.ip.split('/')[0]}:${port}` : null
-  const label = isSsoApp(c.plugin) ? SSO_APP_NAMES[c.plugin] : c.plugin === 'home-assistant' ? 'Home Assistant' : c.plugin === 'immich' ? 'Immich' : 'Open WebUI'
+  const mesh = c.plugin === 'meshcentral'
+  // MeshCentral's plug-in keeps the address in public_url: this install's own https address, or the public name it published.
+  const mine = !job.ip ? null : mesh ? meshcentralUrl(job.ip) : `http://${job.ip.split('/')[0]}:${port}`
+  const published = mesh && c.url ? c.url.replace(/\/+$/, '') : null
+  const label = mesh ? 'MeshCentral' : isSsoApp(c.plugin) ? SSO_APP_NAMES[c.plugin] : c.plugin === 'home-assistant' ? 'Home Assistant' : c.plugin === 'immich' ? 'Immich' : 'Open WebUI'
   try {
     // Only a connection that still points at THIS install is removed: the plug-in may have been moved to another one since.
-    const now = (await pc.get(c.plugin, 'url').catch(() => null))?.replace(/\/+$/, '') ?? null
+    const now = (await pc.get(c.plugin, mesh ? 'public_url' : 'url').catch(() => null))?.replace(/\/+$/, '') ?? null
     const ownInstance = c.plugin === 'home-assistant' && !!c.instanceId && c.instanceId !== 'default'
-    if (!ownInstance && (!mine || now !== mine)) {
+    if (!ownInstance && (!mine || (now !== mine && now !== published))) {
       job.connected = undefined
       return ` The ${label} plug-in no longer points at this install, so its connection was left as it is.`
     }

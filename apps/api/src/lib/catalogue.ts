@@ -37,6 +37,7 @@ import { NODE_VERSION, ASTRO_VERSION, STARLIGHT_VERSION, PAGEFIND_VERSION } from
 import { IMMICH_RECIPE } from './immich/recipe'
 import { OPENWEBUI_RECIPE } from './openwebui/recipe'
 import { LLDAP_RECIPE, AUTHELIA_RECIPE, AUTHENTIK_RECIPE } from './ssoapps/recipe'
+import { MESHCENTRAL_RECIPE } from './meshcentral/catalogue'
 import { HA_RECIPE } from './homeassistant/recipe'
 import { HAPROXY_SCRIPT, HAPROXY_RECIPE_ID, HAPROXY_VERSION, HAPROXY_LINE, DATAPLANE_VERSION, METRICS_PORT } from './haproxy/recipe'
 
@@ -100,6 +101,8 @@ export interface CatalogueRecipe {
   port:        number
   /** Path that proves it is actually serving, not merely listening. */
   healthPath:  string
+  /** How the proxy reaches it when published: https for an app on its own certificate (MeshCentral). Default http. */
+  forwardScheme?: 'http' | 'https'
   /** Statuses that count as serving at healthPath. */
   expectStatus: number[]
   /**
@@ -167,7 +170,7 @@ export interface CatalogueRecipe {
    * the K3s page connected) replaces the check and the wiring. The package cache's (lib/aptcache/setup.ts) replaces the
    * generic check with its own self-check, on a cache disk of its own.
    */
-  setup?:      'pbs' | 'ghost' | 'starlight' | 'haproxy' | 'fwdproxy' | 'k3s' | 'aptcache' | 'immich' | 'openwebui' | 'homeassistant' | 'ssoapp' | 'jellyfin'
+  setup?:      'pbs' | 'ghost' | 'starlight' | 'haproxy' | 'fwdproxy' | 'k3s' | 'aptcache' | 'immich' | 'openwebui' | 'homeassistant' | 'ssoapp' | 'jellyfin' | 'meshcentral'
   /**
    * Words people search for that the name does not hold ("google photos" for Immich). The Catalogue page's search reads
    * these with the name and the summary.
@@ -1132,6 +1135,8 @@ echo "Ollama listening on 0.0.0.0:11434. No models pulled yet."` },
   LLDAP_RECIPE,
   AUTHELIA_RECIPE,
   AUTHENTIK_RECIPE,
+  // Remote desktop for PCs and servers; connects the MeshCentral plug-in (lib/meshcentral/catalogue.ts).
+  MESHCENTRAL_RECIPE,
 ]
 
 for (const r of CATALOGUE) r.info = buildInfo(r)

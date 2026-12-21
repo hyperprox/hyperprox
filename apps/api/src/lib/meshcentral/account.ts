@@ -53,9 +53,13 @@ export const GROUP_RIGHTS_FLAGS = ['--remotecontrol', '--noterminal', '--nofiles
 /** MeshCentral's "Device details" right (MESHRIGHT_DEVICEDETAILS). */
 export const DEVICE_DETAILS_BIT = 0x100000
 
-/** Adds "Device details" to the one addmeshuser request for user//hyperprox, as meshctrl has no flag for it. */
+/**
+ * Adds "Device details" to the one addmeshuser request for hyperprox, as meshctrl has no flag for it. meshctrl's
+ * AddUserToDeviceGroup sends the --userid as a user NAME (`usernames`, MeshCentral 1.1.x; older ones sent `userids`), so
+ * the scripts pass the bare name: `user//hyperprox` there is looked up as a name and nothing is added (found on a real install).
+ */
 export const DEVICE_DETAILS_PRELOAD =
-  'const s=JSON.stringify;JSON.stringify=function(v,...r){if(v&&v.action==="addmeshuser"&&Array.isArray(v.userids)&&v.userids[0]==="user//hyperprox")v.meshadmin|=0x100000;return s.call(this,v,...r)}'
+  'const s=JSON.stringify;JSON.stringify=function(v,...r){if(v&&v.action==="addmeshuser"&&((Array.isArray(v.userids)&&/^(user\\/\\/)?hyperprox$/.test(v.userids[0]))||(Array.isArray(v.usernames)&&v.usernames[0]==="hyperprox")))v.meshadmin|=0x100000;return s.call(this,v,...r)}'
 
 /**
  * Kept: turns the one EditUser request for user//hyperprox into MeshCentral's "changeuserpass" (only the password; no
@@ -262,9 +266,9 @@ export function accountScript(t: MeshServerTarget, plan: AccountPlan): string {
       `HPX_MC_PASS="$PASS" MC AddUser --user ${ACCOUNT_USER} --pass @HPX_PASS@ --realname 'HyperProx service' >&2 </dev/null || { echo "HPX_ERR add_user"; exit 3; }`,
     )
     if (plan.mode === 'full') {
-      steps.push(`while IFS= read -r G; do MC AddUserToDeviceGroup --id "$G" --userid ${ACCOUNT_ID} --fullrights >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }; done <<<"$IDS"`)
+      steps.push(`while IFS= read -r G; do MC AddUserToDeviceGroup --id "$G" --userid ${ACCOUNT_USER} --fullrights >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }; done <<<"$IDS"`)
     } else {
-      steps.push(`EXTRA="$T/devdetails.js" MC AddUserToDeviceGroup --id "$GROUP" --userid ${ACCOUNT_ID} ${GROUP_RIGHTS_FLAGS.join(' ')} >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }`)
+      steps.push(`EXTRA="$T/devdetails.js" MC AddUserToDeviceGroup --id "$GROUP" --userid ${ACCOUNT_USER} ${GROUP_RIGHTS_FLAGS.join(' ')} >&2 </dev/null || { echo "HPX_ERR add_group"; exit 3; }`)
     }
   }
   return asServiceUser(t, [

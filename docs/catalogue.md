@@ -944,6 +944,32 @@ Authentik is the heavy, complete option for single sign-on, with a server, a wor
 - Connects the Authentik plug-in, which can create HyperProx’s client and use it as sign-in once you press the button.
 - Turning that on never unlocks the vault: your vault account still works if Authentik is down.
 
+### MeshCentral
+
+*Apps* · `meshcentral`
+
+**Remote desktop, terminal and files for your PCs and servers, on your own server.**
+
+MeshCentral runs remote desktop, a terminal and file transfer for the machines you add to it, with an agent on each. HyperProx installs the server, makes its own limited account, and connects the MeshCentral plug-in so the Deck can open those machines.
+
+- **Links:** [Website](https://meshcentral.com) · [Docs](https://ylianst.github.io/MeshCentral/) · [Source](https://github.com/Ylianst/MeshCentral)
+- **Licence:** [Apache-2.0](https://github.com/Ylianst/MeshCentral/blob/master/LICENSE)
+- **Requirements:** a fresh install gets 1 core · 1 GB RAM · 8 GB disk; the wizard warns below 1 core · 512 MB RAM · 4 GB disk.
+- **Plug-in:** `meshcentral` (Plug-ins → meshcentral)
+- **Updates:** Installed with npm in /opt/meshcentral; the MeshCentral plug-in finds it and updates it from the Updates page, checking sign-in afterwards.
+
+**What HyperProx sets up**
+
+- Makes an unprivileged container (1 core, 1 GB RAM, 8 GB disk) on the node you choose, numbered for you. It starts on boot.
+- Waits for the app to answer on port 443 before it says the install is done.
+- Generates the admin password (or token), shows it once and keeps it in the vault.
+- Fills in the meshcentral plug-in’s address for you.
+- Optionally makes a public name: a DNS record, a proxy host and a certificate, with the same helpers as the Websites wizard.
+- Installs one pinned MeshCentral release with npm, run by its own unprivileged user under systemd.
+- HTTPS on its own certificate; self sign-up is off. The administrator password is generated and kept in the vault.
+- Makes HyperProx’s own MeshCentral account (never a site administrator) with full control of a "HyperProx" device group, and keeps its login in the vault.
+- Connects the MeshCentral plug-in and allows its device groups; removing the install disconnects it again.
+
 <!-- catalogue-apps:end -->
 
 ## The Catalogue standard
