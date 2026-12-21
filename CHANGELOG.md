@@ -26,6 +26,11 @@ know or do before they install. Newest entry at the top.
 - A command that was killed or whose connection dropped is now reported as failed instead of successful, and one-off Terminal setup commands now time out instead of hanging.
 - Opening a local Terminal shell, saving or removing a Terminal login, adding or removing a manual host and turning on tmux persistence are now recorded in the audit log. Removing a manual host can no longer delete a node login. A Terminal tab closed while still connecting no longer leaves a session open.
 - Fixed a database connection leak in the periodic host-key check.
+- Closing a Terminal tab while it was still connecting no longer leaves the connection open, and keys typed in that moment are no longer lost.
+- One-off commands on a remote server's machines now find that server's own confirmed host key, so installing tmux there works.
+- Which host keys count as trusted from before an upgrade is now fixed when HyperProx starts, so a key learned after an update is not trusted without confirmation.
+- A release switch that fails part-way now starts the API again instead of leaving it stopped.
+- Deploying now checks that the pinned pnpm can be installed before changing anything, and says so plainly when the npm registry cannot be reached; builds that only prepare a release now record their dependency stamp too.
 - Plug-in pages: Refresh and the re-read after a fix are no longer ignored while a background update runs, and an older slow answer can no longer overwrite a newer one.
 - DNS: switching domains quickly no longer shows one domain's records under another's name.
 - MeshCentral and CrowdSec install progress keeps following the job after a brief network error.

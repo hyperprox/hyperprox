@@ -116,3 +116,19 @@ test('pnpm is installed once, at the version package.json pins', () => {
   assert.equal(installs.filter(l => /pnpm@10['"\s>]/.test(l)).length, 1, 'only the fallback names a bare pnpm@10')
   assert.equal(lines.filter(l => /need pnpm 10/.test(l)).length, 1, 'the duplicate block is gone')
 })
+
+// A release records the dependency stamp even when it is only built, so a later rollback can warn about a change.
+test('deploy.sh writes the release\'s deps stamp before the build-only exit', () => {
+  const stamp = at(/> "\$RELEASES\/\$RELID\/deps"/)
+  const buildOnly = at(/HYPERPROX_DEPLOY_BUILD_ONLY:-\}" \]; then/)
+  assert.ok(stamp < buildOnly, 'the stamp is written before a build-only deploy stops')
+})
+
+// Installing the exact pinned pnpm needs npm and the registry: say so and stop before this install's configuration
+// or anything live is touched.
+test('deploy.sh installs the pinned pnpm first, and fails with a clear message when npm cannot', () => {
+  const pnpm = at(/npm install -g "pnpm@\$PNPM_WANT"/)
+  const config = at(/^bash bin\/hyperprox-config/)
+  assert.ok(pnpm < config, 'the pnpm install comes before anything is changed')
+  assert.ok(lines.some(l => /Could not install pnpm .*npm registry cannot be reached.*Nothing was changed/.test(l)))
+})
