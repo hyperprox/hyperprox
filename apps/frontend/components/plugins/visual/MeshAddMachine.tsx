@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'qrcode'
 import { apiJson } from '@/lib/api'
+import { followJob } from '@/lib/follow-job'
 import { styles as s } from '@/components/visual/kit'
 
 export interface MeshGroup { id: string; name: string }
@@ -46,11 +47,16 @@ export function AddMachine({ groups, onInstalled }: { groups: MeshGroup[]; onIns
   // Follow a running install until it is done or failed.
   useEffect(() => {
     if (!job || job.state === 'done' || job.state === 'failed') return
-    const t = setTimeout(async () => {
-      const r = await apiJson<{ data: Job }>(`/api/plugins/meshcentral/install/jobs/${job.id}`)
-      if (r.ok && r.body?.data) { setJob(r.body.data); if (r.body.data.state === 'done') onInstalled() }
-    }, 2000)
-    return () => clearTimeout(t)
+    return followJob<Job>({
+      read: async () => {
+        const r = await apiJson<{ data: Job }>(`/api/plugins/meshcentral/install/jobs/${job.id}`)
+        return r.ok && r.body?.data ? { ok: true, value: r.body.data } : { ok: false, error: r.error ?? 'Lost track of the install; trying again.' }
+      },
+      onJob: j => { setJob(j); if (j.state === 'done') onInstalled() },
+      onError: setErr,
+      isDone: j => j.state === 'done' || j.state === 'failed',
+      delayMs: 2000, retryMs: 4000,
+    })
   }, [job, onInstalled])
 
   const list = useMemo(() => (targets ?? []).filter(t => (tab === 'linux' ? t.kind === 'host' : t.kind !== 'host')), [targets, tab])
