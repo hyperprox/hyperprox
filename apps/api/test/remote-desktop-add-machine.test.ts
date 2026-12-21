@@ -177,7 +177,8 @@ async function app(session: any, over: Record<string, any> = {}, apiToken?: any)
   const f = Fastify()
   f.addHook('onRequest', async req => { (req as any).session = session; if (apiToken) (req as any).apiToken = apiToken })
   await f.register(buildMeshcentralRoutes({
-    settings: async () => ({ public_url: 'https://remote.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS' }),
+    settings: async () => ({ public_url: 'https://remote.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS', desktop_groups: GROUP }),
+    installed: async () => true, saveAllowlist: async () => {},
     read: async () => ({ at: 1, groups: [{ id: GROUP, name: 'Lab', total: 1, online: 1, consent: CONSENT.DESKTOP_NOTIFY }], devices: [dev({ consent: 0x10 })] }),
     audit: (a, d) => { audits.push([a, d]) }, now: () => 1_000, sessions: new DesktopSessions(),
     request: async (_c, cmd) => { requests.push(cmd); return over.answer ?? { action: cmd.action, result: 'ok', cookie: 'INVITE-COOKIE-0123456789' } },

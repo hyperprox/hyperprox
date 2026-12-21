@@ -10,8 +10,13 @@
 //                              session id the Deck attaches to at /ws/desktop/connect (same sign-in, within 30 s).
 //    POST /desktop/:id/mode   operator: { mode: 'control' | 'view' } — Take control / Stop control; audited.
 //    POST /desktop/:id/close  ends the session.
-//                              /desktop/open and /devices/link only open machines in the allowed device groups (the
-//                              desktop_groups setting, else the groups HyperProx's own account created); 403 otherwise.
+//                              /desktop/open and /devices/link only open machines in the allowed device groups; 403
+//                              otherwise. The list is seeded once (audited "seeded") with every group the login can see,
+//                              so an upgrade breaks nothing; groups HyperProx's own account creates are always allowed.
+//    GET  /groups             admin, never an API token: the device groups, each ticked or not.
+//    POST /groups/allowed     admin, never an API token, confirmed in the page: { groupIds } — the ticked groups; audited.
+//    Remote-desktop routes (desktop, links, groups) answer 404 plugin_not_installed while the plug-in is not set up and
+//    connected (an address and a login, for any MeshCentral server: the Catalogue's or one run elsewhere).
 //    POST /devices/link       operator: { deviceId, view: 'terminal' | 'files' } — the address of that machine's terminal
 //                              or files in MeshCentral's own page (the person signs in to MeshCentral there); refused
 //                              when the agent cannot do it; audited. HyperProx's login is never part of the address.
@@ -44,7 +49,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { auditCredentialUse } from '../lib/audit'
 import { hasRole } from '../lib/roles'
-import { getSettings, saveSettings } from '../lib/plugin-host'
+import { PLUGIN_CATEGORY, getSettings, pluginConfigured, saveSettings } from '../lib/plugin-host'
 import { FleetError, readFleet, type Fleet, type FleetConn, type FleetProblemId } from '../lib/meshcentral/fleet'
 import { auditBy } from '../lib/http/request-actor'
 import { openDesktop, hasInput, sameOrigin, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
@@ -85,6 +90,10 @@ export interface MeshRouteDeps {
   resolve:  InstallDeps['resolve']
   /** "Connect automatically" (POST /account/*). */
   account:  MeshAccountDeps
+  /** Keeps the allowlist of device groups (stored with the plug-in's settings, not shown in its generic form). */
+  saveAllowlist: (ids: string[]) => Promise<void>
+  /** Whether the MeshCentral plug-in is set up; the remote-desktop routes are absent (404) until it is. */
+  installed: () => Promise<boolean>
 }
 
 export interface MeshAccountDeps {
@@ -122,6 +131,17 @@ const realDeps = (): MeshRouteDeps => ({
   targets: listInstallTargets,
   resolve: resolveInstallMachine,
   account: realAccount(),
+  saveAllowlist: async ids => {
+    const { setCredential } = await import('../lib/credentials')
+    await setCredential(PLUGIN_CATEGORY, 'meshcentral', ALLOWLIST_KEY, ids.join(','), false)
+  },
+  // Set up and connected: an address and a login for a MeshCentral server (the Catalogue's or one run elsewhere).
+  installed: async () => {
+    const p = findPlugin('meshcentral')
+    if (!p) return false
+    const st = await getSettings('meshcentral')
+    return (await pluginConfigured(p, st)) && !('fixes' in connection(st))
+  },
 })
 
 /** What the Deck and the plug-in page say when a machine has no screen. */
@@ -136,18 +156,30 @@ export function meshDeviceUrl(base: string, nodeId: string, view: 'terminal' | '
   return `${u.origin}${u.pathname}?gotonode=${nodeId.split('/')[2]}&viewmode=${view === 'terminal' ? 12 : 13}`
 }
 
-/**
- * The device groups whose machines HyperProx may open (desktop, terminal, files): the `desktop_groups` setting (group
- * ids, comma or space separated) when an admin set it; otherwise the groups HyperProx's own MeshCentral account created.
- */
-export function allowedGroups(s: Record<string, string>, groups: Array<{ id: string; creator: string | null }>): Set<string> {
-  const listed = (s.desktop_groups ?? '').split(/[\s,]+/).map(x => x.trim()).filter(Boolean)
-  if (listed.length) return new Set(listed)
+/** The stored allowlist: group ids, comma or space separated. Undefined: never seeded. */
+export const ALLOWLIST_KEY = 'desktop_groups'
+const parseIds = (v: string | undefined) => (v ?? '').split(/[\s,]+/).map(x => x.trim()).filter(x => MESH_GROUP.test(x))
+const MESH_GROUP = /^mesh\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
+
+/** Whether MeshCentral says HyperProx's own account (the `hyperprox` user, or the login's own account) created it. */
+export function createdByHyperProx(s: Record<string, string>, g: { creator: string | null }): boolean {
   const own = new Set([ACCOUNT_USER, (s.login_user ?? '').trim()].filter(n => n && !n.startsWith('~t:')).map(n => n.toLowerCase()))
-  return new Set(groups.filter(g => { const m = /^user\/[^/]*\/(.+)$/.exec(g.creator ?? ''); return !!m && own.has(m[1].toLowerCase()) }).map(g => g.id))
+  const m = /^user\/[^/]*\/(.+)$/.exec(g.creator ?? '')
+  return !!m && own.has(m[1].toLowerCase())
 }
 
-export const GROUP_REFUSAL = 'HyperProx may not open machines in this device group. An admin can add the group under the plug-in\'s "Device groups HyperProx may open" setting.'
+/**
+ * The device groups whose machines HyperProx may open (desktop, terminal, files): the stored list an admin ticks, plus
+ * every group HyperProx's own account created (added automatically). Before it is seeded, nothing is stored: see
+ * `seedAllowlist`, which the routes run first.
+ */
+export function allowedGroups(s: Record<string, string>, groups: Array<{ id: string; creator: string | null }>): Set<string> {
+  const out = new Set(parseIds(s[ALLOWLIST_KEY]))
+  for (const g of groups) if (createdByHyperProx(s, g)) out.add(g.id)
+  return out
+}
+
+export const GROUP_REFUSAL = 'HyperProx may not open machines in this device group. An admin can tick it under "Device groups HyperProx may open" in the plug-in\'s settings.'
 
 /** Install links last from one hour to one week; a day unless asked. */
 export const LINK_HOURS = { min: 1, max: 168, default: 24 }
@@ -226,6 +258,39 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       return { ok: false, problem: problemFor('protocol', 'MeshCentral did not answer as expected.') }
     }
   }
+  /**
+   * The allowlist for this read, seeded once if it was never stored: every group the login can see today, so an
+   * existing setup keeps working after the upgrade. Recorded in the audit log as "seeded". One seed at a time.
+   */
+  let seeding: Promise<Record<string, string>> | null = null
+  const withAllowlist = async (fleet: Fleet): Promise<{ s: Record<string, string>; allowed: Set<string> }> => {
+    let s = await d.settings()
+    if (s[ALLOWLIST_KEY] === undefined) {
+      seeding ??= (async () => {
+        const ids = fleet.groups.map(g => g.id)
+        await d.saveAllowlist(ids)
+        await d.audit('meshcentral.groups.seeded', { groups: ids.length })
+        return { ...s, [ALLOWLIST_KEY]: ids.join(',') }
+      })().finally(() => { seeding = null })
+      s = await seeding
+    }
+    return { s, allowed: allowedGroups(s, fleet.groups) }
+  }
+  /** On a first connect (Catalogue install, Connect automatically, or a saved login tested): seed now, not on first use. */
+  const seedOnConnect = async (fleet?: Fleet) => {
+    try {
+      const f = fleet ?? await attempt().then(r => (r.ok ? r.fleet : null))
+      if (f) await withAllowlist(f)
+    } catch { /* seeded on first use instead */ }
+  }
+  const absent = { success: false, code: 'plugin_not_installed', error: 'The MeshCentral plug-in is not set up.' }
+  /** The remote-desktop routes exist only while the plug-in is set up. */
+  const gate = async (reply: any): Promise<boolean> => {
+    let ok = false
+    try { ok = await d.installed() } catch { ok = false }
+    if (!ok) reply.status(404).send(absent)
+    return ok
+  }
   return async fastify => {
     fastify.get('/devices', async () => {
       const now = d.now()
@@ -237,12 +302,43 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       const r = await memo.p
       if (!r.ok) return { success: true, data: { ok: false, at: now, problem: r.problem } }
       let allowed: Set<string> | undefined
-      try { allowed = allowedGroups(await d.settings(), r.fleet.groups) } catch { allowed = undefined }
+      try { allowed = (await withAllowlist(r.fleet)).allowed } catch { allowed = undefined }
       return { success: true, data: { ok: true, at: r.fleet.at, ...withPrivacyView(r.fleet, allowed) } }
+    })
+
+    fastify.get('/groups', async (req, reply) => {
+      const r = req as any
+      if (!(await gate(reply))) return reply
+      const refused = accountAdminOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const res = await attempt()
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const { s, allowed } = await withAllowlist(res.fleet)
+      return { success: true, data: { groups: res.fleet.groups.map(g => ({ id: g.id, name: g.name, total: g.total, allowed: allowed.has(g.id), auto: createdByHyperProx(s, g) })) } }
+    })
+
+    fastify.post<{ Body: { groupIds?: unknown } }>('/groups/allowed', async (req, reply) => {
+      const r = req as any
+      if (!(await gate(reply))) return reply
+      const refused = accountAdminOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const raw = req.body?.groupIds
+      if (!Array.isArray(raw) || raw.length > 1000 || !raw.every(x => typeof x === 'string')) return reply.status(400).send({ success: false, code: 'bad_groups', error: 'Send the ticked group ids as a list.' })
+      const res = await attempt()
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const known = new Map(res.fleet.groups.map(g => [g.id, g.name]))
+      const ids = [...new Set(raw as string[])].filter(id => known.has(id))
+      const { s, allowed: before } = await withAllowlist(res.fleet)
+      const added = ids.filter(id => !before.has(id)), removed = [...before].filter(id => known.has(id) && !ids.includes(id) && !createdByHyperProx(s, { creator: res.fleet.groups.find(g => g.id === id)?.creator ?? null }))
+      if (!(await d.account.confirm(req, reply, `Let HyperProx open machines in ${ids.length} device group${ids.length === 1 ? '' : 's'} (${added.length} added, ${removed.length} removed)`))) return reply
+      await d.saveAllowlist(ids)
+      await d.audit('meshcentral.groups.allowed', { ...auditBy(r.session.email), added: added.map(id => known.get(id)), removed: removed.map(id => known.get(id)), total: ids.length })
+      return { success: true, data: { allowed: ids.length } }
     })
 
     fastify.post<{ Body: { deviceId?: unknown; view?: unknown } }>('/devices/link', async (req, reply) => {
       const r = req as any
+      if (!(await gate(reply))) return reply
       if (r.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot open a machine.' })
       if (!r.session || !hasRole(r.session.role ?? 'viewer', 'operator')) return reply.status(403).send({ success: false, code: 'forbidden', error: 'Opening a machine\'s terminal or files needs the operator role.' })
       const view = req.body?.view === 'terminal' || req.body?.view === 'files' ? req.body.view : null
@@ -254,9 +350,9 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
       const dev = res.fleet.devices.find(x => x.id === deviceId)
       if (!dev) return reply.status(404).send({ success: false, code: 'no_device', error: 'MeshCentral does not list that machine for HyperProx’s login.' })
-      let settings: Record<string, string>
-      try { settings = await d.settings() } catch { return reply.status(409).send({ success: false, code: 'mesh_not-connected', error: 'MeshCentral is not connected.' }) }
-      if (!allowedGroups(settings, res.fleet.groups).has(dev.groupId)) return reply.status(403).send({ success: false, code: 'group_not_allowed', error: GROUP_REFUSAL })
+      let settings: Record<string, string>, ok: Set<string>
+      try { ({ s: settings, allowed: ok } = await withAllowlist(res.fleet)) } catch { return reply.status(409).send({ success: false, code: 'mesh_not-connected', error: 'MeshCentral is not connected.' }) }
+      if (!ok.has(dev.groupId)) return reply.status(403).send({ success: false, code: 'group_not_allowed', error: GROUP_REFUSAL })
       if (view === 'terminal' ? !dev.terminal : !dev.files) {
         return reply.status(409).send({ success: false, code: 'unsupported', error: `${dev.name}’s MeshCentral agent cannot open ${view === 'terminal' ? 'a terminal' : 'its files'}.` })
       }
@@ -271,6 +367,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
 
     fastify.post<{ Body: { deviceId?: unknown } }>('/desktop/open', async (req, reply) => {
       const r = req as any
+      if (!(await gate(reply))) return reply
       const refused = operatorOnly(r)
       if (refused) return reply.status(403).send(refused)
       const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : ''
@@ -282,7 +379,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (!dev) return reply.status(404).send({ success: false, code: 'no_device', error: 'MeshCentral does not list that machine for HyperProx’s login.' })
       if (!dev.online) return reply.status(409).send({ success: false, code: 'offline', error: `${dev.name} is offline: its MeshCentral agent is not connected.` })
       let allowed: Set<string>
-      try { allowed = allowedGroups(await d.settings(), res.fleet.groups) } catch { return reply.status(409).send({ success: false, code: 'mesh_not-connected', error: 'MeshCentral is not connected.' }) }
+      try { allowed = (await withAllowlist(res.fleet)).allowed } catch { return reply.status(409).send({ success: false, code: 'mesh_not-connected', error: 'MeshCentral is not connected.' }) }
       if (!allowed.has(dev.groupId)) return reply.status(403).send({ success: false, code: 'group_not_allowed', error: GROUP_REFUSAL })
       if (dev.desktop === 'no') return reply.status(409).send({ success: false, code: 'no_desktop', error: NO_DESKTOP })
       const s = d.sessions.create({ sid: r.session.sid, email: r.session.email }, dev.id, dev.name)
@@ -422,6 +519,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       memo = null
       const res = await attempt()
       await d.audit('meshcentral.test', { ...auditBy(r.session.email), result: res.ok ? 'ok' : res.problem.id })
+      if (res.ok) await seedOnConnect(res.fleet)
       return { success: true, data: res.ok ? { ok: true, at: res.fleet.at, devices: res.fleet.devices.length, online: res.fleet.devices.filter(x => x.online).length, groups: res.fleet.groups.length } : { ok: false, at: d.now(), problem: res.problem } }
     })
 
@@ -504,6 +602,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       catch { return reply.status(503).send({ success: false, error: 'The account is ready, but HyperProx could not keep its login: sign in to unlock the vault and press Connect automatically again.' }) }
       memo = null
       await d.audit('meshcentral.account.connect', base)
+      await seedOnConnect()
       let publicUrl = false
       try { publicUrl = !!(await d.settings()).public_url?.trim() } catch { /* locked: said below */ }
       const said = plan.mode === 'limited' ? { group: (where as { group: string }).group } : plan.mode === 'full' ? { groups: listed.length } : {}

@@ -44,7 +44,7 @@ import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '
 import { matchDesktop, type MeshDevice } from '@/lib/deck/desktop'
 import { DesktopDock, type DesktopTarget } from '@/components/terminal/DesktopDock'
 import { NO_DESKTOP, hostDesktop, isProxmoxGuestId } from '@/lib/deck/console'
-import { openMeshLink } from '@/lib/deck/mesh-links'
+import { meshcentralProvider as meshProvider } from '@/lib/deck/remote-desktop'
 
 /** The narrowest the terminal column gets when the file panel opens beside it. */
 const TERMINAL_MIN = 520
@@ -259,12 +259,19 @@ export default function TerminalPage() {
   // is not connected), and the desktop open in the right-hand panel.
   const [meshDevices, setMeshDevices] = useState<MeshDevice[] | null>(null)
   const [desktop, setDesktop] = useState<DesktopTarget | null>(null)
+  // Whether the MeshCentral plug-in is set up: until it is (or when it never is), nothing of MeshCentral's is called.
+  const [meshAvailable, setMeshAvailable] = useState<boolean | null>(null)
   useEffect(() => {
-    let stop = false
-    const read = () => fetch('/api/plugins/meshcentral/devices').then(r => r.json()).then(r => { if (!stop) setMeshDevices(r?.success && r.data?.ok ? r.data.devices : null) }).catch(() => {})
-    void read()
-    const t = setInterval(read, 60_000)
-    return () => { stop = true; clearInterval(t) }
+    let stop = false, t: ReturnType<typeof setInterval> | undefined
+    void meshProvider.available().then(ok => {
+      if (stop) return
+      setMeshAvailable(ok)
+      if (!ok) return
+      const read = () => meshProvider.devices().then(d => { if (!stop) setMeshDevices(d) }).catch(() => {})
+      void read()
+      t = setInterval(read, 60_000)
+    })
+    return () => { stop = true; if (t) clearInterval(t) }
   }, [])
   const openDesktop = useCallback(async (host: { id: string; name: string; macs?: string[] }, linkOverride?: string) => {
     const devices = meshDevices ?? []
@@ -465,7 +472,7 @@ export default function TerminalPage() {
         open: (entry: DeckEntry, action: DeckAction) => {
           const d = (meshDevices ?? []).find(x => `mesh:${x.id}` === entry.id)
           if (!d) return false
-          if (action === 'terminal') { openMeshLink(d.id, 'terminal').catch((e: any) => setNotice(`MeshCentral's terminal could not be opened: ${e?.message ?? e}`)); return true }
+          if (action === 'terminal') { meshProvider.openTerminal(d).catch((e: any) => setNotice(`MeshCentral's terminal could not be opened: ${e?.message ?? e}`)); return true }
           guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
           return true
         } },
@@ -539,13 +546,15 @@ export default function TerminalPage() {
     if (id) { setPendingDesktop(id); window.history.replaceState({}, '', '/terminal') }
   }, [])
   useEffect(() => {
-    if (!pendingDesktop || !meshDevices) return
+    if (!pendingDesktop) return
+    if (meshAvailable === false) { setPendingDesktop(null); return setNotice('No remote-desktop plug-in is set up, so that machine cannot be opened here.') }
+    if (!meshDevices) return
     const d = meshDevices.find(x => x.id === pendingDesktop)
     setPendingDesktop(null)
     if (!d) return setNotice('MeshCentral does not list that machine for HyperProx’s login.')
     // A link can come from anywhere: the person confirms here before any session opens.
     setConfirmDesktop(d)
-  }, [pendingDesktop, meshDevices])
+  }, [pendingDesktop, meshDevices, meshAvailable])
 
   useEffect(() => {
     if (!pendingOpen || !hosts.length) return

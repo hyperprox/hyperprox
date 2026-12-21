@@ -9,7 +9,7 @@ import { DCMD, DesktopStream, compressionMsg, keyMsg, mouseMsg, refreshMsg, scre
 import { typingSteps, type Scale } from '@/lib/deck/fullscreen'
 import { wsBase } from '@/lib/ws'
 import { NO_DESKTOP, desktopChoices, isContainerId, isProxmoxGuestId, type DesktopVia } from '@/lib/deck/console'
-import { openMeshLink } from '@/lib/deck/mesh-links'
+import { meshcentralProvider } from '@/lib/deck/remote-desktop'
 import { ConsoleView } from './ConsoleView'
 import { RemoteFrame, type FrameState } from './RemoteFrame'
 
@@ -111,7 +111,7 @@ export function NoDesktop({ target, message, onClose, onTerminal, canOpen }: {
   const device = target.match.device
   const deck = target.hostId && onTerminal ? () => { onTerminal(target.hostId!); onClose() } : null
   const mesh = !deck && device && device.terminal !== false
-    ? () => { setErr(null); openMeshLink(device.id, 'terminal').catch((e: any) => setErr(e?.message ?? 'MeshCentral\'s terminal could not be opened.')) }
+    ? () => { setErr(null); meshcentralProvider.openTerminal(device).catch((e: any) => setErr(e?.message ?? 'MeshCentral\'s terminal could not be opened.')) }
     : null
   const go = deck ?? mesh
   return (

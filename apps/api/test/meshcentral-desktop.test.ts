@@ -233,8 +233,9 @@ async function app(session: any, apiToken?: any) {
   const f = Fastify()
   f.addHook('onRequest', async req => { (req as any).session = session; if (apiToken) (req as any).apiToken = apiToken })
   await f.register(buildMeshcentralRoutes({
-    settings: async () => ({ public_url: 'https://mesh.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS' }),
+    settings: async () => ({ public_url: 'https://mesh.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS', desktop_groups: '' }),
     read: async () => fleet, audit: (a, d) => { audits.push([a, d]) }, now: () => Date.now(), sessions,
+    installed: async () => true, saveAllowlist: async () => {},
   }))
   return { f, audits, sessions }
 }

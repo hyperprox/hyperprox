@@ -69,6 +69,13 @@ export interface PluginRouteDeps {
   tailnet?: (pluginId: string, url: string) => TailnetDeps
 }
 
+/** True unless the plug-in signs in with a user and password and one of them is not stored. */
+export function loginStored(m: { auth?: { kind: string; userSetting?: string; passSetting?: string } }, stored: Record<string, string>): boolean {
+  const a = m.auth
+  if (!a || a.kind !== 'basic') return true
+  return !!(stored[a.userSetting ?? ''] ?? '').trim() && !!(stored[a.passSetting ?? ''] ?? '').trim()
+}
+
 export const pluginRoutes: FastifyPluginAsync<PluginRouteDeps> = async (fastify, opts = {}) => {
   const tailnetFor = opts.tailnet ?? productionTailnet
 
@@ -120,6 +127,8 @@ export const pluginRoutes: FastifyPluginAsync<PluginRouteDeps> = async (fastify,
           hasDetail:  typeof p.detail === 'function',
           settings:   await describeSettings(p.manifest),
           configured: await pluginConfigured(p, stored),
+          // Set up and holding its login, where it has one: what "connected" means for a connector plug-in.
+          connected:  (await pluginConfigured(p, stored)) && loginStored(p.manifest, stored),
           missing,
           needs:      pluginNeeds(p, missing),
         }

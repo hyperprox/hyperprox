@@ -57,15 +57,22 @@ const fleet = { at: 1, groups: [
   { id: OUTSIDE, name: 'client-pc', os: 'Windows', osFamily: 'windows' as const, online: true, group: 'Client', groupId: OTHER, lastSeen: null, hostname: null, macs: [], consent: 0, desktop: 'yes' as const, terminal: true, files: true },
 ] }
 
-async function meshApp(session: any, apiToken?: any, extra: Record<string, string> = {}) {
+/** A stored allowlist of just the Lab group unless `extra` says otherwise; `installed` false = plug-in absent. */
+async function meshApp(session: any, apiToken?: any, extra: Record<string, string | undefined> = { desktop_groups: MESH }, opts: { installed?: boolean; confirm?: boolean } = {}) {
   const audits: Array<[string, any]> = []
+  const store: Record<string, string> = { public_url: 'https://mesh.example.test', login_user: '~t:abc', login_pass: 'SECRET-PASS' }
+  for (const [k, v] of Object.entries(extra)) if (v !== undefined) store[k] = v
+  const saves: string[][] = []
   const f = Fastify()
   f.addHook('onRequest', async req => { (req as any).session = session; if (apiToken) (req as any).apiToken = apiToken })
   await f.register(buildMeshcentralRoutes({
-    settings: async () => ({ public_url: 'https://mesh.example.test', login_user: '~t:abc', login_pass: 'SECRET-PASS', ...extra }),
+    settings: async () => ({ ...store }),
     read: async () => fleet as any, audit: (a, d) => { audits.push([a, d]) }, now: () => Date.now(), sessions: new DesktopSessions(),
+    saveAllowlist: async ids => { saves.push(ids); store.desktop_groups = ids.join(',') },
+    installed: async () => opts.installed ?? true,
+    account: { confirm: async (_req: any, reply: any) => { if (opts.confirm === false) { reply.status(403).send({ ok: false, code: 'confirm_required' }); return false } return true } } as any,
   }))
-  return { f, audits }
+  return { f, audits, saves, store }
 }
 
 const op = { sid: 'S1', email: 'op@example.test', role: 'operator' }
@@ -113,17 +120,17 @@ test('console /display: container and VM display read once, then cached', async 
 test('meshDeviceUrl refuses an address that is not http(s); devices/link answers 409', async () => {
   assert.throws(() => meshDeviceUrl('javascript:alert(1)', 'node//AbCdEfGh1234', 'terminal'))
   assert.throws(() => meshDeviceUrl('not a url', 'node//AbCdEfGh1234', 'terminal'))
-  const { f, audits } = await meshApp(op, undefined, { public_url: 'ftp://mesh.example.test' })
+  const { f, audits } = await meshApp(op, undefined, { public_url: 'ftp://mesh.example.test', desktop_groups: MESH })
   const r = await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: HEADLESS, view: 'terminal' } })
   assert.equal(r.statusCode, 409)
   assert.equal(audits.length, 0)
 })
 
-test('allowedGroups: the setting when set, else the groups HyperProx\'s own account created', () => {
-  const groups = [{ id: MESH, creator: 'user//hyperprox' }, { id: OTHER, creator: 'user//admin' }, { id: 'mesh//x', creator: null }]
-  assert.deepEqual([...allowedGroups({ login_user: '~t:abc' }, groups)], [MESH])
-  assert.deepEqual([...allowedGroups({ login_user: 'admin' }, groups)].sort(), [MESH, OTHER].sort(), 'a plain account login counts as HyperProx\'s own')
-  assert.deepEqual([...allowedGroups({ desktop_groups: `${OTHER}, mesh//y` }, groups)], [OTHER, 'mesh//y'])
+test('allowedGroups: the stored list plus every group HyperProx\'s own account created', () => {
+  const groups = [{ id: MESH, creator: 'user//hyperprox' }, { id: OTHER, creator: 'user//admin' }, { id: 'mesh//xAbCdEfGh12', creator: null }]
+  assert.deepEqual([...allowedGroups({ login_user: '~t:abc', desktop_groups: '' }, groups)], [MESH])
+  assert.deepEqual([...allowedGroups({ login_user: 'admin', desktop_groups: '' }, groups)].sort(), [MESH, OTHER].sort(), 'a plain account login counts as HyperProx\'s own')
+  assert.deepEqual([...allowedGroups({ desktop_groups: `${OTHER}, mesh//xAbCdEfGh12, junk` }, groups)].sort(), [OTHER, 'mesh//xAbCdEfGh12', MESH].sort())
 })
 
 test('desktop/open and devices/link refuse machines outside the allowed groups; the list marks them', async () => {
@@ -138,7 +145,7 @@ test('desktop/open and devices/link refuse machines outside the allowed groups; 
   assert.equal(list.devices.find((x: any) => x.id === OUTSIDE).openable, false)
   assert.equal(list.devices.find((x: any) => x.id === HEADLESS).openable, true)
   assert.ok(list.groups.every((g: any) => !('creator' in g)), 'creator ids stay on the server')
-  const allowed = await meshApp(op, undefined, { desktop_groups: OTHER })
+  const allowed = await meshApp(op, undefined, { desktop_groups: `${MESH},${OTHER}` })
   assert.equal((await allowed.f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: OUTSIDE, view: 'terminal' } })).statusCode, 200)
 })
 
@@ -156,4 +163,60 @@ test('console /display: operator only, excluded guests refused before their disp
   assert.equal((await f.inject({ method: 'GET', url: '/api/console/display?target=qemu-9' })).statusCode, 409)
   assert.equal((await f.inject({ method: 'GET', url: '/api/console/display?target=qemu-8' })).statusCode, 409)
   assert.equal(reads, 0)
+})
+
+test('upgrade: an existing setup with no stored list keeps working; seeded once with every visible group, audited', async () => {
+  const { f, audits, saves } = await meshApp(op, undefined, {})
+  const r = await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: OUTSIDE, view: 'terminal' } })
+  assert.equal(r.statusCode, 200, 'a group HyperProx did not create still opens after the upgrade')
+  await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: HEADLESS, view: 'terminal' } })
+  assert.deepEqual(saves, [[MESH, OTHER]], 'seeded once')
+  assert.deepEqual(audits.filter(a => a[0] === 'meshcentral.groups.seeded').map(a => a[1]), [{ groups: 2 }])
+})
+
+test('external install: a login saved by hand and tested seeds the list on that first connect', async () => {
+  const { f, audits, saves } = await meshApp(op, undefined, {})
+  const r = await f.inject({ method: 'POST', url: '/test' })
+  assert.equal(r.json().data.ok, true)
+  assert.deepEqual(saves, [[MESH, OTHER]])
+  assert.ok(audits.some(a => a[0] === 'meshcentral.groups.seeded'))
+})
+
+test('after seeding, a new group needs an admin tick (confirmed, audited); HyperProx-made groups are added by themselves', async () => {
+  const { f, audits, store } = await meshApp({ ...op, role: 'admin' }, undefined, { desktop_groups: '' })
+  assert.equal((await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: OUTSIDE, view: 'terminal' } })).statusCode, 403, 'a new outside group is not opened')
+  assert.equal((await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: HEADLESS, view: 'terminal' } })).statusCode, 200, 'the HyperProx-made group is')
+  const g = (await f.inject({ method: 'GET', url: '/groups' })).json().data.groups
+  assert.deepEqual(g.map((x: any) => [x.id, x.allowed, x.auto]), [[MESH, true, true], [OTHER, false, false]])
+  const save = await f.inject({ method: 'POST', url: '/groups/allowed', payload: { groupIds: [OTHER, 'mesh//NotThereAbCdEf12'] } })
+  assert.equal(save.statusCode, 200)
+  assert.equal(store.desktop_groups, OTHER, 'unknown ids are dropped')
+  assert.ok(audits.some(a => a[0] === 'meshcentral.groups.allowed' && a[1].added.includes('Client')))
+  assert.equal((await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: OUTSIDE, view: 'terminal' } })).statusCode, 200)
+  const op2 = await meshApp(op)
+  assert.equal((await op2.f.inject({ method: 'GET', url: '/groups' })).statusCode, 403, 'operators cannot see or change the list')
+  const cancelled = await meshApp({ ...op, role: 'admin' }, undefined, { desktop_groups: '' }, { confirm: false })
+  await cancelled.f.inject({ method: 'POST', url: '/groups/allowed', payload: { groupIds: [OTHER] } })
+  assert.equal(cancelled.store.desktop_groups, '', 'nothing saved without the confirm')
+})
+
+test('plug-in not installed or not connected: the remote-desktop routes are absent (404), nothing is read or seeded', async () => {
+  const { f, audits, saves } = await meshApp({ ...op, role: 'admin' }, undefined, {}, { installed: false })
+  for (const [method, url, payload] of [
+    ['POST', '/desktop/open', { deviceId: HEADLESS }], ['POST', '/devices/link', { deviceId: HEADLESS, view: 'terminal' }],
+    ['GET', '/groups', undefined], ['POST', '/groups/allowed', { groupIds: [] }],
+  ] as const) {
+    const r = await f.inject({ method, url, ...(payload ? { payload } : {}) })
+    assert.equal(r.statusCode, 404, url)
+    assert.equal(r.json().code, 'plugin_not_installed')
+  }
+  assert.equal(saves.length, 0); assert.equal(audits.length, 0)
+})
+
+test('loginStored: a plug-in with a user and password login is connected only with both stored', async () => {
+  const { loginStored } = await import('../src/routes/plugins')
+  const m = { auth: { kind: 'basic', userSetting: 'login_user', passSetting: 'login_pass' } }
+  assert.equal(loginStored(m, { public_url: 'https://x.example.test' }), false)
+  assert.equal(loginStored(m, { login_user: 'u', login_pass: 'p' }), true)
+  assert.equal(loginStored({ auth: { kind: 'none' } }, {}), true)
 })
