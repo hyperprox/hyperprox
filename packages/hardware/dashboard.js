@@ -99,7 +99,7 @@ function writeClusterDashboard(dir, vendors) {
   return { changed, vendors: v }
 }
 
-module.exports = { VENDORS, ROW_TITLE, vendorsOf, renderClusterDashboard, writeClusterDashboard, savedVendors }
+module.exports = { vendorsOf, renderClusterDashboard, writeClusterDashboard }
 
 // node dashboard.js <install dir>: redraw from the saved vendor set. Prints one line when it changed.
 if (require.main === module) {
