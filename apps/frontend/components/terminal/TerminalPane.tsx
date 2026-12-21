@@ -15,6 +15,8 @@ import type { SearchAddon } from '@xterm/addon-search'
 import { FONTS, xtermTheme, clampSize, type Appearance } from '@/lib/deck/appearance'
 import '@xterm/xterm/css/xterm.css'
 import { wsBase } from '@/lib/ws'
+import { clipboardKey, copyText, osc52Provider, readClipboard, sanitizePaste, windowOf } from '@/lib/deck/clipboard'
+import { SCROLLBACK, pageKey, pageWheel, scrollsNatively, touchSteps, type ScreenMode } from '@/lib/deck/scroll'
 import type { HostKeyChange } from './HostKeyPanel'
 
 /** 'dropped' is the connection going away under a live session (network, API restart), as opposed to the shell ending. */
@@ -94,6 +96,10 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
   const [findMiss, setFindMiss] = useState(false)
   const findInput = useRef<HTMLInputElement>(null)
   const [pasteNote, setPasteNote] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimer = useRef<number | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; canCopy: boolean } | null>(null)
+  const clip = useRef<{ copy: () => void; paste: () => void }>({ copy: () => {}, paste: () => {} })
 
   // Keep the callbacks out of the effect's dependency list — they are recreated
   // on every parent render, and a re-run here would tear down a live session.
@@ -110,10 +116,11 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
     let cleanup: (() => void) | null = null
 
     ;(async () => {
-      const [{ Terminal }, { FitAddon }, { SearchAddon }] = await Promise.all([
+      const [{ Terminal }, { FitAddon }, { SearchAddon }, { ClipboardAddon }] = await Promise.all([
         import('@xterm/xterm'),
         import('@xterm/addon-fit'),
         import('@xterm/addon-search'),
+        import('@xterm/addon-clipboard'),
       ])
       await fontReady()
       if (disposed || !mountRef.current) return
@@ -126,8 +133,11 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         lineHeight:       1.35,
         cursorBlink:      true,
         cursorStyle:      ap.cursor,
-        scrollback:       10_000,
+        scrollback:       SCROLLBACK,
         allowProposedApi: true,
+        // With tmux's mouse on, a plain drag selects in tmux (which copies with OSC 52); Shift-drag, or Option-drag
+        // on a Mac, selects in the browser instead.
+        macOptionClickForcesSelection: true,
       })
       const fit = new FitAddon()
       term.loadAddon(fit)
@@ -212,24 +222,111 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       term.parser.registerOscHandler(5113, data => { onOfferRef.current?.('hpx', data); return true })
       term.parser.registerOscHandler(1337, data => { if (data.startsWith('File=')) { onOfferRef.current?.('iterm', data); return true } return false })
 
-      // PuTTY habits. Copy on select; right click pastes when chosen; Ctrl-Shift-C/V always copy and paste; Ctrl-F finds.
-      const paste = async () => {
-        try {
-          const text = await navigator.clipboard.readText()
-          if (text) term.paste(text)
-        } catch {
-          setPasteNote('The browser blocked reading the clipboard. Press Ctrl-Shift-V, or allow clipboard access for this site.')
-          window.setTimeout(() => setPasteNote(null), 6000)
-        }
+      // Copy and paste, PuTTY and Windows Terminal style. Every clipboard call goes to the window the terminal is
+      // drawn in (a pop-out or full-screen window has its own), and copying falls back to execCommand on plain http.
+      const win = () => windowOf(term.element ?? mountRef.current) ?? window
+      const showCopied = (ok: boolean) => {
+        if (toastTimer.current) win().clearTimeout(toastTimer.current)
+        setToast(ok ? 'Copied' : 'The browser refused the copy. Try Ctrl-Shift-C again.')
+        toastTimer.current = win().setTimeout(() => setToast(null), ok ? 1200 : 4000)
       }
-      const copy = () => { const t = term.getSelection(); if (t) void navigator.clipboard?.writeText(t).catch(() => {}) }
-      term.onSelectionChange(() => { if (appearanceRef.current.copyOnSelect && term.hasSelection()) copy() })
+      const copyNow = (text: string) => { if (text) void copyText(text, win()).then(showCopied) }
+      const copy = () => copyNow(term.getSelection())
+      const pasteBlocked = () => {
+        setPasteNote('The browser blocked reading the clipboard. Press Ctrl-Shift-V (Cmd-V on a Mac), or allow clipboard access for this site.')
+        win().setTimeout(() => setPasteNote(null), 6000)
+      }
+      // Every paste goes through here. term.paste wraps the text in bracketed-paste markers when the program asked for
+      // them, so a multi-line paste arrives as one paste and is not run line by line; sanitizePaste first removes
+      // anything that could end those markers early or arrive as a key.
+      const pasteText = (text: string) => { const clean = sanitizePaste(text); if (clean) term.paste(clean) }
+      const paste = async () => {
+        const text = await readClipboard(win())
+        if (text === null) return pasteBlocked()
+        pasteText(text)
+        term.focus()
+      }
+      clip.current = { copy, paste: () => { void paste() } }
+
+      // Programs on the host (vim, tmux) copying with OSC 52: write only, and only while the setting allows it.
+      // The addon's typings list only the provider, but 0.1.0 takes (base64, provider): undefined keeps its own base64.
+      const Osc52 = ClipboardAddon as unknown as new (b64: undefined, provider: ReturnType<typeof osc52Provider>) => InstanceType<typeof ClipboardAddon>
+      term.loadAddon(new Osc52(undefined, osc52Provider(() => appearanceRef.current.osc52, copyNow)))
+
+      // Select to copy: once the mouse is let go, not on every step of the drag.
+      let selected = false
+      term.onSelectionChange(() => { selected = term.hasSelection() })
+      // xterm settles the selection in its own mouseup handler, which may run after this one: look on the next tick.
+      const onMouseUp = () => {
+        win().setTimeout(() => {
+          if (!selected) return
+          selected = false
+          if (appearanceRef.current.copyOnSelect && term.hasSelection()) copy()
+        }, 0)
+      }
+      // Scrolling a program that takes the wheel (tmux, vim, less): see lib/deck/scroll. A synthetic wheel event on
+      // xterm's element goes through xterm's own handling, so it becomes a mouse report or arrow keys as a real one would.
+      const mode = (): ScreenMode => ({ alternate: term.buffer.active.type === 'alternate', tracking: term.modes.mouseTrackingMode !== 'none' })
+      const wheelAt = (deltaY: number, x?: number, y?: number) => {
+        const el = term.element
+        if (!el) return
+        const box = el.getBoundingClientRect()
+        const W = (win() as any).WheelEvent ?? WheelEvent
+        el.dispatchEvent(new W('wheel', { deltaY, deltaMode: 1, clientX: x ?? box.left + box.width / 2, clientY: y ?? box.top + box.height / 2, bubbles: true, cancelable: true }))
+      }
+      // A finger on a phone: xterm scrolls its own scrollback by touch, but sends nothing to a program, so turn the
+      // drag into wheel steps of two rows' height each.
+      let touchY: number | null = null
+      let touchCarry = 0
+      const onTouchStart = (ev: TouchEvent) => { touchY = ev.touches.length === 1 ? ev.touches[0].clientY : null; touchCarry = 0 }
+      const onTouchMove = (ev: TouchEvent) => {
+        if (touchY === null || ev.touches.length !== 1 || scrollsNatively(mode())) return
+        const t = ev.touches[0]
+        const cell = (term.element?.clientHeight ?? 0) / Math.max(1, term.rows)
+        const r = touchSteps(touchCarry, touchY - t.clientY, Math.max(8, cell * 2))
+        touchY = t.clientY
+        touchCarry = r.carry
+        ev.preventDefault()
+        for (let i = 0; i < Math.abs(r.steps); i++) wheelAt(Math.sign(r.steps), t.clientX, t.clientY)
+      }
+      const onTouchEnd = () => { touchY = null }
+      // The right button opens the Deck's menu; it is not passed on to tmux, which would open a menu of its own.
+      const onRightButton = (ev: MouseEvent) => { if (ev.button === 2 && term.modes.mouseTrackingMode !== 'none') ev.stopPropagation() }
+
+      // Ctrl-Shift-V and Cmd-V are left to the browser, which fires a paste event. It is caught on the way down, before
+      // xterm's own handler (which pastes unfiltered), and goes through pasteText. If none comes (a browser without
+      // that shortcut), the clipboard is read instead.
+      let pastedAt = 0
+      const onPasteEvent = (ev: ClipboardEvent) => {
+        pastedAt = Date.now()
+        ev.preventDefault()
+        ev.stopPropagation()
+        pasteText(ev.clipboardData?.getData('text/plain') ?? '')
+      }
       term.attachCustomKeyEventHandler(ev => {
         if (ev.type !== 'keydown') return true
         const mod = ev.ctrlKey || ev.metaKey
         const k = ev.key.toLowerCase()
-        if (mod && ev.shiftKey && k === 'c') { copy(); return false }
-        if (mod && ev.shiftKey && k === 'v') { void paste(); return false }
+        const pg = pageKey(ev)
+        if (pg) {
+          const m = mode()
+          if (scrollsNatively(m)) return true   // xterm pages through its own scrollback
+          ev.preventDefault()
+          for (const d of pageWheel(pg, term.rows, m)) wheelAt(d)
+          return false
+        }
+        const act = clipboardKey(ev, term.hasSelection())
+        if (act === 'copy') {
+          ev.preventDefault()   // Ctrl-Shift-C would otherwise open the browser's element inspector
+          copy()
+          if (ev.ctrlKey && !ev.shiftKey) term.clearSelection()   // the next Ctrl-C is the interrupt again
+          return false
+        }
+        if (act === 'paste') {
+          const asked = Date.now()
+          win().setTimeout(() => { if (pastedAt < asked) void paste() }, 250)
+          return false
+        }
         if (mod && (k === 'f') && !ev.altKey) { ev.preventDefault(); setFindOpen(true); window.setTimeout(() => findInput.current?.select(), 0); return false }
         if (mod && !ev.altKey && (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0')) {
           ev.preventDefault()
@@ -240,12 +337,27 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         return true
       })
       const host_el = mountRef.current
-      const onContext = (ev: MouseEvent) => { if (appearanceRef.current.rightClick === 'paste') { ev.preventDefault(); void paste() } }
+      // Right click: paste straight away (PuTTY), or a small Copy / Paste menu. Shift-right-click keeps the browser's.
+      const onContext = (ev: MouseEvent) => {
+        if (ev.shiftKey) return
+        ev.preventDefault()
+        if (appearanceRef.current.rightClick === 'paste') { void paste(); return }
+        const box = host_el.getBoundingClientRect()
+        setMenu({ x: ev.clientX - box.left, y: ev.clientY - box.top, canCopy: term.hasSelection() })
+      }
       const onWheel = (ev: WheelEvent) => {
         if (!(ev.ctrlKey || ev.metaKey)) return
         ev.preventDefault()
         onAppearanceRef.current?.({ size: clampSize(appearanceRef.current.size + (ev.deltaY < 0 ? 1 : -1)) })
       }
+      const mouseDoc = host_el.ownerDocument
+      mouseDoc.addEventListener('mouseup', onMouseUp)
+      host_el.addEventListener('paste', onPasteEvent, true)
+      host_el.addEventListener('touchstart', onTouchStart, { passive: true })
+      host_el.addEventListener('touchmove', onTouchMove, { passive: false })
+      host_el.addEventListener('touchend', onTouchEnd)
+      host_el.addEventListener('mousedown', onRightButton, true)
+      host_el.addEventListener('mouseup', onRightButton, true)
       host_el.addEventListener('contextmenu', onContext)
       host_el.addEventListener('wheel', onWheel, { passive: false })
 
@@ -253,7 +365,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       registerSendRef.current?.((text, enter, raw) => {
         if (socket?.readyState !== WebSocket.OPEN) return
         if (raw) { socket.send(JSON.stringify({ t: 'data', d: text })); return }
-        term.paste(text)
+        pasteText(text)
         if (enter) socket.send(JSON.stringify({ t: 'data', d: '\r' }))
         term.focus()
       })
@@ -285,6 +397,15 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         window.removeEventListener('resize', onResize)
         observer.disconnect()
         host_el.removeEventListener('contextmenu', onContext)
+        mouseDoc.removeEventListener('mouseup', onMouseUp)
+        host_el.removeEventListener('touchstart', onTouchStart)
+        host_el.removeEventListener('touchmove', onTouchMove)
+        host_el.removeEventListener('touchend', onTouchEnd)
+        host_el.removeEventListener('mousedown', onRightButton, true)
+        host_el.removeEventListener('mouseup', onRightButton, true)
+        host_el.removeEventListener('paste', onPasteEvent, true)
+        clip.current = { copy: () => {}, paste: () => {} }
+        if (toastTimer.current) window.clearTimeout(toastTimer.current)
         host_el.removeEventListener('wheel', onWheel)
         registerSendRef.current?.(null)
         termRef.current = null
@@ -362,6 +483,15 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
           <button onClick={closeFind} title="Close (Esc)" aria-label="Close find" className="flex h-6 w-6 items-center justify-center rounded hover:bg-hover" style={{ color: 'var(--text-dim)' }}>×</button>
         </div>
       )}
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} canCopy={menu.canCopy} onClose={() => setMenu(null)}
+          onCopy={() => { setMenu(null); clip.current.copy(); termRef.current?.focus() }}
+          onPaste={() => { setMenu(null); clip.current.paste() }} />
+      )}
+      {toast && (
+        <div role="status" aria-live="polite" className="pointer-events-none absolute right-3 top-2 z-20 rounded border px-2.5 py-1 font-mono text-[11.5px] shadow-lg"
+          style={{ background: 'var(--surface)', borderColor: toast === 'Copied' ? 'var(--accent)' : 'var(--warn)', color: toast === 'Copied' ? 'var(--accent)' : 'var(--text-soft)' }}>{toast}</div>
+      )}
       {pasteNote && (
         <div role="status" className="absolute bottom-3 left-3 right-3 rounded border px-3 py-2 text-[12.5px]" style={{ background: 'var(--surface)', borderColor: 'var(--warn)', color: 'var(--text-soft)' }}>{pasteNote}</div>
       )}
@@ -375,6 +505,32 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
           {fatal}
         </div>
       )}
+    </div>
+  )
+}
+
+/** The terminal's right-click menu: Copy (when text is selected) and Paste. Escape, a click elsewhere or leaving closes it. */
+export function ContextMenu({ x, y, canCopy, onCopy, onPaste, onClose }: { x: number; y: number; canCopy: boolean; onCopy: () => void; onPaste: () => void; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const doc = el.ownerDocument
+    el.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+    const away = (e: MouseEvent) => { if (!el.contains(e.target as Node)) onClose() }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose() } }
+    doc.addEventListener('mousedown', away, true)
+    doc.addEventListener('keydown', key, true)
+    doc.defaultView?.addEventListener('blur', onClose)
+    return () => { doc.removeEventListener('mousedown', away, true); doc.removeEventListener('keydown', key, true); doc.defaultView?.removeEventListener('blur', onClose) }
+  }, [onClose])
+  const item = 'flex w-full items-center justify-between gap-6 rounded px-2.5 py-1.5 text-left text-[13px] hover:bg-hover disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent'
+  return (
+    <div ref={ref} role="menu" aria-label="Terminal" className="absolute z-30 min-w-[160px] rounded border p-1 shadow-2xl"
+      style={{ left: x, top: y, background: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--text)' }}
+      onContextMenu={e => e.preventDefault()}>
+      <button role="menuitem" disabled={!canCopy} onClick={onCopy} className={item}>Copy<span className="font-mono text-[11px]" style={{ color: 'var(--text-dimmer)' }}>Ctrl-Shift-C</span></button>
+      <button role="menuitem" onClick={onPaste} className={item}>Paste<span className="font-mono text-[11px]" style={{ color: 'var(--text-dimmer)' }}>Ctrl-Shift-V</span></button>
     </div>
   )
 }

@@ -42,6 +42,20 @@ Operators can run the check; one audit entry records each run's counts.
   folders onto it, download with ↓ (or drag a file out to your desktop in Chrome or Edge), rename, make a
   folder and delete. Files dropped on the terminal open the panel first, so you see where they will go;
   if the shell reports its folder, that is where they go.
+- **Copy and paste.** Selecting text copies it (turn that off under **Aa**), and a small "Copied" note
+  confirms it. Ctrl+Shift+C and Ctrl+Shift+V copy and paste (Cmd+C and Cmd+V on a Mac). Ctrl+C copies
+  while text is selected and is the usual interrupt when nothing is. A right click opens a Copy and Paste
+  menu, or pastes straight away if you choose that under **Aa**; Shift+right-click gives the browser's own
+  menu. A paste of several lines arrives as one paste when the program supports it (bracketed paste), so
+  it is not run line by line, and control characters are removed from every paste so pasted text can never
+  act as keys. Copying works on plain `http://` too. Under **Aa** you can let programs on the host, such as
+  vim and tmux, put text on your clipboard (OSC 52); it is off until you turn it on, and they can never read it.
+- **Scrolling.** The mouse wheel, the trackpad, a finger on a phone and Shift+PageUp / Shift+PageDown all
+  scroll back, through at least 10,000 lines. In a persistent (tmux) session the Deck turns tmux's mouse on for
+  that session only, and gives a session it starts a 10,000-line history (your other tmux sessions keep their
+  own settings), so scrolling goes through tmux's own history and tmux shows where you are at the top right;
+  scrolling back to the bottom leaves it. In tmux, hold Shift (Option on a Mac) while dragging to select and
+  copy; a plain drag selects inside tmux, which reaches your clipboard only when programs on the host may copy.
 
 When a guest's key has changed, you do not have to compare fingerprints. HyperProx works out which guest
 uses that address (a container from its network settings, a VM from what its guest agent reports) and

@@ -41,6 +41,33 @@ export function sessionName(raw?: string): string {
   return cleaned || TMUX_SESSION
 }
 
+/** The Deck's scrollback inside tmux: at least this many lines (tmux's own default is 2000). */
+export const TMUX_HISTORY = 10_000
+
+/**
+ * The command that attaches a Deck pane to its tmux session, creating it when it is not there.
+ *
+ * tmux draws in the terminal's alternate screen and redraws rather than streaming every line, so the browser's own
+ * scrollback never holds what scrolled past: scrolling has to happen inside tmux. Turning tmux's mouse on for this
+ * session (never globally) makes the wheel, the trackpad and touch enter tmux's copy mode and scroll its history, and
+ * pass the wheel on to full-screen programs (vim, less) as they expect.
+ *
+ * The history limit is raised to TMUX_HISTORY, only when lower, and only for this session: never with -g, so the
+ * person's other tmux sessions keep their own setting. tmux reads it when a pane is made, and new-session makes the
+ * first pane before any option can be set on the session, so a session this connect creates is started detached,
+ * given the limit, and its first window swapped for a fresh one before attaching. A session that already exists
+ * keeps the history it has. `-q` keeps an older tmux without an option from refusing the whole line.
+ */
+export function tmuxAttachCommand(name: string, existing = false): string {
+  const s = sessionName(name)
+  const t = `'=${s}:'`
+  if (existing) return `tmux new-session -A -s ${s} \\; set-option -q -t ${t} mouse on`
+  return `tmux new-session -d -s ${s} \\; ` +
+    `if-shell -F -t ${t} '#{e|<:#{history-limit},${TMUX_HISTORY}}' 'set-option -q -t =${s}: history-limit ${TMUX_HISTORY}' \\; ` +
+    `new-window -d -t ${t} \\; kill-window -t '=${s}:^' \\; move-window -r -t ${t} \\; ` +
+    `set-option -q -t ${t} mouse on \\; attach-session -t '=${s}'`
+}
+
 export interface TerminalCredential {
   username:    string
   port:        number
@@ -296,8 +323,8 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
         if (opts.command) {
           client.exec(opts.command, { pty }, done)
         } else if (persistent) {
-          // new-session -A attaches to an existing session or creates it.
-          client.exec(`tmux new-session -A -s ${tmuxName}`, { pty }, done)
+          // Attach to the session, creating it when the probe found none; see tmuxAttachCommand for the scrolling.
+          client.exec(tmuxAttachCommand(tmuxName, existing), { pty }, done)
         } else {
           client.shell(pty, done)
         }
