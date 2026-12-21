@@ -51,7 +51,10 @@ const RULE_OPTIONAL = ['source', 'dest', 'proto', 'dport', 'sport', 'macro', 'if
 
 /** Where a level's rules live: a security group's rules are the group itself (POST adds, `<group>/<pos>` changes), every other level has /rules. */
 const rulesAt = (l: Level): string => (l.kind === 'group' ? basePath(l) : `${basePath(l)}/rules`)
-const addRule = (rp: string, r: RuleInput | Rule, pos: number): Call => ({ method: 'POST', path: rp, body: form({ ...ruleParams(r), pos }) })
+// Proxmox ignores `pos` on a POST: a new rule always goes in at the top (checked against a real node). So a rule meant for place N is
+// posted, then moved. Its `moveto` puts the rule BEFORE the rule that now stands at that number, so moving down needs one more than the final place.
+const addRule = (rp: string, r: RuleInput | Rule): Call => ({ method: 'POST', path: rp, body: form(ruleParams(r)) })
+const moveCall = (rp: string, pos: number, finalPlace: number): Call => ({ method: 'PUT', path: `${rp}/${pos}`, body: form({ moveto: finalPlace > pos ? finalPlace + 1 : finalPlace }) })
 function updateRule(rp: string, pos: number, old: Rule | undefined, r: RuleInput | Rule): Call {
   const gone = RULE_OPTIONAL.filter(k => old && old[k] !== undefined && r[k] === undefined)
   return { method: 'PUT', path: `${rp}/${pos}`, body: form({ ...ruleParams(r), ...(gone.length ? { delete: gone.join(',') } : {}) }) }
@@ -66,10 +69,10 @@ export function opCalls(o: Op, before: ScopeState): Call[] {
   const list = lvl.kind === 'group' ? before.groups.find(g => g.group === lvl.group)?.rules ?? [] : before.rules
   switch (o.op) {
     case 'options.set': return [putOptions(base, o.set, o.delete)]
-    case 'rule.add': return [addRule(rulesAt(lvl), o.rule, o.pos ?? o.rule.pos ?? 0)]
+    case 'rule.add': { const at = o.pos ?? o.rule.pos ?? 0; return [addRule(rulesAt(lvl), o.rule), ...(at > 0 ? [moveCall(rulesAt(lvl), 0, at)] : [])] }
     case 'rule.update': return [updateRule(rulesAt(lvl), o.pos, list[o.pos], o.rule)]
     case 'rule.delete': return [{ method: 'DELETE', path: `${rulesAt(lvl)}/${o.pos}`, body: '' }]
-    case 'rule.move': return [{ method: 'PUT', path: `${rulesAt(lvl)}/${o.pos}`, body: form({ moveto: o.to }) }]
+    case 'rule.move': return o.pos === o.to ? [] : [moveCall(rulesAt(lvl), o.pos, o.to)]
     case 'alias.add': return [{ method: 'POST', path: `${base}/aliases`, body: form({ name: o.name, cidr: o.cidr, comment: o.comment }) }]
     case 'alias.update': {
       const cur = before.aliases.find(a => a.name === o.name)
@@ -94,8 +97,8 @@ export function opCalls(o: Op, before: ScopeState): Call[] {
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function rulesCalls(rp: string, cur: Rule[], want: Rule[]): Call[] {
   if (cur.length === want.length && cur.every((r, i) => ruleEq(r, want[i]))) return []
-  // Put the wanted rules in at 0..n-1 (the old ones are pushed down), then delete what is left below them.
-  return [...want.map((r, i) => addRule(rp, r, i)), ...cur.map((): Call => ({ method: 'DELETE', path: `${rp}/${want.length}`, body: '' }))]
+  // Every post goes to the top, so the wanted rules are posted last-first (the old ones are pushed down), then what is left below them is deleted.
+  return [...[...want].reverse().map(r => addRule(rp, r)), ...cur.map((): Call => ({ method: 'DELETE', path: `${rp}/${want.length}`, body: '' }))]
 }
 const eKey = (e: { cidr: string; nomatch?: boolean; comment?: string }) => JSON.stringify([e.cidr, !!e.nomatch, e.comment ?? ''])
 

@@ -91,6 +91,11 @@ export function appliedScript(token: string, scope: Scope): string {
   if (!TOKEN_RE.test(token)) throw new Error('bad token')
   return `D=${FIREWALL_DIR}/${token}\nsha256sum ${fwFile(scope)} | cut -d' ' -f1 > "$D/applied.sha"\necho ok\n`
 }
+/** After a revert that stopped half way the file is neither the original nor the applied one, so the on-node undo must no longer treat it as "changed by someone else": it puts the original back. */
+export function forceScript(token: string): string {
+  if (!TOKEN_RE.test(token)) throw new Error('bad token')
+  return `D=${FIREWALL_DIR}/${token}\nrm -f "$D/applied.sha"\necho ok\n`
+}
 export function disarmScript(token: string): string {
   if (!TOKEN_RE.test(token)) throw new Error('bad token')
   return `T=hpx-fw-revert-${token}
@@ -460,6 +465,7 @@ export class FirewallArea {
       if (now.digest !== p.snapshot.digest) throw new Error('the file read back is not the one that was saved')
     } catch (e) {
       p.tries++; p.state = 'revert_failed'; this.save()
+      if (p.fallback) await this.run(p.fallback.node, forceScript(p.fallback.token), 10_000)
       await this.audit(actor, { action: 'revert', change: id, reason, scope: p.scope, result: 'failed', error: wordsOf(e), tries: p.tries })
       this.reverting = false
       if (p.tries < 10) {

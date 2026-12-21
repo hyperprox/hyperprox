@@ -36,10 +36,14 @@ export function fakeCluster(o: { ceph?: boolean } = {}) {
   const num = (v: string) => (/^\d+$/.test(v) ? Number(v) : v)
   const rule = (q: URLSearchParams) => { const r: any = {}; for (const [k, v] of q) if (!['pos', 'delete', 'moveto', 'digest'].includes(k)) r[k] = k === 'enable' ? Number(v) : v; return r }
   const apply = (arr: any[], m: string, pos: number | null, q: URLSearchParams) => {
-    if (m === 'POST') arr.splice(q.has('pos') ? Number(q.get('pos')) : 0, 0, rule(q))
+    if (m === 'POST') arr.unshift(rule(q))   // like Proxmox: `pos` is ignored, a new rule goes to the top
     else if (m === 'DELETE') { if (pos! >= arr.length) throw new Error('HTTP 500 no such rule'); arr.splice(pos!, 1) }
     else if (m === 'PUT') {
-      if (q.has('moveto')) { const [r] = arr.splice(pos!, 1); arr.splice(Number(q.get('moveto')), 0, r) }
+      if (q.has('moveto')) {   // Proxmox's own loop: the rule goes in front of the rule standing at `moveto` (numbered before the move), or at the end
+        if (pos! >= arr.length) throw new Error('HTTP 500 no such rule')
+        const mv = Number(q.get('moveto')), rule0 = arr[pos!], out: any[] = []
+        if (mv !== pos) { for (let i = 0; i < arr.length; i++) { if (i === pos) continue; if (i === mv) out.push(rule0); out.push(arr[i]) } if (mv >= arr.length) out.push(rule0); arr.splice(0, arr.length, ...out) }
+      }
       else { const next = rule(q); for (const k of (q.get('delete') ?? '').split(',').filter(Boolean)) delete next[k]; arr[pos!] = next }
     }
   }

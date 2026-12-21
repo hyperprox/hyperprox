@@ -5,7 +5,7 @@
 // (alpha, bravo, charlie) and the 10.20.0.x addresses are made up.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { armScript, appliedScript, disarmScript, fwFile } from '../src/lib/firewall/service'
+import { armScript, appliedScript, disarmScript, forceScript, fwFile } from '../src/lib/firewall/service'
 import { FwRefusal, PHRASE } from '../src/lib/firewall/model'
 import { needsConfirm, requiredRole } from '../src/lib/roles'
 import { describeAction, setConfirmNames } from '../src/lib/confirm-text'
@@ -162,7 +162,7 @@ test('apply: snapshot, the undo armed on the node, the change made through the A
   assert.deepEqual(p.fallback, { armed: true, node: 'alpha' })
   assert.equal(h.c.guests[101].rules[0].dport, '443'); assert.equal(h.c.guests[101].aliases[0].name, 'office')
   assert.ok(h.c.writes.every(w => /\/nodes\/alpha\/lxc\/101\/firewall\//.test(w)), 'only the guest\'s own firewall was written')
-  assert.ok(h.c.writes[0].includes('pos=0'), 'a rule always names its position')
+  assert.ok(!h.c.writes[0].includes('pos='), 'Proxmox ignores pos on a post: a new rule always goes to the top')
   assert.equal(h.execs.length, 2)
   assert.equal(h.execs[0].node, 'alpha')
   assert.match(h.execs[0].script, /systemd-run --quiet --unit=hpx-fw-revert-[a-f0-9]{16} --on-active=240s/)
@@ -401,4 +401,23 @@ test('the confirmation words: the apply sentence comes from the checked plan the
   assert.equal(say('/api/firewall/pending/abc/keep'), 'Keep the firewall change? The automatic undo is cancelled.')
   assert.equal(say('/api/firewall/pending/abc/undo'), 'Undo the firewall change now? The rules go back to how they were before it.')
   setConfirmNames({ firewallPlan: undefined })
+})
+
+// ── found by running it against a real node ──────────────────────────────────
+
+test('real Proxmox: a posted rule always goes to the top, so a rule added at place N is moved there, and rules come back in their old order', async () => {
+  const h = harness()
+  h.c.guests[101].rules = ['a', 'b', 'c'].map(x => ({ type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '80', comment: x, enable: 1 }))
+  await apply(h, [{ op: 'rule.add', level: G101, rule: { type: 'in', action: 'DROP', proto: 'tcp', dport: '81', comment: 'n', enable: 1 }, pos: 2 }, { op: 'rule.move', level: G101, pos: 0, to: 3 }, { op: 'rule.move', level: G101, pos: 3, to: 0 }])
+  assert.deepEqual(h.c.guests[101].rules.map(r => r.comment), ['a', 'b', 'n', 'c'])
+  await h.area.undo(actor(), (await h.area.pendingAnswer()).pending!.id)
+  assert.deepEqual(h.c.guests[101].rules.map(r => r.comment), ['a', 'b', 'c'])
+})
+
+test('a revert that stops half way tells the node-side undo to put the original back (it would leave a half-reverted file alone)', async () => {
+  const h = harness()
+  const p = await apply(h, [allow443])
+  h.c.st.failAll = true
+  await refusal(h.area.undo(actor(), p.pending.id))
+  assert.ok(h.execs.some(e => e.script === forceScript(p.pending.fallback.token ?? '0000000000000000') || /rm -f "\$D\/applied.sha"/.test(e.script)))
 })
