@@ -10,6 +10,9 @@
 //                                  install. No address, no login.
 //    plugin/meshcentral.<id>       the same keys for every other connection.
 //
+//    plugin/meshcentral.pending-<vmid>  name, login_user, login_pass: a login "Connect automatically" made for a guest
+//                                  whose address it could not find, kept until the admin enters one. Not a connection.
+//
 //  Migration is a read, not a move: with no list saved yet and a public_url set, the list is the one connection
 //  "default". Nothing is written until someone edits a connection.
 // =============================================================================
@@ -233,6 +236,9 @@ export class ConnectionStore {
     return this.serial(async () => { await this.io.set(CATEGORY, providerFor(id), 'desktop_groups', ids.join(','), false) })
   }
 
+  /** The logins waiting for an address, in the same vault. */
+  pendingLogins(): PendingLogins { return new PendingLogins(this.io) }
+
   async remove(id: string): Promise<void> {
     return this.serial(async () => {
       const list = await this.list()
@@ -242,6 +248,30 @@ export class ConnectionStore {
       await this.saveIndex(list.filter(i => i.id !== id))
     })
   }
+}
+
+export interface PendingLogin { name: string; user: string; pass: string }
+const pendingProvider = (vmid: number) => `${PLUGIN_ID}.pending-${vmid}`
+
+/**
+ * Logins "Connect automatically" made for a guest whose address it could not find: kept in the vault, by guest, until
+ * the admin enters the address (then they become a connection) or the account is made again.
+ */
+export class PendingLogins {
+  constructor(private io: CredentialIO) {}
+  async save(vmid: number, p: PendingLogin): Promise<void> {
+    const at = pendingProvider(vmid)
+    await this.io.set(CATEGORY, at, 'name', p.name.slice(0, 40), false)
+    await this.io.set(CATEGORY, at, 'login_user', p.user, false)
+    await this.io.set(CATEGORY, at, 'login_pass', p.pass, true)
+  }
+  async get(vmid: number): Promise<PendingLogin | null> {
+    const at = pendingProvider(vmid)
+    const user = await this.io.get(CATEGORY, at, 'login_user'), pass = await this.io.get(CATEGORY, at, 'login_pass')
+    if (!user || !pass) return null
+    return { name: (await this.io.get(CATEGORY, at, 'name')) || 'MeshCentral', user, pass }
+  }
+  async drop(vmid: number): Promise<void> { await this.io.remove(CATEGORY, pendingProvider(vmid)) }
 }
 
 let real: ConnectionStore | null = null

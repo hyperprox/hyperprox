@@ -38,7 +38,7 @@ const okOutput = (o: { kept?: boolean; check?: unknown } = {}) => [
   `HPX_PASS ${PASS}`,
 ].join('\n')
 
-async function app(session: any, opts: { apiToken?: any; output?: string; confirm?: boolean; servers?: MeshServer[]; exists?: boolean } = {}) {
+async function app(session: any, opts: { apiToken?: any; output?: string; confirm?: boolean; servers?: MeshServer[]; exists?: boolean; noAddress?: boolean } = {}) {
   const audits: Array<[string, any]> = []
   const runs: string[] = []
   const { io, store } = memStore()
@@ -46,7 +46,7 @@ async function app(session: any, opts: { apiToken?: any; output?: string; confir
   const account: MeshAccountDeps = {
     servers: async () => opts.servers ?? [SERVER],
     run: async (_s, script) => {
-      if (/HPX_IP/.test(script)) return { code: 0, output: ADDRESS_OUT }
+      if (/HPX_IP/.test(script)) return { code: 0, output: opts.noAddress ? '' : ADDRESS_OUT }
       runs.push(script)
       if (/AddUser |EditUser /.test(script)) return { code: 0, output: opts.output ?? okOutput() }
       return { code: 0, output: `HPX_GROUPS ${b64([{ id: GROUP, name: 'Office' }])}\nHPX_CHECK ${b64(opts.exists ? { found: true, siteadmin: 0, links: {} } : { found: false })}` }
@@ -443,4 +443,85 @@ test("Device details preload: adds 0x100000 to hyperprox's addmeshuser whether m
   assert.equal(run({ action: "addmeshuser", usernames: ["hyperprox"], meshadmin: 8 }).meshadmin, 8 | 0x100000)
   assert.equal(run({ action: "addmeshuser", userids: ["user//hyperprox"], meshadmin: 8 }).meshadmin, 8 | 0x100000)
   assert.equal(run({ action: "addmeshuser", usernames: ["someone"], meshadmin: 8 }).meshadmin, 8)
+})
+
+// ── No address HyperProx can reach: the login it made waits in the vault, and the admin's address finishes it ──
+
+const ADDRESS = '/account/address'
+
+test('no address: the account is made, its login kept for the guest (never in the answer), and the reason is plain', async () => {
+  const a = await app(admin, { noAddress: true, output: okOutput({ check: fullCheck }) })
+  const res = await a.f.inject({ method: 'POST', url: '/account/auto', payload: { vmid: 150, existing: false, mode: 'full' } })
+  assert.equal(res.statusCode, 409, res.body)
+  const body = res.json()
+  assert.equal(body.code, 'no_address')
+  assert.match(body.error, /HyperProx made the account on mesh-test, but couldn't find an address to reach this server/)
+  assert.match(body.error, /enter the address/)
+  assert.deepEqual(body.pending, { vmid: 150, server: { vmid: 150, name: 'mesh-test', node: 'node-a' } })
+  assert.ok(!res.body.includes(PASS), 'the password is never in the answer')
+  assert.deepEqual(await a.store.list(), [], 'no connection yet')
+  assert.deepEqual(await a.store.pendingLogins().get(150), { name: 'mesh-test', user: 'hyperprox', pass: PASS })
+  assert.deepEqual(a.audits.map(x => x[0]), ['meshcentral.account.pending'])
+  assert.ok(!JSON.stringify(a.audits).includes(PASS))
+})
+
+test('address: admin only, API tokens refused even as admin; the role and token tables agree', async () => {
+  for (const role of ['viewer', 'operator']) {
+    const a = await app({ sid: 'S2', email: 'x@example.test', role })
+    const res = await a.f.inject({ method: 'POST', url: ADDRESS, payload: { vmid: 150, url: 'https://mesh.example.test' } })
+    assert.equal(res.statusCode, 403, role)
+    assert.equal(res.json().code, 'forbidden')
+  }
+  const tok = await app(admin, { apiToken: { name: 'ci' } })
+  const res = await tok.f.inject({ method: 'POST', url: ADDRESS, payload: { vmid: 150, url: 'https://mesh.example.test' } })
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.json().code, 'token_forbidden')
+  assert.equal(requiredRole('POST', '/api/plugins/meshcentral/account/address'), 'admin')
+  assert.equal(tokenForbidden('POST', '/api/plugins/meshcentral/account/address'), true)
+})
+
+test('address: finishes the connection with the waiting login, confirmed (with the pin it trusts) and audited', async () => {
+  const a = await app(admin, { noAddress: true, output: okOutput({ check: fullCheck }) })
+  await a.f.inject({ method: 'POST', url: '/account/auto', payload: { vmid: 150, existing: false, mode: 'full' } })
+  const res = await a.f.inject({ method: 'POST', url: ADDRESS, payload: { vmid: 150, url: 'https://10.20.0.40/', fingerprint: PINNED } })
+  assert.equal(res.statusCode, 200, res.body)
+  assert.deepEqual(res.json().data, { connection: { id: 'default', name: 'mesh-test' } })
+  assert.match(a.summaries.at(-1)!, /Connect HyperProx to MeshCentral on mesh-test at https:\/\/10\.20\.0\.40 with the "hyperprox" login it made, trusting only the certificate/)
+  const st = await a.store.settings('default')
+  assert.deepEqual([st.public_url, st.login_user, st.login_pass, st.tls_fingerprint], ['https://10.20.0.40', 'hyperprox', PASS, PINNED])
+  assert.equal((await a.store.get('default'))?.vmid, 150)
+  assert.equal(await a.store.pendingLogins().get(150), null, 'the waiting login became the connection')
+  const done = a.audits.find(x => x[0] === 'meshcentral.account.connect')!
+  assert.deepEqual([done[1].via, done[1].pinned, done[1].vmid, done[1].connection], ['address', true, 150, 'mesh-test'])
+  assert.ok(!res.body.includes(PASS) && !JSON.stringify(a.audits).includes(PASS))
+  // Used once: a second try has nothing waiting.
+  const again = await a.f.inject({ method: 'POST', url: ADDRESS, payload: { vmid: 150, url: 'https://10.20.0.40' } })
+  assert.equal(again.statusCode, 404)
+  assert.equal(again.json().code, 'no_pending')
+})
+
+test('address: nothing changes without the confirmation, a bad address or pin, or no waiting login', async () => {
+  const a = await app(admin, { noAddress: true, output: okOutput({ check: fullCheck }), confirm: false })
+  await a.store.pendingLogins().save(150, { name: 'mesh-test', user: 'hyperprox', pass: PASS })
+  const refused = await a.f.inject({ method: 'POST', url: ADDRESS, payload: { vmid: 150, url: 'https://10.20.0.40' } })
+  assert.equal(refused.statusCode, 403)
+  assert.equal(refused.json().code, 'confirm_required')
+  assert.deepEqual(await a.store.list(), [])
+  assert.ok(await a.store.pendingLogins().get(150), 'the login still waits')
+  for (const [payload, code] of [
+    [{ url: 'https://10.20.0.40' }, 400], [{ vmid: 150, url: 'not an address' }, 400], [{ vmid: 150, url: 'http://mesh.example.com' }, 400],
+    [{ vmid: 150, url: 'https://10.20.0.40', fingerprint: 'nope' }, 400], [{ vmid: 151, url: 'https://10.20.0.40' }, 404],
+  ] as const) {
+    const res = await a.f.inject({ method: 'POST', url: ADDRESS, payload })
+    assert.equal(res.statusCode, code, JSON.stringify(payload))
+  }
+  assert.equal(a.audits.length, 0)
+})
+
+test('no address, then Connect automatically finds one later: the waiting login is dropped', async () => {
+  const a = await app(admin, { output: okOutput({ check: fullCheck }) })
+  await a.store.pendingLogins().save(150, { name: 'mesh-test', user: 'hyperprox', pass: 'an-older-made-up-pass' })
+  const res = await a.f.inject({ method: 'POST', url: '/account/auto', payload: { vmid: 150, existing: false, mode: 'full' } })
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(await a.store.pendingLogins().get(150), null)
 })

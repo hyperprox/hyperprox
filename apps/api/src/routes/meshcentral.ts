@@ -41,6 +41,10 @@
 //                              into the vault; audited (who, account, mode, group). Never a site administrator.
 //                              { vmid, existing, mode?: 'full' | 'limited', groupId?, groupName? }.
 //                              The password is never in the answer, a log line or the audit log.
+//                              With no address HyperProx can reach (another proxy, or unreadable): 409 no_address with
+//                              `pending: { vmid, server }`; the login it made waits in the vault for that guest.
+//    POST /account/address    admin, never an API token, confirmed, audited: { vmid, url, fingerprint? } — the address
+//                              the admin entered finishes that connection with the waiting login.
 //
 //  The login lives in the vault (settings login_user / login_pass of this plug-in) and is read here, in core: the
 //  plug-in and the browser never hold it, and neither does the desktop session (lib/meshcentral/desktop.ts asks
@@ -69,7 +73,7 @@ import type { MeshServer } from '../lib/meshcentral/account-servers'
 import type { MeshVisual } from '../lib/plugin-visual-types'
 import { requireConfirm } from '../lib/confirm'
 import { findPlugin } from '../plugins'
-import { ConnectionInputError, connectionStore, type ConnectionMeta, type ConnectionStore } from '../lib/meshcentral/connections'
+import { ConnectionInputError, cleanUrl, connectionStore, type ConnectionMeta, type ConnectionStore } from '../lib/meshcentral/connections'
 import { normaliseFingerprint, probeCertificate, type PresentedCertificate } from '../lib/clusters/tls-pin'
 
 export interface MeshProblem {
@@ -850,13 +854,20 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
           meta = await d.store.update(same.meta.id, { user: ACCOUNT_USER, pass: got.pass, vmid, ...(!same.settings.tls_fingerprint && fingerprint && url && same.settings.public_url?.startsWith('https://' + ip) ? { fingerprint } : {}) })
         } else {
           if (!url) {
-            await d.audit('meshcentral.account.failed', { ...base, error: 'no_address' })
-            return reply.status(409).send({ success: false, code: 'no_address', error: `The account is ready, but ${server.guest.name} serves MeshCentral through another proxy or HyperProx could not read its address. Add it by its public address under "Add a server" with the login you set.` })
+            // The account exists now: its login is kept in the vault for this guest, and the admin's address finishes it (POST /account/address).
+            await d.store.pendingLogins().save(vmid, { name: server.guest.name || 'MeshCentral', user: ACCOUNT_USER, pass: got.pass })
+            await d.audit('meshcentral.account.pending', { ...base, reason: 'no_address' })
+            return reply.status(409).send({
+              success: false, code: 'no_address', pending: { vmid, server: serverView(server) },
+              error: `HyperProx made the account on ${server.guest.name}, but couldn't find an address to reach this server (it may be served through another proxy, or its address could not be read). `
+                + 'HyperProx kept the login in the vault: enter the address you open MeshCentral on and press Connect.',
+            })
           }
           const name = unique(server.guest.name || 'MeshCentral', all.map(c => c.meta.name))
           meta = await d.store.create({ name, url, user: ACCOUNT_USER, pass: got.pass, ...(fingerprint ? { fingerprint } : {}), origin: 'external', vmid })
         }
         memos.delete(meta.id)
+        await d.store.pendingLogins().drop(vmid).catch(() => {})
         await d.audit('meshcentral.account.connect', { ...base, connection: meta.name, id: meta.id, pinned: !!fingerprint })
         const entry = (await d.store.all().catch(() => [] as ServerEntry[])).find(x => x.meta.id === meta.id)
         if (entry) await seedOnConnect(entry, by)
@@ -865,6 +876,39 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       } catch (e) {
         if (e instanceof ConnectionInputError) return reply.status(e.status).send({ success: false, code: 'bad_connection', error: `The account is ready, but the server could not be added: ${e.message}` })
         return reply.status(503).send({ success: false, error: 'The account is ready, but HyperProx could not keep its login: sign in to unlock the vault and press Connect automatically again.' })
+      }
+    })
+
+    fastify.post('/account/address', async (req, reply) => {
+      const r = req as any
+      const no = accountAdminOnly(r)
+      if (no) return reply.status(403).send(no)
+      const vmid = vmidOf(r.body?.vmid)
+      if (!vmid) return reply.status(400).send({ success: false, error: 'Say which guest runs MeshCentral.' })
+      let url: string
+      try { url = cleanUrl(r.body?.url) } catch (e) { return reply.status(400).send({ success: false, code: 'bad_connection', error: e instanceof ConnectionInputError ? e.message : 'Enter the address, such as https://mesh.example.com.' }) }
+      const rawFp = r.body?.fingerprint
+      const fp = rawFp === undefined || rawFp === null || rawFp === '' ? null : typeof rawFp === 'string' ? normaliseFingerprint(rawFp) : null
+      if (rawFp && !fp) return reply.status(400).send({ success: false, code: 'bad_connection', error: 'Send the certificate\'s SHA-256 fingerprint (64 hex characters).' })
+      let pending
+      try { pending = await d.store.pendingLogins().get(vmid) } catch { return reply.status(503).send({ success: false, error: LOCKED }) }
+      if (!pending) return reply.status(404).send({ success: false, code: 'no_pending', error: 'HyperProx holds no login waiting for an address for that guest. Press Connect automatically again.' })
+      if (!(await d.account.confirm(req, reply, `Connect HyperProx to MeshCentral on ${pending.name} at ${url} with the "${pending.user}" login it made`
+        + (fp ? `, trusting only the certificate ${fp} (HyperProx will refuse any other)` : '')))) return reply
+      try {
+        const all = await d.store.all()
+        const name = unique(pending.name, all.map(c => c.meta.name))
+        const meta = await d.store.create({ name, url, user: pending.user, pass: pending.pass, ...(fp ? { fingerprint: fp } : {}), origin: 'external', vmid })
+        await d.store.pendingLogins().drop(vmid)
+        memos.delete(meta.id)
+        const by = auditBy(r.session.email)
+        await d.audit('meshcentral.account.connect', { ...by, user: pending.user, server: pending.name, vmid, connection: meta.name, id: meta.id, pinned: !!fp, via: 'address' })
+        const entry = (await d.store.all().catch(() => [] as ServerEntry[])).find(x => x.meta.id === meta.id)
+        if (entry) await seedOnConnect(entry, by)
+        return { success: true, data: { connection: { id: meta.id, name: meta.name } } }
+      } catch (e) {
+        if (e instanceof ConnectionInputError) return reply.status(e.status).send({ success: false, code: 'bad_connection', error: e.message })
+        return reply.status(503).send({ success: false, error: LOCKED })
       }
     })
   }

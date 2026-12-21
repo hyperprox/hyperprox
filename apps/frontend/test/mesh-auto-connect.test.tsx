@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { AUTO_LABEL, DEFAULT_MODE, MODE_LABELS, MeshAutoConnectView, autoConnectResultText, type AutoConnectState } from '../components/plugins/visual/MeshAutoConnect'
+import { AUTO_LABEL, DEFAULT_MODE, MODE_LABELS, MeshAutoConnectView, NO_ADDRESS_TEXT, autoConnectResultText, type AutoConnectState } from '../components/plugins/visual/MeshAutoConnect'
 
 const noop = () => {}
 const view = (state: AutoConnectState) => renderToStaticMarkup(
@@ -80,4 +80,34 @@ test('the MeshCentral page offers it to admins on the connect panel, and the com
   assert.match(comp, /exists \? \{ vmid: server\.vmid, existing: true \}/, 'an existing account sends no rights choice')
   assert.match(comp, /mode === 'limited' \? \{ vmid: server\.vmid, existing: false, mode, groupId: pick, groupName \}/)
   assert.doesNotMatch(comp, /login_pass|password\s*[:=]/i, 'the browser never handles the login')
+})
+
+const addressStep = (o: Partial<Extract<AutoConnectState, { step: 'address' }>> = {}): AutoConnectState =>
+  ({ step: 'address', server, message: NO_ADDRESS_TEXT(server.name), url: '', busy: false, error: null, cert: null, certBusy: false, certError: null, ...o })
+
+test('no address: says the account was made, asks for the address, Connect waits for one; never a dead end', () => {
+  const html = view(addressStep())
+  assert.match(html, /HyperProx made the account on mesh-test but couldn&#x27;t find an address to reach this server/)
+  assert.match(html, /<label for="mesh-auto-url"[^>]*>Enter address<\/label>/)
+  assert.match(html, /<input id="mesh-auto-url"/)
+  assert.match(html, /disabled="">Connect<\/button>/, 'nothing to connect to until an address is typed')
+  assert.match(html, />Cancel</)
+  assert.doesNotMatch(html, /data-testid="mesh-trust"/, 'no certificate step before an https address')
+  const typed = view(addressStep({ url: 'https://10.20.0.40' }))
+  assert.match(typed, /<button type="button" class="[^"]*">Connect<\/button>/)
+  assert.match(typed, /data-testid="mesh-trust"/, 'an https address offers the certificate trust step')
+  assert.match(typed, /Show its certificate/)
+  const cert = { url: 'https://10.20.0.40', fingerprint: 'AA:BB', subject: 'CN=mesh', issuer: 'CN=mesh', validFrom: '2026-01-01', validTo: '2027-01-01', altNames: [] }
+  assert.match(view(addressStep({ url: 'https://10.20.0.40', cert })), /This certificate will be pinned when you connect\./)
+  assert.match(view(addressStep({ url: 'https://10.20.0.40', error: 'That address did not answer.' })), /role="alert"[^>]*>That address did not answer\.</)
+  assert.match(view(addressStep({ url: 'https://10.20.0.40', busy: true })), /disabled="">Connecting\.\.\.</)
+  assert.match(view({ step: 'connected', server, name: 'mesh-test' }), /role="status"[^>]*>Connected\. HyperProx added mesh-test with the login it made on mesh-test\./)
+})
+
+test('no address: the component asks for the address on no_address and posts it, with any pinned certificate, to the confirmed route', () => {
+  const comp = readFileSync(new URL('../components/plugins/visual/MeshAutoConnect.tsx', import.meta.url), 'utf8')
+  assert.match(comp, /if \(r\.code === 'no_address'\) \{\s*return setState\(\{ step: 'address'/)
+  assert.match(comp, /'\/api\/plugins\/meshcentral\/account\/address', 'POST',\s*\{ vmid: server\.vmid, url: url\.trim\(\), \.\.\.\(cert \? \{ fingerprint: cert\.fingerprint \} : \{\}\) \}/)
+  assert.match(comp, /'\/api\/plugins\/meshcentral\/connections\/certificate', 'POST', \{ url \}/)
+  assert.doesNotMatch(comp, /Add a server in this plug-in/, 'no longer sent off to add it by hand')
 })
