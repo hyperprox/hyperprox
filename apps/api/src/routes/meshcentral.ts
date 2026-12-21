@@ -11,8 +11,9 @@
 //    POST /desktop/:id/mode   operator: { mode: 'control' | 'view' } — Take control / Stop control; audited.
 //    POST /desktop/:id/close  ends the session.
 //                              /desktop/open and /devices/link only open machines in the allowed device groups; 403
-//                              otherwise. The list is seeded once (audited "seeded") with every group the login can see,
-//                              so an upgrade breaks nothing; groups HyperProx's own account creates are always allowed.
+//                              otherwise. Until it is stored every visible group counts, so an upgrade breaks nothing;
+//                              it is stored (seeded, audited with who) with every visible group on a first connect or
+//                              when an admin opens the list. Groups HyperProx's service account creates always count.
 //    GET  /groups             admin, never an API token: the device groups, each ticked or not.
 //    POST /groups/allowed     admin, never an API token, confirmed in the page: { groupIds } — the ticked groups; audited.
 //    Remote-desktop routes (desktop, links, groups) answer 404 plugin_not_installed while the plug-in is not set up and
@@ -49,7 +50,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { auditCredentialUse } from '../lib/audit'
 import { hasRole } from '../lib/roles'
-import { PLUGIN_CATEGORY, getSettings, pluginConfigured, saveSettings } from '../lib/plugin-host'
+import { PLUGIN_CATEGORY, getSettings, httpOnLanOnly, pluginConfigured, saveSettings } from '../lib/plugin-host'
 import { FleetError, readFleet, type Fleet, type FleetConn, type FleetProblemId } from '../lib/meshcentral/fleet'
 import { auditBy } from '../lib/http/request-actor'
 import { openDesktop, hasInput, sameOrigin, DesktopError, type DesktopRelay, type DesktopHandlers } from '../lib/meshcentral/desktop'
@@ -161,21 +162,26 @@ export const ALLOWLIST_KEY = 'desktop_groups'
 const parseIds = (v: string | undefined) => (v ?? '').split(/[\s,]+/).map(x => x.trim()).filter(x => MESH_GROUP.test(x))
 const MESH_GROUP = /^mesh\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
 
-/** Whether MeshCentral says HyperProx's own account (the `hyperprox` user, or the login's own account) created it. */
-export function createdByHyperProx(s: Record<string, string>, g: { creator: string | null }): boolean {
-  const own = new Set([ACCOUNT_USER, (s.login_user ?? '').trim()].filter(n => n && !n.startsWith('~t:')).map(n => n.toLowerCase()))
-  const m = /^user\/[^/]*\/(.+)$/.exec(g.creator ?? '')
-  return !!m && own.has(m[1].toLowerCase())
+/**
+ * Whether HyperProx's own service account created the group: MeshCentral's creatorid is exactly
+ * `user/<the group's domain>/hyperprox`. Not whichever login is configured: an external install may sign HyperProx in
+ * as a person (an administrator), and that person's groups are not HyperProx's to open by themselves.
+ */
+export function createdByHyperProx(g: { id: string; creator: string | null }): boolean {
+  const domain = g.id.split('/')[1] ?? ''
+  return (g.creator ?? '').toLowerCase() === `user/${domain.toLowerCase()}/${ACCOUNT_USER}`
 }
 
 /**
  * The device groups whose machines HyperProx may open (desktop, terminal, files): the stored list an admin ticks, plus
- * every group HyperProx's own account created (added automatically). Before it is seeded, nothing is stored: see
- * `seedAllowlist`, which the routes run first.
+ * every group HyperProx's own service account created (added automatically). While nothing is stored (never seeded),
+ * every group the login can see counts, so an existing setup keeps working; the list is written (seeded) only by an
+ * admin's request or a first connect.
  */
 export function allowedGroups(s: Record<string, string>, groups: Array<{ id: string; creator: string | null }>): Set<string> {
+  if (s[ALLOWLIST_KEY] === undefined) return new Set(groups.map(g => g.id))
   const out = new Set(parseIds(s[ALLOWLIST_KEY]))
-  for (const g of groups) if (createdByHyperProx(s, g)) out.add(g.id)
+  for (const g of groups) if (createdByHyperProx(g)) out.add(g.id)
   return out
 }
 
@@ -211,6 +217,7 @@ export function connection(s: Record<string, string>): FleetConn | MeshProblem {
   if (!url || !(s.login_user ?? '').trim() || !(s.login_pass ?? '').trim()) {
     return problemFor('not-connected', 'Save the MeshCentral address and a login token to see your machines here.')
   }
+  if (!httpOnLanOnly(url)) return problemFor('unreachable', 'MeshCentral\'s address is plain http:// to a public host, so HyperProx will not send its login there. Use https://.')
   return { url, user: s.login_user.trim(), pass: s.login_pass, insecureTLS: /^(1|yes|true)$/i.test(s.insecure_tls ?? '') }
 }
 
@@ -259,29 +266,30 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
     }
   }
   /**
-   * The allowlist for this read, seeded once if it was never stored: every group the login can see today, so an
-   * existing setup keeps working after the upgrade. Recorded in the audit log as "seeded". One seed at a time.
+   * The allowlist for this read. `seedBy` (an admin route or a first connect, with who did it) stores it once if it
+   * never was: every group the login can see today, recorded in the audit log as "seeded". Other routes only read it
+   * (allowedGroups counts every visible group until it is stored). One seed at a time.
    */
   let seeding: Promise<Record<string, string>> | null = null
-  const withAllowlist = async (fleet: Fleet): Promise<{ s: Record<string, string>; allowed: Set<string> }> => {
+  const withAllowlist = async (fleet: Fleet, seedBy?: Record<string, unknown>): Promise<{ s: Record<string, string>; allowed: Set<string> }> => {
     let s = await d.settings()
-    if (s[ALLOWLIST_KEY] === undefined) {
+    if (seedBy && s[ALLOWLIST_KEY] === undefined) {
       seeding ??= (async () => {
         const ids = fleet.groups.map(g => g.id)
         await d.saveAllowlist(ids)
-        await d.audit('meshcentral.groups.seeded', { groups: ids.length })
+        await d.audit('meshcentral.groups.seeded', { ...seedBy, groups: ids.length })
         return { ...s, [ALLOWLIST_KEY]: ids.join(',') }
       })().finally(() => { seeding = null })
       s = await seeding
     }
     return { s, allowed: allowedGroups(s, fleet.groups) }
   }
-  /** On a first connect (Catalogue install, Connect automatically, or a saved login tested): seed now, not on first use. */
-  const seedOnConnect = async (fleet?: Fleet) => {
+  /** On a first connect (Catalogue install, Connect automatically, or a saved login tested): seed now, as that person. */
+  const seedOnConnect = async (by: Record<string, unknown>, fleet?: Fleet) => {
     try {
       const f = fleet ?? await attempt().then(r => (r.ok ? r.fleet : null))
-      if (f) await withAllowlist(f)
-    } catch { /* seeded on first use instead */ }
+      if (f) await withAllowlist(f, { ...by, via: 'connect' })
+    } catch { /* seeded by the admin's settings instead */ }
   }
   const absent = { success: false, code: 'plugin_not_installed', error: 'The MeshCentral plug-in is not set up.' }
   /** The remote-desktop routes exist only while the plug-in is set up. */
@@ -313,8 +321,8 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (refused) return reply.status(403).send(refused)
       const res = await attempt()
       if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
-      const { s, allowed } = await withAllowlist(res.fleet)
-      return { success: true, data: { groups: res.fleet.groups.map(g => ({ id: g.id, name: g.name, total: g.total, allowed: allowed.has(g.id), auto: createdByHyperProx(s, g) })) } }
+      const { allowed } = await withAllowlist(res.fleet, { ...auditBy(r.session.email), via: 'settings' })
+      return { success: true, data: { groups: res.fleet.groups.map(g => ({ id: g.id, name: g.name, total: g.total, allowed: allowed.has(g.id), auto: createdByHyperProx(g) })) } }
     })
 
     fastify.post<{ Body: { groupIds?: unknown } }>('/groups/allowed', async (req, reply) => {
@@ -328,8 +336,8 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
       const known = new Map(res.fleet.groups.map(g => [g.id, g.name]))
       const ids = [...new Set(raw as string[])].filter(id => known.has(id))
-      const { s, allowed: before } = await withAllowlist(res.fleet)
-      const added = ids.filter(id => !before.has(id)), removed = [...before].filter(id => known.has(id) && !ids.includes(id) && !createdByHyperProx(s, { creator: res.fleet.groups.find(g => g.id === id)?.creator ?? null }))
+      const { allowed: before } = await withAllowlist(res.fleet, { ...auditBy(r.session.email), via: 'settings' })
+      const added = ids.filter(id => !before.has(id)), removed = [...before].filter(id => known.has(id) && !ids.includes(id) && !createdByHyperProx({ id, creator: res.fleet.groups.find(g => g.id === id)?.creator ?? null }))
       if (!(await d.account.confirm(req, reply, `Let HyperProx open machines in ${ids.length} device group${ids.length === 1 ? '' : 's'} (${added.length} added, ${removed.length} removed)`))) return reply
       await d.saveAllowlist(ids)
       await d.audit('meshcentral.groups.allowed', { ...auditBy(r.session.email), added: added.map(id => known.get(id)), removed: removed.map(id => known.get(id)), total: ids.length })
@@ -519,7 +527,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       memo = null
       const res = await attempt()
       await d.audit('meshcentral.test', { ...auditBy(r.session.email), result: res.ok ? 'ok' : res.problem.id })
-      if (res.ok) await seedOnConnect(res.fleet)
+      if (res.ok) await seedOnConnect(auditBy(r.session.email), res.fleet)
       return { success: true, data: res.ok ? { ok: true, at: res.fleet.at, devices: res.fleet.devices.length, online: res.fleet.devices.filter(x => x.online).length, groups: res.fleet.groups.length } : { ok: false, at: d.now(), problem: res.problem } }
     })
 
@@ -602,7 +610,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       catch { return reply.status(503).send({ success: false, error: 'The account is ready, but HyperProx could not keep its login: sign in to unlock the vault and press Connect automatically again.' }) }
       memo = null
       await d.audit('meshcentral.account.connect', base)
-      await seedOnConnect()
+      await seedOnConnect(by)
       let publicUrl = false
       try { publicUrl = !!(await d.settings()).public_url?.trim() } catch { /* locked: said below */ }
       const said = plan.mode === 'limited' ? { group: (where as { group: string }).group } : plan.mode === 'full' ? { groups: listed.length } : {}

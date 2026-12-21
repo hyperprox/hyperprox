@@ -3,7 +3,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Fastify from 'fastify'
 import { capabilitiesOf, capsCache, parseFleet } from '../src/lib/meshcentral/fleet'
-import { allowedGroups, buildMeshcentralRoutes, meshDeviceUrl, NO_DESKTOP } from '../src/routes/meshcentral'
+import { allowedGroups, buildMeshcentralRoutes, connection, createdByHyperProx, meshDeviceUrl, NO_DESKTOP } from '../src/routes/meshcentral'
+import { httpOnLanOnly, settingsChangeProblem } from '../src/lib/plugin-host'
+import { requiredRole } from '../src/lib/roles'
+import { findPlugin } from '../src/plugins'
 import { DesktopSessions } from '../src/lib/meshcentral/desktop-sessions'
 import { guestDisplay } from '../src/lib/pve-console/display'
 import { buildConsoleRoutes } from '../src/routes/pve-console'
@@ -126,12 +129,6 @@ test('meshDeviceUrl refuses an address that is not http(s); devices/link answers
   assert.equal(audits.length, 0)
 })
 
-test('allowedGroups: the stored list plus every group HyperProx\'s own account created', () => {
-  const groups = [{ id: MESH, creator: 'user//hyperprox' }, { id: OTHER, creator: 'user//admin' }, { id: 'mesh//xAbCdEfGh12', creator: null }]
-  assert.deepEqual([...allowedGroups({ login_user: '~t:abc', desktop_groups: '' }, groups)], [MESH])
-  assert.deepEqual([...allowedGroups({ login_user: 'admin', desktop_groups: '' }, groups)].sort(), [MESH, OTHER].sort(), 'a plain account login counts as HyperProx\'s own')
-  assert.deepEqual([...allowedGroups({ desktop_groups: `${OTHER}, mesh//xAbCdEfGh12, junk` }, groups)].sort(), [OTHER, 'mesh//xAbCdEfGh12', MESH].sort())
-})
 
 test('desktop/open and devices/link refuse machines outside the allowed groups; the list marks them', async () => {
   const { f, audits } = await meshApp(op)
@@ -165,22 +162,7 @@ test('console /display: operator only, excluded guests refused before their disp
   assert.equal(reads, 0)
 })
 
-test('upgrade: an existing setup with no stored list keeps working; seeded once with every visible group, audited', async () => {
-  const { f, audits, saves } = await meshApp(op, undefined, {})
-  const r = await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: OUTSIDE, view: 'terminal' } })
-  assert.equal(r.statusCode, 200, 'a group HyperProx did not create still opens after the upgrade')
-  await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: HEADLESS, view: 'terminal' } })
-  assert.deepEqual(saves, [[MESH, OTHER]], 'seeded once')
-  assert.deepEqual(audits.filter(a => a[0] === 'meshcentral.groups.seeded').map(a => a[1]), [{ groups: 2 }])
-})
 
-test('external install: a login saved by hand and tested seeds the list on that first connect', async () => {
-  const { f, audits, saves } = await meshApp(op, undefined, {})
-  const r = await f.inject({ method: 'POST', url: '/test' })
-  assert.equal(r.json().data.ok, true)
-  assert.deepEqual(saves, [[MESH, OTHER]])
-  assert.ok(audits.some(a => a[0] === 'meshcentral.groups.seeded'))
-})
 
 test('after seeding, a new group needs an admin tick (confirmed, audited); HyperProx-made groups are added by themselves', async () => {
   const { f, audits, store } = await meshApp({ ...op, role: 'admin' }, undefined, { desktop_groups: '' })
@@ -219,4 +201,68 @@ test('loginStored: a plug-in with a user and password login is connected only wi
   assert.equal(loginStored(m, { public_url: 'https://x.example.test' }), false)
   assert.equal(loginStored(m, { login_user: 'u', login_pass: 'p' }), true)
   assert.equal(loginStored({ auth: { kind: 'none' } }, {}), true)
+})
+
+test('createdByHyperProx: only the service account `user/<domain>/hyperprox`, never the configured login', () => {
+  assert.equal(createdByHyperProx({ id: MESH, creator: 'user//hyperprox' }), true)
+  assert.equal(createdByHyperProx({ id: 'mesh/corp/AbCdEfGh1234', creator: 'user/corp/hyperprox' }), true)
+  assert.equal(createdByHyperProx({ id: 'mesh/corp/AbCdEfGh1234', creator: 'user//hyperprox' }), false, 'another domain')
+  assert.equal(createdByHyperProx({ id: MESH, creator: 'user//admin' }), false)
+  assert.equal(createdByHyperProx({ id: MESH, creator: 'user//hyperprox2' }), false)
+  // An external install signed in as its administrator: the admin's groups are not added by themselves.
+  const groups = [{ id: MESH, creator: 'user//hyperprox' }, { id: OTHER, creator: 'user//admin' }]
+  assert.deepEqual([...allowedGroups({ login_user: 'admin', desktop_groups: '' }, groups)], [MESH])
+  assert.deepEqual([...allowedGroups({ desktop_groups: `${OTHER}, junk` }, groups)].sort(), [MESH, OTHER].sort())
+  assert.deepEqual([...allowedGroups({}, groups)].sort(), [MESH, OTHER].sort(), 'never stored: every visible group counts')
+})
+
+test('upgrade: an existing setup with no stored list keeps working, and operator routes never write it', async () => {
+  const { f, saves, audits } = await meshApp(op, undefined, {})
+  assert.equal((await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: OUTSIDE, view: 'terminal' } })).statusCode, 200, 'a group HyperProx did not create still opens')
+  const list = (await f.inject({ method: 'GET', url: '/devices' })).json().data
+  assert.ok(list.devices.every((x: any) => x.openable === true))
+  assert.equal(saves.length, 0, 'GET /devices and the operator routes do not seed')
+  assert.ok(!audits.some(a => a[0] === 'meshcentral.groups.seeded'))
+})
+
+test('seeding: an admin opening the list stores every visible group once, audited with who', async () => {
+  const { f, saves, audits } = await meshApp({ ...op, role: 'admin', email: 'admin@example.test' }, undefined, {})
+  await f.inject({ method: 'GET', url: '/groups' }); await f.inject({ method: 'GET', url: '/groups' })
+  assert.deepEqual(saves, [[MESH, OTHER]])
+  const seeded = audits.filter(a => a[0] === 'meshcentral.groups.seeded')
+  assert.equal(seeded.length, 1)
+  assert.equal(seeded[0][1].groups, 2); assert.equal(seeded[0][1].via, 'settings')
+  assert.match(JSON.stringify(seeded[0][1]), /admin@example\.test/)
+})
+
+test('external install: a login saved by hand and tested seeds the list on that first connect, with who', async () => {
+  const { f, audits, saves } = await meshApp(op, undefined, {})
+  assert.equal((await f.inject({ method: 'POST', url: '/test' })).json().data.ok, true)
+  assert.deepEqual(saves, [[MESH, OTHER]])
+  const seeded = audits.find(a => a[0] === 'meshcentral.groups.seeded')!
+  assert.equal(seeded[1].via, 'connect'); assert.match(JSON.stringify(seeded[1]), /op@example\.test/)
+})
+
+test('operators may open machine links (role table)', () => {
+  assert.equal(requiredRole('POST', '/api/plugins/meshcentral/devices/link'), 'operator')
+  assert.equal(requiredRole('POST', '/api/plugins/meshcentral/groups/allowed'), 'admin')
+})
+
+test('insecure_tls: turning it on needs the login token entered again in the same save', () => {
+  const m = findPlugin('meshcentral')!.manifest
+  const stored = { public_url: 'https://mesh.example.test', login_user: '~t:abc', login_pass: 'x', insecure_tls: 'no' }
+  assert.match(settingsChangeProblem(m, stored, { ...stored, login_pass: '', insecure_tls: 'yes' }) ?? '', /Turning on "Accept a self-signed certificate.*Login token password/)
+  assert.equal(settingsChangeProblem(m, stored, { ...stored, login_pass: 'new', insecure_tls: 'yes' }), null)
+  assert.equal(settingsChangeProblem(m, { ...stored, insecure_tls: 'yes' }, { ...stored, login_pass: '', insecure_tls: 'yes' }), null, 'already on')
+  assert.equal(settingsChangeProblem(m, stored, { ...stored, login_pass: '', insecure_tls: 'no' }), null)
+})
+
+test('plain http only to a private or LAN address; the connection refuses it otherwise', () => {
+  for (const ok of ['https://mesh.example.test', 'http://10.0.0.5:4430', 'http://192.0.2.1.nip', 'http://meshbox', 'http://mesh.lan', 'http://localhost:4430', 'http://[fd00::5]'])
+    assert.equal(httpOnLanOnly(ok), !ok.includes('nip'), ok)
+  assert.equal(httpOnLanOnly('http://mesh.example.test'), false)
+  assert.equal(httpOnLanOnly('http://8.8.8.8'), false)
+  const c = connection({ public_url: 'http://mesh.example.test', login_user: '~t:abc', login_pass: 'p' })
+  assert.ok('fixes' in c && c.id === 'unreachable')
+  assert.ok(!('fixes' in connection({ public_url: 'http://10.1.2.3', login_user: '~t:abc', login_pass: 'p' })))
 })
