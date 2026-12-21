@@ -15,14 +15,14 @@ import type { FastifyPluginAsync, FastifyReply } from 'fastify'
 import { currentContext, requestContext } from '../lib/auth'
 import { strictParams } from '../lib/route-params'
 import { auditBy, contextActor, contextIsAdmin } from '../lib/http/request-actor'
-import { codeForStatus, sendRefusal } from '../lib/failure'
+import { MESSAGES, codeForStatus, sendRefusal } from '../lib/failure'
 import { auditCredentialUse } from '../lib/audit'
 import {
   listClusters, clusterRow, createRemote, updateCluster, removeCluster, confirmFingerprint, replaceRemoteToken,
   hasRemoteToken, remoteTokenId, saveRemoteNodeLogin, removeRemoteNodeLogin, remoteNodeLogins, ClusterRefusal, validClusterId, validateToken,
 } from '../lib/clusters/registry'
 import { runInCluster } from '../lib/clusters/context'
-import { probeCertificate, normaliseFingerprint, PinnedAgent, isServerAddress, CertificateChangedError, allowedApiPort } from '../lib/clusters/tls-pin'
+import { probeCertificate, normaliseFingerprint, PinnedAgent, isServerAddress, CertificateChangedError, allowedApiPort, GENERIC_CONNECT_ERROR } from '../lib/clusters/tls-pin'
 import { ProxmoxClient } from '../lib/proxmox-client'
 import { pveFromEnv, homePve, forgetRemoteClient, CertificateNotConfirmedError } from '../lib/pve-env'
 import { commandCenter } from '../lib/clusters/overview'
@@ -79,7 +79,10 @@ function clusterRefusal(e: any): { status: number; code?: string; error: string;
   if (e instanceof PinConfirmRefusal || e instanceof PinVerifyRefusal) return { status: 409, code: 'hostkey', error: msg }
   if (e instanceof IdentityMismatch) return { status: 409, code: 'identity_mismatch', error: msg }
   if (e instanceof VerifyRefusal) return { status: 403, code: 'token_forbidden', error: msg }
-  return { status: 502, error: msg }
+  // Anything else is an unexpected failure: its own text (addresses, ports, TLS detail) goes to the log, not the page.
+  // HyperProx's own sentences for a refused script or an unreadable certificate stay; nothing else does.
+  if (/^Refused: /.test(msg) || msg === GENERIC_CONNECT_ERROR) return { status: 502, error: msg }
+  return { status: 502, error: MESSAGES.upstream }
 }
 
 /** A failure as the status and body the add job keeps for the page (it is read inside the job's own answer). */
@@ -90,6 +93,7 @@ function failure(e: any): { status: number; body: Record<string, unknown> } {
 
 function fail(reply: FastifyReply, e: any) {
   const r = clusterRefusal(e)
+  if (r.status === 502 && !r.code) reply.request.log.warn({ err: e }, 'cluster request failed')
   return sendRefusal(reply, r.status, r.code ?? codeForStatus(r.status), r.error, r.extra)
 }
 
@@ -270,7 +274,7 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
       // person (whose vault session it needs), and the page polls GET /add-jobs/:id for the answer.
       const ctx = currentContext()!
       const deps = addServerDeps(m => fastify.log.warn(m))
-      const job = startAddJob(`${ctx.email}:${ctx.sid}`, input, () => requestContext.run(ctx, () => addServer(input, deps)), addAnswer)
+      const job = startAddJob(`${ctx.email}:${ctx.sid}`, input, () => requestContext.run(ctx, () => addServer(input, deps).catch(e => { fastify.log.warn({ err: e }, 'add server failed'); throw e })), addAnswer)
       return reply.status(202).send({ success: true, data: { jobId: job.id, status: job.status } })
     } catch (e: any) { return fail(reply, e) }
   })
@@ -324,19 +328,20 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const before = { ...row.nodeAddresses }
       const c = await updateCluster(row.id, { address: b.address, port: b.port, allowedRoots: b.allowedRoots, nodeAddresses: b.nodeAddresses, ignoredGuests: b.ignoredGuests })
-      const cleared: string[] = []
+      const cleared: string[] = [], failed: string[] = []
       if (b.nodeAddresses !== undefined) {
         for (const [node, old] of Object.entries(before)) {
           if (c.nodeAddresses[node] === old) continue
           // A remote's pin is scoped to it. An unscoped pin on the same address is left alone: it may be a home machine's.
-          await forgetPin(old, 22, row.kind === 'remote' ? row.id : null).catch(() => undefined)
-          if (row.kind === 'remote') await removeRemoteNodeLogin(row.id, node).catch(() => undefined)
-          cleared.push(node)
+          let ok = true
+          await forgetPin(old, 22, row.kind === 'remote' ? row.id : null).catch(e => { ok = false; req.log.warn({ err: e }, 'could not forget a host key pin') })
+          if (row.kind === 'remote') await removeRemoteNodeLogin(row.id, node).catch(e => { ok = false; req.log.warn({ err: e }, 'could not remove a node login') })
+          ;(ok ? cleared : failed).push(node)
         }
       }
       forgetRemoteClient(row.id)
-      await auditCredentialUse('cluster.connection.edit', `cluster:${row.id}`, { ...auditBy(contextActor()), fields: Object.keys(b).filter(k => b[k] !== undefined), cleared })
-      return { success: true, data: c, certNeedsConfirming: c.kind === 'remote' && !c.cert.fingerprint, loginsCleared: cleared }
+      await auditCredentialUse('cluster.connection.edit', `cluster:${row.id}`, { ...auditBy(contextActor()), fields: Object.keys(b).filter(k => b[k] !== undefined), cleared, failed })
+      return { success: true, data: c, certNeedsConfirming: c.kind === 'remote' && !c.cert.fingerprint, loginsCleared: cleared, loginsFailed: failed }
     } catch (e) { return fail(reply, e) }
   })
 
