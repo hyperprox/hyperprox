@@ -105,7 +105,8 @@ test('edit and delete by id at Cloudflare; a bad id or name is a 400 with a sent
   const d = await app.inject({ method: 'DELETE', url: `/api/dns/domains/example.com/records/A/app?id=${rec.id}` })
   assert.equal(d.statusCode, 200)
   assert.equal(cf.records.length, 0)
-  assert.deepEqual(audits.map(a => a.action), ['dns.record.update', 'dns.record.delete'])
+  // The row is written before the provider is asked, so the two refused deletes leave a row each (an attempt on record).
+  assert.deepEqual(audits.map(a => a.action), ['dns.record.update', 'dns.record.delete', 'dns.record.delete', 'dns.record.delete'])
 })
 
 test('Cloudflare refusing a write comes back as its own sentence', async () => {

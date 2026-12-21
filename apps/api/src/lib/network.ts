@@ -81,25 +81,32 @@ function getLatestRRD(rrd: any[]): { netin: number; netout: number } {
   return { netin: 0, netout: 0 }
 }
 
-export async function getClusterNetworkStats(
-  host: string,
-  port: number,
-  tokenId: string,
-  tokenSecret: string,
-  nodeNames: string[],
-): Promise<ClusterNetworkStats> {
-  if (cache && Date.now() - cache.ts < CACHE_TTL) return cache.data
+/** A Proxmox client for this cluster (pveFromEnv/livePve): the stats are read through it, for whichever cluster it is. */
+export interface NetworkSource { fetchStrict<T>(path: string, method?: string, body?: string, timeoutMs?: number): Promise<T> }
 
-  const token = `${tokenId}=${tokenSecret}`
+export async function getClusterNetworkStats(source: NetworkSource, nodeNames: string[]): Promise<ClusterNetworkStats>
+export async function getClusterNetworkStats(host: string, port: number, tokenId: string, tokenSecret: string, nodeNames: string[]): Promise<ClusterNetworkStats>
+export async function getClusterNetworkStats(
+  a: NetworkSource | string,
+  b: number | string[],
+  tokenId?: string,
+  tokenSecret?: string,
+  names?: string[],
+): Promise<ClusterNetworkStats> {
+  // Through a client the answer is that client's cluster's, so it is never taken from (or put in) the shared cache.
+  const viaClient = typeof a !== 'string'
+  const nodeNames = viaClient ? b as string[] : names!
+  if (!viaClient && cache && Date.now() - cache.ts < CACHE_TTL) return cache.data
+
+  const read = viaClient
+    ? <T>(path: string) => (a as NetworkSource).fetchStrict<T>(path, 'GET', undefined, PROXMOX_READ_TIMEOUT_MS)
+    : <T>(path: string) => proxmoxFetch<T>(a as string, b as number, `${tokenId}=${tokenSecret}`, path)
 
   const [nodeResults, cephResult] = await Promise.allSettled([
     // Fetch RRD for all nodes in parallel
     Promise.all(nodeNames.map(async node => {
       try {
-        const rrd = await proxmoxFetch<any[]>(
-          host, port, token,
-          `/nodes/${node}/rrddata?timeframe=hour&cf=AVERAGE`
-        )
+        const rrd = await read<any[]>(`/nodes/${encodeURIComponent(node)}/rrddata?timeframe=hour&cf=AVERAGE`)
         const { netin, netout } = getLatestRRD(rrd)
         return {
           node,
@@ -116,7 +123,7 @@ export async function getClusterNetworkStats(
     // CEPH I/O from status pgmap. /cluster/ceph/status is cluster-scoped and
     // carries the same pgmap as the node-level alias, so this needs no monitor
     // node — and on a cluster without CEPH it simply yields null.
-    proxmoxFetch<any>(host, port, token, '/cluster/ceph/status'),
+    read<any>('/cluster/ceph/status'),
   ])
 
   const nodes: NodeNetStats[] = nodeResults.status === 'fulfilled' ? nodeResults.value : []
@@ -141,6 +148,6 @@ export async function getClusterNetworkStats(
     total_out: nodes.reduce((s, n) => s + n.netout, 0),
   }
 
-  cache = { data: result, ts: Date.now() }
+  if (!viaClient) cache = { data: result, ts: Date.now() }
   return result
 }

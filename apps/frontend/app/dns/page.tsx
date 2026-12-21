@@ -2,6 +2,7 @@
 
 import { mailDestination, mxFailureText } from '@/lib/dns-mx'
 import { failureText } from '@/lib/api'
+import { IN_PAGE } from '@/lib/confirm-bus'
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useFocusTrap } from '@/lib/focus-trap'
 import { alpha } from '@/lib/theme'
@@ -324,7 +325,7 @@ function RecordModal({ record, domain, provider, onClose, onSave, wanIp, existin
           const keep = new Set(mxList.records.map(r => `${r.priority}|${r.data.replace(/\.$/, '').toLowerCase()}`))
           const failedOld: string[] = []
           for (const old of existingMx.filter(r => !keep.has(`${r.priority}|${String(r.data).replace(/\.$/, '').toLowerCase()}`))) {
-            const res = await fetch(recordPath(domain, old), { method: 'DELETE' }).catch(() => null)
+            const res = await fetch(recordPath(domain, old), { method: 'DELETE', headers: IN_PAGE }).catch(() => null)
             const j = await res?.json().catch(() => null)
             if (!j?.success) failedOld.push(String(old.data))
           }
@@ -650,7 +651,7 @@ function DeleteModal({ record, domain, onClose, onDelete }: {
   const handleDelete = async () => {
     setDeleting(true)
     try {
-      const res = await fetch(recordPath(domain, record), { method: 'DELETE' })
+      const res = await fetch(recordPath(domain, record), { method: 'DELETE', headers: IN_PAGE })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || json.success === false) throw new Error(json.error || 'The DNS provider refused to delete this record.')
       onDelete(); onClose()

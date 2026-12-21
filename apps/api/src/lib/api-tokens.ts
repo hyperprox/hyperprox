@@ -220,6 +220,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   // The assistant's plan runner makes guests, proxy hosts and DNS records: the same work the Catalogue wizard confirms
   // on the page, so it is never an API token's.
   if (m !== 'GET' && m !== 'HEAD' && p === '/api/ai/wizard/execute') return true
+  // An AI provider's key and address: the key is sent to that address, so changing either is a signed-in admin's act.
+  if (m === 'PUT' && /^\/api\/ai\/provider\/[^/]+$/.test(p)) return true
   return false
 }
 

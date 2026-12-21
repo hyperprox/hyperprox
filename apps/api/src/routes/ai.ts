@@ -39,7 +39,9 @@ import { scanCluster }        from '../lib/clusters/scan'
 import { previewMonitoring, applyMonitoring } from '../lib/clusters/monitoring'
 import { power, snapshot, backupNow, backupStorages, destroy } from '../lib/clusters/guest-actions'
 import { forgetAfterDelete } from '../lib/removed-guests/after-delete'
-import { auditCredentialUse } from '../lib/audit'
+import { auditCredentialUse, auditOrThrow } from '../lib/audit'
+import { auditBy, actorOf } from '../lib/http/request-actor'
+import { checkHttpUrl } from '../lib/safe-url'
 import type { Role }          from '../lib/roles'
 import { isQuestionPrompt }   from '../lib/ai/intent'
 import { resolveTargets, promptOn, type ClusterRef } from '../lib/ai/clusters'
@@ -615,18 +617,32 @@ export function buildAiRoutes(overrides: Partial<AiRouteDeps> = {}): FastifyPlug
       const body = req.body ?? {}
       const saved: string[] = []
 
-      // An empty string clears a setting; undefined leaves it alone. That
-      // distinction is what lets the UI send only the field the user edited.
+      // Every field is text, bounded; an address must be http(s): the key is sent to it.
+      const todo: Array<[string, string, boolean]> = []
       for (const [key, masked] of [
         ['api_key', true], ['model', false], ['base_url', false], ['url', false],
       ] as Array<[keyof typeof body, boolean]>) {
         const value = body[key]
+        // An empty string clears a setting; undefined leaves it alone. That
+        // distinction is what lets the UI send only the field the user edited.
         if (value === undefined) continue
-        await setCredential('ai', id, String(key), value, masked)
-        saved.push(String(key))
+        if (typeof value !== 'string' || value.length > 4096) return reply.status(400).send({ ok: false, error: `${String(key)} must be text` })
+        if ((key === 'base_url' || key === 'url') && value !== '') {
+          const c = checkHttpUrl(value)
+          if (!c.ok) return reply.status(400).send({ ok: false, error: c.reason })
+        }
+        todo.push([String(key), value, masked])
       }
+      if (!todo.length) return reply.status(400).send({ ok: false, error: 'nothing to save' })
 
-      if (!saved.length) return reply.status(400).send({ ok: false, error: 'nothing to save' })
+      // Names of the fields only, never a value; no row, no change.
+      try { await auditOrThrow('ai.provider.save', `ai:${id}`, { ...auditBy(actorOf(req)), fields: todo.map(t => t[0]) }) }
+      catch { return reply.status(503).send({ ok: false, code: 'audit_unavailable', error: 'The change was not saved because it could not be recorded in the audit log.' }) }
+
+      for (const [key, value, masked] of todo) {
+        await setCredential('ai', id, key, value, masked)
+        saved.push(key)
+      }
       return reply.send({ ok: true, provider: id, saved })
     })
 
@@ -948,10 +964,12 @@ export function buildAiRoutes(overrides: Partial<AiRouteDeps> = {}): FastifyPlug
 
     // POST /api/ai/model/select — set the active Ollama model
     fastify.post<{ Body: { model: string } }>('/model/select', async (req, reply) => {
-      const { model } = req.body
-      if (!model) return reply.status(400).send({ error: 'model is required' })
-      await setCredential('ai', 'ollama', 'model', model, false)
-      return reply.send({ ok: true, model })
+      const model = (req.body ?? {} as { model?: unknown }).model
+      if (typeof model !== 'string' || !model.trim() || model.length > 200) return reply.status(400).send({ error: 'model is required' })
+      try { await auditOrThrow('ai.model.select', 'ai:ollama', { ...auditBy(actorOf(req)), model: model.trim() }) }
+      catch { return reply.status(503).send({ ok: false, code: 'audit_unavailable', error: 'The change was not saved because it could not be recorded in the audit log.' }) }
+      await setCredential('ai', 'ollama', 'model', model.trim(), false)
+      return reply.send({ ok: true, model: model.trim() })
     })
   }
 }

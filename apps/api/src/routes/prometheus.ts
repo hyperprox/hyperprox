@@ -7,7 +7,6 @@ import { FastifyInstance } from 'fastify'
 import axios from 'axios'
 
 import { clusterPower }  from '../lib/power'
-import { ProxmoxClient } from '../lib/proxmox-client'
 import { prometheusBase } from '../lib/service-health'
 import { sendFailure } from '../lib/failure'
 import { livePve, pveFromEnv } from '../lib/pve-env'
@@ -51,6 +50,22 @@ async function cephPools(): Promise<Array<{ pool?: number; pool_name?: string }>
     poolCache = { at: Date.now(), pools: Array.isArray(pools) ? pools : [] }
   } catch { poolCache = { at: Date.now(), pools: [] } }   // no Ceph, or it did not answer: the number stays
   return poolCache.pools
+}
+
+/** Longest window and densest sampling a range query may ask of Prometheus (the dashboards use an hour at 60 s). */
+export const MAX_RANGE_SECONDS = 7 * 24 * 3600
+export const MIN_STEP_SECONDS = 15
+export const MAX_RANGE_POINTS = 5000
+
+/** Why a start/end/step is refused, or null. Unix seconds only; a window too long or too fine would hammer Prometheus. */
+export function rangeProblem(start: unknown, end: unknown, step: unknown): string | null {
+  const [s, e, st] = [start, end, step].map(v => (typeof v === 'string' && /^\d{1,12}(\.\d+)?$/.test(v) ? Number(v) : NaN))
+  if (![s, e, st].every(Number.isFinite)) return 'start, end and step must be numbers (Unix seconds).'
+  if (e <= s) return 'end must be after start.'
+  if (e - s > MAX_RANGE_SECONDS) return 'That time range is too long: at most 7 days.'
+  if (st < MIN_STEP_SECONDS) return `step must be at least ${MIN_STEP_SECONDS} seconds.`
+  if ((e - s) / st > MAX_RANGE_POINTS) return 'That would return too many points: use a larger step.'
+  return null
 }
 
 export async function prometheusRoutes(fastify: FastifyInstance) {
@@ -98,15 +113,9 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
    */
   fastify.get('/api/prometheus/power', async (_req, reply) => {
     try {
-      const pve = new ProxmoxClient(
-        process.env.PROXMOX_HOST!,
-        Number(process.env.PROXMOX_PORT ?? 8006),
-        `${process.env.PROXMOX_USER}!${process.env.PROXMOX_TOKEN_ID}`,
-        process.env.PROXMOX_TOKEN_SECRET!,
-      )
-      const names = await pve.getNodes()
-        .then(ns => ns.filter((n: any) => n.status === 'online').map((n: any) => n.node))
-        .catch(() => [] as string[])
+      // A failed read is an error, not an empty list: "no power data" must not look like "nothing is drawing power".
+      const names = (await livePve().getNodes())
+        .filter((n: any) => n.status === 'online').map((n: any) => n.node)
 
       return reply.send({ success: true, data: await clusterPower(names) })
     } catch (e: any) {
@@ -119,7 +128,7 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
   fastify.get<{ Querystring: { q: string } }>('/api/prometheus/query', async (req, reply) => {
     try {
       const { q } = req.query
-      if (!q) return reply.status(400).send({ error: 'Missing query param q' })
+      if (typeof q !== 'string' || !q || q.length > 2000) return reply.status(400).send({ error: 'Missing query param q' })
 
       const { data } = await axios.get(`${PROMETHEUS}/api/v1/query`, {
         params: { query: q },
@@ -139,7 +148,9 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
     async (req, reply) => {
       try {
         const { q, start, end, step = '60' } = req.query
-        if (!q || !start || !end) return reply.status(400).send({ error: 'Missing params' })
+        if (typeof q !== 'string' || !q || q.length > 2000 || !start || !end) return reply.status(400).send({ error: 'Missing params' })
+        const bad = rangeProblem(start, end, step)
+        if (bad) return reply.status(400).send({ error: bad })
 
         const { data } = await axios.get(`${PROMETHEUS}/api/v1/query_range`, {
           params: { query: q, start, end, step },

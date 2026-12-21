@@ -322,6 +322,13 @@ const HOMEPAGE = /^\/api\/plugins\/homepage\/(installs|instances)(\/|$)/
 // picker maps the cluster); its gallery card (/api/plugins/haproxy/data, the generic plug-in route) stays a viewer
 // read. Actions are confirmed on the page and audited by the service; none stores or shows a credential.
 const HAPROXY = /^\/api\/plugins\/haproxy\/(instances|guests|publish-jobs)(\/|$)/
+// Every HAProxy write is confirmed on the page: an action, load-balancing an app, and disconnecting an instance.
+const HAPROXY_RECONFIRM = /^\/api\/plugins\/haproxy\/instances\/[^/]+\/(actions\/[^/]+|load-balance)$/
+const HAPROXY_DISCONNECT = /^\/api\/plugins\/haproxy\/instances\/[^/]+$/
+// Deleting a DNS record on a live domain (routes/dns.ts) is confirmed on the page.
+const DNS_RECORD_DELETE = /^\/api\/dns\/domains\/[^/]+\/records\/[^/]+\/[^/]+$/
+// Saving an AI provider's key, model or address (routes/ai.ts): the key is sent to that address, so it is confirmed.
+const AI_PROVIDER_SAVE = /^\/api\/ai\/provider\/(?!select$|test$)[^/]+$/
 // Auto-connect (routes/auto-connect.ts): admin for every method, reads included (it names guests, addresses and vault
 // item names). A pick or "connect again" is the same read-only connect the background pass makes, so it is not
 // re-confirmed; every write and fix those plug-ins have keeps its own rule above.
@@ -581,6 +588,8 @@ export function requiredRole(method: string, path: string): Role | null {
   if (CATALOGUE_WIZARD.test(p) || CATALOGUE_STANDARD.test(p)) return 'admin'
   if (HOMEPAGE.test(p)) return 'admin'
   if (HAPROXY.test(p)) return 'admin'
+  // Free-form PromQL reaches every metric and label; the dashboards use /range with fixed queries and stay viewer.
+  if (m === 'GET' && p === '/api/prometheus/query') return 'operator'
   if (FWDPROXY.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && FWDPROXY_ADMIN_READ.test(p)) return 'admin'
   if (APTCACHE.test(p)) return 'admin'
@@ -746,6 +755,10 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (HA_CONTROL_RECONFIRM.test(p)) return true
   if (QNAP_RECONFIRM.test(p)) return true
   if (DNS_RECONFIRM.test(p)) return true
+  if (m === 'DELETE' && DNS_RECORD_DELETE.test(p)) return true
+  if (m === 'POST' && HAPROXY_RECONFIRM.test(p)) return true
+  if (m === 'DELETE' && HAPROXY_DISCONNECT.test(p)) return true
+  if (m === 'PUT' && AI_PROVIDER_SAVE.test(p)) return true
   if (m === 'POST' && DNS_GWORKSPACE_CONFIRM.test(p)) return true
   if (ASUS_RECONFIRM.test(p)) return true
   if (m === 'POST' && (ASUS_DEVICE_NAME.test(p) || ASUS_IDENTIFY_SETTINGS.test(p))) return true

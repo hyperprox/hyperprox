@@ -9,7 +9,8 @@
 import { FastifyPluginAsync } from 'fastify'
 import * as net from 'net'
 import { getProviderCredentials } from '../lib/credentials'
-import { ProxmoxClient } from '../lib/proxmox-client'
+import { ProxmoxClient, seg } from '../lib/proxmox-client'
+import { strictParams } from '../lib/route-params'
 import { hardware, gpuBadges } from '../lib/hardware'
 import { answerData } from '../lib/http/answer'
 import { livePromQuery } from '../lib/clusters/overview'
@@ -42,7 +43,7 @@ async function getProxmoxClient(): Promise<ProxmoxClient> {
 
 export async function detectNodeGPUs(nodeName: string, client: ProxmoxClient): Promise<NodeGPU[]> {
   try {
-    const pci = await client.fetchNode<any[]>(`/nodes/${nodeName}/hardware/pci`)
+    const pci = await client.fetchNode<any[]>(`/nodes/${seg(nodeName)}/hardware/pci`)
     const seen = new Set<string>()
     // One row per PCI address: a repeated row must not become a second card.
     const displays = pci.filter((d: any) => /^0x03/i.test(String(d.class ?? ''))).filter((d: any) => { const k = String(d.id ?? ''); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true })
@@ -68,6 +69,7 @@ const EXPORTER_PORTS: Record<GPUType, number> = { nvidia: 9835, amd: 9100, 'inte
 const SETUP_HINT = { title: 'Not monitored yet', steps: ['Open Settings → Setup checklist and answer yes to "Do you want HyperProx to monitor your GPUs?". HyperProx installs the exporter for you.'] }
 
 export const gpuRoutes: FastifyPluginAsync = async (fastify) => {
+  strictParams(fastify)   // :node is checked before any handler (lib/route-params.ts)
 
   // GET /api/gpu — all GPUs across all nodes
   fastify.get('/', async (_, r) => answerData(r, async () => {

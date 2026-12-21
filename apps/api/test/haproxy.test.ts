@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process'
 import type { DataPlaneTx } from '../src/lib/proxy/providers/haproxy'
 import { runHaproxySetup, HAPROXY_SETUP_STEPS } from '../src/lib/haproxy/setup'
 import { writeHaproxyTargets } from '../src/lib/haproxy/targets'
-import { requiredRole, needsReconfirm } from '../src/lib/roles'
+import { requiredRole, needsPassword, needsConfirm } from '../src/lib/roles'
 import { ProxyHttpError } from '../src/lib/proxy/http'
 import { tileOf } from '../src/plugins/haproxy'
 import type { AdapterContext } from '../src/lib/auto-connect/core'
@@ -420,14 +420,15 @@ test('Prometheus list: written whole, readable by Prometheus, unchanged content 
   } finally { process.umask(old); fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('roles: every HAProxy route is admin, reads included; the gallery card stays a viewer read; nothing re-confirmed', () => {
+test('roles: every HAProxy route is admin, reads included; the gallery card stays a viewer read; every write is confirmed on the page, none needs the master password', () => {
   for (const [m, p] of [['GET', '/api/plugins/haproxy/instances'], ['GET', '/api/plugins/haproxy/instances/h00000001/reading'], ['GET', '/api/plugins/haproxy/guests'],
     ['POST', '/api/plugins/haproxy/instances/h00000001/actions/drain'], ['POST', '/api/plugins/haproxy/instances/h00000001/load-balance'],
     ['DELETE', '/api/plugins/haproxy/instances/h00000001'], ['GET', '/api/plugins/haproxy/publish-jobs/x']]) {
     assert.equal(requiredRole(m, p), 'admin', `${m} ${p}`)
   }
   assert.equal(requiredRole('GET', '/api/plugins/haproxy/data'), 'viewer')
-  assert.equal(needsReconfirm('POST', '/api/plugins/haproxy/instances/h00000001/actions/weight'), false)
+  assert.equal(needsPassword('POST', '/api/plugins/haproxy/instances/h00000001/actions/weight'), false)
+  assert.equal(needsConfirm('POST', '/api/plugins/haproxy/instances/h00000001/actions/weight'), true)
 })
 
 test('gallery card: healthy, a backend with no healthy server, unreachable; and server names from guests', () => {
