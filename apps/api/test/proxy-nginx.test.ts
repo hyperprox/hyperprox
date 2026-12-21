@@ -94,6 +94,17 @@ test('a change NGINX refuses is not applied, and the file is put back as it was'
   } finally { rmSync(join(conf, 'broken.conf')) }
 })
 
+test('a move that fails is reported as a failed write, never as saved', async () => {
+  const before = readFileSync(LOCAL, 'utf8')
+  const { provider } = await w.service.provider(id)
+  // A stand-in mv that cannot put the new file in place (a full or read-only disk).
+  writeFileSync(join(bin, 'mv'), '#!/bin/bash\nexit 1\n'); chmodSync(join(bin, 'mv'), 0o755)
+  try {
+    await assert.rejects(provider.createHost({ domains: ['mvfail.hpx.invalid'], forwardScheme: 'http', forwardHost: '192.0.2.52', forwardPort: 80, enabled: true }), /Writing .* failed/)
+  } finally { rmSync(join(bin, 'mv')) }
+  assert.equal(readFileSync(LOCAL, 'utf8'), before)
+})
+
 test('a file HyperProx did not write is never overwritten', async () => {
   const saved = existsSync(LOCAL) ? readFileSync(LOCAL, 'utf8') : ''
   writeFileSync(LOCAL, 'server { listen 80; server_name mine.hpx.invalid; }\n')
