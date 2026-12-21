@@ -18,6 +18,7 @@ import { Pill, styles as s } from '@/components/visual/kit'
 import { MeshGroupsChecklist } from '@/components/plugins/MeshGroupsChecklist'
 import { MeshAutoConnect } from './MeshAutoConnect'
 import { CertificateBox, TrustPanel, type Certificate } from './MeshTrust'
+import { MeshInstallCommands } from './MeshInstallCommands'
 
 export { CertificateBox, TrustPanel, type Certificate }
 
@@ -151,6 +152,7 @@ export function MeshConnections() {
   const [cert, setCert] = useState<Certificate | null>(null)
   const [certErr, setCertErr] = useState<string | null>(null)
   const [certBusy, setCertBusy] = useState(false)
+  const [adding, setAdding] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     const r = await apiJson<{ data: { connections: ConnectionRow[] } }>('/api/plugins/meshcentral/connections')
@@ -212,6 +214,12 @@ export function MeshConnections() {
           <ConnectionCard key={c.id} c={c} busy={testing === c.id} onFix={id => fix(c, id)} onEdit={() => setMode({ edit: c.id })} onRemove={() => void remove(c)}>
             {trusting && <TrustPanel url={c.url} busy={certBusy} cert={cert} error={certErr} onRead={() => void readCert(c)} onTrust={() => void trust(c)} trustLabel="Trust this certificate" />}
             {c.status?.ok && <div style={{ marginTop: 10 }}><MeshGroupsChecklist serverId={c.id} serverName={c.name} /></div>}
+            {c.status?.ok && (
+              <div style={{ marginTop: 10 }}>
+                <button type="button" className={s.btn} aria-expanded={adding === c.id} onClick={() => setAdding(adding === c.id ? null : c.id)}>{adding === c.id ? 'Close Add a machine' : '+ Add a machine'}</button>
+                {adding === c.id && <div style={{ marginTop: 10 }}><MeshInstallCommands serverId={c.id} onSetAddress={() => { setAdding(null); setMode({ edit: c.id }) }} /></div>}
+              </div>
+            )}
           </ConnectionCard>
         )
       })}

@@ -391,9 +391,11 @@ const PLUGIN_SETTINGS = /^\/api\/plugins\/[^/]+\/settings$/
 // MeshCentral (routes/meshcentral.ts) and the Proxmox console (routes/pve-console.ts): remote desktops and installing a
 // device group's agent. Operator; each is confirmed in the page and audited, and the routes refuse API tokens
 // themselves. A device's "ask first / show a notice" setting (devices/privacy) is not here: admin, the POST default.
-const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|devices\/link|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link)$/
+const MESH_OPERATOR = /^\/api\/plugins\/meshcentral\/(test|desktop\/open|devices\/link|desktop\/[a-f0-9]{48}\/(mode|close)|install|install\/link|install-commands\/copied)$/
 // Its "Connect automatically" (POST /api/plugins/meshcentral/account/(groups|auto)) is admin: the default for a POST.
-const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/install\/(targets|jobs\/[a-f0-9]{24})$/
+// The copy-paste install commands (GET install-commands, and POST install-commands/copied above) are operator too: they
+// make an expiring invite link and are audited, and the routes refuse API tokens.
+const MESH_OPERATOR_READ = /^\/api\/plugins\/meshcentral\/(install\/(targets|jobs\/[a-f0-9]{24})|install-commands)$/
 // The servers HyperProx is connected to (/connections, its certificate probe and trust): admin for every method, reads included.
 const MESH_ADMIN = /^\/api\/plugins\/meshcentral\/connections(\/|$)/
 const CONSOLE_OPERATOR = /^\/api\/console\/(open|[a-f0-9]{48}\/(mode|close))$/

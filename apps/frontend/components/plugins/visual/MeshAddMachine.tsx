@@ -3,13 +3,15 @@
 //
 // Add a machine puts a device group's own Mesh Agent on a machine. Proxmox containers and VMs (home and remote
 // clusters) and hand-added Linux hosts are installed by HyperProx itself; Windows and Mac get MeshCentral's install
-// page for the group as a link and a QR code. Everything here is confirmed, needs the operator role, and is audited
+// page for the group as a link and a QR code; "Copy a command" gives MeshCentral's own install commands to paste
+// (MeshInstallCommands.tsx). Everything here is confirmed, needs the operator role, and is audited
 // by the API. The page never sees the MeshCentral login.
 
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'qrcode'
 import { apiJson } from '@/lib/api'
 import { styles as s } from '@/components/visual/kit'
+import { MeshInstallCommands } from './MeshInstallCommands'
 
 export interface MeshGroup { id: string; name: string; server?: string; serverName?: string }
 /** A group is told apart across servers by its server too (ids are only unique within one MeshCentral). */
@@ -21,7 +23,7 @@ interface Job {
 }
 export interface Privacy { ask: boolean; notice: boolean; group: { ask: boolean; notice: boolean } }
 
-type Tab = 'proxmox' | 'linux' | 'link'
+type Tab = 'proxmox' | 'linux' | 'link' | 'commands'
 
 const field = { background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 6, padding: '6px 8px', fontSize: 13, minWidth: 0 } as const
 const label = { display: 'block', fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-dim)', margin: '10px 0 4px' } as const
@@ -89,13 +91,13 @@ export function AddMachine({ groups, onInstalled }: { groups: MeshGroup[]; onIns
       </select>
 
       <div role="tablist" aria-label="Kind of machine" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '12px 0 4px' }}>
-        {([['proxmox', 'Proxmox guest'], ['linux', 'Other Linux'], ['link', 'Windows / Mac']] as const).map(([id, text]) => (
+        {([['proxmox', 'Proxmox guest'], ['linux', 'Other Linux'], ['link', 'Windows / Mac'], ['commands', 'Copy a command']] as const).map(([id, text]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={s.btn} onClick={() => { setTab(id); setPick(''); setConfirm(false); setJob(null) }}
             style={tab === id ? { borderColor: 'var(--hx-accent)', color: 'var(--hx-accent)' } : undefined}>{text}</button>
         ))}
       </div>
 
-      {tab === 'link' ? <InstallLink group={group} groupId={groupId} serverId={serverId} groupName={groupName} /> : (
+      {tab === 'commands' ? (groupId ? <div style={{ marginTop: 8 }}><MeshInstallCommands key={group} serverId={serverId} groupId={groupId} /></div> : null) : tab === 'link' ? <InstallLink group={group} groupId={groupId} serverId={serverId} groupName={groupName} /> : (
         <>
           <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-soft)' }}>
             {tab === 'proxmox'

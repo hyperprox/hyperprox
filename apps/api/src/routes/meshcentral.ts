@@ -30,6 +30,12 @@
 //                              returns a job the page follows at GET /install/jobs/:id until the device is online.
 //    POST /install/link       operator: { groupId, hours } — MeshCentral's install page for the group, for Windows
 //                              and Mac (and any machine HyperProx cannot reach); audited.
+//    GET  /install-commands   operator, never an API token: ?serverId&groupId&hours — the device groups of that server and,
+//                              with a group, ready-to-copy Linux / Windows / macOS commands built from MeshCentral's own
+//                              installers plus an expiring invite link (createInviteLink, 1 to 168 hours, never 0). When
+//                              MeshCentral will not make one, the group's download addresses instead, and `fallback` says
+//                              why. Audited (who, server, group, invite hours). 409 no_address without a saved address.
+//    POST /install-commands/copied  operator, never an API token: { serverId, groupId, kind } — a command was copied; audited.
 //
 //    POST /account/groups     admin, never an API token: where MeshCentral runs, its device groups and whether the
 //                              `hyperprox` account exists, read inside its guest as MeshCentral's own user
@@ -65,6 +71,7 @@ import { devicePrivacy, privacyRefusalText, withPrivacy } from '../lib/meshcentr
 import { InstallJobs, InstallRefusal, type InstallDeps } from '../lib/meshcentral/install-jobs'
 import { listInstallTargets, resolveInstallMachine, type InstallTarget } from '../lib/meshcentral/install-machines'
 import { MESH_GROUP_ID, installBase } from '../lib/meshcentral/install'
+import { COMMAND_KINDS, installCommands, reachableFromAnywhere, type CommandKind } from '../lib/meshcentral/install-commands'
 import {
   ACCOUNT_USER, MeshAccountError, accountScript, addressScript, errorOf, parseAddress, groupsScript, parseAccount, parseExists, parseGroups, rightsProblem,
   type AccountPlan,
@@ -266,6 +273,13 @@ function adminOnly(r: any): { success: false; code: string; error: string } | nu
 function accountAdminOnly(r: any): { success: false; code: string; error: string } | null {
   if (r.apiToken) return { success: false, code: 'token_forbidden', error: 'An API token cannot do this.' }
   if (!r.session || !hasRole(r.session.role ?? 'viewer', 'admin')) return { success: false, code: 'forbidden', error: 'This needs the admin role.' }
+  return null
+}
+
+/** Copy-paste install commands: a signed-in operator (the role matrix's MeshCentral rights), never an API token. */
+function installerOnly(r: any): { success: false; code: string; error: string } | null {
+  if (r.apiToken) return { success: false, code: 'token_forbidden', error: 'An API token cannot make install commands.' }
+  if (!r.session || !hasRole(r.session.role ?? 'viewer', 'operator')) return { success: false, code: 'forbidden', error: 'Adding a machine needs the operator role.' }
   return null
 }
 
@@ -656,6 +670,82 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       const url = `${installBase(c.url)}/agentinvite?c=${encodeURIComponent(cookie)}`
       await d.audit('meshcentral.install.link', { ...auditBy(r.session.email), group: group.name, hours: h, server: e.meta.name })
       return { success: true, data: { url, group: group.name, expires: d.now() + h * 3600_000 } }
+    })
+
+    fastify.get<{ Querystring: { serverId?: unknown; groupId?: unknown; hours?: unknown } }>('/install-commands', async (req, reply) => {
+      const r = req as any
+      const refused = installerOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const { groupId, hours } = req.query ?? {}
+      if (groupId !== undefined && (typeof groupId !== 'string' || !MESH_GROUP_ID.test(groupId))) return reply.status(400).send({ success: false, code: 'bad_group', error: 'Pick a device group.' })
+      const h = hours === undefined || hours === '' ? LINK_HOURS.default : Number(hours)
+      if (!Number.isInteger(h) || h < LINK_HOURS.min || h > LINK_HOURS.max) return reply.status(400).send({ success: false, code: 'bad_hours', error: `An invite link lasts ${LINK_HOURS.min} to ${LINK_HOURS.max} hours.` })
+      const e = await pick(req, reply)
+      if (!e || e === 'none') return reply
+      const server = { id: e.meta.id, name: e.meta.name }
+      const address = (e.settings.public_url ?? '').split(/[\s,]+/).filter(Boolean)[0]
+      const fix = { id: 'address', label: 'Set the address' }
+      if (!address) return reply.status(409).send({ success: false, code: 'no_address', error: `${server.name} has no public address saved, so a machine has nowhere to install from. Set its address.`, fix, server })
+      let base: string
+      try { base = installBase(address) } catch (err) { return reply.status(409).send({ success: false, code: 'bad_address', error: `${(err as Error).message} Set the address again.`, fix, server }) }
+      const c = connOf(e, reply)
+      if (!c) return reply
+      const res = await cached(e)
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const groups = res.fleet.groups.map(g => ({ id: g.id, name: g.name }))
+      const reachable = reachableFromAnywhere(base)
+      const warning = !/^https:/i.test(base)
+        ? 'This address is plain http://, so the installer would travel unencrypted. Set an https:// address.'
+        : c.fingerprint || c.insecureTLS
+          ? `Only HyperProx trusts ${server.name}'s certificate, so a machine's curl, wget or PowerShell will refuse it. Give MeshCentral a trusted certificate (or a public address that has one).`
+          : null
+      const view = { server, address: base, reachable, warning, groups }
+      if (groupId === undefined) return { success: true, data: view }
+      const group = res.fleet.groups.find(g => g.id === groupId)
+      if (!group) return reply.status(404).send({ success: false, code: 'no_group', error: 'MeshCentral does not show that device group to HyperProx’s login. Pick another group, or give the login access to it in MeshCentral.' })
+      const commands = installCommands(base, group.id)
+      // The invite: MeshCentral's own expiring link (flags 2, the background agent a remote desktop needs). Without it, the
+      // group's download addresses are offered instead, and they do not expire.
+      let invite: { url: string; hours: number; expires: number } | null = null
+      let reason: string | null = null
+      try {
+        const answer = await d.request(c, { action: 'createInviteLink', meshid: group.id, expire: h, flags: 2 })
+        const no = refusal(answer)
+        const cookie = typeof answer.cookie === 'string' && /^[A-Za-z0-9@$_.~-]{16,2048}$/.test(answer.cookie) ? answer.cookie : null
+        if (no) reason = `MeshCentral refused to make an invite link (${no}). HyperProx's login needs "Edit device group" or "Manage devices" on this group.`
+        else if (!cookie) reason = 'This MeshCentral did not make an invite link.'
+        else invite = { url: `${base}/agentinvite?c=${encodeURIComponent(cookie)}`, hours: h, expires: d.now() + h * 3600_000 }
+      } catch (err) {
+        reason = `This MeshCentral did not make an invite link${err instanceof MeshCommandError ? ` (${err.message})` : ''}.`
+      }
+      await d.audit('meshcentral.install.commands', { ...auditBy(r.session.email), server: server.name, group: group.name, invite: invite ? h : 'unavailable' })
+      return {
+        success: true,
+        data: {
+          ...view,
+          group: { id: group.id, name: group.name },
+          sentence: `Running this on a computer adds it to the ${group.name} group on ${server.name}.`,
+          commands: { linux: commands.linux, windows: commands.windows, mac: commands.mac },
+          invite,
+          fallback: invite ? null : { reason, windows: commands.windowsDownload, mac: commands.macDownload, note: 'These download addresses do not expire: anyone who has one can add a machine to this group.' },
+        },
+      }
+    })
+
+    fastify.post<{ Body: { serverId?: unknown; groupId?: unknown; kind?: unknown } }>('/install-commands/copied', async (req, reply) => {
+      const r = req as any
+      const refused = installerOnly(r)
+      if (refused) return reply.status(403).send(refused)
+      const { groupId, kind } = req.body ?? {}
+      if (typeof groupId !== 'string' || !MESH_GROUP_ID.test(groupId) || !COMMAND_KINDS.includes(kind as CommandKind)) {
+        return reply.status(400).send({ success: false, code: 'bad_request', error: 'Say which group and which command (linux, windows, mac or invite).' })
+      }
+      const p = await picked(req, reply)
+      if (!p) return reply
+      const group = p.fleet.groups.find(g => g.id === groupId)
+      if (!group) return reply.status(404).send({ success: false, code: 'no_group', error: 'MeshCentral does not show that device group to HyperProx’s login.' })
+      await d.audit('meshcentral.install.copied', { ...auditBy(r.session.email), server: p.e.meta.name, group: group.name, kind })
+      return { success: true }
     })
 
     fastify.post<{ Body: { serverId?: unknown } }>('/test', async (req, reply) => {

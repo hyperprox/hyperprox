@@ -155,6 +155,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   if (p === '/api/terminal' || p.startsWith('/api/terminal/')) return true
   // MeshCentral "Connect automatically": HyperProx's own MeshCentral account and its login, a signed-in admin's act.
   if (/^\/api\/plugins\/meshcentral\/(account|connections)(\/|$)/.test(p)) return true
+  // Its copy-paste install commands make an invite link that adds machines to a group: a signed-in person's act.
+  if (/^\/api\/plugins\/meshcentral\/install-commands(\/|$)/.test(p)) return true
   // A plug-in's Save and test sends its stored key to its address and may probe the tailnet: a signed-in admin's act.
   if (/^\/api\/plugins\/[^/]+\/test$/.test(p)) return true
   // Local plug-ins are for a signed-in person only, reads included (lib/local-plugins.ts).
