@@ -23,6 +23,7 @@ import { setupLead } from '@/components/plugins/setup-leads'
 import { TestProblemNotice } from '@/components/plugins/TestProblem'
 import { limitedRows, testProblem, type TestAnswer, type TestProblem } from '@/lib/plugin-test'
 import { LOCAL_PLUGINS } from '@local-plugins'
+import { createReadGate, type ReadGate } from '@/lib/read-gate'
 
 interface PluginSetting {
   key: string; label: string; type: 'text' | 'secret' | 'url' | 'toggle'
@@ -358,24 +359,36 @@ export default function PluginsPage() {
   }, [])
   useEffect(() => { void loadAuto() }, [loadAuto])
 
-  const readOne = useCallback(async (id: string, quiet = false): Promise<TileData> => {
+  // One gate per plug-in: the once-a-minute read skips a plug-in whose read is still out, a read the person asked for always
+  // starts, and an older answer that arrives late is dropped so it cannot overwrite a newer one. Unmounting stops the loop.
+  const gates = useRef<Record<string, ReadGate>>({})
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const readOne = useCallback(async (id: string, quiet = false): Promise<TileData | null> => {
+    const gate = (gates.current[id] ??= createReadGate())
+    const ticket = gate.start(!quiet)
+    if (ticket === null) return null
+    const live = () => mounted.current && gate.isLatest(ticket)
     if (!quiet) setBusy(b => ({ ...b, [id]: true }))
     let out: TileData
     try {
       const res = await fetch(`/api/plugins/${id}/data`).then(r => r.json())
       out = res.success ? res.data : { ok: false, error: res.error }
       // Still being read on the server: ask again shortly (a few times) instead of showing it as a failure.
-      for (let i = 0; i < 20 && out && (out as any).loading; i++) {
+      for (let i = 0; i < 20 && out && (out as any).loading && live(); i++) {
         await new Promise(r => setTimeout(r, 2500))
+        if (!live()) break
         const again = await fetch(`/api/plugins/${id}/data`).then(r => r.json())
         out = again.success ? again.data : { ok: false, error: again.error }
       }
     } catch (e: any) {
       out = { ok: false, error: failureText(e) }
     }
+    gate.done(ticket)
+    if (!live()) return out
     setData(d => ({ ...d, [id]: out }))
     setReadAt(t => ({ ...t, [id]: Date.now() }))
-    if (!quiet) setBusy(b => ({ ...b, [id]: false }))
+    setBusy(b => ({ ...b, [id]: false }))
     return out
   }, [])
 
