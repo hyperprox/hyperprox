@@ -111,7 +111,7 @@ export function mikrotikLink(deps: MikrotikRouteDeps = {}) {
 }
 
 export function buildMikrotikRoutes(deps: MikrotikRouteDeps = {}): FastifyPluginAsync {
-  const { router, options, management, store, prepare, engineDeps } = mikrotikLink(deps)
+  const { store, prepare, engineDeps } = mikrotikLink(deps)
 
   function fail(reply: FastifyReply, e: any) {
     if (e instanceof GuardRefusal || e instanceof ChangeRefusal) return sendRefusal(reply, e.status, e.code, e.message)

@@ -156,13 +156,6 @@ export const pluginRoutes: FastifyPluginAsync<PluginRouteDeps> = async (fastify,
   })
 
   /**
-   * GET /wishlist — plug-ins that do not exist yet, and how to ask for one.
-   *
-   * Served rather than hard-coded in the page so the list has one home. A
-   * catalogue kept in the README is a catalogue that drifts, which is exactly
-   * how two shipped plug-ins ended up missing from it.
-   */
-  /**
    * GET /:id/stuck — downloads that are complete and cannot be filed.
    *
    * A preview, not an action: it reports how many files could be mapped and
@@ -197,6 +190,13 @@ export const pluginRoutes: FastifyPluginAsync<PluginRouteDeps> = async (fastify,
       }
     })
 
+  /**
+   * GET /wishlist — plug-ins that do not exist yet, and how to ask for one.
+   *
+   * Served rather than hard-coded in the page so the list has one home. A
+   * catalogue kept in the README is a catalogue that drifts, which is exactly
+   * how two shipped plug-ins ended up missing from it.
+   */
   fastify.get('/wishlist', async (_req, reply) => {
     const built = new Set(PLUGINS.map(p => p.manifest.name.toLowerCase()))
     return reply.send({

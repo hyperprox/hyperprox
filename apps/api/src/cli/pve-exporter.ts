@@ -18,7 +18,8 @@ import { PrismaClient } from '@prisma/client'
 import { PrismaApiTokenStore, createApiToken, revokeApiToken, tokenState, type ApiTokenStore } from '../lib/api-tokens'
 import { CLI_ACTOR, type CliIo } from './api-token'
 
-const USAGE = 'usage: hyperprox pve-exporter [status | --fresh]'
+// `setup` is the same as no argument: make (or replace) the token and restart the exporter.
+const USAGE = 'usage: hyperprox pve-exporter [status | setup | --fresh]'
 export const ONE_OFF_PREFIX = `${CLI_ACTOR}-pve-exporter-`
 export const ONE_OFF_TTL_MS = 10 * 60_000
 
