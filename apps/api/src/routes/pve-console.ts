@@ -5,6 +5,8 @@
 //                                   audited; returns a one-time session id the Deck attaches to within 30 s.
 //    POST /api/console/:id/mode     operator: { mode: 'control' | 'view' }; audited.
 //    POST /api/console/:id/close    ends the session.
+//    GET  /api/console/display?target=  signed in: whether the guest has a screen (a container or a VM with vga none
+//                                   or serial has none), read from its config and kept for 10 minutes.
 //    GET  /ws/console/connect?id=   the console. Text frames are HyperProx's status messages; binary frames are VNC.
 //
 //  Like the MeshCentral desktop: same sign-in only, one claim per session, view-only until Take control (the server
@@ -23,6 +25,7 @@ import { ConsoleError, findGuest, openPveConsole, type ConsoleHandlers, type Con
 import { ByteQueue, InputFilter, RfbError, serverHandshake } from '../lib/pve-console/rfb'
 import { pveFromEnv } from '../lib/pve-env'
 import { sameOrigin } from '../lib/meshcentral/desktop'
+import { DISPLAY_TEXT, guestDisplay, type GuestDisplay } from '../lib/pve-console/display'
 import { GuestExcludedRefusal, excludedMachineIds, guestExcluded } from '../lib/guest-guard'
 
 /** What the browser may send before the VNC handshake is done (a few dozen bytes are needed); past it, the socket closes. */
@@ -39,7 +42,12 @@ export interface ConsoleRouteDeps {
   /** Remote access's "never look inside" list (lib/guest-guard.ts); throws when it cannot be read. */
   exclusions: () => Promise<string[]>
   open:     (t: GuestTarget, h: ConsoleHandlers) => Promise<ConsoleLink>
+  /** A VM's display setting (its config's vga), or null when unset. Not asked for a container. */
+  vga:      (t: GuestTarget) => Promise<string | null>
 }
+
+/** How long a guest's display answer is kept: a VM's vga changes rarely, and only with a restart. */
+export const DISPLAY_TTL_MS = 10 * 60 * 1000
 
 const realDeps = (): ConsoleRouteDeps => ({
   sessions: consoleSessions,
@@ -48,6 +56,12 @@ const realDeps = (): ConsoleRouteDeps => ({
   guest: t => inTargetCluster(t, () => findGuest(pveFromEnv(), t)),
   open: (t, h) => openPveConsole(t, h),
   exclusions: () => excludedMachineIds(),
+  vga: t => inTargetCluster(t, async () => {
+    const pve = pveFromEnv()
+    const g = await findGuest(pve, t)
+    const cfg = await pve.fetchStrict<any>(`/nodes/${encodeURIComponent(g.node)}/qemu/${t.vmid}/config`)
+    return typeof cfg?.vga === 'string' ? cfg.vga : null
+  }),
 })
 
 function operatorOnly(r: any): { success: false; code: string; error: string } | null {
@@ -64,6 +78,29 @@ const guestTarget = (raw: unknown): GuestTarget | null => {
 export function buildConsoleRoutes(over: Partial<ConsoleRouteDeps> = {}): FastifyPluginAsync {
   const d: ConsoleRouteDeps = { ...realDeps(), ...over }
   return async fastify => {
+    const displays = new Map<string, { at: number; v: GuestDisplay }>()
+    fastify.get<{ Querystring: { target?: string } }>('/display', async (req, reply) => {
+      const r = req as any
+      if (!r.session && !r.apiToken) return reply.status(401).send({ success: false, code: 'unauthorised', error: 'Sign in first.' })
+      const t = guestTarget(req.query?.target)
+      if (!t) return reply.status(400).send({ success: false, code: 'bad_target', error: 'That is not a Proxmox container or VM.' })
+      const key = String(req.query.target)
+      const now = d.now()
+      let hit = displays.get(key)
+      if (!hit || now - hit.at > DISPLAY_TTL_MS) {
+        let vga: string | null = null
+        if (t.kind === 'qemu') {
+          try { vga = await d.vga(t) }
+          catch (e) { return reply.status(e instanceof ConsoleError && e.kind === 'not-found' ? 404 : 502).send({ success: false, code: 'no_guest', error: e instanceof ConsoleError ? e.message : 'HyperProx could not read that cluster.' }) }
+        }
+        hit = { at: now, v: guestDisplay(t.kind, vga) }
+        if (displays.size > 2000) displays.clear()
+        displays.set(key, hit)
+      }
+      const v = hit.v
+      return { success: true, data: { desktop: v.desktop, ...(v.reason ? { reason: v.reason, message: DISPLAY_TEXT[v.reason] } : {}) } }
+    })
+
     fastify.post<{ Body: { target?: unknown } }>('/open', async (req, reply) => {
       const r = req as any
       const refused = operatorOnly(r)

@@ -21,6 +21,14 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased — MeshCentral: no desktop where there is none
+### Fixed
+- **MeshCentral no longer tries to open a desktop on a machine that has none.** Servers without a screen and containers now say "No desktop on this machine — open its terminal." and offer the terminal instead, in the Deck and on the MeshCentral page.
+  - Technical: `agent.caps` bit 1 decides (`capabilitiesOf` in `lib/meshcentral/fleet.ts`; the last real answer is kept a day while an agent's core restarts); containers and VMs with `vga: none`/`serial0-3` have no console desktop (`lib/pve-console/display.ts`, `GET /api/console/display`, cached 10 min); `POST /desktop/open` refuses with `no_desktop`.
+### New
+- **Each machine on the MeshCentral page has Open desktop, Open terminal and Files buttons.** Open desktop shows its screen inside HyperProx; Open terminal opens its terminal in the Deck when it is one of your guests or hosts, otherwise MeshCentral's terminal; Files opens MeshCentral's file browser when the machine supports it.
+  - Technical: operator only; `POST /api/plugins/meshcentral/devices/link` (`view: terminal|files`, audited as `meshcentral.terminal.link` / `meshcentral.files.link`, address only, never the login); Deck deep link `/terminal?desktop=<node id>`.
+
 ## Unreleased — Deck terminal: copy, paste and scrolling work
 ### Fixed
 - **Deck terminal: copying reaches your computer's clipboard, and scrolling back works,** including in tmux sessions, on plain http and on phones, with a Copy and Paste right-click menu and a "Copied" note.

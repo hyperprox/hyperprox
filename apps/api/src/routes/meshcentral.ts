@@ -10,6 +10,9 @@
 //                              session id the Deck attaches to at /ws/desktop/connect (same sign-in, within 30 s).
 //    POST /desktop/:id/mode   operator: { mode: 'control' | 'view' } — Take control / Stop control; audited.
 //    POST /desktop/:id/close  ends the session.
+//    POST /devices/link       operator: { deviceId, view: 'terminal' | 'files' } — the address of that machine's terminal
+//                              or files in MeshCentral's own page (the person signs in to MeshCentral there); refused
+//                              when the agent cannot do it; audited. HyperProx's login is never part of the address.
 //
 //    POST /devices/privacy    admin:    { deviceId, ask, notice } — whether the person at the screen is asked first
 //                              and/or shown a notice. Off (invisible) unless set; MeshCentral's own consent flags on
@@ -119,6 +122,17 @@ const realDeps = (): MeshRouteDeps => ({
   account: realAccount(),
 })
 
+/** What the Deck and the plug-in page say when a machine has no screen. */
+export const NO_DESKTOP = 'No desktop on this machine — open its terminal.'
+
+/** MeshCentral's page for one device, opened on its terminal (viewmode 12) or files (13). */
+export function meshDeviceUrl(base: string, nodeId: string, view: 'terminal' | 'files'): string {
+  const u = new URL(base)
+  if (!u.pathname.endsWith('/')) u.pathname += '/'
+  // The id's last part is MeshCentral's own gotonode value; it is only letters, digits and @ $ _ - (fleet.ts checks).
+  return `${u.origin}${u.pathname}?gotonode=${nodeId.split('/')[2]}&viewmode=${view === 'terminal' ? 12 : 13}`
+}
+
 /** Install links last from one hour to one week; a day unless asked. */
 export const LINK_HOURS = { min: 1, max: 168, default: 24 }
 
@@ -208,6 +222,29 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       return { success: true, data: r.ok ? { ok: true, at: r.fleet.at, ...withPrivacyView(r.fleet) } : { ok: false, at: now, problem: r.problem } }
     })
 
+    fastify.post<{ Body: { deviceId?: unknown; view?: unknown } }>('/devices/link', async (req, reply) => {
+      const r = req as any
+      if (r.apiToken) return reply.status(403).send({ success: false, code: 'token_forbidden', error: 'An API token cannot open a machine.' })
+      if (!r.session || !hasRole(r.session.role ?? 'viewer', 'operator')) return reply.status(403).send({ success: false, code: 'forbidden', error: 'Opening a machine\'s terminal or files needs the operator role.' })
+      const view = req.body?.view === 'terminal' || req.body?.view === 'files' ? req.body.view : null
+      if (!view) return reply.status(400).send({ success: false, code: 'bad_view', error: 'Say terminal or files.' })
+      const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : ''
+      const now = d.now()
+      if (!memo || now - memo.at > 5000) memo = { at: now, p: attempt() }
+      const res = await memo.p
+      if (!res.ok) return reply.status(409).send({ success: false, code: `mesh_${res.problem.id}`, error: res.problem.message })
+      const dev = res.fleet.devices.find(x => x.id === deviceId)
+      if (!dev) return reply.status(404).send({ success: false, code: 'no_device', error: 'MeshCentral does not list that machine for HyperProx’s login.' })
+      if (view === 'terminal' ? !dev.terminal : !dev.files) {
+        return reply.status(409).send({ success: false, code: 'unsupported', error: `${dev.name}’s MeshCentral agent cannot open ${view === 'terminal' ? 'a terminal' : 'its files'}.` })
+      }
+      let base: string
+      try { const c = connection(await d.settings()); if ('fixes' in c) throw new Error(); base = c.url }
+      catch { return reply.status(409).send({ success: false, code: 'mesh_not-connected', error: 'MeshCentral is not connected.' }) }
+      await d.audit(`meshcentral.${view}.link`, { ...auditBy(r.session.email), device: dev.name, deviceId: dev.id })
+      return { success: true, data: { url: meshDeviceUrl(base, dev.id, view) } }
+    })
+
     fastify.post<{ Body: { deviceId?: unknown } }>('/desktop/open', async (req, reply) => {
       const r = req as any
       const refused = operatorOnly(r)
@@ -220,6 +257,7 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
       const dev = res.fleet.devices.find(x => x.id === deviceId)
       if (!dev) return reply.status(404).send({ success: false, code: 'no_device', error: 'MeshCentral does not list that machine for HyperProx’s login.' })
       if (!dev.online) return reply.status(409).send({ success: false, code: 'offline', error: `${dev.name} is offline: its MeshCentral agent is not connected.` })
+      if (dev.desktop === 'no') return reply.status(409).send({ success: false, code: 'no_desktop', error: NO_DESKTOP })
       const s = d.sessions.create({ sid: r.session.sid, email: r.session.email }, dev.id, dev.name)
       if (!s) return reply.status(429).send({ success: false, code: 'too_many', error: 'You have the most desktops open that HyperProx allows. Close one first.' })
       await d.audit('meshcentral.desktop.open', { ...auditBy(r.session.email), device: dev.name, deviceId: dev.id, mode: 'view' })

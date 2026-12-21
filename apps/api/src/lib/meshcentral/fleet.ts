@@ -40,6 +40,49 @@ export interface FleetDevice {
   macs:     string[]
   /** MeshCentral's own user-consent flags on this device (0 when none are set). The group's flags add to these. */
   consent:  number
+  /**
+   * Whether the machine has a screen to show, from the agent's capabilities: 'no' for a headless server or a container
+   * (the agent clears its desktop bit when there is no display), 'unknown' while the agent has not said.
+   */
+  desktop:  DesktopState
+  /** The agent can open a terminal (MeshCentral's own), and browse files. */
+  terminal: boolean
+  files:    boolean
+}
+
+export type DesktopState = 'yes' | 'no' | 'unknown'
+
+/**
+ * MeshCentral's agent capability bits (node.agent.caps): 1 desktop, 2 terminal, 4 files, 8 console, 16 JavaScript.
+ * Null, or none of the first three bits (the agent's core is not running yet, e.g. caps 24), means the agent has not
+ * said: 'unknown', and the last answer it gave is used instead (see `capsCache`). An Intel AMT-only device (mtype 1)
+ * has a hardware KVM screen.
+ */
+export function capabilitiesOf(caps: number | null, mtype?: unknown): { desktop: DesktopState; terminal: boolean; files: boolean } {
+  if (Number(mtype) === 1) return { desktop: 'yes', terminal: true, files: false }
+  if (caps === null || (caps & 7) === 0) return { desktop: 'unknown', terminal: true, files: false }
+  return { desktop: caps & 1 ? 'yes' : 'no', terminal: (caps & 2) !== 0, files: (caps & 4) !== 0 }
+}
+
+/**
+ * The last capability bits each device's agent reported, kept for a day: a machine whose agent is restarting (or whose
+ * core has not loaded) keeps the answer it gave before rather than flipping to 'unknown'.
+ */
+export const capsCache = new Map<string, { caps: number; at: number }>()
+const CAPS_TTL_MS = 24 * 60 * 60 * 1000
+const CAPS_MAX = 5000
+
+function knownCaps(id: string, raw: unknown, now: number): number | null {
+  const n = Number(raw)
+  const caps = raw !== null && raw !== undefined && Number.isInteger(n) && n >= 0 && n < 2 ** 32 ? n : null
+  if (caps !== null && (caps & 7) !== 0) {
+    if (!capsCache.has(id) && capsCache.size >= CAPS_MAX) capsCache.delete(capsCache.keys().next().value as string)
+    capsCache.set(id, { caps, at: now })
+    return caps
+  }
+  const hit = capsCache.get(id)
+  if (hit && now - hit.at < CAPS_TTL_MS) return hit.caps
+  return caps
 }
 
 export interface FleetGroup { id: string; name: string; total: number; online: number; consent: number }
@@ -89,6 +132,7 @@ export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): F
         hostname: clean((n as any).rname, 64) || null,
         macs: [],
         consent: flags((n as any).consent),
+        ...capabilitiesOf(knownCaps(id, (n as any).agent?.caps, now), (n as any).mtype),
       })
     }
   }

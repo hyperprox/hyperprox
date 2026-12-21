@@ -143,7 +143,13 @@ export interface MeshVisual {
   /** What is needed before devices can be shown, in plain words. */
   needs:     string[]
   /** One tile per device once connected. `id` is MeshCentral's node id, for the remote-desktop action to come. */
-  devices?:  Array<{ id: string; name: string; os: string | null; online: boolean; group: string | null; osFamily?: 'windows' | 'linux' | 'mac' | 'other'; lastSeen?: number | null }>
+  devices?:  Array<{
+    id: string; name: string; os: string | null; online: boolean; group: string | null; osFamily?: 'windows' | 'linux' | 'mac' | 'other'; lastSeen?: number | null
+    /** Network-card MACs and hostname, for finding the Deck host this machine is. */
+    macs?: string[]; hostname?: string | null
+    /** From the agent's capabilities: 'no' for a headless server or a container. */
+    desktop?: 'yes' | 'no' | 'unknown'; terminal?: boolean; files?: boolean
+  }>
 }
 
 export interface JellyfinSessionVisual {

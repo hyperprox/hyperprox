@@ -8,7 +8,8 @@ import { clampDock } from '@/lib/deck/dock'
 import { DCMD, DesktopStream, compressionMsg, keyMsg, mouseMsg, refreshMsg, screenPoint, unicodeMsg, unpauseMsg, type DesktopMatch, type MeshDevice } from '@/lib/deck/desktop'
 import { typingSteps, type Scale } from '@/lib/deck/fullscreen'
 import { wsBase } from '@/lib/ws'
-import { desktopChoices, type DesktopVia } from '@/lib/deck/console'
+import { NO_DESKTOP, desktopChoices, isContainerId, isProxmoxGuestId, type DesktopVia } from '@/lib/deck/console'
+import { openMeshLink } from '@/lib/deck/mesh-links'
 import { ConsoleView } from './ConsoleView'
 import { RemoteFrame, type FrameState } from './RemoteFrame'
 
@@ -22,9 +23,11 @@ export interface DesktopTarget {
 const btn = 'rounded border px-2 py-1 text-[12px] disabled:opacity-40'
 const btnStyle = { borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }
 
-export function DesktopDock({ target, devices, width, onWidth, onClose, canControl, onLink, overlay }: {
+export function DesktopDock({ target, devices, width, onWidth, onClose, canControl, onLink, overlay, onTerminal }: {
   target: DesktopTarget; devices: MeshDevice[]; width: number; onWidth: (w: number) => void; onClose: () => void
   canControl: boolean; onLink: (hostId: string, deviceId: string) => Promise<void>
+  /** Opens the Deck host's own terminal: what a machine with no desktop offers instead. */
+  onTerminal?: (hostId: string) => void
   /** On a phone: the panel covers the screen instead of sitting beside a terminal. */
   overlay?: boolean
 }) {
@@ -36,7 +39,21 @@ export function DesktopDock({ target, devices, width, onWidth, onClose, canContr
     return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
   }, [onWidth])
   const device = target.match.device
-  const choices = desktopChoices(target.hostId, target.match)
+  // A Proxmox VM: whether its display is on (vga none or serial means no screen). Asked once per open panel.
+  const [display, setDisplay] = useState<{ desktop: boolean; message?: string } | null>(null)
+  const askDisplay = isProxmoxGuestId(target.hostId) && !isContainerId(target.hostId)
+  useEffect(() => {
+    if (!askDisplay || !target.hostId) return
+    let stop = false
+    fetch(`/api/console/display?target=${encodeURIComponent(target.hostId)}`).then(r => r.json())
+      .then(j => { if (!stop && j?.success) setDisplay(j.data) }).catch(() => {})
+    return () => { stop = true }
+  }, [askDisplay, target.hostId])
+  const choices = desktopChoices(target.hostId, target.match, display?.desktop)
+  // No screen anywhere: a container, a machine whose agent says it has none, or a VM with its display off.
+  const noDesktop = choices.options.length === 0 && (isContainerId(target.hostId)
+    || (!!device && device.desktop === 'no' && (!askDisplay || display?.desktop === false))
+    || (askDisplay && display?.desktop === false && !(device && device.online)))
   const [via, setVia] = useState<DesktopVia | null>(choices.preferred)
   const shown = via && choices.options.includes(via) ? via : choices.preferred
   const switcher = choices.options.length > 1 ? <ViaSwitch via={shown!} onVia={setVia} /> : undefined
@@ -47,7 +64,9 @@ export function DesktopDock({ target, devices, width, onWidth, onClose, canContr
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize"
         onPointerDown={e => { drag.current = { x: e.clientX, w: width }; document.body.style.cursor = 'col-resize'; e.preventDefault() }}
         onKeyDown={e => { if (e.key === 'ArrowLeft') onWidth(clampDock(width + 32, window.innerWidth)); if (e.key === 'ArrowRight') onWidth(clampDock(width - 32, window.innerWidth)) }} />}
-      {shown === 'mesh' && device
+      {noDesktop
+        ? <NoDesktop target={target} message={isContainerId(target.hostId) ? 'A container has no desktop — open its terminal.' : display?.desktop === false && display.message ? display.message : NO_DESKTOP} onClose={onClose} onTerminal={onTerminal} canOpen={canControl} />
+        : shown === 'mesh' && device
         ? <DesktopView key={device.id} device={device} canControl={canControl} onClose={onClose} switcher={switcher} />
         : shown === 'console' && target.hostId
           ? <ConsoleView key={target.hostId} guestId={target.hostId} guestName={target.hostName} canControl={canControl} onClose={onClose} switcher={switcher} />
@@ -80,6 +99,31 @@ function Bar({ title, sub, children, onClose }: { title: string; sub?: React.Rea
       </div>
       {children}
       <button className={btn} style={btnStyle} onClick={onClose} aria-label="Close the desktop">Close</button>
+    </div>
+  )
+}
+
+/** A machine with no screen: the one-line reason, and its terminal instead (the Deck's, or MeshCentral's). */
+export function NoDesktop({ target, message, onClose, onTerminal, canOpen }: {
+  target: DesktopTarget; message: string; onClose: () => void; onTerminal?: (hostId: string) => void; canOpen: boolean
+}) {
+  const [err, setErr] = useState<string | null>(null)
+  const device = target.match.device
+  const deck = target.hostId && onTerminal ? () => { onTerminal(target.hostId!); onClose() } : null
+  const mesh = !deck && device && device.terminal !== false
+    ? () => { setErr(null); openMeshLink(device.id, 'terminal').catch((e: any) => setErr(e?.message ?? 'MeshCentral\'s terminal could not be opened.')) }
+    : null
+  const go = deck ?? mesh
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" role="region" aria-label="No desktop">
+      <Bar title={target.hostName} sub="Desktop: none on this machine" onClose={onClose} />
+      <div className="space-y-3 p-4 text-[13px]" style={{ color: 'var(--text-soft)' }}>
+        <p role="status">{message}</p>
+        {go && <button className={btn} style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} disabled={!canOpen && !deck}
+          title={!canOpen && !deck ? 'Opening MeshCentral\'s terminal needs the operator role' : deck ? 'Its terminal in the Deck' : 'Its terminal in MeshCentral, in a new tab'}
+          onClick={go}>Open terminal</button>}
+        {err && <p className="text-[12px]" style={{ color: 'var(--crit)' }}>{err}</p>}
+      </div>
     </div>
   )
 }
