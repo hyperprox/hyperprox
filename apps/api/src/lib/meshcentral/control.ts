@@ -8,7 +8,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { openMeshSocket, MeshSocketError, type MeshSocket } from './socket'
-import { fleetUrl, type FleetConn } from './fleet'
+import { fleetUrl, pinnedAgent, type FleetConn } from './fleet'
 
 export class MeshCommandError extends Error {
   constructor(readonly kind: 'unreachable' | 'auth' | 'denied' | 'protocol', message: string) { super(message); this.name = 'MeshCommandError' }
@@ -41,7 +41,7 @@ export function meshRequest(c: FleetConn, command: Record<string, unknown>, opts
         if (m?.responseid === responseid) finish(null, m)
       },
       onClose: why => finish(new MeshCommandError('protocol', `MeshCentral closed the control channel (${why}).`)),
-    }, { insecureTLS: c.insecureTLS, timeoutMs }).then(s => { if (done) s.close(); else sock = s }, e => {
+    }, { insecureTLS: c.insecureTLS, agent: pinnedAgent(c), timeoutMs }).then(s => { if (done) s.close(); else sock = s }, e => {
       finish(e instanceof MeshSocketError
         ? new MeshCommandError(e.kind === 'auth' ? 'auth' : e.kind === 'unreachable' ? 'unreachable' : 'protocol', e.kind === 'auth' ? 'MeshCentral refused the login HyperProx holds for it.' : e.message)
         : new MeshCommandError('protocol', 'MeshCentral did not answer as expected.'))

@@ -24,6 +24,12 @@ know or do before they install. Newest entry at the top.
 ## Unreleased — MeshCentral server in the Catalogue
 ### New
 - **MeshCentral is in the Catalogue.** It installs the server in its own container (npm, its own user, systemd, HTTPS on its own certificate), makes HyperProx's own limited MeshCentral account with its login in the vault, connects the MeshCentral plug-in and allows its device groups. Removing or rolling back the install disconnects the plug-in.
+- **More than one MeshCentral server.** The plug-in can be connected to several servers at once (up to 20, each with its own name, address and login). Machines from every server are listed together, each labelled with its server, and a desktop, terminal or files link opens on the server the machine belongs to. Installing MeshCentral from the Catalogue now adds a server instead of replacing the one you had, and removing that install removes only its own server. "Connect automatically" lists every MeshCentral it finds and adds the ones you pick. Adding, changing and removing a server are admin actions, each confirmed and recorded in the audit log (never the password).
+
+### Security
+- **No more "accept any certificate" for MeshCentral.** A server the Catalogue installs is checked against its own certificate, read inside its container and pinned; a server you run elsewhere gets a "Trust this certificate" step that shows the fingerprint and pins it. A pinned server whose certificate later changes is refused before any login is sent. Machines are not asked to install an agent from a pinned server (they cannot check its certificate): use the install link instead.
+- Connect automatically adds the `hyperprox` account to its device groups again by its full id when an older MeshCentral looked the bare name up wrongly and left it in none.
+- The Catalogue's MeshCentral configuration no longer enables login tokens (`allowLoginToken`), which nothing used.
 
 ## Unreleased
 ### New

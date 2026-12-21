@@ -16,7 +16,7 @@
 import type { CatalogueRecipe } from '../catalogue'
 import type { StepRef } from '../arr/setup'
 import { DETECT } from '../catalogue-detect'
-import { ACCOUNT_USER, accountScript, errorOf, parseAccount, rightsProblem, scrub, SECRETS_PRELOAD, type MeshServerTarget } from './account'
+import { ACCOUNT_USER, accountScript, addressScript, parseAddress, errorOf, parseAccount, rightsProblem, scrub, SECRETS_PRELOAD, type MeshServerTarget } from './account'
 
 /** Pinned: a new version is a changed constant, then the Updates page keeps it current. */
 export const MESHCENTRAL_VERSION = '1.1.56'
@@ -49,7 +49,7 @@ AS npm install --no-audit --no-fund --omit=dev meshcentral@` + MESHCENTRAL_VERSI
 # Its settings: its own certificate for this address, no self sign-up, no self-update (the Updates page does that).
 cat > "$MC_DIR/meshcentral-data/config.json" <<JSON
 {
-  "settings": { "cert": "$MC_IP", "port": 443, "redirPort": 80, "selfUpdate": false, "allowLoginToken": true },
+  "settings": { "cert": "$MC_IP", "port": 443, "redirPort": 80, "selfUpdate": false },
   "domains": { "": { "title": "MeshCentral", "newAccounts": false } }
 }
 JSON
@@ -144,13 +144,13 @@ export interface MeshcentralSetupDeps {
   /** A script in the container, as root (the account script hands itself to MeshCentral's user). */
   sh(script: string, timeoutMs: number): Promise<{ code: number; output: string }>
   wait(ms: number): Promise<unknown>
-  pluginSettings(id: string): Promise<Record<string, string>>
-  savePluginSettings(id: string, values: Record<string, string>): Promise<void>
-  /** The plug-in's first-connect seed of the device-group allowlist (routes/meshcentral.ts seedOnConnect). */
-  seed(): Promise<void>
+  /** Adds a connection to the MeshCentral plug-in (never replaces one) and returns its id. The login goes to the vault. */
+  addConnection(c: { name: string; url: string; user: string; pass: string; fingerprint?: string; vmid?: number }): Promise<string>
+  /** The plug-in's first-connect seed of the device-group allowlist for that connection (routes/meshcentral.ts seedOnConnect). */
+  seed(connectionId: string): Promise<void>
 }
 
-export async function runMeshcentralSetup(i: { ip: string; publicUrl?: string }, step: (id: string) => StepRef, d: MeshcentralSetupDeps): Promise<{ url: string; connected: boolean }> {
+export async function runMeshcentralSetup(i: { ip: string; publicUrl?: string; name?: string; vmid?: number }, step: (id: string) => StepRef, d: MeshcentralSetupDeps): Promise<{ url: string; connected: boolean; connectionId?: string }> {
   const url = i.publicUrl ?? meshcentralUrl(i.ip)
 
   const s1 = step('mc-ready')
@@ -173,13 +173,16 @@ export async function runMeshcentralSetup(i: { ip: string; publicUrl?: string },
   s2.status = 'done'; s2.detail = `"${ACCOUNT_USER}" has full control of ${got.groups.length} device group${got.groups.length === 1 ? '' : 's'} and no server-wide rights.`
 
   const s3 = step('mc-plugin')
-  const held = await d.pluginSettings('meshcentral').catch(() => ({} as Record<string, string>))
-  if ((held.public_url ?? '').trim()) {
-    s3.status = 'skipped'; s3.detail = 'The MeshCentral plug-in already follows another server, so it was left as it is.'
-    return { url, connected: false }
+  // MeshCentral's own certificate is pinned, read here inside the container, so the connection is checked rather than trusted blindly.
+  // The published public address carries a real certificate and needs no pin.
+  let fingerprint: string | undefined
+  if (!i.publicUrl) {
+    const read = await d.sh(addressScript(MC_TARGET), 30_000).catch(() => null)
+    fingerprint = (read && parseAddress(read.output).fingerprint) || undefined
+    if (!fingerprint) throw new Error('HyperProx could not read MeshCentral\'s certificate in its container, so it did not connect the plug-in. It will not connect without checking the certificate.')
   }
-  await d.savePluginSettings('meshcentral', { public_url: url, insecure_tls: i.publicUrl ? 'false' : 'true', login_user: ACCOUNT_USER, login_pass: got.pass })
-  await d.seed().catch(() => { /* seeded on first use instead */ })
-  s3.status = 'done'; s3.detail = 'The MeshCentral plug-in is connected and its device groups are allowed.'
-  return { url, connected: true }
+  const connectionId = await d.addConnection({ name: i.name ?? 'MeshCentral', url, user: ACCOUNT_USER, pass: got.pass, ...(fingerprint ? { fingerprint } : {}), ...(i.vmid ? { vmid: i.vmid } : {}) })
+  await d.seed(connectionId).catch(() => { /* seeded on first use instead */ })
+  s3.status = 'done'; s3.detail = 'A MeshCentral connection was added to the plug-in and its device groups are allowed.'
+  return { url, connected: true, connectionId }
 }

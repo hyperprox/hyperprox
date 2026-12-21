@@ -41,9 +41,9 @@ export interface ResolvedMachine {
 }
 
 export interface InstallDeps {
-  readFleet: () => Promise<Fleet>
+  readFleet: (server: string) => Promise<Fleet>
   resolve:   (target: string) => Promise<ResolvedMachine>
-  conn:      () => Promise<{ url: string; insecureTLS?: boolean }>
+  conn:      (server: string) => Promise<{ url: string; insecureTLS?: boolean; pinned?: boolean }>
   audit:     (action: string, details: Record<string, unknown>) => Promise<unknown> | void
   now:       () => number
   sleep:     (ms: number) => Promise<void>
@@ -78,18 +78,19 @@ export class InstallJobs {
    * Start an install. Checks that the group is one the login can see and the machine can take the Linux installer
    * before anything runs; the job itself runs in the background. `by` is the person, for the audit entries.
    */
-  async start(o: { owner: string; by: Record<string, unknown>; groupId: string; target: string }): Promise<InstallJob> {
+  async start(o: { owner: string; by: Record<string, unknown>; groupId: string; target: string; server?: string }): Promise<InstallJob> {
     this.sweep()
     const mine = [...this.jobs.values()].filter(j => j.owner === o.owner && (j.state === 'running' || j.state === 'waiting'))
     if (mine.length >= PER_USER_RUNNING) throw new InstallRefusal('too_many', 'Three installs are already running for you. Wait for one to finish.', 429)
     if (mine.some(j => j.target === o.target)) throw new InstallRefusal('busy', 'An install is already running on that machine.')
-    const before = await this.d.readFleet()
+    const server = o.server ?? 'default'
+    const before = await this.d.readFleet(server)
     const group = before.groups.find(g => g.id === o.groupId)
     if (!group) throw new InstallRefusal('no_group', 'MeshCentral does not show that device group to HyperProx\'s login.', 404)
     const m = await this.d.resolve(o.target)
     if (m.windows) throw new InstallRefusal('windows', `${m.name} runs Windows. Use the install link for this group instead.`)
     if (!m.running) throw new InstallRefusal('stopped', `${m.name} is not running. Start it first.`)
-    const c = await this.d.conn()
+    const c = await this.d.conn(server)
     const insecure = installTransportProblem(c)
     if (insecure) throw new InstallRefusal('insecure_transport', insecure, 409)
     const script = linuxInstallScript({ url: c.url, groupId: o.groupId, insecureTLS: c.insecureTLS })
@@ -100,7 +101,7 @@ export class InstallJobs {
     }
     this.jobs.set(job.id, job)
     await this.d.audit('meshcentral.install', { ...o.by, machine: m.name, target: o.target, group: group.name })
-    void this.run(job, m, script, before, o.groupId, o.by)
+    void this.run(job, m, script, before, o.groupId, o.by, server)
     return job
   }
 
@@ -108,7 +109,7 @@ export class InstallJobs {
     job.state = state; job.detail = detail; job.finished = this.d.now()
   }
 
-  private async run(job: InstallJob, m: ResolvedMachine, script: string, before: Fleet, groupId: string, by: Record<string, unknown>): Promise<void> {
+  private async run(job: InstallJob, m: ResolvedMachine, script: string, before: Fleet, groupId: string, by: Record<string, unknown>, server: string): Promise<void> {
     let out = ''
     try {
       const r = await m.run(script, {
@@ -132,7 +133,7 @@ export class InstallJobs {
     while (this.d.now() < until) {
       await this.d.sleep(POLL_MS)
       let after: Fleet
-      try { after = await this.d.readFleet() } catch { continue }
+      try { after = await this.d.readFleet(server) } catch { continue }
       const dev = findInstalled(before, after, groupId, { name: m.name, macs: m.macs })
       if (dev) {
         job.device = { id: dev.id, name: dev.name, os: dev.os, osFamily: dev.osFamily, online: dev.online, group: dev.group }

@@ -39,6 +39,11 @@ import { shq } from '../lib/shell'
 
 const PKG = 'meshcentral'
 const GITHUB = 'Ylianst/MeshCentral'
+/** Whether the saved connections list names at least one MeshCentral server (lib/meshcentral/connections.ts). */
+const indexed = (raw: string | undefined): boolean => {
+  try { const v = JSON.parse(raw ?? ''); return Array.isArray(v) && v.length > 0 } catch { return false }
+}
+
 /** The first version that checks the Origin of browser sessions. */
 export const ORIGIN_CHECK_SINCE = '1.2.1'
 
@@ -497,7 +502,7 @@ export function buildMeshVisual(publicUrl: string | undefined): MeshVisual {
 export const meshcentralPlugin: Plugin = {
   // It holds no MeshCentral login, so it is set up only once it knows where MeshCentral is: a public URL. With
   // none (a fresh install) it is not set up, rather than "Active" with nothing behind it.
-  isConfigured: stored => !!(stored.public_url ?? '').trim(),
+  isConfigured: stored => !!(stored.public_url ?? '').trim() || indexed(stored.connections),
   needsWhat: 'a public URL',
 
   manifest: {

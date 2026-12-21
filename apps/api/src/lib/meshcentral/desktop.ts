@@ -14,7 +14,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { openMeshSocket, MeshSocketError, type MeshSocket } from './socket'
-import { fleetUrl, type FleetConn } from './fleet'
+import { fleetUrl, pinnedAgent, type FleetConn } from './fleet'
 
 export type DesktopMode = 'view' | 'control'
 
@@ -149,7 +149,7 @@ export async function openDesktop(c: FleetConn, nodeId: string, h: DesktopHandle
           else if (m?.action === 'authcookie' && typeof m.cookie === 'string' && typeof m.rcookie === 'string') { clearTimeout(t); resolve({ cookie: m.cookie, rcookie: m.rcookie }) }
         },
         onClose: why => { clearTimeout(t); reject(new DesktopError('protocol', `MeshCentral closed the control channel (${why}).`)); end(why) },
-      }, { insecureTLS: c.insecureTLS, timeoutMs }).then(s => { control = s }, e => { clearTimeout(t); reject(e) })
+      }, { insecureTLS: c.insecureTLS, agent: pinnedAgent(c), timeoutMs }).then(s => { control = s }, e => { clearTimeout(t); reject(e) })
     })
 
     // 3-4. Relay, then the tunnel request; wait for the agent to join.
@@ -171,7 +171,7 @@ export async function openDesktop(c: FleetConn, nodeId: string, h: DesktopHandle
         },
         onBinary: data => { if (joined) h.onData(data) },
         onClose: why => { clearTimeout(t); if (!joined) reject(new DesktopError('offline', 'MeshCentral closed the session before the machine joined.')); end(why) },
-      }, { insecureTLS: c.insecureTLS, timeoutMs }).then(s => {
+      }, { insecureTLS: c.insecureTLS, agent: pinnedAgent(c), timeoutMs }).then(s => {
         relay = s
         control!.sendText(JSON.stringify({
           action: 'msg', type: 'tunnel', nodeid: nodeId, usage: 2,

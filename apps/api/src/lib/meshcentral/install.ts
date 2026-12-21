@@ -36,9 +36,12 @@ export function installBase(url: string): string {
 }
 
 /** Why the installer will not be fetched over this connection, or null when it may be. */
-export function installTransportProblem(o: { url: string; insecureTLS?: boolean }): string | null {
+export function installTransportProblem(o: { url: string; insecureTLS?: boolean; pinned?: boolean }): string | null {
   if (!/^https:\/\//i.test(installBase(o.url))) {
     return 'HyperProx installs the agent only from an https:// MeshCentral address: the installer runs as root, so it must not be fetched over plain http. Use the install link instead, or give MeshCentral an https address.'
+  }
+  if (o.pinned) {
+    return 'MeshCentral uses a certificate that only HyperProx has been told to trust, so a machine\'s wget or curl could not check it and HyperProx will not have a machine run an installer fetched that way. Use the install link instead, or give MeshCentral a trusted certificate.'
   }
   if (o.insecureTLS) {
     return 'MeshCentral is set to skip certificate checks, so HyperProx will not have a machine run an installer fetched that way (anyone in between could swap it). Give MeshCentral a trusted certificate, or use the install link instead.'

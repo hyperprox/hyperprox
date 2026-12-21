@@ -82,6 +82,7 @@ import { createHaVm, imageFor, runHaSetup, type HaSetupDeps } from './homeassist
 import { haSocket } from './homeassistant/ws'
 import { HAVM_USB_SCRIPT, parseUsb, resolveUsb } from './homeassistant/usb'
 import { InstanceStore as HaInstanceStore } from './ha-control/instances'
+import { ConnectionStore, connectionStore } from './meshcentral/connections'
 import { deleteCredential } from './credentials'
 import { isPrivateV4 as aptCachePrivate } from './aptcache/net'
 import { DEFAULT_CACHE_GB } from './aptcache/recipe'
@@ -261,7 +262,9 @@ export interface InstallDeps {
   /** HAProxy's setup: the Proxy page, its plug-in and Prometheus (lib/haproxy/setup.ts). */
   haproxySetup?: () => HaproxySetupDeps
   /** MeshCentral: the plug-in's first-connect seed of its group allowlist (tests hand one in). */
-  meshSeed?: () => Promise<void>
+  meshSeed?: (connectionId?: string) => Promise<void>
+  /** MeshCentral: the saved connections (tests hand one over a fake vault in). */
+  meshStore?: () => ConnectionStore
   /** HyperProx's own addresses, which may read HAProxy's /metrics. */
   scrapers?:   () => string[]
   /**
@@ -1041,10 +1044,20 @@ async function runJob(
       const vault = { category: job.vaultItem.category, provider: job.vaultItem.provider }
       const ip = job.ip.split('/')[0]
       if (recipe.setup === 'meshcentral') {
-        // HyperProx's own MeshCentral account, its login in the vault, the plug-in connected and its group allowlist seeded.
-        const seed = deps.meshSeed ?? (async () => { const { seedMeshcentralOnConnect } = await import('../routes/meshcentral'); await seedMeshcentralOnConnect() })
-        const out = await runMeshcentralSetup({ ip, ...(early && ctx.publish ? { publicUrl: `https://${ctx.publish.domain}` } : {}) }, id => step(job, id), { ...sd, seed })
-        if (out.connected && job.connected?.plugin === 'meshcentral') { job.connected = { ...job.connected, url: out.url }; await persistJob(job).catch(e => persistFailed(job, e)) }
+        // HyperProx's own MeshCentral account, its login in the vault, a connection ADDED to the plug-in (never replacing one) and its group allowlist seeded.
+        const seed = deps.meshSeed ?? (async (id?: string) => { const { seedMeshcentralOnConnect } = await import('../routes/meshcentral'); await seedMeshcentralOnConnect(id) })
+        const store = (deps.meshStore ?? connectionStore)()
+        const publicUrl = early && ctx.publish ? `https://${ctx.publish.domain}` : undefined
+        const addConnection = async (c: { name: string; url: string; user: string; pass: string; fingerprint?: string; vmid?: number }) => {
+          const taken = (await store.list()).map(x => x.name.toLowerCase())
+          let name = c.name, n = 2
+          while (taken.includes(name.toLowerCase())) name = `${c.name.slice(0, 36)} ${n++}`
+          const meta = await store.create({ ...c, name, origin: 'catalogue' })
+          job.connected = { plugin: 'meshcentral', instanceId: meta.id, url: c.url }
+          await persistJob(job).catch(e => persistFailed(job, e))
+          return meta.id
+        }
+        await runMeshcentralSetup({ ip, name: job.hostname ?? 'MeshCentral', vmid: job.vmid ?? undefined, ...(publicUrl ? { publicUrl } : {}) }, id => step(job, id), { sh: sd.sh, wait: deps.wait, addConnection, seed })
       } else if (recipe.setup === 'ssoapp' && isSsoApp(recipe.id)) {
         const out = await runSsoAppSetup({ app: recipe.id, ip, admin: { user: admin.user, password: admin.password }, token: extra.find(x => x.vaultKey === 'bootstrap_token')?.value }, id => step(job, id), sd)
         void out
@@ -3019,6 +3032,17 @@ async function removeConnection(job: InstallJob, deps: WizardDeps): Promise<stri
   if (!c) return ''
   const port = isSsoApp(c.plugin) ? SSO_APP_PORTS[c.plugin] : c.plugin === 'immich' ? 2283 : c.plugin === 'openwebui' ? 8080 : 8123
   const mesh = c.plugin === 'meshcentral'
+  // A MeshCentral install made after multi-server support names its own connection: only that one is removed.
+  if (mesh && c.instanceId) {
+    try {
+      const store = (deps.meshStore ?? connectionStore)()
+      if (await store.get(c.instanceId)) await store.remove(c.instanceId)
+      job.connected = undefined
+      return ' The MeshCentral connection this install made was removed.'
+    } catch (e: any) {
+      return ` The plug-in connection this install made could not be removed: ${e.message}`
+    }
+  }
   // MeshCentral's plug-in keeps the address in public_url: this install's own https address, or the public name it published.
   const mine = !job.ip ? null : mesh ? meshcentralUrl(job.ip) : `http://${job.ip.split('/')[0]}:${port}`
   const published = mesh && c.url ? c.url.replace(/\/+$/, '') : null
