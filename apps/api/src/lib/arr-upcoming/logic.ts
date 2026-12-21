@@ -323,3 +323,17 @@ export function lidarrMissing(page: any, nowMs: number, tz: string, top = 10): M
     }),
   }
 }
+
+/**
+ * A service error as a viewer may read it: HyperProx's own words stay, anything that came from the network
+ * (an address, a port) becomes a fixed phrase. Admins keep the raw text.
+ */
+export function scrubServiceErrors<T extends { services: Record<string, { error?: string } | undefined> }>(data: T, admin: boolean): T {
+  if (admin) return data
+  const services: Record<string, any> = {}
+  for (const [k, s] of Object.entries(data.services)) {
+    const e = s?.error
+    services[k] = !e ? s : { ...s, error: /not set up|^timed out$/.test(e) ? e : "could not be reached" }
+  }
+  return { ...data, services } as T
+}

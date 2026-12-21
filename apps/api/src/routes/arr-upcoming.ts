@@ -15,12 +15,14 @@
 
 import type { FastifyPluginAsync } from 'fastify'
 import { findPlugin } from '../plugins'
+import { hasRole } from '../lib/roles'
+import { sendFailure } from '../lib/failure'
 import { pluginEndpointClient, type CoreEndpointClient } from '../lib/plugin-host'
 import { ArtCache, MissLimiter } from '../lib/plex-art'
 import { arrArtKey, arrArtUpstream } from '../lib/arr-upcoming/art'
 import { currentGiveUpService } from '../lib/arr-giveup/production'
 import {
-  addDays, dayKey, filmItems, groupItems, lidarrMissing, musicItems, queueIndex, radarrMissing, sonarrMissing, tonightCount, tvItems, validZone,
+  addDays, dayKey, scrubServiceErrors, filmItems, groupItems, lidarrMissing, musicItems, queueIndex, radarrMissing, sonarrMissing, tonightCount, tvItems, validZone,
   type MissingStrip, type UpcomingGroup, type UpcomingItem,
 } from '../lib/arr-upcoming/logic'
 
@@ -141,8 +143,8 @@ export function buildArrUpcomingRoutes(deps: {
         if (memo.size > 40) memo.delete(memo.keys().next().value as string)
         p.catch(() => memo.delete(key))
       }
-      try { return { success: true, data: await m.p } } catch (e) {
-        return reply.status(502).send({ success: false, code: 'upcoming_failed', error: msg(e) })
+      try { return { success: true, data: scrubServiceErrors(await m.p, !!req.session && hasRole(req.session.role, 'admin')) } } catch (e) {
+        return sendFailure(req, reply, e, 'The schedule could not be read.', { adminDetail: true, status: 502 })
       }
     })
 

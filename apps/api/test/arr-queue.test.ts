@@ -23,6 +23,7 @@ import { setAuditSink } from '../src/lib/audit'
 import { MemoryApiTokenStore, setApiTokenStore } from '../src/lib/api-tokens'
 
 const broker = new FakeBroker()
+broker.addUser("admin@example.com", "admin master password", "admin")
 broker.addUser('viewer@example.com', 'viewer master password', 'viewer')
 before(() => {
   setBroker(broker)
@@ -630,4 +631,21 @@ test('a pack whose rows are still pending (no downloadId) is counted once, not o
 test('rows with no downloadId and different releases stay separate', () => {
   const a = row({ downloadId: undefined, status: 'delay', title: 'Example.A.S01', indexer: 'X' }), b = row({ downloadId: undefined, status: 'delay', title: 'Example.B.S01', indexer: 'X' })
   assert.equal(collapseByDownload([a, b]).length, 2)
+})
+
+test("routes: a viewer sees a fixed phrase for an unreachable Arr, an admin keeps the detail (R-007)", async () => {
+  const sonarr = { async get() { throw new Error("connect ECONNREFUSED 10.9.8.7:8989") } } as any
+  const a = Fastify({ logger: false })
+  await registerGate(a)
+  await a.register(authRoutes, { prefix: "/api/auth" })
+  await a.register(buildArrQueueRoutes({ qbit: async () => null, requestsStuck: () => 0, sonarr: async () => sonarr, radarr: async () => null, now: () => NOW, ttlMs: 3000 }), { prefix: "/api/plugins/arrstack" })
+  await a.ready()
+  try {
+    const v = await signIn(a, "viewer@example.com", "viewer master password")
+    const vr = await a.inject({ method: "GET", url: "/api/plugins/arrstack/queue", headers: { cookie: v.cookie } })
+    assert.ok(!/ECONNREFUSED|10\.9\.8\.7|8989/.test(vr.body), vr.body)
+    const ad = await signIn(a, "admin@example.com", "admin master password")
+    const ar = await a.inject({ method: "GET", url: "/api/plugins/arrstack/queue", headers: { cookie: ad.cookie } })
+    assert.match(ar.body, /ECONNREFUSED/)
+  } finally { await a.close() }
 })
