@@ -152,6 +152,8 @@ export interface MeshVisual {
     /** False when its device group is not one HyperProx may open. */
     openable?: boolean
   }>
+  /** The connected MeshCentral servers, once read. */
+  servers?: Array<{ id: string; name: string; ok: boolean }>
 }
 
 export interface JellyfinSessionVisual {
