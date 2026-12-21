@@ -106,7 +106,8 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
       if (socket.readyState !== socket.OPEN) { try { channel.end() } catch { /* gone */ } try { client.end() } catch { /* gone */ } return }
       // Audit: who, which server, which host, and when. Deliberately not the key.
       const audited = { ...who, server: t.clusterName, host: t.label, node: t.node, kind: t.command ? 'guest' : 'node' }
-      await auditCredentialUse('deck.remote.session.start', `cluster:${t.clusterId}`, { ...audited, startedAt: new Date(started).toISOString() })
+      // Not awaited, so the handlers below are attached at once (see the local pane).
+      void auditCredentialUse('deck.remote.session.start', `cluster:${t.clusterId}`, { ...audited, startedAt: new Date(started).toISOString() })
       send({ t: 'status', state: 'ready', persistent, session: persistent ? session : undefined })
       // Streaming UTF-8 decoders (one per stream), so a character split across packets arrives whole.
       const out = codecFor('UTF-8'), err = codecFor('UTF-8')
@@ -205,7 +206,8 @@ export const terminalWsRoutes: FastifyPluginAsync = async (fastify) => {
     fastify.log.info({ host, port, user: cred.username, persistent }, '[terminal] session opened')
     const who = { by: req.session!.email, role: req.session!.role, ...(req.apiToken?.name ? { token: req.apiToken.name } : {}) }
     const audited = { ...who, id, host, port, user: cred.username, startedAt: new Date(started).toISOString() }
-    await auditCredentialUse('deck.session.start', `host:${id}`, audited)
+    // Not awaited: the close and message handlers below must be attached before any await, or a tab closed meanwhile leaks the channel.
+    void auditCredentialUse('deck.session.start', `host:${id}`, audited)
 
     send({
       t: 'status',
