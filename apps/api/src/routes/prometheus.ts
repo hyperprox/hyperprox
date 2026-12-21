@@ -55,17 +55,19 @@ async function cephPools(): Promise<Array<{ pool?: number; pool_name?: string }>
 /** Longest window and densest sampling a range query may ask of Prometheus (the dashboards use an hour at 60 s). */
 export const MAX_RANGE_SECONDS = 7 * 24 * 3600
 export const MIN_STEP_SECONDS = 15
-export const MAX_RANGE_POINTS = 5000
+export const MAX_RANGE_POINTS = 11000
 
-/** Why a start/end/step is refused, or null. Unix seconds only; a window too long or too fine would hammer Prometheus. */
-export function rangeProblem(start: unknown, end: unknown, step: unknown): string | null {
+/**
+ * The step to ask Prometheus for, or why the request is refused. Unix seconds only. A window over 7 days is refused;
+ * a step finer than the minimum, or one that would return too many points, is widened rather than refused, so no
+ * chart selection fails.
+ */
+export function rangeStep(start: unknown, end: unknown, step: unknown): { step: number } | { error: string } {
   const [s, e, st] = [start, end, step].map(v => (typeof v === 'string' && /^\d{1,12}(\.\d+)?$/.test(v) ? Number(v) : NaN))
-  if (![s, e, st].every(Number.isFinite)) return 'start, end and step must be numbers (Unix seconds).'
-  if (e <= s) return 'end must be after start.'
-  if (e - s > MAX_RANGE_SECONDS) return 'That time range is too long: at most 7 days.'
-  if (st < MIN_STEP_SECONDS) return `step must be at least ${MIN_STEP_SECONDS} seconds.`
-  if ((e - s) / st > MAX_RANGE_POINTS) return 'That would return too many points: use a larger step.'
-  return null
+  if (![s, e, st].every(Number.isFinite)) return { error: 'start, end and step must be numbers (Unix seconds).' }
+  if (e <= s) return { error: 'end must be after start.' }
+  if (e - s > MAX_RANGE_SECONDS) return { error: 'That time range is too long: at most 7 days.' }
+  return { step: Math.ceil(Math.max(st, MIN_STEP_SECONDS, (e - s) / MAX_RANGE_POINTS)) }
 }
 
 export async function prometheusRoutes(fastify: FastifyInstance) {
@@ -149,11 +151,11 @@ export async function prometheusRoutes(fastify: FastifyInstance) {
       try {
         const { q, start, end, step = '60' } = req.query
         if (typeof q !== 'string' || !q || q.length > 2000 || !start || !end) return reply.status(400).send({ error: 'Missing params' })
-        const bad = rangeProblem(start, end, step)
-        if (bad) return reply.status(400).send({ error: bad })
+        const asked = rangeStep(start, end, step)
+        if ('error' in asked) return reply.status(400).send({ error: asked.error })
 
         const { data } = await axios.get(`${PROMETHEUS}/api/v1/query_range`, {
-          params: { query: q, start, end, step },
+          params: { query: q, start, end, step: asked.step },
           timeout: 10000,
         })
         return reply.send({ success: true, data: data.data })

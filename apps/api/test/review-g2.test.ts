@@ -14,7 +14,7 @@ import { ollamaRoutes } from '../src/routes/ollama'
 import { makeDnsRoutes } from '../src/routes/dns'
 import { gpuRoutes } from '../src/routes/gpu'
 import { networkRoutes } from '../src/routes/network'
-import { prometheusRoutes, rangeProblem } from '../src/routes/prometheus'
+import { prometheusRoutes, rangeStep } from '../src/routes/prometheus'
 import { checkServiceUrl } from '../src/lib/safe-url'
 import { PreparedStore } from '../src/lib/ai/prepared'
 
@@ -159,13 +159,15 @@ test('Ollama detect uses the cluster client too: unconfigured, it says the scan 
 })
 
 // ── R-014: Prometheus limits ─────────────────────────────────────────────────────────────────────────────────────
-test('range queries: the dashboards pass, a one-second step or a year-long window is refused', () => {
+test('range queries: every window the UI offers keeps its step; a too-fine step is widened, a year-long window is refused', () => {
   const now = 1_800_000_000
-  assert.equal(rangeProblem(String(now - 3600), String(now), '60'), null)
-  assert.equal(rangeProblem(String(now - 7 * 86400), String(now), '300'), null)
-  assert.match(rangeProblem(String(now - 3600), String(now), '1') ?? '', /step/)
-  assert.match(rangeProblem(String(now - 365 * 86400), String(now), '3600') ?? '', /too long/)
-  assert.match(rangeProblem(String(now - 2 * 86400), String(now), "15") ?? '', /too many points/)
-  assert.match(rangeProblem('abc', String(now), '60') ?? '', /numbers/)
-  assert.match(rangeProblem(String(now), String(now - 5), '60') ?? '', /after/)
+  // The UI's windows: Glance 30 minutes and the monitoring page 1 hour, both at 60 s. The largest the API allows is 7 days.
+  assert.deepEqual(rangeStep(String(now - 1800), String(now), '60'), { step: 60 })
+  assert.deepEqual(rangeStep(String(now - 3600), String(now), '60'), { step: 60 })
+  assert.deepEqual(rangeStep(String(now - 7 * 86400), String(now), '60'), { step: 60 }, '10080 points is accepted')
+  assert.deepEqual(rangeStep(String(now - 3600), String(now), '1'), { step: 15 })
+  assert.deepEqual(rangeStep(String(now - 7 * 86400), String(now), '15'), { step: 55 }, 'widened to stay under 11000 points')
+  assert.match((rangeStep(String(now - 365 * 86400), String(now), '3600') as any).error, /too long/)
+  assert.match((rangeStep('abc', String(now), '60') as any).error, /numbers/)
+  assert.match((rangeStep(String(now), String(now - 5), '60') as any).error, /after/)
 })
