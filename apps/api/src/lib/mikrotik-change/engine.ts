@@ -46,7 +46,7 @@ export interface EngineDeps {
   newId?: () => string
 }
 
-export interface ApplyResult { id: string; message: string; steps: string[] }
+export interface ApplyResult { id: string; message: string; steps: string[]; warning?: string }
 
 // ── plan identity ────────────────────────────────────────────────────────────
 
@@ -402,9 +402,13 @@ async function applyNow(d: EngineDeps, requested: ChangePlan, opts: { undoOf?: s
   }
 
   // 9. history
-  await d.store.save(d.routerKey, entry).catch(() => {})
+  let warning: string | undefined
+  try { await d.store.save(d.routerKey, entry) } catch (e: any) {
+    warning = 'The change is on the router and checked, but HyperProx could not save it to the change history, so Undo will not be offered for it. Put it back by hand if you need to.'
+    await d.audit('mikrotik.change.history-not-saved', { id, kind: plan.kind, error: String(e?.message ?? e).slice(0, 200), steps: entry.steps }).catch(() => {})
+  }
   await d.audit('mikrotik.change.done', { id, kind: plan.kind }).catch(() => {})
-  return { id, message: `${plan.title}: done.`, steps: entry.steps }
+  return { id, message: warning ? `${plan.title}: done. ${warning}` : `${plan.title}: done.`, steps: entry.steps, ...(warning ? { warning } : {}) }
 }
 
 // ── history and undo ─────────────────────────────────────────────────────────
