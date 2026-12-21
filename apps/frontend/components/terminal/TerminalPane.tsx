@@ -15,7 +15,7 @@ import type { SearchAddon } from '@xterm/addon-search'
 import { FONTS, xtermTheme, clampSize, type Appearance } from '@/lib/deck/appearance'
 import '@xterm/xterm/css/xterm.css'
 import { wsBase } from '@/lib/ws'
-import { clipboardKey, copyText, osc52Provider, readClipboard, windowOf } from '@/lib/deck/clipboard'
+import { clipboardKey, copyText, osc52Provider, readClipboard, sanitizePaste, windowOf } from '@/lib/deck/clipboard'
 import { SCROLLBACK, pageKey, pageWheel, scrollsNatively, touchSteps, type ScreenMode } from '@/lib/deck/scroll'
 import type { HostKeyChange } from './HostKeyPanel'
 
@@ -236,12 +236,14 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         setPasteNote('The browser blocked reading the clipboard. Press Ctrl-Shift-V (Cmd-V on a Mac), or allow clipboard access for this site.')
         win().setTimeout(() => setPasteNote(null), 6000)
       }
-      // term.paste wraps the text in bracketed-paste markers when the program asked for them, so a multi-line paste
-      // arrives as one paste and is not run line by line.
+      // Every paste goes through here. term.paste wraps the text in bracketed-paste markers when the program asked for
+      // them, so a multi-line paste arrives as one paste and is not run line by line; sanitizePaste first removes
+      // anything that could end those markers early or arrive as a key.
+      const pasteText = (text: string) => { const clean = sanitizePaste(text); if (clean) term.paste(clean) }
       const paste = async () => {
         const text = await readClipboard(win())
         if (text === null) return pasteBlocked()
-        if (text) term.paste(text)
+        pasteText(text)
         term.focus()
       }
       clip.current = { copy, paste: () => { void paste() } }
@@ -291,11 +293,16 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       // The right button opens the Deck's menu; it is not passed on to tmux, which would open a menu of its own.
       const onRightButton = (ev: MouseEvent) => { if (ev.button === 2 && term.modes.mouseTrackingMode !== 'none') ev.stopPropagation() }
 
-      // Ctrl-Shift-V and Cmd-V are left to the browser, which fires a paste event that xterm handles. If none comes
-      // (a browser without that shortcut), read the clipboard instead.
+      // Ctrl-Shift-V and Cmd-V are left to the browser, which fires a paste event. It is caught on the way down, before
+      // xterm's own handler (which pastes unfiltered), and goes through pasteText. If none comes (a browser without
+      // that shortcut), the clipboard is read instead.
       let pastedAt = 0
-      const onPasteEvent = () => { pastedAt = Date.now() }
-      term.textarea?.addEventListener('paste', onPasteEvent, true)
+      const onPasteEvent = (ev: ClipboardEvent) => {
+        pastedAt = Date.now()
+        ev.preventDefault()
+        ev.stopPropagation()
+        pasteText(ev.clipboardData?.getData('text/plain') ?? '')
+      }
       term.attachCustomKeyEventHandler(ev => {
         if (ev.type !== 'keydown') return true
         const mod = ev.ctrlKey || ev.metaKey
@@ -345,6 +352,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       }
       const mouseDoc = host_el.ownerDocument
       mouseDoc.addEventListener('mouseup', onMouseUp)
+      host_el.addEventListener('paste', onPasteEvent, true)
       host_el.addEventListener('touchstart', onTouchStart, { passive: true })
       host_el.addEventListener('touchmove', onTouchMove, { passive: false })
       host_el.addEventListener('touchend', onTouchEnd)
@@ -357,7 +365,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
       registerSendRef.current?.((text, enter, raw) => {
         if (socket?.readyState !== WebSocket.OPEN) return
         if (raw) { socket.send(JSON.stringify({ t: 'data', d: text })); return }
-        term.paste(text)
+        pasteText(text)
         if (enter) socket.send(JSON.stringify({ t: 'data', d: '\r' }))
         term.focus()
       })
@@ -395,7 +403,7 @@ export function TerminalPane({ host, hostId, port, session, tmux = true, attempt
         host_el.removeEventListener('touchend', onTouchEnd)
         host_el.removeEventListener('mousedown', onRightButton, true)
         host_el.removeEventListener('mouseup', onRightButton, true)
-        term.textarea?.removeEventListener('paste', onPasteEvent, true)
+        host_el.removeEventListener('paste', onPasteEvent, true)
         clip.current = { copy: () => {}, paste: () => {} }
         if (toastTimer.current) window.clearTimeout(toastTimer.current)
         host_el.removeEventListener('wheel', onWheel)

@@ -5,6 +5,20 @@
 // navigator.clipboard exists only on https (and localhost). On plain http the copy falls back to a hidden textarea and
 // document.execCommand('copy'), which browsers still allow from a click or a key press.
 
+/**
+ * Text made safe to paste into a terminal. Bracketed paste wraps a paste in ESC[200~ ... ESC[201~ so the shell
+ * takes it as text, not commands; a payload carrying its own ESC[201~ would end that early and run the rest as typed
+ * keys. So the markers are removed, and with them every other C0 control character (except tab, newline and
+ * carriage return), DEL and the C1 controls (U+0080 to U+009F, which include the 8-bit CSI). What is left cannot end
+ * the paste or reach the terminal as a key.
+ */
+export function sanitizePaste(text: string): string {
+  return text
+    .replace(/\x1b\[20[01]~/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')
+}
+
 /** The longest text a program on the host may put on the clipboard with OSC 52 (1 MiB). */
 export const OSC52_MAX = 1024 * 1024
 
@@ -47,7 +61,7 @@ export async function readClipboard(win: Window): Promise<string | null> {
   try {
     const clip = win.navigator?.clipboard
     if (!clip || typeof clip.readText !== 'function') return null
-    return await clip.readText()
+    return sanitizePaste(await clip.readText())
   } catch { return null }
 }
 
@@ -81,7 +95,8 @@ export function osc52Provider(allowed: () => boolean, write: (text: string) => v
     readText: (_selection: string): string => '',
     writeText: (_selection: string, text: string): void => {
       if (!allowed() || !text || text.length > OSC52_MAX) return
-      write(text)
+      const clean = sanitizePaste(text)
+      if (clean) write(clean)
     },
   }
 }

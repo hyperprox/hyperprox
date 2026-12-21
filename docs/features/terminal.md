@@ -47,13 +47,15 @@ Operators can run the check; one audit entry records each run's counts.
   while text is selected and is the usual interrupt when nothing is. A right click opens a Copy and Paste
   menu, or pastes straight away if you choose that under **Aa**; Shift+right-click gives the browser's own
   menu. A paste of several lines arrives as one paste when the program supports it (bracketed paste), so
-  it is not run line by line. Copying works on plain `http://` too. Programs on the host, such as vim and
-  tmux, can put text on your clipboard (OSC 52); they can never read it, and you can turn this off under **Aa**.
+  it is not run line by line, and control characters are removed from every paste so pasted text can never
+  act as keys. Copying works on plain `http://` too. Under **Aa** you can let programs on the host, such as
+  vim and tmux, put text on your clipboard (OSC 52); it is off until you turn it on, and they can never read it.
 - **Scrolling.** The mouse wheel, the trackpad, a finger on a phone and Shift+PageUp / Shift+PageDown all
   scroll back, through at least 10,000 lines. In a persistent (tmux) session the Deck turns tmux's mouse on for
-  that session only, so scrolling goes through tmux's own history and tmux shows where you are at the top
-  right; scrolling back to the bottom leaves it. In tmux, a drag selects and copies through tmux; hold Shift
-  (Option on a Mac) to select in the browser instead.
+  that session only, and gives a session it starts a 10,000-line history (your other tmux sessions keep their
+  own settings), so scrolling goes through tmux's own history and tmux shows where you are at the top right;
+  scrolling back to the bottom leaves it. In tmux, hold Shift (Option on a Mac) while dragging to select and
+  copy; a plain drag selects inside tmux, which reaches your clipboard only when programs on the host may copy.
 
 When a guest's key has changed, you do not have to compare fingerprints. HyperProx works out which guest
 uses that address (a container from its network settings, a VM from what its guest agent reports) and

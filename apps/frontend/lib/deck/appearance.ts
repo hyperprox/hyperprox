@@ -9,7 +9,8 @@ export interface Appearance {
   copyOnSelect: boolean
   /** What a right click does: paste the clipboard (PuTTY) or open the Copy / Paste menu. */
   rightClick: 'paste' | 'menu'
-  /** A program on the host (vim, tmux) may put text on this computer's clipboard (OSC 52). Write only: it never reads. */
+  /** A program on the host (vim, tmux) may put text on this computer's clipboard (OSC 52). Write only: it never reads.
+      Off unless the person turns it on: a host should not be able to change what they paste next without asking. */
   osc52: boolean
   cursor: 'bar' | 'block' | 'underline'
 }
@@ -60,7 +61,7 @@ export const THEMES: Record<ThemeId, TermTheme> = {
 
 export const SIZE_MIN = 9
 export const SIZE_MAX = 28
-export const DEFAULT_APPEARANCE: Appearance = { font: 'plex', size: 13, theme: 'hyperprox', copyOnSelect: true, rightClick: 'menu', osc52: true, cursor: 'bar' }
+export const DEFAULT_APPEARANCE: Appearance = { font: 'plex', size: 13, theme: 'hyperprox', copyOnSelect: true, rightClick: 'menu', osc52: false, cursor: 'bar' }
 const KEY = 'deck.appearance'
 
 export function clampSize(n: number): number { return Math.max(SIZE_MIN, Math.min(SIZE_MAX, Math.round(Number.isFinite(n) ? n : DEFAULT_APPEARANCE.size))) }
@@ -75,7 +76,7 @@ export function normaliseAppearance(raw: unknown): Appearance {
     theme: typeof r.theme === 'string' && r.theme in THEMES ? r.theme as ThemeId : d.theme,
     copyOnSelect: typeof r.copyOnSelect === 'boolean' ? r.copyOnSelect : d.copyOnSelect,
     rightClick: r.rightClick === 'paste' ? 'paste' : 'menu',
-    osc52: typeof r.osc52 === 'boolean' ? r.osc52 : d.osc52,
+    osc52: r.osc52 === true,
     cursor: r.cursor === 'block' || r.cursor === 'underline' ? r.cursor : 'bar',
   }
 }
