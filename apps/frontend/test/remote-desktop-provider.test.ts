@@ -44,3 +44,21 @@ test('provider with the plug-in connected: reads its machines; one shared plug-i
     assert.equal(meshcentralProvider.hasDesktop({ id: 'x' } as any), 'unknown')
   })
 })
+
+test('device links carry the server: Deck address and the link request name it; a link without one still works', async () => {
+  const { deckDesktopHref, openMeshLink } = await import('../lib/deck/mesh-links')
+  assert.equal(deckDesktopHref('m1a2b3c4d', 'node//x'), '/terminal?desktop=node%2F%2Fx&server=m1a2b3c4d')
+  assert.equal(deckDesktopHref(undefined, 'node//x'), '/terminal?desktop=node%2F%2Fx')
+  const bodies: any[] = []
+  const real = globalThis.fetch
+  const tab = { opener: 1 as any, location: { href: '' }, close() {} }
+  ;(globalThis as any).window = { open: () => tab, location: { href: '' } }
+  globalThis.fetch = (async (_u: string, init: any) => { bodies.push(JSON.parse(init.body)); return new Response(JSON.stringify({ success: true, data: { url: 'https://mesh-a.example.com/x' } }), { status: 200 }) }) as any
+  try {
+    await meshcentralProvider.openTerminal({ id: 'node//x', server: 'm1a2b3c4d', serverName: 'mesh-a', name: 'pc', os: null, osFamily: 'other', online: true, group: 'g', lastSeen: null })
+    await openMeshLink(undefined, 'node//y', 'files')
+  } finally { globalThis.fetch = real; delete (globalThis as any).window }
+  assert.equal(tab.location.href, 'https://mesh-a.example.com/x')
+  assert.deepEqual(bodies[0], { deviceId: 'node//x', view: 'terminal', serverId: 'm1a2b3c4d' })
+  assert.deepEqual(bodies[1], { deviceId: 'node//y', view: 'files' })
+})

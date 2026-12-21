@@ -16,7 +16,7 @@ import { apiJson } from '@/lib/api'
 import { CANCELLED_CODE } from '@/lib/confirm-bus'
 import { styles as s } from '@/components/visual/kit'
 
-export interface MeshServerView { vmid: number; name: string; node: string }
+export interface MeshServerView { vmid: number; name: string; node: string; /** A connection already follows this guest. */ known?: boolean }
 export interface MeshGroupView { id: string; name: string }
 /** kept: the account existed and keeps its rights; full / limited: a new account. */
 export type AccountMode = 'kept' | 'full' | 'limited'
@@ -75,11 +75,19 @@ export function MeshAutoConnectView({ state, onStart, onServer, onMode, onPick, 
       )}
       {state.step === 'servers' && (
         <div role="group" aria-label="Which MeshCentral">
-          <p style={{ margin: '0 0 6px' }}>MeshCentral runs in more than one guest. Which one?</p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {state.servers.map(x => <button key={x.vmid} type="button" className={s.btn} onClick={() => onServer(x.vmid)}>{x.name} ({x.vmid})</button>)}
-            <button type="button" className={s.btn} onClick={onClose}>Cancel</button>
-          </div>
+          <p style={{ margin: '0 0 6px' }}>HyperProx found MeshCentral in {state.servers.length} guests. Pick the ones to connect; each is added as its own server.</p>
+          <ul style={{ listStyle: 'none', margin: '0 0 8px', padding: 0, display: 'grid', gap: 6 }}>
+            {state.servers.map(x => (
+              <li key={x.vmid} data-testid="mesh-found-server" data-known={x.known ? 'yes' : 'no'}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '8px 10px', background: 'var(--ground)' }}>
+                <span className={s.hdot} data-tone={x.known ? 'good' : 'unknown'} aria-hidden />
+                <b style={{ flex: 1, minWidth: 140 }}>{x.name}<small style={{ color: 'var(--text-dim)', fontWeight: 400 }}> · guest {x.vmid} on {x.node}</small></b>
+                {x.known && <span className={s.note} style={{ color: 'var(--good)' }}>Already added</span>}
+                <button type="button" className={s.btn} aria-label={`${x.known ? 'Renew the login of' : 'Add'} ${x.name}`} onClick={() => onServer(x.vmid)}>{x.known ? 'Renew its login' : 'Add this server'}</button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className={s.btn} onClick={onClose}>Cancel</button>
         </div>
       )}
       {picking && (
@@ -117,7 +125,12 @@ export function MeshAutoConnectView({ state, onStart, onServer, onMode, onPick, 
           </div>
         </div>
       )}
-      {state.step === 'done' && <p role="status" style={{ margin: 0, color: 'var(--good)' }}>{autoConnectResultText(state.done)}</p>}
+      {state.step === 'done' && (
+        <>
+          <p role="status" style={{ margin: 0, color: 'var(--good)' }}>{autoConnectResultText(state.done)}</p>
+          <button type="button" className={s.btn} style={{ marginTop: 8 }} onClick={onStart}>Look for another MeshCentral</button>
+        </>
+      )}
       {state.step === 'failed' && <p role="alert" style={{ margin: '6px 0 0', color: 'var(--crit-soft)' }}>{state.error}</p>}
     </div>
   )
@@ -148,7 +161,10 @@ export function MeshAutoConnect({ onConnected }: { onConnected: () => void }) {
     // The API answers confirm_required first; the shared dialog shows what will happen and sends it again on Confirm.
     const r = await apiJson<{ data: AutoConnectDone }>('/api/plugins/meshcentral/account/auto', 'POST', body)
     if (r.code === CANCELLED_CODE) return setState({ step: 'groups', ...picked })
-    if (!r.ok || !r.body?.data) return setState({ step: 'failed', error: r.error ?? 'The account was not made.' })
+    if (!r.ok || !r.body?.data) {
+      const hint = r.code === 'no_address' ? ' Add it by its public address instead: use Add a server in this plug-in\'s settings.' : ''
+      return setState({ step: 'failed', error: `${r.error ?? 'The account was not made.'}${hint}` })
+    }
     setState({ step: 'done', done: r.body.data })
     onConnected()
   }

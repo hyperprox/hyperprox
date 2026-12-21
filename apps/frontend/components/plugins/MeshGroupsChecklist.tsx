@@ -12,12 +12,12 @@ import { CANCELLED_CODE } from '@/lib/confirm-bus'
 
 export interface MeshGroupRow { id: string; name: string; total: number; allowed: boolean; auto: boolean }
 
-export function MeshGroupsChecklistView({ groups, ticked, onTick, onSave, busy, note }: {
-  groups: MeshGroupRow[]; ticked: Set<string>; onTick: (id: string, on: boolean) => void; onSave: () => void; busy: boolean; note?: string | null
+export function MeshGroupsChecklistView({ title, groups, ticked, onTick, onSave, busy, note }: {
+  title?: string; groups: MeshGroupRow[]; ticked: Set<string>; onTick: (id: string, on: boolean) => void; onSave: () => void; busy: boolean; note?: string | null
 }) {
   return (
     <fieldset aria-label="Device groups HyperProx may open" className="border-t px-6 py-4 text-[13px]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }}>
-      <div className="mb-1 font-mono text-[11px] uppercase tracking-wide" style={{ color: 'var(--text-dim)' }}>Device groups HyperProx may open</div>
+      <div className="mb-1 font-mono text-[11px] uppercase tracking-wide" style={{ color: 'var(--text-dim)' }}>Device groups HyperProx may open{title ? ` · ${title}` : ''}</div>
       <p className="mb-2 text-[12px]">Desktop, terminal and files open only on machines in the ticked groups. Groups HyperProx creates are always included.</p>
       <ul className="space-y-1">
         {groups.map(g => (
@@ -38,7 +38,7 @@ export function MeshGroupsChecklistView({ groups, ticked, onTick, onSave, busy, 
   )
 }
 
-export function MeshGroupsChecklist() {
+export function MeshGroupsChecklist({ serverId, serverName }: { serverId?: string; serverName?: string } = {}) {
   const admin = atLeast(useSession().role, 'admin')
   const [groups, setGroups] = useState<MeshGroupRow[] | null>(null)
   const [ticked, setTicked] = useState<Set<string>>(new Set())
@@ -46,17 +46,17 @@ export function MeshGroupsChecklist() {
   const [note, setNote] = useState<string | null>(null)
   useEffect(() => {
     if (!admin) return
-    void apiJson<{ data: { groups: MeshGroupRow[] } }>('/api/plugins/meshcentral/groups').then(r => {
+    void apiJson<{ data: { groups: MeshGroupRow[] } }>(`/api/plugins/meshcentral/groups${serverId ? `?serverId=${encodeURIComponent(serverId)}` : ''}`).then(r => {
       if (r.ok && r.body?.data) { setGroups(r.body.data.groups); setTicked(new Set(r.body.data.groups.filter(g => g.allowed && !g.auto).map(g => g.id))) }
     })
-  }, [admin])
+  }, [admin, serverId])
   // Not an admin, or MeshCentral cannot be read right now: nothing is shown (the settings above still work).
   if (!admin || !groups || groups.length === 0) return null
-  return <MeshGroupsChecklistView groups={groups} ticked={ticked} busy={busy} note={note}
+  return <MeshGroupsChecklistView title={serverName} groups={groups} ticked={ticked} busy={busy} note={note}
     onTick={(id, on) => setTicked(prev => { const n = new Set(prev); if (on) n.add(id); else n.delete(id); return n })}
     onSave={async () => {
       setBusy(true); setNote(null)
-      const r = await apiJson('/api/plugins/meshcentral/groups/allowed', 'POST', { groupIds: [...ticked] })
+      const r = await apiJson('/api/plugins/meshcentral/groups/allowed', 'POST', { groupIds: [...ticked], ...(serverId ? { serverId } : {}) })
       setBusy(false)
       setNote(r.code === CANCELLED_CODE ? null : r.ok ? 'Saved.' : r.error ?? 'That did not save.')
     }} />

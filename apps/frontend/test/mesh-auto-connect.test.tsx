@@ -25,10 +25,18 @@ test('the button says what it does, with nothing to type', () => {
   assert.match(view({ step: 'looking' }), /disabled="">Looking for MeshCentral\.\.\.</)
 })
 
+test('servers already added are marked and offered a renewal instead', () => {
+  const html = view({ step: 'servers', servers: [{ ...server, known: true }, { ...server, vmid: 151, name: 'mesh-two' }] })
+  assert.match(html, /data-known="yes"/); assert.match(html, /data-known="no"/)
+  assert.match(html, /Already added/)
+  assert.match(html, /Renew its login/); assert.match(html, /Add this server/)
+})
+
 test('several servers are offered; a new account offers full control (the default) or limited, which picks one group', () => {
   const two = view({ step: 'servers', servers: [server, { ...server, vmid: 151, name: 'mesh-two' }] })
-  assert.match(two, /more than one guest/)
-  assert.match(two, />mesh-test \(150\)</); assert.match(two, />mesh-two \(151\)</)
+  assert.match(two, /found MeshCentral in 2 guests/)
+  assert.match(two, /mesh-test/); assert.match(two, /mesh-two/)
+  assert.match(two, /Add this server/)
   assert.equal(DEFAULT_MODE, 'full')
   assert.deepEqual(MODE_LABELS, { full: 'Full control of the device groups the admin account created (recommended)', limited: 'Limited: remote control only' })
   const full = view({ step: 'groups', ...fresh })
