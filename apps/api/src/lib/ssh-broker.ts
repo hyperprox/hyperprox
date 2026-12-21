@@ -424,14 +424,24 @@ export function connect(opts: ConnectOptions): Promise<ConnectResult> {
 }
 
 /**
+ * The exit code of a finished command. A channel that closed with no exit status (killed by a signal, the
+ * session dropped mid-run) is a failure: code -1, never 0.
+ */
+export function exitStatus(code: number | null | undefined, signal?: string | null): { code: number; note: string } {
+  if (typeof code === 'number') return { code, note: '' }
+  return { code: -1, note: signal ? `\n[command ended by signal ${signal}]` : '\n[connection closed before the command reported an exit status]' }
+}
+
+/**
  * Run one command and collect its output. Used for setup tasks that are not a
  * session — installing tmux, probing what a host has — so they do not have to
  * be typed into a pane by hand.
  */
 export function runCommand(
-  opts: Omit<ConnectOptions, 'cols' | 'rows' | 'useTmux'> & { command: string },
+  opts: Omit<ConnectOptions, 'cols' | 'rows' | 'useTmux'> & { command: string; timeoutMs?: number },
 ): Promise<{ code: number; output: string }> {
   const { host, port, cred, command } = opts
+  const timeoutMs = opts.timeoutMs ?? 5 * 60_000
 
   return new Promise((resolve, reject) => {
     const client = new Client()
@@ -439,18 +449,25 @@ export function runCommand(
     let settled = false
     let refusal: Error | null = null
 
-    const fail = (e: Error) => { if (!settled) { settled = true; try { client.end() } catch {} ; reject(refusal ?? e) } }
+    const fail = (e: Error) => { if (!settled) { settled = true; clearTimeout(timer); try { client.end() } catch {} ; reject(refusal ?? e) } }
+    // readyTimeout covers the handshake only; this ends a command that hangs or waits for input after login.
+    const timer = setTimeout(() => fail(new Error(`The command did not finish within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs)
 
     client.on('error', e => fail(e as Error))
     client.on('ready', () => {
       client.exec(command, { pty: true }, (err, stream) => {
         if (err) return fail(err)
+        let exit: { code?: number | null; signal?: string | null } = {}
         stream.on('data', (d: Buffer) => { out += d.toString() })
         stream.stderr?.on('data', (d: Buffer) => { out += d.toString() })
-        stream.on('close', (code: number) => {
+        stream.on('exit', (code: number | null, signal?: string | null) => { exit = { code, signal } })
+        stream.on('close', (code?: number | null, signal?: string | null) => {
+          if (settled) return
           settled = true
-          client.end()
-          resolve({ code: code ?? 0, output: out })
+          clearTimeout(timer)
+          try { client.end() } catch { /* already gone */ }
+          const r = exitStatus(exit.code ?? code, exit.signal ?? signal)
+          resolve({ code: r.code, output: out + r.note })
         })
       })
     })
