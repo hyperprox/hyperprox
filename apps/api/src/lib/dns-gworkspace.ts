@@ -158,9 +158,14 @@ export function txtForProvider(_provider: DnsProviderId, value: string): string 
   return value
 }
 
-/** The inverse of txtForProvider. A value someone stored with literal quotes stays as it is, so the Check shows it as Wrong. */
-export function txtFromProvider(_provider: DnsProviderId, raw: string): string {
-  return raw
+/**
+ * The inverse of txtForProvider, for comparing only (a record kept as it is goes back to the provider raw).
+ * Cloudflare may answer a long value as several quoted strings ("a" "b"): those are its own DNS strings, so they are
+ * joined. GoDaddy answers a long value whole, and quotes in a GoDaddy value are literal text someone stored: that
+ * value stays as it is, so the Check shows it as Wrong.
+ */
+export function txtFromProvider(provider: DnsProviderId, raw: string): string {
+  return provider === 'cloudflare' ? txtJoin(raw) : raw
 }
 
 const host = (h: string) => String(h ?? '').trim().toLowerCase().replace(/\.$/, '')
@@ -211,16 +216,21 @@ export interface GwsPlan {
 
 const recSet = (records: ZoneRecord[], type: string, name: string) => records.filter(r => r.type === type && r.name === name)
 const keepRec = (r: ZoneRecord | SetRecord & { type?: string }): SetRecord => ({ data: r.data, ttl: r.ttl || NEW_TTL, ...(r.priority !== undefined || (r as any).type === 'MX' ? { priority: r.priority ?? 0 } : {}) })
-/** One value of a set, as compared: MX by priority and host, TXT by its raw stored value (no quote handling). */
-const valueKey = (type: string, r: { data: string; priority?: number }) => (type === 'MX' ? `${r.priority ?? 0} ${host(r.data)}` : r.data)
-const sameSet = (type: string, a: Array<{ data: string; priority?: number }>, b: Array<{ data: string; priority?: number }>) =>
-  JSON.stringify(a.map(r => valueKey(type, r)).sort()) === JSON.stringify(b.map(r => valueKey(type, r)).sort())
+/** One value of a set, as compared: MX by priority and host, TXT by its value as the provider's strings read joined (txtFromProvider). */
+const valueKey = (provider: DnsProviderId, type: string, r: { data: string; priority?: number }) =>
+  (type === 'MX' ? `${r.priority ?? 0} ${host(r.data)}` : txtFromProvider(provider, r.data))
+const sameSet = (provider: DnsProviderId, type: string, a: Array<{ data: string; priority?: number }>, b: Array<{ data: string; priority?: number }>) =>
+  JSON.stringify(a.map(r => valueKey(provider, type, r)).sort()) === JSON.stringify(b.map(r => valueKey(provider, type, r)).sort())
 
 export function buildPlan(domain: string, provider: DnsProviderId, records: ZoneRecord[], input: GwsInput): GwsPlan {
   const changes: PlanChange[] = []
   const writes: RecordSetWrite[] = []
   const notes: string[] = []
   const wire = (v: string) => txtForProvider(provider, v)
+  /** As the provider's value reads, for the keep checks (Cloudflare's split strings joined). */
+  const read = (v: string) => txtFromProvider(provider, v)
+  // The MX write goes last, after every TXT: a run that stops part way leaves mail routing as it was.
+  let mxWrite: RecordSetWrite | null = null
 
   // MX at the apex.
   const mx = recSet(records, 'MX', '@')
@@ -239,7 +249,7 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
         why: foreign ? `Mail for ${domain} goes to ${host(r.data)} today. Replacing it sends all new mail to Google instead.` : 'An incomplete set of Google mail servers, replaced by the single current one.' })
     }
     changes.push({ action: 'add', type: 'MX', name: '@', value: GOOGLE_MX.data, priority: GOOGLE_MX.priority, why: "Google Workspace's mail server: mail for the domain is delivered to Gmail." })
-    writes.push({ type: 'MX', name: '@', records: [{ data: GOOGLE_MX.data, ttl: NEW_TTL, priority: GOOGLE_MX.priority }] })
+    mxWrite = { type: 'MX', name: '@', records: [{ data: GOOGLE_MX.data, ttl: NEW_TTL, priority: GOOGLE_MX.priority }] }
   }
 
   // TXT at the apex: SPF and the verification code share the name, so they are one write.
@@ -272,7 +282,7 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
   if (spfAfter && spfLookups(spfAfter) > SPF_LOOKUP_LIMIT) {
     notes.push(`The SPF record will need at least ${spfLookups(spfAfter)} DNS lookups (more inside its includes). Mail servers stop at ${SPF_LOOKUP_LIMIT} and then treat SPF as failed, so mail may land in spam. Remove senders you no longer use from it.`)
   }
-  if (apexTxt.some(r => r.data === wire(input.verification))) {
+  if (apexTxt.some(r => read(r.data) === input.verification)) {
     changes.push({ action: 'keep', type: 'TXT', name: '@', value: input.verification, why: 'The verification code is already here.' })
   } else {
     nextApex.push({ data: wire(input.verification), ttl: NEW_TTL })
@@ -285,7 +295,7 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
   if (input.dkim) {
     const name = `${input.dkim.selector}._domainkey`
     const cur = recSet(records, 'TXT', name)
-    if (cur.length === 1 && cur[0].data === wire(input.dkim.value)) {
+    if (cur.length === 1 && read(cur[0].data) === input.dkim.value) {
       changes.push({ action: 'keep', type: 'TXT', name, value: input.dkim.value, why: 'The DKIM key is already here.' })
     } else {
       for (const r of cur) changes.push({ action: 'remove', type: 'TXT', name, value: txtJoin(r.data), why: 'An older key under the same selector, replaced by the one from Google Admin.' })
@@ -308,8 +318,18 @@ export function buildPlan(domain: string, provider: DnsProviderId, records: Zone
     }
   }
 
+  if (mxWrite) writes.push(mxWrite)
+
+  // The fingerprint of a canonical form: records and each write's values sorted, so the order a provider lists a
+  // set in cannot turn the same plan into a different planId.
+  const canon = (r: { data: string; ttl?: number; priority?: number }) => JSON.stringify([r.data, r.ttl ?? null, r.priority ?? null])
+  const byKey = (type: string) => (a: SetRecord, b: SetRecord) => {
+    const ka = valueKey(provider, type, a), kb = valueKey(provider, type, b)
+    return ka < kb ? -1 : ka > kb ? 1 : canon(a) < canon(b) ? -1 : canon(a) > canon(b) ? 1 : 0
+  }
   const planId = createHash('sha256').update(JSON.stringify([domain, provider,
-    records.filter(r => r.type === 'MX' || r.type === 'TXT').map(r => [r.type, r.name, r.data, r.priority ?? null]).sort(), writes])).digest('hex').slice(0, 32)
+    records.filter(r => r.type === 'MX' || r.type === 'TXT').map(r => JSON.stringify([r.type, r.name, r.data, r.priority ?? null, r.ttl ?? null])).sort(),
+    writes.map(w => ({ type: w.type, name: w.name, records: [...w.records].sort(byKey(w.type)).map(canon) }))])).digest('hex').slice(0, 32)
   return { domain, provider, changes, foreignMx, legacyMx, needsMxConfirm: foreignMx.length > 0 && writes.some(w => w.type === 'MX'), notes, writes, planId }
 }
 
@@ -328,6 +348,13 @@ export interface SnapshotSet {
   added: Array<{ data: string; priority?: number }>
   /** The values setup took away, with their TTLs. Undo puts exactly these back. */
   removed: SetRecord[]
+  /**
+   * Set while this set's write is under way (saved before the write, so a crash mid-write still leaves a way back):
+   * the values the write adds (as compared) and the set's record before it was folded in. Undo of a pending set whose
+   * new values are all absent uses `was` (the write never landed); otherwise it removes what is there of `added`
+   * without counting the new values as missing. Cleared once the write is confirmed.
+   */
+  pending?: { keys: string[]; was: SnapshotSet | null }
 }
 
 export interface GwsSnapshot {
@@ -352,8 +379,8 @@ export async function readSnapshot(domain: string, store: WizardStore = wizardSt
 }
 
 /** Fold one write into a set's record: what it added and what it took away, net of earlier runs. */
-export function foldWrite(prev: SnapshotSet | undefined, type: 'MX' | 'TXT', name: string, before: SetRecord[], after: SetRecord[]): SnapshotSet {
-  const k = (r: { data: string; priority?: number }) => valueKey(type, r)
+export function foldWrite(provider: DnsProviderId, prev: SnapshotSet | undefined, type: 'MX' | 'TXT', name: string, before: SetRecord[], after: SetRecord[]): SnapshotSet {
+  const k = (r: { data: string; priority?: number }) => valueKey(provider, type, r)
   const beforeKeys = new Set(before.map(k)), afterKeys = new Set(after.map(k))
   let added = [...(prev?.added ?? [])]
   let removed = [...(prev?.removed ?? [])]
@@ -383,8 +410,10 @@ export interface ApplyOptions { replaceMx: boolean; planId?: string; by: string 
 
 /** A run that stopped after writing some sets: what was written, where it stopped, and what was not tried. */
 export class GwsPartial extends GwsRefusal {
-  constructor(message: string, public done: string[], public failed: string, public notTried: string[], code = 'partial_write', status = 502) {
-    super(status, code, message, { written: done, failed, notWritten: notTried })
+  constructor(message: string, public done: string[], public failed: string, public notTried: string[], code = 'partial_write', status = 502,
+    /** The failed set may hold part of its write (the provider answered with an error after changing it). */
+    public partly = false) {
+    super(status, code, message, { written: done, failed, notWritten: notTried, ...(partly ? { partlyWritten: true } : {}) })
   }
 }
 
@@ -443,31 +472,56 @@ export async function applySetup(deps: GwsDeps, domain: string, input: GwsInput,
         dkim: input.dkim?.value ?? prev?.setup.dkim ?? null, dmarc: !!input.dmarc || !!prev?.setup.dmarc },
     }
     const save = () => store.put({ id: ROW(d), kind: 'setting', owner: opts.by, data: snap, expiresAt: null })
+    const putSet = (set: SnapshotSet | null, type: string, name: string) => {
+      const at = snap.sets.findIndex(s => s.type === type && s.name === name)
+      if (set === null) { if (at >= 0) snap.sets.splice(at, 1) }
+      else if (at >= 0) snap.sets[at] = set
+      else snap.sets.push(set)
+    }
 
     const written: string[] = []
     for (let i = 0; i < plan.writes.length; i++) {
       const w = plan.writes[i]
       const rest = plan.writes.slice(i + 1).map(setName)
       const read = recSet(records, w.type, w.name)
-      try {
-        // Re-read right before the write: a set changed since the preview is never overwritten.
-        const now = (await deps.router.getRecordsByName(d, w.type, w.name)) ?? []
-        if (!sameSet(w.type, now, read)) {
-          throw new GwsPartial(`${setName(w)} changed since the preview, so HyperProx stopped before writing it.` + (written.length ? ` Already written: ${written.join(', ')}.` : ' Nothing was written.'),
-            written, setName(w), rest, 'plan_changed', 409)
-        }
-        // The way back is saved before each write, so Undo always knows about everything that was written.
-        const i2 = snap.sets.findIndex(s => s.type === w.type && s.name === w.name)
-        const folded = foldWrite(i2 >= 0 ? snap.sets[i2] : undefined, w.type, w.name, read.map(keepRec), w.records)
-        if (i2 >= 0) snap.sets[i2] = folded; else snap.sets.push(folded)
-        await save()
-        await deps.router.replaceRecords(d, w.type, w.name, w.records)
-        written.push(setName(w))
-      } catch (e: any) {
-        if (e instanceof GwsPartial) throw e
+      const k = (r: { data: string; priority?: number }) => valueKey(provider, w.type, r)
+      // Re-read right before the write: a set changed since the preview is never overwritten.
+      let now: ZoneRecord[]
+      try { now = (await deps.router.getRecordsByName(d, w.type, w.name)) ?? [] } catch (e: any) {
         throw new GwsPartial(`Stopped at ${setName(w)}: ${String(e?.message ?? e).slice(0, 200)}.` + (written.length ? ` Already written: ${written.join(', ')}. Undo puts them back.` : ' Nothing was written.'),
           written, setName(w), rest)
       }
+      if (!sameSet(provider, w.type, now, read)) {
+        throw new GwsPartial(`${setName(w)} changed since the preview, so HyperProx stopped before writing it.` + (written.length ? ` Already written: ${written.join(', ')}.` : ' Nothing was written.'),
+          written, setName(w), rest, 'plan_changed', 409)
+      }
+      // The way back is saved before the write, marked pending: a crash mid-write still leaves Undo knowing about it.
+      const was = snap.sets.find(s => s.type === w.type && s.name === w.name) ?? null
+      const folded = foldWrite(provider, was ?? undefined, w.type, w.name, read.map(keepRec), w.records)
+      const readKeys = new Set(read.map(k))
+      putSet({ ...folded, pending: { keys: w.records.map(k).filter(x => !readKeys.has(x)), was } }, w.type, w.name)
+      try {
+        await save()
+        await deps.router.replaceRecords(d, w.type, w.name, w.records)
+      } catch (e: any) {
+        // Did any of it land? Read the set again: unchanged means nothing was written, and the snapshot goes back to
+        // how it was, so a failed write is never recorded as added (and Undo is not offered for nothing).
+        const after = await deps.router.getRecordsByName(d, w.type, w.name).then(x => x ?? [], () => null)
+        const untouched = after !== null && sameSet(provider, w.type, after, read)
+        if (untouched) {
+          if (!written.length) await (prev ? store.put({ id: ROW(d), kind: 'setting', owner: prev.by, data: prev, expiresAt: null }) : store.delete(ROW(d))).catch(() => {})
+          else { putSet(was, w.type, w.name); await save().catch(() => {}) }
+        }
+        const why = String(e?.message ?? e).slice(0, 200)
+        throw new GwsPartial(`Stopped at ${setName(w)}: ${why}.` +
+          (!written.length && untouched ? ' Nothing was written.'
+            : (written.length ? ` Already written: ${written.join(', ')}.` : '') + (untouched ? '' : ` ${setName(w)} may be partly written.`) + ' Undo puts back what was written.'),
+          written, setName(w), rest, 'partial_write', 502, !untouched)
+      }
+      written.push(setName(w))
+      // Confirmed: the set is no longer pending. If this save fails, the pending mark stays, which Undo handles.
+      putSet(folded, w.type, w.name)
+      await save().catch(() => {})
     }
     return { plan: planView(plan), written }
   })
@@ -484,11 +538,29 @@ export async function undoSetup(deps: GwsDeps, domain: string) {
     // Read every set first. A value setup wrote that is no longer there means someone changed it since: refuse, change nothing.
     const now = new Map<SnapshotSet, ZoneRecord[]>()
     const conflicts: UndoConflict[] = []
-    for (const s of snap.sets) {
-      const cur = (await deps.router.getRecordsByName(d, s.type, s.name)) ?? []
+    const provider = snap.provider
+    const k = (type: string, r: { data: string; priority?: number }) => valueKey(provider, type, r)
+    const sets: SnapshotSet[] = []
+    for (const s0 of snap.sets) {
+      const cur = (await deps.router.getRecordsByName(d, s0.type, s0.name)) ?? []
+      const have = new Set(cur.map(r => k(s0.type, r)))
+      let s = s0
+      let exempt = new Set<string>()
+      if (s0.pending) {
+        // A write that was under way: none of its new values there means it never landed, so undo the set as it was
+        // before it (or skip it, if this run was the first to touch it). Otherwise undo what is really there.
+        const { keys, was } = s0.pending
+        if (keys.length && !keys.some(x => have.has(x))) {
+          if (!was) continue
+          s = was
+        } else {
+          s = { type: s0.type, name: s0.name, added: s0.added, removed: s0.removed }
+          exempt = new Set(keys)
+        }
+      }
+      sets.push(s)
       now.set(s, cur)
-      const have = new Set(cur.map(r => valueKey(s.type, r)))
-      const missing = s.added.filter(a => !have.has(valueKey(s.type, a))).map(a => valueKey(s.type, a))
+      const missing = s.added.map(a => k(s.type, a)).filter(x => !have.has(x) && !exempt.has(x))
       if (missing.length) conflicts.push({ set: setName(s), missing })
     }
     if (conflicts.length) {
@@ -497,16 +569,16 @@ export async function undoSetup(deps: GwsDeps, domain: string) {
         { conflicts })
     }
     const restored: string[] = []
-    const left = [...snap.sets]
-    for (const s of snap.sets) {
+    const left = [...sets]
+    for (const s of sets) {
       const cur = now.get(s)!
-      const addedKeys = new Set(s.added.map(a => valueKey(s.type, a)))
+      const addedKeys = new Set(s.added.map(a => k(s.type, a)))
       // Keep everything that is there now except what setup added (records others made since stay), then put back what setup replaced.
-      const next: SetRecord[] = cur.filter(r => !addedKeys.has(valueKey(s.type, r))).map(keepRec)
-      for (const r of s.removed) if (!next.some(x => valueKey(s.type, x) === valueKey(s.type, r))) next.push(r)
+      const next: SetRecord[] = cur.filter(r => !addedKeys.has(k(s.type, r))).map(keepRec)
+      for (const r of s.removed) if (!next.some(x => k(s.type, x) === k(s.type, r))) next.push(r)
       try {
         if (!next.length) { if (cur.length) await deps.router.deleteRecord(d, s.type, s.name) }
-        else if (!sameSet(s.type, next, cur)) await deps.router.replaceRecords(d, s.type, s.name, next)
+        else if (!sameSet(provider, s.type, next, cur)) await deps.router.replaceRecords(d, s.type, s.name, next)
       } catch (e: any) {
         // What is done is done: the snapshot keeps only the sets still to undo, so pressing Undo again finishes it.
         await store.put({ id: ROW(d), kind: 'setting', owner: snap.by, data: { ...snap, sets: left }, expiresAt: null })
@@ -563,8 +635,8 @@ export interface CheckRow {
 type Judge = (values: string[]) => { state: CheckState; words: string }
 
 function judges(setup: GwsSnapshot['setup'] | null, selector: string | null): Array<{ key: CheckRow['key']; label: string; type: 'MX' | 'TXT'; name: string; optional?: boolean; judge: Judge }> {
-  // TXT values are compared raw, exactly as stored (at the provider, through txtFromProvider only) or as a resolver
-  // answers them (its strings joined). Nothing strips quotes here: a long value stored in the wrong form shows as Wrong.
+  // TXT values are compared as the provider's strings read joined (txtFromProvider: Cloudflare's quoted strings joined,
+  // GoDaddy's value raw) or as a resolver answers them (its strings joined). Quotes stored as text show as Wrong.
   const out: Array<{ key: CheckRow['key']; label: string; type: 'MX' | 'TXT'; name: string; optional?: boolean; judge: Judge }> = [
     { key: 'mx', label: 'Mail server (MX)', type: 'MX', name: '@', judge: vals => {
       const hs = vals.map(v => host(v.split(/\s+/).pop() ?? ''))

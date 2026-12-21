@@ -37,6 +37,10 @@ interface FakeHooks {
   beforePut?: (t: string, n: string) => void | Promise<void>
   /** A PUT that the provider refuses. */
   failPut?: (t: string, n: string) => boolean
+  /** A PUT that lands and is then answered with an error (a provider that changed the set part way). */
+  failAfterPut?: (t: string, n: string) => boolean
+  /** A by-name read that fails. */
+  failRead?: (t: string, n: string) => boolean
   /** The whole-zone list, when it should differ from the by-name reads (a long zone cut short). */
   wholeZone?: () => ZoneRecord[]
 }
@@ -47,7 +51,10 @@ function fakeGoDaddy(seed: ZoneRecord[], hooks: FakeHooks = {}) {
     getDomains: async () => [{ domain: DOMAIN, status: 'ACTIVE' }],
     getDomain: async (d: string) => ({ domain: d, status: 'ACTIVE' }),
     getRecords: async (_d: string, type?: string) => (hooks.wholeZone ? hooks.wholeZone() : recs).filter(r => !type || r.type === type).map(r => ({ ...r })),
-    getRecordsByName: async (_d: string, t: string, n: string) => recs.filter(r => r.type === t && r.name === n).map(r => ({ ...r })),
+    getRecordsByName: async (_d: string, t: string, n: string) => {
+      if (hooks.failRead?.(t, n)) throw new Error(`GoDaddy GET ${t} ${n} failed 500`)
+      return recs.filter(r => r.type === t && r.name === n).map(r => ({ ...r }))
+    },
     createRecord: async (_d: string, r: any) => { calls.push(`create ${r.type} ${r.name}`); recs.push({ ...r }) },
     updateRecord: async () => { throw new Error('not used') },
     replaceRecords: async (_d: string, t: string, n: string, list: any[]) => {
@@ -55,6 +62,7 @@ function fakeGoDaddy(seed: ZoneRecord[], hooks: FakeHooks = {}) {
       if (hooks.failPut?.(t, n)) throw new Error(`GoDaddy PUT ${t} ${n} failed 500`)
       calls.push(`put ${t} ${n} ${list.length}`)
       recs = recs.filter(r => !(r.type === t && r.name === n)).concat(list.map(x => ({ type: t, name: n, data: x.data, ttl: x.ttl, ...(x.priority !== undefined ? { priority: x.priority } : {}) })))
+      if (hooks.failAfterPut?.(t, n)) throw new Error(`GoDaddy PUT ${t} ${n} timed out`)
     },
     deleteRecord: async (_d: string, t: string, n: string) => { calls.push(`delete ${t} ${n}`); recs = recs.filter(r => !(r.type === t && r.name === n)) },
   }
@@ -355,20 +363,20 @@ test('one run per domain: a second apply or undo while one runs is refused', asy
 })
 
 test('each set is read again right before its write; a set changed mid-run stops the run, with what was written', async () => {
-  // While the MX write lands, someone adds a TXT at the apex: the TXT write must not overwrite it.
-  const z = fakeGoDaddy([A], { beforePut: (t) => { if (t === 'MX') z.edit(r => [...r, { type: 'TXT', name: '@', data: 'sneaky=1', ttl: 600 }]) } })
+  // While the apex TXT write lands, someone adds an MX: the MX write must not overwrite it.
+  const z = fakeGoDaddy([A], { beforePut: (t) => { if (t === 'TXT') z.edit(r => [...r, { type: 'MX', name: '@', data: 'mx.sneaky.example.net', ttl: 600, priority: 5 }]) } })
   const store = new MemoryWizardStore()
   await assert.rejects(run({ router: z.router, store }, DOMAIN, input(), { replaceMx: false, by: 'a' }), (e: any) => {
     assert.ok(e instanceof GwsPartial); assert.equal(e.code, 'plan_changed')
-    assert.deepEqual(e.done, ['MX @']); assert.equal(e.failed, 'TXT @')
+    assert.deepEqual(e.done, ['TXT @']); assert.equal(e.failed, 'MX @')
     return true
   })
-  assert.ok(z.zone().some(r => r.data === 'sneaky=1'))
-  assert.ok(!z.zone().some(r => r.data === VERIFY), 'the TXT set was not written')
-  // Undo knows exactly the MX it wrote.
+  assert.ok(z.zone().some(r => r.data === 'mx.sneaky.example.net'))
+  assert.ok(!z.zone().some(r => r.data === GOOGLE_MX.data), 'the MX set was not written')
+  // Undo knows exactly the TXT it wrote.
   await undoSetup({ router: z.router, store }, DOMAIN)
-  assert.equal(z.zone().filter(r => r.type === 'MX').length, 0)
-  assert.ok(z.zone().some(r => r.data === 'sneaky=1'))
+  assert.equal(z.zone().filter(r => r.type === 'TXT').length, 0)
+  assert.ok(z.zone().some(r => r.data === 'mx.sneaky.example.net'))
 })
 
 test('SPF: over 10 lookups is warned about; a merged SPF over 255 characters is written whole', async () => {
@@ -394,7 +402,7 @@ test('the apex TXT set is read by name, not from the whole-zone list', async () 
 })
 
 test('routes: a run that fails part way is audited with what was written, and says so', async () => {
-  const z = fakeGoDaddy([A], { failPut: t => t === 'TXT' })
+  const z = fakeGoDaddy([A], { failPut: t => t === 'MX' })
   const audits: any[] = []
   const app = Fastify({ logger: false })
   app.register(makeDnsRoutes({ router: async () => z.router, wanIp: async () => ({ ip: '', source: '' }), store: new MemoryWizardStore(),
@@ -404,10 +412,10 @@ test('routes: a run that fails part way is audited with what was written, and sa
   const r = await app.inject({ method: 'POST', url: `${base}/apply`, payload: { verification: VERIFY, planId } })
   assert.equal(r.statusCode, 502)
   assert.equal(r.json().code, 'partial_write')
-  assert.deepEqual(r.json().written, ['MX @'])
-  assert.equal(r.json().failed, 'TXT @')
+  assert.deepEqual(r.json().written, ['TXT @'])
+  assert.equal(r.json().failed, 'MX @')
   assert.deepEqual(audits.map(a => a.action), ['dns.gworkspace.apply.partial'])
-  assert.deepEqual(audits[0].details.written, ['MX @'])
+  assert.deepEqual(audits[0].details.written, ['TXT @'])
   const np = await app.inject({ method: 'POST', url: `${base}/apply`, payload: { verification: VERIFY } })
   assert.equal(np.json().code, 'plan_required')
 })
@@ -455,6 +463,7 @@ test('routes: preview writes nothing; apply writes and audits; a refusal comes b
   assert.ok(!JSON.stringify(audits).includes(VERIFY), 'no pasted value in the audit row')
   const st = await app.inject({ method: 'GET', url: base })
   assert.equal(st.json().data.setUp, true)
+  assert.equal(st.json().data.by, undefined, 'the viewer-level status does not carry the admin\'s email')
   const un = await app.inject({ method: 'POST', url: `${base}/undo` })
   assert.equal(un.statusCode, 200, un.body)
   assert.equal(audits[1].action, 'dns.gworkspace.undo')
@@ -505,4 +514,145 @@ test('gate: an admin API token is refused on every path; a viewer cannot preview
     assert.equal(done.statusCode, 200, done.body)
     assert.ok(z.zone().some(r => r.type === 'MX' && r.data === 'smtp.google.com'))
   } finally { await a.close() }
+})
+
+// ── Second review: failed writes, Cloudflare MX priority and split TXT, write order, canonical planId ─────────────
+
+const cfRouter = (cf: FakeCloudflare) => new DnsRouter([cloudflareBackend(new CloudflareClient({ token: cf.validToken }, { fetch: cf.fetch, sleep: async () => {} }))])
+const cfSorted = (cf: FakeCloudflare) => cf.records.map(r => `${r.type} ${r.name} ${r.priority ?? ''} ${r.content}`).sort()
+
+test('a write that fails is never recorded as added: the run stops, and Undo puts back exactly what was written', async () => {
+  const seed: ZoneRecord[] = [A, ...OTHER_MX, { type: 'TXT', name: '@', data: 'v=spf1 a ~all', ttl: 600 }]
+  const z = fakeGoDaddy(seed, { failPut: (t, n) => t === 'TXT' && n === 'google._domainkey' })
+  const store = new MemoryWizardStore()
+  await assert.rejects(run({ router: z.router, store }, DOMAIN, input({ dkim: { value: DKIM } }), { replaceMx: true, by: 'a' }), (e: any) => {
+    assert.ok(e instanceof GwsPartial); assert.equal(e.code, 'partial_write')
+    assert.deepEqual(e.done, ['TXT @']); assert.equal(e.failed, 'TXT google._domainkey'); assert.deepEqual(e.notTried, ['MX @'])
+    assert.doesNotMatch(e.message, /Nothing was written/)
+    assert.equal(e.extra.partlyWritten, undefined)
+    return true
+  })
+  const snap = (await store.get('dns-gworkspace:example.com'))!.data
+  assert.deepEqual(snap.sets.map((x: any) => `${x.type} ${x.name}`), ['TXT @'], 'the failed DKIM set is not in the snapshot')
+  assert.ok(snap.sets.every((x: any) => !x.pending), 'the written set is confirmed')
+  assert.deepEqual(z.zone().filter(r => r.type === 'MX').map(r => r.data).sort(), ['mx1.mailhost.example.net', 'mx2.mailhost.example.net'], 'mail routing untouched')
+  const out = await undoSetup({ router: z.router, store }, DOMAIN)
+  assert.deepEqual(out.restored, ['TXT @'])
+  assert.deepEqual(sorted(z.zone()), sorted(seed))
+})
+
+test('a first write that fails leaves no snapshot: "Nothing was written" and no Undo offered', async () => {
+  const z = fakeGoDaddy([A], { failPut: t => t === 'TXT' })
+  const store = new MemoryWizardStore()
+  await assert.rejects(run({ router: z.router, store }, DOMAIN, input(), { replaceMx: false, by: 'a' }), (e: any) => {
+    assert.deepEqual(e.done, []); assert.equal(e.failed, 'TXT @')
+    assert.match(e.message, /Nothing was written/)
+    return true
+  })
+  assert.equal(await store.get('dns-gworkspace:example.com'), null)
+  await assert.rejects(undoSetup({ router: z.router, store }, DOMAIN), (e: any) => e.code === 'no_snapshot')
+})
+
+test('a write that lands and then errors is kept as pending; Undo puts back what really happened', async () => {
+  const seed: ZoneRecord[] = [A, ...OTHER_MX]
+  let once = true
+  const z = fakeGoDaddy(seed, { failAfterPut: t => { if (t === 'MX' && once) { once = false; return true } return false } })
+  const store = new MemoryWizardStore()
+  await assert.rejects(run({ router: z.router, store }, DOMAIN, input(), { replaceMx: true, by: 'a' }), (e: any) => {
+    assert.deepEqual(e.done, ['TXT @']); assert.equal(e.failed, 'MX @')
+    assert.equal(e.partly, true); assert.equal(e.extra.partlyWritten, true)
+    assert.match(e.message, /MX @ may be partly written/)
+    return true
+  })
+  const snap = (await store.get('dns-gworkspace:example.com'))!.data
+  assert.ok(snap.sets.find((x: any) => x.type === 'MX').pending, 'the MX set stays pending')
+  await undoSetup({ router: z.router, store }, DOMAIN)
+  assert.deepEqual(sorted(z.zone()), sorted(seed))
+})
+
+test('a pending set whose write never landed (the run could not even read it back) is skipped by Undo, not a conflict', async () => {
+  let down = false
+  const seed: ZoneRecord[] = [A, { type: 'TXT', name: '@', data: 'v=spf1 a ~all', ttl: 600 }]
+  const z = fakeGoDaddy(seed, { failPut: t => { if (t === 'MX') { down = true; return true } return false }, failRead: () => down })
+  const store = new MemoryWizardStore()
+  await assert.rejects(run({ router: z.router, store }, DOMAIN, input(), { replaceMx: false, by: 'a' }), (e: any) => e.failed === 'MX @' && e.partly === true)
+  const snap = (await store.get('dns-gworkspace:example.com'))!.data
+  assert.deepEqual(snap.sets.find((x: any) => x.type === 'MX').pending, { keys: ['1 smtp.google.com'], was: null })
+  down = false
+  const out = await undoSetup({ router: z.router, store }, DOMAIN)
+  assert.deepEqual(out.restored, ['TXT @'])
+  assert.deepEqual(sorted(z.zone()), sorted(seed))
+})
+
+test('Cloudflare: a kept smtp.google.com at another priority ends at priority 1, and Undo puts the old priority back', async () => {
+  const cf = new FakeCloudflare()
+  const zone = cf.addZone(DOMAIN)
+  cf.addRecord(zone, { type: 'MX', name: DOMAIN, content: 'smtp.google.com', ttl: 3600, priority: 10 })
+  cf.addRecord(zone, { type: 'MX', name: DOMAIN, content: 'mx1.mailhost.example.net', ttl: 3600, priority: 20 })
+  const before = cfSorted(cf)
+  const router = cfRouter(cf)
+  const store = new MemoryWizardStore()
+  await run({ router, store }, DOMAIN, input(), { replaceMx: true, by: 'a' })
+  assert.deepEqual(cf.records.filter(r => r.type === 'MX').map(r => [r.content, r.priority]), [['smtp.google.com', 1]])
+  await undoSetup({ router, store }, DOMAIN)
+  assert.deepEqual(cfSorted(cf), before)
+})
+
+test('Cloudflare: a long TXT answered as several quoted strings is read joined (keep, Check, Undo); writes stay whole', async () => {
+  const split = (v: string) => `"${v.slice(0, 255)}" "${v.slice(255)}"`
+  // Already set up, as Cloudflare lists it: the DKIM key in two strings, the other values quoted.
+  const cf = new FakeCloudflare()
+  const zone = cf.addZone(DOMAIN)
+  cf.addRecord(zone, { type: 'MX', name: DOMAIN, content: 'smtp.google.com', ttl: 3600, priority: 1 })
+  cf.addRecord(zone, { type: 'TXT', name: DOMAIN, content: '"v=spf1 include:_spf.google.com ~all"', ttl: 3600 })
+  cf.addRecord(zone, { type: 'TXT', name: DOMAIN, content: `"${VERIFY}"`, ttl: 3600 })
+  cf.addRecord(zone, { type: 'TXT', name: `google._domainkey.${DOMAIN}`, content: split(DKIM), ttl: 3600 })
+  const router = cfRouter(cf)
+  const p = await currentPlan(router, DOMAIN, input({ dkim: { value: DKIM } }))
+  assert.equal(p.writes.length, 0, JSON.stringify(p.changes))
+  assert.ok(p.changes.every(c => c.action === 'keep'))
+  const c = await checkSetup(router, DOMAIN, { selector: 'google', lookup: async () => [], store: new MemoryWizardStore() })
+  for (const k of ['mx', 'spf', 'verification', 'dkim']) assert.equal(c.rows.find(r => r.key === k)!.state, 'ok', k)
+
+  // Set up from empty, then Cloudflare lists what was written as split strings: Undo still finds every value.
+  const cf2 = new FakeCloudflare()
+  cf2.addZone(DOMAIN)
+  const router2 = cfRouter(cf2)
+  const store = new MemoryWizardStore()
+  await run({ router: router2, store }, DOMAIN, input({ dkim: { value: DKIM } }), { replaceMx: false, by: 'a' })
+  const key = cf2.records.find(r => r.name === `google._domainkey.${DOMAIN}`)!
+  assert.equal(key.content, DKIM, 'sent whole')
+  key.content = split(DKIM)
+  for (const r of cf2.records) if (r.type === 'TXT' && r.name === DOMAIN) r.content = `"${r.content}"`
+  const sc = await checkSetup(router2, DOMAIN, { lookup: async () => [], store })
+  assert.equal(sc.rows.find(r => r.key === 'dkim')!.state, 'ok', 'the Check joins the strings at the provider')
+  const out = await undoSetup({ router: router2, store }, DOMAIN)
+  assert.deepEqual(out.restored.sort(), ['MX @', 'TXT @', 'TXT google._domainkey'])
+  assert.deepEqual(cf2.records, [])
+  // GoDaddy is unchanged: quotes there are literal text.
+  assert.equal(txtFromProvider('godaddy', split(DKIM)), split(DKIM))
+  assert.equal(txtFromProvider('cloudflare', split(DKIM)), DKIM)
+})
+
+test('write order: every TXT first and MX last, so a run that stops part way leaves mail routing alone', async () => {
+  const z = fakeGoDaddy([A, ...OTHER_MX])
+  await run({ router: z.router, store: new MemoryWizardStore() }, DOMAIN, input({ dkim: { value: DKIM }, dmarc: { enabled: true, rua: 'r@example.com' } }), { replaceMx: true, by: 'a' })
+  assert.deepEqual(z.calls.map(c => c.split(' ').slice(0, 3).join(' ')), ['put TXT @', 'put TXT google._domainkey', 'put TXT _dmarc', 'put MX @'])
+})
+
+test('planId: the same records in another provider order give the same planId, and apply goes ahead', async () => {
+  const txt: ZoneRecord[] = [
+    { type: 'TXT', name: '@', data: 'v=spf1 a ~all', ttl: 600 },
+    { type: 'TXT', name: '@', data: 'some-other-verification=xyz', ttl: 600 },
+    { type: 'TXT', name: '@', data: 'another=1', ttl: 300 },
+  ]
+  const one = buildPlan(DOMAIN, 'godaddy', [A, ...OTHER_MX, ...txt], input())
+  const two = buildPlan(DOMAIN, 'godaddy', [...txt].reverse().concat([...OTHER_MX].reverse(), [A]), input())
+  assert.equal(one.planId, two.planId)
+  // Previewed in one order; the provider lists the set in another order at apply.
+  const z = fakeGoDaddy([A, ...OTHER_MX, ...txt])
+  const p = await currentPlan(z.router, DOMAIN, input())
+  z.edit(r => [...r].reverse())
+  const out = await applySetup({ router: z.router, store: new MemoryWizardStore() }, DOMAIN, input(), { replaceMx: true, planId: p.planId, by: 'a' })
+  assert.deepEqual(out.written, ['TXT @', 'MX @'])
 })

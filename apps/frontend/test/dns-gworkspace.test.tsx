@@ -62,13 +62,17 @@ test('the Check rows: OK with resolvers still catching up, Wrong, and an optiona
 })
 
 test('a run that stopped part way shows which record sets were written, where it stopped and what was not', () => {
-  const e = { message: 'Stopped at TXT @', body: { code: 'partial_write', written: ['MX @'], failed: 'TXT @', notWritten: ['TXT google._domainkey'] } }
+  const e = { message: 'Stopped at TXT google._domainkey', body: { code: 'partial_write', written: ['TXT @'], failed: 'TXT google._domainkey', notWritten: ['MX @'] } }
   const r = writeReport(e)!
-  assert.deepEqual(r, { written: ['MX @'], failed: 'TXT @', notWritten: ['TXT google._domainkey'] })
+  assert.deepEqual(r, { written: ['TXT @'], failed: 'TXT google._domainkey', notWritten: ['MX @'] })
   const html = renderToStaticMarkup(<WriteReportView report={r} />)
-  assert.match(html, /Written:<\/span> <span class="font-mono">MX @/)
-  assert.match(html, /Stopped at:<\/span> <span class="font-mono">TXT @/)
-  assert.match(html, /Not written:<\/span> <span class="font-mono">TXT google._domainkey/)
+  assert.match(html, /Written:<\/span> <span class="font-mono">TXT @/)
+  assert.match(html, /Stopped at:<\/span> <span class="font-mono">TXT google._domainkey/)
+  assert.match(html, /Not written:<\/span> <span class="font-mono">MX @/)
+  assert.doesNotMatch(html, /partly written/)
+  const p = writeReport({ body: { code: 'partial_write', written: [], failed: 'MX @', notWritten: [], partlyWritten: true } })!
+  assert.equal(p.partly, true)
+  assert.match(renderToStaticMarkup(<WriteReportView report={p} />), /may be partly written/)
   assert.equal(writeReport({ body: { code: 'bad_verification' } }), null)
   assert.match(renderToStaticMarkup(<WriteReportView report={r} undo />), /Put back/)
 })
