@@ -974,13 +974,15 @@ export function fetchWithTimeout(
   if (!insecure || !url.startsWith('https:')) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
+    // The deadline covers the whole exchange: it stays running until the body has been read (or the call failed).
+    const body_ = <T>(read: () => Promise<T>) => read().finally(() => clearTimeout(timer))
     return fetch(url, { method, headers, body: payload, signal: controller.signal, redirect: 'manual' })
       .then(res => {
         if (res.status >= 300 && res.status < 400) throw new PluginRedirectError(res.status)
         return {
           ok: res.ok, status: res.status, contentType: res.headers.get('content-type'),
-          text: () => res.text(),
-          buffer: async () => {
+          text: () => body_(() => res.text()),
+          buffer: () => body_(async () => {
             if (!maxBytes || !res.body) return Buffer.from(await res.arrayBuffer())
             if (Number(res.headers.get('content-length') ?? 0) > maxBytes) { await res.body.cancel().catch(() => {}); throw tooBig() }
             const reader = res.body.getReader()
@@ -994,10 +996,10 @@ export function fetchWithTimeout(
               chunks.push(Buffer.from(value))
             }
             return Buffer.concat(chunks)
-          },
+          }),
         }
       })
-      .finally(() => clearTimeout(timer)) as any
+      .catch(e => { clearTimeout(timer); throw e }) as any
   }
 
   return new Promise((resolve, reject) => {
