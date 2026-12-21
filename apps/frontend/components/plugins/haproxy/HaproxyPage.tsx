@@ -14,10 +14,11 @@
 //  ask first. Admins only (the API refuses everyone else).
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { ReadFailed } from '@/components/plugins/visual/keep-last-notice'
@@ -159,18 +160,19 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
   const [sel, setSel] = useState<{ b: BackendView; s: ServerView } | null>(null)
   const [manage, setManage] = useState<BackendView | null>(null)
   const [lb, setLb] = useState(false)
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const [readAt, setReadAt] = useState<Date | null>(null)
-  const load = useCallback(async () => {
-    if (inFlight.current) return
-    inFlight.current = true
+  const load = useCallback(async (force = false) => {
+    const t = gate.start(force)
+    if (t === null) return
     const r = await apiJson<{ data: { ok: boolean; reading?: Reading; error?: string } }>(`${API}/instances/${inst.id}/reading`)
-    inFlight.current = false
+    gate.done(t)
+    if (!gate.isLatest(t)) return
     if (r.ok) setReadAt(new Date())
     const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read HAProxy.' }
     setData(prev => keepLast(prev, d))
-  }, [inst.id])
+  }, [inst.id, gate])
 
   // Live: every 10 seconds while the tab is visible (one socket read in the guest each time).
   useEffect(() => {
@@ -207,7 +209,7 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
   return (
     <div className={vs.page}>
       {!data && <BusyNote>Reading {inst.name}…</BusyNote>}
-      {data && !data.ok && <ReadFailed error={data.error} hasReading={!!data.reading} readAt={readAt} every="10 seconds" onRetry={() => void load()} />}
+      {data && !data.ok && <ReadFailed error={data.error} hasReading={!!data.reading} readAt={readAt} every="10 seconds" onRetry={() => void load(true)} />}
       {r && s && (
         <>
           <HudHeader level={2} label={`${inst.name} overview`} eyebrow={`HAProxy ${r.version ?? ''} · ${inst.guest.kind === 'lxc' ? 'CT' : 'VM'} ${inst.guest.vmid}`} title={inst.name}
@@ -215,7 +217,7 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
             chips={hudChips(r)}
             actions={
               <div className={h.toolbar}>
-                <button type="button" className={vs.btn} onClick={() => void load()}><Icon name="check" size={14} /> Refresh</button>
+                <button type="button" className={vs.btn} onClick={() => void load(true)}><Icon name="check" size={14} /> Refresh</button>
                 {inst.saves && <button type="button" className={`${vs.btn} ${vs.btnPri}`} onClick={() => setLb(true)}>Proxy load balancing</button>}
                 <button type="button" className={vs.btn} onClick={() => void disconnect()}>Disconnect</button>
                 <small>live · every 10 s{readAt ? ` · read ${readAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}</small>
@@ -242,7 +244,7 @@ function LoadBalancer({ inst, algorithms, onRemoved }: { inst: Instance; algorit
       )}
       {sel && <ServerSheet b={sel.b} s={sel.s} saves={inst.saves} busy={busy} onClose={() => setSel(null)} act={act} />}
       {manage && <BackendSheet b={manage} saves={inst.saves} algorithms={algorithms} busy={busy} onClose={() => setManage(null)} act={act} />}
-      {lb && <LoadBalanceModal inst={inst} algorithms={algorithms} onClose={() => setLb(false)} onDone={(m, ok = true) => { setLb(false); setNote({ text: m, ok, scope: 'saved' }); void load() }} />}
+      {lb && <LoadBalanceModal inst={inst} algorithms={algorithms} onClose={() => setLb(false)} onDone={(m, ok = true) => { setLb(false); setNote({ text: m, ok, scope: 'saved' }); void load(true) }} />}
     </div>
   )
 }

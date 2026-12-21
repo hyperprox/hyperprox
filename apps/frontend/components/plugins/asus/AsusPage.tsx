@@ -18,9 +18,10 @@
 //  first use, and reads the model and firmware itself.
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { IN_PAGE, askConfirm } from '@/lib/confirm-bus'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { HudHeader, Panel, Cols, Icon, styles as vs } from '@/components/visual/kit'
@@ -85,19 +86,22 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
   const [confirming, setConfirming] = useState(false)
   const [typed, setTyped] = useState('')
   const [trail, setTrail] = useState<{ down: number[]; up: number[] }>({ down: [], up: [] })
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const load = useCallback(async (fresh = false) => {
-    if (inFlight.current) return
-    inFlight.current = true; setBusy(true)
+    const t = gate.start(fresh)
+    if (t === null) return
+    setBusy(true)
     const r = await apiJson<{ data: Answer }>(`${API}/instances/${n.id}/reading${fresh ? '?fresh=1' : ''}`)
-    inFlight.current = false; setBusy(false)
+    gate.done(t)
+    if (!gate.isLatest(t)) return
+    setBusy(false)
     const d = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the router.' }
     setData(prev => keepLast(prev, d))
     if (d.name && d.name !== n0.name) onRenamed?.()
     const w = d.reading?.wan
     if (w && w.downBps !== null && w.upBps !== null) setTrail(t => ({ down: [...t.down, w.downBps!].slice(-24), up: [...t.up, w.upBps!].slice(-24) }))
-  }, [n.id, n0.name, onRenamed])
+  }, [n.id, n0.name, onRenamed, gate])
 
   // Rates are live: every 10 seconds while the tab is visible (the API shares one router session between readings).
   useEffect(() => {

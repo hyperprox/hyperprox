@@ -17,8 +17,9 @@
 // =============================================================================
 
 import Link from 'next/link'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { apiJson, atLeast } from '@/lib/api'
+import { createReadGate } from '@/lib/read-gate'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { Feed, HudHeader, Icon, Panel, Tiles, styles as vs } from '@/components/visual/kit'
@@ -56,16 +57,19 @@ function ClusterView({ c, admin, onRemoved }: { c: Cluster; admin: boolean; onRe
   const [ask, setAsk] = useState<{ fix: Fix; replicas?: number; drain?: DrainPlan | null; lostOk?: boolean } | null>(null)
   const [logs, setLogs] = useState<{ title: string; lines: string[] | null; error?: string } | null>(null)
   const [showAll, setShowAll] = useState(false)
-  const inFlight = useRef(false)
+  const [gate] = useState(createReadGate)
 
   const load = useCallback(async (fresh = false) => {
-    if (inFlight.current) return
-    inFlight.current = true; setLoading(true)
+    const t = gate.start(fresh)
+    if (t === null) return
+    setLoading(true)
     const r = await apiJson<{ data: Data }>(`${API}/clusters/${c.id}/reading${fresh ? '?fresh=1' : ''}`)
-    inFlight.current = false; setLoading(false)
+    gate.done(t)
+    if (!gate.isLatest(t)) return
+    setLoading(false)
     const d: Data = r.ok ? r.body!.data : { ok: false, error: r.error ?? 'Could not read the cluster.' }
     setData(prev => keepLast(prev, d))
-  }, [c.id])
+  }, [c.id, gate])
 
   // Pods change by the second: every 30 seconds while the tab is visible.
   useEffect(() => {
