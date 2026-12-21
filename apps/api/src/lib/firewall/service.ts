@@ -48,6 +48,8 @@ export interface FirewallDeps {
   nodeExec: ((node: string, script: string, timeoutMs?: number) => Promise<ExecOut | null>) | null
   /** HyperProx's own address as `node` sees it, and how that was found. */
   selfAddress(node: string | null): Promise<{ address: string | null; how: string }>
+  /** The MAC addresses and host name of the machine HyperProx runs on: they find its own guest when the address alone does not (DHCP). */
+  selfIdentity?: () => { macs: string[]; hostname: string | null }
   store: FwStore
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => unknown
@@ -59,7 +61,12 @@ export interface FirewallDeps {
   clusterId?: string
   newId?: () => string
 }
-export interface ReqCtx { adminIp?: string | null; webPort?: number }
+/**
+ * Who is asking: the browser's address and the port of the page they are on; and, when the request reached HyperProx through a
+ * proxy (a hop that forwarded it), that hop's own address and the port HyperProx really listens on, which is the traffic its
+ * guest's firewall actually sees.
+ */
+export interface ReqCtx { adminIp?: string | null; webPort?: number; proxyIp?: string | null; listenPort?: number }
 
 interface Plan { id: string; sid: string; expires: number; scope: Scope; level: Level; ops: Op[]; digest: string; lines: string[]; enable: boolean; check: CheckResult | null }
 /** The override that lets a change go ahead although the undo on the node itself could not be armed. */
@@ -137,6 +144,24 @@ export function permissionRefusal(e: unknown): FwRefusal | null {
 }
 const wordsOf = (e: any) => String(e?.message ?? e ?? '').replace(/\s+/g, ' ').slice(0, 200)
 
+type GuestRow = { vmid: number; name: string; node: string; type: 'lxc' | 'qemu'; config: Record<string, any> | null; status?: string }
+const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
+const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/
+/** A guest's static IPv4 address, from its network cards (LXC) or cloud-init (VMs). */
+function staticAddr(c: Record<string, any> | null): string | null {
+  if (!c) return null
+  for (const [k, v] of Object.entries(c)) if (/^(net|ipconfig)\d+$/.test(k)) { const m = /(?:^|,)ip=(\d{1,3}(?:\.\d{1,3}){3})(?:\/\d+)?(?:,|$)/.exec(String(v)); if (m) return m[1] }
+  return null
+}
+/** The MAC addresses of a guest's network cards: `hwaddr=` on a container, `<model>=` on a VM. */
+function macsOf(c: Record<string, any> | null): string[] {
+  if (!c) return []
+  const out: string[] = []
+  for (const [k, v] of Object.entries(c)) if (/^net\d+$/.test(k)) { const m = /(?:^|,)[a-z0-9-]+=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})(?:,|$)/.exec(String(v)); if (m) out.push(m[1].toLowerCase()) }
+  return out
+}
+const nicFirewall = (c: Record<string, any> | null) => !!c && Object.entries(c).some(([k, v]) => /^net\d+$/.test(k) && /(?:^|,)firewall=1(?:,|$)/.test(String(v)))
+
 export class FirewallArea {
   private plans = new Map<string, Plan>()
   private pending: PendingRec | null = null
@@ -147,6 +172,8 @@ export class FirewallArea {
   private keeping = false
   private hits = new Map<string, number[]>()
   private selfCache: { at: number; v: { address: string | null; how: string } } | null = null
+  /** HyperProx's own guest when it was found by the address it really has (DHCP), so the guests are not all asked on every page. */
+  private hpxCache: { at: number; self: string; vmid: number } | null = null
   constructor(private d: FirewallDeps) {
     const s = d.store.load(); this.pending = s.pending; this.last = s.last
   }
@@ -211,21 +238,72 @@ export class FirewallArea {
     return { nodes, clusterName, unreadable }
   }
 
-  private async guestRows(): Promise<Array<{ vmid: number; name: string; node: string; type: 'lxc' | 'qemu'; config: Record<string, any> | null }>> {
+  private async guestRows(): Promise<GuestRow[]> {
     const res = await this.d.pve.fetchStrict<any[]>('/cluster/resources?type=vm')
     const rows = (Array.isArray(res) ? res : []).filter(r => (r?.type === 'lxc' || r?.type === 'qemu') && Number.isInteger(Number(r.vmid)) && NODE_RE.test(String(r.node)) && Number(r.template) !== 1)
     return limited(rows, 6, async r => {
       let config: Record<string, any> | null = null
       try { config = await this.d.pve.fetchStrict<any>(`/nodes/${seg(String(r.node))}/${r.type}/${Number(r.vmid)}/config`, 'GET', undefined, 8000) } catch { /* unreadable */ }
-      return { vmid: Number(r.vmid), name: String(r.name ?? r.vmid).slice(0, 64), node: String(r.node), type: r.type as 'lxc' | 'qemu', config }
+      return { vmid: Number(r.vmid), name: String(r.name ?? r.vmid).slice(0, 64), node: String(r.node), type: r.type as 'lxc' | 'qemu', config, ...(typeof r.status === 'string' ? { status: r.status } : {}) }
     })
   }
 
+  /** The IPv4 addresses a running guest really has, from LXC's interface list or a VM's guest agent; null when they cannot be read. */
+  private async liveAddresses(g: GuestRow): Promise<string[] | null> {
+    try {
+      if (g.type === 'lxc') {
+        const r = await this.d.pve.fetchStrict<any[]>(`/nodes/${seg(g.node)}/lxc/${g.vmid}/interfaces`, 'GET', undefined, 5000)
+        const out = (Array.isArray(r) ? r : []).flatMap(i => [i?.inet, ...(Array.isArray(i?.['ip-addresses']) ? i['ip-addresses'].map((a: any) => a?.['ip-address']) : [])]).map(x => String(x ?? '').split('/')[0]).filter(x => IPV4.test(x))
+        return out
+      }
+      if (!/(?:^|,)(?:enabled=)?1(?:,|$)/.test(String(g.config?.agent ?? ''))) return null   // no guest agent configured: nothing to ask
+      const r = await this.d.pve.fetchStrict<any>(`/nodes/${seg(g.node)}/qemu/${g.vmid}/agent/network-get-interfaces`, 'GET', undefined, 5000)
+      const list = Array.isArray(r?.result) ? r.result : Array.isArray(r) ? r : []
+      return list.flatMap((i: any) => (Array.isArray(i?.['ip-addresses']) ? i['ip-addresses'] : []).filter((a: any) => a?.['ip-address-type'] === 'ipv4').map((a: any) => String(a['ip-address']))).filter((x: string) => IPV4.test(x))
+    } catch { return null }
+  }
+
+  /**
+   * Which guest HyperProx itself runs in. Its static address first; then the MAC address of one of its own network cards;
+   * then, for guests with no static address (DHCP), the addresses they really have now; last, a single running guest
+   * named like this machine whose address cannot be read. `unknown` lists the running guests that could be HyperProx
+   * but whose address could not be read: while any remain and nothing matched, HyperProx cannot tell where it runs.
+   * `ask` is false for the pages: the guests are then not asked, and only a match already made is used.
+   */
+  private async findSelfGuest(guests: GuestRow[], self: string | null, ask: boolean): Promise<{ guest: GuestRow | null; address: string | null; how: string; unknown: number[] }> {
+    const running = guests.filter(g => g.status === undefined || g.status === 'running')
+    if (self) { const g = running.find(x => staticAddr(x.config) === self) ?? guests.find(x => staticAddr(x.config) === self); if (g) return { guest: g, address: self, how: 'its static address', unknown: [] } }
+    const id = (() => { try { return this.d.selfIdentity?.() ?? null } catch { return null } })()
+    const macs = new Set((id?.macs ?? []).map(m => m.toLowerCase()).filter(m => MAC_RE.test(m) && m !== '00:00:00:00:00:00'))
+    if (macs.size) {
+      const byMac = running.filter(g => macsOf(g.config).some(m => macs.has(m)))
+      if (byMac.length === 1) return { guest: byMac[0], address: self, how: 'the MAC address of its network card', unknown: [] }
+    }
+    // A guest with a static address that is not ours is not us. The others are asked what address they have now.
+    const open = running.filter(g => !g.config || !staticAddr(g.config))
+    const cache = this.hpxCache
+    if (self && cache && cache.self === self && this.now() - cache.at < 300_000) { const g = open.find(x => x.vmid === cache.vmid); if (g) return { guest: g, address: self, how: 'the address it really has (DHCP)', unknown: [] } }
+    // Asking every guest costs a call each, so only a check or an apply does it (the pages do not need HyperProx's guest).
+    // Without its own address, no guest can be ruled out.
+    const pool = self ? open : running
+    const live = self && ask ? await limited(pool, 4, async g => ({ g, a: await this.liveAddresses(g) })) : pool.map(g => ({ g, a: null as string[] | null }))
+    const hit = live.filter(x => x.a?.includes(self!))
+    if (hit.length === 1) { this.hpxCache = { at: this.now(), self: self!, vmid: hit[0].g.vmid }; return { guest: hit[0].g, address: self, how: 'the address it really has (DHCP)', unknown: [] } }
+    const unknown = live.filter(x => x.a === null).map(x => x.g.vmid)
+    const host = (id?.hostname ?? '').toLowerCase().split('.')[0]
+    if (host) {
+      const named = running.filter(g => g.name.toLowerCase() === host)
+      if (named.length === 1 && unknown.includes(named[0].vmid)) return { guest: named[0], address: self, how: 'its host name', unknown: [] }
+    }
+    return { guest: null, address: null, how: 'not found', unknown }
+  }
+
   /** Everything the lock-out check and the pages need. The datacenter and node files always; guests only the ones asked for. */
-  private async world(ctx: ReqCtx, needGuests: number[] = [], strict = false): Promise<{ w: World; guests: Awaited<ReturnType<FirewallArea['guestRows']>>; clusterName: string | null; selfHow: string }> {
+  private async world(ctx: ReqCtx, needGuests: number[] = [], strict = false): Promise<{ w: World; guests: GuestRow[]; clusterName: string | null; selfHow: string }> {
     const { nodes, clusterName, unreadable } = await this.nodeInfos()
     // A check made without knowing every node's address, or the cluster's node list at all, would call a cut "fine". Checking and applying refuse instead.
-    if (strict && unreadable.length) throw new FwRefusal('cluster_unreadable', `The lock-out check cannot be made, so nothing was changed: ${unreadable.join('; ')}. Fix that, or try again in a moment.`, 503, { unreadable })
+    const refuse = () => { throw new FwRefusal('cluster_unreadable', `The lock-out check cannot be made, so nothing was changed: ${unreadable.join('; ')}. Fix that, or try again in a moment.`, 503, { unreadable }) }
+    if (strict && unreadable.length) refuse()
     const cluster = await readState(this.d.pve, { kind: 'cluster' })
     const hosts: World['hosts'] = {}
     await limited(nodes, 4, async n => {
@@ -234,24 +312,29 @@ export class FirewallArea {
     })
     const ceph = await this.d.pve.fetchStrict('/cluster/ceph/status', 'GET', undefined, 5000).then(() => true, () => false)
     const s = await this.self(nodes)
-    const guests = await this.guestRows().catch(() => [])
-    const addrOf = (c: Record<string, any> | null): string | null => {
-      if (!c) return null
-      for (const [k, v] of Object.entries(c)) if (/^(net|ipconfig)\d+$/.test(k)) { const m = /(?:^|,)ip=(\d{1,3}(?:\.\d{1,3}){3})(?:\/\d+)?(?:,|$)/.exec(String(v)); if (m) return m[1] }
-      return null
-    }
-    const nic = (c: Record<string, any> | null) => !!c && Object.entries(c).some(([k, v]) => /^net\d+$/.test(k) && /(?:^|,)firewall=1(?:,|$)/.test(String(v)))
-    const hpx = s.address ? guests.find(g => addrOf(g.config) === s.address) : undefined
+    // The guest list is what HyperProx's own guest is found in. A check that could not read it would skip that guest's firewall
+    // and call a rule that locks the admin out of HyperProx "fine", so checking and applying refuse instead.
+    let guestsErr: string | null = null
+    const guests = await this.guestRows().catch((e): GuestRow[] => { guestsErr = wordsOf(e); return [] })
+    const found = guestsErr ? { guest: null, address: null, how: 'not found', unknown: [] as number[] } : await this.findSelfGuest(guests, s.address, strict)
+    const hpx = found.guest
+    if (guestsErr) unreadable.push(`HyperProx could not read the list of guests from Proxmox (${guestsErr}), so it cannot find and check its own guest's firewall`)
+    else if (!hpx && found.unknown.length) unreadable.push(`HyperProx could not tell which guest it runs in, so it cannot check that guest's own firewall: ${s.address ? `no guest has its address ${s.address} as a static address, and the address of guest${found.unknown.length === 1 ? '' : 's'} ${found.unknown.slice(0, 8).join(', ')} could not be read (give it a static address, or start the guest agent)` : `it could not work out its own address, and guest${found.unknown.length === 1 ? '' : 's'} ${found.unknown.slice(0, 8).join(', ')} could be it`}`)
+    if (strict && unreadable.length) refuse()
     const gmap: World['guests'] = {}
     for (const id of new Set([...needGuests, ...(hpx ? [hpx.vmid] : [])])) {
       const g = guests.find(x => x.vmid === id); if (!g) continue
-      const info: GuestInfo = { vmid: g.vmid, node: g.node, type: g.type, nicFirewall: nic(g.config), address: addrOf(g.config), state: await readState(this.d.pve, { kind: 'guest', node: g.node, vmid: g.vmid, type: g.type }) }
+      const info: GuestInfo = { vmid: g.vmid, node: g.node, type: g.type, nicFirewall: nicFirewall(g.config), address: staticAddr(g.config) ?? (g === hpx ? found.address : null), state: await readState(this.d.pve, { kind: 'guest', node: g.node, vmid: g.vmid, type: g.type }) }
       gmap[id] = info
     }
-    return { w: { cluster, hosts, nodes, guests: gmap, self: s.address, admin: ctx.adminIp && /^\d{1,3}(\.\d{1,3}){3}$/.test(ctx.adminIp) && !ctx.adminIp.startsWith('127.') && ctx.adminIp !== s.address ? ctx.adminIp : null, ceph, hpxGuest: hpx?.vmid ?? null, webPort: ctx.webPort ?? 443 }, guests, clusterName, selfHow: s.how }
+    const v4 = (x: string | null | undefined): x is string => !!x && IPV4.test(x)
+    const admin = v4(ctx.adminIp) && !ctx.adminIp.startsWith('127.') && ctx.adminIp !== s.address ? ctx.adminIp : null
+    const proxy = v4(ctx.proxyIp) && !ctx.proxyIp.startsWith('127.') && ctx.proxyIp !== s.address ? ctx.proxyIp : null
+    const listenPort = Number.isInteger(ctx.listenPort) && ctx.listenPort! > 0 && ctx.listenPort! < 65536 ? ctx.listenPort! : null
+    return { w: { cluster, hosts, nodes, guests: gmap, self: s.address, admin, ceph, hpxGuest: hpx?.vmid ?? null, webPort: ctx.webPort ?? 443, ...(proxy && listenPort && (proxy !== admin || listenPort !== (ctx.webPort ?? 443)) ? { proxy: { address: proxy, port: listenPort } } : {}) }, guests, clusterName, selfHow: s.how }
   }
 
-  private async resolveLevel(level: Level, guests?: Awaited<ReturnType<FirewallArea['guestRows']>>): Promise<Level> {
+  private async resolveLevel(level: Level, guests?: GuestRow[]): Promise<Level> {
     if (level.kind === 'guest') {
       const g = (guests ?? await this.guestRows()).find(x => x.vmid === level.vmid)
       if (!g) throw new FwRefusal('no_such_guest', `There is no guest ${level.vmid}.`, 404)
