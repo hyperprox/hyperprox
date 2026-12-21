@@ -14,6 +14,13 @@ export interface MeshDevice {
   lastSeen: number | null
   hostname?: string | null
   macs?: string[]
+  /** From the agent's capabilities: 'no' for a headless server or a container. Absent from an older API: 'unknown'. */
+  desktop?: 'yes' | 'no' | 'unknown'
+  /** The agent can open MeshCentral's terminal / file browser. */
+  terminal?: boolean
+  files?: boolean
+  /** False when the machine's device group is not one HyperProx may open (desktop, terminal, files). */
+  openable?: boolean
 }
 
 export interface DesktopHost { id: string; name: string; macs?: string[] }

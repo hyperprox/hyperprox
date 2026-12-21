@@ -510,8 +510,10 @@ export const meshcentralPlugin: Plugin = {
     baseUrlSetting: 'public_url',
     // The login is sent only to the public URL it was saved for (the host re-asks for it if that address moves).
     auth: { kind: 'basic', userSetting: 'login_user', passSetting: 'login_pass' },
+    // A self-signed certificate means HyperProx stops checking who it sends the login to: enter the token again.
+    reaskOn: ['insecure_tls'],
     settings: [
-      { key: 'public_url', label: 'Public URL', type: 'text', required: false,
+      { key: 'public_url', label: 'Public URL', type: 'text', required: false, lanHttpOnly: true,
         hint: 'https://mesh.example.com — the address people sign in on. Several may be listed, comma separated.' },
       { key: 'login_user', label: 'Login token name', type: 'text', required: false,
         hint: 'In MeshCentral: My Account, Security, Login Tokens, then create one. Paste its name (it starts with ~t:).' },

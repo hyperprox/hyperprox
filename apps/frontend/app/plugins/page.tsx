@@ -10,6 +10,7 @@
 // =============================================================================
 
 import { failureText } from '@/lib/api'
+import { MeshGroupsChecklist } from '@/components/plugins/MeshGroupsChecklist'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AUTO_CONNECT_PLUGINS, autoConnectWord, isNotConfigured, type AutoConnectSummary } from '@/lib/plugin-status'
 import Link from 'next/link'
@@ -34,6 +35,8 @@ interface PluginCard {
   id: string; name: string; description: string
   kind: 'tile' | 'device'; icon: string
   settings: PluginSetting[]; configured: boolean; missing: string[]
+  /** Set up and holding its login (a plug-in with a login); false while it is not connected. */
+  connected?: boolean
   /** What it still needs, in words (the API's pluginNeeds; never empty when not set up). */
   needs?: string
   hasDetail: boolean
@@ -279,6 +282,7 @@ function SettingsDialog({ plugin, onSave, onClose, known, onSignedIn, onDisconne
           }} />
         )}
         {plugin.id === 'arrstack' && <LidarrTest plugin={plugin} />}
+        {plugin.id === 'meshcentral' && plugin.configured && plugin.connected !== false && <MeshGroupsChecklist />}
         {onDisconnect && <DisconnectPlugin plugin={plugin} onDisconnect={onDisconnect} />}
         <div className="flex justify-end gap-2 border-t px-6 py-4" style={{ borderColor: BORDER }}>
           <button type="button" onClick={onClose}

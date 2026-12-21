@@ -25,6 +25,8 @@ import { PlexSignIn } from '@/components/plugins/plex/SignIn'
 import { LanGuard } from './LanGuard'
 import { AddMachine, PrivacyControl, type Privacy } from './MeshAddMachine'
 import { MeshAutoConnect } from './MeshAutoConnect'
+import { MeshDeviceActions } from './MeshDeviceActions'
+import { matchDesktop } from '@/lib/deck/desktop'
 import { useSession } from '@/lib/session'
 import { atLeast } from '@/lib/api'
 import { INSIDE_BADGE, RouterControlProvider, RouterFolds, RouterNotices, matchForward, removeParams, useRouterControl } from './RouterControl'
@@ -512,6 +514,17 @@ export function MeshView({ v }: { v: MeshVisual }) {
     if (x.ok && x.body?.data) setR(x.body.data)
   }, [])
   useEffect(() => { void read(); const t = setInterval(() => void read(), 30_000); return () => clearInterval(t) }, [read])
+  // The Deck's hosts, so a machine that is one (a Proxmox guest, a hand-added server) opens its terminal in the Deck.
+  const [hosts, setHosts] = useState<Array<{ id: string; name: string; macs?: string[] }>>([])
+  useEffect(() => {
+    if (!operator) return
+    void apiJson<{ data: Array<{ id: string; name: string; macs?: string[] }> }>('/api/terminal/hosts').then(x => { if (x.ok && Array.isArray(x.body?.data)) setHosts(x.body.data) })
+  }, [operator])
+  const hostOf = (id: string): string | null => {
+    const all = r?.devices ?? []
+    // The page's device rows carry the fields matching reads (macs, name, hostname); the rest are not used by it.
+    return hosts.find(h => matchDesktop(h, all as unknown as Parameters<typeof matchDesktop>[1]).device?.id === id)?.id ?? null
+  }
   const retest = async () => {
     setBusy(true)
     await apiJson('/api/plugins/meshcentral/test', 'POST', {})
@@ -534,7 +547,10 @@ export function MeshView({ v }: { v: MeshVisual }) {
           return (
             <Panel key={g} title={g} sub={`${list.filter(d => d.online).length} OF ${list.length} ONLINE`}>
               <ul className={pg.fleet}>{list.map(d => <FleetTile key={d.id} d={d} now={r.at}
-                action={atLeast(role, 'admin') ? <PrivacyControl deviceId={d.id} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>} />)}</ul>
+                action={<>
+                  <MeshDeviceActions d={d} hostId={hostOf(d.id)} operator={operator} />
+                  {atLeast(role, 'admin') ? <PrivacyControl deviceId={d.id} name={d.name} privacy={d.privacy} onChanged={() => void read()} /> : <small style={{ color: 'var(--text-dim)' }}>{d.privacy?.ask || d.privacy?.group.ask ? 'Asks first' : d.privacy?.notice || d.privacy?.group.notice ? 'Shows a notice' : 'Invisible'}</small>}
+                </>} />)}</ul>
             </Panel>
           )
         })}

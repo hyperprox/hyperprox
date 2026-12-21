@@ -383,3 +383,39 @@ test('the script, run, new account limited: the old flags plus Device details; a
     assert.deepEqual(again.calls.slice(r.calls.length).map(c => c.cmd), ['ListUsers'])
   } finally { m.cleanup() }
 })
+
+test('Catalogue install: the address it wires up, then Connect automatically, activates the plug-in and seeds the group list', async () => {
+  // What the Catalogue's wire-up leaves (lib/catalogue-installer.ts wireUp): the plug-in's public_url, no login yet.
+  const store: Record<string, string> = { public_url: 'https://mesh.example.test' }
+  const audits: Array<[string, any]> = []
+  const seeded: string[][] = []
+  const NODE = 'node//CatalogueDev1234'
+  const fleet = { at: 1, groups: [{ id: GROUP, name: 'Office', total: 1, online: 1, consent: 0, creator: 'user//admin' }, { id: OTHER, name: 'Lab', total: 0, online: 0, consent: 0, creator: 'user//hyperprox' }],
+    devices: [{ id: NODE, name: 'pc', os: 'Windows', osFamily: 'windows' as const, online: true, group: 'Office', groupId: GROUP, lastSeen: null, hostname: null, macs: [], consent: 0, desktop: 'yes' as const, terminal: true, files: true }] }
+  const account: MeshAccountDeps = {
+    servers: async () => [SERVER],
+    run: async (_s, script) => /AddUser |EditUser /.test(script)
+      ? { code: 0, output: okOutput({ check: fullCheck }) }
+      : { code: 0, output: `HPX_GROUPS ${b64([{ id: GROUP, name: 'Office' }])}\nHPX_CHECK ${b64({ found: false })}` },
+    save: async v => { Object.assign(store, v) },
+    confirm: async () => true,
+  }
+  const f = Fastify()
+  f.addHook('onRequest', async req => { (req as any).session = { sid: 'S1', email: 'a@example.test', role: 'admin' } })
+  await f.register(buildMeshcentralRoutes({
+    settings: async () => ({ ...store }), audit: (a, d) => { audits.push([a, d]) }, account,
+    read: async () => fleet as any, now: () => Date.now(),
+    saveAllowlist: async ids => { seeded.push(ids); store.desktop_groups = ids.join(',') },
+    // As the real check: set up (an address) and connected (a login).
+    installed: async () => !!store.public_url && !!store.login_user && !!store.login_pass,
+  }))
+  const before = await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: NODE, view: 'terminal' } })
+  assert.equal(before.statusCode, 404, 'installed but not connected counts as absent')
+  const r = await f.inject({ method: 'POST', url: '/account/auto', payload: { vmid: 150, existing: false, mode: 'full' } })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal(store.login_user, 'hyperprox')
+  assert.deepEqual(seeded, [[GROUP, OTHER]], 'seeded on that first connect, with every group the login sees')
+  assert.ok(audits.some(a => a[0] === 'meshcentral.groups.seeded'))
+  const after = await f.inject({ method: 'POST', url: '/devices/link', payload: { deviceId: NODE, view: 'terminal' } })
+  assert.equal(after.statusCode, 200, 'active and connected: the machine opens')
+})

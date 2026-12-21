@@ -222,7 +222,7 @@ test('readFleet: carries the hostname and the MAC addresses from device details'
 
 // -- Routes -----------------------------------------------------------------------------------------------------------
 
-const fleet = { at: 1, groups: [], devices: [
+const fleet = { at: 1, groups: [{ id: 'mesh//AbCdEfGhIjKlMnOp1234', name: 'Office', total: 2, online: 1, consent: 0, creator: 'user//hyperprox' }], devices: [
   { id: NODE, name: 'front-desk', os: 'Windows 11', osFamily: 'windows' as const, online: true, group: 'Office', groupId: 'mesh//AbCdEfGhIjKlMnOp1234', lastSeen: null, hostname: null, macs: [] },
   { id: 'node//Off1AbCdEfGh1234', name: 'laptop', os: 'Windows 11', osFamily: 'windows' as const, online: false, group: 'Office', groupId: 'mesh//AbCdEfGhIjKlMnOp1234', lastSeen: null, hostname: null, macs: [] },
 ] }
@@ -233,8 +233,9 @@ async function app(session: any, apiToken?: any) {
   const f = Fastify()
   f.addHook('onRequest', async req => { (req as any).session = session; if (apiToken) (req as any).apiToken = apiToken })
   await f.register(buildMeshcentralRoutes({
-    settings: async () => ({ public_url: 'https://mesh.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS' }),
+    settings: async () => ({ public_url: 'https://mesh.example.test', login_user: 'hyperprox', login_pass: 'SECRET-PASS', desktop_groups: '' }),
     read: async () => fleet, audit: (a, d) => { audits.push([a, d]) }, now: () => Date.now(), sessions,
+    installed: async () => true, saveAllowlist: async () => {},
   }))
   return { f, audits, sessions }
 }

@@ -40,9 +40,56 @@ export interface FleetDevice {
   macs:     string[]
   /** MeshCentral's own user-consent flags on this device (0 when none are set). The group's flags add to these. */
   consent:  number
+  /**
+   * Whether the machine has a screen to show, from the agent's capabilities: 'no' for a headless server or a container
+   * (the agent clears its desktop bit when there is no display), 'unknown' while the agent has not said.
+   */
+  desktop:  DesktopState
+  /** The agent can open a terminal (MeshCentral's own), and browse files. */
+  terminal: boolean
+  files:    boolean
 }
 
-export interface FleetGroup { id: string; name: string; total: number; online: number; consent: number }
+export type DesktopState = 'yes' | 'no' | 'unknown'
+
+/**
+ * MeshCentral's agent capability bits (node.agent.caps): 1 desktop, 2 terminal, 4 files, 8 console, 16 JavaScript.
+ * Null, or none of the first three bits (the agent's core is not running yet, e.g. caps 24), means the agent has not
+ * said: 'unknown', and the last answer it gave is used instead (see `capsCache`). An Intel AMT-only device (mtype 1)
+ * has a hardware KVM screen.
+ */
+export function capabilitiesOf(caps: number | null, mtype?: unknown): { desktop: DesktopState; terminal: boolean; files: boolean } {
+  if (Number(mtype) === 1) return { desktop: 'yes', terminal: true, files: false }
+  if (caps === null || (caps & 7) === 0) return { desktop: 'unknown', terminal: true, files: false }
+  return { desktop: caps & 1 ? 'yes' : 'no', terminal: (caps & 2) !== 0, files: (caps & 4) !== 0 }
+}
+
+/**
+ * The last capability bits each device's agent reported, kept for a day: a machine whose agent is restarting (or whose
+ * core has not loaded) keeps the answer it gave before rather than flipping to 'unknown'.
+ */
+export const capsCache = new Map<string, { caps: number; at: number }>()
+const CAPS_TTL_MS = 24 * 60 * 60 * 1000
+const CAPS_MAX = 5000
+
+function knownCaps(id: string, raw: unknown, now: number): number | null {
+  const n = Number(raw)
+  const caps = raw !== null && raw !== undefined && Number.isInteger(n) && n >= 0 && n < 2 ** 32 ? n : null
+  if (caps !== null && (caps & 7) !== 0) {
+    if (!capsCache.has(id) && capsCache.size >= CAPS_MAX) capsCache.delete(capsCache.keys().next().value as string)
+    capsCache.set(id, { caps, at: now })
+    return caps
+  }
+  const hit = capsCache.get(id)
+  if (hit && now - hit.at < CAPS_TTL_MS) return hit.caps
+  return caps
+}
+
+export interface FleetGroup {
+  id: string; name: string; total: number; online: number; consent: number
+  /** MeshCentral's creatorid of the group (user/<domain>/<name>), when it says: which groups HyperProx may open by default. */
+  creator: string | null
+}
 export interface Fleet { at: number; groups: FleetGroup[]; devices: FleetDevice[] }
 
 const NODE_ID = /^node\/[A-Za-z0-9._-]{0,64}\/[A-Za-z0-9@$_-]{8,128}$/
@@ -67,9 +114,10 @@ const clean = (v: unknown, max = 120) => typeof v === 'string' ? v.replace(/[\u0
 export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): Fleet {
   const groupName = new Map<string, string>()
   const groupConsent = new Map<string, number>()
+  const groupCreator = new Map<string, string | null>()
   if (Array.isArray(meshes)) for (const m of meshes) {
     const id = norm((m as any)?._id)
-    if (MESH_ID.test(id)) { groupName.set(id, clean((m as any).name) || 'Unnamed group'); groupConsent.set(id, flags((m as any).consent)) }
+    if (MESH_ID.test(id)) { groupName.set(id, clean((m as any).name) || 'Unnamed group'); groupConsent.set(id, flags((m as any).consent)); groupCreator.set(id, clean((m as any).creatorid, 200) || null) }
   }
   const devices: FleetDevice[] = []
   if (nodes && typeof nodes === 'object') for (const [meshId, list] of Object.entries(nodes as Record<string, unknown>)) {
@@ -89,14 +137,15 @@ export function parseFleet(meshes: unknown, nodes: unknown, now = Date.now()): F
         hostname: clean((n as any).rname, 64) || null,
         macs: [],
         consent: flags((n as any).consent),
+        ...capabilitiesOf(knownCaps(id, (n as any).agent?.caps, now), (n as any).mtype),
       })
     }
   }
   devices.sort((a, b) => a.group.localeCompare(b.group) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
   const byGroup = new Map<string, FleetGroup>()
-  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0, consent: groupConsent.get(id) ?? 0 })
+  for (const [id, name] of groupName) byGroup.set(id, { id, name, total: 0, online: 0, consent: groupConsent.get(id) ?? 0, creator: groupCreator.get(id) ?? null })
   for (const d of devices) {
-    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0, consent: 0 }
+    const g = byGroup.get(d.groupId) ?? { id: d.groupId, name: d.group, total: 0, online: 0, consent: 0, creator: null }
     g.total++; if (d.online) g.online++
     byGroup.set(d.groupId, g)
   }

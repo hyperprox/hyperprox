@@ -43,7 +43,8 @@ import { emptyMeta, normaliseMeta, setFolder, setTags, toggleFavourite, touchRec
 import { findEntry, type DeckAction, type DeckEntry, type SessionSource } from '@/lib/deck/sources'
 import { matchDesktop, type MeshDevice } from '@/lib/deck/desktop'
 import { DesktopDock, type DesktopTarget } from '@/components/terminal/DesktopDock'
-import { isProxmoxGuestId } from '@/lib/deck/console'
+import { NO_DESKTOP, hostDesktop, isProxmoxGuestId } from '@/lib/deck/console'
+import { meshcentralProvider as meshProvider } from '@/lib/deck/remote-desktop'
 
 /** The narrowest the terminal column gets when the file panel opens beside it. */
 const TERMINAL_MIN = 520
@@ -258,12 +259,19 @@ export default function TerminalPage() {
   // is not connected), and the desktop open in the right-hand panel.
   const [meshDevices, setMeshDevices] = useState<MeshDevice[] | null>(null)
   const [desktop, setDesktop] = useState<DesktopTarget | null>(null)
+  // Whether the MeshCentral plug-in is set up: until it is (or when it never is), nothing of MeshCentral's is called.
+  const [meshAvailable, setMeshAvailable] = useState<boolean | null>(null)
   useEffect(() => {
-    let stop = false
-    const read = () => fetch('/api/plugins/meshcentral/devices').then(r => r.json()).then(r => { if (!stop) setMeshDevices(r?.success && r.data?.ok ? r.data.devices : null) }).catch(() => {})
-    void read()
-    const t = setInterval(read, 60_000)
-    return () => { stop = true; clearInterval(t) }
+    let stop = false, t: ReturnType<typeof setInterval> | undefined
+    void meshProvider.available().then(ok => {
+      if (stop) return
+      setMeshAvailable(ok)
+      if (!ok) return
+      const read = () => meshProvider.devices().then(d => { if (!stop) setMeshDevices(d) }).catch(() => {})
+      void read()
+      t = setInterval(read, 60_000)
+    })
+    return () => { stop = true; if (t) clearInterval(t) }
   }, [])
   const openDesktop = useCallback(async (host: { id: string; name: string; macs?: string[] }, linkOverride?: string) => {
     const devices = meshDevices ?? []
@@ -272,6 +280,12 @@ export default function TerminalPage() {
     guardDock(() => setDesktop({ hostId: host.id, hostName: host.name, match: matchDesktop(host, devices, link) }))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meshDevices, guardDock])
+  // A machine with no desktop offers its terminal: the Deck host's own session.
+  const terminalFor = useCallback((hostId: string) => {
+    const host = allHosts.find(h => h.id === hostId)
+    if (host) openRef.current(host)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allHosts])
   const linkDesktop = useCallback(async (hostId: string, deviceId: string) => {
     const cur = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`).then(r => r.json())
     const res = await fetch(`/api/terminal/host-settings/${encodeURIComponent(hostId)}`, {
@@ -413,6 +427,9 @@ export default function TerminalPage() {
     }, 400)
   }, [])
 
+  /** False when the host surely has no screen (a container, or a MeshCentral agent that says so): no Desktop offered. */
+  const hasDesktop = (h: { id: string; name: string; macs?: string[] }) => hostDesktop(h.id, matchDesktop(h, meshDevices ?? [])) !== 'no'
+
   const entryOf = (h: TerminalHost): DeckEntry => ({
     id: h.id, sourceId: h.source === 'remote' ? 'remote' : h.source === 'manual' ? 'manual' : 'cluster', name: h.name,
     group: h.source === 'manual' ? 'Hosts' : h.source === 'remote' ? (h.remote?.clusterName ?? 'Remote server') : h.source === 'plugin' ? 'From plug-ins' : h.node,
@@ -420,8 +437,9 @@ export default function TerminalPage() {
     subtitle: h.type === 'lxc' ? `CT ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}` : h.type === 'qemu' ? `VM ${h.vmid}${h.ip ? ` · ${h.ip}` : ''}`
       : h.type === 'node' ? (h.remote ? 'node' : h.ip ?? 'node') : h.ip ? `${h.ip}:${h.port ?? 22}` : h.hint,
     needsSetup: !h.hasCredential || (h.source !== 'remote' && !h.ip),
-    // Proxmox guests always have a screen (their console); other hosts only through a MeshCentral agent.
-    actions: meshDevices || isProxmoxGuestId(h.id) ? ['terminal', 'desktop'] : ['terminal'],
+    // A VM has a screen (its console, unless its display is off); other hosts only through a MeshCentral agent with a
+    // screen. A container, or a machine whose agent says it has no screen, is offered its terminal only.
+    actions: (meshDevices || isProxmoxGuestId(h.id)) && hasDesktop(h) ? ['terminal', 'desktop'] : ['terminal'],
   })
 
   // Each kind of host is one source. A device source (remote desktop, files) is one more entry here with the same
@@ -446,12 +464,17 @@ export default function TerminalPage() {
       // Every machine MeshCentral lists, for screens that are not a Deck host (a laptop, a front-desk PC).
       { id: 'meshcentral', label: 'MeshCentral desktops', order: 3, entries: (meshDevices ?? []).map(d => ({
           id: `mesh:${d.id}`, sourceId: 'meshcentral', name: d.name, group: d.group, kind: 'device' as const,
-          status: d.online ? 'running' : 'stopped', address: null, port: 0, subtitle: d.os ?? undefined, actions: ['desktop' as const],
+          status: d.online ? 'running' : 'stopped', address: null, port: 0,
+          subtitle: d.desktop === 'no' ? `${d.os ?? 'No desktop'} · terminal only` : d.os ?? undefined,
+          // A machine with no screen offers MeshCentral's terminal instead of a desktop.
+          actions: d.desktop === 'no' ? (d.terminal !== false ? ['terminal' as const] : []) : ['desktop' as const, ...(d.terminal ? ['terminal' as const] : [])],
         })),
-        open: (entry: DeckEntry) => {
+        open: (entry: DeckEntry, action: DeckAction) => {
           const d = (meshDevices ?? []).find(x => `mesh:${x.id}` === entry.id)
-          if (d) guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
-          return !!d
+          if (!d) return false
+          if (action === 'terminal') { meshProvider.openTerminal(d).catch((e: any) => setNotice(`MeshCentral's terminal could not be opened: ${e?.message ?? e}`)); return true }
+          guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
+          return true
         } },
     ]
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -514,6 +537,24 @@ export default function TerminalPage() {
       window.history.replaceState({}, '', '/terminal')
     }
   }, [])
+
+  // ?desktop=<MeshCentral node id> — how the MeshCentral page's Open desktop lands here.
+  const [pendingDesktop, setPendingDesktop] = useState<string | null>(null)
+  const [confirmDesktop, setConfirmDesktop] = useState<MeshDevice | null>(null)
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('desktop')
+    if (id) { setPendingDesktop(id); window.history.replaceState({}, '', '/terminal') }
+  }, [])
+  useEffect(() => {
+    if (!pendingDesktop) return
+    if (meshAvailable === false) { setPendingDesktop(null); return setNotice('No remote-desktop plug-in is set up, so that machine cannot be opened here.') }
+    if (!meshDevices) return
+    const d = meshDevices.find(x => x.id === pendingDesktop)
+    setPendingDesktop(null)
+    if (!d) return setNotice('MeshCentral does not list that machine for HyperProx’s login.')
+    // A link can come from anywhere: the person confirms here before any session opens.
+    setConfirmDesktop(d)
+  }, [pendingDesktop, meshDevices, meshAvailable])
 
   useEffect(() => {
     if (!pendingOpen || !hosts.length) return
@@ -960,7 +1001,8 @@ export default function TerminalPage() {
               <div className="flex flex-shrink-0 items-center gap-1">
                 {(meshDevices || isProxmoxGuestId(active.host.id)) && (
                   <button onClick={() => (desktop?.hostId === active.host.id ? setDesktop(null) : void openDesktop(active.host))} aria-pressed={desktop?.hostId === active.host.id} aria-label="Desktop"
-                    title={isProxmoxGuestId(active.host.id) ? 'Desktop: this guest\'s screen (MeshCentral when it has an agent, otherwise its Proxmox console), beside the terminal' : 'Desktop: this host\'s screen through MeshCentral, beside the terminal'} className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
+                    disabled={!hasDesktop(active.host)}
+                    title={!hasDesktop(active.host) ? `${NO_DESKTOP.replace('open its terminal', 'its terminal is open here')}` : isProxmoxGuestId(active.host.id) ? 'Desktop: this guest\'s screen (MeshCentral when it has an agent, otherwise its Proxmox console), beside the terminal' : 'Desktop: this host\'s screen through MeshCentral, beside the terminal'} className={`${styles.btn} !flex !h-7 !w-7 !items-center !justify-center !p-0`}
                     style={desktop?.hostId === active.host.id ? { color: ACCENT, borderColor: ACCENT } : undefined}>
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5}><rect x="1.5" y="2.5" width="13" height="9" rx="1" /><path d="M5.5 14h5M8 11.5V14" strokeLinecap="round" /></svg>
                   </button>
@@ -1249,7 +1291,7 @@ export default function TerminalPage() {
               phoneCard={phone ? (() => {
                 const hs = hostSettings?.id === detailsEntry.id ? hostSettings.data : null
                 const jump = hs?.jump ? findEntry(sources, hs.jump)?.name ?? hs.jump : undefined
-                const dHost = (meshDevices || isProxmoxGuestId(detailsEntry.id)) ? allHosts.find(h => h.id === detailsEntry.id) : undefined
+                const dHost = (meshDevices || isProxmoxGuestId(detailsEntry.id)) ? allHosts.find(h => h.id === detailsEntry.id && hasDesktop(h)) : undefined
                 return <PhoneHostCard address={detailsEntry.address} port={hs?.port ?? detailsEntry.port} user={hs?.username} jumpName={jump}
                   onFiles={filesFor({ source: detailsEntry.sourceId === 'remote' ? 'remote' : 'cluster', type: detailsEntry.kind }) ? () => setPhoneFiles({ id: detailsEntry.id, name: detailsEntry.name }) : undefined}
                   onDesktop={dHost ? () => void openDesktop(dHost) : undefined} />
@@ -1296,13 +1338,28 @@ export default function TerminalPage() {
       </section>
 
       {/* ---- File panel: what hpx open shows, beside the terminal ------------- */}
+      {confirmDesktop && (
+        <div role="dialog" aria-modal="true" aria-label="Open this desktop?" className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.45)' }}>
+          <div className="w-full max-w-md rounded border p-4 text-[13px]" style={{ background: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--text-soft)' }}>
+            <p className="mb-3">Open the desktop of <b style={{ color: 'var(--text)' }}>{confirmDesktop.name}</b>? It opens view-only; taking control is a separate step. This is recorded in the audit log.</p>
+            <div className="flex justify-end gap-2">
+              <button className="rounded border px-3 py-1" style={{ borderColor: 'var(--border-strong)' }} onClick={() => setConfirmDesktop(null)}>Cancel</button>
+              <button className="rounded border px-3 py-1" style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }} onClick={() => {
+                const d = confirmDesktop
+                setConfirmDesktop(null)
+                guardDock(() => setDesktop({ hostId: null, hostName: d.name, match: { device: d, by: 'link' } }))
+              }}>Open desktop</button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* ---- Desktop panel: a host's screen through MeshCentral, beside the terminal ---- */}
       {!phone && desktop && (
-        <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+        <DesktopDock key={desktop.hostId ?? desktop.hostName} target={desktop} onTerminal={terminalFor} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
           width={Math.max(DOCK_MIN, Math.min(dockWidth, winWidth - (treeOpen ? 280 : 0) - (sidePanel ? 360 : 0) - 100 - TERMINAL_MIN))} onWidth={changeDockWidth} />
       )}
       {phone && desktop && (
-        <DesktopDock overlay key={desktop.hostId ?? desktop.hostName} target={desktop} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
+        <DesktopDock overlay key={desktop.hostId ?? desktop.hostName} target={desktop} onTerminal={terminalFor} devices={meshDevices ?? []} canControl={atLeast(role, 'operator')} onLink={linkDesktop} onClose={() => setDesktop(null)}
           width={DOCK_MIN} onWidth={changeDockWidth} />
       )}
       {!phone && dock && !detailsEntry && !desktop && (
