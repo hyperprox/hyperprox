@@ -10,6 +10,8 @@ import { requiredRole } from '../src/lib/roles'
 import { describeAction, setConfirmNames } from '../src/lib/confirm-text'
 import { assertSafeScript } from '../src/lib/clusters/script-guard'
 import { actor, C, G101, fakeCluster, harness, type H } from './firewall-fake'
+import { isDigestConflict, restoreCalls, runCalls, StateConflict } from '../src/lib/firewall/pveops'
+import type { Pve } from '../src/lib/pbs/guest-backups/context'
 
 async function refusal(p: Promise<unknown>): Promise<FwRefusal> { try { await p } catch (e: any) { assert.ok(e instanceof FwRefusal, String(e?.stack ?? e)); return e } throw new Error('expected a refusal') }
 const dropUdp = (port: string, extra: any = {}) => ({ op: 'rule.add', level: C, rule: { type: 'in', action: 'DROP', proto: 'udp', dport: port, ...extra } })
@@ -50,9 +52,9 @@ test('on a hard flow, a move from unsure to block is a violation too, not only a
   const r = check(w, [dropUdp('5405')])
   assert.ok(r.hard.some(f => f.id === 'cluster-traffic'), 'a new rule dropping UDP 5405 is refused')
   assert.equal(r.hard.find(f => f.id === 'cluster-traffic')!.before, 'unsure'); assert.equal(r.hard.find(f => f.id === 'cluster-traffic')!.after, 'block')
-  // ... while a soft flow going from unsure to block stays a note.
+  // ... and so is SSH from HyperProx to the nodes (hard too): a maybe must not become a certain cut. A soft flow would stay a note.
   const soft = check(world(withRules([{ action: 'DROP', proto: 'tcp', dport: '22', iface: 'vmbr9' }]), null), [dropOn('22')])
-  assert.ok(!soft.soft.some(f => f.id === 'hyperprox-ssh'), 'unsure to block on a soft flow is not counted')
+  assert.ok(soft.hard.some(f => f.id === 'hyperprox-ssh'), 'unsure to block on HyperProx\'s own SSH is counted, and cannot be overridden'); assert.deepEqual(soft.soft, [])
 })
 
 test('through the service: that same refusal, with a real apply attempt that writes nothing', async () => {
@@ -255,23 +257,22 @@ test('refusals are audited: a rate limit on apply, keep and undo, and an undo wi
 test('the overrides are audited, and the confirmation sentence lists every one in use', async () => {
   const h = harness(fakeCluster(), { exec: 'none' })
   const ctx = { adminIp: '10.20.0.60' }
-  const p = await h.area.preview(actor(), { ops: [dropOn('22')] }, ctx)
-  const ticked = ['admin-ssh', 'hyperprox-ssh', 'no-undo-timer']
+  const p = await h.area.preview(actor(), { ops: [dropOn('22', { source: '10.20.0.60' })] }, ctx)
+  const ticked = ['admin-ssh', 'no-undo-timer']
   const r = await h.area.apply(actor(), { previewId: p.previewId, overrides: ticked }, ctx)
   assert.deepEqual([...r.pending.overrides].sort(), [...ticked].sort())
   const done = h.audits.find(a => a.d.action === 'apply' && a.d.result === 'applied')!
   assert.deepEqual([...done.d.overrides].sort(), [...ticked].sort())
   // the refused attempt names what was ticked, too
   const h2 = harness()
-  const p2 = await h2.area.preview(actor(), { ops: [dropOn('22')] }, ctx)
-  await refusal(h2.area.apply(actor(), { previewId: p2.previewId, overrides: ['admin-ssh'] }, ctx))
-  assert.deepEqual(h2.audits.find(a => a.d.result === 'refused:needs_override')!.d.overrides, ['admin-ssh'])
+  const p2 = await h2.area.preview(actor(), { ops: [dropOn('22', { source: '10.20.0.60' })] }, ctx)
+  await refusal(h2.area.apply(actor(), { previewId: p2.previewId, overrides: ['hyperprox-web'] }, ctx))
+  assert.deepEqual(h2.audits.find(a => a.d.result === 'refused:needs_override')!.d.overrides, ['hyperprox-web'])
   // the words of the confirmation
   setConfirmNames({ firewallPlan: (id, ov) => h2.area.planWords(id, ov) })
-  const say = describeAction('POST', '/api/firewall/apply', '/api/firewall/apply', {}, { previewId: p2.previewId, overrides: ['admin-ssh', 'hyperprox-ssh', 'no-undo-timer', 'weird<id>'] })
+  const say = describeAction('POST', '/api/firewall/apply', '/api/firewall/apply', {}, { previewId: p2.previewId, overrides: ['admin-ssh', 'no-undo-timer', 'weird<id>'] })
   assert.match(say, /You are overriding: /)
   assert.match(say, /apply although it would cut off: Your computer \(10\.20\.0\.60\) reaching SSH/)
-  assert.match(say, /apply although it would cut off: HyperProx \(10\.20\.0\.50\) reaching SSH/)
   assert.match(say, /apply without the undo that waits on the node itself/)
   assert.doesNotMatch(say, /<id>/)
   assert.doesNotMatch(describeAction('POST', '/api/firewall/apply', '/api/firewall/apply', {}, { previewId: p2.previewId }), /overriding/)
@@ -283,3 +284,133 @@ test('who may read what is waiting: operator and above', () => {
   assert.equal(requiredRole('GET', '/api/firewall/overview'), 'operator')
 })
 
+
+// ── Re-review: edits between steps, rollbacks by identity, ordering ─────────
+
+test('an edit made between two steps of an apply is refused, not absorbed; the steps made stay and nothing of theirs is erased', async () => {
+  const h = harness()
+  const p = await h.area.preview(actor(), { ops: [allow443, { op: 'alias.add', level: G101, name: 'a1', cidr: '10.20.0.1' }, { op: 'alias.add', level: G101, name: 'a2', cidr: '10.20.0.2' }] })
+  // Right after the first step, while the file is read back, somebody else adds an alias.
+  let done = false
+  h.c.st.hook = (m, path) => { if (!done && m === 'GET' && /101\/firewall\/rules$/.test(path) && h.c.writes.length > 0) { done = true; h.c.guests[101].aliases.push({ name: 'theirs', cidr: '10.20.0.99' }) } }
+  const e = await refusal(h.area.apply(actor(), { previewId: p.previewId }))
+  assert.equal(e.code, 'apply_conflict'); assert.equal(e.status, 409)
+  assert.ok(h.c.guests[101].aliases.some((x: any) => x.name === 'theirs'), 'their alias survives')
+  assert.ok(!h.c.guests[101].aliases.some((x: any) => x.name === 'a2'), 'the second alias was never written on top of their edit')
+  assert.equal((await h.area.pendingAnswer()).pending!.state, 'conflict')
+})
+
+/** A bare fake with no digests at all: only what the identity check itself does is under test. */
+function bareRules(rules: any[]) {
+  const writes: string[] = []
+  const pve: Pve = { async fetchStrict<T>(path: string, method = 'GET'): Promise<T> {
+    if (method === 'GET') return (path.endsWith('/options') ? {} : rules.map((r, i) => ({ ...r, pos: i }))) as any
+    writes.push(`${method} ${path}`); const m = /\/(\d+)(?:\?.*)?$/.exec(path)!; rules.splice(Number(m[1]), 1); return null as any
+  } }
+  return { pve, writes, rules }
+}
+const mine = { type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '443', enable: 1, comment: 'web' }
+const theirs = { type: 'in', action: 'DROP', proto: 'tcp', dport: '23', enable: 1, comment: 'theirs' }
+const guestScope = withDigest({ ...emptyState('guest:101'), rules: [{ ...mine, pos: 0 } as any] })
+
+test('the restore deletes a rule by what it says: someone else\'s rule that shifted it is left alone', async () => {
+  const b = bareRules([theirs, mine])   // theirs was inserted on top after HyperProx's change
+  await runCalls(b.pve, restoreCalls(G101 as any, guestScope, emptyState('guest:101')), G101 as any, {})
+  assert.deepEqual(b.writes, ['DELETE /nodes/alpha/lxc/101/firewall/rules/1'], 'place 1, where HyperProx\'s rule now is, not place 0')
+  assert.deepEqual(b.rules.map(r => r.comment), ['theirs'])
+})
+
+test('the restore stops with a conflict when the rule it must delete is not found exactly once', async () => {
+  const gone = bareRules([theirs])
+  await assert.rejects(runCalls(gone.pve, restoreCalls(G101 as any, guestScope, emptyState('guest:101')), G101 as any, {}), (e: any) => e instanceof StateConflict && isDigestConflict(e))
+  assert.deepEqual(gone.writes, []); assert.equal(gone.rules.length, 1)
+  const twice = bareRules([mine, mine])   // another identical rule appeared: which one is HyperProx's cannot be told
+  await assert.rejects(runCalls(twice.pve, restoreCalls(G101 as any, guestScope, emptyState('guest:101')), G101 as any, {}), StateConflict)
+  assert.deepEqual(twice.writes, []); assert.equal(twice.rules.length, 2)
+})
+
+test('an undo through the service: a rule added by someone else while the undo runs is never deleted', async () => {
+  const h = harness()
+  const { pending } = await apply(h, [allow443, { op: 'alias.add', level: G101, name: 'a1', cidr: '10.20.0.1' }])
+  let n = 0
+  // The undo's second step is preceded by an edit that puts a rule on top.
+  h.c.st.hook = (m, path) => { if (m !== 'GET' && /101\/firewall/.test(path) && ++n === 2) h.c.guests[101].rules.unshift({ ...theirs }) }
+  await refusal(h.area.undo(actor(), pending.id))
+  assert.ok(h.c.guests[101].rules.some((r: any) => r.comment === 'theirs'), 'their rule is still there')
+  h.c.st.hook = null
+  const w = h.c.writes.length
+  await h.advance(30_000)   // the retry meets the conflict instead of going on
+  assert.equal((await h.area.pendingAnswer()).pending!.state, 'conflict'); assert.equal(h.c.writes.length, w)
+  assert.ok(h.c.guests[101].rules.some((r: any) => r.comment === 'theirs'))
+})
+
+test('keep: the node\'s undo is switched off last, after the final look, and the countdown ending meanwhile does not start the server undo', async () => {
+  const h = harness()
+  const { pending } = await apply(h, [allow443])
+  const order: string[] = []
+  h.c.st.hook = (m, path) => { if (path === '/version') order.push('version') }
+  h.mode.onExec = script => {
+    if (!/systemctl stop/.test(script)) return
+    order.push('disarm')
+    h.clock.t += 181_000                              // the countdown ends while the node is being asked
+    for (const t of h.live()) { t.live = false; t.fn() }
+  }
+  const w = h.c.writes.length
+  const a = await h.area.keep(actor(), pending.id)
+  assert.deepEqual(order, ['version', 'disarm']); assert.equal(a.pending, null); assert.equal(a.last!.outcome, 'kept')
+  assert.equal(h.c.writes.length, w, 'the server undo did not run over a kept change'); assert.equal(h.c.guests[101].rules.length, 1)
+})
+
+test('keep: when the node cannot be asked and the countdown ended meanwhile, the change is not kept and the undo then runs', async () => {
+  const h = harness(fakeCluster(), { exec: 'fail-disarm' })
+  const { pending } = await apply(h, [allow443])
+  h.mode.onExec = script => { if (/systemctl stop/.test(script)) { h.mode.onExec = null; h.clock.t += 181_000; for (const t of h.live()) { t.live = false; t.fn() } } }
+  const e = await refusal(h.area.keep(actor(), pending.id))
+  assert.equal(e.code, 'disarm_failed')
+  await h.flush()
+  assert.equal(h.c.guests[101].rules.length, 0, 'undone'); assert.equal((await h.area.pendingAnswer()).last!.outcome, 'timed_out')
+})
+
+test('an undo that failed half way meets the conflict check again on its retry; untouched, the retry finishes', async () => {
+  for (const edit of [false, true]) {
+    const h = harness()
+    await apply(h, [allow443, { op: 'alias.add', level: G101, name: 'a1', cidr: '10.20.0.1' }])
+    h.c.st.failWrite = (_n, m, p) => m === 'DELETE' && /aliases/.test(p)   // the undo removes the rule, then fails on the alias
+    await h.advance(180_000)
+    assert.equal((await h.area.pendingAnswer()).pending!.state, 'revert_failed'); assert.equal(h.c.guests[101].rules.length, 0)
+    h.c.st.failWrite = null
+    if (edit) h.c.guests[101].rules.push({ ...theirs })
+    const w = h.c.writes.length
+    await h.advance(30_000)
+    const a = await h.area.pendingAnswer()
+    if (edit) { assert.equal(a.pending!.state, 'conflict'); assert.equal(h.c.writes.length, w, 'no write on the retry'); assert.equal(h.c.guests[101].rules.length, 1) }
+    else { assert.equal(a.pending, null); assert.equal(a.last!.outcome, 'timed_out'); assert.equal(h.c.guests[101].aliases.length, 0) }
+  }
+})
+
+test('a node that cannot record the applied file is not trusted: the change is rolled back through the API and refused in plain words', async () => {
+  const h = harness(fakeCluster(), { exec: 'fail-applied' })
+  const p = await h.area.preview(actor(), { ops: [allow443] })
+  const e = await refusal(h.area.apply(actor(), { previewId: p.previewId }))
+  assert.equal(e.code, 'apply_failed'); assert.equal(e.status, 502)
+  assert.match(e.message, /could not record/); assert.match(e.message, /put back/); assert.match(e.message, /read-only file system/)
+  assert.equal(h.c.guests[101].rules.length, 0, 'rolled back'); assert.equal((await h.area.pendingAnswer()).pending, null)
+  assert.equal(h.live().length, 0, 'no countdown'); assert.match(h.execs.at(-1)!.script, /systemctl stop/, 'the node\'s undo is switched off')
+  assert.ok(h.audits.some(a => a.d.action === 'apply' && a.d.result === 'failed'))
+})
+
+test('only Proxmox\'s own digest refusal counts as a digest conflict', () => {
+  assert.equal(isDigestConflict(new Error('HTTP 500 detected modified configuration - file changed by other user? Try again.')), true)
+  assert.equal(isDigestConflict(new Error('HTTP 500 detected modified configuration - file changed by other user! Try again.')), true)
+  assert.equal(isDigestConflict(new Error("HTTP 400 Parameter verification failed. digest: value may only be 64 characters long")), false)
+  assert.equal(isDigestConflict(new Error('HTTP 500 file changed on disk, please look at the digest of your backup')), false)
+  assert.equal(isDigestConflict(new Error('connect timeout')), false)
+})
+
+test('HyperProx\'s own SSH to the nodes is a hard flow: refused with every box ticked, writes nothing', async () => {
+  const h = harness()
+  const p = await h.area.preview(actor(), { ops: [dropOn('22', { source: '10.20.0.50' })] })
+  assert.deepEqual(p.check.hard.map(f => f.id), ['hyperprox-ssh']); assert.equal(p.check.soft.length, 0)
+  const e = await refusal(h.area.apply(actor(), { previewId: p.previewId, overrides: ['hyperprox-ssh', 'admin-ssh'] }))
+  assert.equal(e.code, 'would_lock_out'); assert.equal(h.c.writes.length, 0)
+})

@@ -1,8 +1,8 @@
 // =============================================================================
 //  HyperProx — The firewall: datacenter, nodes, guests and security groups (/api/firewall)
 //
-//  Reading names guests and addresses, so it is operator; what is waiting to be kept or undone is viewer (everyone on
-//  the page should see a countdown). Checking a change is admin (it is the start of one) but writes nothing. Applying,
+//  Reading names guests and addresses, so it is operator, and so is what is waiting to be kept or undone (who changed
+//  what, and when). Checking a change is admin (it is the start of one) but writes nothing. Applying,
 //  keeping and undoing are admin with an in-page confirmation (lib/roles.ts), which keeps API tokens out; the service
 //  refuses a token again by name and audits every attempt.
 // =============================================================================

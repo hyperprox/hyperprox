@@ -167,11 +167,11 @@ test('IP sets with a nomatch entry, and "unsure" for what cannot be known', () =
   assert.equal(flow(j, 'hyperprox-web').after, 'block')
 })
 
-test('macros and security groups count: a group that blocks SSH from everywhere is a soft problem; a macro for HTTPS does not touch 8006', () => {
+test('macros and security groups count: a group that blocks SSH from everywhere is a hard problem for HyperProx and a soft one for the admin; a macro for HTTPS does not touch 8006', () => {
   const w = world()
   const r = check(w, [{ op: 'group.add', group: 'locked' }, { op: 'rule.add', level: { kind: 'group', group: 'locked' }, rule: { type: 'in', action: 'DROP', macro: 'SSH' } }, { op: 'rule.add', level: C, rule: { type: 'group', action: 'locked' } }])
-  assert.deepEqual(r.soft.map(f => f.id).sort(), ['admin-ssh', 'hyperprox-ssh'])
-  assert.deepEqual(r.hard, [])
+  assert.deepEqual(r.soft.map(f => f.id), ['admin-ssh'])
+  assert.deepEqual(r.hard.map(f => f.id), ['hyperprox-ssh'], 'HyperProx\'s own SSH is hard')
   assert.match(flow(r, 'hyperprox-ssh').because, /security group locked/)
   assert.ok(check(w, [{ op: 'rule.add', level: C, rule: { type: 'in', action: 'DROP', macro: 'HTTPS' } }]).ok)
   assert.equal(flow(check(w, [{ op: 'rule.add', level: C, rule: { type: 'in', action: 'DROP', macro: 'Mystery' } }]), 'hyperprox-web').after, 'unsure')
@@ -193,7 +193,7 @@ test('turning the datacenter firewall on is checked against the policy that woul
   const clean = world({ cluster: { options: {} } })
   assert.ok(check(clean, [{ op: 'options.set', level: C, set: { enable: 1, policy_in: 'DROP' }, delete: [] }]).ok, 'a plain policy keeps the management allowance')
   const blocked = world({ cluster: { options: {}, aliases: [{ name: 'local_network', cidr: '10.99.0.0/24' }] } })
-  assert.deepEqual(check(blocked, [{ op: 'options.set', level: C, set: { enable: 1 }, delete: [] }]).hard.map(f => f.id), ['hyperprox-web'], 'a local_network alias that excludes HyperProx leaves no built-in allowance')
+  assert.deepEqual(check(blocked, [{ op: 'options.set', level: C, set: { enable: 1 }, delete: [] }]).hard.map(f => f.id), ['hyperprox-web', 'hyperprox-ssh'], 'a local_network alias that excludes HyperProx leaves no built-in allowance')
   const mgmt = world({ cluster: { options: {}, ipsets: [{ name: 'management', entries: [{ cidr: '10.20.0.50' }] }] } })
   assert.deepEqual(check(mgmt, [{ op: 'options.set', level: C, set: { enable: 1 }, delete: [] }]).hard, [], 'the management IP set with HyperProx in it is enough')
 })

@@ -8,7 +8,9 @@ import {
   basePath, normOptions, normRule, ruleEq, withDigest, scopeLevel, type Alias, type Group, type IpSet, type Level, type Op, type Options, type Rule, type RuleInput, type Scope, type ScopeState,
 } from './model'
 
-export interface Call { method: 'POST' | 'PUT' | 'DELETE'; path: string; body: string }
+/** A rule delete that names the rule by what it says, not by its number: `list` is where the rules are read, and the rule is looked for there from place `minPos` on. */
+export interface RuleIdentity { list: string; rule: Rule; minPos: number; count: number }
+export interface Call { method: 'POST' | 'PUT' | 'DELETE'; path: string; body: string; identity?: RuleIdentity }
 const enc = encodeURIComponent
 type P = Record<string, string | number | undefined>
 /** Like Proxmox's own form posts: empty values are dropped, except where `keepEmpty` names them (to clear a comment). */
@@ -96,10 +98,14 @@ export function opCalls(o: Op, before: ScopeState): Call[] {
 // ── going back to a snapshot ─────────────────────────────────────────────────
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+/** Deleting the rule `rule` that stands in the old rules from place `minPos` on; `count` is how many identical ones are still to go (itself included). */
+const delRule = (rp: string, rule: Rule, minPos: number, count: number): Call => ({ method: 'DELETE', path: `${rp}/${minPos}`, body: '', identity: { list: rp, rule, minPos, count } })
+const sameCount = (rules: Rule[], i: number): number => rules.filter((r, j) => j >= i && ruleEq(r, rules[i])).length
 function rulesCalls(rp: string, cur: Rule[], want: Rule[]): Call[] {
   if (cur.length === want.length && cur.every((r, i) => ruleEq(r, want[i]))) return []
-  // Every post goes to the top, so the wanted rules are posted last-first (the old ones are pushed down), then what is left below them is deleted.
-  return [...[...want].reverse().map(r => addRule(rp, r)), ...cur.map((): Call => ({ method: 'DELETE', path: `${rp}/${want.length}`, body: '' }))]
+  // Every post goes to the top, so the wanted rules are posted last-first (the old ones are pushed down), then what is left below them is deleted:
+  // each old rule by what it says (it must be found, once, among the rules below the wanted ones), never by a number that someone else's edit could shift.
+  return [...[...want].reverse().map(r => addRule(rp, r)), ...cur.map((r, i) => delRule(rp, r, want.length, sameCount(cur, i)))]
 }
 const eKey = (e: { cidr: string; nomatch?: boolean; comment?: string }) => JSON.stringify([e.cidr, !!e.nomatch, e.comment ?? ''])
 
@@ -142,7 +148,7 @@ export function restoreCalls(level: Level, cur: ScopeState, want: ScopeState): C
   out.push(...rulesCalls(rulesAt(l), cur.rules, want.rules))
   // what the snapshot did not have, after nothing uses it
   for (const g of cur.groups) if (!want.groups.some(x => x.group === g.group)) {
-    for (let i = g.rules.length - 1; i >= 0; i--) out.push({ method: 'DELETE', path: `/cluster/firewall/groups/${enc(g.group)}/${i}`, body: '' })
+    for (let i = g.rules.length - 1; i >= 0; i--) out.push(delRule(`/cluster/firewall/groups/${enc(g.group)}`, g.rules[i], 0, g.rules.slice(0, i + 1).filter(r => ruleEq(r, g.rules[i])).length))
     out.push({ method: 'DELETE', path: `/cluster/firewall/groups/${enc(g.group)}`, body: '' })
   }
   for (const s of cur.ipsets) if (!want.ipsets.some(x => x.name === s.name)) { for (const e of s.entries) out.push(delEntry(base, s.name, e.cidr)); out.push({ method: 'DELETE', path: `${base}/ipset/${enc(s.name)}`, body: '' }) }
@@ -153,24 +159,47 @@ export function restoreCalls(level: Level, cur: ScopeState, want: ScopeState): C
 
 /** Where a level's file digest is read: every file answers it on its options (security groups live in the datacenter file). */
 export const digestPath = (level: Level): string => { const l = scopeLevel(level); return l.kind === 'cluster' || l.kind === 'group' ? '/cluster/firewall/options' : `${basePath(l)}/options` }
-/** A refusal from Proxmox because the file was changed by someone else since it was read. */
-export const isDigestConflict = (e: unknown): boolean => /digest|detected modified configuration|changed by other/i.test(String((e as any)?.message ?? e ?? ''))
+/** The file is not what HyperProx expected: something else changed it. Handled exactly like Proxmox's own digest refusal. */
+export class StateConflict extends Error { constructor(m: string) { super(m); this.name = 'StateConflict' } }
+/**
+ * A refusal from Proxmox because the file was changed by someone else since it was read. Only Proxmox's own sentence counts
+ * (pve-common, PVE::Tools::assert_if_modified: "detected modified configuration - file changed by other user? Try again."),
+ * not any message that happens to contain the word "digest" (a malformed digest, say, is an ordinary failure).
+ */
+export const isDigestConflict = (e: unknown): boolean => e instanceof StateConflict || /detected modified configuration - file changed by other user/i.test(String((e as any)?.message ?? e ?? ''))
+
+/** The digest Proxmox last showed for the file: HyperProx's own previous write left it, and the next write must present exactly this. */
+export interface DigestChain { digest?: string }
+/** Reads only the digest of a level's file. */
+export async function readDigest(pve: Pve, level: Level): Promise<string | undefined> {
+  const o = await pve.fetchStrict<any>(digestPath(level), 'GET', undefined, 15_000)
+  return typeof o?.digest === 'string' && o.digest ? o.digest : undefined
+}
+
+/** Finds, among the rules now at `id.list`, the one that says what `id.rule` says (below `minPos`). Anything but exactly the expected number of matches is a conflict. */
+async function placeOf(pve: Pve, id: RuleIdentity): Promise<number> {
+  const rules = arr(await pve.fetchStrict<any[]>(id.list, 'GET', undefined, 15_000)).map(normRule).sort((a, b) => a.pos - b.pos).map((r, i) => ({ ...r, pos: i }))
+  const hits = rules.filter(r => r.pos >= id.minPos && ruleEq(r, id.rule))
+  if (hits.length === 0 || hits.length !== id.count) throw new StateConflict(`a rule that was to be taken out ${hits.length === 0 ? 'is not there any more' : 'cannot be told apart from another one that says the same'}, so someone else changed the rules`)
+  return hits[0].pos
+}
 
 /**
  * Makes the calls in order. EVERY write carries Proxmox's `digest` of the file, so Proxmox itself refuses it if anyone changed
- * the file since: the first call uses `firstDigest` (read together with the state that was checked), every later call re-reads
- * the digest because each write changes it. `onWrite` is told after each call that went through.
+ * the file since. The digest is carried forward: it is the one `chain` holds (the state that was checked, or the one read straight
+ * after HyperProx's own previous write), never a fresh one read just before a write, which would absorb an edit made in between.
+ * A rule delete that names a rule is carried out at the place where that rule is found now. `onWrite` gets the digest after each call.
  */
-export async function runCalls(pve: Pve, calls: Call[], level: Level, firstDigest?: string, onWrite?: () => void): Promise<void> {
-  let digest = firstDigest
+export async function runCalls(pve: Pve, calls: Call[], level: Level, chain: DigestChain, onWrite?: (digest: string | undefined) => void): Promise<void> {
   for (const c of calls) {
-    if (digest === undefined) { const o = await pve.fetchStrict<any>(digestPath(level), 'GET', undefined, 15_000); digest = typeof o?.digest === 'string' ? o.digest : undefined }
+    const digest = chain.digest
     const d = digest === undefined ? '' : `digest=${encodeURIComponent(digest)}`
+    const target = c.identity ? `${c.identity.list}/${await placeOf(pve, c.identity)}` : c.path
     // Proxmox reads a DELETE's parameters from the query string, a POST's and PUT's from the form body.
-    const path = c.method === 'DELETE' && d ? `${c.path}${c.path.includes('?') ? '&' : '?'}${d}` : c.path
+    const path = c.method === 'DELETE' && d ? `${target}${target.includes('?') ? '&' : '?'}${d}` : target
     const body = c.method === 'DELETE' ? '' : [c.body, d].filter(Boolean).join('&')
     await pve.fetchStrict(path, c.method, body || undefined, 20_000)
-    onWrite?.()
-    digest = undefined
+    try { chain.digest = await readDigest(pve, level) } catch (e) { chain.digest = undefined; onWrite?.(undefined); throw e }
+    onWrite?.(chain.digest)
   }
 }

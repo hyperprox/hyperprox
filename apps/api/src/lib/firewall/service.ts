@@ -20,7 +20,7 @@ import {
   type Rule, type RuleView, type Scope, type ScopeState, type ApplyView,
 } from './model'
 import { netOf, simulate, worldWith, type GuestInfo, type NodeInfo, type World } from './simulate'
-import { opCalls, readState, restoreCalls, runCalls, isDigestConflict } from './pveops'
+import { opCalls, readState, restoreCalls, runCalls, isDigestConflict, StateConflict, type DigestChain } from './pveops'
 import { publish, type NotifyEventInput } from '../notify'
 
 export interface PendingRec {
@@ -31,6 +31,8 @@ export interface PendingRec {
   appliedDigest?: string
   /** True once an undo has written its first step: the file then is neither the applied one nor the snapshot, so that is not a conflict. */
   restoreStarted?: boolean
+  /** Proxmox's digest of the file after the undo's last write. A retry goes on only while the file still has it; otherwise somebody changed it in between. */
+  restoreDigest?: string
   /** Plain words, set with state 'conflict'. */
   conflict?: string
   /** Soft check ids ticked, and 'no-undo-timer' when applied without the undo on the node. */
@@ -142,6 +144,7 @@ export class FirewallArea {
   private timer: unknown = null
   private applying = false
   private reverting = false
+  private keeping = false
   private hits = new Map<string, number[]>()
   private selfCache: { at: number; v: { address: string | null; how: string } } | null = null
   constructor(private d: FirewallDeps) {
@@ -435,9 +438,18 @@ export class FirewallArea {
     let written = 0
     try {
       let st = before
-      // Every write carries Proxmox's digest: the first the one read with the state that was checked, then one re-read per write.
-      for (const o of plan.ops) { await runCalls(this.d.pve, opCalls(o, st), level, written === 0 ? before.pveDigest : undefined, () => { written++ }); st = applyOps(st, [o]) }
-      rec.appliedDigest = (await readState(this.d.pve, level)).digest   // what HyperProx left: the undo restores only while the file is still this
+      // Every write carries Proxmox's digest, carried forward from HyperProx's own previous write (the first from the state that was checked).
+      // After each step the file is read back and must say exactly what the step should have made: an edit made in between is refused, not absorbed.
+      const chain: DigestChain = { digest: before.pveDigest }
+      let now: ScopeState | null = null
+      for (const o of plan.ops) {
+        await runCalls(this.d.pve, opCalls(o, st), level, chain, () => { written++ })
+        st = applyOps(st, [o])
+        now = await readState(this.d.pve, level)
+        if (now.digest !== st.digest) throw new StateConflict('the file is not what this step should have left')
+        chain.digest = now.pveDigest
+      }
+      rec.appliedDigest = (now ?? await readState(this.d.pve, level)).digest   // what HyperProx left: the undo restores only while the file is still this
     } catch (e) {
       if (isDigestConflict(e)) {
         // Someone else changed the file. Nothing HyperProx made is undone by overwriting their work.
@@ -454,7 +466,14 @@ export class FirewallArea {
       if (perm) throw perm
       throw new FwRefusal('apply_failed', ok ? `Proxmox refused a step (${wordsOf(e)}). Everything was put back as it was.` : `Proxmox refused a step (${wordsOf(e)}) and putting it back did not work either. HyperProx keeps trying, and the node's own undo is armed. Watch the banner.`, 502)
     }
-    if (rec.fallback) await this.run(rec.fallback.node, appliedScript(rec.fallback.token, plan.scope), 10_000)
+    if (rec.fallback) {
+      // Without applied.sha the undo on the node would put the old file back over ANY later edit, so a node that cannot write it is not trusted: roll back now.
+      const r = await this.run(rec.fallback.node, appliedScript(rec.fallback.token, plan.scope), 10_000)
+      if (!r.ok) {
+        const ok = await this.revert(id, 'failed', actor)
+        throw new FwRefusal('apply_failed', ok ? `The change was made, but the node ${rec.fallback.node} could not record what it looks like (${r.why}). Without that, its own undo could wipe out a later edit, so everything was put back as it was.` : `The change was made, but the node ${rec.fallback.node} could not record what it looks like (${r.why}), and putting it back did not work either. HyperProx keeps trying, and the node's own undo is armed. Watch the banner.`, 502)
+      }
+    }
     this.arm(rec)
     this.save()
     return rec
@@ -489,10 +508,16 @@ export class FirewallArea {
       if (!live()) throw new FwRefusal('expired', 'The time ran out and the change is being undone. It cannot be kept now.', 410)
       try { await this.d.pve.fetchStrict('/version', 'GET', undefined, 8000) } catch (e) { throw new FwRefusal('unreachable', `HyperProx cannot reach Proxmox right now (${wordsOf(e)}), so it will not keep the change: the automatic undo stays.`, 502) }
       if (!live()) throw gone()
+      // The node's own undo is the last thing switched off, right after the final look (nothing is awaited in between): if the server's
+      // undo began at any earlier wait, the node's stays armed as the second line. While it is being switched off the server's undo holds still.
       if (p.fallback) {
-        const r = await this.run(p.fallback.node, disarmScript(p.fallback.token), 15_000)
-        if (!r.ok) throw new FwRefusal('disarm_failed', `The undo that waits on ${p.fallback.node} could not be switched off (${r.why}), so the change is NOT kept: the automatic undo keeps running.`, 502)
-        if (!live()) throw gone()
+        this.keeping = true
+        let r: { ok: boolean; why: string }
+        try { r = await this.run(p.fallback.node, disarmScript(p.fallback.token), 15_000) } finally { this.keeping = false }
+        if (!r.ok) {
+          if (this.pending === p && p.state === 'armed' && this.now() >= p.deadline) void this.revert(p.id, 'timeout', null)   // the countdown ended while it was tried
+          throw new FwRefusal('disarm_failed', `The undo that waits on ${p.fallback.node} could not be switched off (${r.why}), so the change is NOT kept: the automatic undo keeps running.`, 502)
+        }
       }
       this.clear()
       this.last = { id: p.id, outcome: 'kept', at: this.now(), by: actor.email, summary: p.summary, words: `Kept by ${actor.email} at ${hhmm(this.now())}.` }
@@ -511,6 +536,7 @@ export class FirewallArea {
       if (!p || p.id !== id) throw new FwRefusal('no_pending', 'There is no change waiting. It may already have been undone or kept.', 404)
       if (p.state === 'conflict') throw new FwRefusal('conflict', `${p.conflict ?? 'The rules changed after this change.'} Nothing will be put back automatically: look at the rules, then press "I have looked" to close this.`, 409, { pending: this.pendingView() })
       if (this.reverting) throw new FwRefusal('busy', 'The change is already being undone.', 409)
+      if (this.keeping) throw new FwRefusal('busy', 'The change is being kept right now. Wait a moment.', 409)
       const ok = await this.revert(id, 'undo', actor)
       if (!ok) {
         if (this.pending?.state === 'conflict') throw new FwRefusal('conflict', `${this.pending.conflict} Nothing was put back: look at the rules, then press "I have looked" to close this.`, 409, { pending: this.pendingView() })
@@ -541,6 +567,7 @@ export class FirewallArea {
   private async revert(id: string, reason: 'timeout' | 'undo' | 'failed' | 'startup', actor: Actor | null): Promise<boolean> {
     const p = this.pending
     if (!p || p.id !== id || this.reverting || p.state === 'conflict') return false
+    if (this.keeping && reason === 'timeout') return false   // a Keep is switching off the node's undo; it starts this itself if it fails
     this.reverting = true
     this.clear()
     p.state = 'reverting'; this.save()
@@ -549,16 +576,18 @@ export class FirewallArea {
       const cur = await readState(this.d.pve, p.level)
       if (this.pending !== p) { this.reverting = false; return false }
       // Only while the file is still what HyperProx left. A later edit by someone else (or Proxmox) is never overwritten with the old snapshot.
-      if (reason !== 'failed' && p.appliedDigest && !p.restoreStarted && cur.digest !== p.appliedDigest) {
-        await this.markConflict(p, 'The firewall file was changed by someone else after HyperProx applied its change, so putting the old rules back would erase their edit. HyperProx did NOT undo it.', actor, reason)
+      // This holds on EVERY attempt: once an undo has written, the file must still be what that undo's last write left (its digest), not just before the first.
+      const moved = p.restoreStarted ? p.restoreDigest !== undefined && cur.pveDigest !== p.restoreDigest : reason !== 'failed' && !!p.appliedDigest && cur.digest !== p.appliedDigest
+      if (moved) {
+        await this.markConflict(p, p.restoreStarted ? 'The firewall file was changed by someone else while HyperProx was putting the old rules back (a first try stopped half way), so going on would erase their edit. HyperProx did NOT finish the undo.' : 'The firewall file was changed by someone else after HyperProx applied its change, so putting the old rules back would erase their edit. HyperProx did NOT undo it.', actor, reason)
         return false
       }
-      await runCalls(this.d.pve, restoreCalls(p.level, cur, p.snapshot), p.level, cur.pveDigest, () => { wrote++; if (!p.restoreStarted) { p.restoreStarted = true; this.save() } })
+      await runCalls(this.d.pve, restoreCalls(p.level, cur, p.snapshot), p.level, { digest: cur.pveDigest }, d => { wrote++; p.restoreStarted = true; p.restoreDigest = d; this.save() })
       if (this.pending !== p) { this.reverting = false; return false }
       const now = await readState(this.d.pve, p.level)
       if (now.digest !== p.snapshot.digest) throw new Error('the file read back is not the one that was saved')
     } catch (e) {
-      if (isDigestConflict(e) && wrote === 0 && reason !== 'failed' && this.pending === p) {
+      if (isDigestConflict(e) && wrote === 0 && !p.restoreStarted && reason !== 'failed' && this.pending === p) {
         await this.markConflict(p, 'Proxmox refused the undo because the firewall file was changed by someone else a moment ago, so putting the old rules back would erase their edit. HyperProx did NOT undo it.', actor, reason)
         return false
       }

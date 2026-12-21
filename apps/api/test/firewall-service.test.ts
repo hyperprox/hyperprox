@@ -99,14 +99,14 @@ test('a hard problem is refused even with every box ticked; nothing is written',
 test('a soft problem needs its box ticked, by id, and the check is made again at apply (never the old answer)', async () => {
   const h = harness()
   const ctx = { adminIp: ADMIN }
-  const p = await h.area.preview(actor(), { ops: [dropOn('22')] }, ctx)
-  assert.deepEqual(p.check.soft.map(f => f.id).sort(), ['admin-ssh', 'hyperprox-ssh'])
+  const p = await h.area.preview(actor(), { ops: [dropOn('22', { source: ADMIN })] }, ctx)
+  assert.deepEqual(p.check.soft.map(f => f.id), ['admin-ssh'])
   assert.equal(p.check.hard.length, 0)
   const e = await refusal(h.area.apply(actor(), { previewId: p.previewId }, ctx))
   assert.equal(e.code, 'needs_override')
-  assert.equal((await refusal(h.area.apply(actor(), { previewId: p.previewId, overrides: ['admin-ssh'] }, ctx))).code, 'needs_override', 'one box of two is not enough')
+  assert.equal((await refusal(h.area.apply(actor(), { previewId: p.previewId, overrides: ['hyperprox-web', 'nonsense'] }, ctx))).code, 'needs_override', 'a box that is not the problem does not count')
   assert.equal(h.c.writes.length, 0)
-  const ok = await h.area.apply(actor(), { previewId: p.previewId, overrides: ['admin-ssh', 'hyperprox-ssh', 'nonsense'] }, ctx)
+  const ok = await h.area.apply(actor(), { previewId: p.previewId, overrides: ['admin-ssh', 'nonsense'] }, ctx)
   assert.equal(ok.pending.state, 'armed')
   assert.equal(h.c.cluster.rules.length, 1)
 })
@@ -226,7 +226,7 @@ test('nobody presses Keep: at the deadline the server puts back EXACTLY the old 
     { op: 'group.add', group: 'blk' }, { op: 'rule.add', level: { kind: 'group', group: 'blk' }, rule: { type: 'in', action: 'DROP', proto: 'tcp', dport: '23' } }, { op: 'rule.add', level: { kind: 'group', group: 'web' }, rule: { type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '80' } },
     { op: 'rule.update', level: C, pos: 0, rule: { type: 'in', action: 'DROP', proto: 'tcp', dport: '22', source: 'office' } }, { op: 'rule.move', level: C, pos: 0, to: 1 }, { op: 'rule.add', level: C, pos: 0, rule: { type: 'in', action: 'ACCEPT', macro: 'HTTPS' } },
     { op: 'options.set', level: C, set: { policy_in: 'ACCEPT', policy_out: 'DROP' }, delete: [] },
-  ], { overrides: ['admin-ssh', 'hyperprox-ssh'] })
+  ], { overrides: ['admin-ssh'] })
   assert.notDeepEqual(h.c.snapshot(), before)
   await h.advance(179_000)
   assert.notDeepEqual(h.c.snapshot(), before, 'still waiting one second before the deadline')

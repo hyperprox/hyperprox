@@ -247,7 +247,7 @@ function flowDefs(w: World): FlowDef[] {
     return { ...v, key: n.node, because: `on ${n.node}: ${v.because}` }
   })
   defs.push({ id: 'hyperprox-web', hard: true, words: `HyperProx${w.self ? ` (${w.self})` : ''} reaching Proxmox on port 8006 of every node. HyperProx manages the cluster through it.`, run: toEvery(w.self, 'tcp', 8006) })
-  defs.push({ id: 'hyperprox-ssh', hard: false, words: `HyperProx${w.self ? ` (${w.self})` : ''} reaching SSH (port 22) on every node.`, run: toEvery(w.self, 'tcp', 22) })
+  defs.push({ id: 'hyperprox-ssh', hard: true, words: `HyperProx${w.self ? ` (${w.self})` : ''} reaching SSH (port 22) on every node. HyperProx runs its on-node undo and checks through it, so this cannot be overridden.`, run: toEvery(w.self, 'tcp', 22) })
   if (w.admin) {
     defs.push({ id: 'admin-web', hard: false, words: `Your browser (${w.admin}) reaching the Proxmox web page (port 8006) on every node.`, run: toEvery(w.admin, 'tcp', 8006) })
     defs.push({ id: 'admin-ssh', hard: false, words: `Your computer (${w.admin}) reaching SSH (port 22) on every node.`, run: toEvery(w.admin, 'tcp', 22) })

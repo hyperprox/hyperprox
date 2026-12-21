@@ -138,7 +138,7 @@ export function memoryStore(): FwStore & { raw: () => { pending: PendingRec | nu
   return { load: () => JSON.parse(v), save: x => { v = JSON.stringify(x) }, raw: () => JSON.parse(v) }
 }
 
-export function harness(c = fakeCluster(), o: { store?: ReturnType<typeof memoryStore>; clock?: { t: number }; exec?: 'ok' | 'none' | 'fail-disarm' | 'fail-arm'; revertSeconds?: number; ceph?: boolean } = {}) {
+export function harness(c = fakeCluster(), o: { store?: ReturnType<typeof memoryStore>; clock?: { t: number }; exec?: 'ok' | 'none' | 'fail-disarm' | 'fail-arm' | 'fail-applied'; revertSeconds?: number; ceph?: boolean } = {}) {
   const clock = o.clock ?? { t: 1_800_000_000_000 }
   const timers: Array<{ id: number; at: number; fn: () => void; live: boolean }> = []
   let tid = 0, idn = 0
@@ -155,6 +155,7 @@ export function harness(c = fakeCluster(), o: { store?: ReturnType<typeof memory
       mode.onExec?.(script)
       if (mode.exec === 'none') return null
       if (mode.exec === 'fail-arm' && /systemd-run/.test(script)) return { code: 1, output: 'no systemd' }
+      if (mode.exec === 'fail-applied' && /> "\$D\/applied\.sha"/.test(script)) return { code: 1, output: 'read-only file system' }
       if (mode.exec === 'fail-disarm' && /systemctl stop/.test(script)) return { code: 1, output: 'still armed' }
       return { code: 0, output: 'ok' }
     },
