@@ -82,7 +82,7 @@ import { createHaVm, imageFor, runHaSetup, type HaSetupDeps } from './homeassist
 import { haSocket } from './homeassistant/ws'
 import { HAVM_USB_SCRIPT, parseUsb, resolveUsb } from './homeassistant/usb'
 import { InstanceStore as HaInstanceStore } from './ha-control/instances'
-import { ConnectionStore, connectionStore } from './meshcentral/connections'
+import { ConnectionStore, connectionStore, DEFAULT_ID as DEFAULT_MESH_ID } from './meshcentral/connections'
 import { deleteCredential } from './credentials'
 import { isPrivateV4 as aptCachePrivate } from './aptcache/net'
 import { DEFAULT_CACHE_GB } from './aptcache/recipe'
@@ -3066,6 +3066,11 @@ async function removeConnection(job: InstallJob, deps: WizardDeps): Promise<stri
           if (list) { const rest = list.filter((x: any) => x?.id !== 'default'); if (rest.length) await pc.set('home-assistant', 'instances', JSON.stringify(rest)); else await pc.del('home-assistant', 'instances') }
         }
       }
+    } else if (mesh) {
+      // plugin/meshcentral also holds the list of every other server: with others there, only connection "default" goes.
+      const store = (deps.meshStore ?? connectionStore)()
+      if ((await store.list()).some(x => x.id !== DEFAULT_MESH_ID)) await store.remove(DEFAULT_MESH_ID)
+      else await pc.delProvider(c.plugin)
     } else await pc.delProvider(c.plugin)
     job.connected = undefined
     return ` The ${label} plug-in connection this install made was removed.`

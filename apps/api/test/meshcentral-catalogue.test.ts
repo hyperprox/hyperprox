@@ -186,3 +186,53 @@ test("wizard: a failed account step rolls back the container and never touches t
   for (let i = 0; i < 300 && rb.status === "running"; i++) await new Promise(res => setTimeout(res, 10))
   assert.equal(rb.status, "done", JSON.stringify(rb))
 })
+
+/**
+ * An install made before multi-server support: its job names no connection, and the plug-in's own settings (connection
+ * "default") are its login. Built by installing, then putting the vault and the job back into that older shape.
+ */
+async function legacyInstall(vmid: number, ip: string) {
+  const w = wizard()
+  const r = await previewInstall({ ...INPUT({ recipeId: "meshcentral", hostname: "mesh", vmid, ip: `${ip}/24`, cores: 1, memoryMb: 1024, diskGb: 8 }), options: {} } as any, OWNER, w.d)
+  assert.deepEqual(r.errors, [], JSON.stringify(r))
+  const job = await settled((await applyPreview(r.preview!.id, OWNER, w.d)).jobId)
+  assert.equal(job.status, "completed", job.error)
+  w.io.data.clear()
+  w.io.data.set("meshcentral", new Map([["public_url", `https://${ip}`], ["login_user", "hyperprox"], ["login_pass", PASS], ["desktop_groups", GROUP]]))
+  job.connected = { plugin: "meshcentral", url: `https://${ip}` }
+  ;(w.d as any).pluginCreds = {
+    get: (p: string, k: string) => w.io.get("plugin", p, k), set: (p: string, k: string, v: string) => w.io.set("plugin", p, k, v, false),
+    del: (p: string, k: string) => w.io.del("plugin", p, k), delProvider: (p: string) => w.io.remove("plugin", p),
+  }
+  return { w, job }
+}
+
+test("uninstall, pre-multi-server install: with only its own connection, the plug-in's settings go (as before)", async () => {
+  const { w, job } = await legacyInstall(944, "192.0.2.44")
+  const said = await forgetInstallRecord(job.jobId, w.d)
+  assert.match(said, /MeshCentral plug-in connection this install made was removed/)
+  assert.equal(w.io.data.has("meshcentral"), false)
+  assert.deepEqual(await w.conns.list(), [])
+})
+
+test("uninstall, pre-multi-server install: clears connection default only, servers added since are kept", async () => {
+  const { w, job } = await legacyInstall(945, "192.0.2.45")
+  const other = await w.conns.create({ name: "Lab mesh", url: "https://10.20.0.41", user: "labuser", pass: "made-up-pass" })
+  assert.deepEqual((await w.conns.list()).map(x => x.id), ["default", other.id])
+  const said = await forgetInstallRecord(job.jobId, w.d)
+  assert.match(said, /MeshCentral plug-in connection this install made was removed/)
+  assert.deepEqual((await w.conns.list()).map(x => x.id), [other.id], "the index keeps the other server")
+  assert.deepEqual(await w.conns.settings("default"), {})
+  const st = await w.conns.settings(other.id)
+  assert.deepEqual([st.public_url, st.login_user, st.login_pass], ["https://10.20.0.41", "labuser", "made-up-pass"])
+})
+
+test("uninstall, pre-multi-server install: a default connection moved to another server is left as it is", async () => {
+  const { w, job } = await legacyInstall(946, "192.0.2.46")
+  await w.conns.update("default", { url: "https://10.20.0.40", user: "office", pass: "made-up-pass" })
+  const other = await w.conns.create({ name: "Lab mesh", url: "https://10.20.0.41", user: "labuser", pass: "made-up-pass" })
+  const said = await forgetInstallRecord(job.jobId, w.d)
+  assert.match(said, /no longer points at this install/)
+  assert.deepEqual((await w.conns.list()).map(x => x.id), ["default", other.id])
+  assert.equal((await w.conns.settings("default")).login_user, "office")
+})
