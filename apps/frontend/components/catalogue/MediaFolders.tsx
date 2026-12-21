@@ -7,8 +7,6 @@
 //  The list is the wizard's `mediaFolders`; the server checks every folder on every node, mounts them into the new
 //  container, gives the app access by a group map and creates one library per folder by type. This component only
 //  chooses: it never touches a node except through the read-only browse and check calls.
-//
-//    <MediaFolders recipeId="jellyfin" node="node1" value={folders} onChange={setFolders} />
 // =============================================================================
 
 import { useCallback, useEffect, useState } from 'react'

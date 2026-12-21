@@ -122,7 +122,7 @@ export function restartLine(m: Pick<Machine, 'restart' | 'restartWhen'>): string
 }
 
 /** Security first, then the rest; nodes before guests; by name. */
-export function needsOrder(a: Machine, b: Machine): number {
+function needsOrder(a: Machine, b: Machine): number {
   const rank = (m: Machine) => (m.security > 0 ? 0 : 1)
   return rank(a) - rank(b) || Number(a.kind !== 'node') - Number(b.kind !== 'node') || a.name.localeCompare(b.name)
 }

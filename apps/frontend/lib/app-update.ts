@@ -11,7 +11,7 @@ import type { UpdatesAppNote, UpdatesCard, UpdatesCardProgram, UpdatesJob, Updat
 export type AppUpdateStage = 'loading' | 'review' | 'starting' | 'running' | 'done' | 'failed' | 'error'
 
 /** The step that updated the app, or null. */
-export const appStepOf = (job: Pick<UpdatesJob, 'steps'> | null, vmid: number): UpdatesStep | null =>
+const appStepOf = (job: Pick<UpdatesJob, 'steps'> | null, vmid: number): UpdatesStep | null =>
   job?.steps.find(s => s.target === String(vmid) && s.action === 'app') ?? null
 
 export type JobView =

@@ -20,7 +20,7 @@ export function forest(targets: UpdatesTarget[]): Forest {
 }
 
 /** Every row below `id`. */
-export function descendants(f: Forest, id: string): UpdatesTarget[] {
+function descendants(f: Forest, id: string): UpdatesTarget[] {
   const out: UpdatesTarget[] = []
   const walk = (x: string) => { for (const k of f.kids.get(x) ?? []) { out.push(k); walk(k.id) } }
   walk(id)
@@ -71,12 +71,6 @@ export function helperSelection(targets: UpdatesTarget[], h: Helper): string[] {
 /** Approval ids the chosen rows need sent with the run (a remote guest updated without a snapshot). */
 export function approvalsFor(targets: UpdatesTarget[], chosen: Set<string>): string[] {
   return [...new Set(targets.filter(t => chosen.has(t.id)).flatMap(t => t.approvals ?? []))].sort()
-}
-
-/** Totals for the header: rows chosen, packages, security updates and reboots among them. */
-export function chosenSummary(targets: UpdatesTarget[], chosen: Set<string>): { rows: number; reboots: number; security: number } {
-  const rows = targets.filter(t => chosen.has(t.id))
-  return { rows: rows.length, reboots: rows.filter(t => t.kind === 'node-reboot').length, security: rows.filter(t => t.kind.endsWith('pkg') || t.kind === 'app').reduce((n, t) => n + t.security, 0) }
 }
 
 // --- Items of a run -----------------------------------------------------------------------------

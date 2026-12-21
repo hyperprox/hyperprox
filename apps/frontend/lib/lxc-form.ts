@@ -19,7 +19,7 @@ export function defaultNode(nodes: FormNode[], viewed?: string | null): string {
 // Container templates name the CPU architecture they were built for: debian-13-standard_13.1-2_amd64.tar.zst.
 const ARCH_SUFFIX = /_(amd64|arm64|armhf|i386|ppc64el|riscv64|s390x)\.tar\.(?:zst|gz|xz|bz2|lzo)$/
 
-export function templateArch(volidOrName: string): string | null {
+function templateArch(volidOrName: string): string | null {
   return ARCH_SUFFIX.exec(volidOrName)?.[1] ?? null
 }
 
@@ -59,7 +59,7 @@ export function storagesFor(type: 'lxc' | 'qemu', storages: FormStorage[], node?
  * storage first (rbd, ZFS, LVM), then a local directory, and a network share (NFS, CIFS, CephFS) last, because
  * a container's root disk on a file share is slow and breaks on a share outage.
  */
-export function storageTier(type: string | undefined): number {
+function storageTier(type: string | undefined): number {
   if (/^(rbd|zfspool|lvmthin|lvm|iscsidirect)$/.test(type ?? '')) return 1
   if (/^(dir|btrfs|zfs)$/.test(type ?? '')) return 2
   return 3
