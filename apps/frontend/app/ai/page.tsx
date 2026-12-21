@@ -211,6 +211,7 @@ export default function AIPage() {
   const [status,      setStatus]      = useState<OllamaStatus | null>(null)
   const [catalog,     setCatalog]     = useState<CatalogData | null>(null)
   const [loading,     setLoading]     = useState(true)
+  const [loadErr,     setLoadErr]     = useState<string | null>(null)
   const [pulling,     setPulling]     = useState<string | null>(null)
   const [pulls,       setPulls]       = useState<PullProgress[]>([])
   const [ollamaUrl,   setOllamaUrl]   = useState('')
@@ -225,17 +226,14 @@ export default function AIPage() {
   const [provBusy,    setProvBusy]    = useState<string | null>(null)
   const [provResult,  setProvResult]  = useState<Record<string, string>>({})
   const fetchAll = useCallback(async () => {
-    const [statusRes, catalogRes, provRes] = await Promise.all([
-      fetch('/api/ai/status'),
-      fetch('/api/ai/catalog'),
-      fetch('/api/ai/providers'),
-    ])
-    const [s, c, pr] = await Promise.all([statusRes.json(), catalogRes.json(), provRes.json()])
-    setStatus(s)
-    if (c.ok) setCatalog(c)
+    // apiJson never throws: a dropped connection or a proxy error page shows a message with Retry instead of a page stuck loading.
+    const [sr, cr, pr] = await Promise.all([apiJson<any>('/api/ai/status'), apiJson<any>('/api/ai/catalog'), apiJson<any>('/api/ai/providers')])
+    if (sr.body) setStatus(sr.body)
+    if (cr.ok) setCatalog(cr.body)
     if (pr.ok) {
-      setProviders(pr.providers); setActiveProv(pr.active)
+      setProviders(pr.body.providers); setActiveProv(pr.body.active)
     }
+    setLoadErr(!sr.body && !cr.ok && !pr.ok ? (sr.error ?? 'The AI settings could not be read.') : null)
     setLoading(false)
   }, [])
 
@@ -413,6 +411,7 @@ export default function AIPage() {
         The assistant now lives in the side panel, open on every page.{' '}
         <button onClick={() => panel.openPanel('assistant')} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', padding: 0, font: 'inherit', textDecoration: 'underline' }}>Open it</button>
       </p>
+      {loadErr && <div role="alert" style={{ marginBottom: 12, fontSize: 14, padding: '8px 10px', borderRadius: 6, display: 'flex', gap: 12, alignItems: 'center', ...errBox }}>✗ {loadErr}<button onClick={() => void fetchAll()} style={{ marginLeft: 'auto', fontSize: 13, padding: '4px 12px', borderRadius: 6, cursor: 'pointer', background: 'transparent', color: 'var(--crit)', border: '1px solid var(--crit)' }}>Retry</button></div>}
       {modelErr && <div role="alert" style={{ marginBottom: 12, fontSize: 14, padding: '8px 10px', borderRadius: 6, ...errBox }}>✗ {modelErr}</div>}
       {provErr && <div role="alert" style={{ marginBottom: 12, fontSize: 14, padding: '8px 10px', borderRadius: 6, ...errBox }}>✗ {provErr}</div>}
       {tab === 'models' && (
@@ -488,7 +487,7 @@ export default function AIPage() {
             <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-bright)', marginBottom: 4 }}>Connect existing Ollama</div>
             <div style={{ fontSize: 14, color: 'var(--text-soft)', marginBottom: '1rem' }}>Already running Ollama on another machine? Point HyperProx at it.</div>
             <div style={{ marginBottom: 8 }}>
-              <button onClick={async () => { setDetecting(true); setDetected([]); const res = await fetch('/api/ai/detect'); const data = await res.json(); setDetected(data.found ?? []); setDetecting(false); if (data.found?.length === 1) setOllamaUrl(data.found[0].url) }} disabled={detecting}
+              <button onClick={async () => { setDetecting(true); setDetected([]); setConnectErr(null); const r = await apiJson<any>('/api/ai/detect'); setDetecting(false); const data = r.body ?? {}; setDetected(data.found ?? []); if (!r.ok && !data.found?.length) setConnectErr(r.error ?? 'The scan did not finish.'); if (data.found?.length === 1) setOllamaUrl(data.found[0].url) }} disabled={detecting}
                 style={{ height: 40, padding: '0 16px', fontSize: 14, fontWeight: 600, cursor: detecting ? 'default' : 'pointer', background: 'transparent', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: 6, opacity: detecting ? 0.6 : 1 }}>
                 {detecting ? '⟳ scanning cluster...' : '⟳ auto-detect'}
               </button>
