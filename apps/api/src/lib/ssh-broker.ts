@@ -479,9 +479,18 @@ export function runCommand(
       hostVerifier: (key: Buffer, verified: (ok: boolean) => void) => {
         const fp = fingerprintOf(key)
         getCredential(CREDENTIAL_CATEGORY, HOSTKEY_PROVIDER, credentialId(`${host}:${port}`))
-          .then(pinned => {
+          .then(async pinned => {
             if (!pinned) refusal = new HostKeyRefusedError(`${host}:${port} has no pinned host key yet (it presents ${fp}). Open it in a Terminal pane first, check the key it shows, then try again.`)
             else if (pinned !== fp) refusal = new HostKeyRefusedError(`Host key for ${host}:${port} has changed (pinned ${pinned}, offered ${fp}). Refusing to connect.`)
+            if (pinned && pinned === fp) {
+              // A key learned on first sight and never confirmed is not trusted for an unattended command, unless it was
+              // already pinned before this check existed.
+              const { unattendedPinTrusted } = await import('./hostkey-pins')
+              if (!(await unattendedPinTrusted(host, port))) {
+                refusal = new HostKeyRefusedError(`${host}:${port} has a host key nobody has confirmed yet (${fp}). Confirm it under the host's key check, then try again.`)
+                return verified(false)
+              }
+            }
             verified(!!pinned && pinned === fp)
           })
           .catch(() => verified(false))
