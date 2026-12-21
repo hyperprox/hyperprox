@@ -49,7 +49,7 @@ export type ManageAction =
 export const FORCE_2FA_SNIPPET = '"passwordrequirements": { "force2factor": true }'
 
 const card = { border: '1px solid var(--border-strong)', borderRadius: 10, padding: '12px 14px', background: 'var(--ground)', minWidth: 0 } as const
-const chip = { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', border: '1px solid var(--border-strong)', borderRadius: 999, padding: '4px 10px', background: 'var(--surface)', fontSize: 12.5 } as const
+const chip = { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', border: '1px solid var(--border-strong)', borderRadius: 10, padding: '4px 10px', background: 'var(--surface)', fontSize: 12.5 } as const
 const field = { background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border-strong)', borderRadius: 6, padding: '5px 8px', fontSize: 13, minWidth: 0 } as const
 const mono = { fontFamily: 'var(--font-mono, monospace)', fontSize: 12.5, padding: '6px 8px', borderRadius: 6, background: 'var(--surface)', wordBreak: 'break-all' } as const
 const heading = { fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--text-dim)', margin: '4px 0 0' } as const
