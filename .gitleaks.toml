@@ -27,6 +27,11 @@ targetRules = ["generic-api-key", "curl-auth-user"]
 paths = ['''^apps/api/test/.*\.test\.ts$''', '''^scripts/test-[a-z-]+\.sh$''']
 
 [[allowlists]]
+description = "invented one-time password in the MeshCentral user-management view test"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/frontend/test/mesh-manage\.test\.tsx$''']
+
+[[allowlists]]
 description = "made-up AWS key id used to test secret masking in guest configs"
 targetRules = ["aws-access-token"]
 paths = ['''^apps/api/test/guest-config-secrets\.test\.ts$''']

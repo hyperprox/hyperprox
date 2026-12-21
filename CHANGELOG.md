@@ -30,6 +30,7 @@ know or do before they install. Newest entry at the top.
 - **Google Workspace mail in one step** on the DNS page.
 ### Fixed
 - **A whole-codebase review:** commands that fail are reported as failed, more actions are confirmed and audited, internal error text stays off the page, and updates roll back on their own if the new version will not start.
+- **A library used by the vault helper was updated past a published security advisory.**
 
 ## 2026-12-21 — Review fixes: commands, updates, audit and errors
 ### Fixed
