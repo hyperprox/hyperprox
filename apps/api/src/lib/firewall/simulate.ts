@@ -41,6 +41,8 @@ export interface World {
   ceph: boolean
   hpxGuest: number | null
   webPort: number
+  /** The hop the request came through (a reverse proxy) and the port HyperProx really listens on: what its guest's firewall sees. */
+  proxy?: { address: string; port: number }
 }
 
 type Tri = 'yes' | 'no' | 'maybe'
@@ -302,6 +304,13 @@ function flowDefs(w: World): FlowDef[] {
       id: 'hyperprox-guest-web', hard: false,
       words: `Your browser (${w.admin}) reaching HyperProx itself (port ${w.webPort}). Its own guest's firewall decides this.`,
       run: x => [{ key: 'web', ...guestVerdict(x, id, 'in', { src: w.admin, dst: w.self, proto: 'tcp', port: w.webPort }) }],
+    })
+    // Behind a reverse proxy the browser's packets never reach the guest: the proxy's do, on the port HyperProx listens on.
+    const p = w.proxy
+    if (p) defs.push({
+      id: 'hyperprox-guest-proxy', hard: false,
+      words: `The proxy your browser comes through (${p.address}) reaching HyperProx itself (port ${p.port}). Its own guest's firewall decides this.`,
+      run: x => [{ key: 'proxy', ...guestVerdict(x, id, 'in', { src: p.address, dst: w.self, proto: 'tcp', port: p.port }) }],
     })
   }
   return defs

@@ -422,3 +422,71 @@ test('a revert that stops half way tells the node-side undo to put the original 
   await refusal(h.area.undo(actor(), p.pending.id))
   assert.ok(h.execs.some(e => e.script === forceScript(p.pending.fallback.token ?? '0000000000000000') || /rm -f "\$D\/applied.sha"/.test(e.script)))
 })
+
+// ── finding HyperProx's own guest (review 12-21) ─────────────────────────────
+
+const G150 = { kind: 'guest', node: 'alpha', vmid: 150, type: 'lxc' }
+const dhcp150 = (h: H) => { h.c.meta.find(g => g.vmid === 150)!.config = { net0: 'name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:01:50,ip=dhcp,firewall=1' } }
+/** Guest 150 lets the admin reach HyperProx on 443 only; a change that drops it is a soft problem, but only when the guest is known. */
+const drop443FromAdmin = { op: 'rule.add', level: G150, rule: { type: 'in', action: 'DROP', proto: 'tcp', dport: '443', source: ADMIN } }
+
+test('a DHCP HyperProx guest whose address cannot be read: checking and applying refuse, nothing is written', async () => {
+  const h = harness(); dhcp150(h)
+  const ctx = { adminIp: ADMIN }
+  const e = await refusal(h.area.preview(actor(), { ops: [drop443FromAdmin] }, ctx))
+  assert.equal(e.code, 'cluster_unreadable'); assert.equal(e.status, 503)
+  assert.match(e.message, /could not tell which guest it runs in/); assert.match(e.message, /150/)
+  assert.equal(h.c.writes.length, 0)
+  // The pages still open (they never needed HyperProx's guest).
+  assert.equal((await h.area.overview()).guests.length, 3)
+})
+
+test('a DHCP HyperProx guest is found by the address it really has, or by its MAC, and its firewall is checked', async () => {
+  const ctx = { adminIp: ADMIN }
+  const byLive = harness(); dhcp150(byLive); byLive.c.st.live[150] = [SELF]
+  const p = await byLive.area.preview(actor(), { ops: [drop443FromAdmin] }, ctx)
+  assert.deepEqual(p.check.soft.map(f => f.id), ['hyperprox-guest-web'])
+  assert.equal((await refusal(byLive.area.apply(actor(), { previewId: p.previewId }, ctx))).code, 'needs_override')
+  assert.equal(byLive.c.writes.length, 0)
+  const byMac = harness(fakeCluster(), { identity: { macs: ['bc:24:11:00:01:50'], hostname: null } }); dhcp150(byMac)
+  const q = await byMac.area.preview(actor(), { ops: [drop443FromAdmin] }, ctx)
+  assert.deepEqual(q.check.soft.map(f => f.id), ['hyperprox-guest-web'])
+  // A guest that is not running cannot be HyperProx, so it does not stand in the way.
+  const stopped = harness(); dhcp150(stopped); stopped.c.meta.find(g => g.vmid === 150)!.status = 'stopped'
+  for (const g of stopped.c.meta) if (g.vmid !== 150) g.status = g.status ?? 'running'
+  stopped.c.meta.find(g => g.vmid === 102)!.status = 'stopped'
+  assert.ok((await stopped.area.preview(actor(), { ops: [dropOn('9999')] }, ctx)).previewId)
+})
+
+test('a guest list that times out: checking and applying refuse in strict mode, nothing is written', async () => {
+  const h = harness()
+  const p = await h.area.preview(actor(), { ops: [dropOn('9999')] })
+  h.c.st.failGuests = true
+  const e = await refusal(h.area.preview(actor(), { ops: [dropOn('9999')] }))
+  assert.equal(e.code, 'cluster_unreadable'); assert.match(e.message, /list of guests/)
+  assert.equal((await refusal(h.area.apply(actor(), { previewId: p.previewId }))).code, 'cluster_unreadable')
+  assert.equal(h.c.writes.length, 0); assert.equal(h.execs.length, 0)
+})
+
+test('behind a reverse proxy, a rule that drops the proxy on the port HyperProx listens on is refused', async () => {
+  const h = harness()
+  const PROXY = '10.20.0.70'
+  h.c.guests[150].rules = [{ type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '3000', enable: 1 }, { type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '443', enable: 1 }]
+  const ctx = { adminIp: ADMIN, webPort: 443, proxyIp: PROXY, listenPort: 3000 }
+  const op = { op: 'rule.add', level: G150, rule: { type: 'in', action: 'DROP', proto: 'tcp', dport: '3000', source: PROXY } }
+  const p = await h.area.preview(actor(), { ops: [op] }, ctx)
+  assert.deepEqual(p.check.soft.map(f => f.id), ['hyperprox-guest-proxy'])
+  assert.match(p.check.soft[0].words, /10\.20\.0\.70.*port 3000/)
+  const e = await refusal(h.area.apply(actor(), { previewId: p.previewId }, ctx))
+  assert.equal(e.code, 'needs_override'); assert.equal(h.c.writes.length, 0)
+  // Without the proxy hop the same rule touches nothing the check knows about.
+  assert.equal((await h.area.preview(actor(), { ops: [op] }, { adminIp: ADMIN })).check.soft.length, 0)
+})
+
+test('ctxOf: a forwarded request names the hop and the real listen port; a direct one does not', async () => {
+  const { ctxOf } = await import('../src/routes/firewall')
+  const req = (o: any) => ({ headers: {}, ip: o.ip, socket: { remoteAddress: o.peer, localPort: o.port }, ...o.extra }) as any
+  assert.deepEqual(ctxOf(req({ ip: ADMIN, peer: ADMIN, port: 3000 })), { adminIp: ADMIN, webPort: 443 })
+  assert.deepEqual(ctxOf(req({ ip: ADMIN, peer: '::ffff:10.20.0.70', port: 3000 })), { adminIp: ADMIN, webPort: 443, proxyIp: '10.20.0.70', listenPort: 3000 })
+  assert.deepEqual(ctxOf(req({ ip: '10.20.0.70', peer: '10.20.0.70', port: 3000, extra: { headers: { 'x-forwarded-for': ADMIN, 'x-forwarded-proto': 'https' } } })), { adminIp: '10.20.0.70', webPort: 443, proxyIp: '10.20.0.70', listenPort: 3000 })
+})

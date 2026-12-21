@@ -570,6 +570,47 @@ test('a write that lands and then errors is kept as pending; Undo puts back what
   assert.deepEqual(sorted(z.zone()), sorted(seed))
 })
 
+test('a partly landed write, then an Undo that stops part way: the next Undo finishes it instead of refusing for ever', async () => {
+  const seed: ZoneRecord[] = [A, ...OTHER_MX, { type: 'TXT', name: '@', data: 'v=spf1 a ~all', ttl: 600 }]
+  let applyFails = true, undoFails = false
+  const z = fakeGoDaddy(seed, {
+    failAfterPut: t => { if (t === 'TXT' && applyFails) { applyFails = false; return true } return false },
+    failPut: t => { if (t === 'TXT' && undoFails) { undoFails = false; return true } return false },
+  })
+  const store = new MemoryWizardStore()
+  await assert.rejects(run({ router: z.router, store }, DOMAIN, input(), { replaceMx: true, by: 'a' }), (e: any) => e.failed === 'TXT @' && e.partly === true)
+  const snap0 = (await store.get('dns-gworkspace:example.com'))!.data
+  assert.equal(snap0.sets.find((x: any) => x.type === 'TXT').pending.keys.length, 2, 'the merged SPF and the verification code were both new')
+  // Only part of it landed: the provider kept the merged SPF but not the verification record.
+  z.edit(rs => rs.filter(r => !(r.type === 'TXT' && r.data === VERIFY)))
+  undoFails = true
+  await assert.rejects(undoSetup({ router: z.router, store }, DOMAIN), (e: any) => e instanceof GwsPartial && e.failed === 'TXT @')
+  const snap1 = (await store.get('dns-gworkspace:example.com'))!.data
+  const txt = snap1.sets.find((x: any) => x.type === 'TXT')
+  assert.ok(txt.pending || (txt.exempt ?? []).length, 'the saved set still knows which new values never landed')
+  const out = await undoSetup({ router: z.router, store }, DOMAIN)
+  assert.deepEqual(out.restored, ['TXT @'])
+  assert.deepEqual(sorted(z.zone()), sorted(seed))
+  assert.equal(await store.get('dns-gworkspace:example.com'), null)
+})
+
+test('an Undo whose write lands part way and errors is finished by the next Undo, not refused as someone else\'s edit', async () => {
+  const seed: ZoneRecord[] = [A, ...OTHER_MX, { type: 'TXT', name: '@', data: 'v=spf1 a ~all', ttl: 600 }]
+  const z = fakeGoDaddy(seed)
+  const store = new MemoryWizardStore()
+  await run({ router: z.router, store }, DOMAIN, input(), { replaceMx: true, by: 'a' })
+  // The undo's TXT write lands only part way (the verification record goes, the old SPF is not back yet) and then errors.
+  const real = z.gd.replaceRecords
+  z.gd.replaceRecords = async (_d: string, t: string) => {
+    if (t === 'TXT') { z.edit(rs => rs.filter(r => !(r.type === 'TXT' && r.data === VERIFY))); throw new Error('GoDaddy PUT TXT @ timed out') }
+    throw new Error('not reached')
+  }
+  await assert.rejects(undoSetup({ router: z.router, store }, DOMAIN), (e: any) => e instanceof GwsPartial && e.failed === 'TXT @')
+  z.gd.replaceRecords = real
+  await undoSetup({ router: z.router, store }, DOMAIN)
+  assert.deepEqual(sorted(z.zone()), sorted(seed))
+})
+
 test('a pending set whose write never landed (the run could not even read it back) is skipped by Undo, not a conflict', async () => {
   let down = false
   const seed: ZoneRecord[] = [A, { type: 'TXT', name: '@', data: 'v=spf1 a ~all', ttl: 600 }]

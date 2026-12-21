@@ -20,12 +20,24 @@ function fail(reply: FastifyReply, e: any) {
   return sendFailure(reply.request, reply, e, 'Reading or changing the firewall did not work. The details are in the log.', { adminDetail: true })
 }
 const body = (req: { body?: unknown }): Record<string, any> => (req.body && typeof req.body === 'object' ? req.body as Record<string, any> : {})
-/** Who is asking and what they asked for: the browser's address, and the port of the page they are on. */
-function ctxOf(req: FastifyRequest) {
+/**
+ * Who is asking and what they asked for: the browser's address, and the port of the page they are on. When the request came
+ * through a proxy hop (the connection's own address is not the browser's), that hop's address and the port this server really
+ * listens on as well: those are the packets HyperProx's guest firewall sees, so the lock-out check tests them too.
+ */
+export function ctxOf(req: FastifyRequest) {
   const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
   const m = /:(\d{1,5})$/.exec(host)
   const proto = String(req.headers['x-forwarded-proto'] ?? '')
-  return { adminIp: req.ip ?? null, webPort: m ? Number(m[1]) : proto === 'http' ? 80 : 443 }
+  const webPort = m ? Number(m[1]) : proto === 'http' ? 80 : 443
+  const peer = String(req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '') || null
+  const listen = Number(req.socket?.localPort)
+  const viaHop = !!peer && peer !== req.ip
+  const forwarded = req.headers['x-forwarded-for'] !== undefined || req.headers['x-forwarded-host'] !== undefined
+  // A hop that is itself the browser's address as Fastify sees it (a proxy it does not trust) is still a hop when it forwarded the
+  // request: the page's port is then the proxy's, not this server's.
+  const proxyIp = viaHop ? peer : forwarded ? peer : null
+  return { adminIp: req.ip ?? null, webPort, ...(proxyIp && Number.isInteger(listen) && listen > 0 ? { proxyIp, listenPort: listen } : {}) }
 }
 
 export const firewallRoutes: FastifyPluginAsync = async (fastify) => {

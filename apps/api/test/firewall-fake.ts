@@ -19,14 +19,16 @@ export function fakeCluster(o: { ceph?: boolean } = {}) {
   const cluster = { ...ffile({ options: { enable: 1 } }), groups: {} as Record<string, { comment?: string; rules: any[] }> }
   const hosts: Record<string, FFile> = { alpha: ffile(), bravo: ffile(), charlie: ffile() }
   const guests: Record<number, FFile> = { 101: ffile({ options: { enable: 1 } }), 102: ffile(), 150: ffile({ options: { enable: 1, policy_in: 'DROP' }, rules: [{ type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '443', enable: 1 }] }) }
-  const meta = [
+  const meta: Array<{ vmid: number; node: string; type: string; name: string; config: Record<string, any>; status?: string }> = [
     { vmid: 101, node: 'alpha', type: 'lxc', name: 'web', config: { net0: 'name=eth0,bridge=vmbr0,ip=10.20.0.101/24,firewall=1' } },
     { vmid: 102, node: 'bravo', type: 'qemu', name: 'db', config: { net0: 'virtio=AA:BB:CC:00:00:02,bridge=vmbr0' } },
     { vmid: 150, node: 'alpha', type: 'lxc', name: 'hyperprox', config: { net0: `name=eth0,bridge=vmbr0,ip=${SELF}/24,firewall=1` } },
   ]
   const calls: string[] = []
   const writes: string[] = []
-  const st = { failStatus: false, emptyStatus: false, noIp: null as string | null, failNet: null as string | null, hideNet: false, versionGate: null as null | Promise<void>, hook: null as null | ((method: string, path: string) => void), undigested: [] as string[], failWrite: null as null | ((n: number, m: string, p: string, b?: string) => boolean), failAll: false, failVersion: false, nWrites: 0 }
+  const st = { failStatus: false, emptyStatus: false, noIp: null as string | null, failNet: null as string | null, hideNet: false, versionGate: null as null | Promise<void>, hook: null as null | ((method: string, path: string) => void), undigested: [] as string[], failWrite: null as null | ((n: number, m: string, p: string, b?: string) => boolean), failAll: false, failVersion: false, nWrites: 0, failGuests: false,
+    /** The addresses a running guest really has (LXC interfaces, a VM's guest agent); a guest not listed has none to tell. */
+    live: {} as Record<number, string[]> }
   const fileAt = (base: string): FFile | null => {
     if (base === '/cluster/firewall') return cluster
     let m: RegExpExecArray | null
@@ -80,7 +82,9 @@ export function fakeCluster(o: { ceph?: boolean } = {}) {
       if ((m = /^\/nodes\/([^/]+)\/network$/.exec(path))) { if (st.failNet === m[1]) throw new Error('no answer within 8s'); const i = ['alpha', 'bravo', 'charlie'].indexOf(m[1]); const a = st.hideNet ? '192.0.2.1' : `10.20.0.1${i + 1}`; return [{ iface: 'vmbr0', address: a, netmask: '255.255.255.0', cidr: `${a}/24` }] as any }
       if (path === '/cluster/ceph/status') { if (!o.ceph) throw new Error('HTTP 500 no ceph'); return {} as any }
       if (path === '/cluster/firewall/macros') return [{ macro: 'SSH', descr: 'Secure shell' }, { macro: 'HTTPS', descr: 'Secure web' }] as any
-      if (path === '/cluster/resources?type=vm') return meta.map(g => ({ type: g.type, vmid: g.vmid, node: g.node, name: g.name, template: 0 })) as any
+      if (path === '/cluster/resources?type=vm') { if (st.failGuests) throw new Error('no answer within 30s'); return meta.map(g => ({ type: g.type, vmid: g.vmid, node: g.node, name: g.name, template: 0, ...(g.status ? { status: g.status } : {}) })) as any }
+      if ((m = /^\/nodes\/[^/]+\/lxc\/(\d+)\/interfaces$/.exec(path))) { const a = st.live[Number(m[1])]; if (!a) throw new Error('HTTP 500 container not running'); return [{ name: 'lo', inet: '127.0.0.1/8' }, ...a.map((x, i) => ({ name: `eth${i}`, inet: `${x}/24` }))] as any }
+      if ((m = /^\/nodes\/[^/]+\/qemu\/(\d+)\/agent\/network-get-interfaces$/.exec(path))) { const a = st.live[Number(m[1])]; if (!a) throw new Error('HTTP 500 QEMU guest agent is not running'); return { result: a.map((x, i) => ({ name: `ens${i}`, 'ip-addresses': [{ 'ip-address-type': 'ipv4', 'ip-address': x, prefix: 24 }] })) } as any }
       if ((m = /^\/nodes\/[^/]+\/(?:lxc|qemu)\/(\d+)\/config$/.exec(path))) return { ...meta.find(g => g.vmid === Number(m![1]))!.config } as any
       // security groups: GET/POST /cluster/firewall/groups, GET/POST /groups/G (its rules), PUT/DELETE /groups/G/<pos>, DELETE /groups/G
       if (path === '/cluster/firewall/groups') {
@@ -130,7 +134,7 @@ export function fakeCluster(o: { ceph?: boolean } = {}) {
   }
   const norm = (f: any) => { for (const s of Object.values<any>(f.ipset ?? {})) s.entries.sort((a: any, b: any) => (a.cidr < b.cidr ? -1 : 1)); f.aliases?.sort((a: any, b: any) => (a.name < b.name ? -1 : 1)); return f }
   const snapshot = () => { const x = JSON.parse(JSON.stringify({ cluster, hosts, guests })); norm(x.cluster); Object.values(x.hosts).forEach(norm); Object.values(x.guests).forEach(norm); return x }
-  return { pve, cluster, hosts, guests, calls, writes, st, snapshot, writesSince: (n: number) => writes.slice(n) }
+  return { pve, cluster, hosts, guests, meta, calls, writes, st, snapshot, writesSince: (n: number) => writes.slice(n) }
 }
 
 export function memoryStore(): FwStore & { raw: () => { pending: PendingRec | null; last: OutcomeView | null } } {
@@ -138,7 +142,7 @@ export function memoryStore(): FwStore & { raw: () => { pending: PendingRec | nu
   return { load: () => JSON.parse(v), save: x => { v = JSON.stringify(x) }, raw: () => JSON.parse(v) }
 }
 
-export function harness(c = fakeCluster(), o: { store?: ReturnType<typeof memoryStore>; clock?: { t: number }; exec?: 'ok' | 'none' | 'fail-disarm' | 'fail-arm' | 'fail-applied'; revertSeconds?: number; ceph?: boolean } = {}) {
+export function harness(c = fakeCluster(), o: { store?: ReturnType<typeof memoryStore>; clock?: { t: number }; exec?: 'ok' | 'none' | 'fail-disarm' | 'fail-arm' | 'fail-applied'; revertSeconds?: number; ceph?: boolean; identity?: { macs: string[]; hostname: string | null } } = {}) {
   const clock = o.clock ?? { t: 1_800_000_000_000 }
   const timers: Array<{ id: number; at: number; fn: () => void; live: boolean }> = []
   let tid = 0, idn = 0
@@ -161,6 +165,7 @@ export function harness(c = fakeCluster(), o: { store?: ReturnType<typeof memory
     },
     alert: async e => { alerts.push(e) },
     selfAddress: async () => ({ address: SELF, how: 'test' }),
+    selfIdentity: () => o.identity ?? { macs: [], hostname: null },
     now: () => clock.t,
     setTimer: (fn, ms) => { const t = { id: ++tid, at: clock.t + ms, fn, live: true }; timers.push(t); return t.id },
     clearTimer: h => { const t = timers.find(x => x.id === h); if (t) t.live = false },

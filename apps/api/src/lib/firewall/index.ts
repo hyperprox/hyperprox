@@ -6,6 +6,7 @@
 
 import dgram from 'node:dgram'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { pveFromEnv } from '../pve-env'
 import { auditCredentialUse } from '../audit'
@@ -70,6 +71,7 @@ function build(id: string): FirewallArea {
       return r ? { code: r.code, output: r.output } : null
     }),
     selfAddress: node => inCluster(id, () => selfAddress(id, node)),
+    selfIdentity: () => ({ macs: Object.values(os.networkInterfaces()).flat().filter(i => i && !i.internal).map(i => i!.mac), hostname: os.hostname() || null }),
     store: fileStore(id),
   }
   return new FirewallArea(deps)

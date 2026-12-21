@@ -355,6 +355,12 @@ export interface SnapshotSet {
    * without counting the new values as missing. Cleared once the write is confirmed.
    */
   pending?: { keys: string[]; was: SnapshotSet | null }
+  /**
+   * Values of `added` that Undo may find absent without calling it a conflict: the new values of a pending write that
+   * only partly landed, or of a set whose undo write stopped part way. Saved with the snapshot when an Undo stops, so
+   * pressing Undo again finishes it instead of refusing for ever.
+   */
+  exempt?: string[]
 }
 
 export interface GwsSnapshot {
@@ -545,21 +551,22 @@ export async function undoSetup(deps: GwsDeps, domain: string) {
       const cur = (await deps.router.getRecordsByName(d, s0.type, s0.name)) ?? []
       const have = new Set(cur.map(r => k(s0.type, r)))
       let s = s0
-      let exempt = new Set<string>()
       if (s0.pending) {
         // A write that was under way: none of its new values there means it never landed, so undo the set as it was
-        // before it (or skip it, if this run was the first to touch it). Otherwise undo what is really there.
+        // before it (or skip it, if this run was the first to touch it). Otherwise undo what is really there, with the
+        // write's new values exempt from the conflict check. Either way the set is resolved here once, and what is
+        // saved if this Undo stops is the resolved set (with its exemption), never a copy that has lost both.
         const { keys, was } = s0.pending
         if (keys.length && !keys.some(x => have.has(x))) {
           if (!was) continue
           s = was
         } else {
-          s = { type: s0.type, name: s0.name, added: s0.added, removed: s0.removed }
-          exempt = new Set(keys)
+          s = { type: s0.type, name: s0.name, added: s0.added, removed: s0.removed, exempt: [...new Set([...(s0.exempt ?? []), ...keys])] }
         }
       }
       sets.push(s)
       now.set(s, cur)
+      const exempt = new Set(s.exempt ?? [])
       const missing = s.added.map(a => k(s.type, a)).filter(x => !have.has(x) && !exempt.has(x))
       if (missing.length) conflicts.push({ set: setName(s), missing })
     }
@@ -581,6 +588,10 @@ export async function undoSetup(deps: GwsDeps, domain: string) {
         else if (!sameSet(provider, s.type, next, cur)) await deps.router.replaceRecords(d, s.type, s.name, next)
       } catch (e: any) {
         // What is done is done: the snapshot keeps only the sets still to undo, so pressing Undo again finishes it.
+        // A set whose write may have changed part of it (read back, it is no longer what it was) has all of its added
+        // values exempt next time: setup's own values going missing is then this Undo's doing, not someone else's.
+        const after = await deps.router.getRecordsByName(d, s.type, s.name).then(x => x ?? [], () => null)
+        if (after === null || !sameSet(provider, s.type, after, cur)) left[0] = { ...s, exempt: [...new Set([...(s.exempt ?? []), ...s.added.map(a => k(s.type, a))])] }
         await store.put({ id: ROW(d), kind: 'setting', owner: snap.by, data: { ...snap, sets: left }, expiresAt: null })
         throw new GwsPartial(`Undo stopped at ${setName(s)}: ${String(e?.message ?? e).slice(0, 200)}.` + (restored.length ? ` Already put back: ${restored.join(', ')}.` : ' Nothing was changed.') + ' Press Undo again to finish.',
           restored, setName(s), left.slice(1).map(setName))
