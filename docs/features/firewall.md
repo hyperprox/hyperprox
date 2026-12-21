@@ -22,15 +22,18 @@ A wrong rule can cut HyperProx off from the cluster, or cut the nodes off from e
 2. **Check for lock-out.** HyperProx works out, for each way in that matters, whether it is open now and after your change: HyperProx to every node's web page and SSH, your own browser to the nodes, the nodes to each other (the cluster link), Ceph between nodes, Tailscale where a node has it, and HyperProx's own web page when you edit its guest.
    - A problem that **cannot be overridden** (HyperProx to a node's web page, or the cluster link between nodes) is red and has no box. A cut cluster link makes the nodes fence themselves within a minute, before any undo could run. Change the rules until it goes away.
    - A **warning** needs its own "I understand, apply anyway" box.
+   - The check is made node pair by node pair, so cutting one pair is a problem even when the others are fine. On a problem that cannot be overridden, going from "unsure" to "blocked" counts too. If HyperProx cannot read the list of nodes, or a node's address or network, it refuses to check or apply and says which node.
    - Turning the **datacenter firewall on** also asks you to type `turn on the firewall`, because it starts filtering on every node at once.
 3. **Apply.** You confirm on the page. HyperProx reads the firewall again, refuses if it changed since you checked, and runs the check once more before it writes anything. Only one change can be waiting at a time.
 4. **Keep or undo.** A banner at the top counts down from 3 minutes: **Keep these changes** or **Undo now**. If nobody presses Keep, the change is undone on its own. The countdown runs on the server, so it is the same after a reload or in another browser, and it still runs if you close the page. HyperProx also arms a second undo on the node itself, which puts the old file back even if HyperProx stops; the banner says whether that one is armed. Keep first proves HyperProx can still reach Proxmox.
+
+If the undo on the node cannot be set up, the change is refused. Ticking **apply without the undo on the node** goes ahead anyway; it is written to the audit log and named in the confirmation. Every write carries Proxmox's own digest, so Proxmox refuses it if someone else changed the file first. Before the undo puts the old rules back it checks that the file is still the one HyperProx wrote. If somebody changed it since, HyperProx does **not** undo (that would erase their edit): the banner says so, an alert is sent, and an admin presses **I have looked** to close it.
 
 If a change fails halfway, everything is put back at once.
 
 ## Who can do what
 
-Reading needs the operator role. Staging, checking, applying, Keep and Undo are admin only, are confirmed on the page, are never accepted from an API token, and are written to the audit log whether they worked, were refused, were kept or were undone. A viewer or operator sees the page read-only with one line saying who can change it.
+Reading, including what is waiting to be kept, needs the operator role. Staging, checking, applying, Keep and Undo are admin only, are confirmed on the page, are never accepted from an API token, and are written to the audit log whether they worked, were refused, were kept or were undone. A viewer or operator sees the page read-only with one line saying who can change it.
 
 ## Proxmox privileges
 
