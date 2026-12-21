@@ -2,7 +2,7 @@
 
 The goal is that HyperProx is the only interface anyone needs for a Proxmox VE 9 cluster. This page compares the Proxmox VE web interface, area by area, with what HyperProx does today. Every area HyperProx adds follows the same rules: it goes through the vault and the role checks, every change asks for a confirmation that names what it will change and is written to the audit log, every problem it shows has a button that fixes it, nothing is a dead end, and it works at phone width.
 
-**Where it stands (36 areas):** 15 covered, 12 partial, 9 missing. Backups and restores was the first missing area and is now covered.
+**Where it stands (36 areas):** 17 covered, 12 partial, 7 missing. Backups and restores and the Firewall were the first missing areas and are now covered.
 
 - **Covered:** you can do what the Proxmox page does without leaving HyperProx.
 - **Partial:** part of it is here, or HyperProx has its own version of the same job; the gap is named.
@@ -11,7 +11,7 @@ The goal is that HyperProx is the only interface anyone needs for a Proxmox VE 9
 ## Build order
 
 1. **Backups and restores.** Done: jobs, every backup on every storage, back up now, restore, the guests no job covers, stale numbers.
-2. **Firewall.** Cluster, node and guest levels: options, rules, aliases, IP sets, security groups. It needs a safe way to apply a rule (a lock-out check and an automatic undo, because a wrong rule can cut HyperProx off from the cluster).
+2. **Firewall.** Done: cluster, node and guest levels with options, rules, aliases, IP sets and security groups, a lock-out check before every change and an automatic undo after it.
 3. **SDN.** Zones, VNets, subnets, IPAM and applying a pending change, with a preview of what the apply touches.
 4. **Ceph.** Monitors, managers, OSDs, pools, CephFS and configuration, with the cluster's health checked before and after every step.
 5. After those four, in this order: storage definitions, then replication, node system, network and disks, then permissions, then ACME and notifications, then cluster create and join, then the small leftovers (options, metric servers, resource mappings, cloud-init editor).
@@ -26,7 +26,7 @@ The number in the last column of the table is that order.
 | Datacenter | Task log | Tasks on Infrastructure and each cluster; a tracked run for every long job HyperProx starts | covered |  |
 | Datacenter | Backup jobs | Backups: list, make, change, turn on or off, run now, delete; stale numbers and the guests no job covers, each with a fix | covered | 1 (done) |
 | Datacenter | High availability (resources, rules, status, maintenance) | High availability page with previews and plain-words consequences | covered |  |
-| Datacenter | Firewall (cluster options, rules, aliases, IP sets, security groups) | Nothing for Proxmox's own firewall (the router plug-in is separate) | missing | 2 |
+| Datacenter | Firewall (cluster options, rules, aliases, IP sets, security groups) | Firewall page: options, rules, aliases, IP sets, security groups, a lock-out check and a 3-minute automatic undo | covered | 2 (done) |
 | Datacenter | SDN (zones, VNets, subnets, IPAM, DNS, applying changes) | Nothing | missing | 3 |
 | Datacenter | Ceph (status, monitors, OSDs, pools, CephFS, config, logs) | Read-only status, OSDs with latency, pools on Storage | partial | 4 |
 | Datacenter | Storage definitions (add, edit, remove) | Every storage and its usage is listed; templates and ISOs can be managed; no add, edit or remove | partial | 5 |
@@ -52,7 +52,7 @@ The number in the last column of the table is that order.
 | Guest | Snapshots | List, make, roll back, delete | covered |  |
 | Guest | Backup tab and restore | Per-guest Back up now, and restore to the same or a new number onto a chosen storage | covered | 1 (done) |
 | Guest | Cloud-init editor on an existing VM | Cloud-init is set when a guest is made from the Catalogue | partial | 10 |
-| Guest | Guest firewall | Nothing | missing | 2 |
+| Guest | Guest firewall | Firewall page, guest level: options, rules, aliases, IP sets | covered | 2 (done) |
 | Guest | Guest permissions | Nothing (see Permissions) | missing | 7 |
 | Storage | Backups on a storage (size, date, verify state, notes, protected, remove) | Backups: every backup-capable storage including backup server datastores | covered | 1 (done) |
 | Storage | Single-file restore from a backup server snapshot | Browse and download files (beta) | covered | 1 (done) |

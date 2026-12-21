@@ -171,6 +171,7 @@ export default function ClusterPage() {
               style={{ background: current === t.id ? 'var(--accent-wash)' : 'transparent', fontWeight: current === t.id ? 600 : 400, color: current === t.id ? 'var(--hx-accent)' : 'var(--text)' }}>{t.label}</button>
           ))}
           {remote && <Link href={`/clusters/${c.id}/updates`} className="rounded-md px-2.5 py-1.5" style={{ color: 'var(--text)' }}>Updates</Link>}
+          {remote && <Link href={`/clusters/${c.id}/firewall`} className="rounded-md px-2.5 py-1.5" style={{ color: 'var(--text)' }}>Firewall</Link>}
           {remote && HOME_ONLY.map(l => (
             <span key={l} className="flex items-center justify-between gap-2 px-2.5 py-1.5" style={{ color: 'var(--text-dimmer)' }} title="This page works on the home cluster only for now.">
               {l}<span className="font-mono rounded border px-1" style={{ fontSize: 9.5, borderColor: 'var(--text-dimmer)' }}>HOME ONLY</span>

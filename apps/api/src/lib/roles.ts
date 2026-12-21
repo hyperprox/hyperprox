@@ -288,6 +288,11 @@ const PBS_BACKUPS_ADMIN_READ = /^\/api\/plugins\/pbs\/(instances\/[^/]+\/backups
 const BACKUPS_ADMIN_READ = /^\/api\/backups\/(files|runs(\/[^/]+)?|download\/[0-9a-f]+)$/
 const BACKUPS_OPERATOR_READ = /^\/api\/backups\/(overview|restore\/options|storages\/[^/]+\/contents)$/
 const BACKUPS_RECONFIRM = /^\/api\/backups\/(jobs(\/(?!preview$)[^/]+(\/(enable|disable|run))?)?|backup-now|contents\/(notes|protect|delete)|restore\/(new|over)|files\/download)$/
+// The firewall (routes/firewall.ts, lib/firewall): reading rules and what they say about guests is operator; what is waiting to be
+// kept or undone is operator too (it names who changed what). Checking a change is admin and not confirmed (it writes nothing); applying,
+// keeping and undoing are admin and re-confirmed.
+const FIREWALL_OPERATOR_READ = /^\/api\/firewall\/(overview|level|pending)$/
+const FIREWALL_RECONFIRM = /^\/api\/firewall\/(apply|pending\/[A-Za-z0-9]{1,64}\/(keep|undo))$/
 const PBS_BACKUPS_OPERATOR_READ = /^\/api\/plugins\/pbs\/(backup-status|instances\/[^/]+\/backups(\/restore\/options)?)$/
 // Nextcloud (routes/nextcloud.ts). The instance list and a reading are viewer (trimmed by the route below admin). The
 // guest list, the 2FA user list and a job's progress are admin, though reads (they name guests, users and paths). Every
@@ -600,6 +605,7 @@ export function requiredRole(method: string, path: string): Role | null {
   if ((m === 'GET' || m === 'HEAD') && PBS_BACKUPS_OPERATOR_READ.test(p)) return 'operator'
   if ((m === 'GET' || m === 'HEAD') && BACKUPS_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && BACKUPS_OPERATOR_READ.test(p)) return 'operator'
+  if ((m === 'GET' || m === 'HEAD') && FIREWALL_OPERATOR_READ.test(p)) return 'operator'
   if ((m === 'GET' || m === 'HEAD') && DNS_ADMIN_READ.test(p)) return 'admin'
   if ((m === 'GET' || m === 'HEAD') && K3S_ADMIN_READ.test(p)) return 'admin'
   if (HA.test(p)) return (m === 'GET' || m === 'HEAD') && HA_READ.test(p) ? 'viewer' : 'admin'
@@ -742,6 +748,7 @@ export function needsConfirm(method: string, path: string, opts: { tokenPluginSc
   if (PBS_MANAGE_RECONFIRM.test(p)) return true
   if ((m === 'POST' || m === 'PUT') && PBS_BACKUPS_RECONFIRM.test(p)) return true
   if (BACKUPS_RECONFIRM.test(p)) return true
+  if (m === 'POST' && FIREWALL_RECONFIRM.test(p)) return true
   if (NEXTCLOUD_RECONFIRM.test(p)) return true
   if (K3S_RECONFIRM.test(p)) return true
   if (HOMEPAGE_RECONFIRM.test(p)) return true
