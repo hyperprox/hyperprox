@@ -122,4 +122,3 @@ export class IdentityKit {
 
 let kit: IdentityKit | null = null
 export const identityKit = (): IdentityKit => kit ?? (kit = new IdentityKit())
-export function setIdentityKit(k: IdentityKit | null): void { kit = k }

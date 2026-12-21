@@ -83,13 +83,15 @@ cat "$NOTES_FILE"
 echo "--------------------------------------------------------------------------"
 if [ "$DRY" = 1 ]; then echo "(dry run: nothing changed)"; exit 0; fi
 
-# The one version for the whole product (lib/version.ts, next.config.js), and the two apps' own, kept in step.
-for f in package.json apps/api/package.json apps/frontend/package.json; do
+BUMPED=""
+# The one version for the whole product (lib/version.ts, next.config.js), and the apps' and packages' own, kept in step.
+for f in package.json apps/api/package.json apps/frontend/package.json packages/hardware/package.json packages/types/package.json; do
   [ -f "$f" ] || continue
+  BUMPED="$BUMPED $f"
   sed -i -E "0,/\"version\"([[:space:]]*):([[:space:]]*)\"[^\"]*\"/s//\"version\"\1:\2\"$VERSION\"/" "$f"
   grep -q "\"$VERSION\"" "$f" || die "Could not set the version in $f."
 done
-git add package.json apps/api/package.json apps/frontend/package.json
+git add $BUMPED
 git commit --quiet -m "Release $TAG"
 
 SIGN_ARG=(-a)

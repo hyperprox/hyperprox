@@ -110,7 +110,7 @@ export function localChip(l: LocalStatus | null): { text: string; action: 'start
 export function hostOfUrl(url: string): string { try { return new URL(url).host || url } catch { return url } }
 
 /** Is this address a public cloud AI service? Anything else (a gateway on the owner's network, a named box) counts as their own local server. */
-export function isCloudAddress(url: string): boolean {
+function isCloudAddress(url: string): boolean {
   let h: string
   try { h = new URL(url).hostname } catch { return false }
   return /(^|\.)(openai\.com|anthropic\.com|openrouter\.ai|groq\.com|together\.(ai|xyz)|mistral\.ai|googleapis\.com|deepseek\.com|x\.ai)$/.test(h)

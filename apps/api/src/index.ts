@@ -91,7 +91,7 @@ import { removedGuestsRoutes } from './routes/removed-guests'
 import { acceptedWarningsRoutes } from './routes/accepted-warnings'
 import { auditRoutes } from './routes/audit'
 import { catalogueRoutes } from './routes/catalogue'
-import { mediaFolderRoutes } from "./routes/media-folders"
+import { mediaFolderRoutes } from './routes/media-folders'
 import { startProbes as startAppChecks } from './lib/catalogue-standard/monitor'
 import { siteRoutes } from './routes/sites'
 import { siteUpdateRoutes } from './routes/site-updates'
@@ -317,7 +317,7 @@ async function main() {
   // Local plug-ins in the git-ignored apps/api/src/local-plugins (none: nothing is registered but an empty list).
   await registerLocalPlugins(server, loadLocalPlugins(undefined, PLUGINS.map(p => p.manifest.id)))
   await server.register(catalogueRoutes,      { prefix: '/api/catalogue' })
-  await server.register(mediaFolderRoutes(),   { prefix: "/api/catalogue" })
+  await server.register(mediaFolderRoutes(),   { prefix: '/api/catalogue' })
   await server.register(siteRoutes,           { prefix: '/api/sites' })
   await server.register(siteUpdateRoutes,    { prefix: '/api/sites' })
   // The optional weekly window for website updates (off per site until set): one pass a minute, never overlapping a pass.

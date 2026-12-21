@@ -44,11 +44,3 @@ export const dnf: PackageManager = {
 }
 
 export const PACKAGE_MANAGERS: Record<PackageManagerId, PackageManager> = { apt, dnf }
-
-/** A shell line that prints "CSX1 pm apt" or "CSX1 pm dnf" (or nothing) for the inspect step. */
-export const detectLine = 'if command -v apt-get >/dev/null 2>&1; then echo "CSX1 pm apt"; elif command -v dnf >/dev/null 2>&1; then echo "CSX1 pm dnf"; fi'
-
-export function parsePackageManager(out: string): PackageManagerId | null {
-  const m = /^CSX1 pm (apt|dnf)$/m.exec(out)
-  return m ? m[1] as PackageManagerId : null
-}

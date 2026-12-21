@@ -464,13 +464,6 @@ export async function registerAccount(api: VaultwardenApi, email: string, passwo
   }
 }
 
-/** Unwraps the user key from an identity response with the master key. */
-export function unwrapUserKey(token: IdentityToken, masterKey: Buffer): SymKey {
-  const stretched = stretchMasterKey(masterKey)
-  try { return symKeyFromBytes(decString2(token.key, stretched)) }
-  finally { stretched.enc.fill(0); stretched.mac.fill(0) }
-}
-
 /**
  * Creates organization "HyperProx" with its default collection "HyperProx".
  * The org key is RSA-wrapped (EncString 4) with the owner's public key; the org's

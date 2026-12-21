@@ -19,6 +19,11 @@ demo's. It makes no outbound connections: a guard in the process refuses every T
 DNS request to anything but loopback (`apps/api/src/demo/no-outbound.ts`). The frontend process gets the
 same guard.
 
+The demo's sign-in and password confirmation are stand-ins: any sign-in gets a fixed
+`hyperprox_token=demo-session` cookie and any password passes the confirmation, with nothing checked.
+The demo never loads the real gate (`apps/api/src/lib/gate.ts`), so a demo test says nothing about sign-in or
+confirmation in a real install; those are covered by the API's own tests.
+
 ## Run it locally
 
 ```bash

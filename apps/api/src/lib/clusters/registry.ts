@@ -54,7 +54,6 @@ export async function loadClusters(): Promise<void> {
   for (const r of list) if (validClusterId(r.id)) rows.set(r.id, r)
   loaded = true
 }
-export function clustersLoaded(): boolean { return loaded }
 
 const homeDefaults = (): ClusterRow => ({
   id: HOME_ID, name: HOME_DEFAULT_NAME, kind: 'home', address: '', port: 8006, note: '',
@@ -115,8 +114,6 @@ export function listClusters(): ClusterInfo[] {
   const remotes = [...rows.values()].filter(r => r.kind === 'remote').sort((a, b) => +a.createdAt - +b.createdAt)
   return [view(homeRow()), ...remotes.map(view)]
 }
-
-export function remoteCount(): number { return [...rows.values()].filter(r => r.kind === 'remote').length }
 
 export class ClusterRefusal extends Error {
   constructor(message: string, readonly code: 'invalid' | 'not-found' | 'conflict' | 'confirm' | 'locked' = 'invalid') { super(message) }

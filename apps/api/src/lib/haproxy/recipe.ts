@@ -43,8 +43,6 @@ export const DATAPLANE_SHA256 = {
 /** Where things are in the container, for the plug-in and the Proxy page. */
 export const HAPROXY_SOCKET = '/run/haproxy/admin.sock'
 export const HAPROXY_CONFIG = '/etc/haproxy/haproxy.cfg'
-export const DATAPLANE_URL = 'http://127.0.0.1:5555'
-export const DATAPLANE_USER = 'hyperprox'
 export const METRICS_PORT = 8405
 /** The frontend people's traffic arrives on; the Proxy page and "Load-balance this app" add their rules here. */
 export const PUBLIC_FRONTEND = 'http'

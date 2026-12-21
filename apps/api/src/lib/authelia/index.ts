@@ -180,7 +180,6 @@ export function productionAuthelia(): AutheliaService {
 
 let svc: AutheliaService | null = null
 export function autheliaService(): AutheliaService { return svc ?? (svc = productionAuthelia()) }
-export function setAutheliaService(s: AutheliaService | null): void { svc = s }
 
 /** "Connect as sign-in": an OIDC client for HyperProx in Authelia's configuration; the plain secret goes to the owner's route. */
 export function installAutheliaConnector(service: () => AutheliaService = autheliaService, settings: () => Promise<Record<string, string>> = () => settingsOf(PLUGIN_ID)): void {

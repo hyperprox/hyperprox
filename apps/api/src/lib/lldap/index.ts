@@ -72,7 +72,6 @@ export function productionLldap(): LldapService {
 
 let svc: LldapService | null = null
 export function lldapService(): LldapService { return svc ?? (svc = productionLldap()) }
-export function setLldapService(s: LldapService | null): void { svc = s }
 
 /** "Connect as sign-in": the HyperProx groups made, the directory's settings handed back; the owner's route applies them. */
 export function installLldapConnector(service: () => LldapService = lldapService, settings: () => Promise<Record<string, string>> = () => settingsOf(PLUGIN_ID)): void {

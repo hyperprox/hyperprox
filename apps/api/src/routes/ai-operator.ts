@@ -230,5 +230,3 @@ export function makeOperatorRoutes(deps: { service?: () => OperatorService | nul
     fastify.post('/ask/approve', (req, reply) => ask(req as any, reply, true))
   }
 }
-
-export const operatorRoutes: FastifyPluginAsync = makeOperatorRoutes()

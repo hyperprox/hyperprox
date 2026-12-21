@@ -112,7 +112,6 @@ export function staticAddress(net0: unknown): string | null {
 
 let svc: AptCacheService | null = null
 export function aptCacheService(): AptCacheService { return svc ?? (svc = productionAptCache()) }
-export function setAptCacheService(s: AptCacheService | null): void { svc = s }
 
 export function installAptCachePluginTransport(): void {
   setPluginTransport(PLUGIN_ID, async (method, path) => {

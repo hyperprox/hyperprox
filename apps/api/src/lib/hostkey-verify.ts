@@ -43,7 +43,7 @@ import { fingerprintOf, type TerminalCredential } from './ssh-broker'
 import { pinnedKey, pinSource, isConfirmedSource, recordVerified, evidenceWords, PinVerifyRefusal, getAnchor, saveAnchor, type Anchor, type AnchorSource, type PinEvidence, type PinSource } from './hostkey-pins'
 import { auditCredentialUse } from './audit'
 import { publish } from './notify'
-import { currentContext, requestContext } from './auth'
+import { currentContext } from './auth'
 import { auditBy } from './http/request-actor'
 
 const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/
@@ -812,12 +812,10 @@ function noEvidenceWords(anyTrusted: boolean, n: NodeInput): string {
 }
 
 // ---------------------------------------------------------------------------
-//  Learning a home key: verify soon after, in the background
+//  Home keys: verify one before a login is sent to that node
 // ---------------------------------------------------------------------------
 
 let homeRunner: ((by: string) => Promise<unknown>) | null = null
-let homeTimer: NodeJS.Timeout | null = null
-let homeRunning = false
 
 /** Set at start-up: what a background home pass runs (lib/setup-checklist.ts verifyHomeHostKeys). */
 export function setHomeVerifier(fn: typeof homeRunner): void { homeRunner = fn }
@@ -839,22 +837,3 @@ export function verifyHomeNow(): Promise<void> {
   return homeNow
 }
 
-/**
- * Called when HyperProx first learns a home node's key. Runs one home pass a little later (several new keys at
- * once make one pass). Never for a token's request: the next sign-in or the Setup checklist covers those. The pass
- * acts as the signed-in session it was learned in (vault writes need one) and is audited as HyperProx's own.
- */
-export function scheduleHomeVerify(delayMs = 20_000): boolean {
-  if (!homeRunner || String(currentContext()?.sid ?? '').startsWith('token:')) return false
-  if (homeTimer || homeRunning) return true
-  const ctx = currentContext()
-  homeTimer = setTimeout(() => {
-    homeTimer = null
-    homeRunning = true
-    const go = () => homeRunner!(`system: a new home node key was learned${ctx?.email ? ` (vault session of ${ctx.email})` : ''}`)
-    void Promise.resolve().then(() => (ctx ? requestContext.run(ctx, go) : go()))
-      .catch(() => undefined).finally(() => { homeRunning = false })
-  }, delayMs)
-  homeTimer.unref?.()
-  return true
-}

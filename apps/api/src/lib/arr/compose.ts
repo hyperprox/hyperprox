@@ -17,7 +17,7 @@
 // =============================================================================
 
 import { APPS, GLUETUN_IMAGE, PUID, PGID, has, type ArrAppId, type Selection } from './components'
-import { mountTarget, type Layout } from './storage'
+import type { Layout } from './storage'
 
 export const ARR_DIR = '/opt/arr'
 
@@ -91,7 +91,6 @@ export function composeFile(s: Selection, layout: Pick<Layout, 'downloads'>, vpn
   if (s.vpn && !has(s, 'qbittorrent')) throw new Error('The VPN only covers qBittorrent.')
   // One mount of /data for every app that touches files. With downloads on the container's own disk, /data is
   // the container's folder and only /data/media is the library's mount; Docker sees the same either way.
-  void mountTarget(layout)
   const mounts = ['/data:/data']
   const lines = ['# Written by HyperProx. Images are pinned; change a tag here to upgrade one app.', 'services:']
   if (s.vpn) lines.push(...gluetun(s, vpn!))

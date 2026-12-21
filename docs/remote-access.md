@@ -348,27 +348,13 @@ Then add it under **Settings → Credentials → Remote access → MikroTik Wire
 HyperProx never writes the router's firewall, addresses or routes. If no input rule lets UDP in on an
 interface's listen port, the page shows the exact command for you to review and run yourself, nothing more.
 
-### The Infrastructure VPN slot and tab
+### The Infrastructure VPN slot
 
 - **Server side**: `lib/guest-config/vpn.ts` (shared with the Infrastructure pages) defines the slot;
   `lib/remote/vpn-source.ts` fills it from this page's overview and is set with `setVpnStatusSource()` when
   the remote routes start. One status per guest, keyed `lxc/<vmid>` or `qemu/<vmid>`: the connected provider
   first, any other named in `detail`. While HyperProx is locked every guest is `unknown` with "HyperProx is
   locked" in `detail`.
-- **The VPN tab**: `components/remote-access/GuestVpnPanel.tsx` exports `GuestVpnPanel`:
-
-  | Prop | Type | |
-  |---|---|---|
-  | `type` | `'lxc' \| 'qemu'` | the guest's type |
-  | `vmid` | `number` | its id |
-  | `name` | `string?` | shown in headings |
-  | `admin` | `boolean?` | show install, settings and uninstall (default: from the session role) |
-  | `source` | `VpnStatusSource?` | default `lib/vpn.ts` (the `/v1` API above) |
-  | `onChanged` | `() => void?` | called when a job finishes, to refresh the host page's badges |
-
-  It shows each provider's state, overlay IP, name, version, last seen and key expiry, and for admins a
-  one-click install with its preview, settings with a preview in words, and uninstall, asking you to
-  confirm when the API wants it.
 
 ## Per-machine actions
 

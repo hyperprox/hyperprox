@@ -60,8 +60,6 @@ export function productionPbs(): PbsService {
 
 let service: PbsService | null = null
 export function pbsService(): PbsService { return service ?? (service = productionPbs()) }
-/** For tests. */
-export function setPbsService(s: PbsService | null): void { service = s }
 
 /** The cluster cross-check for one server, through each cluster's own pinned client. */
 export async function coverageOf(id: string): Promise<ClusterCoverage[]> {

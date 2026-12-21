@@ -153,5 +153,3 @@ export function makeHandbookRoutes(deps: { store: () => PlaybookStore | null; au
     })
   }
 }
-
-export const handbookRoutes = (store: () => PlaybookStore | null): FastifyPluginAsync => makeHandbookRoutes({ store })

@@ -72,7 +72,7 @@ export const proxmoxRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get<{ Params: { node: string } }>('/nodes/:node/tasks', async (req, r) =>
     wrap(r, () => getClient().getNodeTasks(req.params.node)))
 
-  fastify.get('/vms', async (_, r) => {
+  fastify.get('/vms', async () => {
     const vms = await getClient().getAllVMs()
     return { success: true, data: vms, meta: { total: vms.length } }
   })
@@ -95,10 +95,6 @@ export const proxmoxRoutes: FastifyPluginAsync = async (fastify) => {
     if (!['start', 'stop', 'reboot', 'shutdown'].includes(action)) return r.status(404).send({ success: false, error: `no such action: ${action}` })
     return wrap(r, () => getClient().vmAction(node, Number(vmid), type, action))
   })
-
-  // ==========================================================================
-  //  SUMMARY — single call, everything the dashboard needs
-  // ==========================================================================
 
   // ── CT/VM Creation ───────────────────────────────────────────────────────────
   fastify.get('/isos', async (_, r) =>
@@ -156,7 +152,9 @@ export const proxmoxRoutes: FastifyPluginAsync = async (fastify) => {
     return wrap(r, () => getClient().createVM(req.body.node, req.body.params))
   })
 
-
+  // ==========================================================================
+  //  SUMMARY — single call, everything the dashboard needs
+  // ==========================================================================
   fastify.get('/summary', async (req, r) => {
     try {
       // A remote cluster's summary is its Proxmox only: the GPU reader and the proxy are the home cluster's.

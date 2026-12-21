@@ -106,5 +106,3 @@ export function handbookStore(prisma: unknown): PlaybookStore {
 }
 
 export function currentOperatorService(): OperatorService | null { return shared }
-/** Tests, and a build with no database. */
-export function setOperatorService(s: OperatorService | null): void { shared = s }

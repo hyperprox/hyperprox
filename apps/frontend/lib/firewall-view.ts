@@ -151,7 +151,7 @@ export function optionFields(kind: LevelKind): OptionField[] {
 }
 export const POLICY_CHOICES: Array<[string, string]> = [['ACCEPT', 'Allow'], ['DROP', 'Block'], ['REJECT', 'Refuse']]
 export const LOG_CHOICES = ['nolog', 'emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug']
-export const policyWords = (p: string) => (p === 'ACCEPT' ? 'Allow' : p === 'DROP' ? 'Block' : p === 'REJECT' ? 'Refuse' : p)
+const policyWords = (p: string) => (p === 'ACCEPT' ? 'Allow' : p === 'DROP' ? 'Block' : p === 'REJECT' ? 'Refuse' : p)
 export function optionValueWords(f: OptionField, v: string | number | undefined): string {
   const x = v === undefined ? f.dflt : v
   if (f.kind === 'bool') return Number(x) ? 'On' : 'Off'
@@ -169,7 +169,7 @@ const MACROS: Record<string, string> = {
   SNMP: 'SNMP (UDP 161)', Syslog: 'Syslog (UDP 514)', Rsync: 'rsync (TCP 873)', OpenVPN: 'OpenVPN (UDP 1194)', Wireguard: 'WireGuard (UDP 51820)',
   NFS: 'NFS', DHCPfwd: 'DHCP forwarding', DHCPv6: 'DHCPv6',
 }
-export const macroWords = (m: string) => MACROS[m] ?? m
+const macroWords = (m: string) => MACROS[m] ?? m
 
 function addr(x: string | undefined, anywhere = 'anywhere'): string {
   const v = (x ?? '').trim()
@@ -305,7 +305,7 @@ export function ruleFromForm(f: RuleForm): Omit<Rule, 'pos' | 'words'> {
 
 // ── problems, the check, the countdown ───────────────────────────────────────
 
-export function normalizeProblem(p: Problem | ServerProblem): Problem {
+function normalizeProblem(p: Problem | ServerProblem): Problem {
   const f: any = p.fix
   if (!f || 'action' in f) return p as Problem
   if (f.kind === 'enable_cluster') return { code: p.code, words: p.words, fix: { action: 'enable_datacenter', label: 'Turn the firewall on' } }

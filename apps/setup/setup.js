@@ -1596,7 +1596,7 @@ const server = http.createServer(async (req, res) => {
         console.error('[scan] failed to harvest IPs:', e.message)
       }
 
-      console.log('[scan] probing hosts:', [...hosts])
+      console.log('[scan] probing hosts:', hosts.size)
       // A scan that ran out of time found nothing out: that is an error to show with a Retry, never "no services".
       const TIMED_OUT = Symbol('timeout')
       let timer

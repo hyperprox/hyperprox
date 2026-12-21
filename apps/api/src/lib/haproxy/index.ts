@@ -108,8 +108,6 @@ export function haproxyService(): HaproxyService {
   if (!service) service = productionHaproxy()
   return service
 }
-/** For tests. */
-export function setHaproxyService(s: HaproxyService | null): void { service = s }
 
 /**
  * Prometheus's HAProxy list: the instances whose metrics HyperProx can read, at their address: a Catalogue install (its

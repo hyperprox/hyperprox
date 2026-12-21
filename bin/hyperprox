@@ -11,7 +11,7 @@
 #                      create prints the token once on stdout (messages go to stderr)
 #   hyperprox setup-link
 #                      print the first-time setup link again (only until the owner account exists)
-#   hyperprox pve-exporter [status | --fresh]
+#   hyperprox pve-exporter [status | setup | --fresh]
 #                      give the PVE exporter its own read-only Proxmox token (PVEAuditor) and restart it;
 #                      needs HyperProx unlocked, since it is made with the admin token held in memory
 # Talks only to localhost; run it as root on the HyperProx machine.

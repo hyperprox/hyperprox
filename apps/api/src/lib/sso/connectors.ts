@@ -29,7 +29,6 @@ export interface SsoConnector {
 const connectors = new Map<string, SsoConnector>()
 export function registerSsoConnector(c: SsoConnector): void { connectors.set(c.app, c) }
 export function ssoConnector(app: string): SsoConnector | null { return connectors.get(app) ?? null }
-export function ssoConnectorApps(): string[] { return [...connectors.keys()] }
 
 /** Merge a connector's result into the saved settings. Turns on only the way in it prepared. */
 export function applyConnectorResult(cur: SsoConfig, r: ConnectorResult): SsoConfig {

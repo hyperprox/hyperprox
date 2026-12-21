@@ -39,8 +39,6 @@ export function productionQnap(): QnapService {
 }
 
 export function qnapService(): QnapService { return service ?? (service = productionQnap()) }
-/** For tests. */
-export function setQnapService(s: QnapService | null): void { service = s }
 
 /** What a viewer may see of a reading: no serial numbers, host name, addresses or MACs. */
 export function viewerReading(r: QnapReading): QnapReading {

@@ -39,9 +39,6 @@ export function indexerService(): IndexerService {
   return shared
 }
 
-/** Tests and the demo build set their own (or none). */
-export function setIndexerService(s: IndexerService | null): void { shared = s }
-
 /** Switch back on any indexer whose pause has run out. Returns the stop. */
 export function startIndexerTimer(svc: { resumeDue(): Promise<unknown> }, log?: (m: string) => void, everyMs = 15 * 60_000): () => void {
   const go = () => { if (isUnlocked()) svc.resumeDue().catch(e => log?.(`[arr-indexers] resume failed: ${e?.message ?? e}`)) }

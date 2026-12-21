@@ -16,7 +16,7 @@
 // =============================================================================
 
 import { useCallback, useEffect, useState } from 'react'
-import { apiJson, atLeast, type ApiResult } from '@/lib/api'
+import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { HudHeader, Icon, Panel, Pill, styles as vs } from '@/components/visual/kit'
@@ -220,10 +220,6 @@ function InstanceView({ i, onChanged }: { i: Instance; onChanged: () => Promise<
   const [forceWidgets, setForceWidgets] = useState(false)
   const sync = syncWords(i)
 
-  const secure = async (r: ApiResult, again: () => void): Promise<boolean> => {
-    return true
-  }
-
   const loadProblems = useCallback(async () => {
     const r = await apiJson<{ data: Problem[] }>(`${API}/instances/${i.id}/problems`)
     setProblems(r.ok ? r.body!.data : [{ id: 'unreachable', severity: 'bad', title: 'Could not check', detail: r.error ?? 'The check failed.', fix: { id: 'recheck', label: 'Check again' } }])
@@ -265,7 +261,6 @@ function InstanceView({ i, onChanged }: { i: Instance; onChanged: () => Promise<
 
   const saveWidgets = async (force = false): Promise<void> => {
     const r = await apiJson(`${API}/instances/${i.id}/widgets`, 'PUT', { entries: chosen, force })
-    if (!(await secure(r, () => void saveWidgets(force)))) return
     if (r.code === 'keys_remain') {
       setNote({ text: r.error ?? 'The keys could not be taken off the guest.', ok: false })
       setForceWidgets(true)
@@ -280,7 +275,6 @@ function InstanceView({ i, onChanged }: { i: Instance; onChanged: () => Promise<
     setLoading('keys')
     const r = await apiJson<{ data: { written: string[]; removed: string[]; missing: string[]; restarted: boolean } }>(`${API}/instances/${i.id}/secrets`, 'POST', {})
     setLoading(null)
-    if (!(await secure(r, () => void exportKeys()))) return
     if (r.ok) {
       const d = r.body!.data
       setNote({ ok: true, text: `${plural(d.written.length, 'key')} written to the guest's homepage.env${d.restarted ? ' and Homepage recreated' : ' (recreating Homepage failed; run docker compose up -d there)'}.${d.missing.length ? ` Not held by HyperProx: ${d.missing.join(', ')}.` : ''} Preview and apply to add the widgets.` })
@@ -292,7 +286,6 @@ function InstanceView({ i, onChanged }: { i: Instance; onChanged: () => Promise<
     setLoading('token')
     const r = await apiJson(`${API}/instances/${i.id}/proxmox-token`, make ? 'POST' : 'DELETE', make ? {} : undefined)
     setLoading(null)
-    if (!(await secure(r, () => void token(make)))) return
     setNote(r.ok ? { ok: true, text: make ? 'A read-only (PVEAuditor) Proxmox token was made for this dashboard and kept in the vault. Write the keys to the guest to use it.' : 'The Proxmox token was revoked.' } : { text: r.error ?? 'That did not work.', ok: false })
     if (r.ok) { await onChanged(); void loadPreview() }
   }
@@ -301,7 +294,6 @@ function InstanceView({ i, onChanged }: { i: Instance; onChanged: () => Promise<
     setLoading('env_not_wired')
     const r = await apiJson<{ data: { message: string } }>(`${API}/instances/${i.id}/wire-env`, 'POST', {})
     setLoading(null)
-    if (!(await secure(r, () => void wireEnv()))) return
     setNote(r.ok ? { text: r.body!.data.message, ok: true } : { text: r.error ?? 'The compose file was not changed.', ok: false })
     void loadProblems()
   }
@@ -310,7 +302,6 @@ function InstanceView({ i, onChanged }: { i: Instance; onChanged: () => Promise<
     setLoading('key_backups')
     const r = await apiJson<{ data: { message: string } }>(`${API}/instances/${i.id}/purge-key-backups`, 'POST', {})
     setLoading(null)
-    if (!(await secure(r, () => void purgeBackups()))) return
     setNote(r.ok ? { text: r.body!.data.message, ok: true } : { text: r.error ?? 'Nothing was deleted.', ok: false })
     void loadProblems()
   }

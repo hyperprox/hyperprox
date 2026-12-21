@@ -69,4 +69,3 @@ export function productionDeps(): SpaceDeps {
 
 let shared: SpaceService | null = null
 export function currentSpaceService(): SpaceService { return shared ??= new SpaceService(productionDeps()) }
-export function setSpaceService(s: SpaceService | null): void { shared = s }

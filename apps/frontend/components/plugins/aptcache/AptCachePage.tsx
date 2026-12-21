@@ -15,7 +15,7 @@
 // =============================================================================
 
 import { useCallback, useEffect, useState } from 'react'
-import { apiJson, atLeast, type ApiResult } from '@/lib/api'
+import { apiJson, atLeast } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { BusyNote, GhostButton, INPUT, LABEL, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { HudHeader, Icon, Panel, Pill, styles as vs } from '@/components/visual/kit'
@@ -154,14 +154,10 @@ function UpdatesPanel({ caches }: { caches: Instance[] }) {
   }, [])
   useEffect(() => { void load() }, [load, caches.length])
 
-  const secure = (res: ApiResult, again: () => void) => {
-    return true
-  }
   const save = async (body: Record<string, unknown>): Promise<void> => {
     setBusy('use'); setNote(null)
     const res = await apiJson<{ data: UseView }>(`${API}/use?cluster=home`, 'PUT', body)
     setBusy(null)
-    if (!secure(res, () => void save(body))) return
     if (res.ok) { setV(res.body!.data); setNote({ text: 'Saved. It takes effect on each guest the next time Updates runs there.', ok: true }) }
     else setNote({ text: res.error ?? 'Nothing was changed.', ok: false })
   }
@@ -169,7 +165,6 @@ function UpdatesPanel({ caches }: { caches: Instance[] }) {
     setBusy(kind); setNote(null)
     const res = await apiJson<{ data: { message: string; results: Array<{ name: string; outcome: string }> } }>(`${API}/guests/${kind}`, 'POST', {})
     setBusy(null)
-    if (!secure(res, () => void fleet(kind))) return
     if (res.ok) { setNote({ text: res.body!.data.message, ok: true, results: res.body!.data.results }); void load() }
     else setNote({ text: res.error ?? 'Nothing was changed.', ok: false })
   }
@@ -225,9 +220,6 @@ function InstanceView({ i, onChanged, onReading }: { i: Instance; onChanged: () 
   const [hours, setHours] = useState(24)
 
   const say = (text: string, ok: boolean) => setNote({ text, ok })
-  const secure = (res: ApiResult, again: () => void): boolean => {
-    return true
-  }
 
   const load = useCallback(async (fresh = false) => {
     const res = await apiJson<{ data: Reading }>(`${base}/reading?hours=${hours}${fresh ? '&fresh=1' : ''}`)
@@ -260,7 +252,6 @@ function InstanceView({ i, onChanged, onReading }: { i: Instance; onChanged: () 
     setBusy('guests_stuck'); setNote(null)
     const res = await apiJson<{ data: { message: string } }>(`${API}/guests/repair`, 'POST', {})
     setBusy(null)
-    if (!secure(res, () => void fleetRepair())) return
     say(res.ok ? res.body!.data.message : res.error ?? 'Nothing was changed.', res.ok)
     await loadProblems()
   }
@@ -269,7 +260,6 @@ function InstanceView({ i, onChanged, onReading }: { i: Instance; onChanged: () 
     setBusy('settings'); setNote(null)
     const res = await apiJson<{ data: { message: string } }>(`${base}/settings`, 'PUT', body)
     setBusy(null)
-    if (!secure(res, () => void save(body, done))) return
     if (res.ok) { say(done, true); await after() } else say(res.error ?? 'Nothing was changed.', false)
   }
 

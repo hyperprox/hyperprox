@@ -55,11 +55,6 @@ function drop(key: string) {
 onSessionEnd(sid => { if (sid === null) closeAllSftp(); else for (const [k, l] of [...live]) if (l.sid === sid) drop(k) })
 onLock(() => closeAllSftp())
 
-/** Close everything held for one person (they signed out, or the vault locked). */
-export function closeSftpFor(who: string): void {
-  for (const k of [...live.keys()]) if (k.startsWith(`${who}\u0000`)) drop(k)
-}
-
 /** Close every held connection: a saved login, host settings or a pinned host key changed, or the vault locked. */
 export function closeAllSftp(): void { for (const k of [...live.keys()]) drop(k) }
 

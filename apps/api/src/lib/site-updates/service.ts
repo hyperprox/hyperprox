@@ -12,8 +12,6 @@ import { engineOf, noteFor, parsePlan, readScript, type SitePlan, type UpdateMod
 import { DEFAULT_SETTINGS, dueNow, type SiteSettings } from './schedule'
 import { runSiteUpdate, sweepSnapshots, type RunDeps, type RunRecord } from './run'
 
-export const PLAN_FRESH_MS = 6 * 3_600_000
-
 export interface SiteUpdateStore {
   get<T>(key: string, siteId: string): Promise<T | null>
   put(key: string, siteId: string, value: unknown): Promise<void>
@@ -33,7 +31,6 @@ export interface ServiceDeps extends RunDeps {
 }
 
 const active = new Set<string>()
-export const isRunning = (siteId: string) => active.has(siteId)
 
 /** The updates card for one site: cached plan, settings, last run. Reads nothing from the container. */
 export async function cardOf(site: SiteRecord, d: Pick<ServiceDeps, 'store' | 'now'>) {

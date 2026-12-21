@@ -47,7 +47,6 @@ export function registerBusySource(name: string, source: BusySource): () => void
   sources.set(name, source)
   return () => { if (sources.get(name) === source) sources.delete(name) }
 }
-export const busySourceNames = (): string[] => [...sources.keys()]
 
 type Db = { $queryRawUnsafe: (q: string) => Promise<unknown> }
 
