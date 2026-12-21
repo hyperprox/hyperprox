@@ -698,3 +698,29 @@ test('re-review: the handoff quorum check reads corosync as it prints; manual re
   assert.match(selfNodeRebootScript('j', 's', 'node-b', { ceph: false, quorum: 'votes' }), /python3 - "\$target" votes/)
   assert.match(selfNodeRebootScript('j', 's', 'node-b', { ceph: false }), /python3 - "\$target" plain/)
 })
+
+test('Make safe keeps the record when the HA state could not be read (HA maintenance may still be on)', async () => {
+  const fake = cluster()
+  fake.rebootTakesMs = Infinity
+  const { runner, store } = setup(fake)
+  const job = await run(runner, fake); await settle(runner)
+  fake.nodes[1].offlineUntil = fake.t
+  fake.readFail.add('haStatus')
+  const r = await runner.makeSafe('admin@example.com')
+  assert.ok(r.left.some(l => /HA maintenance/.test(l) && /could not be read/.test(l)), JSON.stringify(r))
+  assert.ok((await store.getJob(job.id))!.plan.reboots!.leftOn, 'leftOn is kept')
+  assert.ok(fake.maintenance.has('node-b'))
+})
+
+test('Make safe keeps the record when Ceph could not be read (noout may still be on)', async () => {
+  const fake = cluster()
+  fake.rebootTakesMs = Infinity
+  const { runner, store } = setup(fake)
+  const job = await run(runner, fake); await settle(runner)
+  fake.nodes[1].offlineUntil = fake.t
+  fake.readFail.add('cephPresent')
+  const r = await runner.makeSafe('admin@example.com')
+  assert.ok(r.left.some(l => /Ceph/.test(l) && /could not be read/.test(l)), JSON.stringify(r))
+  assert.ok((await store.getJob(job.id))!.plan.reboots!.leftOn, 'leftOn is kept')
+  assert.equal(fake.noout, true)
+})
