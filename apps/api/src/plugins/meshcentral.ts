@@ -485,17 +485,19 @@ export const meshcentralProvider: AppUpdateProvider = {
 // --- The plug-in --------------------------------------------------------------------
 
 /**
- * The MeshCentral page. This plug-in keeps MeshCentral updated; it holds no MeshCentral login, so it cannot read
- * the device list and says what that would take instead of showing anything made up. The public URL is a setting,
- * not a secret.
+ * The MeshCentral page. The public URL is a setting, not a secret. With servers connected (routes/meshcentral.ts),
+ * the reading also carries their devices, each naming its server: the page reads its fleet itself, the assistant
+ * reads it from here.
  */
-export function buildMeshVisual(publicUrl: string | undefined): MeshVisual {
+export function buildMeshVisual(publicUrl: string | undefined, fleet?: { ok: boolean; servers: NonNullable<MeshVisual['servers']>; devices: NonNullable<MeshVisual['devices']> } | null): MeshVisual {
   const url = parseUrls(publicUrl)[0]
   return {
     kind: 'meshcentral',
-    connected: false,
+    connected: !!fleet?.ok,
     publicUrl: url ? url.origin : null,
     needs: [],
+    // The devices of every connected server, each naming its server, so the assistant can say which one a machine is on.
+    ...(fleet?.ok ? { servers: fleet.servers.map(x => ({ id: x.id, name: x.name, ok: x.ok })), devices: fleet.devices } : {}),
   }
 }
 
@@ -544,7 +546,7 @@ export const meshcentralPlugin: Plugin = {
   async detail(ctx: PluginContext): Promise<PluginDetail> {
     const url = ctx.option('public_url')
     return {
-      visual: buildMeshVisual(url),
+      visual: buildMeshVisual(url, await import('../routes/meshcentral').then(m => m.readMeshFleet()).catch(() => null)),
       stats: [
         { label: 'Public URL', value: url || 'from proxy hosts' },
         { label: 'Updates', value: 'on the Updates page' },

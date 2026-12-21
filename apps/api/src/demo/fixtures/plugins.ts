@@ -184,8 +184,40 @@ function routerDetail() {
   }
 }
 
+/** Two invented MeshCentral servers and their machines, each naming its server, as GET /devices answers. */
+const MESH_SERVERS = [
+  { id: 'default', name: 'Office mesh', origin: 'catalogue' as const, url: 'https://10.20.0.40' },
+  { id: 'm0a1b2c3d', name: 'Lab mesh', origin: 'external' as const, url: 'https://10.20.0.41' },
+]
+const MESH_GROUPS: Array<[server: number, id: string, name: string]> = [
+  [0, 'mesh//OfficeDesks0001', 'Front desk'], [0, 'mesh//OfficeServers01', 'Office servers'], [1, 'mesh//LabBench000001', 'Lab bench'],
+]
+const MESH_DEVICES: Array<[group: number, name: string, os: string, family: 'windows' | 'linux' | 'mac', online: boolean, desktop: 'yes' | 'no']> = [
+  [0, 'reception-pc', 'Windows 11 Pro', 'windows', true, 'yes'], [0, 'meeting-room', 'Windows 11 Pro', 'windows', false, 'yes'],
+  [0, 'design-mac', 'macOS 15', 'mac', true, 'yes'], [1, 'files', 'Debian 13', 'linux', true, 'no'],
+  [2, 'test-bench-1', 'Ubuntu 24.04', 'linux', true, 'yes'], [2, 'test-bench-2', 'Windows 10 Pro', 'windows', false, 'yes'],
+]
+export function meshFleet() {
+  const tag = (i: number) => ({ server: MESH_SERVERS[i].id, serverName: MESH_SERVERS[i].name })
+  const devices = MESH_DEVICES.map(([g, name, os, osFamily, online, desktop], i) => ({
+    id: `node//demo${String(i + 1).padStart(4, '0')}`, name, os, osFamily, online, lastSeen: online ? Date.now() : Date.now() - (i + 2) * HOUR,
+    group: MESH_GROUPS[g][2], desktop, terminal: true, files: true, openable: true,
+    privacy: { ask: false, notice: true, group: { ask: false, notice: true } }, ...tag(MESH_GROUPS[g][0]),
+  }))
+  const groups = MESH_GROUPS.map(([sv, id, name], g) => {
+    const mine = MESH_DEVICES.filter(x => x[0] === g)
+    return { id, name, total: mine.length, online: mine.filter(x => x[4]).length, ...tag(sv) }
+  })
+  const servers = MESH_SERVERS.map((sv, i) => {
+    const mine = devices.filter(x => x.server === sv.id)
+    return { id: sv.id, name: sv.name, origin: sv.origin, ok: true, devices: mine.length, online: mine.filter(x => x.online).length, groups: groups.filter(x => x.server === sv.id).length, ...(i === 0 ? { vmid: 105 } : {}) }
+  })
+  return { ok: true, at: Date.now(), servers, groups, devices }
+}
+
 function meshDetail() {
-  return { ok: true, visual: { kind: 'meshcentral', connected: true, publicUrl: `https://mesh.${DOMAIN}`, needs: [] },
+  const f = meshFleet()
+  return { ok: true, visual: { kind: 'meshcentral', connected: true, publicUrl: `https://mesh.${DOMAIN}`, needs: [], servers: f.servers.map(x => ({ id: x.id, name: x.name, ok: x.ok })), devices: f.devices },
     stats: [{ label: 'Public URL', value: `mesh.${DOMAIN}` }, { label: 'Version', value: '1.1.53' }, { label: 'Updates', value: 'on the Updates page' }], tables: [] }
 }
 
@@ -213,6 +245,7 @@ export const PLUGIN_ROUTES: FixtureRoute[] = [
   { path: '/api/plugins/:id/data', get: p => ok(EXTRA_DATA[p.id] ?? DATA[p.id] ?? { ok: false, error: 'Not part of the demo.' }) },
   { path: '/api/plugins/:id/detail', get: p => ok(EXTRA_DETAIL[p.id]?.() ?? DETAIL[p.id]?.() ?? { ok: false, error: 'Not part of the demo.' }) },
   { path: '/api/plugins/:id/stuck', get: () => ok([]) },
+  { path: '/api/plugins/meshcentral/devices', get: () => ok(meshFleet()) },
   { path: '/api/plugins/home-assistant/instances', get: () => ok(haInstances()) },
   { path: '/api/plugins/home-assistant/instances/:iid/status', get: () => ok({ reachable: true, error: null, version: '2026.11.1', location: 'Home', user: { name: 'hyperprox', isAdmin: false, isOwner: false } }) },
   { path: '/api/plugins/home-assistant/instances/:iid/devices', get: () => ok(haDevices()) },

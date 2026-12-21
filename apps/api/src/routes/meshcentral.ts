@@ -66,6 +66,7 @@ import {
   type AccountPlan,
 } from '../lib/meshcentral/account'
 import type { MeshServer } from '../lib/meshcentral/account-servers'
+import type { MeshVisual } from '../lib/plugin-visual-types'
 import { requireConfirm } from '../lib/confirm'
 import { findPlugin } from '../plugins'
 import { ConnectionInputError, connectionStore, type ConnectionMeta, type ConnectionStore } from '../lib/meshcentral/connections'
@@ -275,6 +276,17 @@ export async function seedMeshcentralOnConnect(server?: string): Promise<void> {
   if (catalogueSeed) await catalogueSeed(server)
 }
 
+let fleetReading: (() => Promise<MeshFleetReading>) | null = null
+/** Every connected server's devices, each naming its server, as GET /devices reads them. Null until the routes are mounted. */
+export async function readMeshFleet(): Promise<MeshFleetReading | null> {
+  return fleetReading ? fleetReading() : null
+}
+export interface MeshFleetReading {
+  ok: boolean
+  servers: Array<{ id: string; name: string; ok: boolean }>
+  devices: Array<NonNullable<MeshVisual['devices']>[number]>
+}
+
 const NO_SERVER = { success: false, code: 'no_server', error: 'HyperProx has no MeshCentral server with that id.' }
 const LOCKED = 'HyperProx is locked: sign in to unlock the vault, then MeshCentral can be used.'
 const unique = (name: string, taken: string[]): string => {
@@ -394,43 +406,44 @@ export function buildMeshcentralRoutes(over: Partial<MeshRouteDeps> = {}): Fasti
   }
   const last = new Map<string, { ok: boolean; problem?: { id: string; message: string } }>()
 
-  return async fastify => {
-    fastify.get('/devices', async () => {
-      const now = d.now()
-      let list: ServerEntry[]
-      try { list = await entriesFn() } catch { return { success: true, data: { ok: false, at: now, problem: problemFor('not-connected', 'HyperProx is locked: sign in to unlock the vault, then MeshCentral can be read.'), servers: [], groups: [], devices: [] } } }
-      if (!list.length) return { success: true, data: { ok: false, at: now, problem: problemFor('not-connected', 'Save the MeshCentral address and a login token to see your machines here.'), servers: [], groups: [], devices: [] } }
-      const rows = await Promise.all(list.map(async e => {
-        const base = { id: e.meta.id, name: e.meta.name, origin: e.meta.origin, ...(e.meta.vmid ? { vmid: e.meta.vmid } : {}) }
-        const r = await cached(e)
-        if (!r.ok) {
-          last.set(e.meta.id, { ok: false, problem: { id: r.problem.id, message: r.problem.message } })
-          return { row: { ...base, ok: false, problem: r.problem, devices: 0, online: 0, groups: 0 }, groups: [] as any[], devices: [] as any[], at: now }
-        }
-        last.set(e.meta.id, { ok: true })
-        let allowed: Set<string> | undefined
-        try { allowed = (await withAllowlist(e, r.fleet)).allowed } catch { allowed = undefined }
-        const v = withPrivacyView(r.fleet, allowed)
-        const tag = { server: e.meta.id, serverName: e.meta.name }
-        return {
-          row: { ...base, ok: true, devices: v.devices.length, online: v.devices.filter(x => x.online).length, groups: v.groups.length },
-          groups: v.groups.map(g => ({ ...g, ...tag })), devices: v.devices.map(x => ({ ...x, ...tag })), at: r.fleet.at,
-        }
-      }))
-      const anyOk = rows.some(x => x.row.ok)
-      const firstProblem = rows.find(x => !x.row.ok)?.row as { problem?: MeshProblem } | undefined
-      return {
-        success: true,
-        data: {
-          ok: anyOk,
-          at: anyOk ? Math.max(...rows.filter(x => x.row.ok).map(x => x.at)) : now,
-          ...(anyOk ? {} : { problem: firstProblem?.problem }),
-          servers: rows.map(x => x.row),
-          groups: rows.flatMap(x => x.groups),
-          devices: rows.flatMap(x => x.devices),
-        },
+  /** Every server's devices and groups, each tagged with its server: GET /devices, and the plug-in's page reading for the assistant. */
+  const readAll = async () => {
+    const now = d.now()
+    let list: ServerEntry[]
+    try { list = await entriesFn() } catch { return { ok: false, at: now, problem: problemFor('not-connected', 'HyperProx is locked: sign in to unlock the vault, then MeshCentral can be read.'), servers: [], groups: [], devices: [] } }
+    if (!list.length) return { ok: false, at: now, problem: problemFor('not-connected', 'Save the MeshCentral address and a login token to see your machines here.'), servers: [], groups: [], devices: [] }
+    const rows = await Promise.all(list.map(async e => {
+      const base = { id: e.meta.id, name: e.meta.name, origin: e.meta.origin, ...(e.meta.vmid ? { vmid: e.meta.vmid } : {}) }
+      const r = await cached(e)
+      if (!r.ok) {
+        last.set(e.meta.id, { ok: false, problem: { id: r.problem.id, message: r.problem.message } })
+        return { row: { ...base, ok: false, problem: r.problem, devices: 0, online: 0, groups: 0 }, groups: [] as any[], devices: [] as any[], at: now }
       }
-    })
+      last.set(e.meta.id, { ok: true })
+      let allowed: Set<string> | undefined
+      try { allowed = (await withAllowlist(e, r.fleet)).allowed } catch { allowed = undefined }
+      const v = withPrivacyView(r.fleet, allowed)
+      const tag = { server: e.meta.id, serverName: e.meta.name }
+      return {
+        row: { ...base, ok: true, devices: v.devices.length, online: v.devices.filter(x => x.online).length, groups: v.groups.length },
+        groups: v.groups.map(g => ({ ...g, ...tag })), devices: v.devices.map(x => ({ ...x, ...tag })), at: r.fleet.at,
+      }
+    }))
+    const anyOk = rows.some(x => x.row.ok)
+    const firstProblem = rows.find(x => !x.row.ok)?.row as { problem?: MeshProblem } | undefined
+    return {
+      ok: anyOk,
+      at: anyOk ? Math.max(...rows.filter(x => x.row.ok).map(x => x.at)) : now,
+      ...(anyOk ? {} : { problem: firstProblem?.problem }),
+      servers: rows.map(x => x.row),
+      groups: rows.flatMap(x => x.groups),
+      devices: rows.flatMap(x => x.devices),
+    }
+  }
+  if (!Object.keys(over).length) fleetReading = readAll
+
+  return async fastify => {
+    fastify.get('/devices', async () => ({ success: true, data: await readAll() }))
 
     fastify.get('/groups', async (req, reply) => {
       const r = req as any
