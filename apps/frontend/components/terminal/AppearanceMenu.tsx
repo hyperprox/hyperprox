@@ -71,8 +71,12 @@ export function AppearanceMenu({ value, onChange }: { value: Appearance; onChang
             <input type="checkbox" checked={value.copyOnSelect} onChange={e => onChange({ copyOnSelect: e.target.checked })} className="mt-0.5 accent-[var(--accent)]" />
             <span>Copy text as soon as it is selected<span className="block text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>As PuTTY does.</span></span>
           </label>
+          <label className="mb-2 flex cursor-pointer items-start gap-2 text-[13px]" style={{ color: 'var(--text)' }}>
+            <input type="checkbox" checked={value.osc52} onChange={e => onChange({ osc52: e.target.checked })} className="mt-0.5 accent-[var(--accent)]" />
+            <span>Let programs on the host copy to my clipboard<span className="block text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>vim, tmux and others, with OSC 52. They can only copy to it, never read it.</span></span>
+          </label>
           <div className="mb-1"><Seg name="Right click" value={value.rightClick} onChange={rightClick => onChange({ rightClick })} options={[['menu', 'Right click: menu'], ['paste', 'Right click: paste']]} /></div>
-          <p className="mb-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>Ctrl-Shift-C and Ctrl-Shift-V always copy and paste.</p>
+          <p className="mb-1 text-[11.5px]" style={{ color: 'var(--text-dimmer)' }}>Ctrl-Shift-C and Ctrl-Shift-V (Cmd-C and Cmd-V on a Mac) always copy and paste; Ctrl-C copies while text is selected. In tmux, drag to select and copy, or hold Shift to select in the browser. Shift-PageUp and Shift-PageDown scroll back.</p>
 
           <div className="mt-3 flex justify-end border-t pt-2" style={{ borderColor: 'var(--border)' }}>
             <button onClick={() => onChange({ ...DEFAULT_APPEARANCE })} disabled={same} className={styles.btn}>Reset to defaults</button>

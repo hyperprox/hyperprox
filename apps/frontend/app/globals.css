@@ -14,6 +14,14 @@
    the way on desktop. */
 .hp-table-scroll { -webkit-overflow-scrolling: touch; }
 
+/* The Deck terminal's scrollbar: full size, to see and grab (the 4px one above is for page chrome; browsers that
+   honour scrollbar-width use their own size, the rest get 10px), and the
+   viewport scrolls by touch on phones. */
+.xterm .xterm-viewport { scrollbar-width: auto; scrollbar-color: var(--border-strong) transparent; touch-action: pan-y; }
+.xterm .xterm-viewport::-webkit-scrollbar { width: 10px; }
+.xterm .xterm-viewport::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+.xterm .xterm-viewport::-webkit-scrollbar-thumb:hover { background: var(--accent); background-clip: content-box; }
+
 /* ---------------------------------------------------------------------------
    Theme tokens
 

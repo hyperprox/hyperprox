@@ -6,7 +6,7 @@ test('anything stored becomes a valid appearance', () => {
   assert.deepEqual(normaliseAppearance(null), DEFAULT_APPEARANCE)
   const a = normaliseAppearance({ font: 'nope', size: 400, theme: 'putty', copyOnSelect: 'yes', rightClick: 'paste', cursor: 'block' })
   assert.equal(a.font, 'plex'); assert.equal(a.size, SIZE_MAX); assert.equal(a.theme, 'putty')
-  assert.equal(a.copyOnSelect, false); assert.equal(a.rightClick, 'paste'); assert.equal(a.cursor, 'block')
+  assert.equal(a.copyOnSelect, true); assert.equal(a.rightClick, 'paste'); assert.equal(a.osc52, true); assert.equal(a.cursor, 'block')
 })
 
 test('size is clamped and rounded', () => { assert.equal(clampSize(2), 9); assert.equal(clampSize(13.6), 14); assert.equal(clampSize(NaN), 13) })

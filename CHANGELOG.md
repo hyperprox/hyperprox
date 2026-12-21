@@ -21,6 +21,11 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased — Deck terminal: copy, paste and scrolling work
+### Fixed
+- **Deck terminal: copying reaches your computer's clipboard, and scrolling back works,** including in tmux sessions, on plain http and on phones, with a Copy and Paste right-click menu and a "Copied" note.
+  - Technical: `lib/deck/clipboard.ts` (navigator.clipboard of the terminal's own window, hidden-textarea `execCommand('copy')` fallback; Ctrl+Shift+C / Cmd+C, Ctrl+C only with a selection; Ctrl+Shift+V / Cmd+V via the native paste event, bracketed by xterm); `@xterm/addon-clipboard` for OSC 52, write only, behind the new `osc52` appearance setting (on by default); copy on select now on by default. Scrolling: tmux attaches with `mouse on` for the Deck's session only and `history-limit` raised to 10,000 when lower (`tmuxAttachCommand`); touch drags and Shift+PageUp/PageDown become wheel reports for programs in the alternate screen (`lib/deck/scroll.ts`); xterm keeps 10,000 lines; the terminal gets a full-size scrollbar instead of the app's 4 px one.
+
 ## 2026-12-20 — Websites linked to GitLab: safer links, plainer answers
 ### Fixed
 - **Websites linked to GitLab:** a warning and a **Use https** button for unencrypted links; unlinking or deleting a site now removes its GitLab deploy key and webhook; re-check says the real reason it failed.

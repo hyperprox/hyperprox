@@ -81,7 +81,7 @@ before(async () => {
       const s = acc()
       if (/^command -v tmux/.test(info.command)) { s.write('/usr/bin/tmux\n' + (tmuxExisting ? 'hpx-existing-session\n' : '')); s.exit(0); s.end(); return }
       // The pane's own tmux attach stays open and records what is typed into it.
-      if (/^tmux new-session/.test(info.command)) { s.on('data', (d: Buffer) => typed.push(d.toString())); s.write('attached\n'); return }
+      if (/^tmux (start-server|new-session)/.test(info.command)) { s.on('data', (d: Buffer) => typed.push(d.toString())); s.write('attached\n'); return }
       s.write('main|1|0|1|2\n'); s.exit(0); s.end()
     }) }))
     client.on('error', () => undefined)
