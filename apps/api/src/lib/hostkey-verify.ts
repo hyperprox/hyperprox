@@ -513,12 +513,15 @@ export function routeDev(ip: string): Promise<string | null> {
 }
 
 async function wireguardLinks(): Promise<WgLink[]> {
+  let db: { $disconnect(): Promise<void> } | null = null
   try {
     const { PrismaClient } = await import('@prisma/client')
     const { PrismaWgStore } = await import('./vpn/wireguard/store')
     type Server = import('./vpn/wireguard/store').WgServer
     type Peer = import('./vpn/wireguard/store').WgPeer
-    const store = new PrismaWgStore(new PrismaClient() as any)
+    const client = new PrismaClient()
+    db = client
+    const store = new PrismaWgStore(client as any)
     const [servers, peers]: [Server[], Peer[]] = await Promise.all([store.listServers(), store.listPeers()])
     const local = os.networkInterfaces()
     return peers.filter(p => p.kind === 'machine' && p.serverId).flatMap(p => {
@@ -529,6 +532,7 @@ async function wireguardLinks(): Promise<WgLink[]> {
       return [{ address: p.address.split('/')[0], iface: s.iface, peer: p.name, machine: p.machineId, up }]
     })
   } catch { return [] }
+  finally { await db?.$disconnect().catch(() => undefined) }
 }
 
 export function productionVerifyDeps(): VerifyDeps {
