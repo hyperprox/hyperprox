@@ -4,6 +4,7 @@
 # is refused and kept, and the start-of-job sweep removes only marked, pool-owned containers older than 2 h.
 # The Proxmox API is faked with a `curl` on PATH backed by a directory of container files.
 set -uo pipefail
+command -v jq >/dev/null 2>&1 || { echo "skip  fresh-install checks (jq is not installed; the script it tests needs it too)"; exit 0; }
 here="$(cd "$(dirname "$0")" && pwd)"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/bin" "$t/ct"
