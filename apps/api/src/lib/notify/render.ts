@@ -118,8 +118,8 @@ function markPlain(text: string, values: string[] | undefined): string {
 }
 
 /** Each marked span (to its close mark, or the end of the text when a cut removed it) through `f`; marks removed. */
-export function mapPlain(text: string, f: (v: string) => string): string {
-  return text.replace(/\uE000([^\uE000\uE001]*)(?:\uE001|$)/g, (_x, v) => f(v)).replace(PLAIN_MARKS, '')
+export function mapPlain(text: string, f: (v: string, atStart: boolean) => string): string {
+  return text.replace(/\uE000([^\uE000\uE001]*)(?:\uE001|$)/g, (_x, v, at: number) => f(v, !text.slice(0, at).trim())).replace(PLAIN_MARKS, '')
 }
 
 export function unmarkPlain(text: string): string {

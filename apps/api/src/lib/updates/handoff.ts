@@ -22,6 +22,11 @@ export const HANDOFF_DIR = '/var/lib/hyperprox-updates'
 
 export interface HandoffResult { ok: boolean; message: string; finishedAt?: string }
 
+/** Prints whether apt or dpkg is at work, from /proc (pgrep is not everywhere). */
+export const APT_RUNNING_SCRIPT = `for c in /proc/[0-9]*/comm; do read -r n < "$c" 2>/dev/null || continue; case "$n" in apt|apt-get|dpkg|dpkg-deb) echo HP_APT_RUNNING; exit 0;; esac; done
+echo HP_APT_IDLE`
+
+export const handoffUnit = (jobId: string, stepId: string): string => unit(jobId, stepId)
 const unit = (jobId: string, stepId: string) => `hyperprox-handoff-${jobId}-${stepId}`.replace(/[^A-Za-z0-9_-]/g, '')
 const resultFile = (jobId: string, stepId: string) => `${HANDOFF_DIR}/${unit(jobId, stepId)}.json`
 
@@ -169,14 +174,22 @@ clear_flags() {  # sets $left to whatever could not be cleared
   left=""
   ${maint ? 'ha-manager crm-command node-maintenance disable "$target" || left="$left maintenance"' : ''}
   ${unsetNoout}
+  flags "$left"
 }
 boot_before=$(ssh_t cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ -n "$boot_before" ] || { result false "could not read the boot id of $target; nothing changed"; exit 1; }
-${opts.ceph ? 'ceph osd set noout || { result false "could not set noout; nothing changed"; exit 1; }' : ''}
+# What is on because of this script, for a HyperProx that finds no result: written after each change.
+flags() { printf '%s\\n' "$1" > ${file}.flags; }
+${opts.ceph ? `# One that somebody else turned on is theirs, and is never turned off here.
+if ! dump=$(ceph osd dump 2>/dev/null) || printf '%s' "$dump" | grep -qE '^flags .*noout'; then result false "noout was on already, or could not be read; nothing changed"; exit 1; fi
+ceph osd set noout || { result false "could not set noout; nothing changed"; exit 1; }
+flags noout` : ''}
 ${maint ? `if ! ha-manager crm-command node-maintenance enable "$target"; then
   ${opts.ceph ? 'ceph osd unset noout || { result false "could not enable HA maintenance, and noout is LEFT ON"; exit 1; }' : ''}
+  flags ""
   result false "could not enable HA maintenance; nothing rebooted"; exit 1
 fi
+flags "${opts.ceph ? 'noout ' : ''}maintenance"
 # Wait for HA to move every active guest off the target, as the API does, capped at ${drain} minutes.
 drain_end=$(( $(date +%s) + ${drain} * 60 ))
 drained=0
@@ -239,7 +252,7 @@ export async function startHandoff(exec: UpdatesExecutor, node: string, jobId: s
   const b64 = Buffer.from(script).toString('base64')
   const cmd = [
     `mkdir -p ${HANDOFF_DIR}`,
-    `rm -f ${resultFile(jobId, stepId)}`,
+    `rm -f ${resultFile(jobId, stepId)} ${resultFile(jobId, stepId)}.flags`,
     `echo ${b64} | base64 -d > ${HANDOFF_DIR}/${u}.sh`,
     `chmod 700 ${HANDOFF_DIR}/${u}.sh`,
     `systemd-run --unit=${u} --collect --quiet /bin/bash ${HANDOFF_DIR}/${u}.sh`,
@@ -263,6 +276,21 @@ export async function readHandoff(exec: UpdatesExecutor, node: string, jobId: st
   } catch {
     throw new Error(`unreadable handoff result on ${node}: ${out.slice(0, 200)}`)
   }
+}
+
+/** What the own-node script left on, from the words of its result: only what it names as LEFT ON. */
+export function handoffLeft(r: HandoffResult): { maintenance: boolean; noout: boolean } {
+  if (r.ok || !/LEFT ON/.test(r.message)) return { maintenance: false, noout: false }
+  if (/could not enable HA maintenance/.test(r.message)) return { maintenance: false, noout: true }
+  // "...could not clear: noout maintenance (LEFT ON)", "...cleared, except: noout (LEFT ON)" or "noout and HA maintenance LEFT ON".
+  const named = /(?:could not clear|except):([^(]*)\(LEFT ON\)/.exec(r.message)?.[1] ?? /([^;]*)LEFT ON/.exec(r.message)![1]
+  return { maintenance: /maintenance/.test(named), noout: /noout/.test(named) }
+}
+
+/** The same from the script's own notes, when it stopped without a result. */
+export async function readHandoffFlags(exec: UpdatesExecutor, node: string, jobId: string, stepId: string): Promise<{ maintenance: boolean; noout: boolean }> {
+  const r = await exec.nodeExec(node, `[ -f ${resultFile(jobId, stepId)}.flags ] && cat ${resultFile(jobId, stepId)}.flags || true`, undefined, 30_000)
+  return { maintenance: /\bmaintenance\b/.test(r.output), noout: /\bnoout\b/.test(r.output) }
 }
 
 /** Where a self step's handoff runs is recorded in its detail, so a restarted API can find it. */

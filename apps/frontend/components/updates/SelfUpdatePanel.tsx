@@ -46,7 +46,10 @@ interface Job {
 }
 interface Status {
   installed: { version: string; sha: string; describe: string; branch: string | null; git: boolean }
-  running: { version: string; commit: string }
+  /** What answers now. `installed` is the checkout the updater works from, which can be ahead of it. */
+  running: { version: string; commit: string; describe?: string }
+  /** A version that is on disk but not running, and whether it was built. */
+  notRunning?: { version: string; commit: string; built: boolean; builtAt: string | null } | null
   settings: Settings; locks: { requireSigned?: string }; autoInstallBlocked: string | null; check: Check | null; job: Job | null
   whatsNew?: WhatsNew | null
   upstream: { repoUrl: string; mirrorUrl: string | null; trustedKeys: boolean }
@@ -167,6 +170,8 @@ export function SelfUpdatePanel() {
 
   const av = st?.check?.available ?? null
   const inst = st?.installed
+  const now = st ? { version: st.running?.version ?? st.installed.version, commit: st.running?.commit || st.installed.sha.slice(0, 7), describe: st.running?.describe ?? st.installed.describe } : null
+  const waits = st?.notRunning ?? null
   return (
     <div id="hyperprox">
       <Panel title="HyperProx" right={st && !editing && (
@@ -182,9 +187,9 @@ export function SelfUpdatePanel() {
               This is HyperProx the application. The container it runs in is a guest like any other: its operating-system packages are updated with the guests below.
             </p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-              <span><span style={{ color: 'var(--text-muted)' }}>Installed </span><b className="font-mono">v{inst!.version}</b></span>
-              <span className="font-mono" style={{ color: 'var(--text-muted)' }} title={inst!.describe}>({inst!.sha.slice(0, 7)})</span>
-              <span><span style={{ color: 'var(--text-muted)' }}>Latest </span><b className="font-mono">{av ? av.label : st.check && !st.check.error ? `v${inst!.version}` : '—'}</b>{!av && st.check && !st.check.error && <span style={{ color: 'var(--text-muted)' }}> (up to date)</span>}</span>
+              <span><span style={{ color: 'var(--text-muted)' }}>Running </span><b className="font-mono">v{now!.version}</b></span>
+              <span className="font-mono" style={{ color: 'var(--text-muted)' }} title={now!.describe}>({now!.commit})</span>
+              <span><span style={{ color: 'var(--text-muted)' }}>Latest </span><b className="font-mono">{av ? av.label : st.check && !st.check.error ? `v${inst!.version}` : '—'}</b>{!av && st.check && !st.check.error && <span style={{ color: 'var(--text-muted)' }}>{waits ? ' (not running yet)' : ' (up to date)'}</span>}</span>
               <Badge tone={st.settings.channel === 'stable' ? 'good' : st.settings.channel === 'beta' ? 'accent' : 'violet'}>{CHANNEL_NAME[st.settings.channel]}{st.settings.channel === 'alpha' ? '' : ' channel'}</Badge>
               {st.settings.autoInstall && <Badge tone="accent" title={`${st.settings.window.days.map(d => DAYS[d]).join(' ')} ${st.settings.window.start}–${st.settings.window.end}`}>auto-install</Badge>}
               {st.settings.requireSigned && <Badge tone="accent">signed releases only</Badge>}
@@ -194,6 +199,11 @@ export function SelfUpdatePanel() {
               {st.check ? <> Last checked {fmtTime(st.check.checkedAt)}{st.check.source ? ` at ${st.check.source}` : ''}. </> : ' Not checked yet. '}
               {!av && st.check?.note}
             </p>
+            {waits && !running && (
+              <Notice tone="warn">
+                v{waits.version} (<span className="font-mono">{waits.commit}</span>) is {waits.built ? <>built{waits.builtAt ? ` (${fmtTime(waits.builtAt)})` : ''} but not running</> : 'downloaded but not built'}. HyperProx still runs v{now!.version} (<span className="font-mono">{now!.commit}</span>). Its deploy did not switch over; run it again when nothing else is running.
+              </Notice>
+            )}
             {st.check?.error && <Notice tone="warn">{st.check.error}</Notice>}
             {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
 

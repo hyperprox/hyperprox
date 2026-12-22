@@ -259,7 +259,7 @@ test('HyperProx restarts while its own node reboots: the run is not paused, and 
   assert.ok(store.audits.some(a => a.action === 'updates.reboots.continue'))
 })
 
-test('a Cancel pressed before an API restart does not leave the kept run stuck as Cancelling', async () => {
+test('a Cancel pressed before an API restart ends the kept run as cancelled, and lets go of the lock', async () => {
   const fake = cluster()
   const store = new MemoryStore()
   const s1 = setup(fake, POLICY, store)
@@ -268,9 +268,8 @@ test('a Cancel pressed before an API restart does not leave the kept run stuck a
   const s2 = setup(fake, POLICY, store)
   await s2.runner.recoverAfterRestart()
   const j = (await store.getJob(job.id))!
-  assert.equal(j.status, 'running'); assert.equal(j.pauseReason, null, 'the stale banner is gone')
-  const again = await s2.runner.cancel(job.id, 'admin@example.com')
-  assert.equal(again.pauseReason, CANCELLING_REASON, 'Cancel is accepted again')
+  assert.equal(j.status, 'cancelled', 'nothing is in progress any more, so there is nothing to wait for')
+  assert.equal(await store.activeJob(), null)
 })
 
 test('a restart in the middle of any other reboot step stops the run instead of carrying on', async () => {

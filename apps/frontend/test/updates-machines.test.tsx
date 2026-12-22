@@ -124,7 +124,10 @@ test('the restart card has one large button, and the plan lists nodes in order w
     nodes: [{ node: 'node-a', self: false, why: 'a new kernel', withGuests: [{ vmid: 1, name: 'g1', ha: false }] }, { node: 'node-z', self: true, why: 'a new kernel', withGuests: [] }],
     guests: [{ vmid: 5, name: 'g5', node: 'node-b', ha: true, type: 'lxc' }], skipped: [], minutes: 21, selfNote: 'HyperProx runs on the last node. It is offline for a few minutes and starts again on its own.',
   }} />)
-  assert.ok(html.indexOf('node-a') < html.indexOf('node-z') && html.indexOf('node-z') < html.indexOf('g5'))
+  // As the run does it: the other nodes, the guests, and the node HyperProx runs on at the very end.
+  assert.ok(html.indexOf('node-a') < html.indexOf('g5') && html.indexOf('g5') < html.indexOf('node-z'))
+  assert.match(html, /3\. Reboot node node-z<\/span> \(runs HyperProx, last\)/)
+  assert.match(html, /installs no updates/)
   assert.match(html, /restarted with node-a: g1/)
   assert.match(html, /g5 on node-b \(through HA\)/)
   assert.match(html, /HyperProx runs on the last node/)
@@ -203,4 +206,54 @@ test('Cancel on a running run: a Cancel run button, then "Cancelling… finishin
 test('a step skipped by a cancel reads "skipped (cancelled)"', () => {
   const html = renderToStaticMarkup(<StepList steps={[{ ...step(3, '2', 'apt', 'skipped'), reason: 'cancelled' }]} />)
   assert.match(html, /skipped \(cancelled\)/)
+})
+
+// --- 0.12.1: a restart is never taken for an update, waits are said, and every machine is accounted for ---
+
+import { RUN_NAME, runKindOf } from '../lib/updates-machines'
+import { AfterRunCard } from '../components/updates/UpdatesTop'
+import { JobPanel } from '../components/updates/JobPanel'
+import { RunView } from '../components/updates/RunView'
+import { runStatusLabel } from '../lib/updates-simple'
+
+const S = (seq: number, target: string, action: string, status: string, o: object = {}): any => ({ id: `s${seq}`, seq, target, action, status, reason: null, output: null, ...o })
+const J = (o: object): any => ({ id: 'j1', trigger: 'manual', status: 'running', pauseReason: null, plan: { steps: [], warnings: [] }, report: null, startedAt: T0, finishedAt: null, steps: [], ...o })
+const rebootPlan = { steps: [{ seq: 1, target: 'node-a', action: 'node-reboot' }], warnings: [], reboots: { kind: 'now', windowEnd: T0, quiet: true, nodes: ['node-a'], guests: [], skipped: [], results: {} } }
+
+test('a restart run and an update run are named differently, in the bar and after they finish', () => {
+  const up = J({ plan: { steps: [{ seq: 1, target: '1', action: 'apt' }], warnings: [] }, steps: [S(1, '1', 'apt', 'running', { detail: 'apt-get upgrade (2 packages)' })] })
+  const re = J({ plan: rebootPlan, steps: [S(1, 'node-a', 'node-reboot', 'running')] })
+  assert.equal(runKindOf(up), 'update'); assert.equal(runKindOf(re), 'restart')
+  assert.match(runBar(up, k => k)!.text, /^Updating 1 of 1/)
+  assert.match(runBar(re, k => k)!.text, /^Restarting 1 of 1/)
+  const html = renderToStaticMarkup(<RunBar bar={runBar(re, k => k)!} canStop stopping={false} onCancel={() => {}} output={null} />)
+  assert.ok(html.includes(RUN_NAME.restart) && !html.includes(RUN_NAME.update))
+  const a = afterRun(J({ kind: 'restart', plan: rebootPlan, status: 'done', report: { summary: '', changed: [], skipped: [], rebootsPending: [], targets: [{ target: 'node-a', name: 'node-a', outcome: 'skipped', reason: '2 Plex streams active until the reboot window closed' }] }, steps: [S(1, 'node-a', 'node-reboot', 'skipped', { reason: 'x' })] }), [])!
+  assert.equal(a.text, 'Nothing was restarted · 1 not restarted · 0 failed')
+  const left = afterRun(J({ kind: 'restart', plan: rebootPlan, status: 'done', steps: [] }), machinesOf(inv({ nodes: [node('node-a', { rebootRequired: true, checkedAt: T0 })], guests: [guest(1, { pending: [pkg('x')], checkedAt: T0 })] })))!
+  assert.equal(left.left, 1, 'a machine that only needs a restart is not one that needs updates')
+  const card = renderToStaticMarkup(<AfterRunCard after={a} remaining={2} canContinue onContinue={() => {}} />)
+  assert.match(card, /That run installed nothing\. 2 machines still need updates/)
+  assert.match(card, /Update the 2 left/)
+  assert.match(card, /2 Plex streams active until the reboot window closed/)
+})
+
+test('a waiting run says what for; a held one says it carries on by itself and does not ask for Resume', () => {
+  const w = runBar(J({ plan: rebootPlan, steps: [S(1, 'node-a', 'node-reboot', 'running')], waiting: '2 Plex streams active, so node-a is not restarted yet. Next check 18:57; it gives up at 21:47' }), k => k)!
+  assert.match(w.text, /^Waiting for 2 Plex streams active.*gives up at 21:47$/)
+  const held = J({ status: 'paused', pauseReason: 'HyperProx is locked, so this run is waiting. It carries on by itself when somebody signs in within a day', plan: { steps: [], warnings: [], hold: { kind: 'locked', since: T0, until: T0 } } })
+  const html = renderToStaticMarkup(<JobPanel job={held} logs={[]} busy={false} onConfirm={() => {}} onCancel={() => {}} onResume={() => {}} />)
+  assert.match(html, /You do not have to press anything/); assert.ok(!/Nothing further runs until you resume/.test(html)); assert.match(html, />Cancel</)
+  const plain = renderToStaticMarkup(<JobPanel job={{ ...held, plan: { steps: [], warnings: [] } }} logs={[]} busy={false} onConfirm={() => {}} onCancel={() => {}} onResume={() => {}} />)
+  assert.match(plain, /Nothing further runs until you resume/)
+})
+
+test('a machine that was passed over is shown as skipped with the reason, never as up to date', () => {
+  const rows = runRows(J({ steps: [S(1, '1', 'snapshot', 'skipped', { reason: 'not run: a backup is running' }), S(2, '1', 'apt', 'skipped', { reason: 'not run: a backup is running' }), S(3, 'node-a', 'node-reboot', 'skipped', { reason: 'no reboot needed' })] }))
+  assert.deepEqual(rows.get('guest:1'), { state: 'skipped', reason: 'not run: a backup is running' })
+  assert.equal(rows.get('node:node-a')!.state, 'done', 'nothing was left to do there')
+  const view = renderToStaticMarkup(<RunView job={J({ steps: [S(1, '1', 'apt', 'skipped', { reason: 'x' }), S(2, '2', 'apt', 'ok')] })} />)
+  assert.match(view, /1 done ✓ · 1 skipped/)
+  const t = (...o: string[]) => runStatusLabel(J({ status: 'done', report: { summary: '', changed: [], skipped: [], rebootsPending: [], targets: o.map((x, i) => ({ target: String(i), name: 'x', outcome: x })) } })).label
+  assert.equal(t('updated', 'updated'), 'done'); assert.equal(t('updated', 'skipped'), 'done, some skipped'); assert.equal(t('skipped'), 'nothing done'); assert.equal(t('updated', 'failed'), 'done with issues')
 })

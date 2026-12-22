@@ -36,7 +36,7 @@ import type { Rules } from '@/lib/update-rules'
 import { nodeWaitText, rebootLikely } from '@/lib/auto-reboots'
 import { scheduleLines } from '@/lib/updates-overview'
 import { planFacts, EMPTY_SELECTION_TEXT, UP_TO_DATE_TEXT, autoInstallLine, confirmSentence, plainRefusal } from '@/lib/updates-simple'
-import { afterRun, applyMachine, autoNextText, checkedText, countsLine, heldShort, idsForMachines, lastAutoText, machinesOf, restartLine, restartList, runBar, runRows, summarize as summarizeMachines, type AutoState, type Machine } from '@/lib/updates-machines'
+import { afterRun, applyMachine, autoNextText, checkedText, countsLine, heldShort, idsForMachines, lastAutoText, machinesOf, restartLine, restartList, runBar, runKindOf, runRows, summarize as summarizeMachines, type AutoState, type Machine } from '@/lib/updates-machines'
 import { skipReason } from '@/lib/skip-reasons'
 import { windowText } from '@/lib/auto-reboots'
 
@@ -377,9 +377,11 @@ export default function UpdatesPage() {
   // 409 means a job is already active: show it instead of reporting a failure.
   const adoptConflict = (r: ApiResult): boolean => {
     if (r.status !== 409) return false
+    // Other refusals are 409 too (HyperProx being updated, a check that is reading): they are said as what they are.
     const id = (r.body as { runningJobId?: string } | null)?.runningJobId
+    if (!id) return false
     setNotice({ tone: 'info', text: 'A job is already active. Showing it.' })
-    if (id) loadJob(id)
+    loadJob(id)
     return true
   }
 
@@ -629,7 +631,7 @@ export default function UpdatesPage() {
   const headline = phase ?? (inv ? (summary.total ? countsLine(summary) : 'No machines read yet') : 'Reading the machines…')
   const autoText = autoNextText(auto, remote)
   const lastAuto = !remote ? lastAutoText(auto?.last) : null
-  const buttonLabel = phase ?? (active?.status === 'running' ? 'Updating…' : check?.running ? 'Checking…' : 'Update now')
+  const buttonLabel = phase ?? (active?.status === 'running' ? (runKindOf(active) === 'restart' ? 'Restarting…' : 'Updating…') : check?.running ? 'Checking…' : 'Update now')
   const manualWait = !!check?.manualAfter && Date.parse(check.manualAfter) > Date.now()
   const canCheck = !busy && !check?.running && !check?.blocked && !manualWait && !jobActive
   const restarts = restartList(machines)
@@ -725,7 +727,7 @@ export default function UpdatesPage() {
       )}
       {after && (
         <AfterRunCard after={after} remaining={after.left} canContinue={!jobActive && !busy && !!tree && !!policy?.loaded} onContinue={continueRemaining}
-          lead={lastJob?.status === 'cancelled' ? 'Cancelled.' : lastJob?.status === 'failed' ? 'It stopped on a problem.' : undefined} />
+          lead={lastJob?.status === 'cancelled' ? 'Cancelled.' : lastJob?.status === 'failed' ? `It stopped: ${(lastJob.pauseReason ?? 'on a problem').replace(/\.$/, '')}.` : undefined} />
       )}
       <RestartCard machines={restarts} reboots={reboots} canAct={canReboot} windowText={reboots?.available ? windowText(reboots.settings.window) : null}
         onRestartNode={m => m.node_ && void openReboot(m.node_)} onRestartGuest={m => m.vmid !== undefined && void rebootGuest(m.vmid)}
@@ -735,7 +737,7 @@ export default function UpdatesPage() {
         {errs.inv && !inv ? null
           : !inv ? <Empty>Reading the machines…</Empty>
           : machines.length === 0 ? <Empty>No machines reported.</Empty>
-          : <MachineList machines={machines} run={runMap} choose={choosing} chosen={pickedKeys} onToggle={togglePicked} onRetry={retryMachine} detailsFor={detailsFor} />}
+          : <MachineList machines={machines} run={runMap} choose={choosing} chosen={pickedKeys} onToggle={togglePicked} onRetry={retryMachine} detailsFor={detailsFor} restartRun={!!active && runKindOf(active) === 'restart'} />}
       </Panel>
       {!remote && inv && <div><Btn small onClick={() => setPolicyOpen({ vmid: null })} aria-label="Open the Updates policy editor">Policy</Btn></div>}
       {policyOpen && inv && <PolicyEditor guests={inv.guests} nodes={inv.nodes} focusVmid={policyOpen.vmid} onClose={() => setPolicyOpen(null)} onChanged={() => void loadInventory(true)} />}

@@ -20,10 +20,28 @@ import { busyJobs, endLongJob, registerLongJob } from './long-jobs'
 
 /** A job kept in the database: the table, the column that says where it is, and which values mean it is still going. */
 /** Either the values that mean it is going (`running`) or the values that mean it is over (`finished`: anything else is going). */
-export interface DbJobTable { table: string; column: string; running?: string[]; finished?: string[]; label: string }
+export interface DbJobTable {
+  table: string; column: string; running?: string[]; finished?: string[]; label: string
+  /** Counted only when this is true of the row (alias j). A constant of this file, never input. */
+  where?: string
+  /** The whole sentence, when "<label> is running" would not be true. */
+  words?: string
+}
+
+/**
+ * A paused Updates run with a step still running outside the API: HyperProx's own machine, updated by a script on its node.
+ * However long ago it began: the step stops being "running" when its result was read, never because time has passed.
+ */
+export const PAUSED_BUT_WORKING = `exists (select 1 from "UpdateStep" s where s."jobId" = j.id and s.status = 'running')`
 
 export const DB_JOB_TABLES: DbJobTable[] = [
-  { table: 'UpdateJob',          column: 'status', finished: ['done', 'failed', 'cancelled'], label: 'an Updates run' },
+  // A paused run is not work in progress: nothing of it is running, and it is resumed or cancelled after a restart as before
+  // it. Until 0.12.1 it counted, and a run paused by a restart kept every deploy out for hours (deploy.sh asks the same).
+  { table: 'UpdateJob',          column: 'status', running: ['planned', 'running'],                               label: 'an Updates run' },
+  { table: 'UpdateJob',          column: 'status', running: ['awaiting-confirm'],                                 label: 'an Updates plan',
+    words: 'an Updates plan waits to be confirmed (press Go ahead or Cancel on the Updates page)' },
+  { table: 'UpdateJob',          column: 'status', running: ['paused'], where: PAUSED_BUT_WORKING,                label: 'an Updates run',
+    words: "an Updates run is paused while HyperProx's own machine is still being updated" },
   { table: 'PluginJob',          column: 'state',  finished: ['done', 'failed', 'cancelled'], label: 'a plug-in job' },
   { table: 'FileCopyJob',        column: 'state',  finished: ['done', 'failed', 'cancelled'], label: 'a file copy' },
   { table: 'PlacementMove',      column: 'status', running: ['running'],                                          label: 'a guest move' },
@@ -56,9 +74,9 @@ export function dbJobsSource(db: Db): BusySource {
     const out: string[] = []
     for (const t of DB_JOB_TABLES) {
       const quoted = (t.running ?? t.finished ?? []).map(s => `'${s}'`).join(',')
-      const rows = await db.$queryRawUnsafe(`select count(*)::int as n from "${t.table}" where "${t.column}" ${t.finished ? 'not in' : 'in'} (${quoted})`) as Array<{ n: number }>
+      const rows = await db.$queryRawUnsafe(`select count(*)::int as n from "${t.table}" j where "${t.column}" ${t.finished ? 'not in' : 'in'} (${quoted})${t.where ? ` and ${t.where}` : ''}`) as Array<{ n: number }>
       const n = Number(rows?.[0]?.n ?? 0)
-      if (n > 0) out.push(n === 1 ? `${t.label} is running` : `${n} × ${t.label} are running`)
+      if (n > 0) out.push(t.words ? t.words : n === 1 ? `${t.label} is running` : `${n} × ${t.label} are running`)
     }
     return out
   }

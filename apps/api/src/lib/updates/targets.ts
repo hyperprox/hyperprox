@@ -412,8 +412,9 @@ export function buildSelectedPlan(inv: UpdatesInventory, policy: Policy, ctx: Se
     const list = byGuest.get(c.t.vmid) ?? []
     list.push(c); byGuest.set(c.t.vmid, list)
   }
+  // HyperProx's own container after every other guest, whatever is done in it.
   const guestOrder = [...byGuest.keys()].sort((a, b) =>
-    (rank.get(guests.get(a)?.node ?? '') ?? 99) - (rank.get(guests.get(b)?.node ?? '') ?? 99) || a - b)
+    Number(a === ctx.selfVmid) - Number(b === ctx.selfVmid) || (rank.get(guests.get(a)?.node ?? '') ?? 99) - (rank.get(guests.get(b)?.node ?? '') ?? 99) || a - b)
   let selfApt: UpdatesGuest | null = null
   for (const vmid of guestOrder) {
     const sel = byGuest.get(vmid)!

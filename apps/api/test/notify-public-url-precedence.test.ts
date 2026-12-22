@@ -19,3 +19,14 @@ test('a message links to the saved address, not the installed one', () => {
   assert.match(JSON.stringify(m), /https:\/\/hyperprox\.example\.com\/updates/)
   assert.doesNotMatch(JSON.stringify(m), /192\.0\.2\.10/)
 })
+
+test('an address that opens away from home wins over a home-network one, whichever of the two it is', async () => {
+  const { effectivePublicUrl } = await import('../src/lib/notify/service')
+  const { isHomeNetworkUrl } = await import('../src/lib/notify/public-url')
+  const pub = 'https://hyperprox.example.com', lan = 'https://10.20.0.5'
+  assert.equal(effectivePublicUrl({ HYPERPROX_PUBLIC_URL: pub } as any, lan), pub)
+  assert.equal(effectivePublicUrl({ HYPERPROX_PUBLIC_URL: lan } as any, pub), pub)
+  assert.equal(effectivePublicUrl({ HYPERPROX_PUBLIC_URL: lan } as any, undefined), lan, 'better than no link at all')
+  for (const u of [lan, 'http://172.20.1.1:3000', 'http://100.100.1.1', 'http://localhost', 'https://hyperprox', 'https://hyperprox.local', 'https://hp.home.arpa', 'http://[fd00::1]']) assert.equal(isHomeNetworkUrl(u), true, u)
+  for (const u of [pub, 'https://8.8.8.8', 'http://172.32.0.1', 'https://homelab.example.org']) assert.equal(isHomeNetworkUrl(u), false, u)
+})

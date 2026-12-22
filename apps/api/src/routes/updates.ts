@@ -653,7 +653,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       // A reboot is always confirmed on the page: it takes the node and, for a moment, its guests down.
       const standalone = s.remote ? `Reboot ${req.params.node.slice(0, 60)}? Guests that are not in HA stop with it and start again when it is back, usually in about 5 minutes.` : undefined
       if (!(await confirmed(req, reply, standalone))) return reply
-      if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
+      if (!(await yieldCheck(reply))) return reply
       try {
         const job = await s.runner.rebootNode(req.params.node, req.session?.email)
         return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
@@ -746,7 +746,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       const s = svc()
       if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not reboot the nodes of a remote cluster on its own.')
       if (!(await confirmed(req, reply))) return reply
-      if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
+      if (!(await yieldCheck(reply))) return reply
       try {
         const job = await rt.reboots.rebootNow(s.ref.id, { all: all === true, actor: req.session?.email, ...(guest !== undefined ? { guest: guest as number } : {}) })
         return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
@@ -763,7 +763,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       const s = svc()
       if (s.remote) return sendRefusal(reply, 400, 'not_available', 'HyperProx does not reboot the nodes of a remote cluster on its own.')
       if (!(await confirmed(req, reply))) return reply
-      if (checker.running) return sendRefusal(reply, 409, 'check_busy', CHECK_BUSY)
+      if (!(await yieldCheck(reply))) return reply
       try {
         const job = await rt.reboots.restartAll(s.ref.id, { when, actor: req.session?.email })
         return reply.status(job ? 202 : 200).send(job ? { job: jobView(job, await s.store.getSteps(job.id)) } : { queued: true })

@@ -14,6 +14,10 @@
 //  read once at start. An install without .git (an unpacked release archive)
 //  reads VERSION instead, which `git archive` fills in (.gitattributes,
 //  export-subst) with the same describe and the full commit.
+//
+//  A checkout is not what runs: deploy.sh builds a release, and only bin/hyperprox-release
+//  makes it live (releases/current). A build that was never switched in moves the checkout
+//  and nothing else. So where there is a live release, it says which version this is.
 // =============================================================================
 
 import fs from 'fs'
@@ -62,7 +66,23 @@ export function readDescribe(cwd: string = __dirname, env: NodeJS.ProcessEnv = p
   } catch { return '' }
 }
 
+/** The live release (releases/current, moved by bin/hyperprox-release together with the API's own files), or null without one. */
+export function readLiveRelease(root: string): { version: string; sha: string; describe: string } | null {
+  const file = (n: string) => { try { return fs.readFileSync(path.join(root, 'releases', 'current', n), 'utf8').trim() } catch { return '' } }
+  const sha = file('sha')
+  if (!/^[0-9a-f]{7,40}$/.test(sha)) return null
+  const git = (args: string[]) => { try { return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim() } catch { return '' } }
+  // deploy.sh writes both beside the sha; a release from before it did is read from its commit.
+  let version = file('version')
+  if (!version) { try { version = String(JSON.parse(git(['show', `${sha}:package.json`])).version ?? '') } catch { version = '' } }
+  if (!version) return null
+  const describe = file('describe') || git(['describe', '--tags', '--always', sha])
+  return { version, sha: sha.slice(0, 7), describe: /^[0-9A-Za-z._+-]{1,80}$/.test(describe) ? describe : `v${version}-g${sha.slice(0, 7)}` }
+}
+
 export function resolveVersion(base: string = __dirname): { version: string; sha: string; describe: string } {
+  const live = readLiveRelease(path.resolve(base, '../../../..'))
+  if (live) return live
   const root = readVersion(path.resolve(base, '../../../../package.json'))
   const own  = readVersion(path.resolve(base, '../../package.json'))
   const version = root ?? own ?? 'unknown'

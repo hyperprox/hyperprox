@@ -94,6 +94,7 @@ import { WEB_PROXY_KINDS } from '../webproxy/probes'
 const isWebProxyRecipe = (id: string) => (WEB_PROXY_KINDS as string[]).includes(id)
 import { placementService } from '../placement/production'
 import { PrismaStore } from '../updates/store'
+import { starterCheck } from '../updates/starter'
 import { UpdatesRuntime, setUpdatesRuntime } from '../updates/runtime'
 import { broadcast } from '../updates/broadcast'
 import { jobLog, type LogLike } from '../log-once'
@@ -191,7 +192,7 @@ export function bootstrapServices(app: FastifyInstance, deps: BootstrapDeps): Bo
   steps.push('updates')
   let updates = deps.updates
   if (!updates) {
-    const rt = new UpdatesRuntime({ store: new PrismaStore(prisma as any), emit: broadcast, log })
+    const rt = new UpdatesRuntime({ store: new PrismaStore(prisma as any), emit: broadcast, log, startedByChanged: starterCheck(prisma) })
     setUpdatesRuntime(rt)
     updates = rt
   }

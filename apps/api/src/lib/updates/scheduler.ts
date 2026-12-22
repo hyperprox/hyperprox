@@ -12,6 +12,7 @@
 //  hour nobody chose is worse than one a week late.
 // =============================================================================
 
+import { deployRunning, isUpdatingItself } from '../maintenance'
 import { parseCron, cronMatches, cronMatchesIn } from './cron'
 import type { PolicyLoad } from './policy'
 import type { UpdatesRunner } from './runner'
@@ -26,6 +27,8 @@ export interface SchedulerDeps {
   lockedCredential?: () => SchedulerBundle | null
   /** True while the daily check is reading machines: a scheduled run waits for the next time instead. */
   busy?:      () => boolean
+  /** True while HyperProx itself is being updated (deploy.sh runs): the run starts when that is over. */
+  deploying?: () => boolean
   log?:       (msg: string, level?: 'warn' | 'error') => void
   now?:       () => Date
   /** A time zone to read the cron in (the cluster's), when one applies; otherwise the server's own clock. */
@@ -66,6 +69,8 @@ export function dueMinutes(cron: string, after: Date, upTo: Date): Date[] {
 export class UpdatesScheduler {
   private timer: ReturnType<typeof setInterval> | null = null
   private last: Date
+  /** The due time of a run that waits for a deploy, so it is said once. */
+  private waitingFor = 0
 
   constructor(private deps: SchedulerDeps) {
     this.last = this.now()
@@ -98,6 +103,12 @@ export class UpdatesScheduler {
     const dueAt = due[due.length - 1]
     const note = (outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error', jobId?: string) => {
       try { this.deps.record?.({ at: dueAt, outcome, ...(jobId ? { jobId } : {}) }) } catch (e: any) { this.deps.log?.(`[updates] could not record the scheduled run: ${e?.message ?? e}`, 'warn') }
+    }
+    if ((this.deps.deploying ?? (() => isUpdatingItself() || deployRunning() !== null))()) {
+      // Not missed: it is due again at the next look, until the deploy is over (an hour at most, see dueMinutes).
+      this.last = since
+      if (this.waitingFor !== dueAt.getTime()) { this.waitingFor = dueAt.getTime(); this.deps.log?.('[updates] scheduled run waits: HyperProx itself is being updated'); note('skipped-busy') }
+      return 'busy'
     }
     const unlocked = this.deps.isUnlocked()
     const cred = unlocked ? null : (this.deps.lockedCredential ?? (() => canRunWhileLocked() ? openBundle() : null))()

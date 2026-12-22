@@ -61,6 +61,7 @@ test('withoutCovered drops only guests on rebooting nodes', () => {
 function setup(g: object[], opts: { restart: boolean; policyYaml?: string }) {
   const fake = new FakeCluster({ nodes: [node('node-a')], guests: g as any })
   fake.scripted.set('apt', () => ({ code: 0, output: 'done\nHP_REBOOT_REQUIRED', timedOut: false }))
+  fake.handoffResults.set('*', '{"ok":true,"message":"done"}')
   const store = new MemoryStore()
   const runner = new UpdatesRunner({ store, exec: fake, loadPolicy: policyLoad(opts.policyYaml ?? 'nodes:\n  default: { upgrade: upgrade }\nguests:\n  default: { reboot: never }\nself: { vmid: 150 }\n'), timing: FAST, hostname: 'not-a-guest' })
   return { fake, store, runner, start: async () => { const j = await runner.start('run', 'schedule', 'a', 'guests', [], undefined, { restartGuests: opts.restart }); await runner.idle(); await runner.idle(); return j } }

@@ -12,10 +12,10 @@ import { contextActor } from '../lib/http/request-actor'
 import { sendRefusal } from '../lib/failure'
 import { auditOrThrow } from '../lib/audit'
 import { inviteOrigin } from './users'
-import { normalisePublicUrl, savePublicUrl, savedPublicUrl } from '../lib/notify/public-url'
+import { isHomeNetworkUrl, normalisePublicUrl, savePublicUrl, savedPublicUrl } from '../lib/notify/public-url'
 import { getNotifyService } from '../lib/notify'
 import {
-  NotifyForbiddenError, NotifyInputError, NotifyNotFoundError, NotifyUnavailableError, publicUrlFrom,
+  NotifyForbiddenError, NotifyInputError, NotifyNotFoundError, NotifyUnavailableError, effectivePublicUrl, publicUrlFrom,
   type Actor, type ChannelInput, type NotifyService,
 } from '../lib/notify/service'
 import { CHANNEL_KINDS, FAMILIES, LOCKED_OK, SELF_HOSTABLE } from '../lib/notify/types'
@@ -24,6 +24,9 @@ const INPUT_KEYS: Array<keyof ChannelInput> = [
   'name', 'kind', 'enabled', 'minSeverity', 'eventFilter', 'quietHours', 'lanOverride', 'usableWhileLocked', 'private', 'chatId',
   'url', 'token', 'botToken', 'signingSecret', 'clearToken', 'clearSigningSecret',
 ]
+
+/** The address messages link to now (lib/notify/service.ts). */
+const linksTo = () => effectivePublicUrl(process.env, savedPublicUrl())
 
 function pick(body: unknown): ChannelInput {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
@@ -63,9 +66,11 @@ export function buildNotifyRoutes(deps: { service?: NotifyService } = {}): Fasti
           channels: await svc().listChannels(),
           meta: {
             kinds: CHANNEL_KINDS, families: FAMILIES, selfHostable: SELF_HOSTABLE, lockedOk: LOCKED_OK,
-            canSetUsableWhileLocked: actor().role === 'owner', publicUrlSet: !!(savedPublicUrl() ?? publicUrlFrom(process.env)),
-            publicUrl: savedPublicUrl() ?? publicUrlFrom(process.env) ?? null,
-            publicUrlFromEnv: !savedPublicUrl() && !!publicUrlFrom(process.env),
+            canSetUsableWhileLocked: actor().role === 'owner', publicUrlSet: !!linksTo(),
+            publicUrl: linksTo() ?? null,
+            // Messages link to an address that only opens at home: the page offers to set a public one.
+            publicUrlHomeOnly: !!linksTo() && isHomeNetworkUrl(linksTo()!),
+            publicUrlFromEnv: !!linksTo() && linksTo() !== savedPublicUrl(),
             publicUrlInstalled: publicUrlFrom(process.env) ?? null,
             publicUrlSuggest: inviteOrigin(req),
           },
@@ -95,7 +100,7 @@ export function buildNotifyRoutes(deps: { service?: NotifyService } = {}): Fasti
         const who = actor()
         await auditOrThrow('notify.public-url', 'notifications', { by: who.email, set: raw.trim() !== '' })
         const url = await savePublicUrl(raw, who.email)
-        return { ok: true, publicUrl: url ?? publicUrlFrom(process.env) ?? null }
+        return { ok: true, publicUrl: effectivePublicUrl(process.env, url) ?? null }
       } catch (e) { return fail(reply, e) }
     })
 

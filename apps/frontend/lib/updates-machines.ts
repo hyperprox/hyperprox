@@ -191,8 +191,26 @@ export function applyMachine(inv: UpdatesInventory | null, e: Extract<UpdatesWsP
 export type RowRun =
   | { state: 'waiting' }
   | { state: 'running'; step: string }
-  | { state: 'done'; applied: number | null }
+  | { state: 'done'; applied: number | null; restarted?: boolean }
+  | { state: 'skipped'; reason: string }
   | { state: 'failed'; reason: string }
+
+/** Steps around the work, not the work itself. */
+const SIDE_STEPS = ['snapshot', 'check', 'kernel-cleanup']
+/** Skipped because there was nothing left to do: that machine is fine. */
+const ALREADY_FINE = /^no (reboot needed|Ceph packages pending)/
+const isRestartStep = (s: Pick<UpdatesStep, 'action' | 'detail'>) => s.action === 'node-reboot' || s.action === 'guest-reboot' || (s.action === 'self' && (s.detail ?? '').startsWith('node-reboot'))
+
+/** A run that only restarts machines and installs nothing, or one that updates. Older runs are told by their plan. */
+export function runKindOf(job: Pick<UpdatesJob, 'kind' | 'plan'> | null | undefined): 'update' | 'restart' {
+  if (job?.kind) return job.kind
+  if (job?.plan?.reboots) return 'restart'
+  const steps = job?.plan?.steps ?? []
+  return steps.length && steps.every(isRestartStep) ? 'restart' : 'update'
+}
+
+/** What a run is called wherever it is shown, so a restart is never taken for an update. */
+export const RUN_NAME = { update: 'Package updates', restart: 'Restarts only' } as const
 
 const keyOfTarget = (t: string) => (/^\d+$/.test(t) ? `guest:${t}` : `node:${t}`)
 
@@ -221,7 +239,6 @@ export function runRows(job: Pick<UpdatesJob, 'steps' | 'report'> | null): Map<s
   if (!job) return out
   const by = new Map<string, UpdatesStep[]>()
   for (const s of [...job.steps].sort((a, b) => a.seq - b.seq)) { if (s.target === 'cluster') continue; by.set(keyOfTarget(s.target), [...(by.get(keyOfTarget(s.target)) ?? []), s]) }
-  const changed = new Map((job.report?.changed ?? []).map(c => [keyOfTarget(c.target), c]))
   for (const [key, steps] of by) {
     const failed = steps.find(s => s.status === 'failed')
     if (failed) { out.set(key, { state: 'failed', reason: failed.reason ?? 'a step failed' }); continue }
@@ -234,9 +251,15 @@ export function runRows(job: Pick<UpdatesJob, 'steps' | 'report'> | null): Map<s
       if (next.action === 'node-reboot' || next.action === 'guest-reboot') { out.set(key, { state: 'waiting' }); continue }
       out.set(key, { state: 'running', step: stepWords(next) }); continue
     }
+    // Every step passed over: nothing was done to it, and it says why. Never shown as done.
+    const did = steps.filter(s => !SIDE_STEPS.includes(s.action))
+    if (did.length && did.every(s => s.status === 'skipped')) {
+      const why = did.find(s => s.reason)?.reason ?? 'not run'
+      if (!ALREADY_FINE.test(why)) { out.set(key, { state: 'skipped', reason: why }); continue }
+    }
     const main = steps.find(s => ['apt', 'node-upgrade', 'apt-packages', 'node-packages'].includes(s.action))
     const n = /(\d+)\s+package/.exec(main?.detail ?? '')?.[1]
-    out.set(key, { state: 'done', applied: n ? Number(n) : changed.has(key) ? null : null })
+    out.set(key, { state: 'done', applied: n ? Number(n) : null, ...(did.length && did.every(isRestartStep) ? { restarted: true } : {}) })
   }
   return out
 }
@@ -247,31 +270,41 @@ export interface RunBar {
   done: number
   total: number
   failed: number
+  kind?: 'update' | 'restart'
+  /** It is waiting, for what and until when: drawn as waiting, not as work. */
+  waiting?: string
+  /** Paused, but it carries on by itself: no one has to press anything. */
+  held?: boolean
 }
 
 /** The slim bar over the list while a run is live. */
-export function runBar(job: Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason' | 'cancelling'> | null, names: (key: string) => string): RunBar | null {
+export function runBar(job: (Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason' | 'cancelling'> & Partial<Pick<UpdatesJob, 'plan' | 'kind' | 'waiting'>>) | null, names: (key: string) => string): RunBar | null {
   if (!job) return null
+  const kind = runKindOf(job as Pick<UpdatesJob, 'kind' | 'plan'>)
   const rows = runRows(job as Pick<UpdatesJob, 'steps' | 'report'>)
   const total = rows.size
   const failed = [...rows.values()].filter(r => r.state === 'failed').length
-  const done = [...rows.values()].filter(r => r.state === 'done' || r.state === 'failed').length
-  if (job.status === 'awaiting-confirm') return { text: 'The plan changed. Look it over, then confirm.', done: 0, total, failed }
-  if (job.status === 'paused') return { text: `Paused${job.pauseReason ? `: ${job.pauseReason.replace(/\.$/, '')}` : ''}`, done, total, failed }
+  const done = [...rows.values()].filter(r => r.state === 'done' || r.state === 'failed' || r.state === 'skipped').length
+  if (job.status === 'awaiting-confirm') return { text: 'The plan changed. Look it over, then confirm.', done: 0, total, failed, kind }
+  if (job.status === 'paused') return { text: `${job.plan?.hold ? 'Waiting' : 'Paused'}${job.pauseReason ? `: ${job.pauseReason.replace(/\.$/, '')}` : ''}`, done, total, failed, kind, ...(job.plan?.hold ? { held: true } : {}) }
   const pre = job.steps.find(s => s.target === 'cluster' && s.status === 'running')
-  if (pre && !total) return { text: pre.action === 'refresh' ? 'Refreshing package lists…' : 'Checking the cluster is ready…', done: 0, total: 0, failed }
-  if (pre?.action === 'refresh') return { text: 'Refreshing package lists…', done: 0, total, failed }
+  if (pre && !total) return { text: pre.action === 'refresh' ? 'Refreshing package lists…' : 'Checking the cluster is ready…', done: 0, total: 0, failed, kind }
+  if (pre?.action === 'refresh') return { text: 'Refreshing package lists…', done: 0, total, failed, kind }
   const now = [...rows.entries()].find(([, r]) => r.state === 'running')
   // Cancel pressed: said at once and kept live until the step in progress is over and the run stops.
-  if (job.cancelling) return { text: `Cancelling… finishing ${now ? names(now[0]) : 'the step in progress'} first`, done, total, failed }
+  if (job.cancelling && /own update/.test(job.pauseReason ?? '')) return { text: job.pauseReason!, done, total, failed, kind }
+  if (job.cancelling) return { text: `Cancelling… finishing ${now ? names(now[0]) : 'the step in progress'} first`, done, total, failed, kind }
+  if (job.waiting) return { text: `Waiting for ${job.waiting.replace(/\.$/, '')}`, done, total, failed, kind, waiting: job.waiting }
   const where = now ? ` · ${names(now[0])}: ${(now[1] as { step: string }).step}` : ''
-  return { text: total ? `Updating ${Math.min(done + (now ? 1 : 0), total)} of ${total}${where}` : 'Starting…', done, total, failed }
+  return { text: total ? `${kind === 'restart' ? 'Restarting' : 'Updating'} ${Math.min(done + (now ? 1 : 0), total)} of ${total}${where}` : 'Starting…', done, total, failed, kind }
 }
 
-export interface AfterRun { updated: number; left: number; failed: number; text: string }
+/** One machine of a finished run, as the summary lists it. */
+export interface OutcomeRow { target: string; name: string; outcome: 'updated' | 'restarted' | 'skipped' | 'failed'; reason?: string }
+export interface AfterRun { updated: number; left: number; failed: number; text: string; kind?: 'update' | 'restart'; rows?: OutcomeRow[] }
 
 /** "Updated 6 · 7 left · 0 failed": what is true now, from the job's rows and the machines still needing updates. */
-export function afterRun(job: Pick<UpdatesJob, 'steps' | 'report' | 'status'> | null, ms: Machine[]): AfterRun | null {
+export function afterRun(job: (Pick<UpdatesJob, 'steps' | 'report' | 'status'> & Partial<Pick<UpdatesJob, 'plan' | 'kind'>>) | null, ms: Machine[]): AfterRun | null {
   if (!job || ['running', 'paused', 'awaiting-confirm', 'planned'].includes(job.status)) return null
   const rows = runRows(job)
   const failed = [...rows.values()].filter(r => r.state === 'failed').length
@@ -280,7 +313,18 @@ export function afterRun(job: Pick<UpdatesJob, 'steps' | 'report' | 'status'> | 
   // Updated means it ran and is no longer behind; a machine that ran but needs only a restart counts as updated too.
   const updated = touched.filter(k => !stillNeed.has(k) || ms.find(m => m.key === k)?.packages === 0).length
   const left = ms.filter(m => m.group === 'needs' && !(rows.get(m.key)?.state === 'failed')).length
-  return { updated, left, failed, text: `Updated ${updated} · ${left} left · ${failed} failed` }
+  const kind = runKindOf(job as Pick<UpdatesJob, 'kind' | 'plan'>)
+  const listed = job.report?.targets
+  if (kind === 'restart') {
+    const n = (o: OutcomeRow['outcome']) => (listed ?? []).filter(t => t.outcome === o).length
+    const did = listed ? n('restarted') : [...rows.values()].filter(r => r.state === 'done').length
+    const not = listed ? n('skipped') : [...rows.values()].filter(r => r.state === 'skipped').length
+    // What is left is updates to install; machines that still need a restart have their own card.
+    const packages = ms.filter(m => m.group === 'needs' && !m.restartOnly).length
+    return { updated: did, left: packages, failed, kind, rows: listed, text: `${did ? `Restarted ${did}` : 'Nothing was restarted'}${not ? ` · ${not} not restarted` : ''} · ${failed} failed` }
+  }
+  const skipped = (listed ?? []).filter(t => t.outcome === 'skipped').length
+  return { updated, left, failed, kind, rows: listed, text: `Updated ${updated} · ${left} left · ${failed} failed${skipped ? ` · ${skipped} skipped` : ''}` }
 }
 
 /** The run's ids for the machines that are still behind (never failed ones: Retry is its own button). */

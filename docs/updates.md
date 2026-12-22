@@ -160,7 +160,7 @@ database), with the nodes one at a time in policy order and HyperProx's own node
    to be `freeze` or `conditional` (the default when none is set); with `failover` or `migrate`, or anything it cannot
    read or does not recognise, the run stops before changing anything and says so. Afterwards every guest that was running is checked back: HA guests come back by themselves, and a
    guest outside HA that was running is started again (unless it is left alone; that is reported).
-4. **HyperProx's own node** goes through the handoff from another node, as the Reboot button does. What was running
+4. **HyperProx's own node**, the very last step of the run (after the guests in 5), goes through the handoff from another node, as the Reboot button does. What was running
    there is written into the job first. For an automatic reboot the handoff checks quorum the same way (votes left with the node gone) right before it reboots the node; for a Reboot a person presses it checks only that the cluster is quorate and every node online, as before.
    HyperProx goes away while its node reboots; when it is back and unlocked, the run carries on by itself: it
    collects the handoff's result, checks the guests back and finishes. If HyperProx stays locked for an hour, the run
@@ -539,6 +539,10 @@ set**, so Ceph never marks the OSD out and starts moving data because a restart 
 A critical notification says that `noout` is still set and why. Only a step in which every
 OSD came back clears it.
 
+Every finished run lists each machine it was for once: **updated**, **restarted**, **skipped** with the reason, or
+**failed**. Machines that have updates waiting but were not part of the run are named after it. A run that only
+restarts machines is labelled **Restarts only** everywhere, because it installs nothing.
+
 Outside a step `noout` is never HyperProx's, so a `noout` found at the start of a run, on
 Resume, or after HyperProx restarted mid-job was left behind (or set by hand). It is
 reported by name, with a critical notification, and nothing restarts or reboots while it
@@ -805,9 +809,14 @@ The same gates apply as to every update: admin only, never an API token, a confi
 | An OSD does not come back after its restart, or the restart fails | The job pauses with **`noout` LEFT SET** and a critical notification. Bring the OSD back, `ceph osd unset noout`, then Resume or Cancel. |
 | A node does not come back within 15 minutes | The job **fails** and leaves `noout` and HA maintenance **on**, so data does not move and guests do not bounce. Clear them by hand once the node is healthy: `ha-manager crm-command node-maintenance disable <node>` and `ceph osd unset noout`. |
 | Old kernel removal would take more than the old kernels with it | Nothing is removed; the step fails and the run continues. |
-| HyperProx restarts mid-job | On start, the job is paused ("HyperProx restarted mid-job") — never resumed on its own. A step that was running is marked failed ("interrupted by a HyperProx restart"), so an interrupted guest still holds back the node phase; Resume retries it (every step is safe to run twice). A self-handoff keeps running on its node; its result is collected rather than the step being restarted. |
+| HyperProx restarts mid-job | Between two steps, or while the handoff updates HyperProx's own container or node (always the last step, and the restart that is expected): the job **carries on by itself**, at once or after the next sign-in when HyperProx is locked. Every gate is asked again first. The handoff keeps running on its node and its result is collected. Only when a step was really cut off (apt in the middle of a machine, a guest being rolled back) or `noout` was left on is the job paused for a person: that step is marked failed ("interrupted by a HyperProx restart") and Resume retries it. |
+| HyperProx locks mid-job | The step in progress is finished where it can be; then the job is set aside with the reason on it and carries on by itself after the next sign-in. A run never keeps HyperProx unlocked. A step that must not be left half-done (a node or guest restart, a node upgrade, a Ceph restart) does not begin when the idle lock is due before it would surely be finished; an idle lock shorter than that is said, and the step is refused. Before it carries on, the run's checks are asked again: the window of a scheduled run, quorum, Ceph, HA, space, holds and pin, backups running, viewers, and that the person who started it is still an admin. Nobody signs in within a day (an hour for a run that still has a node to restart, or until the window of a scheduled run or a rolling restart ends): the job stops and lists what was not done. |
+| It waits (viewers, Ceph or HA settling) | The page says what for and when it gives up. Cancel ends the wait within seconds. |
+| `deploy.sh` is running | No new run starts, and from the build on none is confirmed or resumed: the request is refused and says why. A scheduled run that comes due starts when the deploy is over. A **paused** run does not hold a deploy back (nothing of it is running, and it is still there afterwards), except while HyperProx's own machine is being updated by the handoff, until its result was read. |
 | Resume or Confirm pressed twice, or Confirm racing Cancel | Status changes are conditional in the database: exactly one wins, the other gets a 409. |
-| Cancel | Stops after the step in progress. A job that is paused or awaiting confirmation is cancelled at once. |
+| Cancel | Stops after the step in progress; a wait inside a step ends within seconds, and a node that was being emptied for a restart gets its flags cleared. A job that is paused, waiting or awaiting confirmation, or that nobody is driving, is cancelled at once. While the handoff is busy with HyperProx's own machine, the cancelled run keeps its lock ("Cancelling: finishing HyperProx's own update first") and ends when that has ended; its result is read after a sign-in when HyperProx is locked. |
+| The handoff on HyperProx's own machine still runs after 3 hours | The run ends as failed (or cancelled), says that the update is **not known to have finished** and what to look at. No other run and no deploy starts until the script's result is there, or its unit is gone and no apt or dpkg works in the container. |
+| A scheduled run needs longer than the idle lock allows | With scheduled maintenance while locked on, it waits, and carries on once HyperProx is locked, with the scheduler credential. Otherwise it stops and says so. |
 | An app update or its check fails | The step fails with the reason, the snapshot and how to undo it; nothing is rolled back on its own, and a service stopped for a failed install stays stopped. The job pauses. **Roll back** on the step restores the snapshot (not for HA guests). |
 | An app's pre-flight finds a blocking issue | The update is not planned; the plan says why. If it was planned and the issue appears by execution time, the step fails before anything changes. |
 | An approved config change no longer matches the file | Nothing is written; the step fails and asks for a fresh approval. |

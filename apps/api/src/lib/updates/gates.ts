@@ -41,7 +41,7 @@ export function judgeCeph(h: CephHealth | null, accepted: string[]): GateResult 
  */
 export const TRANSIENT_CEPH_WARNINGS = ['MON_CLOCK_SKEW', 'MON_DOWN', 'OSD_DOWN', 'PG_AVAILABILITY', 'PG_DEGRADED']
 
-export interface CephRetry { now: () => number; sleep: (ms: number) => Promise<void>; log: (line: string) => void; everyMs: number; maxMs: number; /** How long one HA status read may take (default 30 s). */ readMs?: number }
+export interface CephRetry { now: () => number; sleep: (ms: number) => Promise<void>; log: (line: string) => void | Promise<void>; /** True when the wait should end now (Cancel was pressed, HyperProx locked): the last answer stands. */ stop?: () => boolean; everyMs: number; maxMs: number; /** How long one HA status read may take (default 30 s). */ readMs?: number }
 
 /** cephGate, but a failure caused only by transient warnings is re-checked every `everyMs` for up to `maxMs` first. */
 export async function cephGateRetrying(exec: UpdatesExecutor, policy: Policy, present: boolean, retry: CephRetry): Promise<GateResult> {
@@ -54,8 +54,8 @@ export async function cephGateRetrying(exec: UpdatesExecutor, policy: Policy, pr
     const res = judgeCeph(h, policy.acceptedWarnings)
     const blocking = (h?.checks ?? []).filter(c => !policy.acceptedWarnings.includes(c))
     const transient = !res.ok && blocking.length > 0 && blocking.every(c => TRANSIENT_CEPH_WARNINGS.includes(c))
-    if (!transient || retry.now() >= deadline) return res
-    if (!told) { retry.log('waiting for Ceph clocks to settle' + (blocking.every(c => c === 'MON_CLOCK_SKEW') ? '' : ` (${blocking.join(', ')})`)); told = true }
+    if (!transient || retry.now() >= deadline || retry.stop?.()) return res
+    if (!told) { await retry.log('waiting for Ceph clocks to settle' + (blocking.every(c => c === 'MON_CLOCK_SKEW') ? '' : ` (${blocking.join(', ')})`)); told = true }
     await retry.sleep(retry.everyMs)
   }
 }
@@ -120,12 +120,12 @@ export async function haGateRetrying(exec: UpdatesExecutor, own: () => string[],
     const res = judgeHa(s)
     const mine = own()
     const waitOn = s.maintenanceNodes.length > 0 && s.maintenanceNodes.every(n => mine.includes(n)) && !s.services.some(x => !SETTLED_HA.has(x.state))
-    if (res.ok || !waitOn) return res
+    if (res.ok || !waitOn || retry.stop?.()) return res
     if (retry.now() >= deadline) {
       const mins = Math.max(1, Math.round(retry.maxMs / 60_000))
       return fail(`${s.maintenanceNodes.join(', ')} ${s.maintenanceNodes.length > 1 ? 'are' : 'is'} back but still in HA maintenance after ${mins} min`)
     }
-    for (const n of s.maintenanceNodes) if (!told.has(n)) { told.add(n); retry.log(`waiting for ${n} to leave maintenance`) }
+    for (const n of s.maintenanceNodes) if (!told.has(n)) { told.add(n); await retry.log(`waiting for ${n} to leave maintenance`) }
     await retry.sleep(retry.everyMs)
   }
 }

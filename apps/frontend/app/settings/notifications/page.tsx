@@ -32,7 +32,7 @@ interface Channel {
   mask: string; secretReadable: boolean; hasToken: boolean; hasSigningSecret: boolean
   lastResult: LastResult | null; lastSentAt: string | null; failingSince: string | null; seededFrom: string | null
 }
-interface Meta { canSetUsableWhileLocked: boolean; publicUrlSet: boolean; publicUrl?: string | null; publicUrlFromEnv?: boolean; publicUrlInstalled?: string | null; publicUrlSuggest?: string }
+interface Meta { canSetUsableWhileLocked: boolean; publicUrlSet: boolean; publicUrl?: string | null; publicUrlFromEnv?: boolean; publicUrlInstalled?: string | null; publicUrlSuggest?: string; publicUrlHomeOnly?: boolean }
 interface Delivery { id: string; channelId: string; type: string; severity: Severity; title: string; status: string; createdAt: string; text: string }
 
 const KINDS: Record<Kind, { label: string; help: string; urlHint?: string; selfHost: boolean; lockedOk: boolean }> = {
@@ -366,7 +366,8 @@ function PublicUrlRow({ meta, onSaved }: { meta: Meta; onSaved: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const current = meta.publicUrl ?? ''
-  const shown = value !== '' ? value : (current || meta.publicUrlSuggest || '')
+  // A home-only address gives way to the one you are using now, when that one is different.
+  const shown = value !== '' ? value : ((meta.publicUrlHomeOnly ? meta.publicUrlSuggest : current) || current || meta.publicUrlSuggest || '')
   const changed = shown !== current
 
   async function save(url: string) {
@@ -379,7 +380,14 @@ function PublicUrlRow({ meta, onSaved }: { meta: Meta; onSaved: () => void }) {
   }
 
   return (
-    <div id="public-address"><Panel title="Public address" sub={current ? 'messages open this address' : 'not set: messages name the page instead of linking to it'}>
+    <div id="public-address"><Panel title="Public address" sub={current ? (meta.publicUrlHomeOnly ? 'messages open this address, at home only' : 'messages open this address') : 'not set: messages name the page instead of linking to it'}>
+      {meta.publicUrlHomeOnly && (
+        <div style={{ marginBottom: 10 }}>
+          <Notice kind="info">
+            The links in your messages go to {current}, which only opens on your home network. If you also reach HyperProx from outside, save that address here and the links work everywhere.
+          </Notice>
+        </div>
+      )}
       {meta.publicUrlFromEnv && (
         <p className="text-sm" style={{ margin: '0 0 10px', color: 'var(--text-soft)' }}>
           Messages now link to <code style={{ fontFamily: 'var(--font-mono)' }}>{current}</code>, the address set when HyperProx was installed. Save another address below to change it; clearing it goes back to this one.

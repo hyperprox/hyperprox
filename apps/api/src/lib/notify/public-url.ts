@@ -27,6 +27,19 @@ export function normalisePublicUrl(raw: unknown): string | null {
   return u.origin
 }
 
+/** An address that only opens on the home network: a private or loopback IP, or a name no public DNS answers. */
+export function isHomeNetworkUrl(url: string): boolean {
+  let h: string
+  try { h = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '') } catch { return false }
+  const ip = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(h)
+  if (ip) {
+    const a = Number(ip[1]), b = Number(ip[2])
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+  }
+  if (h.includes(':')) return h === '::1' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h)
+  return !h.includes('.') || /\.(local|lan|home|internal|localdomain|intranet|home\.arpa)$/.test(h)
+}
+
 /** The saved address, as last read or saved. */
 export function savedPublicUrl(): string | undefined { return saved }
 
