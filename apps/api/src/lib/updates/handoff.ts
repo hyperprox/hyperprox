@@ -212,6 +212,12 @@ if [ "$rc" != "0" ]; then
   else result false "the reboot was refused: $why; $target was not rebooted\${left:+; could not clear:$left (LEFT ON)}"; fi
   exit 1
 fi` : ''}
+# A backup that began meanwhile (the drain takes minutes) holds the reboot; not being able to tell does too.
+if ! pvesh get /cluster/tasks --output-format json 2>/dev/null | python3 -c 'import json,sys; sys.exit(1 if any(t.get("type")=="vzdump" and not t.get("endtime") and t.get("status") in (None,"","running") for t in json.load(sys.stdin)) else 0)' 2>/dev/null; then
+  clear_flags
+  result false "skipped for safety: a backup is running, or whether one is could not be read. $target was not rebooted; the reboot is pending\${left:+; could not clear:$left (LEFT ON)}"
+  exit 1
+fi
 # Right before the reboot: still quorate, every node online, and quorate with the target gone. Else nothing reboots.
 qwhy=$(echo ${Buffer.from(QUORUM_CHECK_PY).toString('base64')} | base64 -d | python3 - "$target" ${opts.quorum ?? 'plain'} 2>&1); qrc=$?
 if [ "$qrc" != "0" ]; then

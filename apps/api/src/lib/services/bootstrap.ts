@@ -75,7 +75,7 @@
 //  files; moving them is the same change, one service at a time.
 // =============================================================================
 
-import { migrateOnUnlock } from '../scheduler-credential/setup'
+import { migrateOnUnlock, unlockLog } from '../scheduler-credential/setup'
 import type { FastifyInstance } from 'fastify'
 import { setGuestExclusionSource } from '../guest-guard'
 import { PrismaRemoteStore } from '../remote/store'
@@ -232,7 +232,7 @@ export function bootstrapServices(app: FastifyInstance, deps: BootstrapDeps): Bo
     steps.push('updates-timers')
     stops.push(u.start())
     // Existing installs: set up the scheduler credential the next time someone unlocks (production only).
-    if (!deps.updates) migrateOnUnlock((m, level) => (level === "warn" ? deps.log.warn(m) : deps.log.info(m)))
+    if (!deps.updates) migrateOnUnlock(unlockLog(deps.log))
     steps.push('placement')
     const stopPlacement = await (deps.placement ?? placementService(prisma, deps.log)).start().catch(() => null)
     if (stopPlacement) stops.push(stopPlacement)

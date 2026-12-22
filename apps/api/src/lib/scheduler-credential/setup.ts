@@ -62,10 +62,11 @@ export async function nodeMaintPolicies(exec: ReturnType<typeof productionExecut
   const all = p ? [...new Set([...(await exec.listGuests()).map(g => g.vmid), ...Object.keys(p.guests).filter(k => /^\d+$/.test(k)).map(Number)])].sort((a, b) => a - b) : []
   const noReboot = all.filter(v => guestPolicy(p!, v).reboot === 'never')
   const rebootGuests = all.filter(v => guestPolicy(p!, v).reboot !== 'never' && !ids.has(v))
+  const neverStart = all.filter(v => guestPolicy(p!, v).neverStart)
   const subnets = envExcludedSubnets()
   return Object.fromEntries(nodes.map(n => {
     const np = p ? nodePolicy(p, n) : null   // no policy: the strictest
-    return [n, { upgrade: np?.upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', rebootAuto: np?.reboot === 'auto', denyGuests: [...ids], noReboot, rebootGuests, denySubnets: subnets } as NodeMaintPolicy]
+    return [n, { upgrade: np?.upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', rebootAuto: np?.reboot === 'auto', denyGuests: [...ids], noReboot, rebootGuests, neverStart, denySubnets: subnets } as NodeMaintPolicy]
   }))
 }
 
@@ -154,6 +155,10 @@ export async function setUpSchedulerCredential(log: (m: string) => void = () => 
 }
 
 let migrating = false
+/** Where the lines of an unlock go: anything that did not work is a warning, never one line among the informational ones. */
+export const unlockLog = (log: { info(m: string): void; warn(m: string): void }) =>
+  (m: string, level?: 'warn' | 'error'): void => { if (level) log.warn(m); else log.info(m) }
+
 /**
  * Existing installs: on an unlock, set it up once if it is on and nothing is sealed; otherwise refresh the nodes' gates, the copied
  * host keys and the Plex copy, and try the credential on every node.

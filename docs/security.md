@@ -202,7 +202,8 @@ installed. Whatever is asked, the node runs only the gate, which runs a command 
 those scheduled maintenance sends, and only if the node's own policy file allows it. That file, `/etc/hyperprox/maint-policy`
 (root-owned, written by HyperProx at an admin unlock, never over the key), holds this node's upgrade mode and reboot mode from
 `updates.yaml`, every guest the app leaves alone (the policy's `exclude` list, guests tagged `hyperprox-ignore`, the
-"never look inside" list), the excluded subnets, and the guests set to `reboot: never` (the default counts) or to restart when they ask. **A missing or unreadable policy file
+"never look inside" list), the excluded subnets, and the guests set to `reboot: never` (the default counts), to restart when they ask, or never to be started. A file from an earlier
+version, without the last two lists, allows no guest restart or start until the next unlock. **A missing or unreadable policy file
 refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 
 - Reads and checks on a node: facts, simulate, services, quorum, boot-id, whether Ceph is there, Ceph state and OK-to-stop, the
@@ -216,10 +217,14 @@ refuses every guest action, `dist-upgrade` and reboots (fail closed).**
   gate writes on the node itself, never in the cluster filesystem), the cluster is quorate, every node is online (total votes
   equal expected votes), no node has been up for less than 30 minutes (so two nodes are never rebooted in a row: a locked run
   waits that long between two), and no other node is in HA maintenance.
-- `ha-manager set <guest> --state stopped`, the first half of an HA guest's restart, only for a guest whose policy lets HyperProx
-  restart it (listed by id in the node's file; a guest not in the list is refused).
-- `ha-manager set <guest> --state started`, `pct start <id>` / `qm start <id>`, `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash` and `pct reboot <id>` /
-  `qm reboot <id>`: the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
+- Restarting a guest, only one whose policy lets HyperProx restart it, listed by id in the node's file (one created since the last
+  unlock is not): `pct reboot <id>` / `qm reboot <id>`, or for an HA guest one request the gate does whole. It asks HA for stopped,
+  waits, and always ends by asking for started, also when the connection closes; one cut off by a power loss is finished by the
+  next command that arrives. Stopping a guest alone is never allowed, and `--state started` only to finish such a restart.
+- `pct start <id>` / `qm start <id>`: only a guest the gate itself saw running when it restarted this node, within two hours and
+  once, and never one the policy says never to start. A stopped guest (a clone with a live guest's address, say) is never started.
+- `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash`.
+- For all of these the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
   carries `hyperprox-ignore` or a static address on an excluded subnet, and a guest whose config it cannot read. Scripts must be
   one of HyperProx's own fixed guest scripts on stdin (the pending-updates check, `apt-get update`, `apt-get upgrade`, the
   reboot-required check, the compose project list, whether apt is running), compared whole. A reboot also refuses `reboot: never`.

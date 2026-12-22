@@ -20,7 +20,7 @@ import { MemoryAutoInstall, MemoryAutoRun } from '../src/lib/updates/auto-instal
 import { MemoryRebootState, defaultRebootSettings } from '../src/lib/updates/reboots'
 import { MemoryStore } from '../src/lib/updates/store'
 import type { NotifyEventInput } from '../src/lib/notify/types'
-import { proveSchedulerCredential } from '../src/lib/scheduler-credential/setup'
+import { proveSchedulerCredential, unlockLog } from '../src/lib/scheduler-credential/setup'
 import { NODE_SERVICES_COMMAND } from '../src/lib/updates/commands'
 import { isUnlocked } from '../src/lib/vault/state'
 import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'
@@ -215,7 +215,7 @@ test('the owner is told the first time an automatic update fails, more strongly 
     sc.sealBundle({ ...bundle(key, nodes), hostKeys: {} })   // the nodes cannot be checked: every run fails
     await at8()
     assert.equal(direct.length, 1); assert.equal(direct[0].severity, 'critical')
-    assert.match(direct[0].title, /^Automatic updates failed \w{3} \d\d:\d\d$/); assert.match(direct[0].lines.join(' '), /Preflight stopped the run.*no confirmed host key/s)
+    assert.match(direct[0].title, /^Automatic updates failed \w{3} \d\d:\d\d$/); assert.match(direct[0].lines.join(' '), /the checks before the run: its SSH identity could not be confirmed/)
     assert.ok(bus.some(e => e.title === 'Automatic updates failed'), 'the report says it was the automatic one')
     fake.t += 86_400_000; await at8()
     assert.equal(direct.length, 2); assert.match(direct[1].title, /have FAILED 2 times in a row/); assert.match(direct[1].lines[0], /look at it today/)
@@ -281,7 +281,53 @@ test('an install that cannot start because an earlier run waits for a person cou
       if (status === 'paused') await store.updateJob(j.id, { status })
       assert.equal(await at8(), 'busy'); await new Promise(r => setTimeout(r, 10))
       assert.equal(direct.length, told, status)
-      if (told) assert.match(direct[0].lines.join(' '), /paused and waits for you to press Resume or Cancel/)
+      if (told) assert.match(direct[0].lines.join(' '), /an earlier run waits for you to press Resume or Cancel/)
     }
   } finally { nodes.close() }
+})
+
+test('locked, a running backup: no node restarts until it is over', async () => {
+  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [], kernelPkgs: [...NEWER] }), node('node-c', { pending: [] })], guests: [] })
+  fake.t = Date.parse('2027-01-15T03:05:00Z')
+  const over = fake.t + 45 * 60_000
+  fake.backupTasks = async () => [{ node: 'node-c', at: fake.t - 60_000, ok: fake.t < over ? null : true, vmid: 7 }]
+  const { nodes } = await nodesFor(fake)
+  try {
+    const { rt, state } = rig(fake, nodes)
+    state.set('home', { settings: { ...defaultRebootSettings('UTC'), nodes: true } })
+    assert.equal(await rt.reboots.tick(), 'started'); await rt.runner.idle(); await rt.runner.idle()
+    const boot = fake.calls.find(c => c.cmd === 'systemctl reboot')
+    assert.ok(boot && boot.t >= over)
+  } finally { nodes.close() }
+})
+
+test('messages about a failed automatic run carry names, the step and a fixed reason: no address, no command, no output', async () => {
+  const secret = 'E: hunter2 at http://198.51.100.7/debian'
+  const fake = new FakeCluster({ nodes: [node('node-a'), node('node-b'), node('node-c')], guests: [] })
+  const { nodes, key } = await nodesFor(fake)
+  try {
+    const x = rig(fake, nodes)
+    fake.inject = (w, c) => (w === 'node-b' && /upgrade/.test(c) && !/-s /.test(c) ? { code: 100, output: secret, timedOut: false } : undefined)
+    await x.at8()
+    assert.equal((await x.store.listJobs(1))[0].status, 'paused')
+    assert.match(x.direct[0].lines.join(' '), /^Reason: updating node-b: installing or reading packages failed\.$/)
+    const y = rig(fake, nodes)
+    sc.sealBundle({ ...bundle(key, nodes), hostKeys: {} }); fake.t += 86_400_000; await y.at8()
+    fake.t = Date.parse('2027-03-15T03:05:00Z'); fake.nodes[0].kernelPkgs = [...NEWER]
+    y.state.set('home', { settings: { ...defaultRebootSettings('UTC'), nodes: true } })
+    await y.rt.reboots.tick(); fake.t += 4 * 3_600_000; await y.rt.reboots.tick(); await new Promise(r => setTimeout(r, 20))
+    assert.ok(y.direct.some(e => /Automatic restarts failed/.test(e.title)))
+    const all = [...x.direct, ...x.bus, ...y.direct, ...y.bus]
+    assert.ok(all.length >= 5)
+    const text = JSON.stringify(all)
+    assert.doesNotMatch(text, /hunter2|\d+\.\d+\.\d+\.\d+|apt-get|systemctl|https?:/)
+    assert.match(y.autoRun.load().failing!.reason, /127\.0\.0\.11/, 'the page keeps the whole reason')
+  } finally { nodes.close() }
+})
+
+test('at an unlock, a credential that does not work is logged as a warning, never as information', () => {
+  const said: string[] = []
+  const log = unlockLog({ info: m => { said.push(`info ${m}`) }, warn: m => { said.push(`warn ${m}`) } })
+  log('a'); log('b', 'warn'); log('c', 'error')
+  assert.deepEqual(said, ['info a', 'warn b', 'warn c'])
 })

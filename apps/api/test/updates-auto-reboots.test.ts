@@ -792,3 +792,90 @@ test('windows: one node of several cannot be read: the others are restarted, and
   assert.deepEqual(job.plan.reboots!.nodes, ['node-b'])
   assert.match(job.plan.reboots!.skipped.find(s => s.target === 'node-a')!.reason, /could not be read.*no route/)
 })
+
+// --- backups: no restart of any kind while one runs -------------------------------------------------------------
+
+const vz = (fake: FakeCluster, node: string, vmid: number | null, from: number, to: number) => { fake.backupTasks = async () => [{ node, at: from, ok: fake.t >= from && fake.t < to ? null : true, vmid }] }
+const bootedAt = (fake: FakeCluster) => fake.calls.find(c => c.cmd === 'systemctl reboot')?.t
+
+test('backups: an unattended restart of a node waits for a running backup, on any node, and gives up at the window\'s end', async () => {
+  const fake = cluster(), end = fake.t + 40 * 60_000
+  vz(fake, 'node-c', 101, 0, end)
+  const { runner, store } = setup(fake)
+  const job = await run(runner, fake); await settle(runner)
+  assert.equal((await store.getJob(job.id))!.status, 'done')
+  assert.ok(bootedAt(fake)! >= end, 'after the backup')
+  const never = cluster(); vz(never, 'node-b', null, 0, Infinity)
+  const b = setup(never); const j = await run(b.runner, never); await settle(b.runner)
+  assert.equal(bootedAt(never), undefined); assert.equal(never.noout, false); assert.equal(never.maintenance.size, 0)
+  assert.match((await b.store.getSteps(j.id)).find(x => x.action === 'node-reboot')!.reason!, /a backup is running \(on node-b\).*reboot pending/)
+})
+
+test('backups: the scheduled update run asks too; not being able to tell counts as running', async () => {
+  const fake = cluster()
+  fake.backupTasks = async o => { if ((o as any)?.strict) throw new Error('HTTP 500'); return [] }
+  const { runner, store } = setup(fake)
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  assert.equal(bootedAt(fake), undefined)
+  assert.match((await store.getSteps(job.id)).find(x => x.action === 'node-reboot' && x.target === 'node-b')!.reason!, /backup is running \(whether one is could not be read/)
+})
+
+test('backups: one that begins while viewers are waited for holds the restart; one that begins during the drain takes the flags off again', async () => {
+  const fake = cluster(), t0 = fake.t
+  fake.plex = [2, 2, 0]
+  vz(fake, 'node-a', 101, t0 + 10 * 60_000, t0 + 60 * 60_000)
+  const a = setup(fake); await run(a.runner, fake); await settle(a.runner)
+  assert.ok(bootedAt(fake)! >= t0 + 60 * 60_000)
+  const late = cluster()
+  late.backupTasks = async () => [{ node: 'node-a', at: late.t, ok: late.maintenance.has('node-b') ? null : true, vmid: 101 }]
+  const b = setup(late); const j = await run(b.runner, late); await settle(b.runner)
+  assert.equal(bootedAt(late), undefined); assert.equal(late.maintenance.size, 0); assert.equal(late.noout, false)
+  assert.match((await b.store.getSteps(j.id)).find(x => x.action === 'node-reboot')!.reason!, /a backup is running \(on node-a.*cleared\)/)
+})
+
+test('backups: a guest\'s restart waits for a backup of it or on its node, not for one elsewhere', async () => {
+  for (const [node_, vmid, waits] of [['node-a', null, true], ['node-c', 160, true], ['node-c', 7, false]] as const) {
+    const fake = cluster(); fake.guests.push(guest(160, 'node-a', { pending: [] }))
+    fake.inject = (_w, c) => (c === 'guest:other' ? { code: 0, output: 'HP_REBOOT_REQUIRED', timedOut: false } : undefined)
+    const t0 = fake.t; vz(fake, node_, vmid, 0, t0 + 30 * 60_000)
+    const { runner } = setup(fake); await run(runner, fake, { nodes: [], guests: [160] }); await settle(runner)
+    const at = fake.calls.find(c => c.cmd === 'pct reboot 160')!.t
+    assert.equal(at >= t0 + 30 * 60_000, waits, `${node_} ${vmid}`)
+  }
+})
+
+test('backups: a guest that wants a restart right after its update is left for the restart plan while one runs', async () => {
+  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] })], guests: [guest(170, 'node-a', { type: 'qemu', config: { agent: '1' }, rebootAfterUpgrade: true })] })
+  vz(fake, 'node-a', 170, 0, Infinity)
+  const { runner, store } = setup(fake, 'nodes: { default: { upgrade: upgrade } }\nguests: { default: { reboot: if-required } }\n')
+  const job = await runner.start('run', 'schedule'); await settle(runner)
+  assert.equal(fake.ran(/reboot 170/), false)
+  assert.match((await store.getSteps(job.id)).find(x => x.action === 'apt')!.output!, /restart needed, not done: a backup is running/)
+})
+
+test('backups: the own node\'s script asks right before its reboot, and takes off what it turned on', () => {
+  const s = selfNodeRebootScript('j', 's', 'node-a', { ceph: true, osds: [1] })
+  const ask = s.indexOf('/cluster/tasks'), boot = s.indexOf('ssh_t systemctl reboot')
+  assert.ok(ask > s.indexOf('node-maintenance enable') && ask < boot)
+  assert.match(s.slice(ask, boot), /vzdump[\s\S]*clear_flags[\s\S]*skipped for safety: a backup is running/)
+})
+
+test('an HA guest is never left down by its restart: started is asked again, from another node too', async () => {
+  const fake = cluster(); fake.guests.push(guest(161, 'node-a', { pending: [] }))
+  fake.haSids = ['ct:161']; fake.haServices = [{ sid: 'ct:161', node: 'node-a', state: 'started' }]
+  let fails = 3
+  fake.inject = (_w, c) => (c === 'guest:other' ? { code: 0, output: 'HP_REBOOT_REQUIRED', timedOut: false } : /--state started/.test(c) && fails-- > 0 ? new Error('connection lost') : undefined)
+  const { runner, store } = setup(fake)
+  const job = await run(runner, fake, { nodes: [], guests: [161] }); await settle(runner)
+  assert.equal((await store.getJob(job.id))!.status, 'done'); assert.equal(fake.haServices[0].state, 'started')
+  assert.ok(fake.calls.some(c => /--state started/.test(c.cmd) && c.where !== 'node-a'))
+})
+
+test('a guest the policy says never to start is not started after its node\'s restart; it is named', async () => {
+  const fake = cluster(); fake.guests = [guest(101, 'node-b', { pending: [] })]
+  const orig = fake.nodeExec.bind(fake); fake.nodeExec = async (n, c, l) => { if (c === 'systemctl reboot') fake.guests[0].running = false; return orig(n, c, l) }
+  const { runner, store } = setup(fake, POLICY.replace('guests:\n', 'guests:\n  "101": { never_start: true }\n'))
+  const job = await run(runner, fake); await settle(runner)
+  assert.equal(fake.ran(/pct start/), false)
+  assert.match((await store.getSteps(job.id)).find(x => x.action === 'node-reboot')!.output ?? '', /left alone, not started by HyperProx: 101/)
+})

@@ -76,8 +76,8 @@ export interface UpdatesExecutor {
   nodeAptPending(node: string): Promise<UpdatesPkgChange[]>
   /** Active Plex streams, or null when no Plex source is configured. Throws when the source does not answer. */
   plexStreams(): Promise<number | null>
-  /** Recent vzdump tasks on every online node, newest first. Optional: without it no backup is reported. */
-  backupTasks?(): Promise<BackupTask[]>
+  /** Recent vzdump tasks on every online node, newest first. Optional: without it no backup is reported. `strict`: throws when one node's cannot be read. */
+  backupTasks?(o?: { strict?: boolean }): Promise<BackupTask[]>
   /** HA rules (/cluster/ha/rules). Optional: without it no guest is held to a node by a rule. Throws when unreadable. */
   haRules?(): Promise<HaRule[]>
   /** datacenter.cfg's HA shutdown policy (freeze, failover, conditional, migrate). Throws when unreadable. */
@@ -287,11 +287,11 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       return parsePveAptList(mustArray(await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(node)}/apt/update`), `pending list for ${node}`))
     },
 
-    async backupTasks() {
+    async backupTasks(o) {
       const s = await exec.clusterStatus()
       const out: BackupTask[] = []
       for (const n of s.nodes.filter(x => x.online)) {
-        const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/tasks?typefilter=vzdump&limit=20&source=all`).catch(() => [])
+        const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/tasks?typefilter=vzdump&limit=20&source=all`).catch(e => { if (o?.strict) throw e; return [] })
         for (const t of Array.isArray(rows) ? rows : []) {
           const at = Number(t.starttime) * 1000
           if (!Number.isFinite(at)) continue

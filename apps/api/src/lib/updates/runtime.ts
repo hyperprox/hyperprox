@@ -37,6 +37,7 @@ import { productionAptCacheHook, type AptCacheHook } from './apt-cache'
 import type { UpdatesInventory, UpdatesWsPayload } from './types'
 import { AutoReboots } from './auto-reboots'
 import { FileAutoInstall, FileAutoRun, addFailure, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore, type FailStreak } from './auto-install'
+import { alertReason, alertStep, namedIn } from './alert-words'
 import { scheduledFailedEvent, sendScheduledFailedAlert, sendSkippedInstallAlert } from '../vault/lock-alert'
 import type { JobRecord } from './store'
 import { FileRebootState, type RebootStateStore } from './reboots'
@@ -207,6 +208,16 @@ export class UpdatesRuntime {
     this.failed('updates', at, reason, undefined, false)
   }
 
+  /** A failure for a message that leaves HyperProx: the step and the machines by name, and a fixed phrase for why. */
+  private async alertWords(raw: string, jobId?: string): Promise<string> {
+    const steps = jobId ? await this.store.getSteps(jobId).catch(() => []) : []
+    const bad = steps.find(s => s.status === 'failed')
+    const step = bad ? alertStep(bad.action, bad.target) : null
+    const inv = this.services.get(HOME_ID).cached()
+    const names = namedIn(raw, (inv?.nodes ?? []).map(n => n.node)).filter(n => !step?.includes(n))
+    return `${step ? `${step}: ` : ''}${alertReason(bad?.reason ?? raw)}${names.length ? ` (${names.join(', ')})` : ''}`
+  }
+
   private streak(what: 'updates' | 'restarts') { return what === 'updates' ? this.autoRun.load().failing : this.reboots.failing() }
   private setStreak(what: 'updates' | 'restarts', v: FailStreak | null): void {
     if (what === 'restarts') return this.reboots.setFailing(v)
@@ -224,10 +235,10 @@ export class UpdatesRuntime {
       const f = addFailure(this.streak(what), at.toISOString(), reason, jobId)
       if (!f) return
       this.setStreak(what, f)
-      const e = scheduledFailedEvent({ what, when: this.whenLabel(at), reason: f.reason, inRow: f.count, since: this.whenLabel(new Date(f.since)) })
       const locked = !this.unlocked()
       this.log(`[updates] automatic ${what} failed${f.count > 1 ? ` ${f.count} times in a row` : ''}: ${f.reason}`, 'error')
       void (async () => {
+        const e = scheduledFailedEvent({ what, when: this.whenLabel(at), reason: await this.alertWords(f.reason, jobId), inRow: f.count, since: this.whenLabel(new Date(f.since)) })
         const direct = locked ? await this.failedAlert(e).catch(() => 'failed' as const) : 'unconfigured'
         if (direct !== 'sent' && locked) this.log('[updates] no channel that works while locked took the failed-run alert; it goes out at the next sign-in', 'warn')
         if (!told || (direct !== 'sent' && (locked || f.count > 1))) await this.publish({ ...e, type: `updates.automatic_${what}_failed` })

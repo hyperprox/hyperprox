@@ -197,7 +197,8 @@ export async function sendSkippedInstallAlert(when: string, deps: AlertDeps = {}
 
 /**
  * Automatic updates (or an automatic restart window) failed. Critical from the first time: nobody was there to see it, and only
- * critical events reach the channels that work while locked. From the second in a row it says how many and since when.
+ * critical events reach the channels that work while locked. `reason` is made of names, a step and fixed words
+ * (lib/updates/alert-words.ts): never an address, a command or its output. From the second in a row it says how many and since when.
  */
 export function scheduledFailedEvent(f: { what: 'updates' | 'restarts'; when: string; reason: string; inRow: number; since: string }): NotifyEventInput {
   const name = f.what === 'updates' ? 'Automatic updates' : 'Automatic restarts'

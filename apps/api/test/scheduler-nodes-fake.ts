@@ -26,7 +26,7 @@ export interface SshNodes {
 }
 
 /** What each node's policy file says; per node when given as a function. */
-export type FakeMaintPolicy = { upgrade?: string; rebootAuto?: boolean; denyGuests?: number[]; noReboot?: number[]; rebootGuests?: number[]; denySubnets?: string[] }
+export type FakeMaintPolicy = { upgrade?: string; rebootAuto?: boolean; denyGuests?: number[]; noReboot?: number[]; rebootGuests?: number[]; neverStart?: number[]; denySubnets?: string[] }
 
 export async function sshNodes(fake: FakeCluster, publicKey: string, policy: FakeMaintPolicy = {}): Promise<SshNodes> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-nodes-'))
@@ -34,10 +34,10 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
   if (allowed instanceof Error) throw allowed
   const stubs = path.join(dir, 'bin'); fs.mkdirSync(stubs)
   const stub = (n: string, body: string) => fs.writeFileSync(path.join(stubs, n), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
-  for (const n of ['pct', 'qm']) stub(n, `[ "$1" = config ] && cat ${dir}/conf-$2`)
+  for (const n of ['pct', 'qm']) stub(n, `if [ "$1" = list ]; then cat ${dir}/list-${n}; else [ "$1" = config ] && cat ${dir}/conf-$2; fi`)
   stub('pvecm', `cat ${dir}/pvecm`); stub('pvesh', `cat ${dir}/nodes.json`); stub('ha-manager', `cat ${dir}/ha`)
   fs.writeFileSync(path.join(dir, 'doc.json'), JSON.stringify(gateDocument()))
-  fs.writeFileSync(path.join(dir, 'pol.json'), JSON.stringify({ upgrade: 'upgrade', rebootAuto: true, denyGuests: [], noReboot: [], rebootGuests: [], denySubnets: [], ...policy }))
+  fs.writeFileSync(path.join(dir, 'pol.json'), JSON.stringify({ upgrade: 'upgrade', rebootAuto: true, denyGuests: [], noReboot: [], rebootGuests: [], neverStart: [], denySubnets: [], ...policy }))
   fs.writeFileSync(path.join(dir, 'corosync.conf'), '')
   const lock = path.join(dir, 'reboot.lock')
   const upSince = new Map(fake.nodes.map(n => [n.name, fake.t - 30 * 86_400_000]))
@@ -49,9 +49,14 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
   // The gate as shipped, except that "run it" only says so: the pretend cluster gives the answer.
   const source = (name: string) => {
     const s = gateSource({ doc: `${dir}/doc.json`, pol: `${dir}/pol.json`, state: `${dir}/state-${name}`, reboot: `${dir}/rr-${name}`, host: name, corosync: `${dir}/corosync.conf`, checkOwner: false, lock })
-    const at = 'def go(argv=None):\n    log_ok()\n'
-    if (!s.includes(at)) throw new Error('the gate changed shape')
-    return s.replace(at, `${at}    print('HP_GATE_OK'); sys.exit(0)\n`)
+    let out = s
+    for (const at of ['def go(argv=None):\n    log_ok()\n', 'def guest_start(kind, gid):\n    log_ok()\n']) {
+      if (!out.includes(at)) throw new Error('the gate changed shape')
+      out = out.replace(at, `${at}    print('HP_GATE_OK'); sys.exit(0)\n`)
+    }
+    const restart = /(def ha_restart\(sid\):\n    """.*"""\n    log_ok\(\)\n)/
+    if (!restart.test(out)) throw new Error('the gate changed shape')
+    return out.replace(restart, `$1    print('HP_GATE_OK'); sys.exit(0)\n`)
   }
   for (const n of fake.nodes) fs.writeFileSync(path.join(dir, `gate-${n.name}.py`), source(n.name))
 
@@ -62,7 +67,10 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
     fs.writeFileSync(`${dir}/nodes.json`, JSON.stringify(up))
     const total = up.filter(x => x.status === 'online').length
     fs.writeFileSync(`${dir}/pvecm`, `Expected votes:   ${up.length}\nTotal votes:      ${total}\nQuorate:         Yes\n`)
-    fs.writeFileSync(`${dir}/ha`, up.map(x => `lrm ${x.node} (${fake.maintenance.has(x.node) ? 'maintenance mode' : 'idle'}, ts)`).join('\n') + '\n')
+    fs.writeFileSync(`${dir}/ha`, up.map(x => `lrm ${x.node} (${fake.maintenance.has(x.node) ? 'maintenance mode' : 'idle'}, ts)`).join('\n') + '\n' + fake.haServices.map(s => `service ${s.sid} (${s.node}, ${s.state})`).join('\n') + '\n')
+    const here = (t: string) => fake.guests.filter(g => g.node === name && g.type === t)
+    fs.writeFileSync(`${dir}/list-pct`, 'VMID       Status     Lock         Name\n' + here('lxc').map(g => `${g.vmid} ${g.running ? 'running' : 'stopped'} ${g.name}`).join('\n') + '\n')
+    fs.writeFileSync(`${dir}/list-qm`, 'VMID NAME STATUS\n' + here('qemu').map(g => `${g.vmid} ${g.name} ${g.running ? 'running' : 'stopped'} 2048`).join('\n') + '\n')
     for (const g of fake.guests) fs.writeFileSync(`${dir}/conf-${g.vmid}`, `hostname: ${g.name}\n${g.tags?.length ? `tags: ${g.tags.join(';')}\n` : ''}`)
     const newest = [...n.kernelPkgs].sort().at(-1)?.replace(/^proxmox-kernel-/, '').replace(/-signed$/, '')
     if (n.rebootRequired || newest !== n.kernel) fs.writeFileSync(`${dir}/rr-${name}`, ''); else fs.rmSync(`${dir}/rr-${name}`, { force: true })
@@ -73,6 +81,8 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
     log.push({ node: name, cmd, ok, said: g.stderr.trim() })
     if (!ok) return { code: g.status ?? 1, output: g.stderr }
     if (/HP_CEPH_YES/.test(cmd)) { fake.calls.push({ where: name, cmd, t: fake.t }); return { code: 0, output: fake.ceph ? 'HP_CEPH_YES' : 'HP_CEPH_NO' } }
+    const restart = /^hp-ha-restart (\S+)$/.exec(cmd)
+    if (restart) { for (const st of ['stopped', 'started']) await fake.nodeExec(name, `ha-manager set '${restart[1]}' --state ${st}`); return { code: 0, output: 'HP_HA_STOPPED HP_HA_STARTED' } }
     const guest = /^(?:pct exec|qm guest exec) (\d+) /.exec(cmd)
     if (guest) return fake.guestExec(fake.guests.find(x => x.vmid === Number(guest[1]))!, input)
     if (cmd === 'apt-get update' || /apt-get (-\S+ )*update\b/.test(cmd)) { await fake.nodeAptRefresh(name); return { code: 0, output: 'ok' } }
@@ -131,7 +141,8 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
     if (u === '/nodes') return uptimes()
     let m = /^\/nodes\/([^/]+)\/apt\/update$/.exec(u)
     if (m) return (await fake.nodeAptPending(m[1])).map(x => ({ Package: x.name, Version: x.to, OldVersion: x.from }))
-    if (/\/tasks$/.test(u) || /\/snapshot$/.test(u)) return []
+    if (/\/tasks$/.test(u)) return ((await fake.backupTasks?.()) ?? []).filter(t => u === `/nodes/${t.node}/tasks`).map(t => ({ starttime: t.at / 1000, id: t.vmid === null ? '' : String(t.vmid), ...(t.ok === null ? {} : { endtime: 1, status: t.ok ? 'OK' : 'x' }) }))
+    if (/\/snapshot$/.test(u)) return []
     m = /^\/nodes\/[^/]+\/(?:lxc|qemu)\/(\d+)\/config$/.exec(u)
     if (m) return fake.guests.find(g => g.vmid === Number(m![1]))!.config
     throw new Error(`Proxmox GET ${p}: HTTP 501`)

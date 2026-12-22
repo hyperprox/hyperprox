@@ -479,6 +479,12 @@ export function haSetState(sid: string, state: 'started' | 'stopped'): string {
   return `ha-manager set ${shq(sid)} --state ${state}`
 }
 
+/**
+ * A whole HA restart as one request to the nodes' gate (lib/scheduler-credential/gate.ts), for a run on the scheduler's key: the
+ * gate stops the guest and always asks for started again, whatever happens to HyperProx meanwhile. Not a shell command.
+ */
+export function gateHaRestartCommand(sid: string): string { return `hp-ha-restart ${sid}` }
+
 export function guestRebootCommand(type: 'lxc' | 'qemu', vmid: number): string {
   return `${type === 'qemu' ? 'qm' : 'pct'} reboot ${vmid}`
 }

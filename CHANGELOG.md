@@ -26,8 +26,10 @@ know or do before they install. Newest entry at the top.
 - **Automatic updates failed every time HyperProx was locked, and now they run.** The key they log in with was saved in a format the SSH library cannot read. An existing key is converted by itself; you do not have to set anything up again.
   - Technical: ed25519 keys are written in OpenSSH format; a sealed PKCS8 key is rewritten when read, and `bundleProblem` asks ssh2's `parseKey`.
 - **More that stopped the same runs further on is fixed:** the check of each machine's identity, the question whether Ceph is there, putting a node in maintenance, restarting guests that are in HA, and starting guests again after their node's restart.
-  - Technical: host key fingerprints are sealed with the credential at an unlock; `maint-gate.json` gains the Ceph check, `ha-manager set … --state stopped` (listed guests only), `pct`/`qm start` and the handoff result.
+  - Technical: host key fingerprints are sealed with the credential at an unlock; the node gate gains the Ceph check, an HA restart it does whole, starting the guests it saw running before the node's restart, and the handoff result.
 - **Automatic restarts never ran while HyperProx was locked, and nothing said so.** Nodes it could not reach were taken for nodes that need no restart. Now it tries again while the window is open, and tells you if it never could.
+- **No machine is restarted while a backup runs,** in any kind of run. It waits for the backup, and looks again right before the restart.
+- **A guest is never left switched off by its own restart,** and a guest that was already stopped is never started by an automatic run.
 - **Several nodes can restart in one window while HyperProx is locked.** It waits 30 minutes between two, as the safety check on the nodes asks; before, the second one was refused and stopped the run.
 ### New
 - **You are told when an automatic update or restart fails,** the first time, also while HyperProx is locked, and more strongly when it fails again.
