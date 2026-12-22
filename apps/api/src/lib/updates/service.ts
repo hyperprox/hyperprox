@@ -18,7 +18,7 @@ import { policyForCluster, type PolicyLoad } from './policy'
 import { readInventory } from './inventory'
 import { UpdatesRunner, type RunnerTiming } from './runner'
 import { ScopedStore } from './cluster-store'
-import type { UpdatesStore } from './store'
+import type { JobRecord, UpdatesStore } from './store'
 import type { AppEnv } from './apps'
 import type { NotifyEventInput } from '../notify/types'
 import { HOME_ID, clusterRow } from '../clusters/registry'
@@ -68,7 +68,8 @@ export interface UpdatesServicesDeps {
   /** Where the last inventory read is kept between restarts. Default: a file in data/ (none under a test executor). */
   snapshots?:  InventorySnapshots | null
   /** Any cluster's runner finished a job (the daily check looks again). */
-  onJobFinished?: () => void
+  onJobFinished?: (job: JobRecord, clusterId: string) => void
+  onJobPaused?: (job: JobRecord, clusterId: string) => void
   /** Whether HyperProx is unlocked, and when the idle lock is due: a run waits for a sign-in instead of failing. */
   isUnlocked?: () => boolean
   lockOutlook?: () => { at: number | null; idleMs: number }
@@ -170,7 +171,7 @@ export class UpdatesServices {
       checkJob: store.checkJob,
       guards: remote ? undefined : d.guards,
       aptCache: d.aptCache,
-      onJobFinished: d.onJobFinished,
+      onJobFinished: job => d.onJobFinished?.(job, ref.id), onJobPaused: job => d.onJobPaused?.(job, ref.id),
       isUnlocked: d.isUnlocked, lockOutlook: d.lockOutlook, runsWhileLocked: d.runsWhileLocked, startedByChanged: d.startedByChanged,
       // The compose projects running in each guest are found too, so each can be chosen on its own: home and remote
       // alike, through that cluster's executor (a remote's: its pinned logins and the script guard). Only where the
@@ -204,6 +205,8 @@ export class UpdatesServices {
             rebootPending: runner.rebootPending, hostname: remote ? undefined : d.hostname,
             apps: remote ? undefined : d.apps, ...runner.inventoryOptions(),
             ...(discover ? { discoverCompose: 'all' as const } : {}),
+            // A locked run cannot look at Docker and the apps: what was read last is kept beside the fresh packages.
+            ...(exec.gated?.() && cached ? { reuse: { inv: cached, maxAgeMs: 0 } } : {}),
           })
             .then(r => keep(r.inventory))
             .finally(() => { reading = null })

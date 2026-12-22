@@ -15,18 +15,22 @@ import {
   CEPH_LAYOUT_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, CEPH_OSD_DUMP_COMMAND, CEPH_STATE_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND,
   NODE_SERVICES_COMMAND, cephDaemonOkToStopCommand, cephOsdOkToStopCommand, cephUnitsCommand, haMaintenance, haSetState,
   installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT,
-  GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, guestRebootCommand, NODE_APT_REFRESH_COMMAND,
+  GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, guestRebootCommand, guestStartCommand, CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND,
 } from '../updates/commands'
 import { QUORUM_VOTES_COMMAND } from '../updates/reboots'
 import { BOOT_ID } from '../updates/runner'
+import { APT_RUNNING_SCRIPT, readHandoffCommand, readHandoffFlagsCommand } from '../updates/handoff'
 
 export const GATE_PATH = '/usr/local/lib/hyperprox/maint-gate'
 export const GATE_PATTERNS_PATH = '/usr/local/lib/hyperprox/maint-gate.json'
 /** Root-only, node-local, written only at an admin unlock (never over the key): this node's allowed upgrade mode and the guests to leave alone. */
 export const GATE_POLICY_PATH = '/etc/hyperprox/maint-policy'
 
-/** Written at unlock. `rebootAuto`: this node's policy says reboot: auto (a locked run may reboot it). */
-export interface NodeMaintPolicy { upgrade: 'upgrade' | 'dist-upgrade'; rebootAuto: boolean; denyGuests: number[]; noReboot: number[]; denySubnets: string[] }
+/**
+ * Written at unlock. `rebootAuto`: this node's policy says reboot: auto (a locked run may reboot it). `rebootGuests`: the guests
+ * whose policy lets HyperProx restart them; only those may be stopped through HA (the first half of an HA guest's restart).
+ */
+export interface NodeMaintPolicy { upgrade: 'upgrade' | 'dist-upgrade'; rebootAuto: boolean; denyGuests: number[]; noReboot: number[]; rebootGuests?: number[]; denySubnets: string[] }
 /** The cluster-wide reboot lock (a directory holding a stamp). The one place the gate writes under /etc/pve. */
 export const CLUSTER_REBOOT_LOCK = '/etc/pve/priv/hyperprox-reboot.lock'
 /**
@@ -45,10 +49,12 @@ const withParams = (s: string, sentinel: string, cls: string) => `^${esc(s).spli
 /** Every command a scheduled run may send to a node, as anchored regular expressions. */
 export function allowedCommandPatterns(): string[] {
   const out: string[] = [
-    NODE_FACTS_COMMAND, nodeSimulateCommand('upgrade'), nodeUpgradeCommand('upgrade'), NODE_SERVICES_COMMAND, QUORUM_VOTES_COMMAND, BOOT_ID,
+    CEPH_PRESENT_COMMAND, NODE_FACTS_COMMAND, nodeSimulateCommand('upgrade'), nodeUpgradeCommand('upgrade'), NODE_SERVICES_COMMAND, QUORUM_VOTES_COMMAND, BOOT_ID,
     CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, NODE_APT_REFRESH_COMMAND,
     ...(['mon', 'mgr', 'osd', 'mds'] as const).map(d => cephUnitsCommand(d)),
   ].map(exact)
+  // Reading how a handoff went (one started while signed in, finished while locked): a file under one folder, by its ids.
+  for (const c of [readHandoffCommand, readHandoffFlagsCommand]) out.push(withParams(c(SENT, SENT), SENT, '[A-Za-z0-9]+'))
   out.push(withParams(haMaintenance(SENT, false), SENT, PARAM))   // leaving maintenance restores normal: any node
   for (let n = 1; n <= 40; n++) out.push(withParams(installedVersionsCommand(Array(n).fill(SENT.toLowerCase())), SENT.toLowerCase(), '[a-z0-9][a-z0-9+.-]*'))
   for (let n = 1; n <= 40; n++) out.push(`^${esc(cephOsdOkToStopCommand(Array(n).fill(987654321))).split('987654321').join('[0-9]+')}$`)
@@ -64,16 +70,20 @@ const cap = (src: string) => src.replace(PARAM, `(${PARAM})`)
 export const MAINT_ENABLE_PATTERNS = [cap(withParams(haMaintenance(SENT, true), SENT, PARAM))]
 /** Group 1 is the guest's type, group 2 its id. */
 export const HA_START_PATTERNS = [withParams(haSetState(SENT, 'started'), SENT, '(ct|vm):([0-9]{1,9})')]
+/** The first half of an HA guest's restart (it is set to started again right after). Same groups; only a guest in `rebootGuests`. */
+export const HA_STOP_PATTERNS = [withParams(haSetState(SENT, 'stopped'), SENT, '(ct|vm):([0-9]{1,9})')]
+/** Starting a guest that was running before its node was restarted and is not in HA. Group 1 is its id. */
+export const GUEST_START_PATTERNS = (['lxc', 'qemu'] as const).map(t => `^${esc(guestStartCommand(t, 987654321)).split('987654321').join('([0-9]{1,9})')}$`)
 export const REBOOT_PATTERNS = [exact(NODE_REBOOT_COMMAND)]
 
 /** The scripts a locked run may put through a guest (read from stdin and compared whole), and the guest command shapes. */
-export const GUEST_SCRIPTS: string[] = [GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, 'true']
+export const GUEST_SCRIPTS: string[] = [GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, APT_RUNNING_SCRIPT, 'true']
 export const GUEST_EXEC_PATTERNS = ['^pct exec ([0-9]{1,9}) -- bash -s$', '^qm guest exec ([0-9]{1,9}) --timeout [0-9]{1,5} --pass-stdin 1 -- bash$']
 export const GUEST_REBOOT_PATTERNS = [`^${esc(guestRebootCommand('lxc', 987654321)).split('987654321').join('([0-9]{1,9})')}$`, `^${esc(guestRebootCommand('qemu', 987654321)).split('987654321').join('([0-9]{1,9})')}$`]
 
 /** What the node's gate reads: node commands, dist-upgrade commands, guest scripts, guest command shapes. */
 export function gateDocument() {
-  return { node: allowedCommandPatterns(), dist: distUpgradePatterns(), maintEnable: MAINT_ENABLE_PATTERNS, haStart: HA_START_PATTERNS, reboot: REBOOT_PATTERNS, scripts: GUEST_SCRIPTS, guestExec: GUEST_EXEC_PATTERNS, guestReboot: GUEST_REBOOT_PATTERNS }
+  return { node: allowedCommandPatterns(), dist: distUpgradePatterns(), maintEnable: MAINT_ENABLE_PATTERNS, haStart: HA_START_PATTERNS, haStop: HA_STOP_PATTERNS, guestStart: GUEST_START_PATTERNS, reboot: REBOOT_PATTERNS, scripts: GUEST_SCRIPTS, guestExec: GUEST_EXEC_PATTERNS, guestReboot: GUEST_REBOOT_PATTERNS }
 }
 
 const GATE_TEMPLATE = String.raw`#!/usr/bin/env python3
@@ -90,7 +100,7 @@ os.environ['PATH'] = os.environ.get('PATH', '') + ':/usr/sbin:/sbin'
 def refuse(why, cmd=''):
     syslog.openlog('hyperprox-maint-gate')
     syslog.syslog(syslog.LOG_WARNING, 'refused (%s): %r' % (why, cmd[:200]))
-    sys.stderr.write('hyperprox-maint-gate: refused\n')
+    sys.stderr.write('hyperprox-maint-gate: refused (%s)\n' % why)   # the run's report says why, not only the node's syslog
     sys.exit(126)
 
 def root_only(path):
@@ -115,6 +125,7 @@ try:
     deny = set(int(x) for x in pol['denyGuests']); noreb = set(int(x) for x in pol['noReboot'])
     subnets = [ipaddress.ip_network(x, strict=False) for x in pol['denySubnets']]
     reboot_auto = pol['rebootAuto'] is True
+    may_stop = set(int(x) for x in pol.get('rebootGuests', []))
 except Exception:
     pol = None   # missing or unparsable: fail closed for everything that depends on it
 
@@ -256,6 +267,19 @@ for p in doc['haStart']:
     m = re.fullmatch(p, cmd)
     if m:
         guest_ok('pct' if m.group(1) == 'ct' else 'qm', int(m.group(2)))
+        go()
+for p in doc['haStop']:
+    m = re.fullmatch(p, cmd)
+    if m:
+        gid = int(m.group(2))
+        if pol is None or gid in noreb or gid not in may_stop:
+            refuse('the policy does not let guest %d be restarted' % gid, cmd)
+        guest_ok('pct' if m.group(1) == 'ct' else 'qm', gid)
+        go()
+for p in doc['guestStart']:
+    m = re.fullmatch(p, cmd)
+    if m:
+        guest_ok(cmd.split()[0], int(m.group(1)))
         go()
 for p in doc['guestReboot']:
     m = re.fullmatch(p, cmd)

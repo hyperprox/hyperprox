@@ -21,7 +21,8 @@ import type { NodeFacts } from './commands'
 import type { GateResult } from './gates'
 import { guestPolicy, nodePolicy, type Policy } from './policy'
 import { localParts } from '../placement/windows'
-import type { UpdatesInventory, UpdatesRebootSettings, UpdatesRebootWindow } from './types'
+import type { UpdatesInventory, UpdatesRebootSettings, UpdatesRebootWindow, UpdatesRebootWindowRow } from './types'
+import type { FailStreak } from './auto-install'
 
 // --- settings ---------------------------------------------------------------------------------
 
@@ -87,6 +88,12 @@ export interface ClusterRebootState {
   queued?:     { at: string; by: string; jobId?: string; only?: { nodes: string[]; guests: number[] } | null } | null
   /** Start (ISO) of the last window a rolling reboot was considered in: one run per window. */
   lastWindow?: string | null
+  /** A window that is open and has not been able to begin yet, and why; written down when it ends. */
+  waiting?:    { key: string; start: string; end: string; reason: string; failed: boolean } | null
+  /** What came of the last windows, newest first. */
+  windows?:    UpdatesRebootWindowRow[]
+  /** Windows that failed one after the other; gone once one works. */
+  failing?:    FailStreak | null
 }
 
 export interface RebootStateStore {
@@ -213,6 +220,12 @@ export function nodeRebootNeeded(f: Pick<NodeFacts, 'rebootRequired' | 'runningK
   if (!f.runningKernel) return false
   const boots = f.pinned ?? newestKernel(f)
   return Boolean(boots && boots !== f.runningKernel)
+}
+
+/** Online nodes that may be restarted on their own but could not be asked whether they need it: never read as "no". */
+export function unreadNodes(inv: UpdatesInventory, policy: Policy): { target: string; reason: string }[] {
+  return inv.nodes.filter(n => n.online && n.factsUnknown && !nodePolicyRefusal(policy, n.node))
+    .map(n => ({ target: n.node, reason: `whether it needs a restart could not be read (${n.error ?? 'no answer'})` }))
 }
 
 export interface RebootTargets {

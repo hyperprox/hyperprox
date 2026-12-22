@@ -8,7 +8,7 @@ import path from 'node:path'
 import "./css-stub"
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { UpdatesRebootStatus } from '@hyperprox/types'
-import { daysText, windowText, whenText, summaryText, nodeWaitText, rebootLikely, rollingStages } from '../lib/auto-reboots'
+import { daysText, windowText, whenText, summaryText, nodeWaitText, quietWindows, rebootLikely, rollingStages } from '../lib/auto-reboots'
 import { RebootsCard } from '../components/updates/RebootsCard'
 import { NodeRows } from '../components/updates/NodeRows'
 
@@ -85,4 +85,14 @@ test('a remote cluster: the card says HyperProx does not reboot its nodes on its
   const html = renderToStaticMarkup(<RebootsCard status={base({ available: false, unavailable: 'HyperProx does not reboot the nodes of a remote cluster on its own.' })} error={null} busy={false} jobActive={false} onRebootNow={() => {}} onMakeSafe={() => {}} />)
   assert.match(html, /does not reboot the nodes of a remote cluster/)
   assert.ok(!/Reboot now/.test(html))
+})
+
+test('the card lists the windows in which nothing was restarted, with the reason; a window that ran is in the runs instead', () => {
+  const w = (day: number, outcome: 'started' | 'nothing' | 'skipped' | 'failed', reason: string | null) => ({ start: `2027-01-${day}T03:00:00.000Z`, end: `2027-01-${day}T06:00:00.000Z`, outcome, reason })
+  const st = base({ windows: [w(15, 'failed', 'node-a did not answer'), w(14, 'skipped', 'another update run was still going'), w(13, 'started', null), w(12, 'nothing', 'nothing needed a restart')] })
+  assert.deepEqual(quietWindows(st).map(x => [x.text, x.bad]), [
+    ['Fri 03:00: no restart ran, node-a did not answer.', true], ['Thu 03:00: skipped, another update run was still going.', false], ['Tue 03:00: nothing needed a restart.', false]])
+  const html = renderToStaticMarkup(<RebootsCard status={st} error={null} busy={false} jobActive={false} onRebootNow={() => {}} onMakeSafe={() => {}} />)
+  assert.match(html, /WINDOWS WITHOUT A RESTART[\s\S]*node-a did not answer/)
+  assert.doesNotMatch(renderToStaticMarkup(<RebootsCard status={base()} error={null} busy={false} jobActive={false} onRebootNow={() => {}} onMakeSafe={() => {}} />), /WINDOWS WITHOUT/)
 })

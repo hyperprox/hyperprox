@@ -16,7 +16,7 @@
 //  same credential store the Terminal already uses.
 // =============================================================================
 
-import { schedulerNodeCredential } from './scheduler-credential'
+import { currentScheduler, schedulerNodeCredential } from './scheduler-credential'
 import { Client } from 'ssh2'
 import { exitStatus } from './ssh-broker'
 import type { ConnectConfig } from 'ssh2'
@@ -144,6 +144,15 @@ export class HostKeyNotConfirmedError extends Error {
   }
 }
 
+/** A scheduled job, locked, and no copy of this node's confirmed host key to check it by. */
+export class HostKeyNotSealedError extends Error {
+  constructor(readonly host: string, readonly port: number) {
+    super(`Scheduled maintenance has no confirmed host key for ${host}:${port}, so nothing was sent to it. Sign in to HyperProx once: it then copies ` +
+      'the nodes\' confirmed keys for the time it is locked. If this comes back, check the node\'s key on Settings → Setup checklist.')
+    this.name = 'HostKeyNotSealedError'
+  }
+}
+
 /** Pin a key learned elsewhere (the setup wizard's first connection). An existing, different pin wins. */
 export async function pinHostKeyIfFree(host: string, fingerprint: string, port = 22, source: PinSource = 'wizard'): Promise<'pinned' | 'same' | 'conflict'> {
   const pinned = await pinnedHostKey(host, port)
@@ -178,7 +187,7 @@ export function probeHostKey(host: string, port = 22, timeoutMs = 15_000): Promi
 export async function execOnNode(opts: ExecOptions): Promise<ExecResult> {
   // Every script for a remote cluster's node passes the one guard (lib/clusters/script-guard.ts).
   if (currentRemote()) assertSafeScript(`${opts.command}\n${opts.input ?? ''}`)
-  else {
+  else if (!currentScheduler()) {   // a locked scheduled job has its sealed pins, and no vault to verify into
     // A home node with no confirmed or verified pin: verify with evidence first (not trust on first use).
     const port = opts.port ?? 22
     const [pin, src] = await Promise.all([pinnedKey(opts.host, port).catch(() => null), pinSource(opts.host, port).catch(() => null)])
@@ -254,7 +263,8 @@ function execPinned(opts: ExecOptions): Promise<ExecResult> {
       finish({ code: -1, output: out, timedOut: true })
     }, timeoutMs)
 
-    client.on('error', e => fail(unpinned ? new HostKeyNotPinnedError(host, opts.port ?? 22, unpinned) : unconfirmed ? new HostKeyNotConfirmedError(host, opts.port ?? 22, unconfirmed) : e as Error))
+    const scheduled = !currentRemote() && !!currentScheduler()
+    client.on('error', e => fail(unpinned && scheduled ? new HostKeyNotSealedError(host, opts.port ?? 22) : unpinned ? new HostKeyNotPinnedError(host, opts.port ?? 22, unpinned) : unconfirmed ? new HostKeyNotConfirmedError(host, opts.port ?? 22, unconfirmed) : e as Error))
     client.on('ready', () => {
       client.exec(command, (err, stream) => {
         if (err) return fail(err)

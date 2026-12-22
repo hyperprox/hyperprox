@@ -24,6 +24,7 @@ import { getCredential, setCredential, deleteCredential, listCredentialKeys } fr
 import { currentRemote } from './clusters/context'
 import { homeAddresses } from './clusters/registry'
 import { appLog } from './log-once'
+import { schedulerHostKey } from './scheduler-credential'
 
 const CATEGORY = 'deck'
 const PIN = 'hostkey'
@@ -129,13 +130,33 @@ async function migrateLegacy(host: string, port: number): Promise<boolean> {
   return true
 }
 
+/**
+ * The confirmed pins of these home addresses (`address:port` to fingerprint), for the copy scheduled maintenance carries
+ * while the vault is locked (lib/scheduler-credential). One nobody confirmed or verified is left out: it is never lent.
+ */
+export async function confirmedHomePins(addresses: string[], port = 22): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const a of [...new Set(addresses)].sort()) {
+    const [pin, src] = await Promise.all([pinnedKey(a, port), pinSource(a, port)])
+    if (pin && isConfirmedSource(src)) out[`${a}:${port}`] = pin
+  }
+  return out
+}
+
+/** In a scheduled job running while HyperProx is locked: the sealed copy, never the vault. Undefined anywhere else. */
+const sealedPin = (host: string, port: number) => (currentRemote() ? undefined : schedulerHostKey(host, port))
+
 export async function pinnedKey(host: string, port = 22): Promise<string | null> {
+  const sealed = sealedPin(host, port)
+  if (sealed !== undefined) return sealed
   const v = await getCredential(CATEGORY, PIN, pinId(host, port))
   if (v !== null && v !== undefined) return v
   return (await migrateLegacy(host, port)) ? getCredential(CATEGORY, PIN, pinId(host, port)) : null
 }
 
 export async function pinSource(host: string, port = 22): Promise<PinSource | null> {
+  const sealed = sealedPin(host, port)
+  if (sealed !== undefined) return sealed ? 'verified' : null   // only confirmed pins are ever copied
   let s = await getCredential(CATEGORY, SOURCE, pinId(host, port))
   if (!s && await migrateLegacy(host, port)) s = await getCredential(CATEGORY, SOURCE, pinId(host, port))
   return SOURCES.includes(s as PinSource) ? (s as PinSource) : null

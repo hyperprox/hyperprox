@@ -365,6 +365,16 @@ export type UpdatesRebootHistoryRow = {
   machines:   { target: string; kind: 'node' | 'guest'; status: UpdatesStepStatus; reason?: string | null; result?: UpdatesRebootResult }[]
 }
 
+/** One automatic reboot window that is over, or that did its look: what came of it, so a window never passes without a word. */
+export type UpdatesRebootWindowRow = {
+  start:   string
+  end:     string
+  /** `started`: a run began (jobId). `nothing`: nothing could be restarted. `skipped`: it never got to look. `failed`: something is wrong. */
+  outcome: 'started' | 'nothing' | 'skipped' | 'failed'
+  reason:  string | null
+  jobId?:  string
+}
+
 export type UpdatesRebootStatus = {
   cluster:     UpdatesClusterRef
   /** False on a cluster HyperProx does not reboot on its own (a remote), with the reason. */
@@ -385,6 +395,8 @@ export type UpdatesRebootStatus = {
   /** The last stopped run left HA maintenance or noout on: what "Make safe" would clear. */
   leftOn:      { jobId: string; node: string; maintenance: boolean; noout: boolean } | null
   history:     UpdatesRebootHistoryRow[]
+  /** The last windows, newest first. */
+  windows?:    UpdatesRebootWindowRow[]
 }
 
 /** One thing a person chose, as the plan runs it: its steps (plan seqs) and the items it waits for. */

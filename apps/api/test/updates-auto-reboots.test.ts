@@ -723,3 +723,72 @@ test('Make safe keeps the record when Ceph could not be read (noout may still be
   assert.ok((await store.getJob(job.id))!.plan.reboots!.leftOn, 'leftOn is kept')
   assert.equal(fake.noout, true)
 })
+
+// --- every window leaves a line ------------------------------------------------------------------------------
+
+function windows(fake: FakeCluster, over: Partial<ConstructorParameters<typeof AutoReboots>[0]> = {}, yaml = POLICY) {
+  const s = service(fake, yaml)
+  const failed: string[] = []
+  const auto = new AutoReboots({ service: () => s.svc, state: s.state, isUnlocked: () => true, now: () => fake.t, onWindowFailed: r => { failed.push(r.reason ?? '') }, ...over })
+  s.state.set('home', { settings: { ...defaultRebootSettings('UTC'), nodes: true } })
+  fake.t = Date.parse('2027-01-15T03:05:00Z')
+  const end = async () => { fake.t = Date.parse('2027-01-15T06:00:30Z'); const r = await auto.tick(); return { r, rows: (await auto.status('home')).windows! } }
+  return { ...s, auto, failed, end }
+}
+
+test('windows: nothing needed a restart, or the policy keeps it by hand: written down as such, nobody is alarmed', async () => {
+  const quiet = new FakeCluster({ nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [] }), node('node-c', { pending: [] })], guests: [] })
+  const a = windows(quiet)
+  assert.equal(await a.auto.tick(), 'nothing'); assert.equal(await a.auto.tick(), 'done')
+  const w = (await a.end()).rows
+  assert.deepEqual([w.length, w[0].outcome, w[0].reason], [1, 'nothing', 'nothing needed a restart'])
+  const b = windows(cluster(), {}, POLICY.replace('reboot: auto }\nguests', 'reboot: manual }\nguests'))
+  assert.equal(await b.auto.tick(), 'nothing')
+  assert.match((await b.end()).rows[0].reason!, /node-b \(your policy says reboot by hand/)
+  assert.deepEqual([...a.failed, ...b.failed], [])
+})
+
+test('windows: locked with no credential for it: failed, with the reason, once the window is over', async () => {
+  const x = windows(cluster(), { isUnlocked: () => false, lockedCredential: () => null })
+  assert.equal(await x.auto.tick(), 'locked')
+  assert.equal(x.failed.length, 0)
+  const { rows } = await x.end()
+  assert.equal(rows[0].outcome, 'failed'); assert.match(rows[0].reason!, /HyperProx was locked/); assert.equal(x.failed.length, 1)
+  await x.auto.tick(); assert.equal(x.failed.length, 1, 'said once')
+})
+
+test('windows: another run in the way: a paused one is a fault, one still running is only a skip', async () => {
+  for (const [status, outcome, re] of [['paused', 'failed', /paused and waits for you.*guest 101 failed/], ['running', 'skipped', /still going/]] as const) {
+    const x = windows(cluster())
+    await x.store.createJob({ trigger: 'schedule', status, plan: { steps: [], warnings: [] }, pauseReason: status === 'paused' ? 'guest 101 failed' : null } as any)
+    if (status === 'paused') { const j = (await x.store.listJobs(1))[0]; await x.store.updateJob(j.id, { pauseReason: 'guest 101 failed' }) }
+    assert.equal(await x.auto.tick(), 'busy')
+    const { rows } = await x.end()
+    assert.equal(rows[0].outcome, outcome); assert.match(rows[0].reason!, re); assert.equal(x.failed.length, outcome === 'failed' ? 1 : 0)
+  }
+})
+
+test('windows: something in the way that clears: the run starts and that is the line; a reader error is asked again only every 10 minutes', async () => {
+  const fake = cluster()
+  let busy = true
+  const x = windows(fake, { busy: () => busy })
+  assert.equal(await x.auto.tick(), 'busy')
+  busy = false; fake.readFail.add('listGuests')
+  assert.equal(await x.auto.tick(), 'error')
+  fake.readFail.clear(); fake.t += 60_000
+  assert.equal(await x.auto.tick(), 'error', 'not hammered')
+  fake.t += 10 * 60_000
+  assert.equal(await x.auto.tick(), 'started'); await settle(x.runner)
+  const { rows } = await x.end()
+  assert.equal(rows.length, 1); assert.equal(rows[0].outcome, 'started'); assert.equal(x.failed.length, 0)
+})
+
+test('windows: one node of several cannot be read: the others are restarted, and it is named', async () => {
+  const fake = cluster()
+  fake.inject = (w, c) => (w === 'node-a' && c === NODE_FACTS_COMMAND ? new Error('no route') : undefined)
+  const x = windows(fake)
+  assert.equal(await x.auto.tick(), 'started'); await settle(x.runner)
+  const job = (await x.store.listJobs(1))[0]
+  assert.deepEqual(job.plan.reboots!.nodes, ['node-b'])
+  assert.match(job.plan.reboots!.skipped.find(s => s.target === 'node-a')!.reason, /could not be read.*no route/)
+})

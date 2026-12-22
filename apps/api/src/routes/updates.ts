@@ -701,6 +701,8 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
         nextRun: nextAt ? nextAt.toISOString() : null,
         outlook: nextAt ? { ...autoOutlook(unlockOutlook(), nextAt, canRunWhileLocked()), nextWhen: rt.whenLabel(nextAt) } : null,
         last: run.last ? { at: run.last.at, when: rt.whenLabel(new Date(run.last.at)), outcome: run.last.outcome, result, jobId: run.last.jobId ?? null } : null,
+        // Failures in a row, said on the page as in the alert.
+        failing: run.failing ? { count: run.failing.count, since: rt.whenLabel(new Date(run.failing.since)), reason: run.failing.reason } : null,
       }
     })
     fastify.put<{ Body: { enabled?: unknown } }>('/auto-install', async (req, reply) => {

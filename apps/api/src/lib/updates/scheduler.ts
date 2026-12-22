@@ -37,6 +37,8 @@ export interface SchedulerDeps {
   record?:    (r: { at: Date; outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error'; jobId?: string }) => void
   /** An install was due while HyperProx was locked, so it was skipped: tell people (an alert that works while locked). */
   onSkippedLocked?: (at: Date) => void
+  /** The install could not begin (not merely late): why, and the job in its way when that is the reason. */
+  onNotStarted?: (at: Date, reason: string, blockingJob?: string) => void
 }
 
 /** Like dueMinutes, but the expression is read as wall-clock time in `tz` (minute, hour and weekday fields only). */
@@ -104,6 +106,7 @@ export class UpdatesScheduler {
     const note = (outcome: 'started' | 'skipped-locked' | 'skipped-busy' | 'error', jobId?: string) => {
       try { this.deps.record?.({ at: dueAt, outcome, ...(jobId ? { jobId } : {}) }) } catch (e: any) { this.deps.log?.(`[updates] could not record the scheduled run: ${e?.message ?? e}`, 'warn') }
     }
+    const notStarted = (reason: string, job?: string) => { try { this.deps.onNotStarted?.(dueAt, reason, job) } catch (e: any) { this.deps.log?.(`[updates] could not raise the failed-install alert: ${e?.message ?? e}`, 'warn') } }
     if ((this.deps.deploying ?? (() => isUpdatingItself() || deployRunning() !== null))()) {
       // Not missed: it is due again at the next look, until the deploy is over (an hour at most, see dueMinutes).
       this.last = since
@@ -132,10 +135,12 @@ export class UpdatesScheduler {
       if (e instanceof ActiveJobError) {
         this.deps.log?.(`[updates] scheduled run skipped: job ${e.runningJobId} is still active`)
         note('skipped-busy')
+        notStarted(`another update run has not ended (${e.runningJobId})`, e.runningJobId)
         return 'busy'
       }
       this.deps.log?.(`[updates] scheduled run did not start: ${e.message}`, 'error')
       note('error')
+      notStarted(e.message)
       return 'error'
     }
   }

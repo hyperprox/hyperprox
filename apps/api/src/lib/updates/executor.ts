@@ -17,7 +17,7 @@ import { runInCluster } from '../clusters/context'
 import { remoteNodeAddress } from '../clusters/nodes'
 import { runPluginMetrics } from '../plugin-host'
 import { plexPlugin } from '../../plugins/plex'
-import { NODE_APT_REFRESH_COMMAND, parsePveAptList } from './commands'
+import { CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND, parsePveAptList } from './commands'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, guestExcluded, guestLeftAloneReason, parseTags } from '../guest-guard'
 import { taskRunning, taskVmid } from '../pve/tasks'
 import { parseHaRules, parseHaShutdownPolicy, sharedStorages, type HaRule } from './reboots'
@@ -102,6 +102,13 @@ export interface UpdatesExecutor {
   rollbackSnapshot(guest: GuestRef, name: string): Promise<void>
   /** True when this executor cannot snapshot (a locked run's token has no VM.Snapshot): the run skips the step, saying why. */
   noSnapshots?(): boolean
+  /**
+   * True for a run on the scheduler's own credential (it started while HyperProx was locked): the nodes' gate lets it do the
+   * fixed maintenance commands only. The runner leaves the rest out and says so, instead of being refused half-way.
+   */
+  gated?(): boolean
+  /** Seconds each node has been up (/nodes), for the gate's wait between two reboots. Throws when unreadable. */
+  nodeUptimes?(): Promise<Record<string, number>>
 
   // -- time, so tests do not wait ----------------------------------------------------
   now(): number
@@ -240,7 +247,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       const node = s.nodes.filter(n => n.online).map(n => n.name).sort()[0]
       if (!node) throw new Error('no online node to ask whether Ceph is configured')
       // /etc/pve is the cluster filesystem, so any node answers for all of them.
-      const r = await exec.nodeExec(node, '[ -e /etc/pve/ceph.conf ] && echo HP_CEPH_YES || echo HP_CEPH_NO', undefined, 30_000)
+      const r = await exec.nodeExec(node, CEPH_PRESENT_COMMAND, undefined, 30_000)
       if (/HP_CEPH_YES/.test(r.output)) return true
       if (/HP_CEPH_NO/.test(r.output)) return false
       throw new Error(`could not tell whether Ceph is configured: ${r.output.slice(0, 200)}`)
@@ -323,7 +330,8 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     async nodeExec(node, command, onLine, timeoutMs) {
       return nodeExec(node, command, {
         host: hostFor, noLogin: noLoginFor, timeoutMs, onData: lineSplitter(onLine),
-        ...(remote ? { requirePin: true, port: (cred: { port?: number }) => Number(cred.port) || 22 } : {}),
+        // The login's own port: a remote's, or the one sealed with the scheduler's key. Home otherwise: 22, as before.
+        ...(remote ? { requirePin: true, port: (cred: { port?: number }) => Number(cred.port) || 22 } : currentScheduler() ? { port: (cred: { port?: number }) => Number(cred.port) || 22 } : {}),
       })
     },
 
@@ -340,9 +348,9 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       // (lib/scheduler-credential/gate.ts), so the script goes straight to the guest on stdin, not through a staged file.
       if (currentScheduler() && !remote) {
         const h = await hostFor(g.node), c = await credFor(g.node)
-        if (g.type === 'lxc') return execOnNode({ host: h, cred: c, command: `pct exec ${g.vmid} -- bash -s`, input: script, timeoutMs, onData: lineSplitter(onLine) })
+        if (g.type === 'lxc') return execOnNode({ host: h, cred: c, port: Number(c.port) || 22, command: `pct exec ${g.vmid} -- bash -s`, input: script, timeoutMs, onData: lineSplitter(onLine) })
         const secs = Math.ceil((timeoutMs ?? 30 * 60_000) / 1000)
-        const r = await execOnNode({ host: h, cred: c, timeoutMs: (secs + 30) * 1000, command: `qm guest exec ${g.vmid} --timeout ${secs} --pass-stdin 1 -- bash`, input: script })
+        const r = await execOnNode({ host: h, cred: c, port: Number(c.port) || 22, timeoutMs: (secs + 30) * 1000, command: `qm guest exec ${g.vmid} --timeout ${secs} --pass-stdin 1 -- bash`, input: script })
         if (r.code !== 0) return r
         try { const j = JSON.parse(r.output); const output = `${j['out-data'] ?? ''}${j['err-data'] ?? ''}`; lineSplitter(onLine)?.(output + '\n'); return { code: j.exited ? Number(j.exitcode ?? 0) : -1, output, timedOut: !j.exited } }
         catch { return { code: -1, output: r.output, timedOut: false } }
@@ -372,6 +380,12 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     },
 
     noSnapshots: () => !!currentScheduler(),
+    gated: () => !!currentScheduler(),
+
+    async nodeUptimes() {
+      const rows = mustArray(await pve.fetchStrict<any[]>('/nodes'), 'node list')
+      return Object.fromEntries(rows.filter(r => Number.isFinite(Number(r.uptime ?? NaN))).map(r => [String(r.node), Number(r.uptime)]))
+    },
 
     async snapshot(g, name) {
       const upid = await pve.fetchStrict<string>(`/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/snapshot`, 'POST',
@@ -408,7 +422,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 const EXECUTOR_METHODS: (keyof UpdatesExecutor)[] = [
   'clusterStatus', 'haStatus', 'haResources', 'cephPresent', 'cephHealth', 'listGuests', 'guestConfig', 'nodeAptPending',
   'plexStreams', 'backupTasks', 'nodeAptRefresh', 'nodeExec', 'guestExec', 'snapshot', 'listSnapshots', 'deleteSnapshot',
-  'rollbackSnapshot', 'noSnapshots', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
+  'rollbackSnapshot', 'noSnapshots', 'gated', 'nodeUptimes', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
 ]
 
 /**

@@ -36,8 +36,9 @@ import { busyJobs } from '../long-jobs'
 import { productionAptCacheHook, type AptCacheHook } from './apt-cache'
 import type { UpdatesInventory, UpdatesWsPayload } from './types'
 import { AutoReboots } from './auto-reboots'
-import { FileAutoInstall, FileAutoRun, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore } from './auto-install'
-import { sendSkippedInstallAlert } from '../vault/lock-alert'
+import { FileAutoInstall, FileAutoRun, addFailure, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore, type FailStreak } from './auto-install'
+import { scheduledFailedEvent, sendScheduledFailedAlert, sendSkippedInstallAlert } from '../vault/lock-alert'
+import type { JobRecord } from './store'
 import { FileRebootState, type RebootStateStore } from './reboots'
 import { detectProtections, ensurePolicyFile, readSeed } from './policy-seed'
 import { policyPath } from './policy'
@@ -82,6 +83,8 @@ export interface UpdatesRuntimeDeps {
   autoRun?: AutoRunStore
   /** Tells people an automatic install was skipped while locked (tests). Default: the alert channels that work while locked. */
   skippedAlert?: (when: string) => Promise<unknown>
+  /** The channels that work while locked, for a failed automatic run (tests). */
+  failedAlert?: (e: NotifyEventInput) => Promise<'sent' | 'unconfigured' | 'failed'>
   /** Whether HyperProx is unlocked (tests). Default the vault's state. */
   isUnlocked?: () => boolean
   /** The scheduler credential while locked (tests). Default the sealed one. */
@@ -121,6 +124,8 @@ export class UpdatesRuntime {
   private readonly log: UpdatesRuntimeDeps['log']
   private readonly lockedCredential: () => SchedulerBundle | null
   private readonly unlocked: () => boolean
+  private readonly publish: (e: NotifyEventInput) => Promise<unknown>
+  private readonly failedAlert: NonNullable<UpdatesRuntimeDeps['failedAlert']>
   private readonly seed: { on: boolean; file: () => string; retryMs: number; unlocked: () => boolean; exec?: UpdatesExecutor }
   private seedTimer: ReturnType<typeof setTimeout> | null = null
   private detecting: Promise<void> | null = null
@@ -140,7 +145,8 @@ export class UpdatesRuntime {
     this.services = new UpdatesServices({
       store: d.store, exec: d.exec, remoteExec: d.remoteExec, loadPolicy: this.loadPolicy,
       hostname: d.hostname, timing: d.timing, apps: this.apps,
-      publish, emit: d.emit, onJobFinished: () => this.checker?.jobEnded(),
+      publish, emit: d.emit, onJobFinished: (job, id) => { this.checker?.jobEnded(); if (id === HOME_ID) this.scheduledEnded(job) },
+      onJobPaused: (job, id) => { if (id === HOME_ID) this.scheduledEnded(job) },
       log: d.log, connection: d.connection, guards: d.guards,
       aptCache: d.aptCache ?? (d.exec ? undefined : productionAptCacheHook()),
       snapshots: d.inventorySnapshots,
@@ -149,6 +155,8 @@ export class UpdatesRuntime {
       startedByChanged: d.startedByChanged, runsWhileLocked: () => this.lockedCredential() !== null,
       lockOutlook: d.exec ? undefined : () => { const o = unlockOutlook(); return { at: o.idleLocksAt ? Date.parse(o.idleLocksAt) : null, idleMs: o.idleMinutes * 60_000 } },
     })
+    this.publish = publish
+    this.failedAlert = d.failedAlert ?? (e => sendScheduledFailedAlert(e, { log: { info: m => d.log(m), warn: m => d.log(m, 'warn') } }))
     this.lockedCredential = d.lockedCredential ?? (() => (canRunWhileLocked() ? openBundle() : null))
     this.unlocked = d.isUnlocked ?? isUnlocked
     this.runner = this.services.get(HOME_ID).runner
@@ -171,11 +179,60 @@ export class UpdatesRuntime {
       // The automatic install is read in the cluster's time zone (the reboot window's), so 08:00 is 08:00 there.
       tz: () => (this.autoInstall.load().enabled ? this.reboots.settings(HOME_ID).timezone : undefined), isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, log: d.log,
       record: r => { recordAutoRun(this.autoRun, { at: r.at.toISOString(), outcome: r.outcome, ...(r.jobId ? { jobId: r.jobId } : {}) }) },
+      onNotStarted: (at, reason, job) => { void this.installNotStarted(at, reason, job) },
       onSkippedLocked: at => { void (d.skippedAlert ?? ((w: string) => sendSkippedInstallAlert(w, { log: d.log ? { info: m => d.log!(m), warn: m => d.log!(m, 'warn') } : undefined })))(this.whenLabel(at)).catch(() => undefined) } })
     this.reboots = new AutoReboots({
       service: id => this.services.get(id), state: d.rebootState ?? new FileRebootState(),
       isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
+      onWindowFailed: row => this.failed('restarts', new Date(row.start), row.reason ?? 'no reason recorded', undefined, false),
     })
+  }
+
+  /** A scheduled run ended, or stopped half-way and waits for a person. One that finishes ends the row of failures. */
+  private scheduledEnded(job: JobRecord): void {
+    if (job.trigger !== 'schedule' || job.status === 'cancelled') return
+    const what = job.plan?.reboots ? 'restarts' as const : 'updates' as const
+    if (job.status === 'done') return this.setStreak(what, null)
+    const reason = job.status === 'paused' ? `it stopped half-way and waits for you: ${job.pauseReason ?? 'see the Updates page'}` : job.pauseReason ?? job.report?.summary ?? 'see the Updates page'
+    this.failed(what, new Date(job.startedAt), reason, job.id, true)
+  }
+
+  /** The install was due and could not begin. Another run that is simply busy is no failure; one that waits for a person is. */
+  private async installNotStarted(at: Date, reason: string, blocking?: string): Promise<void> {
+    if (blocking) {
+      const j = await this.store.getJob(blocking).catch(() => null)
+      if (!j || !(j.status === 'awaiting-confirm' || (j.status === 'paused' && !j.plan?.hold))) return
+      reason = `an earlier update run (${this.whenLabel(new Date(j.startedAt))}) is ${j.status === 'paused' ? 'paused and waits for you to press Resume or Cancel' : 'waiting for you to confirm it'}`
+    }
+    this.failed('updates', at, reason, undefined, false)
+  }
+
+  private streak(what: 'updates' | 'restarts') { return what === 'updates' ? this.autoRun.load().failing : this.reboots.failing() }
+  private setStreak(what: 'updates' | 'restarts', v: FailStreak | null): void {
+    if (what === 'restarts') return this.reboots.setFailing(v)
+    const { failing: _was, ...rest } = this.autoRun.load()
+    this.autoRun.save({ ...rest, ...(v ? { failing: v } : {}) })
+  }
+
+  /**
+   * Tell the owner, the first time and every time after, louder from the second in a row. Locked (the usual case: nobody is
+   * there) it goes to the channels that work while locked. `told`: the run already sent its own report to every channel (one kept
+   * in the vault gets it at the next sign-in), so signed in the first failure is not said twice.
+   */
+  private failed(what: 'updates' | 'restarts', at: Date, reason: string, jobId: string | undefined, told: boolean): void {
+    try {
+      const f = addFailure(this.streak(what), at.toISOString(), reason, jobId)
+      if (!f) return
+      this.setStreak(what, f)
+      const e = scheduledFailedEvent({ what, when: this.whenLabel(at), reason: f.reason, inRow: f.count, since: this.whenLabel(new Date(f.since)) })
+      const locked = !this.unlocked()
+      this.log(`[updates] automatic ${what} failed${f.count > 1 ? ` ${f.count} times in a row` : ''}: ${f.reason}`, 'error')
+      void (async () => {
+        const direct = locked ? await this.failedAlert(e).catch(() => 'failed' as const) : 'unconfigured'
+        if (direct !== 'sent' && locked) this.log('[updates] no channel that works while locked took the failed-run alert; it goes out at the next sign-in', 'warn')
+        if (!told || (direct !== 'sent' && (locked || f.count > 1))) await this.publish({ ...e, type: `updates.automatic_${what}_failed` })
+      })().catch((err: any) => this.log(`[updates] could not send the failed-run alert: ${err?.message ?? err}`, 'warn'))
+    } catch (err: any) { this.log(`[updates] could not record the failed run: ${err?.message ?? err}`, 'warn') }
   }
 
   /** A due time as people read it: "Mon 08:00" in the cluster's time zone. */

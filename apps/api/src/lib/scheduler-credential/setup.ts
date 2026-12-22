@@ -16,13 +16,14 @@ import { envExcludedSubnets } from '../auto-connect/core'
 import { loadPolicy } from '../updates/policy'
 import { guestPolicy, nodePolicy } from '../updates/policy'
 import type { NodeMaintPolicy } from './gate'
-import { NODE_SERVICES_COMMAND } from '../updates/commands'
+import { CEPH_PRESENT_COMMAND, NODE_SERVICES_COMMAND } from '../updates/commands'
+import { confirmedHomePins } from '../hostkey-pins'
 import { keyFileScript } from './keyfile'
 import { GATE_PATH, GATE_PATTERNS_PATH, GATE_POLICY_PATH, GATE_STATE_DIR, authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
 import { whenProxmoxEnvReady } from '../credentials'
 import {
-  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealedPlex, runAsScheduler, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
+  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealed, runAsScheduler, saveProof, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
 } from './index'
 
 const plexCopy = async () => {
@@ -57,13 +58,18 @@ export async function nodeMaintPolicies(exec: ReturnType<typeof productionExecut
       } catch { /* a stopped or agent-less guest: the gate's own config check is the second layer */ }
     }
   }
-  const noReboot = p ? Object.keys(p.guests).filter(k => /^\d+$/.test(k) && guestPolicy(p, Number(k)).reboot === 'never').map(Number) : []
+  // Every guest by what the policy says of it now, the default included. A guest in neither list (new since) is not rebooted by stopping it.
+  const all = p ? [...new Set([...(await exec.listGuests()).map(g => g.vmid), ...Object.keys(p.guests).filter(k => /^\d+$/.test(k)).map(Number)])].sort((a, b) => a - b) : []
+  const noReboot = all.filter(v => guestPolicy(p!, v).reboot === 'never')
+  const rebootGuests = all.filter(v => guestPolicy(p!, v).reboot !== 'never' && !ids.has(v))
   const subnets = envExcludedSubnets()
   return Object.fromEntries(nodes.map(n => {
     const np = p ? nodePolicy(p, n) : null   // no policy: the strictest
-    return [n, { upgrade: np?.upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', rebootAuto: np?.reboot === 'auto', denyGuests: [...ids], noReboot, denySubnets: subnets } as NodeMaintPolicy]
+    return [n, { upgrade: np?.upgrade === 'dist-upgrade' ? 'dist-upgrade' : 'upgrade', rebootAuto: np?.reboot === 'auto', denyGuests: [...ids], noReboot, rebootGuests, denySubnets: subnets } as NodeMaintPolicy]
   }))
 }
+
+const asResult = (e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false })
 
 /** On an unlock when it is already set up: refresh each node's gate and policy file (never over the key). */
 export async function refreshNodePolicies(log: (m: string) => void = () => undefined): Promise<void> {
@@ -71,7 +77,7 @@ export async function refreshNodePolicies(log: (m: string) => void = () => undef
   const online = (await exec.clusterStatus()).nodes.filter(x => x.online)
   const pols = await nodeMaintPolicies(exec, online.map(n => n.name))
   for (const n of online) {
-    const r = await exec.nodeExec(n.name, installGateCommand(pols[n.name]), undefined, 60_000)
+    const r = await exec.nodeExec(n.name, installGateCommand(pols[n.name]), undefined, 60_000).catch(asResult)   // one node out of reach does not keep the others from being refreshed
     if (r.code !== 0) log(`[scheduler] could not refresh the maintenance policy on ${n.name}: ${r.output.slice(0, 120)}`)
   }
   // An existing key line with an older option string is replaced in place (the same safe rewrite as everywhere else).
@@ -80,7 +86,7 @@ export async function refreshNodePolicies(log: (m: string) => void = () => undef
     const seen = await exec.nodeExec(online[0].name, 'echo "${SSH_CONNECTION%% *}"', undefined, 30_000)
     const line = authorizedKeyLine(b.ssh.publicKey, seen.output.trim().split(/\s+/).pop() ?? '')
     for (const n of online) {
-      const r = await exec.nodeExec(n.name, keyFileScript({ body: b.ssh.publicKey.split(' ')[1], line }), undefined, 60_000)
+      const r = await exec.nodeExec(n.name, keyFileScript({ body: b.ssh.publicKey.split(' ')[1], line }), undefined, 60_000).catch(asResult)
       if (r.code !== 0) log(`[scheduler] could not refresh the scheduler key line on ${n.name}: ${r.output.slice(0, 120)}`)
     }
   }
@@ -105,27 +111,52 @@ export async function authorizeOnNodes(exec: ReturnType<typeof productionExecuto
   }
 }
 
+/** The confirmed host keys of every node Proxmox lists, by the address HyperProx connects to. */
+async function nodeHostKeys(exec: ReturnType<typeof productionExecutor>): Promise<Record<string, string>> {
+  return confirmedHomePins((await exec.clusterStatus()).nodes.map(n => n.ip).filter((a): a is string => !!a))
+}
+
+/**
+ * Try the credential as a locked run uses it (its key, its sealed host keys, the node's gate) on every online node, with
+ * commands that change nothing. The outcome is kept and shown: a credential that does not work must be known today, not
+ * from the run that needed it. Returns the problem in words, or null.
+ */
+export async function proveSchedulerCredential(b: SchedulerBundle, exec: ReturnType<typeof productionExecutor> = productionExecutor()): Promise<string | null> {
+  const bad: string[] = []
+  try {
+    await runAsScheduler(b, async () => {
+      for (const n of (await exec.clusterStatus()).nodes.filter(x => x.online)) {
+        try {
+          const r = await exec.nodeExec(n.name, NODE_SERVICES_COMMAND, undefined, 30_000)
+          if (r.code === 126 || !/active|inactive|failed/.test(r.output)) throw new Error(`its gate answered: ${r.output.trim().slice(0, 120) || `exit ${r.code}`}`)
+          const c = await exec.nodeExec(n.name, CEPH_PRESENT_COMMAND, undefined, 30_000)
+          if (!/HP_CEPH_(YES|NO)/.test(c.output)) throw new Error(`its gate is out of date: ${c.output.trim().slice(0, 120) || `exit ${c.code}`}`)
+        } catch (e: any) { bad.push(`${n.name}: ${e?.message ?? e}`) }
+      }
+    })
+  } catch (e: any) { bad.push(`Proxmox: ${e?.message ?? e}`) }
+  const problem = bad.length ? bad.join('; ').slice(0, 600) : null
+  saveProof(problem)
+  return problem
+}
+
 export async function setUpSchedulerCredential(log: (m: string) => void = () => undefined): Promise<SchedulerBundle> {
   const exec = productionExecutor()
   const pve = homePve()
   const b = await provisionSchedulerCredential({
     admin: pve, host: process.env.PROXMOX_HOST ?? '', port: Number(process.env.PROXMOX_PORT ?? 8006), log, plex: plexCopy,
-    authorizeKey: pub => authorizeOnNodes(exec, pub),
+    authorizeKey: pub => authorizeOnNodes(exec, pub), hostKeys: () => nodeHostKeys(exec),
   })
-  // Prove the key works, from the scheduler context, before anyone relies on it.
-  const st = await exec.clusterStatus()
-  await runAsScheduler(b, async () => {
-    for (const n of st.nodes.filter(x => x.online)) {
-      const r = await exec.nodeExec(n.name, NODE_SERVICES_COMMAND, undefined, 30_000)   // an allowed, read-only command
-      if (r.code === 126 || !/active|inactive|failed/.test(r.output)) throw new Error(`the scheduler key does not work on ${n.name}`)
-    }
-  })
+  // Prove it works, from the scheduler context, before anyone relies on it.
+  const problem = await proveSchedulerCredential(b, exec)
+  if (problem) throw new Error(`the scheduler credential was made but does not work: ${problem}`)
   return b
 }
 
 let migrating = false
 /**
- * Existing installs: on an unlock, set it up once if it is on and nothing is sealed; otherwise keep the Plex copy fresh.
+ * Existing installs: on an unlock, set it up once if it is on and nothing is sealed; otherwise refresh the nodes' gates, the copied
+ * host keys and the Plex copy, and try the credential on every node.
  * The unlock callbacks run before the vault's Proxmox values reach the environment, so the work starts only when
  * `whenProxmoxEnvReady` says the Proxmox client is usable (or does nothing if HyperProx locks first). Never a retry loop.
  */
@@ -139,7 +170,13 @@ export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => vo
       try {
         if (!(await whenProxmoxEnvReady())) return   // locked again before Proxmox was usable: nothing was done
         if (revoking) { await revokeSchedulerCredential(m => log(m)); setRevokePending(false) }
-        else if (openBundle()) { await refreshSealedPlex(plexCopy); await refreshNodePolicies(m => log(m, 'warn')) }
+        else if (openBundle()) {
+          await refreshNodePolicies(m => log(m, 'warn')).catch(e => log(`[scheduler] could not refresh the nodes' maintenance gates: ${e?.message ?? e}`, 'warn'))   // first: reaching the nodes also verifies a host key that still needs it
+          await refreshSealed({ plex: plexCopy, hostKeys: () => nodeHostKeys(productionExecutor()) })
+          const problem = await proveSchedulerCredential(openBundle()!)
+          if (problem) log(`[scheduler] scheduled maintenance would not work while HyperProx is locked: ${problem}`, 'error')
+          else log('[scheduler] checked: scheduled maintenance can reach every online node while HyperProx is locked')
+        }
         else await setUpSchedulerCredential(m => log(m))
       } catch (e: any) { log(revoking ? `[scheduler] revoke is still pending: ${e?.message ?? e}` : `[scheduler] could not set up the scheduler credential: ${e?.message ?? e}`, 'warn') }
       finally { migrating = false }

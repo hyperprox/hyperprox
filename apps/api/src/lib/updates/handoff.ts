@@ -261,12 +261,14 @@ export async function startHandoff(exec: UpdatesExecutor, node: string, jobId: s
   if (r.code !== 0) throw new Error(`could not start the handoff on ${node}: ${r.output.slice(-300)}`)
 }
 
+/** The two reads of a handoff's outcome, as commands: the nodes' gate allows exactly these for a locked run (they change nothing). */
+export const readHandoffCommand = (jobId: string, stepId: string): string =>
+  `if [ -f ${resultFile(jobId, stepId)} ]; then cat ${resultFile(jobId, stepId)}; elif systemctl is-active --quiet ${unit(jobId, stepId)}; then echo HP_RUNNING; else echo HP_GONE; fi`
+export const readHandoffFlagsCommand = (jobId: string, stepId: string): string => `[ -f ${resultFile(jobId, stepId)}.flags ] && cat ${resultFile(jobId, stepId)}.flags || true`
+
 /** The result, or null while the script is still running. Throws when it vanished without one. */
 export async function readHandoff(exec: UpdatesExecutor, node: string, jobId: string, stepId: string): Promise<HandoffResult | null> {
-  const u = unit(jobId, stepId)
-  const r = await exec.nodeExec(node,
-    `if [ -f ${resultFile(jobId, stepId)} ]; then cat ${resultFile(jobId, stepId)}; elif systemctl is-active --quiet ${u}; then echo HP_RUNNING; else echo HP_GONE; fi`,
-    undefined, 30_000)
+  const r = await exec.nodeExec(node, readHandoffCommand(jobId, stepId), undefined, 30_000)
   const out = r.output.trim()
   if (out === 'HP_RUNNING') return null
   if (out === 'HP_GONE') throw new Error(`the handoff on ${node} stopped without writing a result`)
@@ -289,7 +291,7 @@ export function handoffLeft(r: HandoffResult): { maintenance: boolean; noout: bo
 
 /** The same from the script's own notes, when it stopped without a result. */
 export async function readHandoffFlags(exec: UpdatesExecutor, node: string, jobId: string, stepId: string): Promise<{ maintenance: boolean; noout: boolean }> {
-  const r = await exec.nodeExec(node, `[ -f ${resultFile(jobId, stepId)}.flags ] && cat ${resultFile(jobId, stepId)}.flags || true`, undefined, 30_000)
+  const r = await exec.nodeExec(node, readHandoffFlagsCommand(jobId, stepId), undefined, 30_000)
   return { maintenance: /\bmaintenance\b/.test(r.output), noout: /\bnoout\b/.test(r.output) }
 }
 

@@ -7,8 +7,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { GATE_SOURCE, GUEST_SCRIPTS, allowedCommandPatterns, authorizedKeyLine, gateDocument, gateSource, installGateCommand, type NodeMaintPolicy } from '../src/lib/scheduler-credential/gate'
-import { NODE_APT_REFRESH_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND, NODE_SERVICES_COMMAND, haMaintenance, haSetState, installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, cephOsdOkToStopCommand } from '../src/lib/updates/commands'
+import { NODE_APT_REFRESH_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND, NODE_SERVICES_COMMAND, CEPH_PRESENT_COMMAND, guestStartCommand, haMaintenance, haSetState, installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, cephOsdOkToStopCommand } from '../src/lib/updates/commands'
 import { BOOT_ID } from '../src/lib/updates/runner'
+import { readHandoffCommand, readHandoffFlagsCommand } from '../src/lib/updates/handoff'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-gate-'))
 const P = { doc: path.join(dir, 'doc.json'), pol: path.join(dir, 'policy.json'), state: path.join(dir, 'state'), reboot: path.join(dir, 'reboot-required'), corosync: path.join(dir, 'corosync.conf'), lock: path.join(dir, 'reboot.lock') }
@@ -130,4 +131,38 @@ test('cluster reboot lock: refused while one younger than 30 minutes exists, a s
   assert.match(fs.readFileSync(path.join(P.lock, 'stamp'), 'utf8'), /^node-a \d+\n$/)
   assert.ok(Date.now() - fs.statSync(P.lock).mtimeMs < 60_000)
   reset(); fs.unlinkSync(P.corosync); fs.unlinkSync(P.reboot)
+})
+
+test('an HA guest is stopped (for its restart) only when the policy lets HyperProx restart it; a policy file from before says no', () => {
+  conf(101); conf(102)
+  const stop = haSetState('ct:101', 'stopped')
+  setPolicy({}); assert.equal(refused(stop), true, 'no list: an older policy file')
+  setPolicy({ rebootGuests: [101] }); assert.equal(run(stop).status, 0); assert.equal(refused(haSetState('ct:102', 'stopped')), true)
+  setPolicy({ rebootGuests: [101], noReboot: [101] }); assert.equal(refused(stop), true)
+  setPolicy({ rebootGuests: [101], denyGuests: [101] }); assert.equal(refused(stop), true)
+  setPolicy(null); assert.equal(refused(stop), true)
+  setPolicy({ rebootGuests: [101] }); for (const c of [`${stop}; id`, haSetState('ct:$(id)', 'stopped'), 'ha-manager set ct:101 --state disabled']) assert.equal(refused(c), true, c)
+  setPolicy({})
+})
+
+test('starting a guest that was running: any guest HyperProx may touch, digits only; never one that is left alone', () => {
+  conf(101); conf(120, 'tags: hyperprox-ignore')
+  setPolicy({}); assert.equal(run(guestStartCommand('lxc', 101)).status, 0); assert.equal(run(guestStartCommand('qemu', 101)).status, 0)
+  assert.equal(refused(guestStartCommand('lxc', 120)), true)
+  for (const c of ['pct start 101 --debug 1', 'pct start 101; id', 'pct start x']) assert.equal(refused(c), true, c)
+  setPolicy({ denyGuests: [101] }); assert.equal(refused(guestStartCommand('lxc', 101)), true)
+  setPolicy({})
+})
+
+test('reads a run needs: whether Ceph is there, and how a handoff went, by ids only', () => {
+  assert.match(run(CEPH_PRESENT_COMMAND).stdout, /HP_CEPH_(YES|NO)/)
+  for (const c of [readHandoffCommand('cjob1', 'cstep2'), readHandoffFlagsCommand('cjob1', 'cstep2')]) assert.equal(allowed(c), true)
+  assert.equal(allowed(readHandoffFlagsCommand('cjob1', 'cstep2').replace('cjob1', '../../etc/x')), false)
+  assert.equal(allowed(readHandoffFlagsCommand('cjob1', 'cstep2').replace(/cjob1/g, 'a;id;')), false)
+})
+
+test('a refusal says why, so the run\'s report can', () => {
+  setPolicy({ denyGuests: [710] }); conf(710)
+  assert.match(run('pct reboot 710').stderr, /^hyperprox-maint-gate: refused \(guest 710 is excluded by policy\)/)
+  setPolicy({})
 })

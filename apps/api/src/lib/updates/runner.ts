@@ -43,7 +43,7 @@ import {
   GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT, NODE_FACTS_COMMAND, NODE_SERVICES_COMMAND, NODE_REBOOT_COMMAND,
   CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, cephInstallCommand, cephRestartCommand, cephOsdRestartCommand,
   CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, cephOsdOkToStopCommand, guestCheckScript, guestDockerScript,
-  guestRebootCommand, haMaintenance, haSetState, isCephPackage, kernelPurgeCommand, kernelsToRemove, nodeUpgradeCommand,
+  guestRebootCommand, guestStartCommand, haMaintenance, haSetState, isCephPackage, kernelPurgeCommand, kernelsToRemove, nodeUpgradeCommand,
   nodeSimulateCommand, parseAptSimulation, REMOTE_NODE_SERVICES_COMMAND, GUEST_PENDING_SCRIPT, parseGuestPending,
   installedVersionsCommand, parseInstalledVersions, readBackProblems,
   parseNodeFacts, tail, type NodeFacts,
@@ -149,7 +149,9 @@ export interface RunnerDeps {
   /** Called with every inventory the runner reads, so the API's cache stays current. */
   onInventory?: (r: InventoryResult) => void
   /** Called once after a job reaches done, failed or cancelled and its lock is released. */
-  onJobFinished?: () => void
+  onJobFinished?: (job: JobRecord) => void
+  /** Called when a run stopped half-way and waits for a person (it still holds the one-job lock). */
+  onJobPaused?: (job: JobRecord) => void
   /**
    * The last inventory read of this cluster (the API's cache). A preflight takes every guest read less than 15 minutes ago
    * from it instead of asking again, so a run straight after a check, or after a cancel, goes to the machines it touches.
@@ -218,6 +220,11 @@ const SAFE_TO_REPEAT: UpdatesStepAction[] = ['snapshot', 'check']
 const GUEST_ACTIONS: UpdatesStepAction[] = ['snapshot', 'apt', 'apt-packages', 'docker', 'app-config', 'app', 'check']
 const isGuestStep = (s: StepRecord) => GUEST_ACTIONS.includes(s.action)
 const PRE_STEPS = 2   // preflight, refresh
+
+/** Why a run that started while HyperProx was locked leaves a step out: the nodes let its key do the fixed maintenance commands only. */
+const GATED_LEFT = 'this run started while HyperProx was locked. It waits for an update started while signed in'
+/** The nodes' gate restarts one only when every node has been up this long (lib/scheduler-credential/gate.ts). */
+export const GATE_REBOOT_GAP_MS = 30 * 60_000
 
 const AFTER_GUEST_FAILURE = 'an earlier step for this guest failed'
 /** A chosen item stopped at a failed step: the rest of that item is not run. */
@@ -296,6 +303,8 @@ export class UpdatesRunner {
   idle(): Promise<void> { return this.driving }
 
   private get remote(): boolean { return !!this.deps.remote }
+  /** This run is on the scheduler's own credential, whose key the nodes hold to fixed maintenance commands. */
+  private get gated(): boolean { return !this.remote && !!this.exec.gated?.() }
   /** Read fresh every time it is asked: a plug-in's job may have started, or a project been added, since the plan. */
   private async guardContext(): Promise<GuardContext> {
     if (this.remote) return {}
@@ -869,7 +878,7 @@ export class UpdatesRunner {
       if (!cur) continue
       const off = hasIgnoreTag(cur.tags) || guestPolicy(policy, g.vmid).excluded || lookInsideReason(inside, cur) !== null
       if (off) { leftAlone.push(name(g)); continue }
-      const cmd = `${g.type === 'qemu' ? 'qm' : 'pct'} start ${g.vmid}`
+      const cmd = guestStartCommand(g.type, g.vmid)
       log(`${cur.node}$ ${cmd}`)
       const r = await this.exec.nodeExec(cur.node, cmd, log, 120_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false }))
       if (r.code === 0) started.push(name(g))
@@ -1571,6 +1580,10 @@ export class UpdatesRunner {
           && step.action !== 'app' && step.action !== 'app-config' && step.action !== 'check' && !findSelfGuest([...(await this.guestMap()).values()], policy, this.deps.hostname)) {
           return { status: 'failed', reason: `${target} has the same name as the machine HyperProx runs in, and so does another guest, so HyperProx cannot tell which one is itself. Nothing was installed; name its own container in the Updates policy (self: vmid)` }
         }
+        if (this.gated && (['docker', 'app', 'app-config', 'check'].includes(step.action) || (step.detail ?? '').startsWith(DETAIL.stoppedApt))) {
+          const what = step.action === 'docker' ? 'its containers were not updated' : step.action === 'check' ? 'its health check was not run' : step.action === 'apt' ? 'a stopped guest is not started for its update' : 'its app was not updated'
+          return { status: 'skipped', reason: `${what}: ${GATED_LEFT}` }
+        }
         switch (step.action) {
           case 'snapshot': {
             // A prefix test, not detailKey(): that takes the first word, and this marker is two words, so the
@@ -1705,6 +1718,7 @@ export class UpdatesRunner {
 
   /** After a guest updated cleanly, keep only its newest hp-upd-* snapshot. Other snapshots are never touched. */
   private async pruneSnapshots(guest: GuestListing): Promise<void> {
+    if (this.exec.noSnapshots?.()) return   // no right to delete one either; the next run started while signed in does it
     try {
       const ours = (await this.exec.listSnapshots(guest))
         .filter(s => s.name.startsWith(SNAPSHOT_PREFIX))
@@ -1839,12 +1853,14 @@ export class UpdatesRunner {
 
   /** The package cache, just before apt in a guest (lib/updates/apt-cache.ts). Never fails the step. */
   private async cacheForGuest(guest: GuestListing, log: LineSink): Promise<void> {
+    if (this.gated) return   // its script is not one the gate runs; a cache already set up stays in use
     await prepareAptCache(this.deps.aptCache, this.cluster.id, { key: `${guest.type}-${guest.vmid}`, kind: 'guest', name: guest.name || String(guest.vmid) },
       script => this.exec.guestExec(guest, script, undefined, 60_000), log, () => this.exec.now())
   }
 
   /** The same on a node, only when the cluster's setting turns nodes on (or to take it out again). */
   private async cacheForNode(node: string, log: LineSink): Promise<void> {
+    if (this.gated) return
     await prepareAptCache(this.deps.aptCache, this.cluster.id, { key: `node:${node}`, kind: 'node', name: node },
       script => this.exec.nodeExec(node, script, undefined, 60_000), log, () => this.exec.now())
   }
@@ -1992,6 +2008,12 @@ export class UpdatesRunner {
   }
 
   private async dispatch(jobId: string, step: StepRecord, policy: Policy, log: LineSink, chosen = false): Promise<Outcome> {
+    // Never asked of the nodes: their gate refuses it, and a refusal half-way would stop everything after it.
+    if (this.gated && (step.action === 'ceph' || step.action === 'kernel-cleanup' || step.action === 'self')) {
+      if (step.action === 'self' && detailKey(step) === DETAIL.selfReboot) this.rebootPending.add(step.target)
+      const what = step.action === 'ceph' ? 'Ceph was not updated' : step.action === 'kernel-cleanup' ? 'old kernels were not removed' : detailKey(step) === DETAIL.selfReboot ? "HyperProx's own node was not restarted" : "HyperProx's own machine was not updated"
+      return { status: 'skipped', reason: `${what}: ${GATED_LEFT}` }
+    }
     switch (step.action) {
       case 'ceph':           return this.cephStep(jobId, step, policy, log)
       case 'node-upgrade':   return this.nodeUpgrade(jobId, step.target, policy, log, chosen)
@@ -2263,6 +2285,7 @@ export class UpdatesRunner {
     if (cephHere && this.remote) {
       return { status: 'failed', reason: `refusing: apt-get ${verb} on ${node} would also change Ceph packages, and this cluster runs Ceph. HyperProx restarts Ceph daemons in order only on the home cluster; upgrade this node by hand` }
     }
+    if (cephHere && this.gated) return { status: 'skipped', reason: `Ceph packages are waiting on ${node} and go first: ${GATED_LEFT}` }
     if (cephHere) {
       const what = ceph.map(c => c.action === 'remove' ? `${c.name} removed` : `${c.name} ${c.from ?? 'new'} → ${c.to}`).join(', ')
       return {
@@ -2335,7 +2358,7 @@ export class UpdatesRunner {
   private async waitForQuiet(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<GateResult> {
     // An automatic reboot run waits within its own window, as its settings say ("only when nobody is watching").
     const rr = await this.rebootRunOf(jobId)
-    const windowEnd = rr ? Date.parse(rr.windowEnd) : (this.runStartedAt.get(jobId) ?? this.exec.now()) + policy.schedule.windowHours * 3_600_000
+    const windowEnd = await this.lastRebootStart(jobId, policy)
     const pol = rr ? { ...policy, plexBlocksReboots: rr.quiet || policy.plexBlocksReboots } : policy
     const every = rr ? (this.timing.rebootStreamRecheckMs ?? DEFAULT_TIMING.rebootStreamRecheckMs!) : this.timing.streamRecheckMs
     const slice = this.timing.waitSliceMs ?? DEFAULT_TIMING.waitSliceMs!
@@ -2365,6 +2388,42 @@ export class UpdatesRunner {
     }
   }
 
+  /** When this run may no longer begin a restart: the reboot window's end, or the schedule's hours from its start. */
+  private async lastRebootStart(jobId: string, policy: Policy): Promise<number> {
+    const rr = await this.rebootRunOf(jobId)
+    return rr ? Date.parse(rr.windowEnd) : (this.runStartedAt.get(jobId) ?? this.exec.now()) + policy.schedule.windowHours * 3_600_000
+  }
+
+  /**
+   * A locked run only: the nodes' gate refuses a restart while any node has been up for less than 30 minutes, so the second
+   * node of a rolling restart waits here for that instead of being refused, which would stop the run. Nothing is set yet.
+   */
+  private async waitForRebootGap(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<GateResult> {
+    if (!this.gated || !this.exec.nodeUptimes) return { ok: true, reason: 'no wait needed' }
+    const end = await this.lastRebootStart(jobId, policy)
+    let fails = 0
+    try {
+      for (;;) {
+        let up: Record<string, number>
+        try { up = await this.exec.nodeUptimes(); fails = 0 }
+        catch (e: any) {
+          if (++fails >= 3) return { ok: false, reason: `how long the nodes have been up could not be read (${e?.message ?? e})` }
+          await this.nap(jobId, this.timing.pollMs); continue
+        }
+        const young = Object.entries(up).filter(([, s]) => s * 1000 < GATE_REBOOT_GAP_MS)
+        if (!young.length) return { ok: true, reason: 'every node has been up for 30 minutes' }
+        const names = young.map(([n]) => n).sort().join(', ')
+        // A little over, so the node's own clock agrees.
+        const next = this.exec.now() + Math.max(...young.map(([, s]) => GATE_REBOOT_GAP_MS - s * 1000)) + 60_000
+        if (next > end) return { ok: false, reason: `${names} restarted less than 30 minutes ago, and the 30 minutes between two restarts end after the window` }
+        log(`${names} restarted less than 30 minutes ago; ${step.target} waits until ${torontoClock(next)}`)
+        await this.waiting(jobId, `30 minutes between two restarts (${names} came back a moment ago). ${step.target} is next at ${torontoClock(next)}`)
+        await this.nap(jobId, next - this.exec.now())
+        if (this.stopWaiting(jobId)) return { ok: false, reason: 'cancelled while waiting between two restarts' }
+      }
+    } finally { await this.waiting(jobId, null).catch(() => undefined) }
+  }
+
   private async nodeReboot(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<Outcome> {
     const node = step.target
     const forced = await this.forced(jobId, step)
@@ -2386,6 +2445,8 @@ export class UpdatesRunner {
       this.rebootPending.delete(node)
       return { status: 'skipped', reason: 'no reboot needed' }
     }
+    const gap = await this.waitForRebootGap(jobId, step, policy, log)
+    if (!gap.ok) { this.rebootPending.add(node); return { status: 'skipped', reason: `${gap.reason} — reboot pending` } }
     const quiet = await this.waitForQuiet(jobId, step, policy, log)
     if (!quiet.ok) {
       this.rebootPending.add(node)
@@ -2608,7 +2669,8 @@ export class UpdatesRunner {
     }
     if (!maintenance) return
     this.ownMaintenance.add(node)
-    try { await this.mustExec(peer, haMaintenance(node, true), log); on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) }
+    // The gate lets a node put only itself in maintenance (any node may take one out), so a locked run asks the node itself.
+    try { await this.mustExec(this.gated ? node : peer, haMaintenance(node, true), log); on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) }
     catch (e: any) {
       if (!ceph) throw e
       const undo = await this.exec.nodeExec(peer, CEPH_NOOUT_UNSET, log, 120_000).catch(() => ({ code: -1 }))
@@ -2862,8 +2924,10 @@ export class UpdatesRunner {
     if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
     // An automatic reboot run never waits half-done for a person: it stops, safe, and says what to do.
     if (await this.rebootRunOf(jobId).catch(() => null)) { await this.finish(jobId, 'failed', reason, undefined, ['running']); return }
-    if (!await this.transition(jobId, ['running'], { status: 'paused', pauseReason: reason })) return
+    const paused = await this.transition(jobId, ['running'], { status: 'paused', pauseReason: reason })
+    if (!paused) return
     await this.store.audit('updates.job.paused', jobId, { reason })
+    try { this.deps.onJobPaused?.(paused) } catch (e: any) { this.deps.log?.(`[updates] after-pause hook: ${e?.message ?? e}`, 'warn') }
     const steps = await this.store.getSteps(jobId)
     // One message per pause: the same reason on the same job is not announced again.
     if (this.pausedTold.get(jobId) === reason) return
@@ -2931,7 +2995,7 @@ export class UpdatesRunner {
     const rep = report ?? await this.buildReport(jobId, status, reason)
     const job = await this.setJob(jobId, { report: rep })
     await this.store.releaseLock(jobId)
-    try { this.deps.onJobFinished?.() } catch (e: any) { this.deps.log?.(`[updates] after-job hook: ${e?.message ?? e}`, 'warn') }
+    try { this.deps.onJobFinished?.(job) } catch (e: any) { this.deps.log?.(`[updates] after-job hook: ${e?.message ?? e}`, 'warn') }
     // However the run ended (finished, failed, cancelled), the machines it touched are read again, so the lists are never
     // the copy from before it. Only those machines, in parallel; not waited for.
     void this.rereadTouched(jobId)
@@ -2942,7 +3006,7 @@ export class UpdatesRunner {
     const count = (st: string) => steps.filter(x => x.status === st).length
     const severity = reportSeverity(status, steps)
     const safety = safetySkips(steps)
-    const title = status === 'cancelled' ? 'Updates cancelled' : status === 'failed' ? 'Updates failed'
+    const title = status === 'cancelled' ? 'Updates cancelled' : status === 'failed' ? (job.trigger === 'schedule' ? 'Automatic updates failed' : 'Updates failed')
       : severity === 'info' ? 'Updates finished'
       : safety.length && !steps.some(x => x.status === 'failed') ? 'Updates finished with steps skipped for safety'
       : 'Updates finished with problems'

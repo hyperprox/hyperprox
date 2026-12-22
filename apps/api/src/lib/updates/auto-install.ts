@@ -63,7 +63,11 @@ export interface AutoRunState {
   last: AutoRunRecord | null
   /** Installs skipped while locked since an install last started or somebody started an update by hand. */
   skippedLocked: number
+  /** Automatic installs that failed one after the other; gone once one finishes. */
+  failing?: FailStreak
 }
+/** Failures in a row: how many, since when, the last reason, and the job it counted last (one job is one failure). */
+export interface FailStreak { count: number; since: string; at: string; reason: string; jobId?: string }
 export interface AutoRunStore { load(): AutoRunState; save(s: AutoRunState): void }
 
 export const DEFAULT_AUTO_RUN_PATH = '/opt/hyperprox/data/updates-auto-last.json'
@@ -76,7 +80,7 @@ export class FileAutoRun implements AutoRunStore {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'))
       const l = j?.last
       const ok = l && typeof l.at === 'string' && ['started', 'skipped-locked', 'skipped-busy', 'error'].includes(l.outcome)
-      return { last: ok ? { at: l.at, outcome: l.outcome, ...(typeof l.jobId === 'string' ? { jobId: l.jobId } : {}) } : null, skippedLocked: Number.isFinite(j?.skippedLocked) ? Math.max(0, Math.floor(j.skippedLocked)) : 0 }
+      return { last: ok ? { at: l.at, outcome: l.outcome, ...(typeof l.jobId === 'string' ? { jobId: l.jobId } : {}) } : null, skippedLocked: Number.isFinite(j?.skippedLocked) ? Math.max(0, Math.floor(j.skippedLocked)) : 0, ...(parseStreak(j?.failing) ? { failing: parseStreak(j.failing)! } : {}) }
     } catch { return emptyRun() }
   }
   save(s: AutoRunState): void {
@@ -97,11 +101,22 @@ export class MemoryAutoRun implements AutoRunStore {
 export function recordAutoRun(store: AutoRunStore, rec: AutoRunRecord): AutoRunState {
   const cur = store.load()
   const next: AutoRunState = {
+    ...cur,
     last: rec,
     skippedLocked: rec.outcome === 'skipped-locked' ? cur.skippedLocked + 1 : rec.outcome === 'started' ? 0 : cur.skippedLocked,
   }
   store.save(next)
   return next
+}
+
+export function parseStreak(v: any): FailStreak | null {
+  return v && Number.isInteger(v.count) && v.count > 0 && typeof v.since === 'string' && typeof v.at === 'string' && typeof v.reason === 'string'
+    ? { count: v.count, since: v.since, at: v.at, reason: v.reason, ...(typeof v.jobId === 'string' ? { jobId: v.jobId } : {}) } : null
+}
+/** One more failure in a row; null when this job was already counted (it paused, then ended). */
+export function addFailure(cur: FailStreak | null | undefined, at: string, reason: string, jobId?: string): FailStreak | null {
+  if (cur && jobId && cur.jobId === jobId) return null
+  return { count: (cur?.count ?? 0) + 1, since: cur?.since ?? at, at, reason: reason.slice(0, 500), ...(jobId ? { jobId } : {}) }
 }
 
 /** A person started an update by hand: the earlier skipped installs no longer need a notice. */
