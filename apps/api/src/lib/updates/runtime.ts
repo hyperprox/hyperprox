@@ -146,7 +146,7 @@ export class UpdatesRuntime {
       snapshots: d.inventorySnapshots,
       // A test's pretend cluster needs no logins, so it is held back by a lock only when the test says there is one.
       isUnlocked: d.isUnlocked ?? (d.exec ? undefined : isUnlocked),
-      startedByChanged: d.startedByChanged,
+      startedByChanged: d.startedByChanged, runsWhileLocked: () => this.lockedCredential() !== null,
       lockOutlook: d.exec ? undefined : () => { const o = unlockOutlook(); return { at: o.idleLocksAt ? Date.parse(o.idleLocksAt) : null, idleMs: o.idleMinutes * 60_000 } },
     })
     this.lockedCredential = d.lockedCredential ?? (() => (canRunWhileLocked() ? openBundle() : null))
@@ -245,6 +245,7 @@ export class UpdatesRuntime {
    * started with; a person's run waits for a sign-in. Returns the job id, or null.
    */
   async continueHeld(): Promise<string | null> {
+    await this.runner.checkUnended().catch(() => undefined)
     const active = await this.store.activeJob().catch(() => null)
     if (!active || !(active.status === 'paused' && active.plan?.hold) && !(active.status === 'running' && isCancelling(active.pauseReason))) return null
     const id = jobCluster(active)

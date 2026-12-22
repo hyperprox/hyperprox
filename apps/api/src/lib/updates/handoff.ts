@@ -22,6 +22,11 @@ export const HANDOFF_DIR = '/var/lib/hyperprox-updates'
 
 export interface HandoffResult { ok: boolean; message: string; finishedAt?: string }
 
+/** Prints whether apt or dpkg is at work, from /proc (pgrep is not everywhere). */
+export const APT_RUNNING_SCRIPT = `for c in /proc/[0-9]*/comm; do read -r n < "$c" 2>/dev/null || continue; case "$n" in apt|apt-get|dpkg|dpkg-deb) echo HP_APT_RUNNING; exit 0;; esac; done
+echo HP_APT_IDLE`
+
+export const handoffUnit = (jobId: string, stepId: string): string => unit(jobId, stepId)
 const unit = (jobId: string, stepId: string) => `hyperprox-handoff-${jobId}-${stepId}`.replace(/[^A-Za-z0-9_-]/g, '')
 const resultFile = (jobId: string, stepId: string) => `${HANDOFF_DIR}/${unit(jobId, stepId)}.json`
 

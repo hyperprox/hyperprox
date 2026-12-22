@@ -226,7 +226,7 @@ export class AutoReboots {
     const active = jobs.find(j => ['running', 'paused', 'awaiting-confirm'].includes(j.status)) ?? null
     const history: UpdatesRebootHistoryRow[] = []
     for (const j of jobs.filter(x => x !== active).slice(0, 10)) history.push(historyRow(j, await svc.store.getSteps(j.id)))
-    const last = jobs.find(j => j.status === 'failed' && j.plan.reboots?.leftOn)
+    const last = jobs.find(j => (j.status === 'failed' || j.status === 'cancelled') && j.plan.reboots?.leftOn)
     const lastAny = jobs.find(j => j !== active)
     const leftOn = last && last === lastAny && last.plan.reboots?.leftOn ? { jobId: last.id, ...last.plan.reboots.leftOn } : null
     const remote = svc.remote

@@ -293,6 +293,10 @@ export type UpdatesPlan = {
   runStartedAt?: string
   /** The person who last started, confirmed or resumed it: asked about again before it carries on by itself. */
   startedBy?: { email: string; at: string }
+  /** OSDs a Ceph step has restarted and seen back, by step id: a step taken up again goes on with the rest. */
+  osdsDone?: Record<string, number[]>
+  /** The run gave up waiting for the script that works on HyperProx's own machine while it was still running there. */
+  unended?: { node: string; stepId: string; target: string; since: string } | null
 }
 
 /**
