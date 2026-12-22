@@ -35,7 +35,7 @@ fi
 #   - plus, for when the API itself is not answering, the job tables read straight from the database.
 # A PAUSED Updates run is not in the way: nothing of it is running, its place is kept in the database, and it can still
 # be resumed or cancelled after the restart. The one exception is a run paused while HyperProx's own machine is being
-# updated by a script outside the API; that counts for at most an hour.
+# updated by a script outside the API: that counts until its result was read (sign in, and HyperProx reads it).
 # A new kind of job registers in the API (test/busy-registry.test.ts fails otherwise); nothing is listed here by hand
 # except the database fallback, which is the same list the API uses.
 # HYPERPROX_DEPLOY_WAIT_MIN=N waits up to N minutes for it all to finish instead of refusing at once.
@@ -56,7 +56,7 @@ busy_report() {
     local pu pd rows
     pu="$(grep -m1 '^POSTGRES_USER=' .env | cut -d= -f2-)"; pd="$(grep -m1 '^POSTGRES_DB=' .env | cut -d= -f2-)"
     if rows="$(docker exec -i hyperprox-postgres psql -qAt -U "${pu:-hyperprox}" -d "${pd:-hyperprox}" -c \
-        "select 'update job '||status from \"UpdateJob\" j where status not in ('done','failed','cancelled') and (status <> 'paused' or exists (select 1 from \"UpdateStep\" s where s.\"jobId\" = j.id and s.status = 'running' and s.\"startedAt\" > (now() at time zone 'utc') - interval '1 hour')) union all select 'plug-in job '||state from \"PluginJob\" where state not in ('done','failed','cancelled') union all select 'file copy '||state from \"FileCopyJob\" where state not in ('done','failed','cancelled')" 2>&1)"; then
+        "select 'update job '||status from \"UpdateJob\" j where status not in ('done','failed','cancelled') and (status <> 'paused' or exists (select 1 from \"UpdateStep\" s where s.\"jobId\" = j.id and s.status = 'running')) union all select 'plug-in job '||state from \"PluginJob\" where state not in ('done','failed','cancelled') union all select 'file copy '||state from \"FileCopyJob\" where state not in ('done','failed','cancelled')" 2>&1)"; then
       [ -n "$rows" ] && out="${out}  - $(printf '%s' "$rows" | paste -sd, -) (database)"$'\n'
     fi
   fi

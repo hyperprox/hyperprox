@@ -60,11 +60,11 @@ import { FRESH_MS, isFresh } from './pool'
 import {
   buildSelectedPlan, parseTargetId, packagesOf, composeKeyOf, DEPENDS_ON, MAX_SELECTION, nodeGuarded, type GuardContext,
 } from './targets'
-import { handoffNodeOf, handoffTag, readHandoff, selfGuestScript, selfNodeRebootScript, startHandoff } from './handoff'
+import { handoffNodeOf, handoffTag, handoffLeft, readHandoff, readHandoffFlags, selfGuestScript, selfNodeRebootScript, startHandoff } from './handoff'
 import { type AppEnv, APPROVAL_ID, runAppStep, restoreApp } from './apps'
 import { selfMayUpdate } from './self-apps'
 import { registerLongJob, endLongJob } from '../long-jobs'
-import { ActiveJobError, CANCELLING_REASON, TERMINAL, WAITING_PREFIX, jobView, runKind, stepView, type JobRecord, type StepRecord, type UpdatesStore } from './store'
+import { ActiveJobError, CANCELLING_REASON, CANCELLING_SELF_REASON, isCancelling, TERMINAL, WAITING_PREFIX, jobView, runKind, stepView, type JobRecord, type StepRecord, type UpdatesStore } from './store'
 import type { UpdatesJobStatus } from './types'
 import type { NotifyEventInput, Severity } from '../notify/types'
 import { leftLine, parseLeft, leftSentence, isBehind, splitHeld, type LeftBehind } from './behind'
@@ -193,6 +193,8 @@ export interface RunnerDeps {
   isUnlocked?: () => boolean
   /** When the idle lock is due (ms), or null when that is not known, and how long HyperProx may be idle. */
   lockOutlook?: () => { at: number | null; idleMs: number }
+  /** Why the person who started a run may not have it carried on for them any more (removed, no longer admin), or null. */
+  startedByChanged?: (email: string, sinceMs: number) => Promise<string | null>
 }
 
 type Outcome =
@@ -201,7 +203,8 @@ type Outcome =
 
 /** Thrown where a run must stop and wait for HyperProx to be unlocked. `keep`: the step in progress goes on outside the API. */
 class Held extends Error {
-  constructor(readonly kind: 'locked' | 'lock-soon', readonly keep = false, readonly about = '') { super(`held: ${kind}`); this.name = 'Held' }
+  /** `never`: the idle lock is shorter than the step may take, so waiting for a sign-in would not help: why, in words. */
+  constructor(readonly kind: 'locked' | 'lock-soon', readonly keep = false, readonly about = '', readonly never = '') { super(never || `held: ${kind}`); this.name = 'Held' }
 }
 /** Steps cut off by a restart or a lock that may simply run again: they change nothing in the machine. */
 const SAFE_TO_REPEAT: UpdatesStepAction[] = ['snapshot', 'check']
@@ -271,6 +274,12 @@ export class UpdatesRunner {
   readonly rebootPending = new Set<string>()
   /** Jobs this process is driving now (an automatic reboot run found after a restart is not, until it is continued). */
   private live = new Set<string>()
+  /** Flags this process set and has not cleared, by node: the only ones it ever clears. */
+  private ownFlags = new Map<string, { maintenance: boolean; noout: boolean }>()
+  /** OSDs a Ceph step has already restarted, by step: a step that was held goes on with the rest. */
+  private osdsDone = new Map<string, Set<number>>()
+  /** A guest that must wait because of the lock; the run is held once the guests beside it are done. */
+  private guestHeld = new Map<string, Held>()
 
   constructor(private deps: RunnerDeps) {
     this.store = deps.store
@@ -324,7 +333,7 @@ export class UpdatesRunner {
     const job = await this.store.createJob({
       trigger: mode === 'dry-run' ? 'dry-run' : trigger,
       status: 'running',
-      plan: { steps: [], warnings: [] },
+      plan: { steps: [], warnings: [], ...(trigger === 'manual' ? this.startedBy(actor) : {}) },
     })
     await this.store.audit(`updates.job.${mode === 'dry-run' ? 'dry-run' : 'start'}`, job.id, {
       trigger, scope, ...auditBy(actor ?? 'scheduler'), ...(approvals.length ? { approvals } : {}), ...(selection ? { selection } : {}),
@@ -353,7 +362,7 @@ export class UpdatesRunner {
     this.deps.checkJob?.(await this.mustGet(id))
     const load = this.deps.loadPolicy()
     if (!load.loaded) throw new PolicyRequiredError(load.error)
-    const next = await this.transition(id, ['awaiting-confirm'], { status: 'running', pauseReason: null })
+    const next = await this.transition(id, ['awaiting-confirm'], { status: 'running', pauseReason: null, plan: { ...(await this.mustGet(id)).plan, ...this.startedBy(actor) } })
     if (!next) throw new JobStateError(`Job ${id} is ${(await this.mustGet(id)).status}, not awaiting confirmation`)
     this.cancelRequested.delete(id)
     await this.store.audit('updates.job.confirm', id, { ...auditBy(actor) })
@@ -369,7 +378,7 @@ export class UpdatesRunner {
     const load = this.deps.loadPolicy()
     if (!load.loaded) throw new PolicyRequiredError(load.error)
     // Claim the job first: of two Resumes racing, exactly one gets past this line.
-    const next = await this.transition(id, ['paused'], { status: 'running', pauseReason: null, ...(asked.plan.hold ? { plan: { ...asked.plan, hold: null } } : {}) })
+    const next = await this.transition(id, ['paused'], { status: 'running', pauseReason: null, plan: { ...asked.plan, hold: null, ...this.startedBy(actor) } })
     if (!next) throw new JobStateError(`Job ${id} is ${(await this.mustGet(id)).status}, not paused`)
     this.cancelRequested.delete(id)
     // Resume retries what failed. Every step is written to be safe to run twice.
@@ -386,6 +395,14 @@ export class UpdatesRunner {
   async cancel(id: string, actor?: string): Promise<JobRecord> {
     const job = await this.mustGet(id)
     if (TERMINAL.includes(job.status)) throw new JobStateError(`Job ${id} has already finished (${job.status})`)
+    // HyperProx's own machine is being updated or restarted by the script outside the API, and nobody here follows it (a
+    // restart, or a lock): the run keeps its lock and stays busy until that has really ended, and ends then (settleCancelled).
+    if (!this.live.has(id) && ['running', 'paused'].includes(job.status) && await this.handoffOut(id)) {
+      await this.store.audit('updates.job.cancel', id, { ...auditBy(actor), finishing: "HyperProx's own update" })
+      const said = await this.transition(id, ['running', 'paused'], { status: 'running', pauseReason: CANCELLING_SELF_REASON, plan: { ...job.plan, hold: null } })
+      await this.settleCancelled()
+      return said ?? (await this.mustGet(id))
+    }
     const busyStep = job.status === 'running' ? (await this.store.getSteps(id)).find(s => s.status === 'running') : undefined
     await this.store.audit('updates.job.cancel', id, { ...auditBy(actor), ...(busyStep ? { finishing: `${busyStep.action} on ${busyStep.target}` } : {}) })
     if (job.status !== 'running') {
@@ -401,7 +418,36 @@ export class UpdatesRunner {
     // Stops after the step in progress; a half-run apt is worse than a finished one. The page is told at once
     // (pauseReason carries it, so a reload shows it too) and sees the job end as cancelled when the step is over.
     this.cancelRequested.add(id)
-    return (await this.transition(id, ['running'], { pauseReason: CANCELLING_REASON })) ?? (await this.mustGet(id))
+    return (await this.transition(id, ['running'], { pauseReason: await this.handoffOut(id) ? CANCELLING_SELF_REASON : CANCELLING_REASON })) ?? (await this.mustGet(id))
+  }
+
+  private startedBy(actor?: string): Pick<UpdatesPlan, 'startedBy'> {
+    return actor ? { startedBy: { email: actor, at: new Date(this.exec.now()).toISOString() } } : {}
+  }
+
+  /** The step whose work goes on in the handoff, outside the API, if there is one. */
+  private async handoffOut(jobId: string): Promise<StepRecord | null> {
+    return (await this.store.getSteps(jobId)).find(s => s.status === 'running' && s.action === 'self' && !!handoffNodeOf(s.detail)) ?? null
+  }
+
+  /**
+   * End a run that was cancelled while the handoff was out, once that has ended. Its result can be read only while
+   * HyperProx is unlocked, so until then the run stays as it is, holding its lock. Only a restart of the own node ends
+   * without being read: its script gives up by itself well within the hour.
+   */
+  private async settleCancelled(): Promise<string | null> {
+    const job = await this.store.activeJob()
+    if (!job || job.status !== 'running' || !isCancelling(job.pauseReason) || this.live.has(job.id)) return null
+    const out = await this.handoffOut(job.id)
+    if (out && this.locked()) {
+      const since = out.startedAt ? new Date(out.startedAt).getTime() : this.exec.now()
+      if (detailKey(out) !== DETAIL.selfReboot || this.exec.now() - since < (this.timing.holdRebootMaxMs ?? DEFAULT_TIMING.holdRebootMaxMs!)) return null
+    }
+    this.cancelRequested.add(job.id)
+    this.drive(job.id, async () => {
+      try { await this.cancelNow(job.id) } catch (e) { if (e instanceof Held) return this.hold(job.id, e.kind); throw e }
+    })
+    return job.id
   }
 
   /**
@@ -431,7 +477,7 @@ export class UpdatesRunner {
       ? { seq: 1, target: node, action: 'self' as const, detail: `${DETAIL.selfReboot} — requested by hand, through a handoff` }
       : { seq: 1, target: node, action: 'node-reboot' as const, detail: `${DETAIL.rebootAuto} — requested by hand` }
     // Asked for by name: it reboots whether or not the node says it needs to (the plan's `forced`, never its words).
-    const plan: UpdatesPlan = { steps: [step], warnings: [], forced: [1], stepOffset: 1 }
+    const plan: UpdatesPlan = { steps: [step], warnings: [], forced: [1], stepOffset: 1, ...this.startedBy(actor) }
     const job = await this.store.createJob({ trigger: 'manual', status: 'running', plan })
     await this.store.audit('updates.node.reboot', job.id, { node, ...auditBy(actor) })
     await this.store.addSteps(job.id, [
@@ -490,7 +536,7 @@ export class UpdatesRunner {
   private async rebootStandaloneNode(node: string, standalone: boolean, actor?: string): Promise<JobRecord> {
     if (!standalone) throw new JobStateError(`${node} is part of a cluster. On a remote cluster HyperProx reboots only one-node servers; reboot ${node} by hand after moving its guests.`)
     const step = { seq: 1, target: node, action: 'node-reboot' as const, detail: `${DETAIL.rebootStandalone} — requested by hand; its running guests stop until it is back` }
-    const job = await this.store.createJob({ trigger: 'manual', status: 'running', plan: { steps: [step], warnings: [] } })
+    const job = await this.store.createJob({ trigger: 'manual', status: 'running', plan: { steps: [step], warnings: [], ...this.startedBy(actor) } })
     await this.store.audit('updates.node.reboot', job.id, { node, ...auditBy(actor), cluster: this.cluster.id })
     await this.store.addSteps(job.id, [
       { seq: 1, target: 'cluster', action: 'preflight', detail: 'one-node server: no quorum or HA to check; the node answers' },
@@ -558,7 +604,7 @@ export class UpdatesRunner {
       nodes: ordered, guests: [...opts.guests].sort((a, b) => a - b), skipped: opts.skipped ?? [], results: {}, leftOn: null,
     }
     const plan: UpdatesPlan = {
-      steps: planSteps, warnings: [], stepOffset: 1, reboots,
+      steps: planSteps, warnings: [], stepOffset: 1, reboots, ...(opts.kind === 'now' ? this.startedBy(opts.actor) : {}),
       ...(opts.forceNodes ? { forced: planSteps.filter(x => x.action !== 'guest-reboot').map(x => x.seq) } : {}),
     }
     // Written before anything exists: who or what asks, and exactly what it will touch. A failed audit starts nothing.
@@ -625,10 +671,13 @@ export class UpdatesRunner {
   async continueRebootRun(): Promise<string | null> {
     if (this.remote) return null
     const job = await this.store.activeJob()
-    if (!job || job.status !== 'running' || !job.plan?.reboots || this.live.has(job.id)) return null
+    if (!job || job.status !== 'running' || !job.plan?.reboots || this.live.has(job.id) || isCancelling(job.pauseReason)) return null
+    const gone = await this.starterGone(job)
+    if (gone && !await this.handoffOut(job.id)) { await this.finish(job.id, 'failed', gone); return null }
+    if (gone) for (const s of (await this.store.getSteps(job.id)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: gone })
     this.log(`continuing automatic reboot run ${job.id} after a restart`)
     await this.store.audit('updates.reboots.continue', job.id, { ...auditBy('HyperProx, after its restart') })
-    this.drive(job.id, () => this.execute(job.id))
+    this.drive(job.id, () => this.execute(job.id, true))
     return job.id
   }
 
@@ -639,7 +688,7 @@ export class UpdatesRunner {
   async expireStrandedRebootRun(maxMs: number): Promise<string | null> {
     if (this.remote) return null
     const job = await this.store.activeJob()
-    if (!job || job.status !== 'running' || !job.plan?.reboots || this.live.has(job.id)) return null
+    if (!job || job.status !== 'running' || !job.plan?.reboots || this.live.has(job.id) || isCancelling(job.pauseReason)) return null
     const steps = await this.store.getSteps(job.id)
     const last = Math.max(job.startedAt.getTime(), ...steps.flatMap(x => [x.startedAt, x.endedAt]).filter((d): d is Date => !!d).map(d => new Date(d).getTime()))
     if (this.exec.now() - last < maxMs) return null
@@ -671,12 +720,13 @@ export class UpdatesRunner {
     if (!peer) throw new JobStateError('No node is online to run the commands from.')
     const cleared: string[] = [], still: string[] = []
     const ha = await this.exec.haStatus().catch(() => null)
-    if (!ha) still.push(`HA maintenance on ${left.node} (its state could not be read)`)
-    if (ha?.maintenanceNodes.includes(left.node)) {
+    if (left.maintenance && !ha) still.push(`HA maintenance on ${left.node} (its state could not be read)`)
+    // Only what the run set and left on: maintenance or noout somebody else turned on is theirs.
+    if (left.maintenance && ha?.maintenanceNodes.includes(left.node)) {
       const r = await this.exec.nodeExec(peer, haMaintenance(left.node, false), undefined, 120_000).catch((e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false }))
       if (r.code === 0) cleared.push(`HA maintenance on ${left.node}`); else still.push(`HA maintenance on ${left.node} (the command failed)`)
     }
-    const cephKnown = await this.exec.cephPresent().then(v => v as boolean | null, () => null)
+    const cephKnown = !left.noout ? false : await this.exec.cephPresent().then(v => v as boolean | null, () => null)
     if (cephKnown === null) still.push('Ceph noout (whether Ceph is present could not be read)')
     if (cephKnown) {
       let noout = false
@@ -826,7 +876,12 @@ export class UpdatesRunner {
     const job = await this.store.activeJob()
     if (!job || job.status !== 'running') return
     const steps = await this.store.getSteps(job.id)
-    const cancelling = job.pauseReason === CANCELLING_REASON
+    const cancelling = isCancelling(job.pauseReason)
+    // Cancelled, but the handoff may still be busy with HyperProx's own machine: the run ends when that has.
+    const endCancelled = async () => {
+      if (await this.handoffOut(job.id)) await this.transition(job.id, ['running'], { pauseReason: CANCELLING_SELF_REASON })
+      else await this.finish(job.id, 'cancelled', 'Cancelled')
+    }
     const cutOff = (s: StepRecord) => this.setStep(s, { status: 'failed', reason: INTERRUPTED, endedAt: new Date(this.exec.now()) })
     if (job.plan?.reboots) {
       // An automatic reboot run: HyperProx's own node rebooting is the expected restart, and the run carries on by
@@ -837,8 +892,7 @@ export class UpdatesRunner {
         await this.finish(job.id, 'failed', `HyperProx restarted in the middle of ${stray[0].action} on ${stray[0].target}`)
         return
       }
-      // Cancel was pressed before the restart: nothing is in progress here any more, so it ends now.
-      if (cancelling) { await this.finish(job.id, 'cancelled', 'Cancelled'); return }
+      if (cancelling) return endCancelled()
       if (job.pauseReason) await this.transition(job.id, ['running'], { pauseReason: null })
       this.log(`automatic reboot run ${job.id} carries on once HyperProx is unlocked`)
       return
@@ -874,7 +928,7 @@ export class UpdatesRunner {
       await cutOff(s)
       doubt = true
     }
-    if (cancelling) { await this.finish(job.id, 'cancelled', 'Cancelled'); return }
+    if (cancelling) return endCancelled()
     let reason = 'HyperProx restarted mid-job — check the last step, then press Resume'
     let noout = false
     try { noout = await this.ceph(job.id) && await this.nooutSet() } catch { reason += '. Whether Ceph noout is set could not be read: check `ceph osd dump | grep flags` before resuming' }
@@ -904,39 +958,94 @@ export class UpdatesRunner {
    */
   private mustHaveTime(step: Pick<StepRecord, 'action' | 'detail' | 'target'>): void {
     this.mustBeOpen()
-    const o = currentScheduler() ? null : this.deps.lockOutlook?.()
-    const need = this.timeNeeded(step, o?.idleMs ?? 0)
-    if (!o || o.at === null || !need) return
-    if (o.at - this.exec.now() < need) throw new Held('lock-soon', false, /reboot$/.test(step.action) ? step.target : '')
+    this.needTime(this.timeNeeded(step), /reboot$/.test(step.action) ? step.target : '')
   }
-  /**
-   * What a step may take that must not be left half-done; 0 for one that ends by itself without HyperProx. An install
-   * that locks sooner than that gets half its idle time, or nothing would ever run.
-   */
-  private timeNeeded(step: Pick<StepRecord, 'action' | 'detail'>, idleMs: number): number {
-    const t = this.timing
-    const ms = step.action === 'node-reboot' ? (detailKey(step) === DETAIL.rebootManual ? 0 : t.haDrainMs + t.nodeReturnMs)
-      : step.action === 'guest-reboot' ? 2 * t.guestBootMs
-      : step.action === 'ceph' ? t.cephSettleMs
-      : step.action === 'node-upgrade' || step.action === 'node-packages' ? 15 * 60_000 : 0
-    return Math.min(ms, idleMs / 2)
+  /** Throws when the idle lock is due within `ms`. When it is always shorter than that, no sign-in would help: it says so. */
+  private needTime(ms: number, about = ''): void {
+    this.mustBeOpen()
+    const o = currentScheduler() ? null : this.deps.lockOutlook?.()
+    if (!o || o.at === null || !ms || o.at - this.exec.now() >= ms) return
+    const never = o.idleMs >= ms ? '' : `HyperProx locks itself after ${Math.round(o.idleMs / 60_000)} minutes without use, and ${about ? `restarting ${about}` : 'the next step'} may take ${Math.ceil(ms / 60_000)}. Locked half-way it could not turn off again what it turned on, so it does not begin. Set a longer idle lock, or let it run in the quiet window with "Scheduled maintenance runs while HyperProx is locked" on`
+    throw new Held('lock-soon', false, about, never)
+  }
+  /** The longest a step may take that must not be locked half-way, with a little to spare; 0 for one that ends by itself without HyperProx. */
+  private timeNeeded(step: Pick<StepRecord, 'action' | 'detail'>): number {
+    const t = this.timing, spare = 2 * 60_000
+    switch (step.action) {
+      case 'node-reboot': return detailKey(step) === DETAIL.rebootManual ? 0 : (detailKey(step) === DETAIL.rebootStandalone ? 0 : t.haDrainMs) + t.nodeReturnMs + spare
+      case 'guest-reboot': return 2 * t.guestBootMs + spare
+      // One daemon at a time: each OSD asks for its own time (cephOsdRestart).
+      case 'ceph': return t.cephSettleMs + spare
+      case 'node-upgrade': case 'node-packages': return 15 * 60_000
+      // Started for its update, and shut down again after it.
+      case 'apt': return (step.detail ?? '').startsWith(DETAIL.stoppedApt) ? 2 * t.guestBootMs + 10 * 60_000 : 0
+      default: return 0
+    }
   }
 
   /** Set the job aside until continueHeld takes it up again. Everything needed for that is in the job, so a restart does not lose it. */
   private async hold(jobId: string, kind: UpdatesHold['kind'], about = ''): Promise<void> {
-    if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
+    const out = await this.handoffOut(jobId)
+    if (this.cancelRequested.has(jobId)) {
+      if (!out) return this.cancelNow(jobId)
+      // Locked while its own update goes on: the cancelled run waits for that, with its lock (settleCancelled).
+      this.cancelRequested.delete(jobId)
+      await this.transition(jobId, ['running'], { pauseReason: CANCELLING_SELF_REASON })
+      return
+    }
     const job = await this.mustGet(jobId)
     const now = this.exec.now()
     const steps = await this.store.getSteps(jobId)
     const restarts = steps.some(s => (s.status === 'pending' || s.status === 'running') && (s.action === 'node-reboot' || s.action === 'guest-reboot' || (s.action === 'self' && detailKey(s) === DETAIL.selfReboot)))
     const most = now + (restarts ? this.timing.holdRebootMaxMs ?? DEFAULT_TIMING.holdRebootMaxMs! : this.timing.holdMaxMs ?? DEFAULT_TIMING.holdMaxMs!)
     // A rolling restart waits as long as it may start restarts at all. A handoff still out is given its hour.
-    const until = job.plan.reboots && !steps.some(s => s.status === 'running') ? Math.max(now, Date.parse(job.plan.reboots.windowEnd)) : most
+    const window = job.plan.reboots ? Date.parse(job.plan.reboots.windowEnd) : this.scheduleEnd(job)
+    const until = out ? most : job.plan.reboots ? Math.max(now, window!) : Math.min(most, window === null ? most : Math.max(now, window))
     const hold: UpdatesHold = { kind, since: new Date(now).toISOString(), until: new Date(until).toISOString() }
-    const held = await this.transition(jobId, ['running', 'paused'], { status: 'paused', pauseReason: this.holdWords(hold, about), plan: { ...job.plan, hold } })
+    const held = await this.transition(jobId, ['running', 'paused'], { status: 'paused', pauseReason: out && kind === 'locked' ? "HyperProx is locked while its own machine is being updated. The result is read when somebody signs in; until then no other run and no deploy starts" : this.holdWords(hold, about), plan: { ...job.plan, hold } })
     if (!held) return
     await this.store.audit('updates.job.held', jobId, { why: kind, until: hold.until, ...auditBy('HyperProx') })
     this.log(`job ${jobId} waits: ${kind}`)
+  }
+
+  /** A scheduled run's window: the policy's hours from when it began. Null for a run a person started. */
+  private scheduleEnd(job: JobRecord): number | null {
+    if (job.trigger !== 'schedule' || job.plan.reboots) return null
+    const from = job.plan.runStartedAt ? Date.parse(job.plan.runStartedAt) : job.startedAt.getTime()
+    return from + this.deps.loadPolicy().policy.schedule.windowHours * 3_600_000
+  }
+
+  /** The person behind a run must still be allowed to have it done. A scheduled run has nobody behind it. */
+  private async starterGone(job: JobRecord): Promise<string | null> {
+    const by = job.plan.startedBy
+    if (!by || !this.deps.startedByChanged) return null
+    const why = await this.deps.startedByChanged(by.email, Date.parse(by.at)).catch(() => 'could not be checked')
+    return why ? `The run does not carry on by itself: ${by.email}, who started it, ${why}` : null
+  }
+
+  /** A backup running on a machine the run still has to touch, in words, or null. */
+  private async backupInTheWay(job: JobRecord): Promise<string | null> {
+    if (!this.exec.backupTasks) return null
+    const guests = await this.guestMap()
+    for (const t of new Set((await this.store.getSteps(job.id)).filter(s => s.status === 'pending').map(s => s.target))) {
+      const g = guests.get(Number(t))
+      const busy = await this.backupBusy(g ? g.node : t, g ? g.vmid : null)
+      if (busy) return busy
+    }
+    return null
+  }
+
+  /** The checks a run starts with, asked again before it carries on: quorum, Ceph, HA and noout, and each node it still has to touch. */
+  private async preflightAgain(jobId: string, policy: Policy): Promise<GateResult> {
+    const status = await this.exec.clusterStatus()
+    const left = new Set((await this.store.getSteps(jobId)).filter(s => s.status === 'pending').map(s => s.target))
+    const nodes = status.nodes.map(n => n.name).filter(n => left.has(n))
+    const perNode: GateResult[] = []
+    for (const n of nodes) {
+      const facts = await this.nodeFacts(n).catch(() => null)
+      perNode.push(freeSpaceGate(n, facts, policy), holdsPinGate(n, facts, nodePolicy(policy, n)))
+    }
+    return this.combine([this.clusterGates(jobId, policy), ...[unknownPolicyNodes(policy, status.nodes.map(n => n.name)), ...perNode].map(g => Promise.resolve(g))])
   }
 
   private holdWords(h: UpdatesHold, about = ''): string {
@@ -952,12 +1061,21 @@ export class UpdatesRunner {
    * (lib/updates/runtime.ts). Returns the job id it carried on with or stopped, or null.
    */
   async continueHeld(): Promise<string | null> {
+    const settled = await this.settleCancelled()
+    if (settled) return settled
     const job = await this.store.activeJob()
     const hold = job?.plan?.hold
     if (!job || job.status !== 'paused' || !hold || this.live.has(job.id)) return null
     const open = !this.locked()
-    if (this.exec.now() > Date.parse(hold.until)) {
-      const why = `${hold.kind === 'restart' ? 'It could not carry on after HyperProx restarted' : 'HyperProx stayed locked'} until ${torontoClock(Date.parse(hold.until))}, so the run stopped. What was left is listed as not done; start a new run for it`
+    const handoff = await this.handoffOut(job.id)
+    // Its own update is not over because time is: the run keeps its lock until the result can be read.
+    if (handoff && !open) return null
+    const late = this.exec.now() > Date.parse(hold.until)
+    if (handoff && late) {
+      for (const s of (await this.store.getSteps(job.id)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: `not run: the run waited until ${torontoClock(Date.parse(hold.until))}, its limit` })
+    }
+    if (late && !handoff) {
+      const why = `${/^A backup/.test(job.pauseReason ?? '') ? 'A backup was running' : hold.kind === 'restart' ? 'It could not carry on after HyperProx restarted' : 'HyperProx stayed locked'} until ${torontoClock(Date.parse(hold.until))}, so the run stopped. What was left is listed as not done; start a new run for it`
       return (await this.finish(job.id, 'failed', why, undefined, ['paused'])) ? job.id : null
     }
     if (!open) {
@@ -969,9 +1087,8 @@ export class UpdatesRunner {
       return null
     }
     if (hold.kind === 'lock-soon') {
-      const o = this.deps.lockOutlook?.()
-      const next = (await this.store.getSteps(job.id)).filter(s => s.status === 'pending')
-      if (o && o.at !== null && next.length && o.at - this.exec.now() < Math.max(...next.map(s => this.timeNeeded(s, o.idleMs)))) return null
+      const next = (await this.store.getSteps(job.id)).find(s => s.status === 'pending' && this.timeNeeded(s) > 0)
+      try { if (next) this.mustHaveTime(next) } catch { return null }
     }
     if (isUpdatingItself() || deployRunning() === 'building') return null
     try { this.deps.checkJob?.(job) }
@@ -979,10 +1096,24 @@ export class UpdatesRunner {
       await this.transition(job.id, ['paused'], { pauseReason: String(e?.message ?? e), plan: { ...job.plan, hold: null } })
       return null
     }
+    const gone = await this.starterGone(job)
+    if (gone && !handoff) {
+      await this.transition(job.id, ['paused'], { pauseReason: `${gone}. An admin can press Resume or Cancel`, plan: { ...job.plan, hold: null } })
+      return null
+    }
+    if (gone) for (const s of (await this.store.getSteps(job.id)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: gone })
+    if (!handoff) {
+      const busy = await this.backupInTheWay(job).catch((e: any) => `whether one is could not be read: ${e?.message ?? e}`)
+      if (busy) {
+        const said = `A backup is running (${busy}). This run carries on by itself when it has finished, by ${torontoClock(Date.parse(hold.until))} at the latest`
+        if (job.pauseReason !== said) await this.transition(job.id, ['paused'], { pauseReason: said })
+        return null
+      }
+    }
     if (!await this.transition(job.id, ['paused'], { status: 'running', pauseReason: null, plan: { ...job.plan, hold: null } })) return null
     await this.store.audit('updates.job.continue', job.id, { after: hold.kind, ...auditBy('HyperProx, on its own') })
     this.log(`job ${job.id} carries on (${hold.kind})`)
-    this.drive(job.id, () => this.execute(job.id))
+    this.drive(job.id, () => this.execute(job.id, true))
     return job.id
   }
 
@@ -1130,7 +1261,8 @@ export class UpdatesRunner {
     if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
 
     const built = await this.withSafety(jobId, makePlan(box.inv!, {}))
-    const plan: UpdatesPlan = { ...built, ...(selection ? { stepOffset: PRE_STEPS } : {}), ...(this.restartGuestsJobs.has(jobId) ? { restartGuests: true } : {}) }
+    const by = (await this.mustGet(jobId)).plan.startedBy
+    const plan: UpdatesPlan = { ...built, ...(by ? { startedBy: by } : {}), ...(selection ? { stepOffset: PRE_STEPS } : {}), ...(this.restartGuestsJobs.has(jobId) ? { restartGuests: true } : {}) }
     await this.store.addSteps(jobId, plan.steps.map(s => ({ ...s, seq: s.seq + PRE_STEPS })))
     if (trigger === 'manual') {
       const want = this.expectedHash.get(jobId)
@@ -1154,23 +1286,45 @@ export class UpdatesRunner {
   //  Execution
   // ===========================================================================
 
-  private async execute(jobId: string): Promise<void> {
-    try { await this.executeSteps(jobId) }
-    catch (e) { if (e instanceof Held) return this.hold(jobId, e.kind, e.about); throw e }
+  /** `continued`: it carries on by itself after a restart or a lock, so what it began with is checked again first. */
+  private async execute(jobId: string, continued = false): Promise<void> {
+    try { await this.executeSteps(jobId, continued) }
+    catch (e) {
+      if (!(e instanceof Held)) throw e
+      return e.never ? this.pause(jobId, e.never) : this.hold(jobId, e.kind, e.about)
+    }
   }
 
-  private async executeSteps(jobId: string): Promise<void> {
+  private async executeSteps(jobId: string, continued: boolean): Promise<void> {
     this.mustBeOpen()
     const load = this.deps.loadPolicy()
     if (!load.loaded) return this.pause(jobId, `The policy file no longer loads: ${load.error}`)
     const policy = load.policy
-    if (!this.runStartedAt.has(jobId)) this.runStartedAt.set(jobId, this.exec.now())
+    const jobNow = await this.mustGet(jobId)
+    // Kept with the job: a restart must not give the wait for viewers its whole time again.
+    if (jobNow.plan.runStartedAt) this.runStartedAt.set(jobId, Date.parse(jobNow.plan.runStartedAt))
+    else {
+      this.runStartedAt.set(jobId, this.exec.now())
+      await this.store.updateJob(jobId, { plan: { ...jobNow.plan, runStartedAt: new Date(this.exec.now()).toISOString() } })
+    }
+    if (continued && !await this.handoffOut(jobId) && (await this.store.getSteps(jobId)).some(s => s.status === 'pending')) {
+      const g = await this.preflightAgain(jobId, policy)
+      await this.waiting(jobId, null)
+      if (!g.ok) { if (!this.cancelRequested.has(jobId)) this.mustBeOpen(); return this.pause(jobId, `Before carrying on: ${g.reason}`) }
+    }
     const guests = await this.guestMap()
     // A run of chosen targets: each item stands on its own (see `items` below).
     const items = new Items((await this.mustGet(jobId)).plan)
     if ((await this.mustGet(jobId)).plan.restartGuests) this.restartGuestsJobs.add(jobId)
     // An automatic reboot run: no reboot starts once its window has closed.
     const rr = (await this.mustGet(jobId)).plan.reboots ?? null
+    // A scheduled run that was held does nothing more once its own window is over, however it was held.
+    const scheduleEnd = continued ? this.scheduleEnd(await this.mustGet(jobId)) : null
+    const closeWindow = async (): Promise<boolean> => {
+      if (scheduleEnd === null || this.exec.now() < scheduleEnd) return false
+      for (const s of (await this.store.getSteps(jobId)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: `not run: the scheduled run's window ended at ${torontoClock(scheduleEnd)}` })
+      return true
+    }
 
     // --- Guest phase, batch_size at a time -----------------------------------------
     const all = await this.store.getSteps(jobId)
@@ -1180,6 +1334,7 @@ export class UpdatesRunner {
       if (!await this.stillRunning(jobId)) return
       if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
       this.mustBeOpen()
+      if (await closeWindow()) break
       const gate = this.remote
         ? await this.combine([...(await quorumHaGates(this.exec, true)).map(g => Promise.resolve(g)), this.cephGateFor(jobId, policy)])
         : await this.combine([quorumGate(this.exec), this.cephGateFor(jobId, policy)])
@@ -1197,13 +1352,16 @@ export class UpdatesRunner {
         // A plug-in's long job in this guest (a Nextcloud update, a database repair): left alone, and Resume tries again.
         const busyWhy = guest ? (await this.guardContext()).guestBusy?.(guest.vmid) : null
         if (busyWhy) { for (const s of mine) await this.setStep(s, { status: 'skipped', reason: `not run: ${busyWhy}` }); return }
-        if (items.active && guest) {
+        if ((items.active || continued) && guest) {
           // Backups first: a guest being backed up right now is left alone (and Resume tries it again).
           const busy = await this.backupBusy(guest.node, guest.vmid)
           if (busy) { for (const s of mine) await this.setStep(s, { status: 'skipped', reason: `${BACKUP_RUNNING} (${busy})` }); return }
         }
         return this.runGuest(jobId, t, mine, guest, policy)
       }))
+      const held = this.guestHeld.get(jobId)
+      this.guestHeld.delete(jobId)
+      if (held && !this.cancelRequested.has(jobId)) throw held
     }
 
     if (this.cancelRequested.has(jobId) && (await this.store.getSteps(jobId)).some(s => isGuestStep(s) && s.status === 'pending')) return this.cancelNow(jobId)
@@ -1230,6 +1388,7 @@ export class UpdatesRunner {
       if (step.status !== 'pending' && step.status !== 'running') continue
       if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
       this.mustBeOpen()
+      if (step.status === 'pending' && await closeWindow()) break
       if (rr && step.status === 'pending' && this.exec.now() >= Date.parse(rr.windowEnd)) {
         for (const s of (await this.store.getSteps(jobId)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: WINDOW_CLOSED })
         break
@@ -1260,6 +1419,12 @@ export class UpdatesRunner {
           await this.skipItem(jobId, items, step, `${BACKUP_RUNNING} (${busy})`)
           continue
         }
+      }
+
+      if (continued && !items.active && step.action !== 'kernel-cleanup') {
+        const own = step.action === 'self' && detailKey(step) === DETAIL.selfGuest ? guests.get(Number(step.target)) : undefined
+        const busy = step.action === 'guest-reboot' ? await this.backupBusy(guests.get(Number(step.target))?.node ?? '', Number(step.target)) : await this.backupBusy(own?.node ?? step.target, own?.vmid ?? null)
+        if (busy) return this.pause(jobId, `A backup is running (${busy}); ${step.action} on ${step.target} waits. Press Resume when it has finished`)
       }
 
       if (step.action !== 'kernel-cleanup' && !(step.action === 'node-reboot' && detailKey(step) === DETAIL.rebootManual)) {
@@ -1342,6 +1507,7 @@ export class UpdatesRunner {
     for (const step of steps.sort((a, b) => a.seq - b.seq)) {
       // Cancelled or locked: what is left of this guest stays pending, for the caller to end or to hold.
       if (this.cancelRequested.has(jobId) || this.locked()) return
+      try { this.mustHaveTime(step) } catch (e) { if (e instanceof Held) { this.guestHeld.set(jobId, e); return } throw e }
       if (!guest) { await this.setStep(step, { status: 'failed', reason: `guest ${target} is no longer in the cluster` }); return this.skipRest(steps, step) }
       const out = await this.runStep(jobId, step, async log => {
         // Upgraded like any guest, HyperProx's own container would cut this very run off. It normally goes last, through
@@ -1655,6 +1821,8 @@ export class UpdatesRunner {
     if (!(guest.type === 'qemu' && wantsReboot && guestPolicy(policy, guest.vmid).reboot === 'if-required')) {
       return { status: 'ok', output: tail(r.output) + leftNote + (wantsReboot ? '\n(reboot requested by the guest; policy does not reboot it)' : '') }
     }
+    try { this.mustHaveTime({ action: 'guest-reboot', target: String(guest.vmid), detail: null }) }
+    catch { return { status: 'ok', output: `${tail(r.output)}${leftNote}\nrestart needed, not done: HyperProx was locked, or about to lock itself. It is in the Restart plan.` } }
     const reboot = await this.rebootGuest(guest, log)
     if (!reboot.ok) return { status: 'failed', reason: `upgraded, but the reboot failed: ${reboot.reason}`, output: tail(r.output) }
     return { status: 'ok', output: tail(r.output) + leftNote + '\nrebooted: ' + reboot.reason }
@@ -1847,12 +2015,21 @@ export class UpdatesRunner {
     log(`ok-to-stop for ${names}: ${v.reason}`)
 
     const baseline = await this.readState(peer)
+    if (baseline.flags.has('noout')) return { status: 'failed', reason: `Ceph noout was turned on by somebody else just now; nothing on ${node} was restarted` }
+    const perOsd = this.timing.cephSettleMs + 2 * 60_000
+    const before = this.osdsDone.get(step.id) ?? new Set<number>()
+    this.osdsDone.set(step.id, before)
+    this.needTime(perOsd)
     await this.mustExec(peer, CEPH_NOOUT_SET, log)
+    let held: Held | null = null
     const done: string[] = []
     let out: Outcome
     try {
       out = await (async (): Promise<Outcome> => {
         for (const [i, id] of osds.entries()) {
+          if (before.has(id)) { done.push(`osd.${id} was restarted before HyperProx had to wait`); continue }
+          // The idle lock is due before this one would be back: stop between two OSDs, with everything up and noout off again.
+          try { this.needTime(perOsd) } catch (e) { if (e instanceof Held) { held = e; return { status: 'ok' } } throw e }
           const rest = osds.slice(i + 1).map(o => `osd.${o}`)
           const left = rest.length ? `; ${rest.join(', ')} not restarted` : ''
           const each = parseOsdOkToStop((await this.exec.nodeExec(peer, cephOsdOkToStopCommand([id]), undefined, 60_000)).output)
@@ -1863,6 +2040,7 @@ export class UpdatesRunner {
           if (r.code !== 0) return { status: 'failed', reason: `restarting osd.${id} failed${left}`, output: tail(r.output) }
           const settled = await this.cephSettle(policy, peer, baseline, id)
           if (!settled.ok) return { status: 'failed', reason: `Ceph did not recover after restarting osd.${id} on ${node}: ${settled.last}${left}` }
+          before.add(id)
           done.push(`osd.${id} back: ${settled.last}`)
           log(done[done.length - 1])
         }
@@ -1884,6 +2062,8 @@ export class UpdatesRunner {
     }
     const cleared = await this.exec.nodeExec(peer, CEPH_NOOUT_UNSET, log, 120_000).then(r => r.code === 0, () => false)
     if (!cleared) return { status: 'failed', reason: `${names} restarted, but noout could not be cleared — it is LEFT SET; clear it by hand (ceph osd unset noout)`, output: out.output }
+    if (held) throw held
+    this.osdsDone.delete(step.id)
     return { ...out, output: `${out.output ?? ''}\nnoout cleared` }
   }
 
@@ -2137,14 +2317,12 @@ export class UpdatesRunner {
     if (this.remote) { this.rebootPending.add(node); return { status: 'skipped', reason: 'reboot: manual — reboot pending' } }
     // Automatic reboots: the node's policy, read now, must still opt in (reboot: auto, and not auto_reboot: false).
     if (await this.rebootRunOf(jobId)) { const refusal = nodePolicyRefusal(policy, node); if (refusal) return { status: 'skipped', reason: refusal } }
-    const resumed = Boolean(step.startedAt)   // a previous attempt began; flags may be set
     const gate = await this.rebootGate(node, policy)
-    if ('stop' in gate) return resumed ? { ...gate.stop, reason: `${(gate.stop as { reason: string }).reason} An earlier attempt may have left HA maintenance or noout on; check before clearing them.` } as Outcome : gate.stop
+    if ('stop' in gate) return gate.stop
     const ceph = await this.ceph(jobId)
     const peer = await this.peerOf(node)
 
     if (!forced && !this.rebootNeeded(gate.facts)) {
-      if (resumed) await this.clearFlags(peer, node, ceph, log)
       this.rebootPending.delete(node)
       return { status: 'skipped', reason: 'no reboot needed' }
     }
@@ -2179,44 +2357,44 @@ export class UpdatesRunner {
         maintenance = false; log(`guests that cannot move: ${stuck.join('; ')} — no HA maintenance; HA restarts them on ${node} when it is back (${sp.reason})`)
       }
       before = await this.snapshotRunning(node)
-      await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, flags: { maintenance, noout: ceph } })
+      await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance })
     }
     const flagWords = [maintenance ? 'maintenance' : '', ceph ? 'noout' : ''].filter(Boolean).join(' and ') || 'nothing to clear'
     const bootBefore = await this.bootId(node)
     // The last moment nothing is on yet: the wait for viewers may have used up the time before the idle lock.
     this.mustHaveTime(step)
-    await this.setFlags(peer, node, ceph, log, maintenance)
+    await this.setFlags(jobId, peer, node, ceph, log, maintenance)
     const drained = !maintenance || await this.waitFor(async () =>
       !(await this.exec.haStatus()).services.some(s => s.node === node && !['stopped', 'disabled', 'ignored'].includes(s.state)),
       this.timing.haDrainMs, () => this.cancelRequested.has(jobId))
     if (!drained) {
       // The node never went down, so nothing is at risk from undoing the flags.
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       if (this.cancelRequested.has(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: `cancelled before the reboot started (${flagWords} cleared) — reboot pending` } }
       return { status: 'failed', reason: `HA could not move every guest off ${node}; ${flagWords} cleared, node not rebooted` }
     }
     // The drain can take minutes: check again right before the reboot. The node never went down, so the flags come off.
     const late = await this.rebootSafety(jobId, node, log)
     if (late.stop) {
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       return { ...late.stop, reason: `${late.stop.reason} (checked again after HA moved the guests; ${flagWords} cleared)` } as Outcome
     }
 
     // And once more right before the reboot: the drain can take minutes. The node never went down, so the flags come off.
     const atReboot = await this.rebootGate(node, policy)
     if ('stop' in atReboot) {
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       return { ...atReboot.stop, reason: `${(atReboot.stop as { reason: string }).reason} (checked again after HA moved the guests; ${flagWords} cleared)` } as Outcome
     }
     // Right before the command: quorum, every node online, and (automatic reboots) still quorate with it gone.
     const lastQ = await this.quorumNow(node, peer, !!rr)
     if (!lastQ.ok) {
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       return { status: 'failed', reason: `${lastQ.reason}; ${flagWords} cleared, ${node} not rebooted` }
     }
     const lock = await this.rebootLockCheck(node, log)
     if (lock) {
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       return 'held' in lock
         ? { status: 'failed', reason: `another reboot holds the cluster reboot lock (${lock.held}); ${flagWords} cleared, ${node} not rebooted` }
         : { status: 'skipped', reason: `${lock.unchecked} ${flagWords} cleared.` }
@@ -2227,7 +2405,7 @@ export class UpdatesRunner {
     try { sent = await this.exec.nodeExec(node, NODE_REBOOT_COMMAND, log, 30_000) }
     catch { /* the connection drops as the node goes down; that is the point */ }
     if (sent && sent.code > 0 && !sent.timedOut) {
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       return { status: 'failed', reason: `${node} refused the reboot (${tail(sent.output, 200).trim()}); ${flagWords} cleared`, output: sent.output }
     }
 
@@ -2258,7 +2436,7 @@ export class UpdatesRunner {
       const downSeconds = Math.round((this.exec.now() - sentAt) / 1000)
       // Outside the poll loop: a flag that will not clear is its own failure, not "still waiting".
       this.rebootPending.delete(node)
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       const said = `${node} rebooted (new boot id) and back; ${last}; ${maintenance ? 'maintenance off' : 'no HA maintenance (guests restarted in place)'}${ceph ? ', noout cleared' : ''}`
       if (!rr) return { status: 'ok', output: said }
       const after = await this.nodeFacts(node).catch(() => null)
@@ -2269,7 +2447,7 @@ export class UpdatesRunner {
     this.rebootPending.add(node)
     if (upButSameBoot) {
       // Up the whole time: nothing is at risk, so the flags come off, but the step did not do its job.
-      await this.clearFlags(peer, node, ceph, log, maintenance)
+      await this.clearFlags(jobId, peer, node, log)
       return { status: 'failed', reason: `${node} never rebooted (its boot id did not change); ${flagWords} cleared` }
     }
     return {
@@ -2348,24 +2526,44 @@ export class UpdatesRunner {
     return id
   }
 
-  /** noout, then HA maintenance. If maintenance cannot be turned on, noout comes back off before failing. */
-  private async setFlags(peer: string, node: string, ceph: boolean, log: LineSink, maintenance = true): Promise<void> {
-    if (ceph) await this.mustExec(peer, CEPH_NOOUT_SET, log)
+  /** What this run has on at a node now, in memory and (a rolling reboot) in the job, for the report and Make safe. */
+  private async noteFlags(jobId: string, node: string, flags: { maintenance: boolean; noout: boolean }): Promise<void> {
+    this.ownFlags.set(node, flags)
+    await this.noteReboot(jobId, node, { flags })
+  }
+
+  /**
+   * noout, then HA maintenance, each written down only once it is on. One that somebody else turned on since the gates is
+   * theirs: nothing is set then. If maintenance cannot be turned on, noout comes back off before failing.
+   */
+  private async setFlags(jobId: string, peer: string, node: string, ceph: boolean, log: LineSink, maintenance = true): Promise<void> {
+    if (ceph && await this.nooutSet()) throw new Error(`Ceph noout was turned on by somebody else just now; ${node} was not rebooted`)
+    if (maintenance && (await this.exec.haStatus()).maintenanceNodes.includes(node)) throw new Error(`HA maintenance was turned on for ${node} by somebody else just now; it was not rebooted`)
+    const on = { maintenance: false, noout: false }
+    if (ceph) {
+      try { await this.mustExec(peer, CEPH_NOOUT_SET, log) }
+      // It was off a moment ago: on now, although the command failed, means the command did it.
+      catch (e) { if (await this.nooutSet().catch(() => false)) { on.noout = true; await this.noteFlags(jobId, node, { ...on }) } throw e }
+      on.noout = true; await this.noteFlags(jobId, node, { ...on })
+    }
     if (!maintenance) return
     this.ownMaintenance.add(node)
-    try { await this.mustExec(peer, haMaintenance(node, true), log) }
+    try { await this.mustExec(peer, haMaintenance(node, true), log); on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) }
     catch (e: any) {
       if (!ceph) throw e
       const undo = await this.exec.nodeExec(peer, CEPH_NOOUT_UNSET, log, 120_000).catch(() => ({ code: -1 }))
+      if (undo.code === 0) await this.noteFlags(jobId, node, { ...on, noout: false })
       throw new Error(`${e.message}; ${undo.code === 0 ? 'noout cleared again' : 'noout is LEFT ON — clear it by hand'}`)
     }
   }
 
-  /** Both flags off, each tried even if the other fails; any left on is named in the error. */
-  private async clearFlags(peer: string, node: string, ceph: boolean, log: LineSink, maintenance = true): Promise<void> {
+  /** The flags this run set, off again: each tried even if the other fails; any left on is named in the error. */
+  private async clearFlags(jobId: string, peer: string, node: string, log: LineSink): Promise<void> {
+    const on = { ...(this.ownFlags.get(node) ?? { maintenance: false, noout: false }) }
     const left: string[] = []
-    if (maintenance) { try { await this.mustExec(peer, haMaintenance(node, false), log) } catch { left.push(`HA maintenance on ${node}`) } }
-    if (ceph) { try { await this.mustExec(peer, CEPH_NOOUT_UNSET, log) } catch { left.push('Ceph noout') } }
+    if (on.maintenance) { try { await this.mustExec(peer, haMaintenance(node, false), log); on.maintenance = false } catch { left.push(`HA maintenance on ${node}`) } }
+    if (on.noout) { try { await this.mustExec(peer, CEPH_NOOUT_UNSET, log); on.noout = false } catch { left.push('Ceph noout') } }
+    await this.noteFlags(jobId, node, on)
     if (left.length) throw new Error(`could not clear ${left.join(' and ')} — LEFT ON, clear by hand`)
   }
 
@@ -2385,7 +2583,7 @@ export class UpdatesRunner {
       const guest = (await this.guestMap()).get(Number(step.target))
       if (!guest) return { status: 'failed', reason: `guest ${step.target} not found` }
       // Tag first: a restart between the two finds the handoff instead of starting a second one.
-      await this.setStep(step, { detail: `${step.detail} · ${handoffTag(guest.node)}` })
+      await this.setStep(step, { detail: `${step.detail} · ${handoffTag(guest.node)}`, startedAt: new Date(this.exec.now()) })
       await startHandoff(this.exec, guest.node, jobId, step.id, selfGuestScript(jobId, step.id, guest))
       log(`handoff started on ${guest.node}`)
       const out = await this.pollHandoff(jobId, step, guest.node)
@@ -2425,9 +2623,10 @@ export class UpdatesRunner {
           if (!sp.ok) return { status: 'failed', reason: `guests on ${node} cannot move (${stuck.join('; ')}) and ${sp.reason}; nothing was changed` }
           maintenance = false; log(`guests that cannot move: ${stuck.join('; ')} — no HA maintenance; HA restarts them on ${node} when it is back (${sp.reason})`)
         }
-        await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node), flags: { maintenance, noout: ceph } })
+        await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node) })
       }
-      await this.setStep(step, { detail: `${step.detail} · ${handoffTag(peer)}` })
+      // From here the script acts: how long the node is away, and how long the run may wait for it, count from now.
+      await this.setStep(step, { detail: `${step.detail} · ${handoffTag(peer)}`, startedAt: new Date(this.exec.now()) })
       await startHandoff(this.exec, peer, jobId, step.id, selfNodeRebootScript(jobId, step.id, node, { ceph, osds: first.osds, waitMinutes: Math.round(this.timing.nodeReturnMs / 60_000), maintenance, quorum: rr ? 'votes' : 'plain' }))
       log(`handoff started on ${peer}; HyperProx may go away while ${node} reboots`)
       const out = await this.pollHandoff(jobId, step, peer)
@@ -2439,12 +2638,18 @@ export class UpdatesRunner {
   }
 
   private async pollHandoff(jobId: string, step: StepRecord, node: string): Promise<Outcome> {
-    const deadline = this.exec.now() + this.timing.handoffMaxMs
-    while (this.exec.now() < deadline) {
+    // The time limit is for a handoff nobody can hear from. One that answers "still running" is never given up on: its
+    // machine may be in the middle of a package.
+    const began = this.exec.now()
+    let heard = began
+    while (this.exec.now() - heard < this.timing.handoffMaxMs) {
       // Locked, its result cannot be read. The script goes on without HyperProx; the result is collected after sign-in.
       this.mustBeOpen(true)
       try {
         const r = await readHandoff(this.exec, node, jobId, step.id)
+        heard = this.exec.now()
+        if (!r && heard - began > this.timing.handoffMaxMs) await this.waiting(jobId, `HyperProx's own update to finish: its script on ${node} is still running after ${Math.round((heard - began) / 60_000)} minutes`)
+        if (r && detailKey(step) === DETAIL.selfReboot) await this.noteFlags(jobId, step.target, handoffLeft(r))
         if (r && !r.ok && r.message.startsWith(SAFETY_SKIP)) {
           // The script's own check right before the reboot said no: nothing rebooted, flags cleared.
           this.rebootPending.add(step.target)
@@ -2452,7 +2657,10 @@ export class UpdatesRunner {
         }
         if (r) return r.ok ? { status: 'ok', output: r.message } : { status: 'failed', reason: r.message }
       } catch (e: any) {
-        if (/stopped without writing/.test(e.message)) return { status: 'failed', reason: e.message }
+        if (/stopped without writing/.test(e.message)) {
+          if (detailKey(step) === DETAIL.selfReboot) await this.noteFlags(jobId, step.target, await readHandoffFlags(this.exec, node, jobId, step.id).catch(() => ({ maintenance: false, noout: false })))
+          return { status: 'failed', reason: e.message }
+        }
       }
       await this.exec.sleep(this.timing.handoffPollMs)
     }
@@ -2587,6 +2795,12 @@ export class UpdatesRunner {
   }
 
   private async cancelNow(jobId: string): Promise<void> {
+    // Never let go while HyperProx's own machine is still being updated or restarted. (Throws Held when it locks meanwhile.)
+    const out = await this.handoffOut(jobId)
+    if (out && !(this.locked() && detailKey(out) === DETAIL.selfReboot && out.startedAt && this.exec.now() - new Date(out.startedAt).getTime() >= (this.timing.holdRebootMaxMs ?? DEFAULT_TIMING.holdRebootMaxMs!))) {
+      await this.transition(jobId, ['running'], { pauseReason: CANCELLING_SELF_REASON })
+      await this.collectHandoff(jobId, out)
+    }
     await this.finish(jobId, 'cancelled', 'Cancelled')
   }
 

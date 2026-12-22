@@ -87,6 +87,9 @@ export function stepView(s: StepRecord): UpdatesStep {
 
 /** The pause reason a running job carries from the moment Cancel is pressed until it stops (see UpdatesRunner.cancel). */
 export const CANCELLING_REASON = 'Cancelling: finishing the step in progress first'
+/** The same while HyperProx's own machine is updated or restarted by the script outside the API: the run ends when that has. */
+export const CANCELLING_SELF_REASON = "Cancelling: finishing HyperProx's own update first"
+export const isCancelling = (reason: string | null | undefined) => reason === CANCELLING_REASON || reason === CANCELLING_SELF_REASON
 
 /** What a running job's pause reason starts with while the run waits for something (see UpdatesRunner.waiting). */
 export const WAITING_PREFIX = 'Waiting: '
@@ -102,7 +105,7 @@ export function runKind(plan: Pick<UpdatesPlan, 'reboots' | 'steps'> | null | un
 export function jobView(j: JobRecord, steps: StepRecord[] = []): UpdatesJob {
   return {
     id: j.id, trigger: j.trigger, status: j.status, pauseReason: j.pauseReason,
-    ...(j.status === 'running' && j.pauseReason === CANCELLING_REASON ? { cancelling: true } : {}),
+    ...(j.status === 'running' && isCancelling(j.pauseReason) ? { cancelling: true } : {}),
     ...(j.status === 'running' && j.pauseReason?.startsWith(WAITING_PREFIX) ? { waiting: j.pauseReason.slice(WAITING_PREFIX.length) } : {}),
     kind: runKind(j.plan),
     plan: j.plan, report: j.report, startedAt: j.startedAt.toISOString(), finishedAt: iso(j.finishedAt),

@@ -83,7 +83,7 @@ export async function listRunningJobs(): Promise<string[]> {
   const db = jobsDb ??= new PrismaClient()
   const [u, p, c] = await Promise.all([
     // A paused run is not in the way unless a step of it still runs outside the API (lib/busy.ts, PAUSED_BUT_WORKING).
-    db.updateJob.findMany({ where: { status: { notIn: ['done', 'failed', 'cancelled'] }, OR: [{ status: { not: 'paused' } }, { steps: { some: { status: 'running', startedAt: { gt: new Date(Date.now() - 3_600_000) } } } }] }, select: { status: true } }),
+    db.updateJob.findMany({ where: { status: { notIn: ['done', 'failed', 'cancelled'] }, OR: [{ status: { not: 'paused' } }, { steps: { some: { status: 'running' } } }] }, select: { status: true } }),
     db.pluginJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
     db.fileCopyJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
   ])

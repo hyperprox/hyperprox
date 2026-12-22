@@ -72,6 +72,8 @@ export interface UpdatesServicesDeps {
   /** Whether HyperProx is unlocked, and when the idle lock is due: a run waits for a sign-in instead of failing. */
   isUnlocked?: () => boolean
   lockOutlook?: () => { at: number | null; idleMs: number }
+  /** Why the person who started a run may not have it carried on any more, or null. */
+  startedByChanged?: (email: string, sinceMs: number) => Promise<string | null>
 }
 
 /** The cluster as the registry names it now (a rename shows up without a restart). */
@@ -167,7 +169,7 @@ export class UpdatesServices {
       guards: remote ? undefined : d.guards,
       aptCache: d.aptCache,
       onJobFinished: d.onJobFinished,
-      isUnlocked: d.isUnlocked, lockOutlook: d.lockOutlook,
+      isUnlocked: d.isUnlocked, lockOutlook: d.lockOutlook, startedByChanged: d.startedByChanged,
       // The compose projects running in each guest are found too, so each can be chosen on its own: home and remote
       // alike, through that cluster's executor (a remote's: its pinned logins and the script guard). Only where the
       // policy turns docker on, unless a person asks; `docker: none`, exclusions and hyperprox-ignore always win.

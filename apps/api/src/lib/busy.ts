@@ -28,8 +28,11 @@ export interface DbJobTable {
   words?: string
 }
 
-/** A paused Updates run with a step still running outside the API: HyperProx's own machine, updated by a script on its node. */
-export const PAUSED_BUT_WORKING = `exists (select 1 from "UpdateStep" s where s."jobId" = j.id and s.status = 'running' and s."startedAt" > (now() at time zone 'utc') - interval '1 hour')`
+/**
+ * A paused Updates run with a step still running outside the API: HyperProx's own machine, updated by a script on its node.
+ * However long ago it began: the step stops being "running" when its result was read, never because time has passed.
+ */
+export const PAUSED_BUT_WORKING = `exists (select 1 from "UpdateStep" s where s."jobId" = j.id and s.status = 'running')`
 
 export const DB_JOB_TABLES: DbJobTable[] = [
   // A paused run is not work in progress: nothing of it is running, and it is resumed or cancelled after a restart as before

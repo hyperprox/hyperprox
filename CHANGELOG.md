@@ -25,6 +25,9 @@ know or do before they install. Newest entry at the top.
 ### Improved
 - **An update run carries on by itself after HyperProx restarts.** Updating HyperProx's own machine restarts it, and the run then sat paused until somebody pressed Resume. Now it picks up where it was, and it pauses only when a step was really cut off half-way.
 - **An update run waits for you when HyperProx locks itself,** instead of failing. It says so and goes on after you sign in. A run never keeps HyperProx unlocked, and no machine is taken down for a restart when the lock is due before it would be back.
+- **Before a run carries on by itself it checks everything again:** the cluster's health, running backups, people watching, the window of a scheduled run, and that the person who started it is still an admin.
+- **Cancel never lets go of an update that is still going.** While HyperProx's own machine is being updated, the run says it is finishing that first.
+- **HyperProx only turns off what it turned on:** Ceph's noout or HA maintenance set by somebody else is left alone, also by Make safe.
 - **Every wait says what for and when it gives up,** for example people watching or the cluster settling, and Cancel ends it within seconds.
 - **A finished run lists every machine:** updated, restarted, skipped with the reason, or failed. It also names machines that still have updates but were not part of the run.
 - **Restarts and package updates are labelled apart** on the Updates page, so a restart is no longer taken for an update.

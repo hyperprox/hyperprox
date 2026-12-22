@@ -155,6 +155,7 @@ test('deploy.sh says it is running from the first look to the end: "waiting", th
 
 test('deploy.sh does not count a paused Updates run as busy, except while HyperProx\'s own machine is being updated', () => {
   const src = lines.join('\n')
-  assert.match(src, /status <> 'paused' or exists \(select 1 from \\"UpdateStep\\" s where .*s\.status = 'running'.*interval '1 hour'\)/)
+  assert.match(src, /status <> 'paused' or exists \(select 1 from \\"UpdateStep\\" s where .*s\.status = 'running'\)/)
+  assert.doesNotMatch(src, /interval '1 hour'/, 'an update that is still going is never idle, however long it takes')
   assert.match(src, /An Updates run or plan is cleared on the Updates page: let it finish, or press Cancel/)
 })

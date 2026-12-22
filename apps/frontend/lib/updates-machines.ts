@@ -292,6 +292,7 @@ export function runBar(job: (Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason'
   if (pre?.action === 'refresh') return { text: 'Refreshing package lists…', done: 0, total, failed, kind }
   const now = [...rows.entries()].find(([, r]) => r.state === 'running')
   // Cancel pressed: said at once and kept live until the step in progress is over and the run stops.
+  if (job.cancelling && /own update/.test(job.pauseReason ?? '')) return { text: job.pauseReason!, done, total, failed, kind }
   if (job.cancelling) return { text: `Cancelling… finishing ${now ? names(now[0]) : 'the step in progress'} first`, done, total, failed, kind }
   if (job.waiting) return { text: `Waiting for ${job.waiting.replace(/\.$/, '')}`, done, total, failed, kind, waiting: job.waiting }
   const where = now ? ` · ${names(now[0])}: ${(now[1] as { step: string }).step}` : ''

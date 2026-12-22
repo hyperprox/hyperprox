@@ -289,6 +289,10 @@ export type UpdatesPlan = {
   restartGuests?: boolean
   /** The run is paused and carries on by itself: why it waits, since when, and when it stops waiting. */
   hold?:     UpdatesHold | null
+  /** When the run first acted. Its limits (the wait for viewers, a scheduled run's window) count from here, across restarts. */
+  runStartedAt?: string
+  /** The person who last started, confirmed or resumed it: asked about again before it carries on by itself. */
+  startedBy?: { email: string; at: string }
 }
 
 /**
@@ -327,7 +331,7 @@ export type UpdatesRebootResult = {
   back?:         string[]
   /** Restarted in place (guests that cannot move: no HA maintenance). */
   inPlace?:      boolean
-  /** What this run set on the node before rebooting it, so a stop names only what it left on itself. */
+  /** What this run set on the node and has not cleared again (written once it is set), so a stop names only what it left on itself. */
   flags?:        { maintenance: boolean; noout: boolean }
   /** The guests running on the node before its reboot, for the check after it (kept with the job across a restart). */
   before?:       { vmid: number; type: 'lxc' | 'qemu'; name: string; onboot: boolean; ha: boolean }[]

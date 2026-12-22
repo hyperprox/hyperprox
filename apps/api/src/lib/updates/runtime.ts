@@ -20,7 +20,7 @@ import { loadPolicy as loadPolicyFile, renameRefusal, type PolicyLoad } from './
 import type { UpdatesExecutor } from './executor'
 import type { RunnerTiming, UpdatesRunner } from './runner'
 import { UpdatesScheduler } from './scheduler'
-import type { UpdatesStore } from './store'
+import { isCancelling, type UpdatesStore } from './store'
 import { productionAppEnv, type AppEnv } from './apps'
 import { UpdatesServices, type ClusterUpdates } from './service'
 import { jobCluster } from './cluster-store'
@@ -60,6 +60,8 @@ export interface UpdatesRuntimeDeps {
   checkAfterJobMs?: number
   /** How HyperProx reaches a remote now (tests); default lib/pve-env.ts connectionKey. */
   connection?: (clusterId: string) => string
+  /** Whether the person who started a run may still have it done (lib/users/approvals.ts). Production: set by bootstrap. */
+  startedByChanged?: (email: string, sinceMs: number) => Promise<string | null>
   hostname?:   string
   timing?:     Partial<RunnerTiming>
   /** App-update providers. Default: the bundled plug-ins' — but only with the production executor. */
@@ -144,6 +146,7 @@ export class UpdatesRuntime {
       snapshots: d.inventorySnapshots,
       // A test's pretend cluster needs no logins, so it is held back by a lock only when the test says there is one.
       isUnlocked: d.isUnlocked ?? (d.exec ? undefined : isUnlocked),
+      startedByChanged: d.startedByChanged,
       lockOutlook: d.exec ? undefined : () => { const o = unlockOutlook(); return { at: o.idleLocksAt ? Date.parse(o.idleLocksAt) : null, idleMs: o.idleMinutes * 60_000 } },
     })
     this.lockedCredential = d.lockedCredential ?? (() => (canRunWhileLocked() ? openBundle() : null))
@@ -243,7 +246,7 @@ export class UpdatesRuntime {
    */
   async continueHeld(): Promise<string | null> {
     const active = await this.store.activeJob().catch(() => null)
-    if (!active || active.status !== 'paused' || !active.plan?.hold) return null
+    if (!active || !(active.status === 'paused' && active.plan?.hold) && !(active.status === 'running' && isCancelling(active.pauseReason))) return null
     const id = jobCluster(active)
     if (!clusterRow(id)) return null
     const go = () => this.services.get(id).runner.continueHeld()

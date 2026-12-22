@@ -29,6 +29,7 @@ batch_size: 1
 self: { vmid: 150 }
 `
 const MIN = 60_000
+const SELF_FIRST = "Cancelling: finishing HyperProx's own update first"
 const HANDOFF_OK = '{"ok":true,"message":"guest 150 upgraded"}'
 
 function cluster(): FakeCluster {
@@ -374,8 +375,8 @@ test('a run resumed the moment it paused is still seen as driven: Cancel waits f
   assert.equal((await stepOf(store, job.id, '101', 'apt')).status, 'ok')
 })
 
-test('Cancel ends a run nobody is driving (HyperProx restarted under it and is still locked)', async () => {
-  const fake = cluster()
+test('Cancel on a kept run whose own-node restart is out: it holds its lock until the hour that script can take is over', async () => {
+  const fake = cluster(); fake.handoffResults.set('*', '{"ok":true,"message":"node-b rebooted"}')
   const store = new MemoryStore()
   const a = setup(fake, store)
   const job = await rolling(a.runner, fake); await settle(a.runner)
@@ -384,8 +385,14 @@ test('Cancel ends a run nobody is driving (HyperProx restarted under it and is s
   await store.updateJob(job.id, { status: 'running', finishedAt: null }); store.lock = job.id
   const b = setup(fake, store, { isUnlocked: () => false })
   await b.runner.recoverAfterRestart()
-  const j = await b.runner.cancel(job.id, 'owner@example.com')
-  assert.equal(j.status, 'cancelled'); assert.notEqual(j.pauseReason, CANCELLING_REASON)
+  const said = await b.runner.cancel(job.id, 'owner@example.com')
+  assert.equal(said.pauseReason, SELF_FIRST); assert.equal(jobView(said).cancelling, true)
+  assert.equal((await store.activeJob())?.id, job.id, 'the lock is kept')
+  assert.equal(await b.runner.expireStrandedRebootRun(1), null, 'nothing else ends it either')
+  assert.equal(await b.runner.continueHeld(), null)
+  fake.t += 61 * MIN
+  assert.equal(await b.runner.continueHeld(), job.id); await settle(b.runner)
+  assert.equal((await status(store, job.id)).status, 'cancelled')
   assert.equal(await store.activeJob(), null)
   assert.match((await stepOf(store, job.id, 'node-b', 'self')).reason!, /ended before the result of this step was read/)
 })
@@ -441,7 +448,7 @@ test('a finished run lists every machine once, a chosen one that was refused inc
 })
 
 test('a run says whether it installs or only restarts', async () => {
-  const fake = cluster(); fake.plex = [0]
+  const fake = cluster(); fake.plex = [0]; fake.handoffResults.set('*', HANDOFF_OK)
   const { runner, store } = setup(fake)
   const up = await runner.start('run', 'manual'); await settle(runner)
   assert.equal(jobView(await status(store, up.id)).kind, 'update')
@@ -484,4 +491,230 @@ test('a scheduled run that comes due during a deploy starts when the deploy is o
   now = new Date('2026-11-02T08:09:00Z'); assert.equal(await s.tick(), 'started')
   now = new Date('2026-11-02T08:09:30Z'); assert.equal(await s.tick(), 'idle')
   assert.equal(started.length, 1)
+})
+
+// --- Review of 0.12.1 -------------------------------------------------------------------------------------------------
+
+/** A package run whose own-container handoff is out, in a HyperProx that restarted. */
+async function ownUpdateOut(over: Partial<RunnerDeps> = {}) {
+  const fake = cluster(), store = new MemoryStore()
+  const a = setup(fake, store)
+  const job = await a.runner.start('run', 'manual', 'owner@example.com'); await settle(a.runner)
+  for (const s of await store.getSteps(job.id)) if (s.action !== 'self') await store.updateStep(s.id, { status: 'ok' })
+  const self = await stepOf(store, job.id, '150', 'self')
+  await store.updateStep(self.id, { status: 'running', startedAt: new Date(fake.t), detail: `${self.detail} · handoff@node-b` })
+  await store.updateJob(job.id, { status: 'running' })
+  return { fake, store, job, ...setup(fake, store, over) }
+}
+
+test("Cancel while HyperProx's own container is being upgraded: the run keeps its lock until apt there has ended", async () => {
+  let open = false
+  const { fake, store, job, runner } = await ownUpdateOut({ isUnlocked: () => open })
+  await runner.recoverAfterRestart()
+  assert.equal((await status(store, job.id)).status, 'paused')
+  const j = await runner.cancel(job.id, 'owner@example.com')
+  assert.equal(j.status, 'running', 'it counts as busy, so no deploy starts'); assert.equal(j.pauseReason, SELF_FIRST)
+  fake.t += 48 * 60 * MIN
+  assert.equal(await runner.continueHeld(), null, 'locked: nobody can tell that it ended')
+  assert.equal(store.lock, job.id)
+  await assert.rejects(runner.start('run', 'manual'), /already active/)
+  open = true
+  const real = fake.sleep.bind(fake); let polls = 0
+  fake.sleep = async ms => { assert.equal((await status(store, job.id)).status, 'running'); assert.equal(store.lock, job.id); if (++polls === 400) fake.handoffResults.set('*', HANDOFF_OK); return real(ms) }
+  assert.equal(await runner.continueHeld(), job.id); await settle(runner)
+  assert.ok(polls >= 400, 'longer than the old 40 minute limit: it still answered "running"')
+  assert.equal((await status(store, job.id)).status, 'cancelled')
+  assert.equal((await stepOf(store, job.id, '150', 'self')).status, 'ok', 'what really happened is kept')
+  assert.equal(store.lock, null)
+})
+
+test("Cancel pressed while the run itself follows the handoff, then the restart it causes: still not let go", async () => {
+  const { fake, store, job } = await ownUpdateOut()
+  await store.updateJob(job.id, { pauseReason: CANCELLING_REASON })
+  const c = setup(fake, store)
+  await c.runner.recoverAfterRestart()
+  assert.equal((await status(store, job.id)).pauseReason, SELF_FIRST); assert.equal(store.lock, job.id)
+  fake.handoffResults.set('*', HANDOFF_OK)
+  assert.equal(await c.runner.continueHeld(), job.id); await settle(c.runner)
+  assert.equal((await status(store, job.id)).status, 'cancelled')
+  // Live: Cancel in the middle of the polling.
+  const fake2 = cluster(); const live = setup(fake2)
+  const f = fake2.sleep.bind(fake2); let id = '', n = 0
+  fake2.sleep = async ms => { if (fake2.ran(/systemd-run/) && ++n === 3) assert.equal((await live.runner.cancel(id)).pauseReason, SELF_FIRST); if (n === 6) { assert.equal(live.store.lock, id); fake2.handoffResults.set('*', HANDOFF_OK) } return f(ms) }
+  const j2 = await live.runner.start('run', 'schedule'); id = j2.id; await settle(live.runner)
+  assert.ok(n >= 6); assert.equal((await stepOf(live.store, id, '150', 'self')).status, 'ok')
+})
+
+test('a held run whose own-container update is out is not ended by its time limit while locked', async () => {
+  let open = false
+  const { fake, store, job, runner } = await ownUpdateOut({ isUnlocked: () => open })
+  await runner.recoverAfterRestart()
+  fake.t += 30 * 60 * MIN
+  assert.equal(await runner.continueHeld(), null)
+  assert.equal(store.lock, job.id); assert.equal((await stepOf(store, job.id, '150', 'self')).status, 'running')
+  open = true; fake.handoffResults.set('*', HANDOFF_OK)
+  assert.equal(await runner.continueHeld(), job.id); await settle(runner)
+  assert.equal((await status(store, job.id)).status, 'done')
+})
+
+test('a 30 minute idle lock: no node restart begins with 15 minutes left; a lock shorter than a restart is refused, saying so', async () => {
+  for (const [idle, left] of [[30, 15], [15, 15]]) {
+    const fake = cluster(); fake.plex = [0]
+    const { runner, store } = setup(fake, undefined, { isUnlocked: () => true, lockOutlook: () => ({ at: fake.t + left * MIN, idleMs: idle * MIN }) })
+    const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
+    const j = await status(store, job.id)
+    if (idle === 30) assert.equal(j.plan.hold?.kind, 'lock-soon')
+    else { assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /locks itself after 15 minutes without use, and restarting node-a may take 27/) }
+    assert.equal(fake.ran(/noout|node-maintenance enable|systemctl reboot/), false)
+  }
+})
+
+test('OSD restarts stop between two OSDs when the idle lock is near, with noout off, and go on with the rest later', async () => {
+  const fake = new FakeCluster({ nodes: ['node-a', 'node-b', 'node-c'].map(n => node(n, { pending: n === 'node-a' ? [pkg('ceph-osd', '19.2.7-pve1')] : [] })) })
+  let due = Infinity
+  const real = fake.nodeExec.bind(fake)
+  fake.nodeExec = async (n, c, l) => { if (/restart ceph-osd@0/.test(c)) due = fake.t + 5 * MIN; return real(n, c, l) }
+  const { runner, store } = setup(fake, undefined, { isUnlocked: () => true, lockOutlook: () => ({ at: due, idleMs: 30 * MIN }) })
+  const job = await runner.start('run', 'manual'); await settle(runner); await runner.confirm(job.id); await settle(runner)
+  assert.equal((await status(store, job.id)).plan.hold?.kind, 'lock-soon', (await status(store, job.id)).pauseReason ?? '')
+  assert.deepEqual(fake.restartedOsds, [0]); assert.equal(fake.noout, false)
+  due = Infinity
+  assert.equal(await runner.continueHeld(), job.id); await settle(runner)
+  assert.equal((await status(store, job.id)).status, 'done', (await status(store, job.id)).pauseReason ?? '')
+  assert.deepEqual(fake.restartedOsds, [0, 1], 'the first is not restarted again')
+})
+
+async function scheduledHeld(over: Partial<RunnerDeps> = {}) {
+  const fake = cluster(); fake.handoffResults.set('*', HANDOFF_OK)
+  let open = true
+  fake.inject = (w, c) => { if (w === '101' && c === 'guest:apt') open = false; return undefined }
+  const s = setup(fake, undefined, { isUnlocked: () => open, ...over })
+  const job = await s.runner.start('run', 'schedule'); await settle(s.runner)
+  assert.equal((await status(s.store, job.id)).plan.hold?.kind, 'locked')
+  return { fake, job, unlock: () => { open = true }, ...s }
+}
+
+test('a scheduled run held past its window does nothing more: it ends, and lists what was not done', async () => {
+  const { fake, store, job, runner, unlock } = await scheduledHeld()
+  fake.t += 5 * 60 * MIN   // the policy window is 4 hours
+  unlock()
+  await runner.continueHeld(); await settle(runner)
+  const j = await status(store, job.id)
+  assert.equal(j.status, 'failed')
+  assert.deepEqual(fake.calls.filter(c => c.cmd === 'guest:apt').map(c => c.where), ['101'])
+  assert.deepEqual(j.report!.targets!.map(t => `${t.target}:${t.outcome}`), ['101:updated', '160:skipped', '170:skipped', '150:skipped'])
+})
+
+test('before a held run carries on: a running backup makes it wait, and a check that fails stops it', async () => {
+  const a = await scheduledHeld()
+  let running = true
+  a.fake.backupTasks = async () => (running ? [{ node: 'node-c', at: a.fake.t, ok: null, vmid: 160 }] as any : [])
+  a.unlock()
+  assert.equal(await a.runner.continueHeld(), null)
+  assert.match((await status(a.store, a.job.id)).pauseReason!, /A backup is running \(on node-c, guest 160\).*carries on by itself when it has finished/)
+  running = false
+  assert.equal(await a.runner.continueHeld(), a.job.id); await settle(a.runner)
+  assert.equal((await status(a.store, a.job.id)).status, 'done')
+
+  const b = await scheduledHeld()
+  b.fake.haServices = [{ sid: 'ct:101', node: 'node-a', state: 'error' }]
+  b.unlock(); await b.runner.continueHeld(); await settle(b.runner)
+  const j = await status(b.store, b.job.id)
+  assert.equal(j.status, 'paused'); assert.match(j.pauseReason!, /Before carrying on: HA not settled/)
+  assert.deepEqual(b.fake.calls.filter(c => c.cmd === 'guest:apt').map(c => c.where), ['101'])
+})
+
+test('a restart of HyperProx does not give the wait for viewers its time again', async () => {
+  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [], rebootRequired: true }), node('node-b', { pending: [] }), node('node-c', { pending: [] })], guests: [] })
+  fake.plex = [1]
+  const store = new MemoryStore()
+  const load = policyLoad(POLICY + 'quiet: { plex_streams_block_reboots: true }\n')
+  const a = setup(fake, store, { loadPolicy: load })
+  const job = await a.runner.start('run', 'manual'); await settle(a.runner)
+  const began = fake.t
+  await store.updateJob(job.id, { status: 'running', plan: { ...(await status(store, job.id)).plan, runStartedAt: new Date(began).toISOString() } })
+  fake.t += 200 * MIN
+  const b = setup(fake, store, { loadPolicy: load })
+  await b.runner.recoverAfterRestart(); await b.runner.continueHeld(); await settle(b.runner)
+  assert.match((await stepOf(store, job.id, 'node-a', 'node-reboot')).reason!, /until the 4 h window closed/)
+  assert.ok(fake.t - began <= 245 * MIN, `gave up ${(fake.t - began) / MIN} min after it began`)
+})
+
+test('flags are written down only once they are on: a run that was held before that claims nothing, and leaves others\' alone', async () => {
+  const fake = cluster(); fake.plex = [0]
+  let due = Infinity
+  const real = fake.nodeExec.bind(fake)
+  // The time runs out after everything was read, right before the first flag.
+  fake.nodeExec = async (n, c, l) => { if (/boot_id/.test(c)) due = fake.t + MIN; return real(n, c, l) }
+  const { runner, store } = setup(fake, undefined, { isUnlocked: () => true, lockOutlook: () => ({ at: due, idleMs: 60 * MIN }) })
+  const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
+  assert.equal((await status(store, job.id)).plan.hold?.kind, 'lock-soon')
+  assert.equal((await status(store, job.id)).plan.reboots!.results['node-a']?.flags, undefined)
+  fake.noout = true   // somebody else's
+  fake.t += 121 * MIN
+  assert.equal(await runner.continueHeld(), job.id)
+  assert.equal((await status(store, job.id)).plan.reboots!.leftOn, null)
+  await assert.rejects(runner.makeSafe('owner@example.com'), /No rolling reboot left anything on/)
+  assert.equal(fake.noout, true)
+})
+
+test('noout turned on by somebody else after the checks is not taken over, and Make safe clears only what the run left', async () => {
+  const fake = cluster(); fake.plex = [0]
+  const real = fake.nodeExec.bind(fake)
+  fake.nodeExec = async (n, c, l) => { if (/boot_id/.test(c)) fake.noout = true; return real(n, c, l) }
+  const { runner, store } = setup(fake)
+  const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
+  const j = await status(store, job.id)
+  assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /noout was turned on by somebody else/)
+  assert.equal(fake.noout, true); assert.equal(j.plan.reboots!.leftOn, null)
+  assert.equal(fake.ran(/ceph osd unset noout|node-maintenance/), false)
+  // The run left maintenance only; noout is somebody else's.
+  fake.maintenance.add('node-a')
+  await store.updateJob(job.id, { plan: { ...j.plan, reboots: { ...j.plan.reboots!, leftOn: { node: 'node-a', maintenance: true, noout: false } } } })
+  assert.deepEqual((await runner.makeSafe('owner@example.com')).cleared, ['HA maintenance on node-a'])
+  assert.equal(fake.noout, true)
+})
+
+test('the own-node script: its words and its notes name only what it left on', async () => {
+  const { handoffLeft, selfNodeRebootScript } = await import('../src/lib/updates/handoff')
+  const left = (message: string) => handoffLeft({ ok: false, message })
+  assert.deepEqual(left('node-b did not return within 15 minutes; noout and HA maintenance LEFT ON for a person to clear'), { maintenance: true, noout: true })
+  assert.deepEqual(left('the reboot was refused: x; node-b was not rebooted; noout and HA maintenance cleared, except: noout (LEFT ON)'), { maintenance: false, noout: true })
+  assert.deepEqual(left('could not enable HA maintenance, and noout is LEFT ON'), { maintenance: false, noout: true })
+  assert.deepEqual(left('HA did not move every guest off node-b; not rebooted; noout and HA maintenance cleared'), { maintenance: false, noout: false })
+  const script = selfNodeRebootScript('j', 's', 'node-b', { ceph: true })
+  assert.ok(script.indexOf('noout was on already') < script.indexOf('ceph osd set noout ||'), 'it looks before it sets')
+  const r = (await import('node:child_process')).spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+})
+
+test('a run does not carry on by itself for somebody who is no longer an admin; a scheduled one has nobody to ask', async () => {
+  let gone: string | null = 'was removed after approving it'
+  const asked: string[] = []
+  const fake = cluster(); fake.handoffResults.set('*', HANDOFF_OK)
+  let open = true
+  fake.inject = (w, c) => { if (w === '101' && c === 'guest:apt') open = false; return undefined }
+  const { runner, store } = setup(fake, undefined, { isUnlocked: () => open, startedByChanged: async e => { asked.push(e); return gone } })
+  const job = await runner.start('run', 'manual', 'first@example.com'); await settle(runner)
+  await runner.confirm(job.id, 'second@example.com'); await settle(runner)
+  open = true
+  assert.equal(await runner.continueHeld(), null)
+  const j = await status(store, job.id)
+  assert.deepEqual(asked, ['second@example.com'], 'the person who last said yes')
+  assert.equal(j.status, 'paused'); assert.equal(j.plan.hold, null); assert.match(j.pauseReason!, /second@example\.com, who started it, was removed/)
+  gone = null
+  await runner.resume(job.id, 'third@example.com'); await settle(runner)
+  assert.equal((await status(store, job.id)).status, 'done')
+  const s = await scheduledHeld({ startedByChanged: async () => 'must not be asked' })
+  s.unlock(); assert.equal(await s.runner.continueHeld(), s.job.id); await settle(s.runner)
+
+  const { starterCheck } = await import('../src/lib/updates/starter')
+  const { MemoryApiTokenStore } = await import('../src/lib/api-tokens')
+  const tokens = new MemoryApiTokenStore()
+  const check = starterCheck(null, () => tokens, async () => 'person')
+  assert.equal(await check('a@example.com', 0), 'person')
+  assert.match((await check('token:ci', 0))!, /no longer/)
+  const t = await tokens.create({ name: 'ci', role: 'admin', tokenHash: 'h', createdBy: 'x', expiresAt: null } as any)
+  assert.equal(await check('token:ci', 0), null)
+  await tokens.revoke(t.id, new Date()); assert.equal(await check('token:ci', 0), 'is revoked')
 })
