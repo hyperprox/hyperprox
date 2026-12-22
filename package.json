@@ -1,6 +1,6 @@
 {
   "name": "hyperprox",
-  "version": "0.12.0-beta",
+  "version": "0.12.1-beta",
   "private": true,
   "engines": { "node": ">=22" },
   "packageManager": "pnpm@10.33.0",
