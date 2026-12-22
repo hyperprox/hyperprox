@@ -145,3 +145,26 @@ test('values from outside (a device name, OS, user) are plain text on Discord an
   const g = groupMessage([m, { ...m, id: 'evt_2' }], { publicUrl: 'https://hyperprox.example.com' })
   assert.ok(!buildRequest('discord', { url: 'https://discord.com/api/webhooks/1/abc' }, {}, g).body.includes('https://evil'))
 })
+
+test('an ordinary name arrives as it is typed, on every channel: no backslash before a hyphen, a dot or an inner underscore', async () => {
+  const { toMessage } = await import('../src/lib/notify/render')
+  const names = ['nginx-proxy-manager', 'guest_1.example', 'web+api (old)']
+  const m = toMessage({ type: 'updates.available', severity: 'info', title: `Updates for ${names[0]}`, lines: names.map(n => `On ${n}: 2 packages.`), plain: names }, { publicUrl: 'https://hyperprox.example.com' })
+  const urls: Record<string, any> = { discord: { url: 'https://discord.com/api/webhooks/1/abc' }, teams: { url: 'https://prod-01.westus.logic.azure.com/w' }, slack: { url: 'https://hooks.slack.com/x' }, ntfy: { url: 'https://ntfy.example.com/t' }, gotify: { url: 'https://g.example.com/message' }, telegram: { botToken: 'x' }, webhook: { url: 'https://hooks.example.com/x' } }
+  for (const kind of Object.keys(urls) as any[]) {
+    const r = buildRequest(kind, urls[kind], {}, m)
+    const text = kind === 'ntfy' ? `${r.headers.Title}\n${r.body}` : JSON.stringify(JSON.parse(r.body)).replace(/\\n/g, ' ')
+    for (const n of names) assert.ok(text.includes(n), `${kind}: ${n} in ${text}`)
+    assert.ok(!text.includes('\\'), `${kind}: no backslash: ${text}`)
+  }
+})
+
+test('a value that opens its line cannot make a list, a heading or a quote; real markdown is still escaped', async () => {
+  const { plainMarkdown } = await import('../src/lib/notify/adapters/common')
+  assert.equal(plainMarkdown('- x', true), '\\- x')
+  assert.equal(plainMarkdown('# x', true), '\\# x')
+  assert.equal(plainMarkdown('> x', true), '\\> x')
+  assert.equal(plainMarkdown('1. x', true), '1\\. x')
+  assert.equal(plainMarkdown('- x'), '- x')
+  assert.equal(plainMarkdown('_i_ **b** <@1> [a](https://e.example)'), '\\_i\\_ \\*\\*b\\*\\* \\<@1> \\[a\\](https[:]//e.example)')
+})

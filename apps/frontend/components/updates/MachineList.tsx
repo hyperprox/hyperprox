@@ -16,7 +16,9 @@ function Status({ m, run, onRetry }: { m: Machine; run?: RowRun; onRetry?: (m: M
   if (run?.state === 'running') return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--accent)' }}><StepIcon status="running" />{run.step}</span>
   const rb = restartBadge(m)
   if (run?.state === 'done' && rb) return <span className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--warn-2)' }}><StepIcon status="ok" />{rb}{run.applied ? ` · ${run.applied} applied` : ''}</span>
+  if (run?.state === 'done' && run.restarted) return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--good)' }}><StepIcon status="ok" />Restarted</span>
   if (run?.state === 'done') return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--good)' }}><StepIcon status="ok" />Up to date{run.applied ? ` · ${run.applied} applied` : ''}</span>
+  if (run?.state === 'skipped') return <span className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--warn-2)' }}><StepIcon status="skipped" />Skipped</span>
   if (run?.state === 'failed') {
     return (
       <span className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--crit-soft)' }}>
@@ -47,6 +49,7 @@ function Row({ m, run, choose, checked, onToggle, onRetry, details }: {
         <span className="ml-auto pl-6 text-right sm:pl-0"><Status m={m} run={run} onRetry={onRetry} /></span>
       </summary>
       <div className="pb-2 pl-6 text-sm" style={{ color: 'var(--text-soft)' }}>
+        {run?.state === 'skipped' && <p className="mb-1 text-xs" style={{ color: 'var(--warn-2)', overflowWrap: 'anywhere' }}>Skipped: {run.reason}</p>}
         {run?.state === 'failed' && <p className="mb-1 text-xs" style={{ color: 'var(--crit-soft)', overflowWrap: 'anywhere' }}>{run.reason}</p>}
         {details}
       </div>
@@ -67,7 +70,7 @@ function Section({ title, count, open, children }: { title: string; count: numbe
   )
 }
 
-export function MachineList({ machines, run, choose, chosen, onToggle, onRetry, detailsFor }: {
+export function MachineList({ machines, run, choose, chosen, onToggle, onRetry, detailsFor, restartRun }: {
   machines: Machine[]
   /** Per machine, while a run is live (and a failed one afterwards). */
   run: Map<string, RowRun>
@@ -76,16 +79,18 @@ export function MachineList({ machines, run, choose, chosen, onToggle, onRetry, 
   onToggle: (key: string) => void
   onRetry?: (m: Machine) => void
   detailsFor: (m: Machine) => ReactNode
+  /** The live run only restarts machines: its section says so. */
+  restartRun?: boolean
 }) {
   const inRun = machines.filter(m => run.has(m.key))
-  const live = inRun.some(m => { const s = run.get(m.key)?.state; return s === 'waiting' || s === 'running' || s === 'done' })
+  const live = inRun.some(m => { const s = run.get(m.key)?.state; return s === 'waiting' || s === 'running' || s === 'done' || s === 'skipped' })
   const rest = live ? machines.filter(m => !run.has(m.key)) : machines
   const g = groupMachines(rest)
   const row = (m: Machine) => <Row key={m.key} m={m} run={run.get(m.key)} choose={choose} checked={chosen.has(m.key)} onToggle={onToggle} onRetry={onRetry} details={detailsFor(m)} />
   return (
     <div className="space-y-1" data-testid="machine-list">
       {live && (
-        <Section title="In this update" count={inRun.length} open>{inRun.map(row)}</Section>
+        <Section title={restartRun ? 'In this restart' : 'In this update'} count={inRun.length} open>{inRun.map(row)}</Section>
       )}
       {(!live || g.needs.length > 0) && (
         <Section title="Needs updates" count={g.needs.length} open>

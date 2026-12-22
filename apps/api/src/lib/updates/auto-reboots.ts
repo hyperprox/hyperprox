@@ -23,6 +23,7 @@ import {
   mergeRebootSettings, rebootTargets, settingsOf, windowKey, windowState, type RebootStateStore, type RebootTargets,
 } from './reboots'
 import { selfVmidOf } from './inventory'
+import { deployRunning, isUpdatingItself } from '../maintenance'
 import type { UpdatesInventory } from './types'
 import type { Policy } from './policy'
 
@@ -91,7 +92,8 @@ export class AutoReboots {
     const order = (nodes: UpdatesInventory['nodes']) => orderNodes(nodes, policy)
     const selfVmid = selfVmidOf(inv, policy, this.deps.hostname)
     const base = rebootTargets(inv, policy, s, order, { selfVmid })
-    if (!queued) return base
+    // A guest its node's reboot takes down and up again anyway is not restarted a second time.
+    if (!queued) return withoutCovered(inv, base)
     const q = rebootTargets(inv, policy, { nodes: true, guests: true }, order, { selfVmid, only: queued.only ?? null })
     const nodes = order(inv.nodes).map(n => n.node).filter(n => base.nodes.includes(n) || q.nodes.includes(n))
     const guests = [...new Set([...base.guests, ...q.guests])].sort((a, b) => a - b)
@@ -133,6 +135,7 @@ export class AutoReboots {
     if (st.lastWindow === key) return 'done'
     if (!unlocked) return 'locked'
     if (this.deps.busy?.()) return 'busy'
+    if (isUpdatingItself() || deployRunning()) return 'busy'   // the window is looked at again when the deploy is over
     if (await svc.store.activeJob()) return 'busy'
     const load = svc.loadPolicy()
     let targets
@@ -263,8 +266,9 @@ function historyRow(j: { id: string; status: any; startedAt: Date; finishedAt: D
     ...(rr?.results?.[s.target] ? { result: { ...rr.results[s.target], before: undefined } } : {}),
   }))
   const ok = machines.filter(m => m.status === 'ok').length
+  const why = machines.find(m => m.status === 'skipped' && m.reason && m.reason !== 'cancelled')?.reason
   const summary = j.status === 'failed' ? `Stopped: ${j.pauseReason ?? 'see the steps'}`
-    : `${ok} of ${machines.length} rebooted`
+    : `${ok ? `${ok} of ${machines.length} rebooted` : 'Nothing was rebooted'}${ok < machines.length && why ? `: ${why}` : ''}`
   return {
     id: j.id, kind: rr?.kind ?? 'window', status: j.status, startedAt: j.startedAt.toISOString(), finishedAt: j.finishedAt ? j.finishedAt.toISOString() : null,
     summary, machines,

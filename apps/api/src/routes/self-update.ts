@@ -26,6 +26,7 @@ import { RealShell, type Shell } from '../lib/self-update/shell'
 import { SelfUpdateService, RefusedError, launchUpdater, type SelfUpdateConfig } from '../lib/self-update/service'
 import { SettingsError } from '../lib/self-update/settings'
 import { notesSummary } from '../lib/self-update/changelog'
+import { installedLabel } from '../lib/self-update/channel'
 import { upstreamAllowed } from '../lib/self-update/runner'
 import { GitHubUpstream, GitLabUpstream, GitUpstream, HttpCache, githubRepo, gitlabProject, type Fetcher, type Upstream } from '../lib/self-update/upstream'
 
@@ -81,7 +82,8 @@ let jobsDb: PrismaClient | null = null
 export async function listRunningJobs(): Promise<string[]> {
   const db = jobsDb ??= new PrismaClient()
   const [u, p, c] = await Promise.all([
-    db.updateJob.findMany({ where: { status: { notIn: ['done', 'failed', 'cancelled'] } }, select: { status: true } }),
+    // A paused run is not in the way unless a step of it still runs outside the API (lib/busy.ts, PAUSED_BUT_WORKING).
+    db.updateJob.findMany({ where: { status: { notIn: ['done', 'failed', 'cancelled'] }, OR: [{ status: { not: 'paused' } }, { steps: { some: { status: 'running', startedAt: { gt: new Date(Date.now() - 3_600_000) } } } }] }, select: { status: true } }),
     db.pluginJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
     db.fileCopyJob.findMany({ where: { state: { notIn: ['done', 'failed', 'cancelled'] } }, select: { state: true } }),
   ])
@@ -136,7 +138,10 @@ export function buildSelfUpdateRoutes(deps: SelfUpdateRouteDeps = {}): FastifyPl
       if (!req.session) return reply.status(401).send({ ok: false, code: 'unauthenticated', error: 'Authentication required' })
       const c = svc.lastCheck()
       const job = await svc.job()
-      const inst = await svc.installed().catch(() => null)
+      const checkout = await svc.installed().catch(() => null)
+      // The version that is running, not whatever the checkout has moved on to (a build that was never switched in).
+      const inst = checkout && APP_VERSION.sha && checkout.sha && !checkout.sha.startsWith(APP_VERSION.sha)
+        ? installedLabel({ version: APP_VERSION.version, sha: APP_VERSION.sha, describe: APP_VERSION.describe, branch: checkout.branch, git: checkout.git }) : checkout
       return {
         version: APP_VERSION.version, commit: APP_VERSION.sha,
         // What this install calls itself: its tag, or "0.2.0-alpha+main.1a2b3c4" when it is not a release.
@@ -155,10 +160,12 @@ export function buildSelfUpdateRoutes(deps: SelfUpdateRouteDeps = {}): FastifyPl
     })
 
     fastify.get('/status', { preHandler: admin }, async () => {
-      const [installed, job] = await Promise.all([svc.installed(), svc.job()])
+      const [installed, job, notRunning] = await Promise.all([svc.installed(), svc.job(), svc.notRunning().catch(() => null)])
       const cfg = svc.config()
       return {
-        installed, running: { version: APP_VERSION.version, commit: APP_VERSION.sha },
+        // `installed` is the checkout, which the updater works from; `running` is what answers now; `notRunning` is the
+        // checkout again when the two differ, and whether it was built.
+        installed, running: { version: APP_VERSION.version, commit: APP_VERSION.sha, describe: APP_VERSION.describe }, notRunning,
         // The channel in effect, whether someone chose it or it follows the install's kind, and why.
         channel: svc.channelInfo(),
         settings: svc.settings(), locks: svc.locks(), autoInstallBlocked: svc.autoInstallBlocked(), check: svc.lastCheck(), job,

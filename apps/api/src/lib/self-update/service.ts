@@ -160,6 +160,17 @@ export class SelfUpdateService {
     return (this.lastInstalled = { ...inst, tagged: l.tagged, label: l.label, display: l.display })
   }
 
+  /**
+   * The checkout, when it is not what is running: a version that was built (deploy.sh made its release) or only fetched,
+   * and never switched in. Null when the running version is the checkout's.
+   */
+  async notRunning(): Promise<{ version: string; commit: string; built: boolean; builtAt: string | null } | null> {
+    const inst = await this.installed()
+    if (!this.d.runningSha || !inst.sha || inst.sha.startsWith(this.d.runningSha)) return null
+    const build = (await this.keptReleases()).find(r => r.whole && !r.live && r.sha === inst.sha) ?? null
+    return { version: inst.version, commit: inst.sha.slice(0, 7), built: !!build, builtAt: build?.builtAt ?? null }
+  }
+
   // --- check -------------------------------------------------------------------------------------------
 
   lastCheck(): CheckResult | null {

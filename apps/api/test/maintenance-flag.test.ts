@@ -44,3 +44,21 @@ test('the API answers a plain "try again in a minute" (503, code updating) to a 
   assert.equal((await app.inject({ method: 'POST', url: '/api/updates/jobs', payload: {} })).statusCode, 200)
   await app.close()
 })
+
+test('deployRunning: only while that deploy.sh is alive; its phase is read', async () => {
+  const { deployRunning, deployRunningPath } = await import('../src/lib/maintenance')
+  const was = process.env.HYPERPROX_DEPLOY_LOCK
+  process.env.HYPERPROX_DEPLOY_LOCK = path.join(dir, 'deploy.lock')
+  try {
+    assert.equal(deployRunningPath(), path.join(dir, 'deploy.running'), 'beside the lock, where deploy.sh writes it')
+    assert.equal(deployRunning(), null)
+    fs.writeFileSync(deployRunningPath(), `${process.pid} waiting\n`)
+    assert.equal(deployRunning(), 'waiting')
+    fs.writeFileSync(deployRunningPath(), `${process.pid} building\n`)
+    assert.equal(deployRunning(), 'building')
+    fs.writeFileSync(deployRunningPath(), '4194304 building\n')
+    assert.equal(deployRunning(), null, 'a deploy that was killed is not running')
+    fs.writeFileSync(deployRunningPath(), 'garbage')
+    assert.equal(deployRunning(), null)
+  } finally { fs.rmSync(deployRunningPath(), { force: true }); if (was === undefined) delete process.env.HYPERPROX_DEPLOY_LOCK; else process.env.HYPERPROX_DEPLOY_LOCK = was }
+})

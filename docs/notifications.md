@@ -93,7 +93,8 @@ opaque strings, and bare IP addresses (IPv4 and IPv6) and `host:port` are replac
 
 Save the address you open HyperProx at in Settings → Notifications ("Link in messages"; it is suggested from the
 address you are using). Messages then link to the page that shows the problem; without it they say which page to
-open. An install that sets `HYPERPROX_PUBLIC_URL` in `.env` keeps using that, and it cannot be changed from the page.
+open. An install that sets `HYPERPROX_PUBLIC_URL` in `.env` uses that until an address is saved. When only one of the two
+opens away from home, that one is used; when neither does, the page says so and offers to save a public address.
 
 ## Generic webhook payload (version 1)
 

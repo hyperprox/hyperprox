@@ -11,7 +11,7 @@ import { Btn, ConfirmDialog, Panel } from './ui'
 import { RebootSettingsForm } from './RebootSettingsForm'
 import type { ScheduleLine } from '@/lib/updates-overview'
 
-interface SelfStatus { installed: { version: string }; check: { available: { label: string } | null; error: string | null } | null }
+interface SelfStatus { installed: { version: string }; running?: { version: string }; notRunning?: { version: string } | null; check: { available: { label: string } | null; error: string | null } | null }
 
 /** HyperProx's own version and whether a newer one is out; null until read (or when not readable). */
 function useSelfLine(on: boolean): string | null {
@@ -23,7 +23,9 @@ function useSelfLine(on: boolean): string | null {
       if (!alive) return
       if (!r.ok || !r.body) { setLine('could not be read'); return }
       const av = r.body.check?.available
-      setLine(`v${r.body.installed.version} · ${av ? `${av.label} is available` : r.body.check?.error ? 'could not check for a newer version' : 'up to date'}`)
+      // What runs, not what the checkout on disk moved on to.
+      const next = r.body.notRunning
+      setLine(`v${r.body.running?.version ?? r.body.installed.version} · ${next ? `v${next.version} is there but not running` : av ? `${av.label} is available` : r.body.check?.error ? 'could not check for a newer version' : 'up to date'}`)
     })
     return () => { alive = false }
   }, [on])

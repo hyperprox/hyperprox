@@ -131,8 +131,8 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
     if (unknown.length) warnings.push(`The policy names app${unknown.length > 1 ? 's' : ''} no plug-in provides: ${unknown.map(u => `apps.${u}`).join(', ')}`)
   }
   let selfGuestWork = 0
-  // Update rules: guests switched off are never planned.
-  for (const g of policy.allow.guests ? [...inv.guests].sort((a, b) => a.vmid - b.vmid) : []) {
+  // Update rules: guests switched off are never planned. HyperProx's own container comes after every other guest.
+  for (const g of policy.allow.guests ? [...inv.guests].sort((a, b) => Number(a.vmid === ctx.selfVmid) - Number(b.vmid === ctx.selfVmid) || a.vmid - b.vmid) : []) {
     // A guest without apt can still hold an app a provider updates.
     const appOnly = !g.managed && g.unmanagedReason === 'no-apt' && Boolean(g.apps?.length)
     // Stopped, and the policy says "update while stopped": started, upgraded and shut down again by the run. What is

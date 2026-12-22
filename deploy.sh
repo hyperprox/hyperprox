@@ -33,6 +33,9 @@ fi
 #     database-kept job, every install, copy, restore and certificate order, and each plug-in's long work), and the
 #     Updates check, Nextcloud updates and database repairs write their own (lib/long-jobs.ts);
 #   - plus, for when the API itself is not answering, the job tables read straight from the database.
+# A PAUSED Updates run is not in the way: nothing of it is running, its place is kept in the database, and it can still
+# be resumed or cancelled after the restart. The one exception is a run paused while HyperProx's own machine is being
+# updated by a script outside the API; that counts for at most an hour.
 # A new kind of job registers in the API (test/busy-registry.test.ts fails otherwise); nothing is listed here by hand
 # except the database fallback, which is the same list the API uses.
 # HYPERPROX_DEPLOY_WAIT_MIN=N waits up to N minutes for it all to finish instead of refusing at once.
@@ -53,7 +56,7 @@ busy_report() {
     local pu pd rows
     pu="$(grep -m1 '^POSTGRES_USER=' .env | cut -d= -f2-)"; pd="$(grep -m1 '^POSTGRES_DB=' .env | cut -d= -f2-)"
     if rows="$(docker exec -i hyperprox-postgres psql -qAt -U "${pu:-hyperprox}" -d "${pd:-hyperprox}" -c \
-        "select 'update job '||status from \"UpdateJob\" where status not in ('done','failed','cancelled') union all select 'plug-in job '||state from \"PluginJob\" where state not in ('done','failed','cancelled') union all select 'file copy '||state from \"FileCopyJob\" where state not in ('done','failed','cancelled')" 2>&1)"; then
+        "select 'update job '||status from \"UpdateJob\" j where status not in ('done','failed','cancelled') and (status <> 'paused' or exists (select 1 from \"UpdateStep\" s where s.\"jobId\" = j.id and s.status = 'running' and s.\"startedAt\" > (now() at time zone 'utc') - interval '1 hour')) union all select 'plug-in job '||state from \"PluginJob\" where state not in ('done','failed','cancelled') union all select 'file copy '||state from \"FileCopyJob\" where state not in ('done','failed','cancelled')" 2>&1)"; then
       [ -n "$rows" ] && out="${out}  - $(printf '%s' "$rows" | paste -sd, -) (database)"$'\n'
     fi
   fi
@@ -69,7 +72,14 @@ busy_report() {
 DEPLOY_FLAG="${HYPERPROX_DEPLOY_FLAG:-/run/hyperprox-deploying}"
 raise_flag() { [ -n "${HYPERPROX_DEPLOY_BUILD_ONLY:-}" ] || [ "${HYPERPROX_DEPLOY_LOCK_HELD:-}" = 1 ] || printf '%s\n' "$$" > "$DEPLOY_FLAG" 2>/dev/null || true; }
 lower_flag() { [ -f "$DEPLOY_FLAG" ] && [ "$(cat "$DEPLOY_FLAG" 2>/dev/null)" = "$$" ] && rm -f -- "$DEPLOY_FLAG"; return 0; }
-trap lower_flag EXIT
+# The file that tells the API a deploy is running, from the first look to the end of this script: no new Updates run
+# starts meanwhile, and none is resumed once the build has begun, so none can be in the way at the switch
+# (deployRunning in apps/api/src/lib/maintenance.ts). It is beside the lock, and counts only while this process lives.
+RUNNING_LOCK="${HYPERPROX_DEPLOY_LOCK:-/run/lock/hyperprox-deploy.lock}"
+RUNNING_FILE="${RUNNING_LOCK%.lock}.running"
+mark_running() { [ -n "${HYPERPROX_DEPLOY_BUILD_ONLY:-}" ] || printf '%s %s\n' "$$" "$1" > "$RUNNING_FILE" 2>/dev/null || true; }
+clear_running() { [ -f "$RUNNING_FILE" ] && [ "$(cut -d' ' -f1 "$RUNNING_FILE" 2>/dev/null)" = "$$" ] && rm -f -- "$RUNNING_FILE"; return 0; }
+trap 'lower_flag; clear_running' EXIT
 # wait_until_idle [hold]: with `hold`, the flag is up while it looks, stays up when nothing is running, and is taken
 # down while it waits (so a job that is running can still be finished or resumed).
 wait_until_idle() {
@@ -82,13 +92,15 @@ wait_until_idle() {
     [ -z "$busy" ] && return 0
     [ -n "$hold" ] && lower_flag
     if [ "$(date +%s)" -ge "$wait_until" ]; then
-      printf '✗ Not deploying: HyperProx is busy with work a restart would cut short:\n%s\nNothing live was restarted. Wait for it to finish (its page shows it), or run again with HYPERPROX_DEPLOY_WAIT_MIN=30 to wait. If it can no longer be reached, set HYPERPROX_IGNORE_BUSY=1.\n' "$busy" >&2
+      printf '✗ Not deploying: HyperProx is busy with work a restart would cut short:\n%s\nNothing live was restarted. Wait for it to finish (its page shows it), or run again with HYPERPROX_DEPLOY_WAIT_MIN=30 to wait. An Updates run or plan is cleared on the Updates page: let it finish, or press Cancel. If it can no longer be reached, set HYPERPROX_IGNORE_BUSY=1.\n' "$busy" >&2
       exit 1
     fi
     printf '… waiting for work to finish:\n%s' "$busy"; sleep 15
   done
 }
+mark_running waiting
 wait_until_idle
+mark_running building
 
 # Since the vault gate, the API cannot run without the bundled vault: an install that predates it would
 # restart into a HyperProx that stays locked forever. Re-running the installer adds the vault and keeps
@@ -180,7 +192,7 @@ mkdir -p "$BUILD_BASE" "$RELEASES"; chmod 700 "$BUILD_BASE"
 chmod 755 "$RELEASES"
 rm -rf --one-file-system -- "$BUILD_BASE"/.build-* 2>/dev/null || true   # leftovers of a deploy that died (we hold the lock)
 cleanup_stage() { local rc=$?; if [ "$rc" != 0 ] && [ "${HYPERPROX_KEEP_FAILED_BUILD:-}" = 1 ]; then echo "  (kept the failed build copy: $STAGE)" >&2; else rm -rf --one-file-system -- "$STAGE"; fi; }
-trap 'cleanup_stage; lower_flag' EXIT   # (replaces the earlier trap: both run)
+trap 'cleanup_stage; lower_flag; clear_running' EXIT   # (replaces the earlier trap: all run)
 echo "→ Preparing a build copy (release $RELID)..."
 mkdir -p "$STAGE"; chmod 700 "$STAGE"
 tar -C "$HYPERPROX_DIR" --exclude=node_modules --exclude=.next --exclude=apps/api/dist --exclude=./.git --exclude=./data \
@@ -224,6 +236,9 @@ mkdir -p "$RELEASES/$RELID"
 mv apps/frontend/.next/standalone "$RELEASES/$RELID/frontend"
 mv apps/api/dist "$RELEASES/$RELID/api-dist"
 printf '%s\n' "${GIT_SHA:-}" > "$RELEASES/$RELID/sha"
+# What this release calls itself, so the page names what is running and not whatever the checkout moved on to.
+node -p "require('$STAGE/package.json').version" > "$RELEASES/$RELID/version" 2>/dev/null || true
+printf '%s\n' "${GIT_DESCRIBE:-}" > "$RELEASES/$RELID/describe"
 cd "$HYPERPROX_DIR"
 rm -rf --one-file-system -- "$STAGE"
 flock -u 8   # the build is done; the next build on this machine can start

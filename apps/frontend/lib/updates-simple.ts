@@ -112,6 +112,8 @@ export function statusLine(i: { row: UpdatesCheckCluster | null; checking: boole
  */
 export function outcomeCounts(job: Pick<UpdatesJob, 'steps' | 'report'>): { ok: number; failed: number } {
   const r = job.report
+  // The report of a run since 0.12.1 lists every machine once.
+  if (r?.targets) return { ok: r.targets.filter(t => t.outcome === 'updated').length, failed: r.targets.filter(t => t.outcome === 'failed').length }
   if (r && (r.items?.length || r.changed?.length)) {
     const failed = (r.items ?? []).filter(i => i.status === 'failed').length
     const names = new Set((r.changed ?? []).map(c => c.target))
@@ -247,6 +249,9 @@ export function runStatusLabel(job: Pick<UpdatesJob, 'status' | 'steps' | 'repor
   if (job.status === 'done') {
     const failed = outcomeCounts(job).failed || (/\b[1-9]\d* failed\b/i.test(job.report?.summary ?? '') ? 1 : 0)
     if (failed) return { label: 'done with issues', tone: 'warn' }
+    const t = job.report?.targets
+    if (t?.length && t.every(x => x.outcome === 'skipped')) return { label: 'nothing done', tone: 'warn' }
+    if (t?.some(x => x.outcome === 'skipped')) return { label: 'done, some skipped', tone: 'warn' }
     return { label: 'done', tone: 'good' }
   }
   const tone = ({ planned: 'muted', 'awaiting-confirm': 'warn', running: 'accent', paused: 'warn', failed: 'crit', cancelled: 'muted' } as const)[job.status as 'planned'] ?? 'muted'

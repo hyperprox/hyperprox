@@ -23,7 +23,7 @@ test('items updated are named, items failed are listed with their reason', () =>
     { id: 'b', label: '101 Plex Media Server 1.43.5 → 1.43.6', status: 'failed', reason: 'the check failed. Put back to 1.43.5.' },
     { id: 'c', label: '104 other', status: 'skipped' },
   ])
-  assert.deepEqual(lines, ['1 of 3 items updated, 1 failed, 1 skipped.', 'Updated: 101 nginx 1.2 → 1.3.', 'Failed: 101 Plex Media Server 1.43.5 → 1.43.6: the check failed. Put back to 1.43.5.'])
+  assert.deepEqual(lines, ['1 of 3 items updated, 1 failed, 1 skipped.', 'Updated: 101 nginx 1.2 → 1.3.', 'Failed: 101 Plex Media Server 1.43.5 → 1.43.6: the check failed. Put back to 1.43.5.', 'Skipped: 104 other: no reason was recorded.'])
 })
 
 test('a reason is cut to two sentences and never empty', () => {

@@ -63,6 +63,7 @@ function Group({ title, rows, onRollback, startOpen, selected, onSelect }: { tit
   const colTpl = `repeat(${cols.length}, ${CELL})`
   const active = rows.filter(m => !isSettled(m))
   const settled = rows.filter(isSettled)
+  const done = settled.filter(m => m.status === 'ok').length
   return (
     <section aria-label={title} className="space-y-1">
       <div className="run-row run-head text-xs uppercase tracking-wider" style={{ ['--tpl' as string]: tpl, ['--cols' as string]: colTpl, color: 'var(--text-muted)' }}>
@@ -74,7 +75,7 @@ function Group({ title, rows, onRollback, startOpen, selected, onSelect }: { tit
         <>
           <button type="button" onClick={() => setShowDone(v => !v)} aria-expanded={showDone} className="inline-flex items-center text-sm underline-offset-2 hover:underline"
                   style={{ color: 'var(--text-soft)', minHeight: 44 }}>
-            {settled.length} done ✓ · {showDone ? 'hide' : 'show'}
+            {[done ? `${done} done ✓` : '', settled.length - done ? `${settled.length - done} skipped` : ''].filter(Boolean).join(' · ')} · {showDone ? 'hide' : 'show'}
           </button>
           {showDone && <ul className="space-y-1">{settled.map(m => <Row key={m.target} m={m} cols={cols} tpl={tpl} colTpl={colTpl} onRollback={onRollback} selected={selected} onSelect={onSelect} />)}</ul>}
         </>

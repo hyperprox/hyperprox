@@ -9,7 +9,7 @@
 //  out through here: views carry a mask, results carry a status and a code.
 // =============================================================================
 
-import { savedPublicUrl } from './public-url'
+import { savedPublicUrl, isHomeNetworkUrl } from './public-url'
 import { unmarkPlain } from './render'
 import crypto from 'node:crypto'
 import dns from 'node:dns/promises'
@@ -101,8 +101,15 @@ export function publicUrlFrom(env: Env): string | undefined {
   } catch { return undefined }
 }
 
-/** The address messages link to: the one saved in Settings, else the install's HYPERPROX_PUBLIC_URL. */
-export function effectivePublicUrl(env: Env, saved: string | undefined): string | undefined { return saved ?? publicUrlFrom(env) }
+/**
+ * The address messages link to: the one saved in Settings, else the install's HYPERPROX_PUBLIC_URL. When only one of the
+ * two opens away from home, that one: a link to a home-network address is dead on a phone that is out.
+ */
+export function effectivePublicUrl(env: Env, saved: string | undefined): string | undefined {
+  const installed = publicUrlFrom(env)
+  const both = [saved, installed].filter((u): u is string => !!u)
+  return both.find(u => !isHomeNetworkUrl(u)) ?? both[0]
+}
 
 /** Whether a URL's host is (or resolves to) a private or loopback address. */
 export async function resolvesPrivate(url: string): Promise<boolean> {

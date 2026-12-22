@@ -7,6 +7,8 @@ import { PlanList } from './PlanList'
 import { FlowPipeline, type FlowStage } from '@/components/visual/kit'
 import { ItemOrder } from './ItemList'
 import { RunView } from './RunView'
+import { RunKindBadge } from './UpdatesTop'
+import { runKindOf } from '@/lib/updates-machines'
 
 export type LogLine = { stepId: string; line: string }
 
@@ -106,17 +108,26 @@ export function JobPanel({ job, logs, busy, onConfirm, onCancel, onResume, onRol
   const done = job.steps.filter(s => s.status === 'ok' || s.status === 'skipped').length
   return (
     <Panel
-      title={awaiting ? 'Confirm this run' : 'Active job'}
+      title={awaiting ? 'Confirm this run' : job.plan?.hold ? 'Waiting to carry on' : 'Active job'}
       right={
         <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={STATUS_TONE[job.status] ?? 'muted'}>{job.status}</Badge>
+          <RunKindBadge kind={runKindOf(job)} />
+          <Badge tone={job.plan?.hold ? 'accent' : STATUS_TONE[job.status] ?? 'muted'}>{job.plan?.hold ? 'waiting' : job.status}</Badge>
           <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{job.trigger} · started {fmtTime(job.startedAt)}</span>
           {!awaiting && job.steps.length > 0 && <span className="font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{done}/{job.steps.length} steps</span>}
         </div>
       }
     >
       <div className="space-y-4">
-        {job.status === 'paused' && (
+        {job.status === 'paused' && job.plan?.hold && (
+          <Notice tone="info">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>{(job.pauseReason ?? 'This run carries on by itself.').replace(/\.$/, '')}. You do not have to press anything; Cancel stops it here.</span>
+              <Btn small onClick={onResume} disabled={busy}>Carry on now</Btn>
+            </div>
+          </Notice>
+        )}
+        {job.status === 'paused' && !job.plan?.hold && (
           <Notice tone="warn">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span><strong>Paused.</strong> {job.pauseReason ?? 'A gate failed between steps.'} Nothing further runs until you resume.</span>

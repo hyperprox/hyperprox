@@ -81,3 +81,16 @@ test('deploy.sh refuses while a source marker is there and names what is running
   assert.match(r.stderr, /an install of wordpress/)
   assert.match(r.stderr, /HYPERPROX_DEPLOY_WAIT_MIN/)
 }))
+
+test('a paused Updates run is not work in progress; one whose own-machine update still runs is; a waiting plan says how to clear it', async () => {
+  const asked: string[] = []
+  const answer = (hit: RegExp) => ({ $queryRawUnsafe: async (q: string) => { asked.push(q); return [{ n: hit.test(q) ? 1 : 0 }] } })
+  // A plain paused job matches no query: the only one that names "paused" also asks for a running step.
+  const paused = await dbJobsSource(answer(/'paused'(?![\s\S]*exists)/))()
+  assert.deepEqual(paused, [])
+  assert.ok(asked.some(q => /'paused'/.test(q) && /exists \(select 1 from "UpdateStep"/.test(q)))
+  assert.ok(!asked.some(q => /"UpdateJob"/.test(q) && /not in/.test(q)), 'never "everything that is not finished"')
+  assert.match((await dbJobsSource(answer(/'paused'/))())[0], /paused while HyperProx's own machine is still being updated/)
+  assert.match((await dbJobsSource(answer(/awaiting-confirm/))())[0], /press Go ahead or Cancel on the Updates page/)
+  assert.deepEqual(await dbJobsSource(answer(/'planned','running'/))(), ['an Updates run is running'])
+})

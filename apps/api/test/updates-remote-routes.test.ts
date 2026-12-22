@@ -197,7 +197,7 @@ function fakeRunningCheck(): { aborted: () => string | null } {
   return { aborted: () => reason }
 }
 
-test('review 3: while a check reads, Go ahead and Resume stop it; rollback and reboot are refused in plain words; cancel is not', async () => {
+test('review 3: while a check reads, Go ahead, Resume and a reboot stop it; rollback is refused in plain words; cancel is not', async () => {
   const { cookie } = await signIn(app, 'admin@example.com', 'admin master password')
   await app.inject({ method: 'POST', url: '/api/auth/reconfirm', headers: { cookie }, payload: { password: 'admin master password' } })
   // Go ahead and Resume take precedence over a check that is reading: it is stopped, then the request is answered (no such job here).
@@ -207,10 +207,12 @@ test('review 3: while a check reads, Go ahead and Resume stop it; rollback and r
     assert.equal(f.aborted(), 'an Updates run was started', url)
     assert.equal(r.statusCode, 404, url)
   }
-  fakeRunningCheck()
+  // A reboot does too: it used to be refused, and "Reboot now" pressed during a check did nothing.
+  const fr = fakeRunningCheck()
   const reb = await app.inject({ method: 'POST', url: '/api/updates/nodes/pve1/reboot', headers: { cookie, ...H } })
-  assert.equal(reb.statusCode, 409)
-  assert.match(reb.json().error, /daily updates check is reading machines/)
+  assert.equal(fr.aborted(), 'an Updates run was started')
+  assert.notEqual(reb.json().code, 'check_busy', reb.body)
+  await idle()
   fakeRunningCheck()
   const rb = await app.inject({ method: 'POST', url: '/api/updates/jobs/abc/rollback', headers: { cookie, ...H }, payload: { target: '101' } })
   assert.equal(rb.statusCode, 409)

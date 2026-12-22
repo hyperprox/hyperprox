@@ -21,7 +21,7 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
 
 /**
  * "1 of 3 items updated, 1 failed, 1 skipped." then "Updated: …" (or "Nothing was updated.") and one
- * "Failed: <item>: <why>." line per failed item. Items counted, not steps.
+ * "Failed: <item>: <why>." or "Skipped: ..." line for each that was not. Items counted, not steps.
  */
 export function itemLines(items: UpdatesItemOutcome[]): string[] {
   const ok = items.filter(i => i.status === 'ok')
@@ -32,5 +32,6 @@ export function itemLines(items: UpdatesItemOutcome[]): string[] {
     `${parts.join(', ')}.`,
     ok.length ? `Updated: ${ok.map(i => i.label).join('; ')}.` : 'Nothing was updated.',
     ...failed.map(i => `Failed: ${i.label}: ${shortReason(i.reason)}.`),
+    ...skipped.map(i => `Skipped: ${i.label}: ${shortReason(i.reason)}.`),
   ]
 }

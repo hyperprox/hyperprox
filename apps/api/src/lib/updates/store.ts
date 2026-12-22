@@ -12,7 +12,7 @@
 // =============================================================================
 
 import type { PrismaClient } from '@prisma/client'
-import type { UpdatesJob, UpdatesJobStatus, UpdatesPlan, UpdatesReport, UpdatesStep, UpdatesStepAction, UpdatesStepStatus } from './types'
+import type { UpdatesJob, UpdatesJobStatus, UpdatesPlan, UpdatesReport, UpdatesRunKind, UpdatesStep, UpdatesStepAction, UpdatesStepStatus } from './types'
 
 export interface JobRecord {
   id:          string
@@ -88,10 +88,23 @@ export function stepView(s: StepRecord): UpdatesStep {
 /** The pause reason a running job carries from the moment Cancel is pressed until it stops (see UpdatesRunner.cancel). */
 export const CANCELLING_REASON = 'Cancelling: finishing the step in progress first'
 
+/** What a running job's pause reason starts with while the run waits for something (see UpdatesRunner.waiting). */
+export const WAITING_PREFIX = 'Waiting: '
+
+/** A run that only restarts machines, or one that installs something. */
+export function runKind(plan: Pick<UpdatesPlan, 'reboots' | 'steps'> | null | undefined): UpdatesRunKind {
+  if (plan?.reboots) return 'restart'
+  const steps = plan?.steps ?? []
+  const restart = (s: { action: string; detail?: string | null }) => s.action === 'node-reboot' || s.action === 'guest-reboot' || (s.action === 'self' && (s.detail ?? '').startsWith('node-reboot'))
+  return steps.length && steps.every(restart) ? 'restart' : 'update'
+}
+
 export function jobView(j: JobRecord, steps: StepRecord[] = []): UpdatesJob {
   return {
     id: j.id, trigger: j.trigger, status: j.status, pauseReason: j.pauseReason,
     ...(j.status === 'running' && j.pauseReason === CANCELLING_REASON ? { cancelling: true } : {}),
+    ...(j.status === 'running' && j.pauseReason?.startsWith(WAITING_PREFIX) ? { waiting: j.pauseReason.slice(WAITING_PREFIX.length) } : {}),
+    kind: runKind(j.plan),
     plan: j.plan, report: j.report, startedAt: j.startedAt.toISOString(), finishedAt: iso(j.finishedAt),
     steps: [...steps].sort((a, b) => a.seq - b.seq).map(stepView),
   }

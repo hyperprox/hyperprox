@@ -21,6 +21,23 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## 2026-12-22 — Unreleased
+### Improved
+- **An update run carries on by itself after HyperProx restarts.** Updating HyperProx's own machine restarts it, and the run then sat paused until somebody pressed Resume. Now it picks up where it was, and it pauses only when a step was really cut off half-way.
+- **An update run waits for you when HyperProx locks itself,** instead of failing. It says so and goes on after you sign in. A run never keeps HyperProx unlocked, and no machine is taken down for a restart when the lock is due before it would be back.
+- **Every wait says what for and when it gives up,** for example people watching or the cluster settling, and Cancel ends it within seconds.
+- **A finished run lists every machine:** updated, restarted, skipped with the reason, or failed. It also names machines that still have updates but were not part of the run.
+- **Restarts and package updates are labelled apart** on the Updates page, so a restart is no longer taken for an update.
+- **HyperProx's own machine is always the very last step** of a run, after the guests too.
+### Fixed
+- Resume now also returns to a machine that was skipped because a plug-in was working in it.
+- "Reboot now" pressed while the updates check was reading did nothing and said a job was already active. The check now makes way, as it does for updates.
+- The Updates page shows the HyperProx version that is running. A newer one that was built but never switched in is shown as that.
+- Names with a hyphen no longer arrive with backslashes in notifications.
+- Links in notifications prefer the address that also works away from home, and the Notifications page offers to set one when there is none.
+- An update run can no longer start in the middle of a HyperProx deploy and stop it at the last moment, and a paused run no longer keeps every deploy out.
+    - Technical: deploy.sh writes `hyperprox-deploy.running` beside its lock; `plan.hold` marks a run that carries on by itself; reports carry `targets` and `notInRun`; `GET /api/self-update/status` adds `notRunning`.
+
 ## 2026-12-21 — HyperProx 0.12.0-beta
 ### New
 - **HyperProx 0.12.0-beta.** The entries from 18 December (after 0.11.0-beta) to 21 December below are in this release, together with these.

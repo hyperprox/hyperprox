@@ -275,7 +275,18 @@ export type UpdatesPlan = {
   forced?:   number[]
   /** An automatic (or "Reboot now") rolling reboot: what it is for, and what it found. Absent on update runs. */
   reboots?:  UpdatesRebootRun
+  /** Restart a guest right after its update when it says it needs one (kept here so a restart of HyperProx does not lose it). */
+  restartGuests?: boolean
+  /** The run is paused and carries on by itself: why it waits, since when, and when it stops waiting. */
+  hold?:     UpdatesHold | null
 }
+
+/**
+ * Why a paused run carries on by itself. `restart`: HyperProx restarted between two steps. `locked`: HyperProx is locked,
+ * so it has no logins to work with; it carries on when somebody signs in. `lock-soon`: the idle lock is due before the next
+ * restart could be finished and checked; it carries on once HyperProx is used again.
+ */
+export type UpdatesHold = { kind: 'restart' | 'locked' | 'lock-soon'; since: string; until: string }
 
 // --- Automatic reboots ------------------------------------------------------------------
 
@@ -428,7 +439,16 @@ export type UpdatesReport = {
   leftBehind?:   { target: string; heldByPolicy: string[]; keptBack: string[]; pending: string[] }[]
   /** A run of chosen targets: each item's outcome. */
   items?:        UpdatesItemOutcome[]
+  /** Every machine the run was for, once each: what happened to it, and why when nothing did. */
+  targets?:      UpdatesTargetOutcome[]
+  /** Machines with packages waiting that were not part of this run. */
+  notInRun?:     { target: string; name: string; packages: number }[]
 }
+
+export type UpdatesTargetOutcome = { target: string; name: string; outcome: 'updated' | 'restarted' | 'skipped' | 'failed'; reason?: string }
+
+/** `update`: installs packages (or apps). `restart`: only restarts machines, installs nothing. */
+export type UpdatesRunKind = 'update' | 'restart'
 
 export type UpdatesJobStatus =
   | 'planned' | 'awaiting-confirm' | 'running' | 'paused' | 'failed' | 'done' | 'cancelled'
@@ -440,6 +460,9 @@ export type UpdatesJob = {
   pauseReason?: string | null
   /** A person asked to cancel a running run: it finishes the step in progress, then stops and skips the rest. */
   cancelling?:  boolean
+  /** A running run that is waiting for something (viewers, Ceph, HA): what for, and when it gives up. */
+  waiting?:     string | null
+  kind?:        UpdatesRunKind
   plan:         UpdatesPlan
   report?:      UpdatesReport | null
   startedAt:    string

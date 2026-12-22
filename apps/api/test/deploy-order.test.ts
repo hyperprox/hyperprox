@@ -49,7 +49,7 @@ test('the busy check refuses while a job is registered, with nothing restarted',
   assert.ok(start > 0 && end > start)
   const dir = fs.mkdtempSync(path.join(process.env.HPX_TEST_TMP_BASE ?? require('node:os').tmpdir(), 'busy-'))
   const busy = path.join(dir, 'busy'); fs.mkdirSync(busy)
-  const run = () => require('node:child_process').spawnSync('bash', ['-c', `set -euo pipefail; cd "${dir}"; BUSY_DIR="${busy}"; ${src.slice(start, end)}\nwait_until_idle; echo idle`], { encoding: 'utf8', env: { ...process.env, HYPERPROX_DEPLOY_WAIT_MIN: '0' } })
+  const run = () => require('node:child_process').spawnSync('bash', ['-c', `set -euo pipefail; cd "${dir}"; BUSY_DIR="${busy}"; ${src.slice(start, end)}\nwait_until_idle; echo idle`], { encoding: 'utf8', env: { ...process.env, HYPERPROX_DEPLOY_LOCK: path.join(dir, 'deploy.lock'), HYPERPROX_DEPLOY_WAIT_MIN: '0' } })
   assert.match(run().stdout, /idle/)
   fs.writeFileSync(path.join(busy, 'plex-update.json'), '{"label":"app update (Plex)","detached":true}')
   const r = run()
@@ -80,7 +80,7 @@ test('the flag is up while idle is confirmed, down while waiting, and always gon
   const dir = fs.mkdtempSync(path.join(process.env.HPX_TEST_TMP_BASE ?? require('node:os').tmpdir(), 'flagdeploy-'))
   const busy = path.join(dir, 'busy'); fs.mkdirSync(busy)
   const flag = path.join(dir, 'deploying')
-  const run = (extra: string) => require('node:child_process').spawnSync('bash', ['-c', `set -euo pipefail; cd "${dir}"; BUSY_DIR="${busy}"; ${src.slice(start, end)}\n${extra}`], { encoding: 'utf8', env: { ...process.env, HYPERPROX_DEPLOY_FLAG: flag, HYPERPROX_DEPLOY_WAIT_MIN: '0' } })
+  const run = (extra: string) => require('node:child_process').spawnSync('bash', ['-c', `set -euo pipefail; cd "${dir}"; BUSY_DIR="${busy}"; ${src.slice(start, end)}\n${extra}`], { encoding: 'utf8', env: { ...process.env, HYPERPROX_DEPLOY_LOCK: path.join(dir, 'deploy.lock'), HYPERPROX_DEPLOY_FLAG: flag, HYPERPROX_DEPLOY_WAIT_MIN: '0' } })
   const idle = run('wait_until_idle hold; [ -f "$DEPLOY_FLAG" ] && echo flag-up')
   assert.match(idle.stdout, /flag-up/)
   assert.equal(fs.existsSync(flag), false, 'gone once the script ends')
@@ -131,4 +131,30 @@ test('deploy.sh installs the pinned pnpm first, and fails with a clear message w
   const config = at(/^bash bin\/hyperprox-config/)
   assert.ok(pnpm < config, 'the pnpm install comes before anything is changed')
   assert.ok(lines.some(l => /Could not install pnpm .*npm registry cannot be reached.*Nothing was changed/.test(l)))
+})
+
+// 0.12.1: an Updates run started during the build made the deploy refuse at the switch. deploy.sh now says that it runs,
+// from its first look to its end, and the API starts nothing new meanwhile (lib/maintenance.ts deployRunning).
+test('deploy.sh says it is running from the first look to the end: "waiting", then "building", then gone', () => {
+  const src = lines.join('\n')
+  const start = src.indexOf('busy_report() {')
+  const end = src.indexOf('\nmark_running building\n')
+  assert.ok(start > 0 && end > start)
+  assert.ok(end < src.indexOf('npx next build'), 'the build phase is said before the build')
+  const dir = fs.mkdtempSync(path.join(process.env.HPX_TEST_TMP_BASE ?? require('node:os').tmpdir(), 'running-'))
+  const busy = path.join(dir, 'busy'); fs.mkdirSync(busy)
+  const file = path.join(dir, 'deploy.running')
+  const run = (extra: string) => require('node:child_process').spawnSync('bash', ['-c', `set -euo pipefail; cd "${dir}"; BUSY_DIR="${busy}"; ${src.slice(start, end)}\ncat "$RUNNING_FILE"; mark_running building; cat "$RUNNING_FILE"; ${extra}`], { encoding: 'utf8', env: { ...process.env, HYPERPROX_DEPLOY_LOCK: path.join(dir, 'deploy.lock'), HYPERPROX_DEPLOY_FLAG: path.join(dir, 'flag'), HYPERPROX_DEPLOY_WAIT_MIN: '0' } })
+  const r = run('true')
+  assert.match(r.stdout, /^\d+ waiting\n\d+ building\n$/, r.stderr)
+  assert.equal(fs.existsSync(file), false, 'gone when the script ends')
+  assert.notEqual(run('false').status, 0)
+  assert.equal(fs.existsSync(file), false, 'and when it fails')
+  for (const l of lines.filter(l => /^trap .* EXIT/.test(l.trim()))) assert.match(l, /clear_running/)
+})
+
+test('deploy.sh does not count a paused Updates run as busy, except while HyperProx\'s own machine is being updated', () => {
+  const src = lines.join('\n')
+  assert.match(src, /status <> 'paused' or exists \(select 1 from \\"UpdateStep\\" s where .*s\.status = 'running'.*interval '1 hour'\)/)
+  assert.match(src, /An Updates run or plan is cleared on the Updates page: let it finish, or press Cancel/)
 })

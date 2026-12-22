@@ -11,7 +11,8 @@
 //  each called once by the composition root.
 // =============================================================================
 
-import { isUnlocked, whenVaultSettled } from '../vault/state'
+import { isUnlocked, unlockOutlook, whenVaultSettled } from '../vault/state'
+import { canRunWhileLocked, openBundle, runAsScheduler, type SchedulerBundle } from '../scheduler-credential'
 import { registerLongJob, endLongJob } from '../long-jobs'
 import { publish as publishEvent, type NotifyEventInput } from '../notify'
 import { HOME_ID, clusterRow, listClusters, setRenameGuard } from '../clusters/registry'
@@ -116,6 +117,8 @@ export class UpdatesRuntime {
   readonly reboots: AutoReboots
   private readonly guardsDep: (() => Promise<GuardContext>) | undefined
   private readonly log: UpdatesRuntimeDeps['log']
+  private readonly lockedCredential: () => SchedulerBundle | null
+  private readonly unlocked: () => boolean
   private readonly seed: { on: boolean; file: () => string; retryMs: number; unlocked: () => boolean; exec?: UpdatesExecutor }
   private seedTimer: ReturnType<typeof setTimeout> | null = null
   private detecting: Promise<void> | null = null
@@ -139,7 +142,12 @@ export class UpdatesRuntime {
       log: d.log, connection: d.connection, guards: d.guards,
       aptCache: d.aptCache ?? (d.exec ? undefined : productionAptCacheHook()),
       snapshots: d.inventorySnapshots,
+      // A test's pretend cluster needs no logins, so it is held back by a lock only when the test says there is one.
+      isUnlocked: d.isUnlocked ?? (d.exec ? undefined : isUnlocked),
+      lockOutlook: d.exec ? undefined : () => { const o = unlockOutlook(); return { at: o.idleLocksAt ? Date.parse(o.idleLocksAt) : null, idleMs: o.idleMinutes * 60_000 } },
     })
+    this.lockedCredential = d.lockedCredential ?? (() => (canRunWhileLocked() ? openBundle() : null))
+    this.unlocked = d.isUnlocked ?? isUnlocked
     this.runner = this.services.get(HOME_ID).runner
     this.checker = new UpdatesChecker({
       clusters: () => listClusters().map(c => {
@@ -228,6 +236,22 @@ export class UpdatesRuntime {
     }
   }
 
+  /**
+   * Take up a run that was held (HyperProx restarted under it, or was locked), whichever cluster's it is, or stop one that
+   * waited past its limit. A scheduled run may also carry on while locked, with the scheduler credential it could have
+   * started with; a person's run waits for a sign-in. Returns the job id, or null.
+   */
+  async continueHeld(): Promise<string | null> {
+    const active = await this.store.activeJob().catch(() => null)
+    if (!active || active.status !== 'paused' || !active.plan?.hold) return null
+    const id = jobCluster(active)
+    if (!clusterRow(id)) return null
+    const go = () => this.services.get(id).runner.continueHeld()
+    const cred = !this.unlocked() && active.trigger === 'schedule' && id === HOME_ID ? this.lockedCredential() : null
+    try { return await (cred ? runAsScheduler(cred, go) : go()) }
+    catch (e: any) { this.log(`[updates] could not carry on the waiting run: ${e?.message ?? e}`, 'error'); return null }
+  }
+
   /** Cancel a plan nobody confirmed within a day (any cluster's). Returns the job id, or null. */
   async expireWaitingPlans(): Promise<string | null> {
     const active = await this.store.activeJob().catch(() => null)
@@ -296,7 +320,11 @@ export class UpdatesRuntime {
     const expiry = setInterval(() => { this.expireWaitingPlans().catch(() => undefined) }, 10 * 60_000)
     expiry.unref?.()
     this.expireWaitingPlans().catch(() => undefined)
-    return () => { this.scheduler.stop(); this.checker.stop(); this.reboots.stop(); clearInterval(expiry); if (this.seedTimer) clearTimeout(this.seedTimer); this.seedTimer = null }
+    // A held run is looked at often: it should carry on seconds after a restart or a sign-in, not minutes.
+    const held = setInterval(() => { void this.continueHeld() }, 5_000)
+    held.unref?.()
+    void this.continueHeld()
+    return () => { clearInterval(held); this.scheduler.stop(); this.checker.stop(); this.reboots.stop(); clearInterval(expiry); if (this.seedTimer) clearTimeout(this.seedTimer); this.seedTimer = null }
   }
 }
 

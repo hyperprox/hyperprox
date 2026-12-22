@@ -25,12 +25,20 @@ export function plainText(m: NotifyMessage, limit: number): string {
   return `${head}\n${bodyText(m, limit - head.length - 1)}`
 }
 
-/** Markdown escaped and links broken, so a value shows as typed and cannot be clicked. */
-export function plainMarkdown(v: string): string {
-  return v
-    .replace(/[\\`*_~|<>\[\]()#+\-=!{}.]/g, c => `\\${c}`)
-    .replace(/:\\?\/\\?\//g, '[:]//')
-    .replace(/\bwww\\?\./gi, 'www[.]')
+/**
+ * Markdown escaped and links broken, so a value shows as typed and cannot be clicked. Only what would really be read as
+ * markdown gets a backslash: a phone's notification preview shows the text unrendered, backslashes and all, so a name
+ * like "nginx-proxy-manager" or "guest_1.example" must come out untouched. `atStart`: the value opens its line, where a
+ * dash, #, +, > or "1." would make a list, a heading or a quote.
+ */
+export function plainMarkdown(v: string, atStart = false): string {
+  const inner = v
+    .replace(/[\\`*~|<\[\]]/g, c => `\\${c}`)
+    // Between letters or digits an underscore is only an underscore.
+    .replace(/_/g, (c, i: number, s: string) => (/[A-Za-z0-9]/.test(s[i - 1] ?? '') && /[A-Za-z0-9]/.test(s[i + 1] ?? '') ? c : `\\${c}`))
+    .replace(/:\/\//g, '[:]//')
+    .replace(/\bwww\./gi, 'www[.]')
+  return atStart ? inner.replace(/^(\s*)([-+#>]|\d+[.)])/, (_x, sp: string, c: string) => (c.length > 1 ? `${sp}${c.slice(0, -1)}\\${c.slice(-1)}` : `${sp}\\${c}`)) : inner
 }
 
 /** For a markdown channel: every marked outside value made plain; marks removed. */

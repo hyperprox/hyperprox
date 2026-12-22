@@ -8,6 +8,8 @@ import { PlanList } from './PlanList'
 import { StepList } from './JobPanel'
 import { RunView } from './RunView'
 import { runStatusLabel } from '@/lib/updates-simple'
+import { OutcomeList, RunKindBadge } from './UpdatesTop'
+import { runKindOf } from '@/lib/updates-machines'
 
 /**
  * A finished dry run whose preflight failed is "done" to the API, but what it found is that a real run
@@ -40,7 +42,8 @@ export function History({ jobs, detail, expanded, onToggle }: {
     const r = full.report
     return (
       <div className="space-y-4">
-        {r ? (
+        {!!r?.targets?.length && <OutcomeList rows={r.targets} />}
+        {r?.targets?.length ? (r.rebootsPending.length > 0 && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Reboots pending: {r.rebootsPending.join(', ')}.</p>) : r ? (
           <div className="grid gap-4 md:grid-cols-3">
             <ReportList title="Changed" empty="Nothing changed."
                         items={r.changed.map(c => ({ k: c.target, v: `${c.packages} package${c.packages === 1 ? '' : 's'}` }))} />
@@ -76,6 +79,7 @@ export function History({ jobs, detail, expanded, onToggle }: {
                   <span style={{ color: 'var(--text-muted)' }}><Chevron open={open} /></span>
                   <span className="font-mono text-xs" style={{ color: 'var(--text-soft)' }}>{fmtTime(j.startedAt)}</span>
                   <StatusBadge job={j} full={full} />
+                  {j.trigger !== 'dry-run' && <RunKindBadge kind={runKindOf(full.kind ? full : j)} />}
                   <span className="text-xs" style={{ color: 'var(--text-soft)' }}>{j.trigger}</span>
                 </span>
                 <span className="block break-words text-xs" style={{ color: 'var(--text-muted)' }}>{j.report?.summary ?? '—'}</span>
@@ -92,6 +96,7 @@ export function History({ jobs, detail, expanded, onToggle }: {
             <tr style={THEAD_STYLE}>
               <th scope="col" className={TH}><span className="sr-only">Expand</span></th>
               <th scope="col" className={TH}>STARTED</th>
+              <th scope="col" className={TH}>WHAT</th>
               <th scope="col" className={TH}>TRIGGER</th>
               <th scope="col" className={TH}>STATUS</th>
               <th scope="col" className={TH}>SUMMARY</th>
@@ -110,13 +115,14 @@ export function History({ jobs, detail, expanded, onToggle }: {
                       </button>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-xs" style={{ color: 'var(--text-soft)' }}>{fmtTime(j.startedAt)}</td>
+                    <td className="px-4 py-2.5">{j.trigger !== 'dry-run' && <RunKindBadge kind={runKindOf(full.kind ? full : j)} />}</td>
                     <td className="px-4 py-2.5 text-xs" style={{ color: 'var(--text-soft)' }}>{j.trigger}</td>
                     <td className="px-4 py-2.5"><StatusBadge job={j} full={full} /></td>
                     <td className="px-4 py-2.5 text-xs" style={{ color: 'var(--text-muted)' }}>{j.report?.summary ?? '—'}</td>
                   </tr>
                   {open && (
                     <tr style={{ borderBottom: '1px solid var(--border-dim)', background: 'var(--ground-inset)' }}>
-                      <td colSpan={5} className="px-5 py-4">{report(full)}</td>
+                      <td colSpan={6} className="px-5 py-4">{report(full)}</td>
                     </tr>
                   )}
                 </Fragment>
