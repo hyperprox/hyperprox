@@ -33,6 +33,7 @@ know or do before they install. Newest entry at the top.
 - **Several nodes can restart in one window while HyperProx is locked.** It waits 30 minutes between two, as the safety check on the nodes asks; before, the second one was refused and stopped the run.
 ### New
 - **You are told when an automatic update or restart fails,** the first time, also while HyperProx is locked, and more strongly when it fails again.
+- **You are told when a restart keeps being put off,** after three windows in a row, with the machine and the reason.
 - **Every restart window leaves a line on the Updates page:** what ran, or why nothing did.
 - **HyperProx tries its scheduled access every time you sign in** and says on the Updates page if it would not work.
 ### Improved

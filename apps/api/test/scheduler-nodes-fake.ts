@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { Server, utils } from 'ssh2'
 import { gateDocument, gateSource } from '../src/lib/scheduler-credential/gate'
 import { productionExecutor, type UpdatesExecutor } from '../src/lib/updates/executor'
+import { newSshKey } from '../src/lib/scheduler-credential'
 import { fingerprintOf } from '../src/lib/ssh-broker'
 import type { FakeCluster } from './updates-fake'
 
@@ -97,8 +98,8 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
   let port = 0
   const out: SshNodes = { port: 0, log, hostKeys, badLogins: 0, refused: () => log.filter(l => !l.ok).map(l => `${l.node}: ${l.cmd.slice(0, 160)} [${l.said}]`), exec: null as any, close: () => { for (const s of servers) s.close(); fs.rmSync(dir, { recursive: true, force: true }) } }
   for (const [i, n] of fake.nodes.entries()) {
-    const host = utils.generateKeyPairSync('ed25519')
-    const server = new Server({ hostKeys: [host.private] }, client => {
+    const host = newSshKey()   // not ssh2's generator: about one of its ed25519 keys in a few hundred is one ssh2 itself cannot read
+    const server = new Server({ hostKeys: [host.privateKey] }, client => {
       client.on('error', () => undefined)
       client.on('authentication', ctx => {
         const bad = () => { if (ctx.method !== 'none') out.badLogins++; ctx.reject(['publickey']) }
@@ -121,7 +122,7 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
     await new Promise<void>((res, rej) => { server.on('error', rej); server.listen(port, address(i), () => res()) })
     port = (server.address() as { port: number }).port
     servers.push(server)
-    const key = utils.parseKey(host.public)
+    const key = utils.parseKey(host.publicKey)
     if (key instanceof Error) throw key
     hostKeys[`${address(i)}:${port}`] = fingerprintOf(key.getPublicSSH())
   }

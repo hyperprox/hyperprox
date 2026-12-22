@@ -35,10 +35,10 @@ import { lastComposeOwnership } from '../compose-owners'
 import { busyJobs } from '../long-jobs'
 import { productionAptCacheHook, type AptCacheHook } from './apt-cache'
 import type { UpdatesInventory, UpdatesWsPayload } from './types'
-import { AutoReboots } from './auto-reboots'
+import { AutoReboots, type Postponed } from './auto-reboots'
 import { FileAutoInstall, FileAutoRun, addFailure, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore, type FailStreak } from './auto-install'
-import { alertReason, alertStep, namedIn } from './alert-words'
-import { scheduledFailedEvent, sendScheduledFailedAlert, sendSkippedInstallAlert } from '../vault/lock-alert'
+import { PUT_OFF, alertName, alertReason, alertStep, namedIn } from './alert-words'
+import { restartsPostponedEvent, scheduledFailedEvent, sendScheduledFailedAlert, sendSkippedInstallAlert } from '../vault/lock-alert'
 import type { JobRecord } from './store'
 import { FileRebootState, type RebootStateStore } from './reboots'
 import { detectProtections, ensurePolicyFile, readSeed } from './policy-seed'
@@ -185,6 +185,7 @@ export class UpdatesRuntime {
     this.reboots = new AutoReboots({
       service: id => this.services.get(id), state: d.rebootState ?? new FileRebootState(),
       isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
+      onPostponed: m => this.postponed(m),
       onWindowFailed: row => this.failed('restarts', new Date(row.start), row.reason ?? 'no reason recorded', undefined, false),
     })
   }
@@ -193,9 +194,32 @@ export class UpdatesRuntime {
   private scheduledEnded(job: JobRecord): void {
     if (job.trigger !== 'schedule' || job.status === 'cancelled') return
     const what = job.plan?.reboots ? 'restarts' as const : 'updates' as const
-    if (job.status === 'done') return this.setStreak(what, null)
+    if (job.status === 'done') {
+      this.setStreak(what, null)
+      if (what === 'restarts') void this.countPostponed(job.id).catch((e: any) => this.log(`[updates] could not count the waiting restarts: ${e?.message ?? e}`, 'warn'))
+      return
+    }
     const reason = job.status === 'paused' ? `it stopped half-way and waits for you: ${job.pauseReason ?? 'see the Updates page'}` : job.pauseReason ?? job.report?.summary ?? 'see the Updates page'
     this.failed(what, new Date(job.startedAt), reason, job.id, true)
+  }
+
+  /** A restart window's run ended well, but may have put restarts off (a backup, people watching, no time left). */
+  private async countPostponed(jobId: string): Promise<void> {
+    const steps = (await this.store.getSteps(jobId)).filter(s => ['node-reboot', 'guest-reboot', 'self'].includes(s.action))
+    this.reboots.notePostponed(steps.filter(s => s.status === 'skipped' && PUT_OFF.test(s.reason ?? '')).map(s => ({ target: s.target, reason: s.reason! })))
+  }
+
+  /** The same machines waited through three windows in a row (and again after every third): say so, by name, with why. */
+  private postponed(list: Postponed[]): void {
+    const by = new Map<string, string[]>()
+    for (const m of list) { const n = alertName(m.target); if (n) by.set(alertReason(m.reason), [...(by.get(alertReason(m.reason)) ?? []), n]) }
+    if (!by.size) return
+    const e = restartsPostponedEvent([...by].map(([reason, names]) => ({ reason, names })), Math.max(...list.map(m => m.count)), list.some(m => /backup/i.test(m.reason)))
+    this.log(`[updates] ${e.title}`, 'warn')
+    void (async () => {
+      const direct = this.unlocked() ? 'unconfigured' : await this.failedAlert(e).catch(() => 'failed' as const)
+      if (direct !== 'sent') await this.publish({ ...e, type: 'updates.restarts_postponed' })
+    })().catch((err: any) => this.log(`[updates] could not send the waiting-restarts alert: ${err?.message ?? err}`, 'warn'))
   }
 
   /** The install was due and could not begin. Another run that is simply busy is no failure; one that waits for a person is. */

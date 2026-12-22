@@ -222,3 +222,26 @@ test('a refusal says why, so the run\'s report can', () => {
   assert.match(run('pct exec 710 -- bash -s', pending).stderr, /^hyperprox-maint-gate: refused \(guest 710 is excluded by policy\)/)
   setPolicy({})
 })
+
+test('a cut-off HA restart: every state that can still end in stopped gets started asked for; running or out of HA it is over', () => {
+  const cut = (state: string | null) => { haReset(); if (state) ha(101, state); else fs.rmSync(path.join(HA, 'ct-101')); fs.mkdirSync(P.state, { recursive: true }); fs.writeFileSync(marker, '999999 an-earlier-boot') }
+  for (const st of ['stopped', 'stopping', 'request_stop', 'freeze', 'fence', 'recovery', 'error', 'queued', 'starting']) {
+    cut(st); fs.writeFileSync(path.join(HA, 'fail-started'), '1')
+    run(BOOT_ID); assert.equal(fs.existsSync(marker), true, `${st}: HA did not take it, so it is not forgotten`)
+    run(BOOT_ID); assert.match(haLog(), /started/, st); assert.equal(ha(101), 'started', st); assert.equal(fs.existsSync(marker), false, st)
+  }
+  for (const st of ['started', 'disabled', 'ignored', null]) { cut(st); run(BOOT_ID); assert.equal(haLog(), '', String(st)); assert.equal(fs.existsSync(marker), false, String(st)) }
+  cut('stopping'); stub('ha-manager', 'exit 1'); run(BOOT_ID); assert.equal(fs.existsSync(marker), true, 'HA could not be asked')
+  haReset()
+})
+
+test('a guest is restarted at most 3 times in an hour, in HA or not; another guest and a later hour are free', () => {
+  haReset(); conf(102); setPolicy({ rebootGuests: [101, 102] })
+  assert.equal(run('pct reboot 101').status, 0); assert.equal(run(gateHaRestartCommand('ct:101')).status, 0); assert.equal(run('pct reboot 101').status, 0)
+  const r = run(gateHaRestartCommand('ct:101')); assert.equal(r.status, 126); assert.match(r.stderr, /3 times in the last hour/); assert.equal(ha(101), 'started')
+  assert.equal(refused('pct reboot 101'), true); assert.equal(run('pct reboot 102').status, 0)
+  const f = path.join(P.state, 'restarts-101'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split(' ').map(t => String(Number(t) - 3601)).join(' '))
+  assert.equal(run('pct reboot 101').status, 0)
+  fs.writeFileSync(f, 'junk'); assert.equal(refused('pct reboot 101'), true)
+  haReset()
+})

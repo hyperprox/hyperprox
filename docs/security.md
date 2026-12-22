@@ -220,7 +220,7 @@ refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 - Restarting a guest, only one whose policy lets HyperProx restart it, listed by id in the node's file (one created since the last
   unlock is not): `pct reboot <id>` / `qm reboot <id>`, or for an HA guest one request the gate does whole. It asks HA for stopped,
   waits, and always ends by asking for started, also when the connection closes; one cut off by a power loss is finished by the
-  next command that arrives. Stopping a guest alone is never allowed, and `--state started` only to finish such a restart.
+  next command that arrives, whatever state HA is in, until the guest runs. At most three restarts of one guest in an hour. Stopping a guest alone is never allowed, and `--state started` only to finish such a restart.
 - `pct start <id>` / `qm start <id>`: only a guest the gate itself saw running when it restarted this node, within two hours and
   once, and never one the policy says never to start. A stopped guest (a clone with a live guest's address, say) is never started.
 - `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash`.

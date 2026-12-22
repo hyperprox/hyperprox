@@ -45,7 +45,12 @@ export interface AutoRebootsDeps {
   strandedMs?: number
   /** A window ended, or gave up, with something wrong (not merely nothing to do): tell the owner. */
   onWindowFailed?: (row: UpdatesRebootWindowRow) => void
+  /** Machines that still wait after every third window in a row that put their restart off. */
+  onPostponed?: (machines: Postponed[]) => void
 }
+
+export interface Postponed { target: string; count: number; reason: string }
+const POSTPONED_TELL = 3
 
 /** Windows kept for the page. */
 const WINDOWS_KEPT = 14
@@ -76,6 +81,26 @@ export class AutoReboots {
   /** Windows that failed one after the other (home). */
   failing(): FailStreak | null { return parseStreak(this.deps.state.get(HOME_ID).failing) }
   setFailing(v: FailStreak | null): void { this.deps.state.set(HOME_ID, { ...this.deps.state.get(HOME_ID), failing: v }) }
+
+  /**
+   * A window is over and these still wait for their restart. Counted per machine; one that is not among them was restarted, or no
+   * longer needs it, and starts again at nothing.
+   */
+  notePostponed(waiting: { target: string; reason: string }[]): void {
+    const st = this.deps.state.get(HOME_ID), was = st.postponed ?? {}
+    const now = Object.fromEntries(waiting.map(w => [w.target, { count: (was[w.target]?.count ?? 0) + 1, reason: w.reason.slice(0, 300) }]))
+    this.deps.state.set(HOME_ID, { ...st, postponed: now })
+    const tell = Object.entries(now).filter(([, v]) => v.count % POSTPONED_TELL === 0).map(([target, v]) => ({ target, ...v }))
+    if (tell.length) this.deps.onPostponed?.(tell)
+  }
+
+  /** The machines a window that never began would have restarted, from what was last read. */
+  private stillWaiting(reason: string): { target: string; reason: string }[] {
+    const svc = this.deps.service(HOME_ID), inv = svc.cached(), st = this.deps.state.get(HOME_ID)
+    if (!inv) return []
+    const t = this.targetsFor(inv, svc.loadPolicy().policy, settingsOf(st), st.queued)
+    return [...t.nodes, ...t.guests.map(String)].map(target => ({ target, reason }))
+  }
 
   settings(clusterId: string): UpdatesRebootSettings { return settingsOf(this.deps.state.get(clusterId)) }
 
@@ -209,6 +234,9 @@ export class AutoReboots {
     const st = this.deps.state.get(HOME_ID)
     this.deps.state.set(HOME_ID, { ...st, windows: [row, ...(st.windows ?? []).filter(x => x.start !== row.start)].slice(0, WINDOWS_KEPT) })
     if (row.outcome !== 'started') this.deps.log?.(`[updates] reboot window ${row.start}: ${row.outcome}: ${row.reason}`, row.outcome === 'failed' ? 'error' : undefined)
+    if (row.outcome === 'nothing' || row.outcome === 'skipped') {
+      try { this.notePostponed(row.outcome === 'skipped' ? this.stillWaiting(row.reason ?? '') : []) } catch (e: any) { this.deps.log?.(`[updates] could not count the waiting restarts: ${e?.message ?? e}`, 'warn') }
+    }
     if (row.outcome === 'failed') { try { this.deps.onWindowFailed?.(row) } catch (e: any) { this.deps.log?.(`[updates] could not raise the failed-window alert: ${e?.message ?? e}`, 'warn') } }
   }
 

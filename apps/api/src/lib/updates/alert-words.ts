@@ -30,6 +30,8 @@ const PHRASES: [RegExp, string][] = [
   [/HA maintenance|could not move every guest/i, 'HA could not move its guests'],
   [/apt|dpkg|package/i, 'installing or reading packages failed'],
   [/ECONN|EHOST|ENET|ETIMEDOUT|timed? ?out|no route|did not answer|no answer|not reachable|unreachable/i, 'it did not answer'],
+  [/another update run/i, 'another update run was still going'],
+  [/updates check was reading|HyperProx itself was being updated/i, 'HyperProx was busy with something else'],
   [/HyperProx restarted/i, 'HyperProx restarted in the middle of it'],
   [/could not (be )?read/i, 'it could not be read'],
 ]
@@ -53,6 +55,12 @@ export function alertStep(action: string, target: string): string | null {
   if (!w) return null
   return action === 'preflight' || action === 'refresh' || action === 'self' || !NAME.test(target) ? w : `${w} ${/^\d+$/.test(target) ? `guest ${target}` : target}`
 }
+
+/** Why a skipped restart is still to come (put off), as against one that is not needed or not HyperProx's to do. */
+export const PUT_OFF = /reboot pending|the reboot is pending|next window|started while HyperProx was locked/i
+
+/** A machine by name, for a message: a node's name or "guest 101"; null for anything else. */
+export const alertName = (target: string): string | null => (!NAME.test(target) ? null : /^\d+$/.test(target) ? `guest ${target}` : target)
 
 /** Which of these machines a raw reason names, whole words only: names are fine to pass on, what stands around them is not. */
 export function namedIn(raw: string | null | undefined, names: string[]): string[] {

@@ -136,7 +136,8 @@ active and the daily check is not reading, it reads the inventory again and, if 
 one rolling reboot job. One job at a time still holds for every cluster. When you start an update run, its confirmation offers
 **Backups come first.** Before any restart, by hand or on its own, HyperProx looks for a running backup: on any node before a node
 restarts, of the guest or on its node before a guest does. It waits, asks again after every other wait and right before the
-restart, and leaves the restart for the next window when the backup outlasts this one. Not being able to tell counts as running.
+restart, and leaves the restart for the next window when the backup outlasts this one. Not being able to tell counts as running. A restart put
+off three windows in a row, for a backup or anything else, is told with the machine's name and the reason, and again after every third.
 
 **Every window leaves a line.** A run started, nothing needed a restart, or no restart ran and why: HyperProx was locked, another
 run was in the way, a node could not be read. A node that cannot be read is never taken for one that needs nothing: it is asked again every

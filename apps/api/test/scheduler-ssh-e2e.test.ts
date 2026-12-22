@@ -93,6 +93,10 @@ test('the key: ssh2 itself reads a new credential\'s key, and it is the pair the
   assert.equal(pub.verify(Buffer.from('x'), p.sign(Buffer.from('x')) as Buffer), true)
 })
 
+test('the key: every one of many new keys is readable (a writer that is wrong for one in a few hundred would show here)', () => {
+  for (let i = 0; i < 3000; i++) { const k = sc.newSshKey(); assert.equal(sc.bundleProblem(bundle(k)), null) }
+})
+
 test('the key: a credential sealed by the earlier version (PKCS8) opens with the same pair, in the format ssh2 reads', () => {
   const old = pkcs8Pair()
   assert.ok(utils.parseKey(old.privateKey) instanceof Error, 'what every scheduled run tripped over')
@@ -330,4 +334,37 @@ test('at an unlock, a credential that does not work is logged as a warning, neve
   const log = unlockLog({ info: m => { said.push(`info ${m}`) }, warn: m => { said.push(`warn ${m}`) } })
   log('a'); log('b', 'warn'); log('c', 'error')
   assert.deepEqual(said, ['info a', 'warn b', 'warn c'])
+})
+
+test('a restart put off three windows in a row: one clear warning with the machine and why; one restart ends the count', async () => {
+  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [], kernelPkgs: [...NEWER] }), node('node-c', { pending: [] })], guests: [] })
+  let running = true
+  fake.backupTasks = async () => [{ node: 'node-c', at: fake.t - 60_000, ok: running ? null : true, vmid: 7 }]
+  const { nodes } = await nodesFor(fake)
+  try {
+    const { rt, state, direct } = rig(fake, nodes)
+    state.set('home', { settings: { ...defaultRebootSettings('UTC'), nodes: true } })
+    const night = async (d: number) => { fake.t = Date.parse(`2027-01-${d}T03:05:00Z`); await rt.reboots.tick(); await rt.runner.idle(); await rt.runner.idle(); await new Promise(r => setTimeout(r, 20)) }
+    await night(15); await night(16); assert.equal(direct.length, 0)
+    await night(17); assert.equal(direct.length, 1)
+    assert.equal(direct[0].title, 'Restart still waiting after 3 windows: node-b'); assert.equal(direct[0].severity, 'critical')
+    assert.match(direct[0].lines.join(' '), /node-b: a backup was running\. The backups and the restart window overlap/)
+    await night(18); assert.equal(direct.length, 1, 'not every night')
+    running = false; await night(19)
+    assert.ok(fake.ran(/^systemctl reboot$/, 'node-b')); assert.deepEqual(state.get('home').postponed, {})
+  } finally { nodes.close() }
+})
+
+test('windows that never began count too, for the machines that wait', async () => {
+  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [], kernelPkgs: [...NEWER] })], guests: [] })
+  const { nodes } = await nodesFor(fake)
+  try {
+    const { rt, state, direct, store } = rig(fake, nodes)
+    await sc.runAsScheduler(sc.openBundle()!, () => rt.get('home').inventory(true))
+    state.set('home', { settings: { ...defaultRebootSettings('UTC'), nodes: true } })
+    await store.createJob({ trigger: 'manual', status: 'running', plan: { steps: [], warnings: [] } })
+    for (const d of [15, 16, 17]) for (const h of ['03:05', '06:01']) { fake.t = Date.parse(`2027-01-${d}T${h}:00Z`); await rt.reboots.tick() }
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(direct.length, 1); assert.match(direct[0].lines[0], /^node-b: another update run was still going\.$/)
+  } finally { nodes.close() }
 })

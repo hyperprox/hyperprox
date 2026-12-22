@@ -215,6 +215,25 @@ export function scheduledFailedEvent(f: { what: 'updates' | 'restarts'; when: st
   }
 }
 
+/**
+ * Restarts put off window after window. Critical for the same reason as a failed run: lesser events do not reach the channels
+ * that work while locked. Names and fixed words only.
+ */
+export function restartsPostponedEvent(groups: { names: string[]; reason: string }[], windows: number, backups: boolean): NotifyEventInput {
+  const names = groups.flatMap(g => g.names)
+  return {
+    type: 'vault.restarts_postponed', severity: 'critical',
+    title: `Restart still waiting after ${windows} windows: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}`,
+    lines: [
+      ...groups.map(g => `${g.names.join(', ')}: ${g.reason}.`),
+      ...(backups ? ['The backups and the restart window overlap: move one of them, or make the window longer.'] : []),
+      'Until then updates that need a restart are installed but not in use.',
+    ],
+    link: '/updates', linkLabel: 'Open Updates', where: 'Updates page',
+    subject: { kind: 'updates', name: 'restarts' }, fingerprint: `vault.restarts_postponed:${names.join(',')}:${windows}`,
+  }
+}
+
 /** Straight to the channels that work while locked, like the skipped-install alert. */
 export async function sendScheduledFailedAlert(e: NotifyEventInput, deps: AlertDeps = {}): Promise<'sent' | 'unconfigured' | 'failed'> {
   const log = deps.log ?? { info: () => undefined, warn: () => undefined }

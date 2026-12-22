@@ -94,6 +94,8 @@ export interface ClusterRebootState {
   windows?:    UpdatesRebootWindowRow[]
   /** Windows that failed one after the other; gone once one works. */
   failing?:    FailStreak | null
+  /** Machines whose restart was put off window after window, by name or guest id: how many in a row, and why the last time. */
+  postponed?:  Record<string, { count: number; reason: string }>
 }
 
 export interface RebootStateStore {

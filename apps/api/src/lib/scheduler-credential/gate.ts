@@ -210,13 +210,29 @@ def ha_start(sid, tries=5):
     return False
 
 def ha_state(sid):
+    """The state HA shows; '' when the guest is not in HA, None when HA could not be asked."""
     rc, out = sh(['ha-manager', 'status'])
-    if rc == 0:
-        for line in out.splitlines():
-            m = re.match(r'service\s+(\S+)\s+\((\S+),\s*([^)]+)\)', line)
-            if m and m.group(1) == sid:
-                return m.group(3).strip()
-    return None
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        m = re.match(r'service\s+(\S+)\s+\((\S+),\s*([^)]+)\)', line)
+        if m and m.group(1) == sid:
+            return m.group(3).strip()
+    return ''
+
+def allow_restart(gid):
+    """At most three restarts of one guest in an hour, whoever asks; this one is written down before it begins."""
+    name, now = 'restarts-%d' % gid, time.time()
+    try:
+        past = [float(x) for x in open(STATE + '/' + name).read().split()]
+    except FileNotFoundError:
+        past = []
+    except (OSError, ValueError):
+        refuse('how often guest %d was restarted cannot be read' % gid, cmd)
+    past = [t for t in past if abs(now - t) < 3600]
+    if len(past) >= 3:
+        refuse('guest %d was restarted 3 times in the last hour already' % gid, cmd)
+    write_state(name, ' '.join('%.3f' % t for t in past + [now]))
 
 def finish_cut_off_restarts():
     """A restart whose process is gone (the node lost power, say) left a guest stopped: ask for started, whatever was asked now."""
@@ -235,10 +251,13 @@ def finish_cut_off_restarts():
         if boot != boot_id() or not os.path.exists('/proc/' + pid):
             syslog.syslog(syslog.LOG_WARNING, 'finishing a restart that was cut off: %s' % n)
             sid = '%s:%s' % (m.group(1), m.group(2))
-            if ha_state(sid) in ('stopped', 'request_stop'):
+            st = ha_state(sid)
+            if st in ('started', '', 'deleting', 'disabled', 'ignored'):
+                drop_state(n)   # running, no longer in HA, or a person turned HA off for it since (the gate only ever asks for stopped)
+            elif st is not None:
+                # Every other state may still end in stopped (stopping, freeze, fence, recovery...). 'starting' too: HA also shows
+                # it for a guest that is down while stopped is what was asked. Asking for started does no harm to one that starts.
                 ha_start(sid, 1)
-            elif sh(['ha-manager', 'status'])[0] == 0:
-                drop_state(n)   # started since, or no longer in HA
 
 def boot_id():
     return open('/proc/sys/kernel/random/boot_id').read().strip()
@@ -420,6 +439,7 @@ for p in doc.get('haRestart', []):
             refuse('guest %d is being restarted already' % gid, cmd)
         if ha_state(sid) != 'started':
             refuse('guest %d is not running under HA' % gid, cmd)
+        allow_restart(gid)
         ha_restart(sid)
 for p in doc['guestStart']:
     m = re.fullmatch(p, cmd)
@@ -436,6 +456,7 @@ for p in doc['guestReboot']:
         gid = int(m.group(1))
         may_be_restarted(gid)
         guest_ok(cmd.split()[0], gid)
+        allow_restart(gid)
         go()
 for p in doc['guestExec']:
     m = re.fullmatch(p, cmd)
