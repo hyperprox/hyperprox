@@ -32,7 +32,7 @@ know or do before they install. Newest entry at the top.
 - **A guest is never left switched off by its own restart,** and a guest that was already stopped is never started by an automatic run.
 - **Several nodes can restart in one window while HyperProx is locked.** It waits 30 minutes between two, as the safety check on the nodes asks; before, the second one was refused and stopped the run.
 - **A restart waits for people watching Plex only when it would interrupt them.** Before, every machine waited, even one Plex has nothing to do with. Now only the machine Plex runs on, the one its live TV comes from, and the ones its files cannot be reached without wait. If HyperProx cannot tell, it waits and says why.
-  - Technical: worked out at that moment from guests, mounts, storages, the Ceph layout and Plex's tuner list (`lib/updates/playback.ts`). The node gate and its guest scripts gain one read-only command, `cat /proc/mounts`.
+  - Technical: worked out at that moment from guests, mounts, storages, the Ceph layout and Plex's tuner list (`lib/updates/playback.ts`). The node gate gains two read-only commands, `cat /proc/mounts` and `ip -o addr show`; its guest scripts gain the first and a check whether Plex runs there. Asked again right before HA maintenance is set and before a guest restart.
 - **After an update of HyperProx itself, the nodes get their new safety rules straight away.** Before, that waited, without a word, until the next sign-in.
   - Technical: `onUnlock` callbacks registered after the keyholder restored the open state now run once for it; the repeat runs of the VPN handover and sweeps at start are gone.
 ### New

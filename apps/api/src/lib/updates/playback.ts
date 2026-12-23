@@ -13,7 +13,7 @@
 // =============================================================================
 
 import type { GuestListing, UpdatesExecutor } from './executor'
-import { CEPH_LAYOUT_COMMAND, MOUNTS_COMMAND } from './commands'
+import { CEPH_LAYOUT_COMMAND, MOUNTS_COMMAND, NODE_ADDRESSES_COMMAND, PLEX_HERE_SCRIPT } from './commands'
 import { assessOsdRestart, parseCephLayout, type CephLayout } from './ceph-safety'
 import { daemonVerdict, peerFor } from './ceph-checks'
 import { configAddresses } from '../wizard-placement'
@@ -101,6 +101,7 @@ export class PlaybackNeeds {
   private mounts = new Map<string, Mount[]>()
   private configs = new Map<number, Record<string, any>>()
   private layout: CephLayout | null = null
+  private addresses: Promise<Addresses> | null = null
 
   private constructor(private exec: UpdatesExecutor) {}
 
@@ -129,7 +130,15 @@ export class PlaybackNeeds {
       if (o.kind === 'node') this.nodes.set(o.node, this.nodes.get(o.node) ?? what)
       if (o.kind === 'guest' && !this.guests.has(o.guest.vmid)) { this.guests.set(o.guest.vmid, what); queue.push(o.guest) }
     }
-    need(at, 'Plex runs')
+    if (at.kind === 'guest') {
+      // The address may be a forwarder's or a proxy's, whatever its port: only the machine Plex runs in counts as Plex.
+      const r = await this.exec.guestExec(at.guest, PLEX_HERE_SCRIPT, undefined, 30_000).catch(() => null)
+      const here = r?.code === 0 && /HP_PLEX_HERE/.test(r.output), who = `${at.guest.vmid} (${at.guest.name || at.guest.type})`
+      if (!here) this.unknown = r?.code === 0 && /HP_PLEX_ELSEWHERE/.test(r.output)
+        ? `the Plex address ${host} is guest ${who}, but Plex itself does not run in it (a proxy or a forwarder?)`
+        : `whether Plex itself runs in guest ${who} could not be read`
+      need(at, here ? 'Plex runs' : 'Plex is reached')
+    } else need(at, 'Plex runs')
     // Plex on a node itself: its folders are anywhere on it.
     if (at.kind === 'node') this.unknown = `Plex runs on ${at.node} itself, so where its files come from is not known`
     for (const a of src.liveTv) {
@@ -158,25 +167,48 @@ export class PlaybackNeeds {
       ip = this.exec.resolveHost ? await this.exec.resolveHost(host).catch(() => null) : null
       if (!ip) return cannot(`the address of ${host} could not be looked up`)
     }
-    const node = this.status.find(n => n.ip === ip)
-    if (node) return { kind: 'node', node: node.name }
     const running = this.listing.filter(g => g.running)
     const pick = (l: GuestListing[]): Owner | null => l.length > 1 ? cannot(`${ip} belongs to more than one running guest (${l.map(g => g.vmid).join(', ')})`) : l.length ? { kind: 'guest', guest: l[0] } : null
-    const silent: number[] = [], rest: GuestListing[] = [], found: GuestListing[] = []
-    for (const g of running) {
-      const cfg = await this.config(g).catch(() => null)
-      const fixed = configAddresses(cfg)
-      if (fixed.includes(ip)) found.push(g)
-      else if (!cfg || !fixed.length) rest.push(g)
-    }
-    const byConfig = pick(found)
+    // What is written down first: it needs no answer from anybody.
+    const known = this.status.find(n => n.ip === ip)
+    if (known) return { kind: 'node', node: known.name }
+    const written = await Promise.all(running.map(async g => ({ g, a: configAddresses(await this.config(g).catch(() => null)) })))
+    const byConfig = pick(written.filter(x => x.a.includes(ip!)).map(x => x.g))
     if (byConfig) return byConfig
-    const live = await Promise.all(rest.map(async g => ({ g, a: this.exec.guestAddresses ? await this.exec.guestAddresses(g).catch(() => null) : null })))
-    for (const x of live) { if (!x.a?.length) silent.push(x.g.vmid); else if (x.a.includes(ip)) found.push(x.g) }
-    const byAnswer = pick(found)
+    // Then every address each node and guest really has: a second one is in no config HyperProx reads.
+    const all = await (this.addresses ??= this.readAddresses(running))
+    const node = all.nodes.find(n => n.a?.includes(ip!))
+    if (node) return { kind: 'node', node: node.name }
+    const byAnswer = pick(all.guests.filter(x => x.a?.includes(ip!)).map(x => x.g))
     if (byAnswer) return byAnswer
-    if (silent.length) return cannot(`${ip} may belong to a guest whose address could not be read (${silent.sort((a, b) => a - b).join(', ')})`)
+    const silent = [...all.nodes.filter(n => !n.a).map(n => n.name), ...all.guests.filter(x => !x.a).map(x => `${x.g.vmid}${x.g.name ? ` (${x.g.name})` : ''}`)]
+    if (silent.length) return cannot(`${ip} may belong to a machine whose addresses could not be read: ${silent.join(', ')}`)
     return { kind: 'outside' }
+  }
+
+  /** Every address of every node and running guest, null for one that did not answer. Read once per look. */
+  private async readAddresses(running: GuestListing[]): Promise<Addresses> {
+    const [nodes, guests] = await Promise.all([
+      Promise.all(this.status.map(async n => {
+        const r = n.online ? await this.exec.nodeExec(n.name, NODE_ADDRESSES_COMMAND, undefined, 30_000).catch(() => null) : null
+        const a = r?.code === 0 ? [...r.output.matchAll(/\sinet (\d+(?:\.\d+){3})/g)].map(m => m[1]) : []
+        return { name: n.name, a: a.length ? a : null }
+      })),
+      Promise.all(running.map(async g => {
+        const a = this.exec.guestAddresses ? await this.exec.guestAddresses(g).catch(() => null) : null
+        return { g, a: a?.length ? a : null }
+      })),
+    ])
+    return { nodes, guests }
+  }
+
+  /** Whether any of these Ceph monitors is one of the nodes, by whichever address. */
+  private async monitorsHere(hosts: string[]): Promise<boolean> {
+    if (hosts.some(h => this.status.some(n => n.ip === h || n.name === h))) return true
+    let blind: unknown = null
+    for (const h of hosts) { try { if ((await this.owner(h)).kind === 'node') return true } catch (e) { blind ??= e } }
+    if (blind) throw blind
+    return false
   }
 
   private async config(g: GuestListing): Promise<Record<string, any>> {
@@ -235,8 +267,8 @@ export class PlaybackNeeds {
   private async ownCephFs(m: Mount): Promise<boolean> {
     const mons = (m.options.map(x => /^mon_addr=(.+)$/.exec(x)?.[1]).find(Boolean) ?? (/^[^@=]+:\//.test(m.source) ? m.source.replace(/:\/.*$/, '') : ''))
       .split(/[,/]/).map(h => h.replace(/^\[?(?:v[12]:)?/, '').replace(/[\]:].*$/, '')).filter(Boolean)
-    if (mons.some(h => this.status.some(n => n.ip === h || n.name === h))) return true
-    return (await this.storageList()).some(s => s.type === 'cephfs' && !s.monhost && m.target === (s.path ?? `/mnt/pve/${s.storage}`))
+    if ((await this.storageList()).some(s => s.type === 'cephfs' && !s.monhost && m.target === (s.path ?? `/mnt/pve/${s.storage}`))) return true
+    return this.monitorsHere(mons)
   }
 
   private async storageList(): Promise<any[]> {
@@ -256,7 +288,7 @@ export class PlaybackNeeds {
       if (s.monhost) {
         // Another Ceph cluster, unless its monitors are these nodes.
         const mons = String(s.monhost).split(/[\s,;]+/).filter(Boolean).map(h => h.replace(/^\[|\]$|:\d+$/g, ''))
-        if (!mons.some(h => this.status.some(n => n.ip === h || n.name === h))) { for (const h of mons) need(await this.owner(h), files); return }
+        if (!await this.monitorsHere(mons)) { for (const h of mons) need(await this.owner(h), files); return }
       }
       if (type === 'cephfs') this.cephfs.add(s['fs-name'] ? String(s['fs-name']) : null)
       else for (const p of [s.pool ?? 'rbd', s['data-pool']]) if (p) this.pools.set(String(p), files)
@@ -307,6 +339,7 @@ export class PlaybackNeeds {
   }
 }
 
+interface Addresses { nodes: { name: string; a: string[] | null }[]; guests: { g: GuestListing; a: string[] | null }[] }
 type Owner = { kind: 'node'; node: string } | { kind: 'guest'; guest: GuestListing } | { kind: 'outside' }
 
 /** The tuner addresses in Plex's /livetv/dvrs answer. A tuner plugged into the machine itself (usb, dvb) has none. */

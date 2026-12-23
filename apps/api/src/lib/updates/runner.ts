@@ -923,6 +923,7 @@ export class UpdatesRunner {
     const quiet = await this.waitUntilClear(jobId, step, policy, log, () => this.backupBusy(guest.node, guest.vmid))
     if (!quiet.ok) return { status: 'skipped', reason: `${quiet.reason} — it waits for the next window` }
     if (this.cancelRequested.has(jobId)) return { status: 'skipped', reason: 'cancelled before the restart started — it waits for the next window' }
+    if (await this.viewersAgain(jobId, step, policy, log)) return this.guestRebootStep(jobId, step, policy, log)
     const t0 = this.exec.now()
     const back = await this.rebootGuest(guest, log)
     if (!back.ok) return { status: 'failed', reason: back.reason }
@@ -2553,6 +2554,19 @@ export class UpdatesRunner {
   }
 
   /**
+   * Right before a restart begins: would it interrupt somebody now? The gates since the wait can take minutes, and HA may have
+   * moved Plex here in them. True: go back and wait again.
+   */
+  private async viewersAgain(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<boolean> {
+    if (this.viewersOverruled.has(step.id)) return false
+    const quiet = !!(await this.rebootRunOf(jobId))?.quiet
+    const g = await streamGate(this.exec, { ...policy, plexBlocksReboots: quiet || policy.plexBlocksReboots })
+    if (g.ok || (await this.playbackConcern(step)).kind === 'no') return false
+    log(`${g.reason}, and a restart of ${step.target} would interrupt them now: waiting again`)
+    return true
+  }
+
+  /**
    * Before any restart, in every kind of run: no backup running, nobody watching, and (a locked run, `gap`) 30 minutes since the
    * node before. Each wait can be hours, so it is clear only when a backup did not begin during the others.
    */
@@ -2622,6 +2636,7 @@ export class UpdatesRunner {
     }
     const flagWords = [maintenance ? 'maintenance' : '', ceph ? 'noout' : ''].filter(Boolean).join(' and ') || 'nothing to clear'
     const bootBefore = await this.bootId(node)
+    if (await this.viewersAgain(jobId, step, policy, log)) return this.nodeReboot(jobId, step, policy, log)
     const busyNow = await this.backupBusy(null, null)
     if (busyNow) { this.rebootPending.add(node); return { status: 'skipped', reason: `${BACKUP_RUNNING} (${busyNow}) — reboot pending` } }
     // The last moment nothing is on yet: the wait for viewers may have used up the time before the idle lock.
@@ -2898,6 +2913,7 @@ export class UpdatesRunner {
         }
         await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node) })
       }
+      if (await this.viewersAgain(jobId, step, policy, log)) return this.selfStep(jobId, step, policy, log)
       const busyNow = await this.backupBusy(null, null)
       if (busyNow) { this.rebootPending.add(node); return { status: 'skipped', reason: `${BACKUP_RUNNING} (${busyNow}) — reboot pending` } }
       // From here the script acts: how long the node is away, and how long the run may wait for it, count from now.
@@ -3025,7 +3041,7 @@ export class UpdatesRunner {
     const started = await this.setStep(step, { status: 'running', reason: null, startedAt: step.startedAt ?? new Date(this.exec.now()), endedAt: null })
     step.startedAt = started.startedAt
     let out: Outcome
-    try { out = await fn(log) }
+    try { try { out = await fn(log) } finally { this.viewersOverruled.delete(step.id) } }   // "Restart now anyway" was for this try only
     catch (e: any) {
       if (e instanceof Held) {
         // Nothing of the step was done, so it waits its turn again; one that goes on outside the API stays running.

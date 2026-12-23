@@ -430,6 +430,10 @@ export function cephOsdRestartCommand(id: number): string {
 /** Read-only: pools (size, min_size), the CRUSH tree, every PG's OSDs, and per-pool usage. Parsed by parseCephLayout. */
 /** Read-only: what is mounted, on a node or inside a guest (the kernel leaves secrets out). */
 export const MOUNTS_COMMAND = 'cat /proc/mounts'
+/** Read-only: every address a node has now, the ones its saved network config does not show included. */
+export const NODE_ADDRESSES_COMMAND = 'ip -o addr show'
+/** Read-only, inside a guest: whether Plex itself runs there (a container's processes count). The brackets keep it from finding itself. */
+export const PLEX_HERE_SCRIPT = "if grep -qsa 'Plex Media Serve[r]' /proc/[0-9]*/cmdline; then echo HP_PLEX_HERE; else echo HP_PLEX_ELSEWHERE; fi"
 
 export const CEPH_LAYOUT_COMMAND = [
   'echo HP_POOLS; ceph osd pool ls detail -f json 2>/dev/null; echo',

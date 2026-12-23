@@ -15,7 +15,7 @@ import {
   CEPH_LAYOUT_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, CEPH_OSD_DUMP_COMMAND, CEPH_STATE_COMMAND, NODE_FACTS_COMMAND, NODE_REBOOT_COMMAND,
   NODE_SERVICES_COMMAND, cephDaemonOkToStopCommand, cephOsdOkToStopCommand, cephUnitsCommand, gateHaRestartCommand, haMaintenance, haSetState,
   installedVersionsCommand, nodeSimulateCommand, nodeUpgradeCommand, GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT,
-  GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, MOUNTS_COMMAND, guestRebootCommand, guestStartCommand, CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND,
+  GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, MOUNTS_COMMAND, NODE_ADDRESSES_COMMAND, PLEX_HERE_SCRIPT, guestRebootCommand, guestStartCommand, CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND,
 } from '../updates/commands'
 import { QUORUM_VOTES_COMMAND } from '../updates/reboots'
 import { BOOT_ID } from '../updates/runner'
@@ -51,7 +51,7 @@ const withParams = (s: string, sentinel: string, cls: string) => `^${esc(s).spli
 export function allowedCommandPatterns(): string[] {
   const out: string[] = [
     CEPH_PRESENT_COMMAND, NODE_FACTS_COMMAND, nodeSimulateCommand('upgrade'), nodeUpgradeCommand('upgrade'), NODE_SERVICES_COMMAND, QUORUM_VOTES_COMMAND, BOOT_ID,
-    CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, NODE_APT_REFRESH_COMMAND, MOUNTS_COMMAND,
+    CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, NODE_APT_REFRESH_COMMAND, MOUNTS_COMMAND, NODE_ADDRESSES_COMMAND,
     ...(['mon', 'mgr', 'osd', 'mds'] as const).map(d => cephUnitsCommand(d)),
   ].map(exact)
   // Reading how a handoff went (one started while signed in, finished while locked): a file under one folder, by its ids.
@@ -78,7 +78,7 @@ export const GUEST_START_PATTERNS = (['lxc', 'qemu'] as const).map(t => `^${esc(
 export const REBOOT_PATTERNS = [exact(NODE_REBOOT_COMMAND)]
 
 /** The scripts a locked run may put through a guest (read from stdin and compared whole), and the guest command shapes. */
-export const GUEST_SCRIPTS: string[] = [GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, APT_RUNNING_SCRIPT, MOUNTS_COMMAND, 'true']
+export const GUEST_SCRIPTS: string[] = [GUEST_PENDING_SCRIPT, GUEST_REFRESH_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, APT_RUNNING_SCRIPT, MOUNTS_COMMAND, PLEX_HERE_SCRIPT, 'true']
 export const GUEST_EXEC_PATTERNS = ['^pct exec ([0-9]{1,9}) -- bash -s$', '^qm guest exec ([0-9]{1,9}) --timeout [0-9]{1,5} --pass-stdin 1 -- bash$']
 export const GUEST_REBOOT_PATTERNS = [`^${esc(guestRebootCommand('lxc', 987654321)).split('987654321').join('([0-9]{1,9})')}$`, `^${esc(guestRebootCommand('qemu', 987654321)).split('987654321').join('([0-9]{1,9})')}$`]
 

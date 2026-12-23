@@ -183,7 +183,7 @@ database), with the nodes one at a time in policy order and HyperProx's own node
 playback waits while Plex reports streams, asking again every 10 minutes; a Plex that does not answer counts as viewers. When
 the window ends first, that reboot waits for the next window.
 
-*Which machines wait.* HyperProx looks at each check, because HA can move a guest at any time. A restart waits when the machine is:
+*Which machines wait.* HyperProx looks at each check, and once more right before it sets anything or restarts a guest, because HA can move a guest at any time; if the answer changed, it waits again. A restart waits when the machine is:
 
 - the guest Plex runs in, or the node that guest is on now;
 - the guest or node Plex's live-TV tuner address belongs to, or the node under it;
@@ -191,14 +191,15 @@ the window ends first, that reboot waits for the next window.
 - a node whose disks a Ceph pool they use cannot do without (one copy only, or fewer than `min_size` left), or that has the only
   Ceph metadata server that could serve their CephFS. A pool with enough copies elsewhere and a standby metadata server are no reason.
 
-Every other node or guest is restarted without waiting, and its step says so in one line. When HyperProx cannot tell (Plex set up
-by a web proxy's address, a guest that does not report its address, a mount it does not know, Ceph that does not answer), the
+Every other node or guest is restarted without waiting, and its step says so in one line. A file server at an
+address that no node or guest has is outside the cluster (a separate NAS) and is no reason to wait. When HyperProx cannot tell (the Plex
+address is a proxy's or a forwarder's, a node or guest whose addresses could not be read when one of them might be that file server, a mount it does not know, Ceph that does not answer), the
 restart waits, and the page says what could not be read. The same rule holds in update runs and for guest restarts in a rolling reboot.
 
 *Order.* Machines that do not have to wait go first, also before `order: first`; Ceph steps and HyperProx's own machine keep their place.
 
 *Restart now anyway.* In a run a person started, the page shows how many are watching (never who), why the machine matters, and a
-**Restart now anyway** button: a signed-in admin only, confirmed and audited, never an API token. It ends only that machine's wait for viewers;
+**Restart now anyway** button: a signed-in admin only, confirmed and audited, never an API token. It ends only that machine's wait for viewers, for that one try (a Resume waits again);
 backups, quorum, Ceph and HA are still checked. A scheduled run or a reboot window has no such button and keeps waiting.
 
 **When something goes wrong** the run **stops** (it never pauses half-done waiting for a person), leaves the
