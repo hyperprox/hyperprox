@@ -1,0 +1,32 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "include": ["files", "dependencies", "unlisted", "unresolved", "exports", "types", "duplicates"],
+  "ignoreBinaries": ["bash", "rm", "cp"],
+  "ignoreDependencies": ["jscpd", "playwright"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.{mjs,cjs,ts}", "scripts/quality/*.mjs", "scripts/quality/test/*.mjs"],
+      "project": ["scripts/**/*.{mjs,cjs,ts}"]
+    },
+    "apps/api": {
+      "entry": ["src/index.ts", "src/cli/*.ts", "src/demo/main.ts", "src/demo/no-outbound-register.ts", "src/lib/self-update/updater-main.ts", "src/lib/vpn/wireguard/{recipe,config}.ts", "scripts/*.ts", "test/**/*.test.ts", "test/run-scenarios.ts", "test/_print.ts"],
+      "project": ["{src,scripts,test,prisma}/**/*.ts"],
+      "ignoreDependencies": ["pino-pretty", "@bitwarden/cli"]
+    },
+    "apps/frontend": {
+      "entry": ["test/**/*.test.{ts,tsx}", "scripts/*.js", "redirects.js"],
+      "project": ["**/*.{ts,tsx,js,mjs}", "!public/**"],
+      "ignoreDependencies": ["eslint"]
+    },
+    "apps/setup": {
+      "entry": ["setup.js", "test/*.mjs"],
+      "project": ["**/*.{js,mjs}"]
+    },
+    "packages/hardware": {
+      "entry": ["index.js", "dashboard.js", "service-probes.js", "test/*.js"],
+      "project": ["**/*.js"]
+    },
+    "packages/types": { "entry": ["src/index.ts"], "project": ["src/**/*.ts"] }
+  }
+}

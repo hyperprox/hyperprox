@@ -37,6 +37,8 @@ know or do before they install. Newest entry at the top.
 - **Every restart window leaves a line on the Updates page:** what ran, or why nothing did.
 - **HyperProx tries its scheduled access every time you sign in** and says on the Updates page if it would not work.
 ### Improved
+- **Every change to HyperProx is now checked for sloppy code before it can go in:** code nothing uses, copied code, ignored errors and files that grow too long. A change that adds any of these is stopped.
+  - Technical: `pnpm quality` and the `quality` CI job (knip, jscpd, ESLint, file size) against a recorded baseline that may only shrink. `test-ci-fresh-install.sh` and `test-install-config.sh` no longer skip themselves in CI.
 - An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
 ### Before you update
 - Sign in once after installing this. That is when the nodes get the new safety rules and HyperProx copies their identities; until then automatic runs still fail, and say so.
