@@ -195,6 +195,56 @@ export async function sendSkippedInstallAlert(when: string, deps: AlertDeps = {}
   return r.result
 }
 
+/**
+ * Automatic updates (or an automatic restart window) failed. Critical from the first time: nobody was there to see it, and only
+ * critical events reach the channels that work while locked. `reason` is made of names, a step and fixed words
+ * (lib/updates/alert-words.ts): never an address, a command or its output. From the second in a row it says how many and since when.
+ */
+export function scheduledFailedEvent(f: { what: 'updates' | 'restarts'; when: string; reason: string; inRow: number; since: string }): NotifyEventInput {
+  const name = f.what === 'updates' ? 'Automatic updates' : 'Automatic restarts'
+  const again = f.inRow > 1
+  return {
+    type: `vault.${f.what}_failed`, severity: 'critical',
+    title: again ? `${name} have FAILED ${f.inRow} times in a row` : `${name} failed ${f.when}`,
+    lines: [
+      ...(again ? [`Every try since ${f.since} failed, so ${f.what === 'updates' ? 'nothing is being updated' : 'nothing is being restarted'} on its own. It will not fix itself: please look at it today.`] : []),
+      `${again ? `Last reason (${f.when})` : 'Reason'}: ${f.reason.replace(/\.$/, '')}.`,
+    ],
+    link: '/updates', linkLabel: 'Open Updates', where: 'Updates page',
+    subject: { kind: 'updates', name: f.what }, fingerprint: `vault.${f.what}_failed:${f.when}:${f.inRow}`,
+  }
+}
+
+/**
+ * Restarts put off window after window. Critical for the same reason as a failed run: lesser events do not reach the channels
+ * that work while locked. Names and fixed words only.
+ */
+export function restartsPostponedEvent(groups: { names: string[]; reason: string }[], windows: number, backups: boolean): NotifyEventInput {
+  const names = groups.flatMap(g => g.names)
+  return {
+    type: 'vault.restarts_postponed', severity: 'critical',
+    title: `Restart still waiting after ${windows} windows: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}`,
+    lines: [
+      ...groups.map(g => `${g.names.join(', ')}: ${g.reason}.`),
+      ...(backups ? ['The backups and the restart window overlap: move one of them, or make the window longer.'] : []),
+      'Until then updates that need a restart are installed but not in use.',
+    ],
+    link: '/updates', linkLabel: 'Open Updates', where: 'Updates page',
+    subject: { kind: 'updates', name: 'restarts' }, fingerprint: `vault.restarts_postponed:${names.join(',')}:${windows}`,
+  }
+}
+
+/** Straight to the channels that work while locked, like the skipped-install alert. */
+export async function sendScheduledFailedAlert(e: NotifyEventInput, deps: AlertDeps = {}): Promise<'sent' | 'unconfigured' | 'failed'> {
+  const log = deps.log ?? { info: () => undefined, warn: () => undefined }
+  const notify = deps.notify === undefined ? getNotifyService() : deps.notify
+  if (!notify?.lockSeeded()) return 'unconfigured'
+  const r = await notify.deliverLocked(e)
+  for (const f of r.failures) log.warn(`[updates] failed-run alert (${f}) could not be sent`)
+  if (r.result === 'sent') log.info(`[updates] failed-run alert sent (${r.kinds.join(', ')})`)
+  return r.result
+}
+
 export function markerPath(): string {
   return path.join(dataDir(), 'vault-lock-state.json')
 }

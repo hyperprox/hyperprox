@@ -36,7 +36,7 @@ import type { Rules } from '@/lib/update-rules'
 import { nodeWaitText, rebootLikely } from '@/lib/auto-reboots'
 import { scheduleLines } from '@/lib/updates-overview'
 import { planFacts, EMPTY_SELECTION_TEXT, UP_TO_DATE_TEXT, autoInstallLine, confirmSentence, plainRefusal } from '@/lib/updates-simple'
-import { afterRun, applyMachine, autoNextText, checkedText, countsLine, heldShort, idsForMachines, lastAutoText, machinesOf, restartLine, restartList, runBar, runKindOf, runRows, summarize as summarizeMachines, type AutoState, type Machine } from '@/lib/updates-machines'
+import { afterRun, applyMachine, autoNextText, checkedText, countsLine, failingText, heldShort, idsForMachines, lastAutoText, machinesOf, restartLine, restartList, runBar, runKindOf, runRows, summarize as summarizeMachines, type AutoState, type Machine } from '@/lib/updates-machines'
 import { skipReason } from '@/lib/skip-reasons'
 import { windowText } from '@/lib/auto-reboots'
 
@@ -630,7 +630,8 @@ export default function UpdatesPage() {
   const sub = [inv ? checkedText(inv) : '', checkingText || (bgRead ? 'reading…' : '')].filter(Boolean).join(' · ')
   const headline = phase ?? (inv ? (summary.total ? countsLine(summary) : 'No machines read yet') : 'Reading the machines…')
   const autoText = autoNextText(auto, remote)
-  const lastAuto = !remote ? lastAutoText(auto?.last) : null
+  const failing = remote ? null : failingText(auto)
+  const lastAuto = remote ? null : failing ? { text: failing, tone: 'warn' as const } : lastAutoText(auto?.last)
   const buttonLabel = phase ?? (active?.status === 'running' ? (runKindOf(active) === 'restart' ? 'Restarting…' : 'Updating…') : check?.running ? 'Checking…' : 'Update now')
   const manualWait = !!check?.manualAfter && Date.parse(check.manualAfter) > Date.now()
   const canCheck = !busy && !check?.running && !check?.blocked && !manualWait && !jobActive

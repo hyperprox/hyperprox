@@ -38,6 +38,14 @@ export function whenText(iso: string | null | undefined, tz: string): string {
   catch { return d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' }
 }
 
+/** The last windows in which no restart ran, and why, newest first: a window never passes without a word. */
+export function quietWindows(s: UpdatesRebootStatus, max = 5): { key: string; text: string; bad: boolean }[] {
+  return (s.windows ?? []).filter(w => w.outcome !== 'started').slice(0, max).map(w => ({
+    key: w.start, bad: w.outcome === 'failed',
+    text: `${whenText(w.start, s.settings.timezone)}: ${w.outcome === 'skipped' ? 'skipped, ' : w.outcome === 'failed' ? 'no restart ran, ' : ''}${w.reason ?? 'no reason recorded'}.`,
+  }))
+}
+
 /** One plain sentence for the top of the card. */
 export function summaryText(s: UpdatesRebootStatus): string {
   if (!s.available) return s.unavailable ?? 'Automatic reboots are not available here.'

@@ -269,6 +269,13 @@ async function readGuest(exec: UpdatesExecutor, policy: Policy, g: GuestListing,
     haManaged: haSids.has(`${g.type === 'lxc' ? 'ct' : 'vm'}:${g.vmid}`),
     snapshotCapable: false, docker: pol.docker,
   }
+  const gated = !!exec.gated?.()
+  const carryOver = () => {
+    const p = reuse?.prev
+    if (p?.compose) out.compose = p.compose
+    if (p?.dockerImages) out.dockerImages = p.dockerImages
+    if (p?.apps) out.apps = p.apps
+  }
   if (pol.neverStart) out.neverStart = true
   if (pol.note) out.policyNote = pol.note
   if (pol.excluded) { out.unmanagedReason = 'excluded'; return out }
@@ -310,7 +317,7 @@ async function readGuest(exec: UpdatesExecutor, policy: Policy, g: GuestListing,
     if (r.code !== 0 && g.type === 'qemu') { out.unmanagedReason = 'no-agent'; out.error = r.output.slice(0, 300); return out }
     const parsed = parseGuestPending(r.output)
     // No apt, but an app a provider manages may still be there.
-    if (parsed.noApt) { out.unmanagedReason = 'no-apt'; await readApps(apps, exec, policy, g, out); return out }
+    if (parsed.noApt) { out.unmanagedReason = 'no-apt'; if (gated) carryOver(); else await readApps(apps, exec, policy, g, out); return out }
     out.pending = parsed.pending
     if (parsed.keptBack.length) out.keptBack = parsed.keptBack
     if (parsed.phased.length) out.phased = parsed.phased.filter(p => parsed.keptBack.includes(p))
@@ -321,12 +328,10 @@ async function readGuest(exec: UpdatesExecutor, policy: Policy, g: GuestListing,
     return out
   }
 
-  if (carryExtras && reuse?.prev) {
-    // Lists were refreshed and the packages read again: what Docker and the apps said a moment ago still stands.
-    const p = reuse.prev
-    if (p.compose) out.compose = p.compose
-    if (p.dockerImages) out.dockerImages = p.dockerImages
-    if (p.apps) out.apps = p.apps
+  // Lists were refreshed and the packages read again: what Docker and the apps said a moment ago still stands. And a locked
+  // run cannot ask (the nodes' gate runs none of those scripts): what was read last stays.
+  if (gated || (carryExtras && reuse?.prev)) {
+    carryOver()
     return out
   }
   if (discover) { if (composeWanted(policy, g.vmid, discover)) await readCompose(exec, policy, g, out) }
@@ -351,6 +356,7 @@ function unansweredNode(policy: Policy, node: { name: string; online: boolean },
     holdsOk: pol.requireHolds.length ? false : null,
     pinOk: pol.requirePin ? false : null,
     isSelf: node.name === selfNode, error,
+    ...(node.online ? { factsUnknown: true } : {}),
   }
 }
 

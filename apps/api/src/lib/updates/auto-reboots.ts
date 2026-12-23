@@ -12,17 +12,18 @@
 // =============================================================================
 
 import { canRunWhileLocked, openBundle, runAsScheduler, type SchedulerBundle } from '../scheduler-credential'
-import type { UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus, UpdatesRestartPlan } from './types'
+import type { UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus, UpdatesRebootWindowRow, UpdatesRestartPlan } from './types'
 import { restartPlan, withoutCovered } from './restart-plan'
 import type { ClusterUpdates } from './service'
 import { HOME_ID } from '../clusters/registry'
 import { orderNodes } from './planner'
-import { jobView, type StepRecord } from './store'
+import { jobView, type JobRecord, type StepRecord } from './store'
 import { JobStateError } from './runner'
 import {
-  mergeRebootSettings, rebootTargets, settingsOf, windowKey, windowState, type RebootStateStore, type RebootTargets,
+  mergeRebootSettings, rebootTargets, settingsOf, unreadNodes, windowKey, windowState, type RebootStateStore, type RebootTargets,
 } from './reboots'
 import { selfVmidOf } from './inventory'
+import { parseStreak, type FailStreak } from './auto-install'
 import { deployRunning, isUpdatingItself } from '../maintenance'
 import type { UpdatesInventory } from './types'
 import type { Policy } from './policy'
@@ -42,7 +43,19 @@ export interface AutoRebootsDeps {
   hostname?:  string
   /** How long a run may wait for HyperProx to be unlocked after its restart before it is stopped. Default 60 min. */
   strandedMs?: number
+  /** A window ended, or gave up, with something wrong (not merely nothing to do): tell the owner. */
+  onWindowFailed?: (row: UpdatesRebootWindowRow) => void
+  /** Machines that still wait after every third window in a row that put their restart off. */
+  onPostponed?: (machines: Postponed[]) => void
 }
+
+export interface Postponed { target: string; count: number; reason: string }
+const POSTPONED_TELL = 3
+
+/** Windows kept for the page. */
+const WINDOWS_KEPT = 14
+/** After a read that failed, the machines are asked again this much later, for as long as the window is open. */
+const READ_RETRY_MS = 10 * 60_000
 
 export type TickResult = 'off' | 'outside' | 'done' | 'locked' | 'busy' | 'nothing' | 'started' | 'continued' | 'stopped' | 'error'
 
@@ -51,6 +64,7 @@ const REMOTE_WHY = 'HyperProx does not reboot the nodes of a remote cluster on i
 export class AutoReboots {
   private timer: ReturnType<typeof setInterval> | null = null
   private ticking = false
+  private readAgainAt = 0
 
   constructor(private deps: AutoRebootsDeps) {}
 
@@ -63,6 +77,30 @@ export class AutoReboots {
   }
 
   stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null }
+
+  /** Windows that failed one after the other (home). */
+  failing(): FailStreak | null { return parseStreak(this.deps.state.get(HOME_ID).failing) }
+  setFailing(v: FailStreak | null): void { this.deps.state.set(HOME_ID, { ...this.deps.state.get(HOME_ID), failing: v }) }
+
+  /**
+   * A window is over and these still wait for their restart. Counted per machine; one that is not among them was restarted, or no
+   * longer needs it, and starts again at nothing.
+   */
+  notePostponed(waiting: { target: string; reason: string }[]): void {
+    const st = this.deps.state.get(HOME_ID), was = st.postponed ?? {}
+    const now = Object.fromEntries(waiting.map(w => [w.target, { count: (was[w.target]?.count ?? 0) + 1, reason: w.reason.slice(0, 300) }]))
+    this.deps.state.set(HOME_ID, { ...st, postponed: now })
+    const tell = Object.entries(now).filter(([, v]) => v.count % POSTPONED_TELL === 0).map(([target, v]) => ({ target, ...v }))
+    if (tell.length) this.deps.onPostponed?.(tell)
+  }
+
+  /** The machines a window that never began would have restarted, from what was last read. */
+  private stillWaiting(reason: string): { target: string; reason: string }[] {
+    const svc = this.deps.service(HOME_ID), inv = svc.cached(), st = this.deps.state.get(HOME_ID)
+    if (!inv) return []
+    const t = this.targetsFor(inv, svc.loadPolicy().policy, settingsOf(st), st.queued)
+    return [...t.nodes, ...t.guests.map(String)].map(target => ({ target, reason }))
+  }
 
   settings(clusterId: string): UpdatesRebootSettings { return settingsOf(this.deps.state.get(clusterId)) }
 
@@ -127,35 +165,79 @@ export class AutoReboots {
     }
     const st = this.deps.state.get(HOME_ID)
     const s = settingsOf(st)
-    if (!s.nodes && !s.guests && !st.queued) return 'off'
     const now = this.now()
     const w = windowState(now, s.window, s.timezone)
-    if (!w.current) return 'outside'
-    const key = windowKey(w.current.start, s.timezone, HOME_ID)
+    const key = w.current ? windowKey(w.current.start, s.timezone, HOME_ID) : null
+    this.closeWaiting(now, key)
+    if (!s.nodes && !s.guests && !st.queued) return 'off'
+    if (!w.current || !key) return 'outside'
     if (st.lastWindow === key) return 'done'
-    if (!unlocked) return 'locked'
-    if (this.deps.busy?.()) return 'busy'
-    if (isUpdatingItself() || deployRunning()) return 'busy'   // the window is looked at again when the deploy is over
-    if (await svc.store.activeJob()) return 'busy'
+    const cur = w.current
+    // It cannot begin now. Looked at again while the window is open; if it never can, the window is written down with this reason.
+    const wait = <R extends TickResult>(result: R, reason: string, failed = false): R => { this.noteWaiting(key, cur, reason, failed); return result }
+    if (!unlocked) return wait('locked', 'HyperProx was locked, and scheduled maintenance while locked is turned off or not set up yet', true)
+    if (this.deps.busy?.()) return wait('busy', 'the updates check was reading the machines')
+    if (isUpdatingItself() || deployRunning()) return wait('busy', 'HyperProx itself was being updated')   // the window is looked at again when the deploy is over
+    const active = await svc.store.activeJob()
+    if (active) return wait('busy', ...busyWords(active))
+    if (now < this.readAgainAt && this.deps.state.get(HOME_ID).waiting?.key === key) return 'error'
     const load = svc.loadPolicy()
-    let targets
+    let targets: RebootTargets
     try {
       const inv = await svc.inventory(true)
       targets = this.targetsFor(inv, load.policy, s, st.queued)
+      // A node that could not be asked is not a node that needs nothing.
+      const unread = s.nodes || (st.queued && st.queued.only?.nodes.length !== 0) ? unreadNodes(inv, load.policy).filter(x => !targets.nodes.includes(x.target) && !targets.skipped.some(y => y.target === x.target)) : []
+      if (unread.length && !targets.nodes.length && !targets.guests.length) throw new Error(unread.map(x => `${x.target}: ${x.reason}`).join('; '))
+      targets.skipped.push(...unread)
     } catch (e: any) {
+      this.readAgainAt = now + READ_RETRY_MS
       this.deps.log?.(`[updates] automatic reboots: could not read what needs a reboot: ${e?.message ?? e}`, 'warn')
-      return 'error'
+      return wait('error', `what needs a restart could not be read: ${e?.message ?? e}`, true)
     }
     // One run per window, and a queued request is used up by the window that looked at it.
-    this.deps.state.set(HOME_ID, { ...st, lastWindow: key, queued: null })
-    if (!targets.nodes.length && !targets.guests.length) return 'nothing'
+    this.deps.state.set(HOME_ID, { ...this.deps.state.get(HOME_ID), lastWindow: key, queued: null, waiting: null })
+    const row = { start: new Date(cur.start).toISOString(), end: new Date(cur.end).toISOString() }
+    if (!targets.nodes.length && !targets.guests.length) {
+      this.recordWindow({ ...row, outcome: 'nothing', reason: targets.skipped.length ? `nothing was restarted: ${targets.skipped.map(x => `${x.target} (${x.reason})`).join('; ')}` : 'nothing needed a restart' })
+      return 'nothing'
+    }
     try {
-      await svc.runner.startRebootRun({ kind: 'window', windowEnd: w.current.end, quiet: s.quiet, nodes: targets.nodes, guests: targets.guests, skipped: targets.skipped })
+      const job = await svc.runner.startRebootRun({ kind: 'window', windowEnd: cur.end, quiet: s.quiet, nodes: targets.nodes, guests: targets.guests, skipped: targets.skipped })
+      this.recordWindow({ ...row, outcome: 'started', reason: null, jobId: job.id })
       return 'started'
     } catch (e: any) {
       this.deps.log?.(`[updates] automatic reboots did not start: ${e?.message ?? e}`, 'error')
+      this.recordWindow({ ...row, outcome: 'failed', reason: `the restarts did not start: ${e?.message ?? e}` })
       return 'error'
     }
+  }
+
+  /** Remember why an open window has not begun, on disk: a restart of HyperProx does not forget it. A fault is not replaced by a mere delay. */
+  private noteWaiting(key: string, w: { start: number; end: number }, reason: string, failed: boolean): void {
+    const st = this.deps.state.get(HOME_ID)
+    const old = st.waiting?.key === key ? st.waiting : null
+    if (old && (old.reason === reason || (old.failed && !failed))) return
+    this.deps.state.set(HOME_ID, { ...st, waiting: { key, start: new Date(w.start).toISOString(), end: new Date(w.end).toISOString(), reason: reason.slice(0, 600), failed } })
+  }
+
+  /** The window a reason was kept for is over: it never began, so that is what is written down. */
+  private closeWaiting(now: number, key: string | null): void {
+    const st = this.deps.state.get(HOME_ID)
+    const x = st.waiting
+    if (!x || (x.key === key && now < Date.parse(x.end))) return
+    this.deps.state.set(HOME_ID, { ...st, waiting: null })
+    if (st.lastWindow !== x.key) this.recordWindow({ start: x.start, end: x.end, outcome: x.failed ? 'failed' : 'skipped', reason: x.reason })
+  }
+
+  private recordWindow(row: UpdatesRebootWindowRow): void {
+    const st = this.deps.state.get(HOME_ID)
+    this.deps.state.set(HOME_ID, { ...st, windows: [row, ...(st.windows ?? []).filter(x => x.start !== row.start)].slice(0, WINDOWS_KEPT) })
+    if (row.outcome !== 'started') this.deps.log?.(`[updates] reboot window ${row.start}: ${row.outcome}: ${row.reason}`, row.outcome === 'failed' ? 'error' : undefined)
+    if (row.outcome === 'nothing' || row.outcome === 'skipped') {
+      try { this.notePostponed(row.outcome === 'skipped' ? this.stillWaiting(row.reason ?? '') : []) } catch (e: any) { this.deps.log?.(`[updates] could not count the waiting restarts: ${e?.message ?? e}`, 'warn') }
+    }
+    if (row.outcome === 'failed') { try { this.deps.onWindowFailed?.(row) } catch (e: any) { this.deps.log?.(`[updates] could not raise the failed-window alert: ${e?.message ?? e}`, 'warn') } }
   }
 
   /** "Reboot now (rolling)": the same engine, now, waiting for viewers at most the window's length. */
@@ -248,8 +330,16 @@ export class AutoReboots {
       active: active ? jobView(active, await svc.store.getSteps(active.id)) : null,
       leftOn,
       history,
+      windows: st.windows ?? [],
     }
   }
+}
+
+/** Why an active job kept the window waiting; one that waits for a person is a fault, one that is running is not. */
+function busyWords(j: JobRecord): [string, boolean] {
+  if (j.status === 'paused' && !j.plan?.hold) return [`an earlier update run is paused and waits for you to press Resume or Cancel${j.pauseReason ? ` (${j.pauseReason})` : ''}`, true]
+  if (j.status === 'awaiting-confirm') return ['an update plan was waiting for somebody to confirm it', true]
+  return ['another update run was still going', false]
 }
 
 function whyNode(inv: NonNullable<ReturnType<ClusterUpdates['cached']>>, node: string): string {

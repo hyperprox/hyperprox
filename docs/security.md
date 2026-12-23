@@ -175,7 +175,13 @@ Three more keys are there only for a while, and then removed:
 
 Scheduled updates and Automatic reboots must run when nobody is signed in, and the vault is locked then, so they carry a
 credential that is not the vault: a Proxmox token (user `hyperprox-scheduler@pve`, role `HyperProxScheduler`), an SSH key made
-for it, and optionally a copy of the Plex address and token.
+for it, a copy of the nodes' confirmed SSH host key fingerprints (public; the pins themselves are in the vault, and a node
+whose key has no copy, or another key, is never sent anything), and optionally a copy of the Plex address and token.
+
+**The key's format.** The private key is kept in OpenSSH's own format, the only one the SSH library reads for ed25519. One
+sealed by an earlier version (PKCS8) is rewritten when it is read: the same key pair, nothing to set up again. At every
+admin unlock HyperProx refreshes the gates and the host key copy, then tries the credential on every online node with commands
+that change nothing. If that fails, the Updates page and the log say so that day.
 
 **The Proxmox token** is read-only: `Sys.Audit`, `VM.Audit` and `Datastore.Audit` at `/`, and nothing else. It cannot modify a
 node (so `apt update` goes through the node gate below, not the API), cannot snapshot, roll back, power or create anything,
@@ -196,10 +202,12 @@ installed. Whatever is asked, the node runs only the gate, which runs a command 
 those scheduled maintenance sends, and only if the node's own policy file allows it. That file, `/etc/hyperprox/maint-policy`
 (root-owned, written by HyperProx at an admin unlock, never over the key), holds this node's upgrade mode and reboot mode from
 `updates.yaml`, every guest the app leaves alone (the policy's `exclude` list, guests tagged `hyperprox-ignore`, the
-"never look inside" list), the excluded subnets, and the guests set to `reboot: never`. **A missing or unreadable policy file
+"never look inside" list), the excluded subnets, and the guests set to `reboot: never` (the default counts), to restart when they ask, or never to be started. A file from an earlier
+version, without the last two lists, allows no guest restart or start until the next unlock. **A missing or unreadable policy file
 refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 
-- Reads and checks on a node: facts, simulate, services, quorum, boot-id, Ceph state and OK-to-stop; `apt-get update`;
+- Reads and checks on a node: facts, simulate, services, quorum, boot-id, whether Ceph is there, Ceph state and OK-to-stop, the
+  result file of HyperProx's own update script; `apt-get update`;
   `apt-get upgrade` with the held-package and Ceph start guards; the installed-versions check; the Ceph `noout` flag; leaving
   HA maintenance (any node); `systemctl` nothing else.
 - `apt-get dist-upgrade` (same guards) only if this node's file says `dist-upgrade`. `full-upgrade` is never allowed.
@@ -207,20 +215,28 @@ refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 - `systemctl reboot` only if this node's file says `reboot: auto`, something asks for it (`/var/run/reboot-required`, or the
   running kernel is not the newest installed), this node was not rebooted by the gate in the last 6 hours (a state file the
   gate writes on the node itself, never in the cluster filesystem), the cluster is quorate, every node is online (total votes
-  equal expected votes), no node has been up for less than 30 minutes (so two nodes are never rebooted in a row), and no other
-  node is in HA maintenance.
-- `ha-manager set <guest> --state started`, `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash` and `pct reboot <id>` /
-  `qm reboot <id>`: the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
+  equal expected votes), no node has been up for less than 30 minutes (so two nodes are never rebooted in a row: a locked run
+  waits that long between two), and no other node is in HA maintenance.
+- Restarting a guest, only one whose policy lets HyperProx restart it, listed by id in the node's file (one created since the last
+  unlock is not): `pct reboot <id>` / `qm reboot <id>`, or for an HA guest one request the gate does whole. It asks HA for stopped,
+  waits, and always ends by asking for started, also when the connection closes; one cut off by a power loss is finished by the
+  next command that arrives, whatever state HA is in, until the guest runs. At most three restarts of one guest in an hour. Stopping a guest alone is never allowed, and `--state started` only to finish such a restart.
+- `pct start <id>` / `qm start <id>`: only a guest the gate itself saw running when it restarted this node, within two hours and
+  once, and never one the policy says never to start. A stopped guest (a clone with a live guest's address, say) is never started.
+- `pct exec <id> -- bash -s` / `qm guest exec <id> ... -- bash`.
+- For all of these the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
   carries `hyperprox-ignore` or a static address on an excluded subnet, and a guest whose config it cannot read. Scripts must be
   one of HyperProx's own fixed guest scripts on stdin (the pending-updates check, `apt-get update`, `apt-get upgrade`, the
-  reboot-required check, the compose project list), compared whole. A reboot also refuses `reboot: never`.
+  reboot-required check, the compose project list, whether apt is running), compared whole. A reboot also refuses `reboot: never`.
 
-Anything else is refused (exit 126) and logged to the node's syslog as `hyperprox-maint-gate`. The gate reads no environment
+Anything else is refused (exit 126, with the reason) and logged to the node's syslog as `hyperprox-maint-gate`. The gate reads no environment
 settings; its allow-list (`maint-gate.json`) is built from the same code the update runner uses and must be root-owned.
 
 **What it cannot do.** Open a shell, run any other command, `full-upgrade`, install or remove packages, change holds or the
-kernel pin, run any other script in a guest or enter an excluded one, forward ports, or connect from any other address. Docker
-and compose image updates in guests are not covered while locked. At unlock HyperProx also puts every running guest whose address is on an excluded subnet (read from the guest agent or the
+kernel pin, run any other script in a guest or enter an excluded one, forward ports, or connect from any other address. A locked
+run leaves out what the gate would refuse and says so in its report: Docker, compose and app updates, health checks, Ceph packages
+(and the upgrade of a node that has some waiting), old kernel removal, starting a stopped guest for its update, and HyperProx's own
+machine and node. They wait for a run started while signed in. At unlock HyperProx also puts every running guest whose address is on an excluded subnet (read from the guest agent or the
 container's interfaces, static or DHCP) into the policy's guest list; the gate's own static-address check is a second layer. A
 stopped guest, or one with no guest agent, is only caught by the lists, the tag and a static address.
 

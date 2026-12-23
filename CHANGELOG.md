@@ -21,6 +21,26 @@ Write it by hand. Never paste commit messages. Keep "Before you update" for thin
 know or do before they install. Newest entry at the top.
 -->
 
+## Unreleased — Automatic updates and restarts work while HyperProx is locked
+### Fixed
+- **Automatic updates failed every time HyperProx was locked, and now they run.** The key they log in with was saved in a format the SSH library cannot read. An existing key is converted by itself; you do not have to set anything up again.
+  - Technical: ed25519 keys are written in OpenSSH format; a sealed PKCS8 key is rewritten when read, and `bundleProblem` asks ssh2's `parseKey`.
+- **More that stopped the same runs further on is fixed:** the check of each machine's identity, the question whether Ceph is there, putting a node in maintenance, restarting guests that are in HA, and starting guests again after their node's restart.
+  - Technical: host key fingerprints are sealed with the credential at an unlock; the node gate gains the Ceph check, an HA restart it does whole, starting the guests it saw running before the node's restart, and the handoff result.
+- **Automatic restarts never ran while HyperProx was locked, and nothing said so.** Nodes it could not reach were taken for nodes that need no restart. Now it tries again while the window is open, and tells you if it never could.
+- **No machine is restarted while a backup runs,** in any kind of run. It waits for the backup, and looks again right before the restart.
+- **A guest is never left switched off by its own restart,** and a guest that was already stopped is never started by an automatic run.
+- **Several nodes can restart in one window while HyperProx is locked.** It waits 30 minutes between two, as the safety check on the nodes asks; before, the second one was refused and stopped the run.
+### New
+- **You are told when an automatic update or restart fails,** the first time, also while HyperProx is locked, and more strongly when it fails again.
+- **You are told when a restart keeps being put off,** after three windows in a row, with the machine and the reason.
+- **Every restart window leaves a line on the Updates page:** what ran, or why nothing did.
+- **HyperProx tries its scheduled access every time you sign in** and says on the Updates page if it would not work.
+### Improved
+- An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
+### Before you update
+- Sign in once after installing this. That is when the nodes get the new safety rules and HyperProx copies their identities; until then automatic runs still fail, and say so.
+
 ## 2026-12-22 — HyperProx 0.12.1-beta
 ### Improved
 - **HyperProx 0.12.1-beta: update runs finish on their own.** The entries below are in this release.

@@ -470,10 +470,20 @@ export const CEPH_NOOUT_UNSET = 'ceph osd unset noout'
 export const haMaintenance = (node: string, on: boolean) =>
   `ha-manager crm-command node-maintenance ${on ? 'enable' : 'disable'} ${shq(node)}`
 export const NODE_REBOOT_COMMAND = 'systemctl reboot'
+/** Whether this cluster has Ceph: /etc/pve is the cluster filesystem, so any node answers for all of them. */
+export const CEPH_PRESENT_COMMAND = '[ -e /etc/pve/ceph.conf ] && echo HP_CEPH_YES || echo HP_CEPH_NO'
+/** Start a guest that is not in HA. */
+export function guestStartCommand(type: 'lxc' | 'qemu', vmid: number): string { return `${type === 'qemu' ? 'qm' : 'pct'} start ${vmid}` }
 
 export function haSetState(sid: string, state: 'started' | 'stopped'): string {
   return `ha-manager set ${shq(sid)} --state ${state}`
 }
+
+/**
+ * A whole HA restart as one request to the nodes' gate (lib/scheduler-credential/gate.ts), for a run on the scheduler's key: the
+ * gate stops the guest and always asks for started again, whatever happens to HyperProx meanwhile. Not a shell command.
+ */
+export function gateHaRestartCommand(sid: string): string { return `hp-ha-restart ${sid}` }
 
 export function guestRebootCommand(type: 'lxc' | 'qemu', vmid: number): string {
   return `${type === 'qemu' ? 'qm' : 'pct'} reboot ${vmid}`

@@ -10,7 +10,7 @@ import type { UpdatesRebootStatus } from '@hyperprox/types'
 import { FlowPipeline, styles } from '@/components/visual/kit'
 import { Badge, Btn, Chevron, ConfirmDialog, Empty, Notice, Panel, TH, THEAD_STYLE, fmtTime } from './ui'
 import { autoRebootRulesText, rollingRebootText, type Rules } from '@/lib/update-rules'
-import { awayText, rollingStages, summaryText, whenText } from '@/lib/auto-reboots'
+import { awayText, quietWindows, rollingStages, summaryText, whenText } from '@/lib/auto-reboots'
 
 const STATUS_TONE: Record<string, 'good' | 'warn' | 'crit' | 'muted' | 'accent'> = {
   done: 'good', failed: 'crit', cancelled: 'muted', running: 'accent', paused: 'warn', planned: 'muted', 'awaiting-confirm': 'warn',
@@ -124,6 +124,15 @@ export function RebootsCard({ rules, status, error, busy, jobActive, tag, onRebo
           <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>Never rebooted automatically (policy <span className="font-mono">auto_reboot: false</span>): {status.never.join(', ')}.</p>
         )}
       </div>
+
+      {quietWindows(status).length > 0 && (
+        <div className="mt-4">
+          <p className="mb-1 text-xs font-mono" style={{ color: 'var(--text-muted)' }}>WINDOWS WITHOUT A RESTART</p>
+          <ul className="space-y-0.5 text-xs" aria-label="Windows without a restart">
+            {quietWindows(status).map(w => <li key={w.key} style={{ color: w.bad ? 'var(--warn)' : 'var(--text-soft)' }}>{w.text}</li>)}
+          </ul>
+        </div>
+      )}
 
       <div className="mt-4">
         <p className="mb-1 text-xs font-mono" style={{ color: 'var(--text-muted)' }}>LAST {Math.min(10, status.history.length) || ''} RUNS</p>

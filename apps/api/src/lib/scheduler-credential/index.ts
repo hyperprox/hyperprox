@@ -6,6 +6,7 @@
 //  carry a credential of their own:
 //    - a Proxmox API token whose user holds one custom role with the least these jobs need (SCHEDULER_PRIVS);
 //    - a dedicated SSH key, authorised on the nodes for these jobs only (never the node logins in the vault);
+//    - a copy of the nodes' confirmed SSH host keys (fingerprints, public): the pins are in the vault too;
 //    - optionally a copy of the Plex address and token, so "no viewers" can still be read.
 //  It is sealed on the host (AES-256-GCM, key in a root-only file outside the data folder, bound to this
 //  machine's id). It is never stored with, or derived from, the vault's master key, and nothing here can read
@@ -13,12 +14,13 @@
 // =============================================================================
 
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createCipheriv, createDecipheriv, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
+import { createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { dataDir } from '../vault/config'
 import { ProxmoxClient } from '../proxmox-client'
 import type { TerminalCredential } from '../ssh-broker'
+import { opensshPrivateKey, sshKeyProblem, toOpensshPrivateKey } from './openssh-key'
 
 export const SCHEDULER_ROLE = 'HyperProxScheduler'
 export const SCHEDULER_USER = 'hyperprox-scheduler@pve'
@@ -42,6 +44,12 @@ export interface SchedulerBundle {
   createdAt: string
   proxmox: { host: string; port: number; tokenId: string; secret: string }
   ssh: { username: string; port: number; privateKey: string; publicKey: string }
+  /**
+   * The nodes' SSH host key fingerprints an admin confirmed or HyperProx verified, by `address:port`, copied at an unlock.
+   * The pins themselves are in the vault; without this copy a locked run would refuse every node. Absent: sealed by an
+   * earlier version, filled in at the next unlock.
+   */
+  hostKeys?: Record<string, string>
   plex?: { url: string; token: string }
 }
 
@@ -67,15 +75,15 @@ function hostKey(create: boolean): Buffer | null {
 
 /**
  * Why a bundle must not be used or sealed: an empty or unreadable SSH key (or token secret) only fails later, in the middle of a
- * scheduled run, as "Cannot parse privateKey". Null when it is sound.
+ * scheduled run, as "Cannot parse privateKey". The key is judged by ssh2, the library that logs in with it: node's own crypto reads
+ * formats ssh2 refuses. Null when it is sound.
  */
 export function bundleProblem(b: SchedulerBundle | null | undefined): string | null {
   if (!b) return 'there is no bundle'
   if (!b.proxmox?.secret?.trim()) return 'the Proxmox token secret is empty'
   if (!/^ssh-ed25519 \S+/.test(b.ssh?.publicKey ?? '')) return 'the SSH public key is empty or not an ed25519 key'
   if (!b.ssh?.privateKey?.trim()) return 'the SSH private key is empty'
-  try { createPrivateKey(b.ssh.privateKey) } catch { return 'the SSH private key cannot be parsed' }
-  return null
+  return sshKeyProblem(b.ssh.privateKey, b.ssh.publicKey)
 }
 
 export function sealBundle(b: SchedulerBundle): void {
@@ -102,6 +110,8 @@ export function openBundle(): SchedulerBundle | null {
     d.setAAD(machineId())
     d.setAuthTag(Buffer.from(j.tag, 'base64'))
     const b = JSON.parse(Buffer.concat([d.update(Buffer.from(j.ct, 'base64')), d.final()]).toString('utf8'))
+    // Sealed by an earlier version: the key is in a format ssh2 cannot read. The same key, rewritten.
+    if (typeof b?.ssh?.privateKey === 'string') b.ssh.privateKey = toOpensshPrivateKey(b.ssh.privateKey)
     return b?.v === 1 && !bundleProblem(b) ? b as SchedulerBundle : null
   } catch { return null }
 }
@@ -111,7 +121,9 @@ export function forgetSealKey(): void { try { fs.unlinkSync(path.join(sealDir(),
 
 // ---- the setting: "Scheduled maintenance runs while HyperProx is locked" (default on) ------------
 
-const readSetting = (): { runsWhileLocked?: boolean; revokePending?: boolean } => { try { return JSON.parse(fs.readFileSync(settingPath(), 'utf8')) } catch { return {} } }
+/** The last time the credential was tried on every node for real (at an unlock): `problem` null when it worked. */
+export interface SchedulerProof { at: string; problem: string | null }
+const readSetting = (): { runsWhileLocked?: boolean; revokePending?: boolean; proof?: SchedulerProof } => { try { return JSON.parse(fs.readFileSync(settingPath(), 'utf8')) } catch { return {} } }
 export function runsWhileLockedSetting(): boolean { return readSetting().runsWhileLocked !== false }
 /** Turned off: the credential is to be removed everywhere; `revokePending` stays set until that has fully happened. */
 export function setRunsWhileLocked(on: boolean): void {
@@ -120,6 +132,9 @@ export function setRunsWhileLocked(on: boolean): void {
 export function revokePending(): boolean { return readSetting().revokePending === true }
 export function setRevokePending(v: boolean): void { fs.writeFileSync(settingPath(), JSON.stringify({ ...readSetting(), revokePending: v }), { mode: 0o600 }) }
 
+export function saveProof(problem: string | null): void { fs.writeFileSync(settingPath(), JSON.stringify({ ...readSetting(), proof: { at: new Date().toISOString(), problem } }), { mode: 0o600 }) }
+export function lastProof(): SchedulerProof | null { return readSetting().proof ?? null }
+
 /** Whether a scheduled job that fires now, locked, can run: the setting is on and a bundle opens. */
 export function canRunWhileLocked(): boolean { return runsWhileLockedSetting() && openBundle() !== null }
 
@@ -127,7 +142,7 @@ export interface SchedulerStatus { runsWhileLocked: boolean; ready: boolean; tex
 export function schedulerStatus(): SchedulerStatus {
   const on = runsWhileLockedSetting(), ready = openBundle() !== null
   const text = !on ? 'Runs while locked: off. A scheduled run that falls while HyperProx is locked is skipped and alerted.'
-    : ready ? 'Runs while locked: on' : 'Runs while locked: on, set up the next time an admin unlocks HyperProx'
+    : ready ? (lastProof()?.problem ? `Runs while locked: on, but it did not work when it was last tried: ${lastProof()!.problem}` : 'Runs while locked: on') : 'Runs while locked: on, set up the next time an admin unlocks HyperProx'
   return { runsWhileLocked: on, ready, text }
 }
 
@@ -156,6 +171,15 @@ export function schedulerNodeCredential(): TerminalCredential | null {
   return b ? { username: b.ssh.username, port: b.ssh.port, privateKey: b.ssh.privateKey } : null
 }
 
+/**
+ * The sealed host key fingerprint for `host:port` in the scheduler context, null when it has none (the login is then never
+ * sent), undefined outside the context.
+ */
+export function schedulerHostKey(host: string, port: number): string | null | undefined {
+  const b = als.getStore()
+  return b ? b.hostKeys?.[`${host}:${port}`] ?? null : undefined
+}
+
 /** Active Plex streams from the sealed copy, or undefined outside the context / without a copy. */
 export async function schedulerPlexStreams(): Promise<number | null | undefined> {
   const b = als.getStore()
@@ -176,9 +200,10 @@ export function opensshPublicKey(pub: KeyObject, comment = 'hyperprox-scheduler'
   return `ssh-ed25519 ${Buffer.concat([s(Buffer.from('ssh-ed25519')), s(raw)]).toString('base64')} ${comment}`
 }
 
+/** A new key pair: the private half in OpenSSH's format, the only one ssh2 reads for ed25519 (openssh-key.ts). */
 export function newSshKey(): { privateKey: string; publicKey: string } {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-  return { privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, publicKey: opensshPublicKey(publicKey) }
+  return { privateKey: opensshPrivateKey(privateKey), publicKey: opensshPublicKey(publicKey) }
 }
 
 export interface ProvisionDeps {
@@ -188,6 +213,8 @@ export interface ProvisionDeps {
   port: number
   /** The node logins are the signed-in admin's: used once, to authorise the scheduler's key. */
   authorizeKey?: (publicKey: string) => Promise<void>
+  /** The nodes' confirmed host keys, read after the key is authorised on them. */
+  hostKeys?: () => Promise<Record<string, string>>
   plex?: () => Promise<{ url: string; token: string } | undefined>
   log?: (m: string) => void
 }
@@ -216,11 +243,13 @@ export async function provisionSchedulerCredential(d: ProvisionDeps): Promise<Sc
   await pve.fetchStrict('/access/acl', 'PUT', form({ path: '/', roles: SCHEDULER_ROLE, users: SCHEDULER_USER, tokens: tokenFull, propagate: 1 }))
   const key = newSshKey()
   if (d.authorizeKey) await d.authorizeKey(key.publicKey)
+  const hostKeys = await d.hostKeys?.()
   const plex = await d.plex?.().catch(() => undefined)
   const b: SchedulerBundle = {
     v: 1, createdAt: new Date().toISOString(),
     proxmox: { host: d.host, port: d.port, tokenId: tokenFull, secret: t.value },
     ssh: { username: 'root', port: 22, ...key },
+    ...(hostKeys ? { hostKeys } : {}),
     ...(plex ? { plex } : {}),
   }
   sealBundle(b)
@@ -228,10 +257,14 @@ export async function provisionSchedulerCredential(d: ProvisionDeps): Promise<Sc
   return b
 }
 
-/** Refresh only what drifts (the Plex copy) without making a new token. */
-export async function refreshSealedPlex(plex: () => Promise<{ url: string; token: string } | undefined>): Promise<void> {
+/**
+ * Refresh only what drifts (the nodes' host keys, the Plex copy) without making a new token or key. Sealed again only when
+ * something changed; what cannot be read now is left as it was sealed.
+ */
+export async function refreshSealed(d: Pick<ProvisionDeps, 'plex' | 'hostKeys'>): Promise<void> {
   const b = openBundle(); if (!b) return
-  const p = await plex().catch(() => undefined)
-  if (JSON.stringify(p) === JSON.stringify(b.plex)) return
-  sealBundle({ ...b, ...(p ? { plex: p } : {}), ...(p ? {} : { plex: undefined }) })
+  const plex = d.plex ? await d.plex().catch(() => undefined) : b.plex
+  const hostKeys = d.hostKeys ? await d.hostKeys().catch(() => b.hostKeys) : b.hostKeys
+  if (JSON.stringify([plex, hostKeys]) === JSON.stringify([b.plex, b.hostKeys])) return
+  sealBundle({ ...b, plex, hostKeys })
 }

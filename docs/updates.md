@@ -134,6 +134,17 @@ its automatic reboot at (the time)* instead of offering the Reboot button.
 **When.** HyperProx looks every 30 seconds. In the window, at most once per local day (changing the start time mid-window does not give the day a second run), when it is unlocked, no Updates job is
 active and the daily check is not reading, it reads the inventory again and, if anything needs a reboot, starts
 one rolling reboot job. One job at a time still holds for every cluster. When you start an update run, its confirmation offers
+**Backups come first.** Before any restart, by hand or on its own, HyperProx looks for a running backup: on any node before a node
+restarts, of the guest or on its node before a guest does. It waits, asks again after every other wait and right before the
+restart, and leaves the restart for the next window when the backup outlasts this one. Not being able to tell counts as running. A restart put
+off three windows in a row, for a backup or anything else, is told with the machine's name and the reason, and again after every third.
+
+**Every window leaves a line.** A run started, nothing needed a restart, or no restart ran and why: HyperProx was locked, another
+run was in the way, a node could not be read. A node that cannot be read is never taken for one that needs nothing: it is asked again every
+10 minutes while the window is open, and if it never answers the window counts as failed and the owner is told. The card lists
+the last ones under *Windows without a restart* (`windows` in `GET /api/updates/reboots`). While HyperProx is locked, 30 minutes
+pass between two nodes, so give a window for four nodes three hours.
+
 **Reboot automatically in the next window**, off unless you tick it (it says when the run will probably need a
 reboot). Ticked, the next window reboots, once, only the nodes and guests that run touched (a run that includes Ceph
 counts every node), even with the switches off; the policy still decides, as above. The request is audited.
@@ -404,8 +415,15 @@ the vault design forbids. So scheduled jobs get a credential of their own instea
 - An SSH key made for it, authorised on the nodes through a gate script that runs only the scheduled maintenance commands,
   only from HyperProx's address, with each node's upgrade and reboot mode and the guests to leave alone read from a root-owned file
   written at unlock (missing or unreadable means no guest actions) (details in [security.md](security.md)). A locked run therefore updates, reboots and restarts nodes and guests
-  within what your policy allows; docker and compose image updates in guests still wait for a run started while signed in.
+  within what your policy allows. Left out, each with its reason in the report, until a run started while signed in: docker, compose
+  and app updates in guests, health checks, Ceph packages, old kernels, and HyperProx's own machine and node.
+- A copy of the nodes' confirmed SSH host keys, refreshed on each unlock.
 - Optionally a copy of the Plex address and token, so the "no viewers" check can still run (refreshed on each unlock).
+
+**When an automatic run fails.** The owner is told the first time, through the channels that work while locked (a critical `vault`
+event), with the step, the machine's name and a short reason; addresses and command
+output stay on the Updates page. From the second failure in a row the message says how many and since when, and so does the Updates page.
+A run that paused and waits for a person counts, and so does an install that could not start because of one. A finished run ends the count.
 
 **How it is sealed.** AES-256-GCM, in `data/scheduler-credential.sealed` (mode 0600), with a random key in
 `/var/lib/hyperprox-scheduler/seal.key` (root only, outside the data folder and its backups) and this machine's id as

@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MachineList } from '../components/updates/MachineList'
 import { RunBar, StatusTop } from '../components/updates/UpdatesTop'
 import { StepList } from '../components/updates/JobPanel'
-import { afterRun, applyMachine, autoNextText, checkedText, countsLine, lastAutoText, machinesOf, restartBadge, restartLine, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
+import { afterRun, applyMachine, autoNextText, checkedText, countsLine, failingText, lastAutoText, machinesOf, restartBadge, restartLine, runBar, runRows, summarize, groupMachines, type AutoState } from '../lib/updates-machines'
 
 const pkg = (name: string, security = false): any => ({ name, from: '1', to: '2', security })
 const node = (name: string, over: object = {}): any => ({ node: name, online: true, pending: [], cephPending: false, kernelPending: false, rebootRequired: false, rebootPending: false, policy: { upgrade: 'upgrade', reboot: 'manual' }, holdsOk: null, pinOk: null, isSelf: false, ...over })
@@ -256,4 +256,13 @@ test('a machine that was passed over is shown as skipped with the reason, never 
   assert.match(view, /1 done ✓ · 1 skipped/)
   const t = (...o: string[]) => runStatusLabel(J({ status: 'done', report: { summary: '', changed: [], skipped: [], rebootsPending: [], targets: o.map((x, i) => ({ target: String(i), name: 'x', outcome: x })) } })).label
   assert.equal(t('updated', 'updated'), 'done'); assert.equal(t('updated', 'skipped'), 'done, some skipped'); assert.equal(t('skipped'), 'nothing done'); assert.equal(t('updated', 'failed'), 'done with issues')
+})
+
+test('installs that keep failing are said on the page, from the second on; so is a scheduled access that would not work', () => {
+  const a = (count: number): AutoState => ({ enabled: true, time: '08:00', failing: { count, since: 'Mon 08:00', reason: 'node-a did not answer.' } })
+  assert.equal(failingText(null), null); assert.equal(failingText({ enabled: true, time: '08:00' }), null); assert.equal(failingText(a(1)), null)
+  assert.equal(failingText(a(8)), 'Automatic installs have failed 8 times in a row, since Mon 08:00. Last reason: node-a did not answer.')
+  const text = 'Runs while locked: on, but it did not work when it was last tried: node-a'
+  const o = { certain: true, why: 'ok' as const, keyholder: true, idleMinutes: 30, idleLocksAt: null, nextWhen: 'Tue 08:00', runsWhileLocked: true }
+  assert.equal(autoNextText({ enabled: true, time: '08:00', outlook: o, runsWhileLocked: { runsWhileLocked: true, ready: true, text } }, false)!.caveat, text)
 })
