@@ -31,12 +31,18 @@ know or do before they install. Newest entry at the top.
 - **No machine is restarted while a backup runs,** in any kind of run. It waits for the backup, and looks again right before the restart.
 - **A guest is never left switched off by its own restart,** and a guest that was already stopped is never started by an automatic run.
 - **Several nodes can restart in one window while HyperProx is locked.** It waits 30 minutes between two, as the safety check on the nodes asks; before, the second one was refused and stopped the run.
+- **A restart waits for people watching Plex only when it would interrupt them.** Before, every machine waited, even one Plex has nothing to do with. Now only the machine Plex runs on, the one its live TV comes from, and the ones its files cannot be reached without wait. If HyperProx cannot tell, it waits and says why.
+  - Technical: worked out at that moment from guests, mounts, storages, the Ceph layout and Plex's tuner list (`lib/updates/playback.ts`). The node gate and its guest scripts gain one read-only command, `cat /proc/mounts`.
+- **After an update of HyperProx itself, the nodes get their new safety rules straight away.** Before, that waited, without a word, until the next sign-in.
+  - Technical: `onUnlock` callbacks registered after the keyholder restored the open state now run once for it; the repeat runs of the VPN handover and sweeps at start are gone.
 ### New
+- **Restart now anyway.** When a restart you started waits for viewers, the Updates page says how many and why, and an admin can go ahead without waiting. Every other check still comes first.
 - **You are told when an automatic update or restart fails,** the first time, also while HyperProx is locked, and more strongly when it fails again.
 - **You are told when a restart keeps being put off,** after three windows in a row, with the machine and the reason.
 - **Every restart window leaves a line on the Updates page:** what ran, or why nothing did.
 - **HyperProx tries its scheduled access every time you sign in** and says on the Updates page if it would not work.
 ### Improved
+- Machines that do not have to wait for viewers restart first, so one that waits no longer holds up the rest.
 - An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
 ### Before you update
 - Sign in once after installing this. That is when the nodes get the new safety rules and HyperProx copies their identities; until then automatic runs still fail, and say so.

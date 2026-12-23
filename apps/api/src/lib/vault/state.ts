@@ -67,6 +67,8 @@ let idleTimer: NodeJS.Timeout | null = null
 let unlocking: Promise<void> | null = null
 const lockCallbacks: Array<(reason: LockReason) => void> = []
 const unlockCallbacks: Array<(how: 'sign-in' | 'restored') => void> = []
+/** Set while the open state is the one the keyholder gave back; a new object per restore, null once locked. */
+let restored: object | null = null
 
 // Keyholder mode
 let kh: KeyholderClient | null = null
@@ -213,7 +215,9 @@ function connectKeyholder(): Promise<boolean> {
           // The keyholder says how long is left before it locks on its own: that is when the idle lock ends.
           lastActivityAt = typeof got.remainingMs === 'number' ? Date.now() - Math.max(0, idleLockMs() - got.remainingMs) : Date.now()
           log.info('[vault] unlocked state restored from the keyholder')
-          for (const cb of unlockCallbacks) { try { cb('restored') } catch { /* a callback must not stop it */ } }
+          // A copy: a callback registered while these run is a late one, and onUnlock runs it itself (never twice).
+          restored = {}
+          for (const cb of [...unlockCallbacks]) { try { cb('restored') } catch { /* a callback must not stop it */ } }
         } catch (e) {
           // A snapshot this API cannot read (a format change, a half-written state) must not leave the
           // keyholder unlocked with no way to sign in again: lock both.
@@ -309,6 +313,7 @@ export function detachForTests(): void {
   c?.close()   // kh is already null, so its 'gone' changes nothing here
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
   key = null
+  restored = null
   cache = new Map()
 }
 
@@ -371,6 +376,7 @@ async function lockLocal(reason: LockReason, force = false): Promise<void> {
   const wasUnlocked = key !== null
   if (key) key.fill(0)
   key = null
+  restored = null
   khEpoch = null
   cache.clear()
   cache = new Map()
@@ -460,7 +466,12 @@ export function onLock(cb: (reason: LockReason) => void): void {
   lockCallbacks.push(cb)
 }
 
-/** Runs after an unlock by sign-in, or after the state was restored from the keyholder at startup. */
+/**
+ * Runs after an unlock by sign-in, or after the state was restored from the keyholder at startup. Registered after that
+ * restore (services that start with the server), it runs once for it, a moment later: do not also ask `isUnlocked()`.
+ */
 export function onUnlock(cb: (how: 'sign-in' | 'restored') => void): void {
   unlockCallbacks.push(cb)
+  const missed = restored
+  if (missed) queueMicrotask(() => { if (restored === missed) { try { cb('restored') } catch { /* as for the others */ } } })
 }

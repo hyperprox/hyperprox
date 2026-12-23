@@ -273,7 +273,7 @@ test('streams delay a reboot, re-checked every 5 minutes, then it proceeds', asy
   assert.equal((await store.getJob(job.id))!.status, 'done')
   const reboot = byAction(await store.getSteps(job.id), 'node-b', 'node-reboot')!
   assert.equal(reboot.status, 'ok')
-  assert.match(reboot.output!, /2 Plex streams active — re-checking in 5 min/)
+  assert.match(reboot.output!, /2 Plex streams active — re-checking in 5 min \(/)
   assert.ok(reboot.endedAt!.getTime() - reboot.startedAt!.getTime() >= 10 * 60_000)
 })
 

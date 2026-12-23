@@ -273,12 +273,14 @@ export interface RunBar {
   kind?: 'update' | 'restart'
   /** It is waiting, for what and until when: drawn as waiting, not as work. */
   waiting?: string
+  /** People watching hold back this restart: how many (not who), why it matters to them, and whether an admin may go on. */
+  viewers?: { target: string; count: string; why: string; canSkip: boolean }
   /** Paused, but it carries on by itself: no one has to press anything. */
   held?: boolean
 }
 
 /** The slim bar over the list while a run is live. */
-export function runBar(job: (Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason' | 'cancelling'> & Partial<Pick<UpdatesJob, 'plan' | 'kind' | 'waiting'>>) | null, names: (key: string) => string): RunBar | null {
+export function runBar(job: (Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason' | 'cancelling'> & Partial<Pick<UpdatesJob, 'plan' | 'kind' | 'waiting' | 'viewerWait'>>) | null, names: (key: string) => string): RunBar | null {
   if (!job) return null
   const kind = runKindOf(job as Pick<UpdatesJob, 'kind' | 'plan'>)
   const rows = runRows(job as Pick<UpdatesJob, 'steps' | 'report'>)
@@ -294,6 +296,11 @@ export function runBar(job: (Pick<UpdatesJob, 'steps' | 'status' | 'pauseReason'
   // Cancel pressed: said at once and kept live until the step in progress is over and the run stops.
   if (job.cancelling && /own update/.test(job.pauseReason ?? '')) return { text: job.pauseReason!, done, total, failed, kind }
   if (job.cancelling) return { text: `Cancelling… finishing ${now ? names(now[0]) : 'the step in progress'} first`, done, total, failed, kind }
+  if (job.waiting && job.viewerWait) {
+    const v = job.viewerWait, clock = /Next check [^.]*/.exec(job.waiting)?.[0]
+    const count = v.viewers === null ? 'viewers (Plex did not say how many)' : `${v.viewers} viewer${v.viewers === 1 ? '' : 's'}`
+    return { text: `Waiting for ${count} before restarting ${names(v.target)}${clock ? `. ${clock}` : ''}`, done, total, failed, kind, waiting: job.waiting, viewers: { target: v.target, count, why: v.why, canSkip: v.canSkip } }
+  }
   if (job.waiting) return { text: `Waiting for ${job.waiting.replace(/\.$/, '')}`, done, total, failed, kind, waiting: job.waiting }
   const where = now ? ` · ${names(now[0])}: ${(now[1] as { step: string }).step}` : ''
   return { text: total ? `${kind === 'restart' ? 'Restarting' : 'Updating'} ${Math.min(done + (now ? 1 : 0), total)} of ${total}${where}` : 'Starting…', done, total, failed, kind }

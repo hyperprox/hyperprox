@@ -199,6 +199,27 @@ test('no keyholder running: sign-in is 503 and HyperProx stays locked', async ()
   k = await startKeyholder({ dir: sockDir })
 })
 
+test('a callback registered after the restore runs once with "restored"; one registered before runs once too', async () => {
+  await signInAndStore()
+  const early: string[] = [], late: string[] = [], nested: string[] = []
+  state.onUnlock(how => { early.push(how); if (early.length === 1) state.onUnlock(h => { nested.push(h) }) })
+  state.detachForTests()
+  await state.attachUnlockState(5000)
+  assert.equal(state.isUnlocked(), true)
+  state.onUnlock(how => { late.push(how) })
+  await new Promise(r => setTimeout(r, 20))
+  assert.deepEqual([early, late, nested], [['restored'], ['restored'], ['restored']])
+  // Locked before its turn came: it does not run on a locked vault. After a sign-in nothing is caught up twice.
+  const gone: string[] = []
+  state.onUnlock(how => { gone.push(how) })
+  state.detachForTests()
+  await new Promise(r => setTimeout(r, 20))
+  assert.deepEqual(gone, [])
+  await state.attachUnlockState(5000)
+  await new Promise(r => setTimeout(r, 20))
+  assert.deepEqual([gone, late], [['restored'], ['restored', 'restored']], 'a second restore reaches each once')
+})
+
 test('a snapshot this API cannot read locks both sides, and a sign-in works again', async () => {
   state.detachForTests()
   const c = new KeyholderClient(k.socket, { locked: () => undefined, gone: () => undefined })

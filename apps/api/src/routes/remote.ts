@@ -122,8 +122,10 @@ export function buildRemoteRoutes(deps: RemoteRouteDeps = {}): FastifyPluginAsyn
     if (deps.sweep !== false) {
       // Provider credentials and node logins are vault items, so a sweep that runs while locked does nothing and
       // the one after unlock does the work.
-      fastify.addHook('onReady', async () => service.start())
-      onUnlock(() => { void service.sweep({ startup: true }); void service.pollDevices() })
+      // A state restored while starting: start() does both a moment later, so not here as well.
+      let started = false
+      fastify.addHook('onReady', async () => { started = true; service.start() })
+      onUnlock(how => { if (how === 'restored' && !started) return; void service.sweep({ startup: true }); void service.pollDevices() })
     }
     fastify.addHook('onClose', async () => service.close())
 

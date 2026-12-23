@@ -12,7 +12,8 @@ import type { UpdatesPkgChange } from './types'
 import { livePve } from '../pve-env'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'
-import { currentScheduler, schedulerPlexStreams } from '../scheduler-credential'
+import { lookup } from 'node:dns/promises'
+import { currentScheduler, schedulerPlex, schedulerPlexStreams } from '../scheduler-credential'
 import { runInCluster } from '../clusters/context'
 import { remoteNodeAddress } from '../clusters/nodes'
 import { runPluginMetrics } from '../plugin-host'
@@ -20,6 +21,9 @@ import { plexPlugin } from '../../plugins/plex'
 import { CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND, parsePveAptList } from './commands'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, guestExcluded, guestLeftAloneReason, parseTags } from '../guest-guard'
 import { taskRunning, taskVmid } from '../pve/tasks'
+import { tunerHosts, type PlaybackSource } from './playback'
+import { liveAddresses } from '../wizard-placement'
+import { getSettings } from '../plugin-host'
 import { parseHaRules, parseHaShutdownPolicy, sharedStorages, type HaRule } from './reboots'
 
 export type { ExecResult }
@@ -84,6 +88,14 @@ export interface UpdatesExecutor {
   haShutdownPolicy?(): Promise<string>
   /** Which storages every node reaches, by storage id (/storage). Throws when unreadable. */
   sharedStorages?(): Promise<Map<string, boolean>>
+  /** Where Plex runs and what its live TV is read from (playback.ts). Absent or throwing: every restart waits for viewers. */
+  playbackSource?(): Promise<PlaybackSource>
+  /** /storage as Proxmox answers it. Throws when unreadable. */
+  storageRows?(): Promise<any[]>
+  /** The IPv4 addresses a running guest reports. Throws when it does not answer. */
+  guestAddresses?(guest: GuestRef): Promise<string[]>
+  /** A host name's IPv4 address, or null. */
+  resolveHost?(host: string): Promise<string | null>
 
   // -- actions --------------------------------------------------------------------
   /** `apt update` on a node, through the Proxmox API, waiting for the task. */
@@ -233,6 +245,28 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     async haShutdownPolicy() {
       return parseHaShutdownPolicy(mustObject(await pve.fetchStrict<any>('/cluster/options'), 'cluster options').ha)
     },
+
+    async playbackSource() {
+      if (remote) throw new Error('playback is not looked at on a remote cluster')
+      const sealed = schedulerPlex()
+      const s = sealed === undefined ? await getSettings('plex') : null
+      const url = (sealed ? sealed.url : s?.plex_url ?? '').replace(/\/+$/, ''), token = sealed ? sealed.token : s?.plex_token
+      if (!url || !token) throw new Error('the Plex plug-in has no Plex address and token, so where Plex runs is not known')
+      const r = await fetch(`${url}/livetv/dvrs`, { headers: { 'X-Plex-Token': token, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) })
+        .catch(() => { throw new Error('Plex did not answer when asked for its live-TV tuners') })
+      if (r.status === 404) return { url, liveTv: [] }
+      if (!r.ok) throw new Error(`Plex answered HTTP ${r.status} when asked for its live-TV tuners`)
+      return { url, liveTv: tunerHosts(await r.json()) }
+    },
+
+    async storageRows() { return mustArray(await pve.fetchStrict<any[]>('/storage'), 'storage list') },
+
+    async guestAddresses(g) {
+      const base = `/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}`
+      return liveAddresses(await pve.fetchStrict<unknown>(g.type === 'lxc' ? `${base}/interfaces` : `${base}/agent/network-get-interfaces`, 'GET', undefined, 8000))
+    },
+
+    async resolveHost(host) { return (await lookup(host, { family: 4 }).catch(() => null))?.address ?? null },
 
     async sharedStorages() {
       return sharedStorages(mustArray(await pve.fetchStrict<any[]>('/storage'), 'storage list'))
@@ -423,6 +457,7 @@ const EXECUTOR_METHODS: (keyof UpdatesExecutor)[] = [
   'clusterStatus', 'haStatus', 'haResources', 'cephPresent', 'cephHealth', 'listGuests', 'guestConfig', 'nodeAptPending',
   'plexStreams', 'backupTasks', 'nodeAptRefresh', 'nodeExec', 'guestExec', 'snapshot', 'listSnapshots', 'deleteSnapshot',
   'rollbackSnapshot', 'noSnapshots', 'gated', 'nodeUptimes', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
+  'playbackSource', 'storageRows', 'guestAddresses', 'resolveHost',
 ]
 
 /**

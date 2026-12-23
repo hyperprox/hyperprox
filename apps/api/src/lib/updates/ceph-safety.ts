@@ -30,6 +30,8 @@ export interface CephPoolInfo {
   m:           number | null
   /** Bytes stored (before replication), from `ceph df`; null when not reported. */
   storedBytes: number | null
+  /** The CephFS file systems whose data or metadata it holds. */
+  cephfs:      string[]
 }
 
 export interface CephPgInfo {
@@ -137,6 +139,7 @@ export function parseCephLayout(output: string): CephLayout {
     return {
       id, name: String(p.pool_name ?? id), size, minSize, pgNum, erasure,
       k: prof?.k ?? null, m: prof?.m ?? null, storedBytes: stored.get(id) ?? null,
+      cephfs: Object.entries(p.application_metadata?.cephfs ?? {}).filter(([k]) => k === 'data' || k === 'metadata').map(([, v]) => String(v)),
     }
   })
 

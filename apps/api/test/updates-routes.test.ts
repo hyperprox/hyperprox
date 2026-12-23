@@ -51,7 +51,7 @@ after(async () => { if (isUnlocked()) await lock('manual'); await app.close() })
 const READS = ['/api/updates/policy', '/api/updates/inventory', '/api/updates/plan', '/api/updates/jobs', '/api/updates/jobs/x']
 const WRITES: Array<[string, any]> = [
   ['/api/updates/jobs', { mode: 'dry-run' }], ['/api/updates/jobs/x/confirm', {}], ['/api/updates/jobs/x/resume', {}],
-  ['/api/updates/jobs/x/cancel', {}], ['/api/updates/nodes/node-a/reboot', {}], ['/api/updates/jobs/x/rollback', { target: '101' }],
+  ['/api/updates/jobs/x/cancel', {}], ['/api/updates/nodes/node-a/reboot', {}], ['/api/updates/jobs/x/rollback', { target: '101' }], ['/api/updates/jobs/x/restart-anyway', { target: 'node-a' }],
 ]
 
 test('locked: 423; no session: 401', async () => {
@@ -157,6 +157,8 @@ test('app approvals and rollback: malformed input is 400 before anything runs; r
   assert.ok(okPlan.json().warnings.some((w: string) => /matches nothing planned now/.test(w)))
   assert.equal((await post('/api/updates/jobs/x/rollback', { target: '../101' })).statusCode, 400)
   assert.equal((await post('/api/updates/jobs/nope/rollback', { target: '101' })).statusCode, 404)
+  assert.equal((await post('/api/updates/jobs/x/restart-anyway', { target: '../node' })).statusCode, 400)
+  assert.equal((await post('/api/updates/jobs/nope/restart-anyway', { target: 'node-a' })).json().code, 'confirm_required')
 })
 
 const closed = (ws: any, ms = 2000) => new Promise<boolean>(res => {

@@ -106,7 +106,7 @@ export function jobView(j: JobRecord, steps: StepRecord[] = []): UpdatesJob {
   return {
     id: j.id, trigger: j.trigger, status: j.status, pauseReason: j.pauseReason,
     ...(j.status === 'running' && isCancelling(j.pauseReason) ? { cancelling: true } : {}),
-    ...(j.status === 'running' && j.pauseReason?.startsWith(WAITING_PREFIX) ? { waiting: j.pauseReason.slice(WAITING_PREFIX.length) } : {}),
+    ...(j.status === 'running' && j.pauseReason?.startsWith(WAITING_PREFIX) ? { waiting: j.pauseReason.slice(WAITING_PREFIX.length), ...(j.plan?.viewerWait ? { viewerWait: j.plan.viewerWait } : {}) } : {}),
     kind: runKind(j.plan),
     plan: j.plan, report: j.report, startedAt: j.startedAt.toISOString(), finishedAt: iso(j.finishedAt),
     steps: [...steps].sort((a, b) => a.seq - b.seq).map(stepView),
