@@ -4,7 +4,7 @@ import type { LineSink } from '../executor'
 import { SAFETY_SKIP } from '../ceph-checks'
 import type { Policy } from '../policy'
 import { detailKey, DETAIL } from '../planner'
-import { nodePolicyRefusal, rebootQuorumGate } from '../reboots'
+import { nodePolicyRefusal } from '../reboots'
 import {
   APT_RUNNING_SCRIPT, handoffNodeOf, handoffTag, handoffLeft, handoffUnit, readHandoff, readHandoffFlags, selfGuestScript, selfNodeRebootScript,
   startHandoff,
@@ -96,15 +96,9 @@ export abstract class RunnerHandoffs extends RunnerReboots {
       const rr = await this.rebootRunOf(jobId)
       let maintenance = true
       if (rr) {
-        const q = rebootQuorumGate(await this.exec.clusterStatus(), node)
-        if (!q.ok) return { status: 'failed', reason: `${q.reason}; ${node} was not rebooted` }
-        log(q.reason)
-        const stuck = await this.immovableOn(node)
-        if (stuck.length) {
-          const sp = await this.inPlaceGate()
-          if (!sp.ok) return { status: 'failed', reason: `guests on ${node} cannot move (${stuck.join('; ')}) and ${sp.reason}; nothing was changed` }
-          maintenance = false; log(`guests that cannot move: ${stuck.join('; ')} — no HA maintenance; HA restarts them on ${node} when it is back (${sp.reason})`)
-        }
+        const how = await this.restartTerms(node, log)
+        if ('stop' in how) return how.stop
+        maintenance = how.maintenance
         await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node) })
       }
       if (await this.viewersAgain(jobId, step, policy, log)) return this.selfStep(jobId, step, policy, log)

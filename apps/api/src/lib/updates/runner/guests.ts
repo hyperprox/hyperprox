@@ -445,13 +445,13 @@ export abstract class RunnerGuests extends RunnerCeph {
     step.startedAt = started.startedAt
     let out: Outcome
     try { try { out = await fn(log) } finally { this.viewersOverruled.delete(step.id) } }   // "Restart now anyway" was for this try only
-    catch (e: any) {
+    catch (e) {
       if (e instanceof Held) {
         // Nothing of the step was done, so it waits its turn again; one that goes on outside the API stays running.
         if (!e.keep) await this.setStep(step, { status: 'pending', startedAt: null, output: null })
         throw e
       }
-      out = { status: 'failed', reason: e?.message ?? String(e) }
+      out = { status: 'failed', reason: (e as Partial<Error> | null | undefined)?.message ?? String(e) }
     }
     const output = tail([buffer.trim(), out.output ?? ''].filter(Boolean).join('\n'))
     await this.setStep(step, {

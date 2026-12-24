@@ -62,6 +62,21 @@ export abstract class RunnerReboots extends RunnerNodes {
     catch (e: any) { return { ok: false, reason: `could not read cluster status: ${e?.message ?? e}` } }
   }
 
+  /** Of an automatic restart: refused when it costs quorum, and whether the node gets HA maintenance (not when a guest on it cannot move). */
+  protected async restartTerms(node: string, log: LineSink): Promise<{ stop: Outcome } | { maintenance: boolean }> {
+    const q = rebootQuorumGate(await this.exec.clusterStatus(), node)
+    if (!q.ok) return { stop: { status: 'failed', reason: `${q.reason}; ${node} was not rebooted` } }
+    log(q.reason)
+    const stuck = await this.immovableOn(node)
+    let maintenance = true
+    if (stuck.length) {
+      const sp = await this.inPlaceGate()
+      if (!sp.ok) return { stop: { status: 'failed', reason: `guests on ${node} cannot move (${stuck.join('; ')}) and ${sp.reason}; nothing was changed` } }
+      maintenance = false; log(`guests that cannot move: ${stuck.join('; ')} — no HA maintenance; HA restarts them on ${node} when it is back (${sp.reason})`)
+    }
+    return { maintenance }
+  }
+
   /**
    * Restarting guests in place relies on HA freezing them while the node reboots (shutdown_policy freeze, or
    * conditional, Proxmox's default). With failover or migrate HA would try to start them elsewhere, which they
@@ -118,15 +133,9 @@ export abstract class RunnerReboots extends RunnerNodes {
     let maintenance = true
     let before: Awaited<ReturnType<RunnerReboots['snapshotRunning']>> = []
     if (rr) {
-      const q = rebootQuorumGate(await this.exec.clusterStatus(), node)
-      if (!q.ok) return { status: 'failed', reason: `${q.reason}; ${node} was not rebooted` }
-      log(q.reason)
-      const stuck = await this.immovableOn(node)
-      if (stuck.length) {
-        const sp = await this.inPlaceGate()
-        if (!sp.ok) return { status: 'failed', reason: `guests on ${node} cannot move (${stuck.join('; ')}) and ${sp.reason}; nothing was changed` }
-        maintenance = false; log(`guests that cannot move: ${stuck.join('; ')} — no HA maintenance; HA restarts them on ${node} when it is back (${sp.reason})`)
-      }
+      const how = await this.restartTerms(node, log)
+      if ('stop' in how) return how.stop
+      maintenance = how.maintenance
       before = await this.snapshotRunning(node)
       await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance })
     }
