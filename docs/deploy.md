@@ -72,6 +72,8 @@ Do not build or test inside the install directory, and do not run feature work o
 
 ## Security checks
 
+The code-quality gate next to these is described in [CONTRIBUTING.md](../CONTRIBUTING.md#quality-gate).
+
 Four checks run on every pipeline, next to the type checks. Each one blocks the pipeline when it fails.
 
 - **secrets** scans the files, and the commits a branch adds to `main`, for passwords, keys and tokens (gitleaks).

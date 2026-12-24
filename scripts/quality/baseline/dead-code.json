@@ -1,0 +1,484 @@
+{
+ "apps/api/package.json": [
+  "dependencies 522826001a - @hyperprox/types"
+ ],
+ "apps/api/src/demo/fixtures/data.ts": [
+  "exports ed5eb9a37e - now"
+ ],
+ "apps/api/src/demo/fixtures/index.ts": [
+  "types 2098c838c8 - FixtureContext"
+ ],
+ "apps/api/src/lib/ai/ask-sources.ts": [
+  "exports eb92f8ead8 - LOCKED_NOTE"
+ ],
+ "apps/api/src/lib/ai/operator/classify.ts": [
+  "exports dfd69d334e - playbookMatcher"
+ ],
+ "apps/api/src/lib/ai/operator/context.ts": [
+  "exports ce0d71d498 - EMPTY_CONTEXT"
+ ],
+ "apps/api/src/lib/ai/operator/index.ts": [
+  "exports 0f78a53071 - normalizeAnswer",
+  "exports 100fec5409 - PrismaOperatorStore",
+  "exports 21eb616ddd - tierName",
+  "exports 2e1c1dfd02 - PrismaPlaybookStore",
+  "exports 3213c3c810 - scorePrompt",
+  "exports 33ca070f38 - monthSpend",
+  "exports 5bf2c9f3c1 - SCORE_LETTERS",
+  "exports 603a00a26b - setOperatorDeps",
+  "exports 919a11f948 - stem",
+  "exports be9dbec117 - upsertByKey",
+  "exports c51e455b41 - tokens",
+  "exports dfd69d334e - playbookMatcher",
+  "exports fb96d9d01a - tunarrSource",
+  "types 2289874cc1 - OperatorStore",
+  "types 531d03253d - OperatorContext",
+  "types 7dd2192289 - PlaybookStore",
+  "types 8185063fda - PlaybookContext",
+  "types 9875c170f4 - PlaybookMatch",
+  "types d87422a4a0 - PlaybookMatcher",
+  "types ef362d5305 - OperatorResult"
+ ],
+ "apps/api/src/lib/ai/operator/router.ts": [
+  "exports b1a955e8eb - CLOUD_TIERS"
+ ],
+ "apps/api/src/lib/ai/operator/tierscore.ts": [
+  "exports eaf4a27552 - DEFAULT_SCORE_MIN_CONFIDENCE"
+ ],
+ "apps/api/src/lib/ai/operator/types.ts": [
+  "exports c1d5d7f979 - isProblemClass"
+ ],
+ "apps/api/src/lib/ai/site-metrics.ts": [
+  "exports 961c0a9e4a - METRICS_RANGES"
+ ],
+ "apps/api/src/lib/aptcache/index.ts": [
+  "types 0b0043b34f - ClientView",
+  "types 2485e77f11 - CacheDecision",
+  "types 449995c4fe - Actor",
+  "types a1c5ae7bcb - Problem",
+  "types dec8a78287 - CacheView"
+ ],
+ "apps/api/src/lib/arr-giveup/service.ts": [
+  "exports 179f98297d - isApp"
+ ],
+ "apps/api/src/lib/arr-release/releases.ts": [
+  "types b7a1648ec2 - NeverOffered"
+ ],
+ "apps/api/src/lib/arr-requests/logic.ts": [
+  "exports 0a4b67f567 - GROUP_WORD"
+ ],
+ "apps/api/src/lib/arr-requests/service.ts": [
+  "exports 1a84bba220 - GROUPS"
+ ],
+ "apps/api/src/lib/arr-router/rules.ts": [
+  "duplicates a6a5f56f0c - SHOW_KIND_CONDITIONS, SHOW_PRIORITY"
+ ],
+ "apps/api/src/lib/arr-upcoming/logic.ts": [
+  "exports 104bf4f1d1 - releaseWord"
+ ],
+ "apps/api/src/lib/arr-vpn/production.ts": [
+  "exports 84e17db6dd - currentArrVpnService"
+ ],
+ "apps/api/src/lib/arr/catalogue.ts": [
+  "exports 692f688e88 - ARR_RECIPE_ID",
+  "exports c5c08c7a8e - ARR_OPTIONS",
+  "exports f6e97b5868 - ARR_RECIPE"
+ ],
+ "apps/api/src/lib/arr/setup.ts": [
+  "exports 2044346860 - openable"
+ ],
+ "apps/api/src/lib/authelia/index.ts": [
+  "exports 16e802e5e7 - CLIENT_ID"
+ ],
+ "apps/api/src/lib/authentik/service.ts": [
+  "types e77f87b778 - AkAction"
+ ],
+ "apps/api/src/lib/auto-connect/core.ts": [
+  "exports 171aff801c - hostIPv4"
+ ],
+ "apps/api/src/lib/backups/index.ts": [
+  "exports b0673f1dfd - setBackupsArea"
+ ],
+ "apps/api/src/lib/backups/model.ts": [
+  "exports 1cb13e2634 - sourceKind"
+ ],
+ "apps/api/src/lib/backups/service.ts": [
+  "types 80d37d230b - CoverGuest"
+ ],
+ "apps/api/src/lib/catalogue-info.ts": [
+  "types be35f62507 - AppLink"
+ ],
+ "apps/api/src/lib/catalogue-standard/deps.ts": [
+  "types 7a7b92e8f6 - CatalogueRecipe",
+  "types d846bafc59 - GuestRef"
+ ],
+ "apps/api/src/lib/catalogue-standard/fix.ts": [
+  "exports d7e171f0e0 - RULES_FILE",
+  "exports ea84db0a0d - RULES_YAML"
+ ],
+ "apps/api/src/lib/catalogue-standard/monitor.ts": [
+  "exports 8de7e8e6e4 - lastResult"
+ ],
+ "apps/api/src/lib/clusters/files.ts": [
+  "exports 76678d44c5 - removeSending"
+ ],
+ "apps/api/src/lib/deck-file-edit.ts": [
+  "exports 356c3d0530 - openSftp"
+ ],
+ "apps/api/src/lib/deck-file-view.ts": [
+  "exports 8b4279a4f1 - HELPER_MARK"
+ ],
+ "apps/api/src/lib/discovery.ts": [
+  "exports b892807968 - discoverServices"
+ ],
+ "apps/api/src/lib/dns-blocker/types.ts": [
+  "exports 6c77a7814c - isDnsKind"
+ ],
+ "apps/api/src/lib/dns-providers.ts": [
+  "exports f5ecd6aef0 - CloudflareError"
+ ],
+ "apps/api/src/lib/fwdproxy/index.ts": [
+  "types 449995c4fe - Actor",
+  "types a1c5ae7bcb - Problem"
+ ],
+ "apps/api/src/lib/fwdproxy/types.ts": [
+  "exports 97438dad6c - ENDPOINTS"
+ ],
+ "apps/api/src/lib/guest-config/gpu-watch.ts": [
+  "exports 87dc862d00 - hasGpu"
+ ],
+ "apps/api/src/lib/guest-config/history/store.ts": [
+  "exports 956344f37e - redactSecrets"
+ ],
+ "apps/api/src/lib/guest-config/secrets.ts": [
+  "exports 0309d19d8f - hasRedacted"
+ ],
+ "apps/api/src/lib/guest-config/timeline.ts": [
+  "exports 583dc38ab8 - TIMELINE_CATEGORIES"
+ ],
+ "apps/api/src/lib/ha/index.ts": [
+  "exports 15b9f2715b - homeRule",
+  "exports 19f998a9ec - gpuPortability",
+  "exports 1f12abc4fa - homeWords",
+  "exports 26e93d81a9 - headroom",
+  "exports 3766b1ed9d - tiersOf",
+  "exports 3ab675f2b9 - flatten",
+  "exports 3f9cf23a29 - clusterWords",
+  "exports 41a5f712d9 - hardwareOf",
+  "exports 43c07338ad - moveNow",
+  "exports 4612b45a80 - haPowerHook",
+  "exports 4fef027cb2 - redactText",
+  "exports 53f9167950 - hardwareWords",
+  "exports 6a6fdc55dc - validateRules",
+  "exports 6c19cd65ae - buildSnapshot",
+  "exports 6c315fbe0c - ruleWords",
+  "exports 6c71194c5a - homeOf",
+  "exports 72a527cc2a - problemsOfChange",
+  "exports 880799f478 - hardwareNote",
+  "exports be20144569 - predictFailover",
+  "exports d1e11777df - setHaPowerDeps",
+  "exports f5981b3633 - parseSid",
+  "exports faea222954 - prioritiesOf",
+  "types 017dc8d556 - HaApplyResult",
+  "types 029ab9d4d6 - GpuPortability",
+  "types 4e695d37e6 - HaPowerDeps",
+  "types 52b4417e75 - HaChange",
+  "types 53e17f0dc9 - HaPowerResult",
+  "types 6df3f51d36 - HaPlan",
+  "types be0b543a98 - GpuPortabilityFn"
+ ],
+ "apps/api/src/lib/ha/plans.ts": [
+  "exports 1737705264 - sidOf"
+ ],
+ "apps/api/src/lib/hardware.ts": [
+  "exports 2709cd37f1 - resetGpuBadgeCache"
+ ],
+ "apps/api/src/lib/homeassistant/job.ts": [
+  "exports adb8fcda0b - usbList"
+ ],
+ "apps/api/src/lib/homepage/generate.ts": [
+  "exports 029e198d99 - IGNORE_TAG"
+ ],
+ "apps/api/src/lib/homepage/index.ts": [
+  "types 449995c4fe - Actor",
+  "types a1c5ae7bcb - Problem"
+ ],
+ "apps/api/src/lib/homepage/remote.ts": [
+  "types f7dad4b1ee - ConfigFile"
+ ],
+ "apps/api/src/lib/jellyfin/service.ts": [
+  "exports 903ca06f1c - previews"
+ ],
+ "apps/api/src/lib/k3s/index.ts": [
+  "exports 607c17e208 - setK3sService"
+ ],
+ "apps/api/src/lib/k3s/recipe.ts": [
+  "exports 7c2b04bbbe - K3S_RECIPE_IDS"
+ ],
+ "apps/api/src/lib/lldap/service.ts": [
+  "exports 982d9e3eb9 - text",
+  "exports a6b1ed27b7 - UpstreamError",
+  "types aed7d24dcc - LldapAction"
+ ],
+ "apps/api/src/lib/media-folders/service.ts": [
+  "types a14c321e98 - MediaFolder"
+ ],
+ "apps/api/src/lib/meshcentral/account.ts": [
+  "exports f6615e1f59 - NEW_MODES",
+  "types d198cc5984 - AccountMode"
+ ],
+ "apps/api/src/lib/mikrotik-change/index.ts": [
+  "exports 051e7407a6 - matchRow"
+ ],
+ "apps/api/src/lib/nextcloud/detect.ts": [
+  "exports 34f5a17dc7 - deploymentWords"
+ ],
+ "apps/api/src/lib/nextcloud/occ.ts": [
+  "types d7edcd23b1 - OccParams"
+ ],
+ "apps/api/src/lib/nextcloud/parse.ts": [
+  "exports 8b5ef1359d - LEVEL_WORD"
+ ],
+ "apps/api/src/lib/nextcloud/service.ts": [
+  "exports f1f59b7426 - OccRefusal"
+ ],
+ "apps/api/src/lib/notify/adapters/index.ts": [
+  "exports f6cb1b1c5d - telegramUrl"
+ ],
+ "apps/api/src/lib/notify/index.ts": [
+  "types 5e9f98120d - Severity",
+  "types f0c07ac40d - ChannelKind"
+ ],
+ "apps/api/src/lib/ollama/index.ts": [
+  "exports c1473b4f0b - baseOf",
+  "types 5f5daf61fc - OllamaIo"
+ ],
+ "apps/api/src/lib/pbs/catalogue.ts": [
+  "exports c8ec10ce68 - SMB_REFUSAL"
+ ],
+ "apps/api/src/lib/pbs/guest-backups/jobs.ts": [
+  "exports 1a35253190 - jobEnabled",
+  "exports 6bce353cc7 - coverageOf"
+ ],
+ "apps/api/src/lib/pbs/guest-backups/service.ts": [
+  "types 80d37d230b - CoverGuest"
+ ],
+ "apps/api/src/lib/plex-clearout/service.ts": [
+  "exports e9da0bd78f - gather"
+ ],
+ "apps/api/src/lib/plex-identity/service.ts": [
+  "exports 3b926083c7 - ALERT_AFTER"
+ ],
+ "apps/api/src/lib/plugin-test-reason.ts": [
+  "exports 8dfca0ce3e - ownTailnetAddresses"
+ ],
+ "apps/api/src/lib/proxy/service.ts": [
+  "exports aaad3a50e7 - settingKeys"
+ ],
+ "apps/api/src/lib/proxy/transport.ts": [
+  "exports 6b00a4d04a - closeSshPool",
+  "exports aa0206ad0a - sshPoolSize"
+ ],
+ "apps/api/src/lib/remote/planner.ts": [
+  "exports d71e895d22 - cidrContains"
+ ],
+ "apps/api/src/lib/removed-guests/index.ts": [
+  "exports 84c63205c9 - noticeWords",
+  "exports 89fefce218 - holdingsFor",
+  "exports a4b25ca2e6 - cleanUp",
+  "exports dc5e9fe58a - setRemovedGuests",
+  "types 1e2802caad - CleanChoice",
+  "types 2db3ca1dd1 - HoldingDeps",
+  "types d5cebce2d3 - Holding",
+  "types df7054c341 - CleanResult",
+  "types f54b69d08a - RemovedGuest"
+ ],
+ "apps/api/src/lib/request-id.ts": [
+  "exports b5ccb21fa6 - resetRequestIdsForTests"
+ ],
+ "apps/api/src/lib/self-update/runner.ts": [
+  "exports 6380d93b83 - isFinal"
+ ],
+ "apps/api/src/lib/service-scan.ts": [
+  "exports e3b82059ca - PROBES"
+ ],
+ "apps/api/src/lib/site-metrics/collector.ts": [
+  "exports f75e8b1fe9 - sumAggs"
+ ],
+ "apps/api/src/lib/site-metrics/own-addresses.ts": [
+  "exports eaab90dcaf - resetOwnAddresses"
+ ],
+ "apps/api/src/lib/site-search/sync.ts": [
+  "types 9bccdf4d10 - AccountInfo"
+ ],
+ "apps/api/src/lib/site-updates/service.ts": [
+  "exports d7aa578d5d - getSite",
+  "exports de27ddf14f - listSites"
+ ],
+ "apps/api/src/lib/sites.ts": [
+  "exports 9a87b5e4da - WP_LOGIN_MU_PLUGIN"
+ ],
+ "apps/api/src/lib/space/logic.ts": [
+  "exports 791b0ac348 - TB",
+  "types e5fc5943ed - BinRow"
+ ],
+ "apps/api/src/lib/space/service.ts": [
+  "exports f51b9c480c - _test"
+ ],
+ "apps/api/src/lib/sso/index.ts": [
+  "exports 2309e05f5a - ensureOpenid",
+  "exports 5d1582d767 - verifyIdTokenSignature",
+  "exports 7fb3be73d0 - fillFilter",
+  "types 2ac7e45e0e - OidcIdentity",
+  "types 547dcacbee - LdapIdentity"
+ ],
+ "apps/api/src/lib/starlight/scaffold.ts": [
+  "exports 27998ce193 - SHOTS_DIR"
+ ],
+ "apps/api/src/lib/templates/service.ts": [
+  "exports a871ab11ee - CHECKSUM_LENGTH"
+ ],
+ "apps/api/src/lib/transcode/catalogue.ts": [
+  "exports 55cb7025b6 - unmountScript",
+  "exports bd241ec105 - TRANSCODE_IDS",
+  "exports f507679887 - TRANSCODE_RECIPES"
+ ],
+ "apps/api/src/lib/transcode/media.ts": [
+  "exports 15903d984e - hostMountPoint"
+ ],
+ "apps/api/src/lib/transcode/plex.ts": [
+  "types 75c54d999a - PlexRunInput"
+ ],
+ "apps/api/src/lib/updates/inventory.ts": [
+  "exports 029e198d99 - IGNORE_TAG"
+ ],
+ "apps/api/src/lib/updates/plugin-card.ts": [
+  "exports b244ef67b2 - isNewer"
+ ],
+ "apps/api/src/lib/updates/runner.ts": [
+  "exports aae1d3d90b - ActiveJobError"
+ ],
+ "apps/api/src/lib/updates/types.ts": [
+  "types 0e97995f5e - UpdatesRulesView",
+  "types 4235b79c95 - UpdatesPolicyEditor",
+  "types 603c42e1df - UpdatesPolicyOp"
+ ],
+ "apps/api/src/lib/vpn/wireguard/service.ts": [
+  "exports 0981819348 - wgMessage",
+  "exports a5aa0d4004 - KEY_BACKUP_TRADE_OFF"
+ ],
+ "apps/api/src/lib/webproxy/index.ts": [
+  "exports 14b9005e4f - assess",
+  "exports 82b278b925 - tileRow",
+  "exports ac238f4698 - KIND_NAME",
+  "exports ba22b708a2 - WEB_PROXY_KINDS",
+  "types 449995c4fe - Actor",
+  "types 463816d070 - Reading",
+  "types 64cff1319d - Action",
+  "types a1c5ae7bcb - Problem",
+  "types a54939bf9a - WebProxyInstance"
+ ],
+ "apps/api/src/plugins/dns-blocker.ts": [
+  "exports 777223cd07 - DNS_PLUGINS"
+ ],
+ "apps/api/src/routes/catalogue.ts": [
+  "exports 3dbb3f9f03 - nodeCredentialId"
+ ],
+ "apps/api/src/routes/monitoring.ts": [
+  "exports 784e6518d1 - grafanaCliReset"
+ ],
+ "apps/api/src/routes/plex-signin.ts": [
+  "exports ba64de744a - plexHttp"
+ ],
+ "apps/frontend/components/certificates/ui.tsx": [
+  "exports c9143fa62a - Chevron"
+ ],
+ "apps/frontend/components/clusters/CommandCenter.tsx": [
+  "exports 8c31a8167e - CommandCenterIfRemotes",
+  "exports 8ea8d43e3b - PanelView",
+  "exports c254acced6 - AttentionFeed"
+ ],
+ "apps/frontend/components/dashboard/Glance.tsx": [
+  "exports 8b5ef1359d - LEVEL_WORD"
+ ],
+ "apps/frontend/components/dashboard/GpuCard.tsx": [
+  "exports 194535a5e1 - Stat",
+  "exports c65c68adff - MiniBar",
+  "types 525ed44766 - GpuGuestRef"
+ ],
+ "apps/frontend/components/dashboard/Icons.tsx": [
+  "exports 7bcff06b43 - ArrowRightIcon"
+ ],
+ "apps/frontend/components/guest-config/types.ts": [
+  "types 758be01746 - HistoryItem"
+ ],
+ "apps/frontend/components/ha/index.ts": [
+  "exports 6c5a1d8741 - MigrationPreflight",
+  "types 6b39452bcf - HaPanelProps"
+ ],
+ "apps/frontend/components/ha/types.ts": [
+  "exports 9a0507ee42 - guestPath"
+ ],
+ "apps/frontend/components/plugins/arr/QueueActions.tsx": [
+  "types 5d9cf88f1f - ActDownload"
+ ],
+ "apps/frontend/components/plugins/arr/arr-plain.ts": [
+  "exports 1f4d1441a6 - downloadsWord",
+  "exports 628dc8935b - toneOf"
+ ],
+ "apps/frontend/components/plugins/arr/livetv-view.ts": [
+  "exports 314280a8a8 - guideFill"
+ ],
+ "apps/frontend/components/plugins/dns-blocker/DnsBlockerVisual.tsx": [
+  "exports d0d9117300 - Panel"
+ ],
+ "apps/frontend/components/plugins/nextcloud/logic.ts": [
+  "exports e094906da6 - jobDone"
+ ],
+ "apps/frontend/components/sites/metrics/AdminTools.tsx": [
+  "exports a65bc793a5 - ForgetSiteButton"
+ ],
+ "apps/frontend/components/storage/SpaceView.tsx": [
+  "exports 2a20ffbec1 - useCanAct"
+ ],
+ "apps/frontend/components/updates/UpdatesTop.tsx": [
+  "exports 6565914556 - Notice"
+ ],
+ "apps/frontend/components/updates/ui.tsx": [
+  "exports 45ba44610f - REASONS"
+ ],
+ "apps/frontend/components/visual/kit.tsx": [
+  "exports 1d1377809c - GuestRows"
+ ],
+ "apps/frontend/lib/deck/helper.ts": [
+  "exports 221bd857d6 - cachedHelper"
+ ],
+ "apps/frontend/lib/firewall-view.ts": [
+  "exports ba8de8938e - flowId",
+  "exports cf2c781a61 - sameRule"
+ ],
+ "apps/frontend/lib/space.ts": [
+  "types 9bc544c389 - SectionId"
+ ],
+ "apps/frontend/lib/utils.ts": [
+  "exports ff2082aa78 - cn"
+ ],
+ "apps/frontend/lib/vpn.ts": [
+  "files ad252d1e58 - unused file"
+ ],
+ "apps/frontend/package.json": [
+  "dependencies 138e38521e - @radix-ui/react-dropdown-menu",
+  "dependencies 1d10b2d06b - @radix-ui/react-tooltip",
+  "dependencies 241e2cdc85 - @radix-ui/react-separator",
+  "dependencies 5f82473689 - zustand",
+  "dependencies 645cb59f6d - class-variance-authority",
+  "dependencies 74c83db3a4 - swr",
+  "dependencies 7e597dcf4f - @radix-ui/react-scroll-area",
+  "dependencies 8735c7ab19 - @radix-ui/react-dialog",
+  "dependencies 9a68752807 - @radix-ui/react-label",
+  "dependencies aff943ef2b - @radix-ui/react-tabs",
+  "dependencies b0d4ee3a07 - @radix-ui/react-slot",
+  "dependencies cedfe168c3 - lucide-react",
+  "devDependencies f05cf0f061 - eslint-config-next"
+ ]
+}

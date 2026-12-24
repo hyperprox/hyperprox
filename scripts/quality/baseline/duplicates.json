@@ -1,0 +1,226 @@
+{
+ "apps/api/src/lib/ai/facts.ts + apps/api/src/lib/catalogue-installer.ts": [
+  "clone e89ce93409 21 d10b 512e 9d7e e128 a34d 458c a458 2461 c2c6 d10b de41 a403 a2c2 3ef5 89cb 11e0 de41 7a08"
+ ],
+ "apps/api/src/lib/ai/facts.ts + apps/api/src/lib/gpu-live.ts": [
+  "clone e89ce93409 21 d10b 512e 9d7e e128 a34d 458c a458 2461 c2c6 d10b de41 a403 a2c2 3ef5 89cb 11e0 de41 7a08"
+ ],
+ "apps/api/src/lib/alerts/forwarder.ts + apps/api/src/lib/qnap/alerts.ts": [
+  "clone 434985ce02 11 bf73 5cce 5b26 d10b 5b5e 1c18 0285 ce4b d10b d10b"
+ ],
+ "apps/api/src/lib/app-updates/ollama-app.ts + apps/api/src/lib/app-updates/ollama-app.ts": [
+  "clone 962aacdfe7 11 d8c9 5fcb eb25 8463 796b 095b d10b 2137 e52a 724c"
+ ],
+ "apps/api/src/lib/aptcache/index.ts + apps/api/src/lib/fwdproxy/index.ts": [
+  "clone 0cff5c1bf9 13 0a61 b2f6 a61a d771 682a b077 e52a 11df 1aa5 f175 279b e7a9 9e64"
+ ],
+ "apps/api/src/lib/aptcache/net.ts + apps/api/src/lib/fwdproxy/net.ts": [
+  "clone 7870dae4a5 15 7dde eb6e d10b 6635 8032 392a 831f 1ebc c2c6 d10b b679 d438 b116"
+ ],
+ "apps/api/src/lib/aptcache/service.ts + apps/api/src/lib/fwdproxy/service.ts": [
+  "clone 2bf03875b5 14 f116 bd76 9722 6515 d10b c2c6 d10b 8d64 5244 e5fd a561 ed96 ab7d"
+ ],
+ "apps/api/src/lib/aptcache/setup.ts + apps/api/src/lib/fwdproxy/setup.ts": [
+  "clone 80017fb8a0 11 9b9d d10b 733e ff82 f6c2 e82f ff0e 5723 7f6a 7154"
+ ],
+ "apps/api/src/lib/arr/catalogue.ts + apps/api/src/lib/ghost/setup.ts": [
+  "clone af284ae444 11 d10b af0d fe5a 6440 3567 c2c6 d10b 8907 e8c9"
+ ],
+ "apps/api/src/lib/asus/transport.ts + apps/api/src/lib/dns-blocker/client.ts": [
+  "clone a561879c07 11 eeca a6de 2c58 cc41 1dfa 88e5 44df 9baf 2c58 d10b d10b"
+ ],
+ "apps/api/src/lib/backups/index.ts + apps/api/src/lib/pbs/guest-backups/index.ts": [
+  "clone 599580c231 12 2662 1add d62c dd13 01ff 2ba0 8705 e52a 2c58 9484 d10b 752a"
+ ],
+ "apps/api/src/lib/backups/service.ts + apps/api/src/lib/pbs/guest-backups/service.ts": [
+  "clone bf86c6f6f5 15 af2b b6ee 5207 ed3a 1131 d10b 363c eba0 7c57 af8f 76d0 d10b d4ee"
+ ],
+ "apps/api/src/lib/catalogue-installer.ts + apps/api/src/lib/catalogue-installer.ts": [
+  "clone 9b064c4048 17 28ff 95d5 e0bb cc83 9fef b298 d10b 5234 e73c d10b d10b 8d64 4bf4 e3fd ed96 f6bd"
+ ],
+ "apps/api/src/lib/catalogue-installer.ts + apps/api/src/lib/gpu-live.ts": [
+  "clone 0d863e1b5a 11 458c a458 2461 c2c6 d10b 8d64 6838 4735 ed96 40d9"
+ ],
+ "apps/api/src/lib/certs/policy.ts + apps/api/src/lib/updates/policy.ts": [
+  "clone 745cf61ec6 11 581c 535a 1613 3de3 413a fff9 4a99 f6f2 3f74"
+ ],
+ "apps/api/src/lib/certs/types.ts + packages/types/src/certs.ts": [
+  "clone 164b60341a 99 f445 6d57 f0a2 b953 fc37 a56a 5057 6012 a264 dd08 1565 19a5 c0ca c8d9 6a17 eb33 0d5f 628b d10b 792b 60d8 9480 7e0b d45a 57d6 c5b1 8d8a eb33 b94c 5b47 6012 dd08 1eaa b549 d10b 5b52 1eaa b8d3 8826 613c eb33 d10b a92d 0d03 8ea1 5057 60d0 6012 a264 dd08 1b36 bc04 227b 6a17 b0a4 c868 a614 d10b 5f7d 7b49 b225 c39a 2a9b 9866 a402 d10b 0d8e 7b49 c491 5057 6c6e 9866 d10b 3ad8 0657 fe1f 2acf 2f52 45ad cac2 9eb7 d10b e8c6 1dad 9dab 89f7 85fc 8d8a f0dd 44ed d10b"
+ ],
+ "apps/api/src/lib/dns-blocker/client.ts + apps/api/src/lib/qnap/transport.ts": [
+  "clone 16f5ad4e4b 16 19f1 7bf5 616a 1511 d10b 5ff6 cdc9 495e c1ed 969f a6de 2c58 cc41 1dfa 88e5 44df"
+ ],
+ "apps/api/src/lib/dns-blocker/index.ts + apps/api/src/lib/k3s/index.ts": [
+  "clone 4a1aa3dc5b 11 2513 8259 75ef 4994 9332 81bd a8d7 a60b 96f4 7aad 8f99"
+ ],
+ "apps/api/src/lib/fwdproxy/types.ts + apps/frontend/components/plugins/fwdproxy/logic.ts": [
+  "clone 955c08a4ef 15 e503 3f9c ad1a 2d30 8e61 8caa 1509 5d41 2745 1cd9 63e2 3fa1 d10b d3be"
+ ],
+ "apps/api/src/lib/gpu-live.ts + apps/frontend/lib/gpu-card.ts": [
+  "clone 52b73a23a1 14 3b3e 1fa3 31cb 2bc8 01ad 35c7 1a4e e3d8 fcce d4ff da71 a71f 2273 d10b"
+ ],
+ "apps/api/src/lib/immich/setup.ts + apps/api/src/lib/jellyfin/setup.ts": [
+  "clone 18f7897aa1 11 796e 47ad b139 616f a5ad bfa3 d563 2104 d10b 9004"
+ ],
+ "apps/api/src/lib/k3s/parse.ts + apps/frontend/components/plugins/k3s/logic.ts": [
+  "clone aca25e1cb1 11 dc7e d10b 6e7c f463 57db 906e 9400 ab40 f107 3fd1",
+  "clone ae8f903c3e 14 d9ab c058 d10b 5f5c 6d8c 16ca 1c47 dc7e d10b 3f95 4cf0 e23d 0e98"
+ ],
+ "apps/api/src/lib/k3s/transport.ts + apps/api/src/lib/pbs/transport.ts": [
+  "clone 56489a01fe 11 f5e9 6dfb a49f 7bf5 616a 1511 d10b f3ef cdc9 495e 68b9",
+  "clone c2d1aa5c3b 12 68b9 14e1 8cee 2c58 cc41 1dfa 88e5 c4ce 9baf e642 512d"
+ ],
+ "apps/api/src/lib/meshcentral/connections.ts + apps/api/src/lib/nextcloud/instances.ts": [
+  "clone fae0115127 13 6072 382b 2d84 c8e0 60f9 7b5b 5def 1d0a d10b 003a 3898"
+ ],
+ "apps/api/src/lib/meshcentral/connections.ts + apps/api/src/lib/pbs/instances.ts": [
+  "clone fae0115127 13 6072 382b 2d84 c8e0 60f9 7b5b 5def 1d0a d10b 003a 3898"
+ ],
+ "apps/api/src/lib/node-exec.ts + apps/api/src/lib/ssh-broker.ts": [
+  "clone 48a19ec509 12 efad 2c58 0444 e52a d10b 2d67 4af3 c142 009d 6bb6 282f e2a9"
+ ],
+ "apps/api/src/lib/node-scrape.ts + apps/api/src/lib/reachable-address.ts": [
+  "clone 17a02890ab 19 1418 059a 4935 c11e d8a7 d10b 2496 2ebc 0494 2b1b 80ac f7f5 5c89 a2e3 d10b 3432 a73b",
+  "clone fcdd8d0d5a 22 a73b 807f 96e7 7cd3 ed42 df80 c8fb b729 6d5f 2ba7 2c58 674c d10b 3db6 2db3 ffde eb6e d10b 4a13 7965"
+ ],
+ "apps/api/src/lib/placement/types.ts + apps/frontend/components/placement/types.ts": [
+  "clone 88d0fbad5b 18 d10b 7a2c ae74 8d64 8587 5f27 d028 ed96 e725 0edc 71d9 698f e27f 41ed"
+ ],
+ "apps/api/src/lib/plugin-visual-types.ts + packages/types/src/plugin-visual.ts": [
+  "clone c4b38919c9 196 c97a 56db 57dc 2a74 71d8 643c 8dc5 2a99 05b5 3216 2166 1da7 cd4f 1a82 9504 7ec1 17a1 1201 5b71 10a2 0cc2 2220 6524 6c8c b165 4f7c 6a54 03f0 d10b f714 0e41 ab0f 0c61 086b 61a2 efc8 85b9 238b 1c83 5283 d08e 7247 9fe2 fa90 c291 43c0 2a8e d10b c5a1 e6d9 2c14 1ff3 48a4 c0d3 1105 7891 209b 01a6 4d67 d10b 8825 01fd 1e22 52ab 7541 bb94 2c6a 1ff3 d10b e7f7 9754 4aa0 3182 f25e d44b 3644 58f2 9bdb d10b 7284 fb0e 9578 3500 73c6 ac7c e25f c259 4e79 5861 54de 4636 4546 6e60 6d0d f37f 397e 50cf b139 ebcb 4fe8 e583 0560 d734 4930 694d 8063 8bd4 d93d 8eb1 d10b d10b 18c5 6acf 67c1 e1b1 1705 df9f 703b 94b8 d10b 457f 2ac5 c256 042b 8f0b 2653 b844 3fb0 2a5d 406e 6f30 2366 73c4 0adf a843 a5bc 58f2 0395 7c46 d10b 3623 56db 57dc 71d8 643c 8dc5 2a99 05b5 3216 2166 18b9 1a82 7c87 7ec1 17a1 1201 78d1 cd91 4959 1e52 2cc2 0ca2 d10b 1231 36ea 7674 98b8 1e66 67f3 1b6f 1ec6 d5cd d10b 3408 fabf d739 0c61 23ad 35cf 1aca 238b 6c1d 063e 63ac d10b de1e"
+ ],
+ "apps/api/src/lib/remote/service.ts + packages/types/src/remote.ts": [
+  "clone 07df4db960 12 6e3c 6c71 a7d8 ea6c 4a93 58f2 d36b 3015 0e90 fa10 9792 2f00"
+ ],
+ "apps/api/src/lib/self-update/rollback.ts + apps/api/src/lib/self-update/runner.ts": [
+  "clone 5ad786cb0b 18 6268 eaf1 dde3 4d39 af9a 134d 46be 8768 350d 02c7 8186 d26e 2c58 4304 b8ef 93ef 9a08 2058"
+ ],
+ "apps/api/src/lib/self-update/service.ts + apps/api/src/lib/self-update/service.ts": [
+  "clone 0f975488f3 24 4318 bc1f 8c8c 909e c347 ac09 a2bd 39f3 7556 cc83 870e 39f3 3a0c d10b a4cb d10b 6a5e 8d64 cb08 d259 ed96 b63d"
+ ],
+ "apps/api/src/lib/ssh-broker.ts + apps/api/src/lib/ssh-broker.ts": [
+  "clone b548ef27ff 12 0038 2c58 0444 e52a d10b 2d67 4af3 c142 009d 6bb6 282f 2fe9"
+ ],
+ "apps/api/src/lib/templates/model.ts + apps/frontend/lib/templates.ts": [
+  "clone 6a3811b50b 11 b2a0 d10b 78c7 455a de07 f3a6 d10b ad36 4fc6"
+ ],
+ "apps/api/src/lib/terminal-hostkey.ts + apps/api/src/lib/terminal-hostkey.ts": [
+  "clone af8f406cae 11 89a1 9b52 012f c377 d10b d10b e44b d10b 0875 9596"
+ ],
+ "apps/api/src/lib/transcode/recipes.ts + apps/api/src/lib/transcode/recipes.ts": [
+  "clone f43dcbc9b0 12 f374 2b7a 9c6b 1682 d7bd f1c1 a50c f848 47de b663 360e 7f35"
+ ],
+ "apps/api/src/lib/updates/policy-edit.ts + apps/api/src/lib/updates/types.ts": [
+  "clone 9bb5d48c60 21 8f6d fe1f d0ec 50b7 2c63 b039 8953 396d 132f 5338 e242 32ea f9d0 2246 749f d10b 86fe d41e 412c 84bf eafa"
+ ],
+ "apps/api/src/lib/updates/runner.ts + apps/api/src/lib/updates/runner.ts": [
+  "clone 29f035d2c4 15 8530 f455 2c58 1539 5778 f955 2c58 1fbe d10b 8d64 9168 433b ed96 c190",
+  "clone 58b9b33fec 11 877f d10b 1dc0 5e0a 6338 62c8 dba7 d230 b7f5 43f2",
+  "clone 61ba4a84ed 11 1cb6 283c cfb1 1f82 17cc 66b2 afa4 11ea 313a d10b 59fb"
+ ],
+ "apps/api/src/lib/updates/types.ts + packages/types/src/updates.ts": [
+  "clone 05d7dc320b 717 4c56 5663 9171 146b d10b 3224 f602 8d64 4fda 8174 ed96 eca8 3c46 f03d a97c 8d8f 0c07 383f 2184 1f0e d10b 666d 44de d247 60e4 3a67 0656 d10b 3a6f b512 bae7 b7b2 c209 7e7b 855b 1cc5 8af7 85bd 1942 7961 d4b9 4372 0bd3 5d28 94ba dabd 29bb a1c3 f34a 9d57 beb3 4e4d 6d87 1f15 2475 c816 f266 d266 4e2c 2acf d10b 1d5f 91fb 72de 5417 bcd4 3831 7a1c 7c87 7655 1aa9 261c a203 2acf d10b 5743 f0e8 9d62 1eaa b512 8434 6bae 4115 b7b2 855b c45a 6bfc 005a 8c36 d658 29f0 c906 ad5a 8d64 9cd3 2e57 ed96 6cf1 9150 61a8 7317 4b21 8ccf f714 6fc1 7f01 f5a7 57b2 f7ee d266 4e2c 2acf d10b e5c2 f057 983a 6eb7 b4e1 4d74 fc59 6eee 843c d10b a4f5 1e66 ffc3 ef8e c882 b6de 9f6f 8f72 c8e4 d10b f277 f5bc 1902 10a6 c30f 509c d10b 5ddb 258f 695e 4e8d 81f5 3324 5c8c 70fc 085e 8434 6a97 6b88 76b2 0498 882f 6dac e2e6 b446 88ce 94bc 1a9f 26c5 f32f 027b 6929 a3a8 3dca 2acf d10b d58b 63e7 3ada f0e8 902b b512 b6b0 8c36 d936 abfc c374 d10b 38ab 871c ad19 6624 99a0 ba99 1809 34a3 ca54 ac64 faf5 e2e6 88ce 6b8a 20e1 d1fb 34e7 49f8 f32f 6929 ca62 fc62 404b d10b 5849 aa46 526f cb31 e449 af3b 2651 6ab0 c09f f493 042c 75bd 7b49 05d6 4d50 9f2c 6ec1 9be8 acfe 5278 e674 9ed5 d10b 1868 3927 f9a3 4111 204c cb29 d23a ba0b 122b 3ccc 51ac 3f69 990b 1401 dd14 1996 756a 8d64 1b26 fe16 ed96 1eb4 444f bf63 a2ad 8068 6120 0721 cb1b 395f 37cd 42c2 bbbc 7c81 78e1 e181 d10b 8d64 b816 8415 1772 ed96 5dbc 4f14 9c0f 3c16 5514 030d b312 5b5d 48e6 7067 077d 76a5 274d 1c6d d10b c1c0 e1c8 b50e b500 c782 b0df 9a5a 9462 ffc7 3ac3 b687 f573 d797 1b01 6863 47e7 d10b ea6e e039 60fb 3a69 1c8f 1c6d 2053 4fce ca78 d527 4747 d493 1f93 d10b dcfe 07ea 21dd f6e5 0ea5 85cc 6f45 d10b 26d3 7b49 60fb b174 00b7 42b4 0992 9b51 d10b 27ea 55a6 e350 f37c 7137 df92 b94c 7c53 d10b 83bd 31a7 1d05 5bf4 8eb1 5e78 43fb 25c5 193e 487a 5225 2d46 5ead 8e15 2a72 dfbb b051 749b 9cb6 98a8 514c 8ab6 d10b 2af5 a4fd 7b49 8ea1 f0ba 9ac0 9931 d535 314d ba81 d10b aae9 3da1 791a 8735 1907 040b 1d69 7b49 f0ba 9255 b55e 8ea1 5661 7d1f 96d6 e02c 34c0 4e67 6c12 18ed 54bc d8a0 75b0 a8b4 8b55 4442 9f36 b742 3bc8 2273 f9e5 83d3 d10b e401 3aa6 0992 1dee d527 dec5 c520 2578 a7ba ab25 dcb8 46e2 a185 67af d10b 76ac 19af 7b4e 734c b261 deba 7b49 bc3f b174 011b 527d a383 b74c e4a8 8f38 3a35 4498 00b7 47d5 9ed6 d10b f414 9ee4 1073 fe1f d38f ad55 4b44 9550 d666 ef8e 62c2 6325 d10b 3f9d 1510 f09b 4eed 4944 7bd2 20d8 1c19 fe1f 50b7 b039 396d 5338 e242 32ea f9d0 2246 749f d10b d41e 412c 84bf 62c2 d10b 2db7 0657 fe1f 2acf 071a 7bf3 7797 373d e8ad 3ccc 9177 b6f3 0a20 83d3 1d48 9f68 eddd a30f d10b 53cc ed2b b512 31a7 b2b9 6218 4b8c acd2 92cc 03a5 204c d10b 047b 43f7 5703 e99a 8b55 e25f 1752 c655 03a5 6244 d10b 300f 31a7 a402 497c 2c54 2bc3 c898 80e5 0a31 bfc1 b0b6 5a9b 9e48 4e3d 964d 0854 0349 2948 e25f 34c0 d10b 4dc9 dea3 d181 ab07 1eaa aef4 5c88 8900 fe32 48cc 20bb a6ec 146b 2bc3 d10b 6897 af5d 31a7 00b7 dd17 87fd eee4 84ba d10b 92d6 8434 2c95 6b12 1edc f39c 33b2 76be 4f4b 2b30 17ed b127 6e61 bfc1 7c4f 0dff d10b a2ea 66cb 9554 537d 25e8 2892 599f ca29 db98 fad6 ba1e 41f4 7f30 1eaa 8780 3e00 0a53 abfc faf5 1917 1dce 65d2 8b76 404b 818b 6812 ba00 d993 f156 7518 1e77 95ef 5cb5 2acf d10b 8831 6919 5932 8d8a bc21 6477 a9d8 fb0c defd d10b 3b6f d691 6919 70cd e287 65fe 940b 99a0 ba99 1809 1896 ca62 fc62 404b d10b 0d0f b5b7 3343 8b23 bd57 5b50 ca52 d527 b85d 0468 e00d d10b"
+ ],
+ "apps/api/src/lib/vault/broker.ts + apps/api/src/lib/vault/broker.ts": [
+  "clone a12bce54f7 11 96d8 572d 3e6c 3bb3 e119 e0c1 869a d538 73f3 206c"
+ ],
+ "apps/api/src/lib/ws-broadcast.ts + apps/api/src/routes/proxmox.ts": [
+  "clone 27e215e923 11 3ca8 09bd 3b28 fedb ae47 5038 91b0 a3da 9235 4209"
+ ],
+ "apps/api/src/plugins/apt-cache.ts + apps/api/src/plugins/threeproxy.ts": [
+  "clone 40470e6181 11 c485 346f c451 3969 e08e 782a e52a 3334 3969 f002 fe8f"
+ ],
+ "apps/api/src/plugins/home-assistant.ts + apps/api/src/plugins/mikrotik.ts": [
+  "clone e74d7019a6 12 eb59 3586 89ef 2a7f cf9d 6600 834e e52a d10b aec2"
+ ],
+ "apps/api/src/plugins/plex.ts + apps/api/src/plugins/plex.ts": [
+  "clone 0ea557e42b 14 36d5 39d4 784a 021f e1ad 6475 7a30 8b38 b029 7b0e 8b6d a027 d3d0 14d6"
+ ],
+ "apps/api/src/routes/arr-better.ts + apps/api/src/routes/arr-giveup.ts": [
+  "clone 9bdd9a8be7 16 360c eb9e 7661 153b d10b d242 4bbc 0988 2b27 797d 29d8 9ecd d10b c989 2c35"
+ ],
+ "apps/api/src/routes/arr-better.ts + apps/api/src/routes/arr-router.ts": [
+  "clone 9bdd9a8be7 16 360c eb9e 7661 153b d10b d242 4bbc 0988 2b27 797d 29d8 9ecd d10b c989 2c35"
+ ],
+ "apps/api/src/routes/crowdsec.ts + apps/api/src/routes/gitlab.ts": [
+  "clone 614896b12d 12 04f7 d10b 0bd5 925e 0988 2b27 6c51 d8d6 d10b 276c 8a16 78c1"
+ ],
+ "apps/api/src/routes/ha-control.ts + apps/api/src/routes/qnap.ts": [
+  "clone 655bd12676 15 607d 7dce 36a4 2c58 e97d 4c9a 7db0 21a4 8174 87e9 0418 028a a231 91ac"
+ ],
+ "apps/api/src/routes/pbs.ts + apps/api/src/routes/qnap.ts": [
+  "clone 044bf96e31 11 edc1 2c58 7832 36a4 2c58 eeaa 0418 8ccb 8db5 d672"
+ ],
+ "apps/api/src/routes/terminal.ts + apps/api/src/routes/terminal.ts": [
+  "clone d5848ed47d 17 fc97 7ab3 0cd1 9232 8f30 3631 3497 5f05 2abe a315 983a 3fec 7376 9d2f 7d9b"
+ ],
+ "apps/api/src/routes/updates.ts + apps/api/src/routes/updates.ts": [
+  "clone 4f8b3a0518 11 36db e1e0 e984 8070 8180 2c58 7806 d34d 352b 3264"
+ ],
+ "apps/frontend/app/ai/icons.tsx + apps/frontend/components/dns/icons.tsx": [
+  "clone 8c9f13311b 15 29f7 ba5e d10b eda9 3bdf 563f bcf0 f3a1 9dba 29f7 ba5e d10b e323",
+  "clone d90197fc55 13 1216 29f7 ba5e d10b dcec 3bdf 563f 3a65 c993 29f7 ba5e d10b"
+ ],
+ "apps/frontend/app/ai/page.tsx + apps/frontend/components/ai/AssistantChat.tsx": [
+  "clone 0429483e35 29 d10b fab1 f29b 08a4 74d4 4a5a c4cf 76cc 831a ad1a 8ebd 046b ee1d 12ed b3a0 f11b fc8e 36c2 22b5 c0fd 97b1 2c58 9490",
+  "clone d06296ad90 18 3d60 042b b84c fb74 2acf d10b 5be5 f3c5 3d2e 1eaa 81cf 589e f7c3 4930 eee4 d10b"
+ ],
+ "apps/frontend/app/catalogue/page.tsx + apps/frontend/app/plugins/page.tsx": [
+  "clone 5e11ae7397 11 7527 3ecf 9088 165d 6878 2a1e aac3 8532 c258"
+ ],
+ "apps/frontend/app/dns/page.tsx + apps/frontend/app/proxy/page.tsx": [
+  "clone 59b729605a 11 d10b 3ddc c001 f747 19dd 2ea9 2eee 4013 19dd",
+  "clone acd733d310 11 d10b c2e6 2438 8c7c b61b 6892 19dd be03 84c3"
+ ],
+ "apps/frontend/app/dns/page.tsx + apps/frontend/components/proxy/RedirectsPanel.tsx": [
+  "clone acd733d310 11 d10b c2e6 2438 8c7c b61b 6892 19dd be03 84c3"
+ ],
+ "apps/frontend/app/proxy/page.tsx + apps/frontend/components/proxy/RedirectsPanel.tsx": [
+  "clone b1155e32ce 13 1623 b7a1 9e45 e2a0 fa0e aac3 1cd7 aac3 67b1 aac3 aac3 ba5e d10b"
+ ],
+ "apps/frontend/app/settings/naming/page.tsx + apps/frontend/components/catalogue/ArrPicker.tsx": [
+  "clone 4c8166c516 13 d10b 66a3 3bdf 9124 6826 e784 fdae 3fc9 ba5e d10b f96c"
+ ],
+ "apps/frontend/app/settings/naming/page.tsx + apps/frontend/components/catalogue/InstallWizard.tsx": [
+  "clone 49d05989d6 11 66a3 3bdf 9124 6826 e784 fdae 3fc9 ba5e d10b f96c"
+ ],
+ "apps/frontend/components/dashboard/Glance.tsx + apps/frontend/components/plugins/plex/reading.tsx": [
+  "clone 404ca10619 11 d10b 2f07 967f 3991 6f82 4595 d10b 3895 4249"
+ ],
+ "apps/frontend/components/plugins/aptcache/AptCachePage.tsx + apps/frontend/components/plugins/fwdproxy/ThreeProxyPage.tsx": [
+  "clone 63b8cefe81 13 fcdb d10b 882f 666a d10b 08f9 146d af28 d10b ecf9 ad97"
+ ],
+ "apps/frontend/components/plugins/aptcache/AptCachePage.tsx + apps/frontend/components/plugins/homepage/HomepagePage.tsx": [
+  "clone 62e6c7784d 24 dd27 de41 942a a2c2 fcd2 922b d5ef f631 0643 a2c2 a2ca 7890 ce6d de41 9b7c 24a1 0c1b 0b53 c400 5e2e 27c1 1b44"
+ ],
+ "apps/frontend/components/plugins/arr/BetterCopy.tsx + apps/frontend/components/plugins/arr/GiveUp.tsx": [
+  "clone 6a9f918f18 13 4b8c aac3 4335 436c 72cf 411f 28df 3764 2239 fe8a aac3 8532 8b90"
+ ],
+ "apps/frontend/components/plugins/arr/LiveTv.tsx + apps/frontend/components/plugins/arr/Requests.tsx": [
+  "clone 822c561ace 14 bd74 3bdf 9228 7a72 6fa9 fe49 1e08 aac3 aac3 ba5e d10b 6236 0cfe"
+ ],
+ "apps/frontend/components/plugins/arr/Needs.tsx + apps/frontend/components/plugins/arr/Requests.tsx": [
+  "clone 92c7996e4d 11 128d d6a0 c8ec 643e 1b66 ef4b e828 8058 53f4 d10b"
+ ],
+ "apps/frontend/components/plugins/asus/AsusPage.tsx + apps/frontend/components/plugins/pbs/PbsPage.tsx": [
+  "clone aacfdff2a5 25 8532 00aa a437 1cfc c815 4c53 cfa0 289e 03a3 90db 5239 a84b cb6f c561 3ed7 e496 1260 8532 195f 6219 be8c aac3 c4a3 8532"
+ ],
+ "apps/frontend/components/plugins/asus/AsusPage.tsx + apps/frontend/components/plugins/qnap/QnapPage.tsx": [
+  "clone 06942885d8 29 a1ed c3b0 8532 00aa a437 1cfc c815 4c53 cfa0 289e 03a3 90db 5239 a84b cb6f c561 3ed7 e496 1260 8532 195f 6219 be8c aac3 c4a3 8532 96bb",
+  "clone b1df69058f 11 028f 0fc0 54b8 bff0 045e 57d6 7ddc d10b 00a8"
+ ],
+ "apps/frontend/components/plugins/home-assistant/HomeAssistant.tsx + apps/frontend/components/plugins/qnap/QnapPage.tsx": [
+  "clone 670c47a11f 13 36bd 656b d3a2 3539 2066 aac3 bca5 3bbd 3fc9 aac3 8532 b64a 9d56"
+ ],
+ "apps/frontend/components/plugins/immich/ImmichPage.tsx + apps/frontend/components/plugins/openwebui/OpenWebuiPage.tsx": [
+  "clone 398ac783e5 18 dd27 de41 8be3 a2c2 ecca 8b9e 3a33 01d6 de41 9b7c 24a1 0c1b 524a c400 9fbb dd72",
+  "clone 902f79d707 11 6bbe d633 8b32 0a0f 4bdb ca28 ac4c c1d6 fc30 97f3",
+  "clone eba442c049 15 2f85 3bdf f90c f725 d921 44eb 728f 6588 16d2 6219 3488 ba5e d10b 098e"
+ ],
+ "apps/frontend/components/plugins/plex/ClearOut.tsx + apps/frontend/components/plugins/plex/Library.tsx": [
+  "clone 68651dcf3d 11 7fea aac3 87c8 b82f d165 bd31 8f61 8532 5ec1 fe98 4330"
+ ],
+ "apps/frontend/components/sites/metrics/SearchConsole.tsx + apps/frontend/components/sites/metrics/charts.tsx": [
+  "clone 22d3807b93 12 bac3 fbfd ad95 59cc 8aa6 ab93 595a b99a c7d4 8c18 3706 b0f4"
+ ]
+}
