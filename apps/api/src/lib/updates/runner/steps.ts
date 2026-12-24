@@ -90,7 +90,7 @@ export abstract class RunnerSteps extends RunnerHandoffs {
       this.mustBeOpen()
       if (await closeWindow()) break
       const gate = this.remote
-        ? await this.combine([...(await quorumHaGates(this.exec, true)).map(g => Promise.resolve(g)), this.cephGateFor(jobId, policy)])
+        ? await this.combine([...(await quorumHaGates(this.exec, true, () => this.haGateFor(jobId))).map(g => Promise.resolve(g)), this.cephGateFor(jobId, policy)])
         : await this.combine([quorumGate(this.exec), this.cephGateFor(jobId, policy)])
       await this.waiting(jobId, null)
       if (!gate.ok) { if (!this.cancelRequested.has(jobId)) this.mustBeOpen(); return this.pause(jobId, `Gate failed before the next guests: ${gate.reason}`) }

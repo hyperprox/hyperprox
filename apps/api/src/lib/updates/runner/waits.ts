@@ -115,7 +115,7 @@ export abstract class RunnerWaits extends RunnerReporting {
     const until = this.exec.now() + maxMs
     return {
       now: () => this.exec.now(), sleep: (ms: number) => this.nap(jobId, ms), stop: () => this.stopWaiting(jobId), maxMs, everyMs: this.timing.transientPollMs ?? 30_000,
-      log: async (l: string) => { this.log(l); await this.waiting(jobId, `${l.replace(/^waiting for /, '')}; gives up at ${torontoClock(until)}`) },
+      log: async (l: string, end = until) => { this.log(l); await this.waiting(jobId, `${l.replace(/^waiting for /, '')}; gives up at ${torontoClock(end)}`) },
     }
   }
 

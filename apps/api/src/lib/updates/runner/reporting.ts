@@ -55,9 +55,9 @@ export abstract class RunnerReporting extends RunnerBase {
     } catch (e: any) { this.deps.log?.(`[updates] could not work out what to read again: ${e?.message ?? e}`, 'warn') }
   }
 
-  /** Null when the job was no longer in one of `from` (someone else finished or moved it first). */
+  /** Null when the job was no longer in one of `from` (someone else finished or moved it first). `quiet`: people were told already. */
   protected async finish(jobId: string, status: 'done' | 'failed' | 'cancelled', reason?: string, report?: UpdatesReport,
-                       from: UpdatesJobStatus[] = NOT_FINISHED): Promise<JobRecord | null> {
+                       from: UpdatesJobStatus[] = NOT_FINISHED, quiet = false): Promise<JobRecord | null> {
     const claimed = await this.store.transitionJob(jobId, from, { status, finishedAt: new Date(this.exec.now()), pauseReason: status === 'done' ? null : (reason ?? null) })
     if (!claimed) return null
     this.cancelRequested.delete(jobId)
@@ -79,6 +79,7 @@ export abstract class RunnerReporting extends RunnerBase {
     this.cephKnown.delete(jobId)
     const steps = await this.store.getSteps(jobId)
     if (job.plan?.reboots) { await this.announceRebootRun(jobId, status, reason, steps); return (await this.store.getJob(jobId)) ?? job }
+    if (quiet) return job
     const count = (st: string) => steps.filter(x => x.status === st).length
     const severity = reportSeverity(status, steps)
     const safety = safetySkips(steps)

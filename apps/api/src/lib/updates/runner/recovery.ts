@@ -8,10 +8,20 @@ import { handoffNodeOf, readHandoff } from '../handoff'
 import { CANCELLING_REASON, CANCELLING_SELF_REASON, isCancelling, TERMINAL, type JobRecord, type StepRecord } from '../store'
 import { auditBy } from '../../http/request-actor'
 import { deployRunning, isUpdatingItself } from '../../maintenance'
-import { PolicyRequiredError, JobStateError, torontoClock, DEFAULT_TIMING, Held, SAFE_TO_REPEAT, AFTER_GUEST_FAILURE, retryable, STALE_NOOUT } from './shared'
+import { PolicyRequiredError, JobStateError, torontoClock, DEFAULT_TIMING, Held, SAFE_TO_REPEAT, GUEST_ACTIONS, AFTER_GUEST_FAILURE, retryable, STALE_NOOUT } from './shared'
 import { RunnerPlanning } from './planning'
 
 const INTERRUPTED = 'interrupted by a HyperProx restart'
+
+/** Something a person should look at before the run is let go: a step that failed or was cut off, a guest or Ceph only partly done, a rollback. */
+function leftHalfDone(job: JobRecord, steps: StepRecord[]): boolean {
+  if (steps.some(s => s.status === 'running' || (s.status === 'failed' && s.action !== 'kernel-cleanup') || s.reason?.startsWith('rolled back to'))) return true
+  if (Object.values(job.plan.osdsDone ?? {}).some(ids => ids.length)) return true
+  // A guest's steps belong together, and so do Ceph's on all nodes.
+  const unit = (s: StepRecord) => (s.action === 'ceph' ? 'ceph' : GUEST_ACTIONS.includes(s.action) ? s.target : null)
+  const begun = new Set(steps.filter(s => s.status === 'ok').map(unit))
+  return steps.some(s => s.status === 'pending' && unit(s) !== null && begun.has(unit(s)))
+}
 
 /** Carrying on or cleaning up: after a restart of HyperProx, after a lock, after a pause, on Cancel, and rolling a guest back. */
 export abstract class RunnerRecovery extends RunnerPlanning {
@@ -329,6 +339,22 @@ export abstract class RunnerRecovery extends RunnerPlanning {
     await this.store.audit('updates.job.continue', job.id, { after: hold.kind, ...auditBy('HyperProx, on its own') })
     this.log(`job ${job.id} carries on (${hold.kind})`)
     this.drive(job.id, () => this.execute(job.id, true))
+    return job.id
+  }
+
+  /**
+   * A scheduled run that paused, and whose own window is over, ends by itself as failed: left alone it would hold the one-job
+   * lock, and with it every later scheduled run and restart window. The pause was announced already, so this is not. A run a
+   * person started or resumed, and one with a step left half-done, still waits for a person. Returns the job id it ended, or null.
+   */
+  async expirePausedSchedule(): Promise<string | null> {
+    const job = await this.store.activeJob()
+    if (!job || job.status !== 'paused' || job.plan.hold || job.plan.startedBy || this.live.has(job.id)) return null
+    const end = this.scheduleEnd(job)
+    if (end === null || this.exec.now() < end || leftHalfDone(job, await this.store.getSteps(job.id))) return null
+    const why = `${(job.pauseReason ?? 'It paused').replace(/\.$/, '')}. Nobody pressed Resume or Cancel before the run's own window ended at ${torontoClock(end)}, so it ended by itself`
+    if (!await this.finish(job.id, 'failed', why, undefined, ['paused'], true)) return null
+    await this.store.audit('updates.job.expired', job.id, { reason: why, ...auditBy('HyperProx') })
     return job.id
   }
 

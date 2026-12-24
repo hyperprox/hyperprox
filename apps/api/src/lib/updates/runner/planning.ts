@@ -7,7 +7,7 @@ import { guestPolicy, nodePolicy, anyProtectionBlock } from '../policy'
 import { findSelfGuest, type InventoryResult } from '../inventory'
 import { buildPlan, DETAIL, orderNodes } from '../planner'
 import { newestKernel } from '../reboots'
-import { preflight, holdsPinGate, unknownPolicyNodes, quorumHaGates } from '../gates'
+import { preflight, holdsPinGate, unknownPolicyNodes, quorumHaGates, type GateResult } from '../gates'
 import type { NodeFacts } from '../commands'
 import { refreshLists } from '../refresh'
 import { buildSelectedPlan, parseTargetId, MAX_SELECTION } from '../targets'
@@ -129,8 +129,8 @@ export abstract class RunnerPlanning extends RunnerSteps {
         const g = await this.clusterGates(job.id, load.policy)
         return g.ok ? { status: 'ok', output: g.reason } : { status: 'failed', reason: g.reason }
       })
-      if (pre.status !== 'ok') return void await this.finish(job.id, 'failed', `Preflight stopped the reboot: ${pre.reason}`)
       if (this.cancelRequested.has(job.id)) return this.cancelNow(job.id)
+      if (pre.status !== 'ok') return void await this.finish(job.id, 'failed', `Preflight stopped the reboot: ${pre.reason}`)
       await this.execute(job.id)
     })
     return job
@@ -174,11 +174,11 @@ export abstract class RunnerPlanning extends RunnerSteps {
     await this.emitJob(job)
     this.drive(job.id, async () => {
       const pre = await this.runStep(job.id, (await this.store.getSteps(job.id))[0], async () => {
-        const g = await this.combine((await quorumHaGates(this.exec, true)).map(x => Promise.resolve(x)))
+        const g = await this.combine((await quorumHaGates(this.exec, true, () => this.haGateFor(job.id))).map(x => Promise.resolve(x)))
         return g.ok ? { status: 'ok', output: g.reason } : { status: 'failed', reason: g.reason }
       })
-      if (pre.status !== 'ok') return void await this.finish(job.id, 'failed', `Preflight stopped the reboot: ${pre.reason}`)
       if (this.cancelRequested.has(job.id)) return this.cancelNow(job.id)
+      if (pre.status !== 'ok') return void await this.finish(job.id, 'failed', `Preflight stopped the reboot: ${pre.reason}`)
       await this.execute(job.id)
     })
     return job
@@ -258,8 +258,8 @@ export abstract class RunnerPlanning extends RunnerSteps {
         const g = await this.clusterGates(job.id, load.policy)
         return g.ok ? { status: 'ok', output: g.reason } : { status: 'failed', reason: g.reason }
       })
-      if (pre.status !== 'ok') return void await this.finish(job.id, 'failed', `Nothing was rebooted: ${pre.reason}`)
       if (this.cancelRequested.has(job.id)) return this.cancelNow(job.id)
+      if (pre.status !== 'ok') return void await this.finish(job.id, 'failed', `Nothing was rebooted: ${pre.reason}`)
       await this.announce({
         type: 'updates.reboots.started', severity: 'info',
         title: opts.kind === 'window' ? 'Automatic reboots started' : 'Rolling reboot started',
@@ -310,14 +310,14 @@ export abstract class RunnerPlanning extends RunnerSteps {
     const box: { inv: InventoryResult | null } = { inv: null }
     const pre = await this.runStep(jobId, preStep, async () => {
       box.inv = await readInv()
-      if (appOnly) return this.appOnlyPreflight(box.inv, chosenGuests)
+      if (appOnly) return this.appOnlyPreflight(box.inv, chosenGuests, mode === 'run' ? () => this.haGateFor(jobId) : undefined)
       // Chosen targets: the per-node gates cover the nodes it will act on and can (a node it cannot act on is refused
       // in the plan, with the reason, instead of stopping the run for every other target).
       const facts = box.inv.facts
       // A node whose reboot was chosen is always checked: one whose holds or pin are missing or unknown stops the run.
       const rebootOf = new Set(chosen ? chosen.flatMap(t => (t.kind === 'node-reboot' ? [t.node] : [])) : [])
       const only = allNodes ? undefined : new Set([...chosenNodes].filter(n => rebootOf.has(n) || (facts[n] && holdsPinGate(n, facts[n], nodePolicy(policy, n)).ok)))
-      const pf0 = await preflight(this.exec, policy, facts, await this.ceph(jobId), this.remote, only)
+      const pf0 = await preflight(this.exec, policy, facts, await this.ceph(jobId), this.remote, only, mode === 'run' ? () => this.haGateFor(jobId) : undefined)
       const noout = await this.nooutGate(jobId)
       if (!noout.ok && noout.reason === STALE_NOOUT) await this.announceStaleNoout(jobId, 'at the start of an Updates run')
       const pf1 = noout.ok ? pf0 : { ok: false, reason: [pf0.ok ? '' : pf0.reason, noout.reason].filter(Boolean).join('; ') }
@@ -348,8 +348,8 @@ export abstract class RunnerPlanning extends RunnerSteps {
       return
     }
 
-    if (pre.status !== 'ok') return void await this.finish(jobId, 'failed', `Preflight stopped the run before anything changed: ${pre.reason}`)
     if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
+    if (pre.status !== 'ok') return void await this.finish(jobId, 'failed', `Preflight stopped the run before anything changed: ${pre.reason}`)
 
     const [refresh] = await this.store.addSteps(jobId, [{ seq: 2, target: 'cluster', action: 'refresh', detail: appOnly ? 'No package lists to refresh: only a program is updated' : 'apt update on every node and managed guest, then re-read' }])
     const ref = await this.runStep(jobId, refresh, async (log) => {
@@ -412,7 +412,7 @@ export abstract class RunnerPlanning extends RunnerSteps {
    * error. The plug-in's own pre-flight (disk space, health, who is using it) is part of the app's read and the plan.
    * Quorum and HA are asked (two quick questions); nothing else of the cluster is.
    */
-  private async appOnlyPreflight(r: InventoryResult, guests: Set<number>): Promise<{ status: 'ok'; output: string } | { status: 'failed'; reason: string }> {
+  private async appOnlyPreflight(r: InventoryResult, guests: Set<number>, haWait?: () => Promise<GateResult>): Promise<{ status: 'ok'; output: string } | { status: 'failed'; reason: string }> {
     const bad: string[] = []
     for (const v of guests) {
       const g = r.inventory.guests.find(x => x.vmid === v)
@@ -420,7 +420,7 @@ export abstract class RunnerPlanning extends RunnerSteps {
       else if (!g.running) bad.push(`${v} (${g.name}) is not running`)
       else if (g.error) bad.push(`${v} (${g.name}): ${g.error}`)
     }
-    const [qa, ...ha] = await quorumHaGates(this.exec, this.remote)
+    const [qa, ...ha] = await quorumHaGates(this.exec, this.remote, haWait)
     for (const x of [qa, ...ha]) if (!x.ok) bad.push(x.reason)
     return bad.length ? { status: 'failed', reason: bad.join('; ') } : { status: 'ok', output: `${[...guests].join(', ')} answered; ${qa.reason}` }
   }

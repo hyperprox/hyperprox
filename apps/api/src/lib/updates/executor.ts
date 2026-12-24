@@ -48,7 +48,24 @@ export interface StorageRow {
 export interface BackupTask { node: string; at: number; ok: boolean | null; vmid: number | null }
 
 export interface HaService { sid: string; node: string; state: string }
-export interface HaStatus { services: HaService[]; maintenanceNodes: string[] }
+export interface HaStatus {
+  services: HaService[]; maintenanceNodes: string[]
+  /** HA's own services that are between two states, in words: a node's manager waiting for its lock, a master being elected. */
+  settling?: string[]
+}
+/** From the status rows of Proxmox's HA (pve-ha-manager, API2/HA/Status.pm). Only where HA has guests to look after: many people switch its services off otherwise. */
+export function haSettling(rows: { type?: string; node?: string; status?: string }[], services: HaService[]): string[] {
+  const busy = services.filter(s => !['stopped', 'disabled', 'ignored'].includes(s.state))
+  const out: string[] = []
+  for (const r of rows) {
+    const st = String(r.status ?? '')
+    if (r.type === 'master' && busy.length && /\(old timestamp/.test(st)) out.push('no HA master elected yet')
+    if (r.type !== 'lrm' || !busy.some(s => s.node === r.node)) continue
+    if (/\(wait_for_agent_lock\b/.test(st)) out.push(`${r.node}'s HA manager is waiting for its lock`)
+    else if (/\((old timestamp|restart mode)/.test(st)) out.push(`${r.node}'s HA manager is restarting`)
+  }
+  return out
+}
 
 export interface CephHealth {
   status:     string                     // HEALTH_OK | HEALTH_WARN | HEALTH_ERR
@@ -240,8 +257,9 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 
     async haStatus() {
       const rows = mustArray(await pve.fetchStrict<any[]>('/cluster/ha/status/current'), 'HA status')
+      const services = rows.filter(r => r.type === 'service').map(r => ({ sid: String(r.sid), node: String(r.node), state: String(r.state ?? r.crm_state ?? '') }))
       return {
-        services: rows.filter(r => r.type === 'service').map(r => ({ sid: String(r.sid), node: String(r.node), state: String(r.state ?? r.crm_state ?? '') })),
+        services, settling: haSettling(rows, services),
         maintenanceNodes: rows.filter(r => r.type === 'lrm' && /maintenance/i.test(String(r.status))).map(r => String(r.node)),
       }
     },

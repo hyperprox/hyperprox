@@ -119,8 +119,9 @@ export abstract class RunnerReboots extends RunnerNodes {
     }
     // The wait can be hours; the cluster that passed the gates before it is not the cluster now.
     const again = await this.clusterGates(jobId, policy)
-    if (!again.ok) return { status: 'failed', reason: `after waiting for viewers: ${again.reason}` }
     if (this.cancelRequested.has(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: 'cancelled before the reboot started — reboot pending' } }
+    if (!again.ok) this.mustBeOpen()   // locked during that wait: it carries on after the sign-in
+    if (!again.ok) return { status: 'failed', reason: `after waiting for viewers: ${again.reason}` }
     const first = await this.rebootSafety(jobId, node, log)
     if (first.stop) return first.stop
 

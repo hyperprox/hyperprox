@@ -23,6 +23,10 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
+- **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.
+  - Technical: `haGateRetrying` waits out passing service states, an LRM waiting for its lock or restarting, and a master election (`HaStatus.settling`), in every gate of a run, remote clusters included.
+- **A paused automatic run no longer blocks the next ones for good.** When its own time window is over and no step was left half-done, it ends as failed and keeps its reason. A run you started, or one with something half-done, still waits for you.
+  - Technical: `expirePausedSchedule`, looked at every 10 minutes.
 - **Automatic updates failed every time HyperProx was locked, and now they run.** The key they log in with was saved in a format the SSH library cannot read. An existing key is converted by itself; you do not have to set anything up again.
   - Technical: ed25519 keys are written in OpenSSH format; a sealed PKCS8 key is rewritten when read, and `bundleProblem` asks ssh2's `parseKey`.
 - **More that stopped the same runs further on is fixed:** the check of each machine's identity, the question whether Ceph is there, putting a node in maintenance, restarting guests that are in HA, and starting guests again after their node's restart.

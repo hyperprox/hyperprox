@@ -8,7 +8,7 @@
 //  read Ceph health" must never read as "Ceph is healthy".
 // =============================================================================
 
-import type { UpdatesExecutor, CephHealth } from './executor'
+import type { UpdatesExecutor, CephHealth, HaStatus } from './executor'
 import type { Policy, NodePolicy } from './policy'
 import { nodePolicy } from './policy'
 import type { NodeFacts } from './commands'
@@ -86,10 +86,13 @@ export function judgeCephSettled(h: CephHealth | null): GateResult {
 }
 
 const SETTLED_HA =new Set(['started', 'stopped', 'disabled', 'ignored'])
+/** What a guest is in only for a while: after a restart of Proxmox's HA services (a package upgrade does that), or on its way to another node. */
+const PASSING_HA = new Set(['starting', 'stopping', 'queued', 'deleting', 'freeze', 'migrate', 'relocate', 'request_start', 'request_start_balance', 'request_stop'])
 
-export function judgeHa(s: { services: Array<{ sid: string; state: string }>; maintenanceNodes: string[] }): GateResult {
-  const moving = s.services.filter(x => !SETTLED_HA.has(x.state))
-  if (moving.length) return fail(`HA not settled: ${moving.map(x => `${x.sid} ${x.state}`).join(', ')}`)
+/** `settling`: what HA's own services are still doing on a node or for the cluster, in words. */
+export function judgeHa(s: HaStatus): GateResult {
+  const moving = [...s.services.filter(x => !SETTLED_HA.has(x.state)).map(x => `${x.sid} ${x.state}`), ...(s.settling ?? [])]
+  if (moving.length) return fail(`HA not settled: ${moving.join(', ')}`)
   if (s.maintenanceNodes.length) return fail(`HA maintenance is on for ${s.maintenanceNodes.join(', ')} — clear it first`)
   return pass('HA settled')
 }
@@ -99,16 +102,21 @@ export async function haGate(exec: UpdatesExecutor): Promise<GateResult> {
   catch (e: any) { return fail(`could not read HA status: ${e.message}`) }
 }
 
+/** How the HA gate waits: `maxMs` for maintenance this run set, and for a passing state no longer than `passingUntil` (the run's window). */
+export interface HaRetry extends CephRetry { log: (line: string, until?: number) => void | Promise<void>; passingUntil?: number }
+
 /**
- * haGate, but maintenance that this run itself set on a node (`own`) is given time to end: a node's HA manager leaves
- * maintenance a little after the flag is cleared. Re-checked every `everyMs` for up to `maxMs`; maintenance this run did
- * not set, and every other HA problem, fails at once as before.
+ * haGate, but what ends by itself is given time to end: maintenance that this run itself set on a node (`own`; a node's HA
+ * manager leaves it a little after the flag is cleared), and guests or HA services in a passing state. Re-checked every
+ * `everyMs` for up to `maxMs`. Maintenance this run did not set, a guest in error or being fenced, lost quorum and every
+ * other HA problem fail at once.
  */
-export async function haGateRetrying(exec: UpdatesExecutor, own: () => string[], retry: CephRetry): Promise<GateResult> {
+export async function haGateRetrying(exec: UpdatesExecutor, own: () => string[], retry: HaRetry): Promise<GateResult> {
   const deadline = retry.now() + retry.maxMs
-  const told = new Set<string>()
+  const passingEnd = Math.min(deadline, retry.passingUntil ?? deadline)
+  let told = ''
   for (;;) {
-    let s: Awaited<ReturnType<UpdatesExecutor['haStatus']>>
+    let s: HaStatus
     // A read that never answers must not hold the run: it counts as a failed read after readMs.
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -118,15 +126,22 @@ export async function haGateRetrying(exec: UpdatesExecutor, own: () => string[],
       ])
     } catch (e: any) { return fail(`could not read HA status: ${e.message}`) } finally { if (timer) clearTimeout(timer) }
     const res = judgeHa(s)
+    if (res.ok || retry.stop?.()) return res
     const mine = own()
-    const waitOn = s.maintenanceNodes.length > 0 && s.maintenanceNodes.every(n => mine.includes(n)) && !s.services.some(x => !SETTLED_HA.has(x.state))
-    if (res.ok || !waitOn || retry.stop?.()) return res
-    if (retry.now() >= deadline) {
+    const odd = s.services.filter(x => !SETTLED_HA.has(x.state))
+    const passing = odd.length > 0 || !!s.settling?.length
+    if (!s.maintenanceNodes.every(n => mine.includes(n)) || !odd.every(x => PASSING_HA.has(x.state))) return res
+    const end = passing ? passingEnd : deadline
+    if (retry.now() >= end) {
+      if (passing) return res
       const mins = Math.max(1, Math.round(retry.maxMs / 60_000))
       return fail(`${s.maintenanceNodes.join(', ')} ${s.maintenanceNodes.length > 1 ? 'are' : 'is'} back but still in HA maintenance after ${mins} min`)
     }
-    for (const n of s.maintenanceNodes) if (!told.has(n)) { told.add(n); await retry.log(`waiting for ${n} to leave maintenance`) }
-    await retry.sleep(retry.everyMs)
+    // Without quorum nothing settles: say so now, not when the time is up (the quorum gate beside this one names it).
+    if (passing && !(await quorumGate(exec)).ok) return res
+    const line = passing ? `waiting for the cluster to settle (${res.reason})` : `waiting for ${s.maintenanceNodes.join(', ')} to leave maintenance`
+    if (line !== told) { told = line; await retry.log(line, end) }
+    await retry.sleep(Math.min(retry.everyMs, end - retry.now()))
   }
 }
 
@@ -174,20 +189,26 @@ export async function streamGate(exec: UpdatesExecutor, policy: Policy): Promise
 /** A one-node server has no quorum and no HA. Said in words, so the skipped gates are never silent. */
 export const STANDALONE_GATES = 'standalone server: no quorum or HA to check (skipped), node online'
 
-/** Quorum and HA on a cluster; on a one-node server only that the node answers, and that it is standalone. */
-export async function quorumHaGates(exec: UpdatesExecutor, standalone: boolean): Promise<GateResult[]> {
-  if (!standalone) return [await quorumGate(exec), await haGate(exec)]
+/** HA first: its gate may wait, and quorum is then read as it is now. */
+async function haThenQuorum(exec: UpdatesExecutor, ha: () => Promise<GateResult>): Promise<GateResult[]> {
+  const h = await ha()
+  return [await quorumGate(exec), h]
+}
+
+/** Quorum and HA on a cluster; on a one-node server only that the node answers, and that it is standalone. `ha`: a gate that waits, for a run. */
+export async function quorumHaGates(exec: UpdatesExecutor, standalone: boolean, ha = () => haGate(exec)): Promise<GateResult[]> {
+  if (!standalone) return haThenQuorum(exec, ha)
   try {
     const s = await exec.clusterStatus()
-    if (!s.standalone) return [await quorumGate(exec), await haGate(exec)]   // it has become a cluster: check it as one
+    if (!s.standalone) return haThenQuorum(exec, ha)   // it has become a cluster: check it as one
     return s.nodes.every(n => n.online) ? [pass(STANDALONE_GATES)] : [fail(`node offline: ${s.nodes.map(n => n.name).join(', ')}`)]
   } catch (e: any) { return [fail(`could not read the server's status: ${e.message}`)] }
 }
 
 /** Everything before a run changes anything. All gates run, so the report lists every problem at once. */
 export async function preflight(exec: UpdatesExecutor, policy: Policy, facts: Record<string, NodeFacts | null>, cephPresent: boolean,
-                                standalone = false, only?: Set<string>): Promise<GateResult> {
-  const [qa, ...rest] = await quorumHaGates(exec, standalone)
+                                standalone = false, only?: Set<string>, ha?: () => Promise<GateResult>): Promise<GateResult> {
+  const [qa, ...rest] = await quorumHaGates(exec, standalone, ha)
   const results: GateResult[] = [
     qa, await cephGate(exec, policy, cephPresent), ...rest,
     unknownPolicyNodes(policy, Object.keys(facts)),
