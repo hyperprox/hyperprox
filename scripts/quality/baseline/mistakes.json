@@ -2134,6 +2134,7 @@
  "apps/api/src/lib/mikrotik-lan/index.ts": [
   "no-explicit-any 24ce879f8b - const arr = (v: any): Row[] => Array.isArray(v) ? v : []",
   "no-explicit-any 2ad0a33844 - } catch (e: any) {",
+  "no-explicit-any 42101487bc - type Row = Record<string, any>",
   "no-explicit-any 50dc67270d - const idOf = (r: any): string | null => {",
   "no-explicit-any 536c1cb40f - post?(path: string, body: Record<string, unknown>, timeoutMs?: number): Promise<",
   "no-explicit-any 618664f490 - get(path: string, timeoutMs?: number): Promise<any>",
@@ -2141,7 +2142,6 @@
   "no-explicit-any 659149ca3e - delete(path: string, timeoutMs?: number): Promise<any>",
   "no-explicit-any 72620bc324 - put(path: string, body: unknown, timeoutMs?: number): Promise<any>",
   "no-explicit-any 983f80a591 - return (Array.isArray(v) ? v : []).map(x => String((x as any)?.subnet ?? x)).sor",
-  "no-explicit-any a365a25b1f - type Row = Record<string, any>",
   "no-explicit-any c6216c9ae4 - function readOnly(e: any): GuardRefusal | null {",
   "no-explicit-any d2d2c68020 - const read = () => d.router.get('/rest/ip/firewall/filter', 15_000).then((v: any"
  ],
@@ -3401,12 +3401,11 @@
   "no-explicit-any 17a840780f - catch (e: any) { return { ok: false, error: `The site's container could not be r",
   "no-explicit-any 5bada68677 - const reason = String((e as any)?.reason ?? '')",
   "no-explicit-any 66eefeea03 - const isNotFound = (e: unknown) => /HTTP 404/.test(String((e as any)?.message ??",
-  "no-explicit-any 6ca8d9b1ce - const m = String((e as any)?.message ?? e), reason = String((e as any)?.reason ?",
-  "no-explicit-any 6ca8d9b1ce - const m = String((e as any)?.message ?? e), reason = String((e as any)?.reason ?",
   "no-explicit-any 87fab62ad2 - return (Array.isArray(raw) ? raw : []).filter((p: any) => Number.isInteger(p?.id",
   "no-explicit-any 87fab62ad2 - return (Array.isArray(raw) ? raw : []).filter((p: any) => Number.isInteger(p?.id",
-  "no-explicit-any 9c1be881df - export const hookBlockedLocally = (e: unknown) => /blocked|local network|localho",
   "no-explicit-any 9f6b679706 - async hook(siteId: string, token: unknown, event: unknown, body: any): Promise<{",
+  "no-explicit-any d93a28fc01 - const m = String((e as any)?.message ?? e), reason = String((e as any)?.reason ?",
+  "no-explicit-any d93a28fc01 - const m = String((e as any)?.message ?? e), reason = String((e as any)?.reason ?",
   "no-explicit-any f64fd32e21 - const unavailable = (e: any, m: string) => [502, 503, 504].includes(Number(e?.st",
   "no-unused-vars 461ba5894f - const WEB_ROOT = /^\\/[A-Za-z0-9._/-]{1,150}$/"
  ],
@@ -3631,9 +3630,9 @@
   "no-explicit-any 65c3dcb47f - } catch (e: any) { return [fail(`could not read the server's status: ${e.message",
   "no-explicit-any ab44d45175 - } catch (e: any) { return fail(`could not read cluster status: ${e.message}`) }",
   "no-explicit-any b3e3b1ac98 - try { h = await exec.cephHealth() } catch (e: any) { return fail(`could not read",
+  "no-explicit-any c11128268e - } catch (e: any) {",
   "no-explicit-any e0f143f4d1 - } catch (e: any) { return fail(`could not read HA status: ${e.message}`) } final",
   "no-explicit-any e6a23319d1 - catch (e: any) { return fail(`could not read Ceph health: ${e.message}`) }",
-  "no-explicit-any f5ee4182cf - } catch (e: any) {",
   "no-explicit-any fbb8d9a280 - catch (e: any) { return fail(`could not read HA status: ${e.message}`) }"
  ],
  "apps/api/src/lib/updates/inventory.ts": [
@@ -3699,55 +3698,70 @@
  "apps/api/src/lib/updates/refresh.ts": [
   "no-explicit-any 056eab1047 - } catch (e: any) {"
  ],
- "apps/api/src/lib/updates/runner.ts": [
-  "no-explicit-any 072968f31c - catch (e: any) {",
+ "apps/api/src/lib/updates/runner/base.ts": [
   "no-explicit-any 0aad335eb2 - } catch (e: any) { return `whether one is could not be read: ${e?.message ?? e}`",
+  "no-explicit-any 59f250c4ca - try { await f(jobId) } catch (e: any) { this.log(`[updates] after-start hook fai"
+ ],
+ "apps/api/src/lib/updates/runner/ceph.ts": [
+  "no-explicit-any 072968f31c - catch (e: any) {",
   "no-explicit-any 0c23fc676b - } catch (e: any) { return { ok: false, reason: `could not tell whether Ceph noou",
-  "no-explicit-any 0cc4176596 - } catch (e: any) { return { ok: false, reason: `HA's shutdown policy could not b",
-  "no-explicit-any 0cfe5b24a0 - catch (e: any) {",
-  "no-explicit-any 124c2939a8 - catch (e: any) {",
-  "no-explicit-any 15733bf203 - } catch (e: any) { return `\\nleft behind: could not be checked (${e?.message ?? ",
-  "no-explicit-any 240149583c - const r = await this.exec.guestExec(guest, COMPOSE_LS_SCRIPT, undefined, 60_000)",
-  "no-explicit-any 2a651ae471 - catch (e: any) { return { stop: { status: 'failed', reason: `refusing to reboot ",
-  "no-explicit-any 2d1ba63a21 - catch (e: any) { over = /stopped without writing/.test(e?.message ?? '') }",
-  "no-explicit-any 33b82169b3 - const r = await this.exec.nodeExec(peer, haMaintenance(left.node, false), undefi",
-  "no-explicit-any 37e7c3a623 - catch (e: any) { return { status: 'failed', reason: `after the update: ${e?.mess",
-  "no-explicit-any 38f6ed1f9e - } catch (e: any) {",
   "no-explicit-any 3b82ae7617 - catch (e: any) { return { ok: false, reason: `could not tell whether Ceph is con",
-  "no-explicit-any 4f5e341ba1 - const busy = await this.backupInTheWay(job).catch((e: any) => `whether one is co",
+  "no-explicit-any acae49ebb9 - catch (e: any) { return { ...plan, warnings: [...plan.warnings, `Ceph safety not",
+  "no-explicit-any ed9cc7c2e2 - } catch (e: any) {"
+ ],
+ "apps/api/src/lib/updates/runner/guests.ts": [
+  "no-explicit-any 240149583c - const r = await this.exec.guestExec(guest, COMPOSE_LS_SCRIPT, undefined, 60_000)",
+  "no-explicit-any 38f6ed1f9e - } catch (e: any) {",
   "no-explicit-any 52d365a44a - catch (e: any) {   // it may have been taken although the answer was lost",
-  "no-explicit-any 59f250c4ca - try { await f(jobId) } catch (e: any) { this.log(`[updates] after-start hook fai",
   "no-explicit-any 5c7ba931ff - const r = await this.exec.nodeExec(cur.node, cmd, log, 120_000).catch((e: any) =",
   "no-explicit-any 677a2ec9f0 - } catch (e: any) {",
-  "no-explicit-any 6f0e84673e - catch (e: any) {",
-  "no-explicit-any 72b3ec2f89 - const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name))",
-  "no-explicit-any 8492b5917b - catch (e: any) { return { status: 'failed', reason: `after the upgrade: ${e?.mes",
-  "no-explicit-any 94725f62ec - } catch (e: any) {",
-  "no-explicit-any 9678d7d693 - catch (e: any) {",
-  "no-explicit-any 97c75622d4 - } catch (e: any) { last = e.message }",
   "no-explicit-any a26e2b01cd - const r = await this.exec.guestExec(here, GUEST_REFRESH_SCRIPT, undefined, 10 * ",
-  "no-explicit-any a678c21575 - await this.finish(created.id, 'failed', `Could not write the run's steps: ${(e a",
-  "no-explicit-any a7fe556656 - } catch (e: any) { this.deps.log?.(`[updates] could not read the machines again:",
-  "no-explicit-any acae49ebb9 - catch (e: any) { return { ...plan, warnings: [...plan.warnings, `Ceph safety not",
-  "no-explicit-any ad8109fd62 - } catch (e: any) { this.deps.log?.(`[updates] could not work out what to read ag",
-  "no-explicit-any af831d43da - try { this.deps.onJobPaused?.(paused) } catch (e: any) { this.deps.log?.(`[updat",
-  "no-explicit-any affd072344 - catch (err: any) { this.log(`could not announce the job: ${err?.name ?? 'error'}",
-  "no-explicit-any b1c9974696 - try { await this.exec.clusterStatus() } catch (e: any) { words.push('the Proxmox",
-  "no-explicit-any b6b008065b - catch (e: any) { return { ok: false, reason: `could not read cluster status: ${e",
-  "no-explicit-any cd83dc285c - catch (e: any) { return { status: 'failed', reason: `refusing to upgrade ${node}",
-  "no-explicit-any cdd4714831 - catch (e: any) { return { status: 'failed', reason: `refusing to update packages",
   "no-explicit-any d20fdb58a0 - const r = await this.exec.nodeExec(from, haSetState(sid, 'started'), log, 120_00",
   "no-explicit-any d287338e09 - } catch (e: any) { log(`the cluster reboot lock check on ${node} failed: ${e?.me",
-  "no-explicit-any de763727db - } catch (e: any) {",
   "no-explicit-any eb1b077dfa - const again = await this.exec.guestExec(guest, GUEST_PENDING_SCRIPT, undefined, ",
-  "no-explicit-any ed65b95eec - } catch (e: any) { last = e.message }",
-  "no-explicit-any ed9cc7c2e2 - } catch (e: any) {",
-  "no-explicit-any eed4948ebe - const r = await this.exec.nodeExec(guest.node, gateHaRestartCommand(sid), log, 1",
-  "no-explicit-any f3dfede4bc - try { this.deps.onJobFinished?.(job) } catch (e: any) { this.deps.log?.(`[update",
-  "no-unused-vars 5a359b3024 - preflight, quorumGate, cephGate, cephGateRetrying, haGate, haGateRetrying, holds",
-  "no-unused-vars 5a359b3024 - preflight, quorumGate, cephGate, cephGateRetrying, haGate, haGateRetrying, holds",
-  "no-unused-vars 5c6db798c0 - import { FRESH_MS, isFresh } from './pool'",
-  "no-unused-vars 5c6db798c0 - import { FRESH_MS, isFresh } from './pool'"
+  "no-explicit-any eed4948ebe - const r = await this.exec.nodeExec(guest.node, gateHaRestartCommand(sid), log, 1"
+ ],
+ "apps/api/src/lib/updates/runner/handoffs.ts": [
+  "no-explicit-any 2d1ba63a21 - catch (e: any) { over = /stopped without writing/.test(e?.message ?? '') }",
+  "no-explicit-any 94725f62ec - } catch (e: any) {",
+  "no-explicit-any af831d43da - try { this.deps.onJobPaused?.(paused) } catch (e: any) { this.deps.log?.(`[updat"
+ ],
+ "apps/api/src/lib/updates/runner/node-reboot.ts": [
+  "no-explicit-any 0cc4176596 - } catch (e: any) { return { ok: false, reason: `HA's shutdown policy could not b",
+  "no-explicit-any 97c75622d4 - } catch (e: any) { last = e.message }",
+  "no-explicit-any b6b008065b - catch (e: any) { return { ok: false, reason: `could not read cluster status: ${e",
+  "no-explicit-any ed65b95eec - } catch (e: any) { last = e.message }"
+ ],
+ "apps/api/src/lib/updates/runner/nodes.ts": [
+  "no-explicit-any 15733bf203 - } catch (e: any) { return `\\nleft behind: could not be checked (${e?.message ?? ",
+  "no-explicit-any 2a651ae471 - catch (e: any) { return { stop: { status: 'failed', reason: `refusing to reboot ",
+  "no-explicit-any 37e7c3a623 - catch (e: any) { return { status: 'failed', reason: `after the update: ${e?.mess",
+  "no-explicit-any 8492b5917b - catch (e: any) { return { status: 'failed', reason: `after the upgrade: ${e?.mes",
+  "no-explicit-any b1c9974696 - try { await this.exec.clusterStatus() } catch (e: any) { words.push('the Proxmox",
+  "no-explicit-any cd83dc285c - catch (e: any) { return { status: 'failed', reason: `refusing to upgrade ${node}",
+  "no-explicit-any cdd4714831 - catch (e: any) { return { status: 'failed', reason: `refusing to update packages"
+ ],
+ "apps/api/src/lib/updates/runner/planning.ts": [
+  "no-explicit-any 72b3ec2f89 - const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name))",
+  "no-explicit-any a678c21575 - await this.finish(created.id, 'failed', `Could not write the run's steps: ${(e a"
+ ],
+ "apps/api/src/lib/updates/runner/recovery.ts": [
+  "no-explicit-any 33b82169b3 - const r = await this.exec.nodeExec(peer, haMaintenance(left.node, false), undefi",
+  "no-explicit-any 4f5e341ba1 - const busy = await this.backupInTheWay(job).catch((e: any) => `whether one is co",
+  "no-explicit-any 6f0e84673e - catch (e: any) {",
+  "no-explicit-any de763727db - } catch (e: any) {"
+ ],
+ "apps/api/src/lib/updates/runner/reporting.ts": [
+  "no-explicit-any a7fe556656 - } catch (e: any) { this.deps.log?.(`[updates] could not read the machines again:",
+  "no-explicit-any ad8109fd62 - } catch (e: any) { this.deps.log?.(`[updates] could not work out what to read ag",
+  "no-explicit-any affd072344 - catch (err: any) { this.log(`could not announce the job: ${err?.name ?? 'error'}",
+  "no-explicit-any f3dfede4bc - try { this.deps.onJobFinished?.(job) } catch (e: any) { this.deps.log?.(`[update"
+ ],
+ "apps/api/src/lib/updates/runner/steps.ts": [
+  "no-explicit-any 124c2939a8 - catch (e: any) {"
+ ],
+ "apps/api/src/lib/updates/runner/waits.ts": [
+  "no-explicit-any 9678d7d693 - catch (e: any) {"
  ],
  "apps/api/src/lib/updates/runtime.ts": [
   "no-explicit-any 4e4e43b8c1 - catch (e: any) { this.log(`[updates] could not carry on the waiting run: ${e?.me",
@@ -5179,7 +5193,7 @@
   "no-unused-vars ce0d46ef61 - parseCephState, judgeRestoredState, RISKY_PG, type CephLayout,"
  ],
  "apps/api/test/updates-fast-reads.test.ts": [
-  "no-unused-vars 68de77e02d - import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'"
+  "no-unused-vars 39690b2b43 - import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'"
  ],
  "apps/api/test/updates-remote.test.ts": [
   "no-unused-vars dbbfb7447d - import { RemoteFake, standaloneServer, node, guest, pkg } from './updates-remote"
@@ -5510,13 +5524,13 @@
   "no-floating-promises a242e38ce5 - loadPolicy(); loadInventory(false).then(() => loadReboots()); loadPlan(); loadJo",
   "no-floating-promises a242e38ce5 - loadPolicy(); loadInventory(false).then(() => loadReboots()); loadPlan(); loadJo",
   "no-floating-promises b464517aab - loadJob(id)",
+  "no-floating-promises b5fecef071 - else loadJob(j.id)",
   "no-floating-promises b9d7beef8d - else loadJob(job.id)",
   "no-floating-promises c825ca6634 - setLogs([]); setActive(r.body.job); loadReboots()",
   "no-floating-promises cced8ecb21 - loadReboots()",
   "no-floating-promises ce3c6b9c3c - if (rb) loadReboots()",
   "no-floating-promises d51d5fa37f - if (live) loadJob(live.id)",
   "no-floating-promises e998a8c1c1 - } else if (cur?.id === j.id) loadJob(j.id)",
-  "no-floating-promises f56a729dfe - else loadJob(j.id)",
   "no-misused-promises 1c9e4f0b1a - const t = setInterval(() => loadJob(id), 10_000)",
   "no-misused-promises 2667d0b612 - const t = setTimeout(async () => { const r = await previewOf([...chosen]); setOr",
   "no-misused-promises 5f25dc8102 - const t = setInterval(loadReboots, reboots?.active || active ? 8000 : 60_000)",

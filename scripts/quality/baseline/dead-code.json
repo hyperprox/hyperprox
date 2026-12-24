@@ -1,7 +1,4 @@
 {
- "apps/api/package.json": [
-  "dependencies 522826001a - @hyperprox/types"
- ],
  "apps/api/src/demo/fixtures/data.ts": [
   "exports ed5eb9a37e - now"
  ],
@@ -357,11 +354,6 @@
  ],
  "apps/api/src/lib/updates/runner.ts": [
   "exports aae1d3d90b - ActiveJobError"
- ],
- "apps/api/src/lib/updates/types.ts": [
-  "types 0e97995f5e - UpdatesRulesView",
-  "types 4235b79c95 - UpdatesPolicyEditor",
-  "types 603c42e1df - UpdatesPolicyOp"
  ],
  "apps/api/src/lib/vpn/wireguard/service.ts": [
   "exports 0981819348 - wgMessage",

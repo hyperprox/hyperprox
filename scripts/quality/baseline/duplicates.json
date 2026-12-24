@@ -44,9 +44,6 @@
  "apps/api/src/lib/certs/policy.ts + apps/api/src/lib/updates/policy.ts": [
   "clone 745cf61ec6 11 581c 535a 1613 3de3 413a fff9 4a99 f6f2 3f74"
  ],
- "apps/api/src/lib/certs/types.ts + packages/types/src/certs.ts": [
-  "clone 164b60341a 99 f445 6d57 f0a2 b953 fc37 a56a 5057 6012 a264 dd08 1565 19a5 c0ca c8d9 6a17 eb33 0d5f 628b d10b 792b 60d8 9480 7e0b d45a 57d6 c5b1 8d8a eb33 b94c 5b47 6012 dd08 1eaa b549 d10b 5b52 1eaa b8d3 8826 613c eb33 d10b a92d 0d03 8ea1 5057 60d0 6012 a264 dd08 1b36 bc04 227b 6a17 b0a4 c868 a614 d10b 5f7d 7b49 b225 c39a 2a9b 9866 a402 d10b 0d8e 7b49 c491 5057 6c6e 9866 d10b 3ad8 0657 fe1f 2acf 2f52 45ad cac2 9eb7 d10b e8c6 1dad 9dab 89f7 85fc 8d8a f0dd 44ed d10b"
- ],
  "apps/api/src/lib/dns-blocker/client.ts + apps/api/src/lib/qnap/transport.ts": [
   "clone 16f5ad4e4b 16 19f1 7bf5 616a 1511 d10b 5ff6 cdc9 495e c1ed 969f a6de 2c58 cc41 1dfa 88e5 44df"
  ],
@@ -86,10 +83,7 @@
  "apps/api/src/lib/placement/types.ts + apps/frontend/components/placement/types.ts": [
   "clone 88d0fbad5b 18 d10b 7a2c ae74 8d64 8587 5f27 d028 ed96 e725 0edc 71d9 698f e27f 41ed"
  ],
- "apps/api/src/lib/plugin-visual-types.ts + packages/types/src/plugin-visual.ts": [
-  "clone c4b38919c9 196 c97a 56db 57dc 2a74 71d8 643c 8dc5 2a99 05b5 3216 2166 1da7 cd4f 1a82 9504 7ec1 17a1 1201 5b71 10a2 0cc2 2220 6524 6c8c b165 4f7c 6a54 03f0 d10b f714 0e41 ab0f 0c61 086b 61a2 efc8 85b9 238b 1c83 5283 d08e 7247 9fe2 fa90 c291 43c0 2a8e d10b c5a1 e6d9 2c14 1ff3 48a4 c0d3 1105 7891 209b 01a6 4d67 d10b 8825 01fd 1e22 52ab 7541 bb94 2c6a 1ff3 d10b e7f7 9754 4aa0 3182 f25e d44b 3644 58f2 9bdb d10b 7284 fb0e 9578 3500 73c6 ac7c e25f c259 4e79 5861 54de 4636 4546 6e60 6d0d f37f 397e 50cf b139 ebcb 4fe8 e583 0560 d734 4930 694d 8063 8bd4 d93d 8eb1 d10b d10b 18c5 6acf 67c1 e1b1 1705 df9f 703b 94b8 d10b 457f 2ac5 c256 042b 8f0b 2653 b844 3fb0 2a5d 406e 6f30 2366 73c4 0adf a843 a5bc 58f2 0395 7c46 d10b 3623 56db 57dc 71d8 643c 8dc5 2a99 05b5 3216 2166 18b9 1a82 7c87 7ec1 17a1 1201 78d1 cd91 4959 1e52 2cc2 0ca2 d10b 1231 36ea 7674 98b8 1e66 67f3 1b6f 1ec6 d5cd d10b 3408 fabf d739 0c61 23ad 35cf 1aca 238b 6c1d 063e 63ac d10b de1e"
- ],
- "apps/api/src/lib/remote/service.ts + packages/types/src/remote.ts": [
+ "apps/api/src/lib/remote/service.ts + packages/types/src/remote.d.ts": [
   "clone 07df4db960 12 6e3c 6c71 a7d8 ea6c 4a93 58f2 d36b 3015 0e90 fa10 9792 2f00"
  ],
  "apps/api/src/lib/self-update/rollback.ts + apps/api/src/lib/self-update/runner.ts": [
@@ -110,16 +104,11 @@
  "apps/api/src/lib/transcode/recipes.ts + apps/api/src/lib/transcode/recipes.ts": [
   "clone f43dcbc9b0 12 f374 2b7a 9c6b 1682 d7bd f1c1 a50c f848 47de b663 360e 7f35"
  ],
- "apps/api/src/lib/updates/policy-edit.ts + apps/api/src/lib/updates/types.ts": [
+ "apps/api/src/lib/updates/policy-edit.ts + packages/types/src/updates.d.ts": [
   "clone 9bb5d48c60 21 8f6d fe1f d0ec 50b7 2c63 b039 8953 396d 132f 5338 e242 32ea f9d0 2246 749f d10b 86fe d41e 412c 84bf eafa"
  ],
- "apps/api/src/lib/updates/runner.ts + apps/api/src/lib/updates/runner.ts": [
-  "clone 29f035d2c4 15 8530 f455 2c58 1539 5778 f955 2c58 1fbe d10b 8d64 9168 433b ed96 c190",
-  "clone 58b9b33fec 11 877f d10b 1dc0 5e0a 6338 62c8 dba7 d230 b7f5 43f2",
-  "clone 61ba4a84ed 11 1cb6 283c cfb1 1f82 17cc 66b2 afa4 11ea 313a d10b 59fb"
- ],
- "apps/api/src/lib/updates/types.ts + packages/types/src/updates.ts": [
-  "clone 05d7dc320b 717 4c56 5663 9171 146b d10b 3224 f602 8d64 4fda 8174 ed96 eca8 3c46 f03d a97c 8d8f 0c07 383f 2184 1f0e d10b 666d 44de d247 60e4 3a67 0656 d10b 3a6f b512 bae7 b7b2 c209 7e7b 855b 1cc5 8af7 85bd 1942 7961 d4b9 4372 0bd3 5d28 94ba dabd 29bb a1c3 f34a 9d57 beb3 4e4d 6d87 1f15 2475 c816 f266 d266 4e2c 2acf d10b 1d5f 91fb 72de 5417 bcd4 3831 7a1c 7c87 7655 1aa9 261c a203 2acf d10b 5743 f0e8 9d62 1eaa b512 8434 6bae 4115 b7b2 855b c45a 6bfc 005a 8c36 d658 29f0 c906 ad5a 8d64 9cd3 2e57 ed96 6cf1 9150 61a8 7317 4b21 8ccf f714 6fc1 7f01 f5a7 57b2 f7ee d266 4e2c 2acf d10b e5c2 f057 983a 6eb7 b4e1 4d74 fc59 6eee 843c d10b a4f5 1e66 ffc3 ef8e c882 b6de 9f6f 8f72 c8e4 d10b f277 f5bc 1902 10a6 c30f 509c d10b 5ddb 258f 695e 4e8d 81f5 3324 5c8c 70fc 085e 8434 6a97 6b88 76b2 0498 882f 6dac e2e6 b446 88ce 94bc 1a9f 26c5 f32f 027b 6929 a3a8 3dca 2acf d10b d58b 63e7 3ada f0e8 902b b512 b6b0 8c36 d936 abfc c374 d10b 38ab 871c ad19 6624 99a0 ba99 1809 34a3 ca54 ac64 faf5 e2e6 88ce 6b8a 20e1 d1fb 34e7 49f8 f32f 6929 ca62 fc62 404b d10b 5849 aa46 526f cb31 e449 af3b 2651 6ab0 c09f f493 042c 75bd 7b49 05d6 4d50 9f2c 6ec1 9be8 acfe 5278 e674 9ed5 d10b 1868 3927 f9a3 4111 204c cb29 d23a ba0b 122b 3ccc 51ac 3f69 990b 1401 dd14 1996 756a 8d64 1b26 fe16 ed96 1eb4 444f bf63 a2ad 8068 6120 0721 cb1b 395f 37cd 42c2 bbbc 7c81 78e1 e181 d10b 8d64 b816 8415 1772 ed96 5dbc 4f14 9c0f 3c16 5514 030d b312 5b5d 48e6 7067 077d 76a5 274d 1c6d d10b c1c0 e1c8 b50e b500 c782 b0df 9a5a 9462 ffc7 3ac3 b687 f573 d797 1b01 6863 47e7 d10b ea6e e039 60fb 3a69 1c8f 1c6d 2053 4fce ca78 d527 4747 d493 1f93 d10b dcfe 07ea 21dd f6e5 0ea5 85cc 6f45 d10b 26d3 7b49 60fb b174 00b7 42b4 0992 9b51 d10b 27ea 55a6 e350 f37c 7137 df92 b94c 7c53 d10b 83bd 31a7 1d05 5bf4 8eb1 5e78 43fb 25c5 193e 487a 5225 2d46 5ead 8e15 2a72 dfbb b051 749b 9cb6 98a8 514c 8ab6 d10b 2af5 a4fd 7b49 8ea1 f0ba 9ac0 9931 d535 314d ba81 d10b aae9 3da1 791a 8735 1907 040b 1d69 7b49 f0ba 9255 b55e 8ea1 5661 7d1f 96d6 e02c 34c0 4e67 6c12 18ed 54bc d8a0 75b0 a8b4 8b55 4442 9f36 b742 3bc8 2273 f9e5 83d3 d10b e401 3aa6 0992 1dee d527 dec5 c520 2578 a7ba ab25 dcb8 46e2 a185 67af d10b 76ac 19af 7b4e 734c b261 deba 7b49 bc3f b174 011b 527d a383 b74c e4a8 8f38 3a35 4498 00b7 47d5 9ed6 d10b f414 9ee4 1073 fe1f d38f ad55 4b44 9550 d666 ef8e 62c2 6325 d10b 3f9d 1510 f09b 4eed 4944 7bd2 20d8 1c19 fe1f 50b7 b039 396d 5338 e242 32ea f9d0 2246 749f d10b d41e 412c 84bf 62c2 d10b 2db7 0657 fe1f 2acf 071a 7bf3 7797 373d e8ad 3ccc 9177 b6f3 0a20 83d3 1d48 9f68 eddd a30f d10b 53cc ed2b b512 31a7 b2b9 6218 4b8c acd2 92cc 03a5 204c d10b 047b 43f7 5703 e99a 8b55 e25f 1752 c655 03a5 6244 d10b 300f 31a7 a402 497c 2c54 2bc3 c898 80e5 0a31 bfc1 b0b6 5a9b 9e48 4e3d 964d 0854 0349 2948 e25f 34c0 d10b 4dc9 dea3 d181 ab07 1eaa aef4 5c88 8900 fe32 48cc 20bb a6ec 146b 2bc3 d10b 6897 af5d 31a7 00b7 dd17 87fd eee4 84ba d10b 92d6 8434 2c95 6b12 1edc f39c 33b2 76be 4f4b 2b30 17ed b127 6e61 bfc1 7c4f 0dff d10b a2ea 66cb 9554 537d 25e8 2892 599f ca29 db98 fad6 ba1e 41f4 7f30 1eaa 8780 3e00 0a53 abfc faf5 1917 1dce 65d2 8b76 404b 818b 6812 ba00 d993 f156 7518 1e77 95ef 5cb5 2acf d10b 8831 6919 5932 8d8a bc21 6477 a9d8 fb0c defd d10b 3b6f d691 6919 70cd e287 65fe 940b 99a0 ba99 1809 1896 ca62 fc62 404b d10b 0d0f b5b7 3343 8b23 bd57 5b50 ca52 d527 b85d 0468 e00d d10b"
+ "apps/api/src/lib/updates/runner/planning.ts + apps/api/src/lib/updates/runner/planning.ts": [
+  "clone 29f035d2c4 15 8530 f455 2c58 1539 5778 f955 2c58 1fbe d10b 8d64 9168 433b ed96 c190"
  ],
  "apps/api/src/lib/vault/broker.ts + apps/api/src/lib/vault/broker.ts": [
   "clone a12bce54f7 11 96d8 572d 3e6c 3bb3 e119 e0c1 869a d538 73f3 206c"
