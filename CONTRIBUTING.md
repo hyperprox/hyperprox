@@ -14,6 +14,8 @@
 
 - **Dead code:** files, exports and packages nothing uses (knip).
 - **Duplicated code:** the same 10 lines or more in two places in product code; tests are left out (jscpd).
+- **Exact copies:** the same 15 lines of code or more in two places, shell scripts included (`scripts/quality/copies.mjs`; jscpd misses
+  some). Comments, blank lines and spacing do not count.
 - **Common mistakes:** promises nobody waits for, empty `catch` blocks, unused variables, `any`, broken React hook rules, and
   a check switched off without a reason (ESLint). There are no style rules.
 - **File size:** a warning over 1,000 lines, a failure over 1,500.

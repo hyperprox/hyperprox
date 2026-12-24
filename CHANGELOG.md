@@ -54,7 +54,7 @@ know or do before they install. Newest entry at the top.
 - **A website's Health button also tests name lookups from inside its container,** so a site that loads but cannot reach other sites is noticed.
 - Machines that do not have to wait for viewers restart first, so one that waits no longer holds up the rest.
 - **Every change to HyperProx is now checked for sloppy code before it can go in:** code nothing uses, copied code, ignored errors and files that grow too long. A change that adds any of these is stopped.
-  - Technical: `pnpm quality` and the `quality` CI job (knip, jscpd, ESLint, file size) against a recorded baseline that may only shrink. `test-ci-fresh-install.sh` and `test-install-config.sh` no longer skip themselves in CI.
+  - Technical: `pnpm quality` and the `quality` CI job (knip, jscpd and an own check for exact copies, ESLint, file size) against a recorded baseline that may only shrink. `test-ci-fresh-install.sh` and `test-install-config.sh` no longer skip themselves in CI.
 - An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
 ### Before you update
 - Sign in once after installing this. That is when the nodes get the new safety rules and HyperProx copies their identities; until then automatic runs still fail, and say so.

@@ -5,7 +5,7 @@
 //   pnpm quality:shrink             take fixed problems out of the baseline (it can never add one)
 //   pnpm quality:accept "reason"    record today's new problems anyway, with the reason, for a reviewer to see
 //
-// It checks: dead code (knip), duplicated code (jscpd), common mistakes (ESLint) and file size.
+// It checks: dead code (knip), duplicated code (jscpd, and copies.mjs for exact copies), common mistakes (ESLint) and file size.
 // scripts/quality/baseline/ holds the problems that existed when a check was added. That list may only shrink: CI also
 // compares it with the branch point, and an addition without an entry in accepted.json fails. See "Quality gate" in CONTRIBUTING.md.
 import { execFileSync, spawn } from 'node:child_process'
@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findCopies, joinCopies } from './copies.mjs'
 import { compare, compareClones } from './ratchet.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -23,7 +24,7 @@ const BASE_DIR = 'scripts/quality/baseline'
 const ACCEPTED = `${BASE_DIR}/accepted.json`
 const WARN_LINES = 1000, MAX_LINES = 1500
 const CLONE_LINES = 10, CLONE_TOKENS = 60
-const KINDS = ['dead-code', 'duplicates', 'mistakes', 'file-size']
+const KINDS = ['dead-code', 'duplicates', 'copies', 'mistakes', 'file-size']
 const args = process.argv.slice(2).filter(a => a !== '--')
 const mode = args.includes('--shrink') ? 'shrink' : args.includes('--accept') ? 'accept' : 'check'
 
@@ -38,6 +39,7 @@ const FIX = {
   types: 'Nothing uses this type. Delete it.',
   duplicates: 'The same thing is exported under two names. Keep one.',
   clone: 'This block already exists. Move it into one shared function and call it from both places.',
+  'copied-block': 'These lines already exist. Move them into one shared function and call it from both places.',
   'no-empty': 'Handle the error, or write a comment in the block saying why it is safe to ignore.',
   'no-unused-vars': 'Delete it. For a parameter that has to stay, start its name with _.',
   'no-explicit-any': 'Give it a real type, or `unknown` and check it before use.',
@@ -95,6 +97,12 @@ async function duplicates() {
   })
 }
 
+const SOURCE = /\.(ts|tsx|mjs|cjs|js|jsx|py|sh|ps1|css)$/
+const NOT_PRODUCT = /(^|\/)(node_modules|\.next[^/]*|dist[^/]*|public|test|vendor|generated|local-plugins|\.pnpm-store|\.ci-tools)\//
+function copies() {
+  return findCopies(sourceFiles().filter(f => SOURCE.test(f) && !NOT_PRODUCT.test(f)).map(file => ({ file, text: read(file) })))
+}
+
 async function mistakes() {
   if (!prismaReady()) console.log('note: run `pnpm --filter @hyperprox/api exec prisma generate` first, or database calls have no types to check')
   const parts = await Promise.all(['api', 'frontend', 'rest'].map(g => run(process.execPath, [path.join(here, 'lint.mjs'), g])))
@@ -106,8 +114,9 @@ function prismaReady() {
   return fs.existsSync(types) && read(types).includes('PrismaClientOptions')
 }
 
+const sourceFiles = () => git(['ls-files', '-co', '--exclude-standard']).split('\n').filter(f => f && fs.existsSync(f))
 function fileSize() {
-  const files = git(['ls-files', '-co', '--exclude-standard']).split('\n').filter(f => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && (!f.endsWith('.d.ts') || f.startsWith('packages/types/')) && fs.existsSync(f))
+  const files = sourceFiles().filter(f => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && (!f.endsWith('.d.ts') || f.startsWith('packages/types/')))
   const long = files.map(f => ({ rule: 'too-long', file: f, line: 1, fp: 'size', text: 'size', size: countLines(read(f)) })).filter(p => p.size > WARN_LINES)
   const warn = long.filter(p => p.size <= MAX_LINES).sort((a, b) => b.size - a.size)
   if (warn.length) console.log(`warning: ${warn.length} files are over ${WARN_LINES} lines (they fail at ${MAX_LINES}): ${warn.slice(0, 5).map(p => `${p.file} ${p.size}`).join(', ')}${warn.length > 5 ? ', ...' : ''}`)
@@ -147,6 +156,7 @@ function branchPoint() {
   return out.trim() || null
 }
 
+const forShow = (kind, list) => (kind === 'copies' ? joinCopies(list) : list)
 const at = p => p.where ?? `${p.file}:${p.line ?? 1}`
 function show(list) {
   const by = Map.groupBy(list, p => p.rule)
@@ -165,7 +175,7 @@ async function main() {
 
   const started = Date.now()
   const timed = async (kind, fn) => { const t = Date.now(); const found = await fn(); return [kind, found, ((Date.now() - t) / 1000).toFixed(0)] }
-  const results = await Promise.all([timed('dead-code', deadCode), timed('duplicates', duplicates), timed('mistakes', mistakes), timed('file-size', fileSize)])
+  const results = await Promise.all([timed('dead-code', deadCode), timed('duplicates', duplicates), timed('copies', copies), timed('mistakes', mistakes), timed('file-size', fileSize)])
 
   const last = (tryGit(['log', '-1', '--format=%H', '--', BASE_DIR]) ?? '').trim()
   const renames = renamesSince(last)
@@ -182,7 +192,7 @@ async function main() {
     fixed += gone.length - grown.length
     console.log(`${fresh.length && mode === 'check' ? 'FAIL' : 'ok  '} ${kind.padEnd(10)} ${found.length} found, ${fresh.length} new or worse, ${gone.length - grown.length} fixed (${secs} s)`)
     if (mode === 'check') {
-      if (fresh.length) { failed = true; show(fresh) }
+      if (fresh.length) { failed = true; show(forShow(kind, fresh)) }
       continue
     }
     const keep = [...matched.keys(), ...(mode === 'accept' ? fresh : [])]
@@ -191,7 +201,7 @@ async function main() {
     if (mode === 'shrink' && fresh.length) console.log(`     the ${fresh.length} new ones were not added; run pnpm quality to see them`)
     if (mode === 'accept' && !starting) for (const p of fresh) {
       accepted.push({ date: new Date().toISOString().slice(0, 10), reason, kind, rule: p.rule, file: p.file, fp: p.fp, ...(p.size ? { size: p.size } : {}) })
-      console.log(`     accepted: ${at(p)} ${p.message}`)
+      console.log(`     accepted: ${at(p)} ${p.message ?? p.rule}`)
     }
   }
   if (mode !== 'check') {
