@@ -27,6 +27,8 @@ know or do before they install. Newest entry at the top.
   - Technical: `haGateRetrying` waits out passing service states, an LRM waiting for its lock or restarting, and a master election (`HaStatus.settling`), in every gate of a run, remote clusters included.
 - **A paused automatic run no longer blocks the next ones for good.** When its own time window is over and no step was left half-done, it ends as failed and keeps its reason. A run you started, or one with something half-done, still waits for you.
   - Technical: `expirePausedSchedule`, looked at every 10 minutes.
+- **The "Processor hot" alert and the dashboard show the real temperature on older AMD Threadripper and Ryzen processors.** These chips report a second figure, up to 27 °C too high, for fan control. The alert now names the real temperature and warns at a lower limit that fits the chip.
+  - Technical: `CPUHot` and the package temperature in `lib/gpu-live.ts` read only Tdie where k10temp has one; the limit is 90 °C less the chip's Tctl offset.
 - **Automatic updates failed every time HyperProx was locked, and now they run.** The key they log in with was saved in a format the SSH library cannot read. An existing key is converted by itself; you do not have to set anything up again.
   - Technical: ed25519 keys are written in OpenSSH format; a sealed PKCS8 key is rewritten when read, and `bundleProblem` asks ssh2's `parseKey`.
 - **More that stopped the same runs further on is fixed:** the check of each machine's identity, the question whether Ceph is there, putting a node in maintenance, restarting guests that are in HA, and starting guests again after their node's restart.

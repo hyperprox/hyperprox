@@ -76,7 +76,8 @@ type Row = { metric: Record<string, string>; value: number }
 type NodeRows = (node: string) => Row[]
 
 const HOME = { id: '', kind: 'home' }
-const PKG_TEMP = 'node_hwmon_temp_celsius{hpx_cluster="",sensor="temp1"} * on (chip, instance) group_left (chip_name) node_hwmon_chip_names{chip_name=~"coretemp|k10temp",hpx_cluster=""}'
+// The first sensor is the whole processor. Where an AMD chip has a Tdie, that one: its Tctl, and Tccd, read up to 27 °C too high (config/prometheus/rules/cluster.yml, CPUHot).
+const PKG_TEMP = '(node_hwmon_temp_celsius{hpx_cluster="",sensor="temp1"} unless on (chip, instance) node_hwmon_sensor_label{label="Tdie",hpx_cluster=""} or node_hwmon_temp_celsius{hpx_cluster=""} and on (chip, instance, sensor) node_hwmon_sensor_label{label="Tdie",hpx_cluster=""}) * on (chip, instance) group_left (chip_name) node_hwmon_chip_names{chip_name=~"coretemp|k10temp",hpx_cluster=""}'
 const cardNo = (c: string | undefined) => Number(/(\d+)$/.exec(c ?? '')?.[1] ?? 1e9)
 const round = (v: number | null) => (v === null ? null : Math.round(v))
 
@@ -105,7 +106,7 @@ export async function readGpuLive(prom: PromQuery, nowS: number = Date.now() / 1
     safe('node_drm_memory_gtt_size_bytes{hpx_cluster=""}'),
     // Not published on every AMD part: null, not zero, when it is missing.
     safe('max by (node) (node_hwmon_power_average_watt{hpx_cluster=""} * on (chip, instance) group_left (chip_name) node_hwmon_chip_names{chip_name="amdgpu",hpx_cluster=""})'),
-    // The processor package the built-in graphics sits on: Intel coretemp, AMD k10temp (first sensor = package).
+    // The processor package the built-in graphics sits on: Intel coretemp, AMD k10temp.
     safe(`max by (node) (${PKG_TEMP})`),
     // Whole-chip power from the CPU energy counters (RAPL), as a rate.
     safe('max by (node) (rate(node_rapl_package_joules_total{hpx_cluster=""}[2m]))'),
