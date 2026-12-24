@@ -18,7 +18,7 @@ import {
   GUEST_REBOOT_REQUIRED_SCRIPT, COMPOSE_LS_SCRIPT, MOUNTS_COMMAND, NODE_ADDRESSES_COMMAND, PLEX_HERE_SCRIPT, guestRebootCommand, guestStartCommand, CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND,
 } from '../updates/commands'
 import { QUORUM_VOTES_COMMAND } from '../updates/reboots'
-import { BOOT_ID } from '../updates/runner'
+import { BOOT_ID } from '../updates/runner/shared'
 import { APT_RUNNING_SCRIPT, readHandoffCommand, readHandoffFlagsCommand } from '../updates/handoff'
 
 export const GATE_PATH = '/usr/local/lib/hyperprox/maint-gate'
