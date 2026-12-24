@@ -10,7 +10,7 @@
 //  the snapshot the job took (POST /api/updates/jobs/:id/rollback, confirmed).
 // =============================================================================
 
-import type { UpdatesApp, UpdatesAppEntry, UpdatesAppPlan, UpdatesGuest, UpdatesInventory, UpdatesPlan } from './types'
+import type { UpdatesApp, UpdatesAppEntry, UpdatesAppPlan, UpdatesGuest, UpdatesInventory, UpdatesPlan } from '@hyperprox/types'
 import { compareVersions, isVersion } from '../app-updates/versions'
 import { targetId } from './targets'
 

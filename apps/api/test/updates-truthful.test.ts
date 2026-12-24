@@ -1,7 +1,7 @@
 // Truthful updates: kept-back packages, held-by-policy packages, a node7-style policy, and the report/Discord lines.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { UpdatesInventory, UpdatesNode } from '../src/lib/updates/types'
+import type { UpdatesInventory, UpdatesNode } from '@hyperprox/types'
 import { buildPlan } from '../src/lib/updates/planner'
 import { parsePolicy, nodePolicyView } from '../src/lib/updates/policy'
 import { nodeUpgradeCommand, nodeSimulateCommand, parseAptSimulation, parseKeptBack, GUEST_UPGRADE_SCRIPT, GUEST_PENDING_SCRIPT } from '../src/lib/updates/commands'

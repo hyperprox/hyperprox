@@ -27,6 +27,6 @@
       "entry": ["index.js", "dashboard.js", "service-probes.js", "test/*.js"],
       "project": ["**/*.js"]
     },
-    "packages/types": { "entry": ["src/index.ts"], "project": ["src/**/*.ts"] }
+    "packages/types": { "entry": ["src/index.d.ts"], "project": ["src/**/*.ts"] }
   }
 }

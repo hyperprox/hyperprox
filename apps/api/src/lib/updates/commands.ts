@@ -6,7 +6,7 @@
 //  and the parsers sit next to the commands whose output they read.
 // =============================================================================
 
-import type { UpdatesPkgChange } from './types'
+import type { UpdatesPkgChange } from '@hyperprox/types'
 import { shq } from '../shell'
 
 // NEEDRESTART_SUSPEND: needrestart must not restart services (every ceph-osd at once, on a node set to

@@ -9,7 +9,7 @@
 // =============================================================================
 
 import type { NPMCertificate } from '../npm-client'
-import type { CertsInventoryEntry, CertsManaged, CertsProbe, CertsStartTls, CertsVerdict } from './types'
+import type { CertsInventoryEntry, CertsManaged, CertsProbe, CertsStartTls, CertsVerdict } from '@hyperprox/types'
 import { daysPhrase, fractionPhrase, normalizeFingerprint, STAGING_ISSUERS, type ProbeTarget } from './probe'
 
 /**

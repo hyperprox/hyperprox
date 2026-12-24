@@ -5,7 +5,7 @@
 //  have" from what the Updates page last read, without importing the feature and without touching any machine.
 // =============================================================================
 
-import type { UpdatesTargetTree } from './types'
+import type { UpdatesTargetTree } from '@hyperprox/types'
 
 let source: ((clusterId: string) => UpdatesTargetTree | null) | null = null
 

@@ -4,7 +4,7 @@
 // separately. The exception is a highly available VM: maintenance moves it live, so it is not restarted by that reboot and
 // gets its own restart after the nodes. HyperProx's own node is last.
 
-import type { UpdatesInventory, UpdatesRestartPlan } from './types'
+import type { UpdatesInventory, UpdatesRestartPlan } from '@hyperprox/types'
 import type { Policy } from './policy'
 import { rebootTargets, type RebootTargets } from './reboots'
 

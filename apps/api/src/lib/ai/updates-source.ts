@@ -12,7 +12,7 @@
 // =============================================================================
 
 import type { AskSource, SourceSummary } from './ask'
-import type { UpdatesTarget, UpdatesTargetTree } from '../updates/types'
+import type { UpdatesTarget, UpdatesTargetTree } from '@hyperprox/types'
 import { hasRole, type Role } from '../roles'
 import { stripAddresses } from '../redact-addresses'
 

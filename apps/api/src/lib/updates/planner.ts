@@ -10,7 +10,7 @@
 //  keyword the runner keys on (see DETAIL below); the rest is for people.
 // =============================================================================
 
-import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesStep } from './types'
+import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesStep } from '@hyperprox/types'
 import { type Policy, guestPolicy, nodePolicy, unknownAppProviders, nodeProtectionBlock } from './policy'
 import { isCephPackage } from './commands'
 import { leftOutNodeNotes } from './behind'

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildInventory, discoverProbeTargets, type InventoryDeps, type InventoryPolicy } from '../src/lib/certs/inventory'
 import type { NPMCertificate } from '../src/lib/npm-client'
-import type { CertsManaged, CertsProbe } from '../src/lib/certs/types'
+import type { CertsManaged, CertsProbe } from '@hyperprox/types'
 
 const NOW = new Date('2026-10-26T06:15:00Z')
 const DAY = 86_400_000

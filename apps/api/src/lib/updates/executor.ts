@@ -8,7 +8,7 @@
 //  node, or keep a node from coming back, without a cluster.
 // =============================================================================
 
-import type { UpdatesPkgChange } from './types'
+import type { UpdatesPkgChange } from '@hyperprox/types'
 import { livePve } from '../pve-env'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'

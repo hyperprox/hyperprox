@@ -16,7 +16,7 @@
 import fs from 'node:fs'
 import { z } from 'zod'
 import { parseDocument, LineCounter, isMap } from 'yaml'
-import type { UpdatesNodePolicyView, UpdatesPolicyStatus } from './types'
+import type { UpdatesNodePolicyView, UpdatesPolicyStatus } from '@hyperprox/types'
 import { nextRun, nextRunIn, parseCron } from './cron'
 
 // js-yaml ships no types; only load() is used.

@@ -9,7 +9,7 @@
 
 import { plainReason } from '../lib/failure'
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric } from '../lib/plugin-host'
-import type { UnmanicVisual } from '../lib/plugin-visual-types'
+import type { UnmanicVisual } from '@hyperprox/types'
 import { composeProvider } from '../lib/app-updates/compose-app'
 import { UNMANIC_APP } from '../lib/app-updates/app-sources'
 

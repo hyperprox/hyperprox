@@ -21,7 +21,7 @@ import type { NodeFacts } from './commands'
 import type { GateResult } from './gates'
 import { guestPolicy, nodePolicy, type Policy } from './policy'
 import { localParts } from '../placement/windows'
-import type { UpdatesInventory, UpdatesRebootSettings, UpdatesRebootWindow, UpdatesRebootWindowRow } from './types'
+import type { UpdatesInventory, UpdatesRebootSettings, UpdatesRebootWindow, UpdatesRebootWindowRow } from '@hyperprox/types'
 import type { FailStreak } from './auto-install'
 
 // --- settings ---------------------------------------------------------------------------------

@@ -135,7 +135,7 @@ typecheck-api:
   extends: .pnpm
   stage: check
   needs: [install]
-  script: pnpm --filter @hyperprox/api exec prisma generate && pnpm --filter @hyperprox/api typecheck
+  script: pnpm --filter @hyperprox/api exec prisma generate && pnpm --filter @hyperprox/types typecheck && pnpm --filter @hyperprox/api typecheck
 
 typecheck-frontend:
   extends: [.pnpm, .heavy]

@@ -107,7 +107,7 @@ function prismaReady() {
 }
 
 function fileSize() {
-  const files = git(['ls-files', '-co', '--exclude-standard']).split('\n').filter(f => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && !f.endsWith('.d.ts') && fs.existsSync(f))
+  const files = git(['ls-files', '-co', '--exclude-standard']).split('\n').filter(f => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && (!f.endsWith('.d.ts') || f.startsWith('packages/types/')) && fs.existsSync(f))
   const long = files.map(f => ({ rule: 'too-long', file: f, line: 1, fp: 'size', text: 'size', size: countLines(read(f)) })).filter(p => p.size > WARN_LINES)
   const warn = long.filter(p => p.size <= MAX_LINES).sort((a, b) => b.size - a.size)
   if (warn.length) console.log(`warning: ${warn.length} files are over ${WARN_LINES} lines (they fail at ${MAX_LINES}): ${warn.slice(0, 5).map(p => `${p.file} ${p.size}`).join(', ')}${warn.length > 5 ? ', ...' : ''}`)

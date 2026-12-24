@@ -19,7 +19,7 @@ import { plainReason } from '../lib/failure'
 import type {
   Plugin, PluginContext, PluginTileData, PluginDetail,
   PluginMetric, PluginStuckImport } from '../lib/plugin-host'
-import type { ArrDownloadState, ArrVisual } from '../lib/plugin-visual-types'
+import type { ArrDownloadState, ArrVisual } from '@hyperprox/types'
 import type { CoreEndpointClient } from '../lib/plugin-host'
 import { readQbit, readQueue } from '../lib/arr-queue/read'
 import { buildPlain, rateWord } from '../lib/arr-queue/plain'

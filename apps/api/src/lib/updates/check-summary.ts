@@ -5,7 +5,7 @@
 //  cluster without importing the Updates feature (and without touching any machine on page load).
 // =============================================================================
 
-import type { UpdatesCheckCluster } from './types'
+import type { UpdatesCheckCluster } from '@hyperprox/types'
 
 let source: ((clusterId: string) => UpdatesCheckCluster | null) | null = null
 

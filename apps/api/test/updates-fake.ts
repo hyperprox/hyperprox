@@ -4,7 +4,7 @@
 // Names, addresses and ids are generic on purpose: this repo is public.
 
 import type { UpdatesExecutor, ClusterStatus, HaStatus, CephHealth, GuestListing, GuestRef, ExecResult, LineSink, BackupTask } from '../src/lib/updates/executor'
-import type { UpdatesPkgChange } from '../src/lib/updates/types'
+import type { UpdatesPkgChange } from '@hyperprox/types'
 import { NODE_FACTS_COMMAND, GUEST_PENDING_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REFRESH_SCRIPT, CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, COMPOSE_LS_SCRIPT, isKernelPackage } from '../src/lib/updates/commands'
 import { parsePolicy, type PolicyLoad } from '../src/lib/updates/policy'
 

@@ -2,7 +2,7 @@
 //  HyperProx — Jellyfin plug-in: reading Jellyfin's answers (pure; tested with recorded-shape answers)
 // =============================================================================
 
-import type { JellyfinProblem, JellyfinSessionVisual } from '../plugin-visual-types'
+import type { JellyfinProblem, JellyfinSessionVisual } from '@hyperprox/types'
 
 const n0 = (v: unknown): number => { const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN; return Number.isFinite(n) ? n : 0 }
 const str = (v: unknown, fallback = '—', max = 160): string => (typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : fallback).slice(0, max)

@@ -10,7 +10,7 @@
 // =============================================================================
 
 import type { UpdatesExecutor } from './executor'
-import type { UpdatesPlan } from './types'
+import type { UpdatesPlan } from '@hyperprox/types'
 import { CEPH_LAYOUT_COMMAND, cephUnitsCommand, cephOsdOkToStopCommand, cephDaemonOkToStopCommand } from './commands'
 import {
   parseCephLayout, nodeOsdSet, assessOsdRestart, describeBlockers, parseOsdOkToStop, parseDaemonOkToStop, parseUnitListing,

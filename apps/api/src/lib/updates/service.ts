@@ -12,7 +12,7 @@
 //  policy is its own section of the file, or the built-in remote defaults.
 // =============================================================================
 
-import type { UpdatesClusterRef, UpdatesInventory, UpdatesWsPayload } from './types'
+import type { UpdatesClusterRef, UpdatesInventory, UpdatesWsPayload } from '@hyperprox/types'
 import { clusterBound, productionExecutor, remoteExecutor, type UpdatesExecutor } from './executor'
 import { policyForCluster, type PolicyLoad } from './policy'
 import { readInventory } from './inventory'

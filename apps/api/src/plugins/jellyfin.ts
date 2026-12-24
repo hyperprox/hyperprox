@@ -8,7 +8,7 @@
 // =============================================================================
 
 import type { Plugin, PluginContext, PluginDetail, PluginMetric, PluginTileData } from '../lib/plugin-host'
-import type { JellyfinVisual } from '../lib/plugin-visual-types'
+import type { JellyfinVisual } from '@hyperprox/types'
 import { buildProblems, jellyfinLive, scanStuck, scanTask, unreachableProblem, virtualFolders } from '../lib/jellyfin/logic'
 import { jellyfinProvider, jfCompare, jfVersion } from '../lib/app-updates/jellyfin-app'
 import { readTranscodeFailures } from '../lib/jellyfin/service'

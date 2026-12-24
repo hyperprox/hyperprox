@@ -10,7 +10,7 @@
 import net from 'node:net'
 import tls from 'node:tls'
 import { X509Certificate } from 'node:crypto'
-import type { CertsStartTls, CertsVerdict } from './types'
+import type { CertsStartTls, CertsVerdict } from '@hyperprox/types'
 
 export interface ProbeTarget {
   host:        string

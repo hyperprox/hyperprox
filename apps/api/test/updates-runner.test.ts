@@ -8,7 +8,7 @@ import { readInventory } from '../src/lib/updates/inventory'
 import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'
 import { parsePolicy } from '../src/lib/updates/policy'
 import { NODE_FACTS_COMMAND } from '../src/lib/updates/commands'
-import type { UpdatesWsPayload } from '../src/lib/updates/types'
+import type { UpdatesWsPayload } from '@hyperprox/types'
 
 const POLICY = `
 nodes:

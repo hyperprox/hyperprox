@@ -41,7 +41,7 @@ import {
 import type {
   CertsEvent, CertsHousekeepingItem, CertsInventoryEntry, CertsManaged, CertsOverview, CertsPolicyStatus,
   CertsProbe, CertsTargetState, CertsVerdict,
-} from './types'
+} from '@hyperprox/types'
 import { auditBy } from '../http/request-actor'
 
 export { RenewingError }

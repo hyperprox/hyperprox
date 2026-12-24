@@ -96,7 +96,7 @@ import {
   type AccountPlan,
 } from '../lib/meshcentral/account'
 import type { MeshServer } from '../lib/meshcentral/account-servers'
-import type { MeshVisual } from '../lib/plugin-visual-types'
+import type { MeshVisual } from '@hyperprox/types'
 import { requireConfirm } from '../lib/confirm'
 import { findPlugin } from '../plugins'
 import { ConnectionInputError, cleanUrl, connectionStore, type ConnectionMeta, type ConnectionStore } from '../lib/meshcentral/connections'

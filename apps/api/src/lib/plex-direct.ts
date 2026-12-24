@@ -13,7 +13,7 @@
 //  Every title and name here came from Plex and is treated as text only.
 // =============================================================================
 
-import type { PlexSessionVisual, PlexVisual } from './plugin-visual-types'
+import type { PlexSessionVisual, PlexVisual } from '@hyperprox/types'
 import { artRef } from './plex-art'
 
 const n0 = (v: unknown): number => { const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN; return Number.isFinite(n) ? n : 0 }

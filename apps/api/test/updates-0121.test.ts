@@ -12,7 +12,7 @@ import { MemoryStore, CANCELLING_REASON, jobView } from '../src/lib/updates/stor
 import { buildSelectedPlan, targetId } from '../src/lib/updates/targets'
 import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'
 import type { NotifyEventInput } from '../src/lib/notify/types'
-import type { UpdatesInventory } from '../src/lib/updates/types'
+import type { UpdatesInventory } from '@hyperprox/types'
 
 // Never the file of a real deploy on the machine the tests run on.
 const dir = fs.mkdtempSync(path.join(process.env.HPX_TEST_TMP_BASE ?? os.tmpdir(), 'upd0121-'))

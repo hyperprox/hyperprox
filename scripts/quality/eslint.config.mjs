@@ -14,7 +14,7 @@ const TESTS = ['**/test/**']
 const plugins = { '@typescript-eslint': ts, 'react-hooks': hooks }
 
 export default [
-  { ignores: ['**/node_modules/**', '**/.next*/**', '**/dist*/**', '**/public/**', '**/local-plugins/**', '**/*.d.ts', '**/generated/**'] },
+  { ignores: ['**/node_modules/**', '**/.next*/**', '**/dist*/**', '**/public/**', '**/local-plugins/**', '**/*.d.ts', '!packages/types/src/**', '**/generated/**'] },
   {
     files: ['**/*.{ts,tsx,js,jsx,mjs,cjs}'],
     linterOptions: { reportUnusedDisableDirectives: 'off' },

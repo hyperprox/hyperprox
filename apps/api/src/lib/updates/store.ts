@@ -12,7 +12,7 @@
 // =============================================================================
 
 import type { PrismaClient } from '@prisma/client'
-import type { UpdatesJob, UpdatesJobStatus, UpdatesPlan, UpdatesReport, UpdatesRunKind, UpdatesStep, UpdatesStepAction, UpdatesStepStatus } from './types'
+import type { UpdatesJob, UpdatesJobStatus, UpdatesPlan, UpdatesReport, UpdatesRunKind, UpdatesStep, UpdatesStepAction, UpdatesStepStatus } from '@hyperprox/types'
 
 export interface JobRecord {
   id:          string

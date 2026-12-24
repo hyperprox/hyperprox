@@ -11,7 +11,7 @@
 
 import { X509Certificate } from 'node:crypto'
 import type { NPMCertificate } from '../npm-client'
-import type { CertsHousekeepingItem } from './types'
+import type { CertsHousekeepingItem } from '@hyperprox/types'
 import { shq } from '../shell'
 
 export interface HousekeepingDeps {

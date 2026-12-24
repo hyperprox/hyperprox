@@ -6,7 +6,7 @@
 //  The runner publishes through broadcast(); routes/updates.ts adds sockets.
 // =============================================================================
 
-import type { UpdatesWsPayload } from './types'
+import type { UpdatesWsPayload } from '@hyperprox/types'
 
 export interface UpdatesSocket { readyState: number; send(m: string): void; close(): void }
 

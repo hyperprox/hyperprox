@@ -13,7 +13,7 @@
 // =============================================================================
 
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric, PluginLink } from '../lib/plugin-host'
-import type { RouterVisual } from '../lib/plugin-visual-types'
+import type { RouterVisual } from '@hyperprox/types'
 import { hairpinContext, pairHairpins, type HairpinMap } from '../lib/mikrotik-change/hairpin'
 import {
   GUARD_LIST, GUARD_RULE_COMMENT, guardView, isSoftwareMac, isStrayAddress, neighbourIndex, overlaps, ownSubnets, routedSubnets,
