@@ -53,18 +53,30 @@ export interface HaStatus {
   /** HA's own services that are between two states, in words: a node's manager waiting for its lock, a master being elected. */
   settling?: string[]
 }
-/** From the status rows of Proxmox's HA (pve-ha-manager, API2/HA/Status.pm). Only where HA has guests to look after: many people switch its services off otherwise. */
+/** What a node's HA manager (LRM) or the master (CRM) reports when all is well. Maintenance is read apart from this, and disarmed HA shows in its guests. */
+const HA_WELL = new Set(['active', 'idle', 'maintenance', 'maintenance mode', 'disarm mode'])
+/** What it looks like when a node's HA services are switched off. */
+const HA_OFF = new Set(['old timestamp - dead?', 'unable to read lrm status'])
+const LRM_WORDS: Record<string, string> = {
+  wait_for_agent_lock: 'is waiting for its lock', lost_agent_lock: 'has lost its lock', startup: 'is starting', 'restart mode': 'is restarting',
+  'old timestamp - dead?': 'does not answer', 'unable to read lrm status': 'cannot be read', 'detected time drift!': 'has a clock that differs',
+}
+/**
+ * HA's own services that are not settled, from the status rows of Proxmox's HA (pve-ha-manager, API2/HA/Status.pm): anything
+ * not known to be well counts. Only while HA looks after a running guest, and a node without one may have its HA services
+ * switched off: many people do that, and it says nothing about the guests elsewhere.
+ */
 export function haSettling(rows: { type?: string; node?: string; status?: string }[], services: HaService[]): string[] {
-  const busy = services.filter(s => !['stopped', 'disabled', 'ignored'].includes(s.state))
-  const out: string[] = []
-  for (const r of rows) {
-    const st = String(r.status ?? '')
-    if (r.type === 'master' && busy.length && /\(old timestamp/.test(st)) out.push('no HA master elected yet')
-    if (r.type !== 'lrm' || !busy.some(s => s.node === r.node)) continue
-    if (/\(wait_for_agent_lock\b/.test(st)) out.push(`${r.node}'s HA manager is waiting for its lock`)
-    else if (/\((old timestamp|restart mode)/.test(st)) out.push(`${r.node}'s HA manager is restarting`)
-  }
-  return out
+  const busy = new Set(services.filter(s => !['stopped', 'disabled', 'ignored'].includes(s.state)).map(s => s.node))
+  if (!busy.size) return []
+  // "<node> (<status>, <watchdog>, <time>)"
+  const said = (r: { status?: string }) => (/\(([^,)]*)/.exec(r.status ?? '')?.[1] ?? r.status ?? '').trim()
+  const lrm = rows.filter(r => r.type === 'lrm')
+  return [
+    ...lrm.filter(r => !HA_WELL.has(said(r)) && (busy.has(r.node ?? '') || !HA_OFF.has(said(r)))).map(r => `${r.node}'s HA manager ${LRM_WORDS[said(r)] ?? `reports "${said(r)}"`}`),
+    ...[...busy].filter(n => !lrm.some(r => r.node === n)).map(n => `nothing is known of ${n}'s HA manager`),
+    ...rows.filter(r => r.type === 'master' && !HA_WELL.has(said(r))).map(r => (said(r) === 'old timestamp - dead?' ? 'no HA master elected yet' : `the HA master reports "${said(r)}"`)),
+  ]
 }
 
 export interface CephHealth {

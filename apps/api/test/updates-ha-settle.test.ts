@@ -171,7 +171,19 @@ test("HA's own services as Proxmox words them", () => {
   assert.deepEqual(haSettling(rows('wait_for_agent_lock'), on), ["node-a's HA manager is waiting for its lock"])
   assert.deepEqual(haSettling(rows('restart mode'), on), ["node-a's HA manager is restarting"])
   assert.deepEqual(haSettling(rows('active', 'node-b (old timestamp - dead?, Thu Dec 24 08:01:20 2026)'), on), ['no HA master elected yet'])
-  // Its services switched off because HA looks after nothing: no reason to wait.
+  // Everything else is never taken for settled, known or not.
+  for (const st of ['lost_agent_lock', 'startup', 'old timestamp - dead?', 'detected time drift!', 'unknown', 'something new', 'freeze mode']) assert.equal(haSettling(rows(st), on).length, 1, st)
+  for (const st of ['old timestamp - dead?', 'detected time drift!', 'something new']) assert.equal(haSettling(rows('active', `node-b (${st}, x)`), on).length, 1, `master ${st}`)
+  const unread = { type: 'lrm', node: 'node-a', status: 'node-a (unable to read lrm status)' }
+  assert.equal(haSettling([unread], on).length, 1)
+  assert.equal(haSettling([], on).length, 1, 'no word from the node its guest is on')
+  for (const st of ['maintenance', 'maintenance mode', 'disarm mode']) assert.deepEqual(haSettling(rows(st), on), [], `${st} is judged elsewhere`)
+  // A node HA has no running guest on, with its HA services off: as before, no reason to wait. One that is up but unwell is.
+  const elsewhere = [{ sid: 'ct:120', node: 'node-b', state: 'started' }], b = { type: 'lrm', node: 'node-b', status: 'node-b (active, x)' }
+  assert.deepEqual(haSettling([...rows('old timestamp - dead?'), b], elsewhere), [])
+  assert.deepEqual(haSettling([unread, b], elsewhere), [])
+  assert.equal(haSettling([...rows('lost_agent_lock'), b], elsewhere).length, 1)
+  // HA looks after nothing that runs: its services do not matter.
   assert.deepEqual(haSettling(rows('old timestamp - dead?', 'node-b (old timestamp - dead?, x)'), [{ sid: 'ct:120', node: 'node-a', state: 'ignored' }]), [])
 })
 
