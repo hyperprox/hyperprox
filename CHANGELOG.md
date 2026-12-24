@@ -25,6 +25,7 @@ know or do before they install. Newest entry at the top.
 ### Fixed
 - **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.
   - Technical: `haGateRetrying` waits out passing service states, an LRM waiting for its lock or restarting, and a master election (`HaStatus.settling`), in every gate of a run, remote clusters included.
+- **The checks before a server is updated or restarted are fresher and stricter.** After any wait, all of them are read together once more. A state of Proxmox's high-availability service that HyperProx does not know no longer counts as fine, and no restart begins once the restart window has closed.
 - **A paused automatic run no longer blocks the next ones for good.** When its own time window is over and no step was left half-done, it ends as failed and keeps its reason. A run you started, or one with something half-done, still waits for you.
   - Technical: `expirePausedSchedule`, looked at every 10 minutes.
 - **The "Processor hot" alert and the dashboard show the real temperature on older AMD Threadripper and Ryzen processors.** These chips report a second figure, up to 27 °C too high, for fan control. The alert now names the real temperature and warns at a lower limit that fits the chip.
