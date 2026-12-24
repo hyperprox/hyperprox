@@ -16,7 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findCopies, joinCopies } from './copies.mjs'
-import { tooFew } from './sanity.mjs'
+import { tooFew, withoutBase } from './sanity.mjs'
 import { compare, compareClones } from './ratchet.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -172,7 +172,10 @@ function renamesSince(commit) {
 
 function branchPoint() {
   const out = execFileSync('bash', ['-c', '. scripts/ci-range.sh; printf %s "$CI_BASE"'], { encoding: 'utf8' })
-  return out.trim() || null
+  if (out.trim()) return out.trim()
+  // A scheduled or hand-started pipeline on main names no earlier commit: compare with the one before this.
+  const main = process.env.CI_DEFAULT_BRANCH ?? 'main'
+  return process.env.CI_COMMIT_BRANCH === main ? tryGit(['rev-parse', '--verify', '-q', 'HEAD~1'])?.trim() || null : null
 }
 
 const forShow = (kind, list) => (kind === 'copies' ? joinCopies(list) : list)
@@ -242,7 +245,11 @@ async function main() {
 /** The baseline may only shrink: everything in it was there at the branch point, or is accepted by name with a reason. */
 function checkBaseline(accepted) {
   const base = branchPoint()
-  if (!base) return true
+  if (!base) {
+    const { ok, message } = withoutBase(!!process.env.CI)
+    console.log(`\n${message}`)
+    return ok
+  }
   const then = f => tryGit(['show', `${base}:${f}`])
   const renames = renamesSince(base)
   const before = new Set(JSON.parse(then(ACCEPTED) ?? '[]').map(a => JSON.stringify(a)))
