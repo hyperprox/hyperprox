@@ -10,15 +10,13 @@ import { LOOK_INSIDE_WORDS, lookInsideList, lookInsideReason } from '../look-ins
 import { packagesOf, DEPENDS_ON } from '../targets'
 import { handoffNodeOf } from '../handoff'
 import type { StepRecord } from '../store'
-import { torontoClock, type Outcome, Held, GUEST_ACTIONS, GATED_LEFT, AFTER_ITEM_FAILURE, BACKUP_RUNNING } from './shared'
+import { torontoClock, type Outcome, Held, GUEST_ACTIONS, GATED_LEFT, AFTER_ITEM_FAILURE, BACKUP_RUNNING, WINDOW_CLOSED } from './shared'
 import { Items } from './items'
 import { RunnerHandoffs } from './handoffs'
 
 const isGuestStep = (s: StepRecord) => GUEST_ACTIONS.includes(s.action)
 /** Node steps whose failure, in a run of chosen targets, stops only their own item and the items that wait for it. */
 const ISOLATED_NODE_ACTIONS: UpdatesStepAction[] = ['node-upgrade', 'node-packages', 'kernel-cleanup']
-/** An automatic reboot run reached the end of its window: what is left waits for the next one. */
-const WINDOW_CLOSED = 'the reboot window closed; it waits for the next window'
 
 /** Working through a plan, one step after the other. */
 export abstract class RunnerSteps extends RunnerHandoffs {
@@ -77,6 +75,12 @@ export abstract class RunnerSteps extends RunnerHandoffs {
     const closeWindow = async (): Promise<boolean> => {
       if (scheduleEnd === null || this.exec.now() < scheduleEnd) return false
       for (const s of (await this.store.getSteps(jobId)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: `not run: the scheduled run's window ended at ${torontoClock(scheduleEnd)}` })
+      return true
+    }
+
+    const closeReboots = async (): Promise<boolean> => {
+      if (!await this.rebootWindowOver(jobId)) return false
+      for (const s of (await this.store.getSteps(jobId)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: WINDOW_CLOSED })
       return true
     }
 
@@ -147,10 +151,7 @@ export abstract class RunnerSteps extends RunnerHandoffs {
       if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
       this.mustBeOpen()
       if (step.status === 'pending' && await closeWindow()) break
-      if (rr && step.status === 'pending' && this.exec.now() >= Date.parse(rr.windowEnd)) {
-        for (const s of (await this.store.getSteps(jobId)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: WINDOW_CLOSED })
-        break
-      }
+      if (step.status === 'pending' && await closeReboots()) break
 
       // A self step that was mid-handoff when the API went away: collect, do not restart it.
       if (step.status === 'running' && step.action === 'self' && handoffNodeOf(step.detail)) {
@@ -192,6 +193,8 @@ export abstract class RunnerSteps extends RunnerHandoffs {
         if (this.cancelRequested.has(jobId)) return this.cancelNow(jobId)
         this.mustHaveTime(step)
         if (!gate.ok) return this.pause(jobId, `Gate failed before ${step.action} on ${step.target}: ${gate.reason}`)
+        // They can wait for minutes, and the window may have closed in them.
+        if (step.status === 'pending' && await closeReboots()) break
       }
 
       const out = await this.runStep(jobId, step, log => this.dispatch(jobId, step, policy, log, items.active))

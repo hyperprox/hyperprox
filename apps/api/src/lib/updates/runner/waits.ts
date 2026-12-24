@@ -161,6 +161,12 @@ export abstract class RunnerWaits extends RunnerReporting {
     }
   }
 
+  /** An automatic or rolling restart run whose window is over: nothing more is restarted. */
+  protected async rebootWindowOver(jobId: string): Promise<boolean> {
+    const rr = await this.rebootRunOf(jobId)
+    return !!rr && this.exec.now() >= Date.parse(rr.windowEnd)
+  }
+
   /** When this run may no longer begin a restart: the reboot window's end, or the schedule's hours from its start. */
   private async lastRebootStart(jobId: string, policy: Policy): Promise<number> {
     const rr = await this.rebootRunOf(jobId)

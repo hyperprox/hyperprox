@@ -162,6 +162,8 @@ export const GATED_LEFT = 'this run started while HyperProx was locked. It waits
 /** The nodes' gate restarts one only when every node has been up this long (lib/scheduler-credential/gate.ts). */
 export const GATE_REBOOT_GAP_MS = 30 * 60_000
 
+/** An automatic reboot run reached the end of its window: what is left waits for the next one. */
+export const WINDOW_CLOSED = 'the reboot window closed; it waits for the next window'
 export const AFTER_GUEST_FAILURE = 'an earlier step for this guest failed'
 /** A chosen item stopped at a failed step: the rest of that item is not run. */
 export const AFTER_ITEM_FAILURE = 'an earlier step of this item failed'

@@ -201,6 +201,22 @@ test('a pause that begins while Ceph is waited for is waited out too, within the
   }
 })
 
+test('no restart begins once the window closed while the checks before it waited', async () => {
+  // The wait is in the checks before the step, or in the ones right before the restart itself.
+  for (const at of [/node-maintenance disable 'node-a'/, /^/]) {
+    const fake = three(), end = fake.t + 60 * MIN
+    fake.inject = (w, c) => { if (at.test(c) && (at.source !== '^' || (w === 'node-b' && /HP_FENCE/.test(c))) && fake.ceph) fake.ceph.checks = ['MON_CLOCK_SKEW']; return undefined }
+    const sleep = fake.sleep.bind(fake)
+    fake.sleep = async ms => { await sleep(ms); if (fake.t > end + MIN && fake.ceph) fake.ceph.checks = [] }
+    const { runner, store } = setup(fake, { timing: { ...FAST, transientWaitMs: 90 * MIN }, loadPolicy: policyLoad('nodes:\n  default: { upgrade: upgrade, reboot: auto }\n') })
+    const job = await runner.startRebootRun({ kind: 'window', windowEnd: end, quiet: false, nodes: ['node-a', 'node-b'], guests: [], forceNodes: true }); await settle(runner)
+    const j = await get(store, job.id), step = (await store.getSteps(job.id)).find(x => x.target === 'node-b')
+    assert.ok(fake.t > end, 'it waited past the end')
+    assert.deepEqual(fake.calls.filter(c => /systemctl reboot/.test(c.cmd)).map(c => c.where), ['node-a'])
+    assert.equal(j.status, 'done', j.pauseReason ?? ''); assert.equal(step?.status, 'skipped'); assert.match(step?.reason ?? '', /the reboot window closed; it waits for the next window/)
+  }
+})
+
 test("HA's own services as Proxmox words them", () => {
   const on = [{ sid: 'ct:120', node: 'node-a', state: 'started' }]
   const rows = (lrm: string, master = 'node-b (active, Thu Dec 24 08:02:20 2026)') => [{ type: 'quorum', node: 'node-b', status: 'OK' }, { type: 'master', node: 'node-b', status: master }, { type: 'lrm', node: 'node-a', status: `node-a (${lrm}, Thu Dec 24 08:02:20 2026)` }]

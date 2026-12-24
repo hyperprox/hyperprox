@@ -24,7 +24,7 @@ import { registerLongJob, endLongJob } from '../../long-jobs'
 import type { StepRecord } from '../store'
 import { leftLine } from '../behind'
 import { auditBy } from '../../http/request-actor'
-import { JobStateError, type Outcome, Held, SAFE_TO_REPEAT, GATED_LEFT, AFTER_GUEST_FAILURE } from './shared'
+import { JobStateError, type Outcome, Held, SAFE_TO_REPEAT, GATED_LEFT, AFTER_GUEST_FAILURE, WINDOW_CLOSED } from './shared'
 import { RunnerCeph } from './ceph'
 
 const SNAPSHOT_PREFIX = 'hp-upd-'
@@ -92,6 +92,7 @@ export abstract class RunnerGuests extends RunnerCeph {
     if (!quiet.ok) return { status: 'skipped', reason: `${quiet.reason} — it waits for the next window` }
     if (this.cancelRequested.has(jobId)) return { status: 'skipped', reason: 'cancelled before the restart started — it waits for the next window' }
     if (await this.viewersAgain(jobId, step, policy, log)) return this.guestRebootStep(jobId, step, policy, log)
+    if (await this.rebootWindowOver(jobId)) return { status: 'skipped', reason: WINDOW_CLOSED }
     const t0 = this.exec.now()
     const back = await this.rebootGuest(guest, log)
     if (!back.ok) return { status: 'failed', reason: back.reason }

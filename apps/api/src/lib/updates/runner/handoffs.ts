@@ -13,7 +13,7 @@ import { registerLongJob, endLongJob } from '../../long-jobs'
 import { CANCELLING_SELF_REASON, type StepRecord } from '../store'
 import { auditBy } from '../../http/request-actor'
 import { alertReason } from '../alert-words'
-import { JobStateError, torontoClock, DEFAULT_TIMING, type Outcome, BACKUP_RUNNING, reportSeverity } from './shared'
+import { JobStateError, torontoClock, DEFAULT_TIMING, type Outcome, BACKUP_RUNNING, WINDOW_CLOSED, reportSeverity } from './shared'
 import { RunnerReboots } from './node-reboot'
 
 /** The step that touches HyperProx's own machine: it runs on the node, outside the API, and is collected here. */
@@ -105,6 +105,7 @@ export abstract class RunnerHandoffs extends RunnerReboots {
       if (await this.viewersAgain(jobId, step, policy, log)) return this.selfStep(jobId, step, policy, log)
       const busyNow = await this.backupBusy(null, null)
       if (busyNow) { this.rebootPending.add(node); return { status: 'skipped', reason: `${BACKUP_RUNNING} (${busyNow}) — reboot pending` } }
+      if (await this.rebootWindowOver(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: WINDOW_CLOSED } }
       // From here the script acts: how long the node is away, and how long the run may wait for it, count from now.
       await this.setStep(step, { detail: `${step.detail} · ${handoffTag(peer)}`, startedAt: new Date(this.exec.now()) })
       await startHandoff(this.exec, peer, jobId, step.id, selfNodeRebootScript(jobId, step.id, node, { ceph, osds: first.osds, waitMinutes: Math.round(this.timing.nodeReturnMs / 60_000), maintenance, quorum: rr ? 'votes' : 'plain' }))
