@@ -36,6 +36,14 @@ export interface ClusterStatus {
   standalone?: boolean
 }
 
+/** One row of Proxmox's /storage: the fields playback.ts reads. */
+export interface StorageRow {
+  storage: string; type: string; path?: string; server?: string
+  /** Proxmox writes 1; a JSON client in between may have made it a string or a boolean. */
+  shared?: number | string | boolean
+  pool?: string; 'data-pool'?: string; monhost?: string; 'fs-name'?: string
+}
+
 /** A vzdump task as the node's task list shows it. `ok` null: still running. */
 export interface BackupTask { node: string; at: number; ok: boolean | null; vmid: number | null }
 
@@ -91,7 +99,7 @@ export interface UpdatesExecutor {
   /** Where Plex runs and what its live TV is read from (playback.ts). Absent or throwing: every restart waits for viewers. */
   playbackSource?(): Promise<PlaybackSource>
   /** /storage as Proxmox answers it. Throws when unreadable. */
-  storageRows?(): Promise<any[]>
+  storageRows?(): Promise<StorageRow[]>
   /** The IPv4 addresses a running guest reports. Throws when it does not answer. */
   guestAddresses?(guest: GuestRef): Promise<string[]>
   /** A host name's IPv4 address, or null. */
@@ -259,7 +267,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       return { url, liveTv: tunerHosts(await r.json()) }
     },
 
-    async storageRows() { return mustArray(await pve.fetchStrict<any[]>('/storage'), 'storage list') },
+    async storageRows() { return mustArray<StorageRow>(await pve.fetchStrict<unknown>('/storage'), 'storage list') },
 
     async guestAddresses(g) {
       const base = `/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}`

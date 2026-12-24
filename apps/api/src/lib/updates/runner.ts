@@ -2477,7 +2477,7 @@ export class UpdatesRunner {
   /** Whether restarting this step's machine would interrupt playback, read now. */
   private async playbackConcern(step: StepRecord, needs?: PlaybackNeeds): Promise<Concern> {
     try { return await (needs ?? await PlaybackNeeds.read(this.exec)).of(step.action === 'guest-reboot' ? { vmid: Number(step.target) } : { node: step.target }) }
-    catch (e: any) { return { kind: 'unknown', why: String(e?.message ?? e) } }
+    catch (e) { return { kind: 'unknown', why: e instanceof Error ? e.message : String(e) } }
   }
 
   private async setViewerWait(jobId: string, v: UpdatesViewerWait | null): Promise<void> {

@@ -12,7 +12,7 @@
 //  the reason in words: never "it does not matter".
 // =============================================================================
 
-import type { GuestListing, UpdatesExecutor } from './executor'
+import type { GuestListing, StorageRow, UpdatesExecutor } from './executor'
 import { CEPH_LAYOUT_COMMAND, MOUNTS_COMMAND, NODE_ADDRESSES_COMMAND, PLEX_HERE_SCRIPT } from './commands'
 import { assessOsdRestart, parseCephLayout, type CephLayout } from './ceph-safety'
 import { daemonVerdict, peerFor } from './ceph-checks'
@@ -26,7 +26,7 @@ export type RestartTarget = { node: string } | { vmid: number }
 
 class CannotTell extends Error {}
 const cannot = (why: string): never => { throw new CannotTell(why) }
-const said = (e: any) => String(e?.message ?? e).slice(0, 200)
+const said = (e: unknown) => String((e as Partial<Error> | null | undefined)?.message ?? e).slice(0, 200)
 
 export interface Mount { source: string; target: string; type: string; options: string[] }
 
@@ -64,7 +64,7 @@ function cephFsOf(m: Mount): string | null {
 }
 
 /** Every folder or volume a guest's config takes from its node: `store:volume`, or an absolute path. */
-export function guestVolumes(type: 'lxc' | 'qemu', cfg: Record<string, any>): string[] {
+export function guestVolumes(type: 'lxc' | 'qemu', cfg: Record<string, unknown>): string[] {
   const out: string[] = []
   for (const [k, v] of Object.entries(cfg)) {
     if (!(type === 'lxc' ? /^(rootfs|mp\d+)$/ : /^((scsi|virtio|sata|ide)\d+|efidisk\d+)$/).test(k)) continue
@@ -81,7 +81,7 @@ export function guestVolumes(type: 'lxc' | 'qemu', cfg: Record<string, any>): st
 }
 
 /** Only a VM, or a container allowed to mount, can hold a network mount its config does not show. */
-function mayMountItself(type: 'lxc' | 'qemu', cfg: Record<string, any>): boolean {
+function mayMountItself(type: 'lxc' | 'qemu', cfg: Record<string, unknown>): boolean {
   return type === 'qemu' || !(cfg.unprivileged === 1 || cfg.unprivileged === '1' || cfg.unprivileged === true) || /(^|,)(mount=|fuse=1)/.test(String(cfg.features ?? ''))
 }
 
@@ -97,9 +97,9 @@ export class PlaybackNeeds {
   private cephfs = new Set<string | null>()      // CephFS names in use; null: whichever this cluster has
   private listing: GuestListing[] = []
   private status: { name: string; online: boolean; ip?: string | null }[] = []
-  private storages: any[] | null = null
+  private storages: StorageRow[] | null = null
   private mounts = new Map<string, Mount[]>()
-  private configs = new Map<number, Record<string, any>>()
+  private configs = new Map<number, Record<string, unknown>>()
   private layout: CephLayout | null = null
   private addresses: Promise<Addresses> | null = null
 
@@ -107,7 +107,7 @@ export class PlaybackNeeds {
 
   static async read(exec: UpdatesExecutor): Promise<PlaybackNeeds> {
     const p = new PlaybackNeeds(exec)
-    try { await p.look() } catch (e: any) { p.unknown ??= said(e) }
+    try { await p.look() } catch (e) { p.unknown ??= said(e) }
     return p
   }
 
@@ -116,7 +116,7 @@ export class PlaybackNeeds {
     this.listing = (await this.exec.listGuests()).filter(g => !g.template)
     this.status = (await this.exec.clusterStatus()).nodes
     let src: PlaybackSource
-    try { src = await this.exec.playbackSource() } catch (e: any) { return cannot(said(e)) }
+    try { src = await this.exec.playbackSource() } catch (e) { return cannot(said(e)) }
     let u: URL
     try { u = new URL(src.url) } catch { return cannot('the Plex address could not be read') }
     // Behind a web proxy the address is the proxy's, not Plex's own.
@@ -155,7 +155,7 @@ export class PlaybackNeeds {
 
   /** One part that cannot be read leaves the rest standing: a node known to matter is still known. */
   private async attempt(f: () => Promise<void>): Promise<void> {
-    try { await f() } catch (e: any) { this.unknown ??= said(e) }
+    try { await f() } catch (e) { this.unknown ??= said(e) }
   }
 
   /** Whose address this is: a node's, a running guest's, or a machine outside the cluster. */
@@ -211,7 +211,7 @@ export class PlaybackNeeds {
     return false
   }
 
-  private async config(g: GuestListing): Promise<Record<string, any>> {
+  private async config(g: GuestListing): Promise<Record<string, unknown>> {
     let c = this.configs.get(g.vmid)
     if (!c) { c = await this.exec.guestConfig(g); this.configs.set(g.vmid, c) }
     return c
@@ -235,7 +235,7 @@ export class PlaybackNeeds {
       await this.attempt(() => vol.startsWith('/') ? this.path(g, vol, need, files) : this.storage(g, vol.split(':')[0], need, files))
     }
     if (!mayMountItself(g.type, cfg)) return
-    const r = await this.exec.guestExec(g, MOUNTS_COMMAND, undefined, 30_000).catch((e: any) => ({ code: -1, output: said(e) }))
+    const r = await this.exec.guestExec(g, MOUNTS_COMMAND, undefined, 30_000).catch((e: unknown) => ({ code: -1, output: said(e) }))
     const inside = r.code === 0 ? parseMounts(r.output) : []
     if (!inside.length) return cannot(`what is mounted inside ${g.vmid} (${g.name || g.type}) could not be read`)
     // A container also lists what its node bound into it: judged as the node's mount, which says more.
@@ -271,7 +271,7 @@ export class PlaybackNeeds {
     return this.monitorsHere(mons)
   }
 
-  private async storageList(): Promise<any[]> {
+  private async storageList(): Promise<StorageRow[]> {
     if (!this.storages) {
       if (!this.exec.storageRows) return cannot('the storage list could not be read')
       this.storages = await this.exec.storageRows()
@@ -304,7 +304,7 @@ export class PlaybackNeeds {
     const via = this.status.filter(n => n.online).map(n => n.name).sort()[0]
     if (!via) return cannot('no node is online to ask Ceph')
     try { this.layout = parseCephLayout((await this.exec.nodeExec(via, CEPH_LAYOUT_COMMAND, undefined, 120_000)).output) }
-    catch (e: any) { return cannot(`the Ceph layout could not be read: ${said(e)}`) }
+    catch (e) { return cannot(`the Ceph layout could not be read: ${said(e)}`) }
     const l = this.layout
     for (const fs of this.cephfs) {
       const mine = l.pools.filter(p => p.cephfs.length && (fs === null || p.cephfs.includes(fs)))
@@ -333,7 +333,7 @@ export class PlaybackNeeds {
       try {
         const v = await daemonVerdict(this.exec, 'mds', t.node, await peerFor(this.exec, t.node))
         if (!v.ok) return v.ids.length ? { kind: 'yes', why: `no other Ceph metadata server could take over from it (${v.reason})` } : { kind: 'unknown', why: v.reason }
-      } catch (e: any) { return { kind: 'unknown', why: `its Ceph metadata servers could not be read: ${said(e)}` } }
+      } catch (e) { return { kind: 'unknown', why: `its Ceph metadata servers could not be read: ${said(e)}` } }
     }
     return { kind: 'no' }
   }
@@ -342,11 +342,14 @@ export class PlaybackNeeds {
 interface Addresses { nodes: { name: string; a: string[] | null }[]; guests: { g: GuestListing; a: string[] | null }[] }
 type Owner = { kind: 'node'; node: string } | { kind: 'guest'; guest: GuestListing } | { kind: 'outside' }
 
+type OneOrMore<T> = T | T[] | null | undefined
+interface DvrAnswer { MediaContainer?: { Dvr?: OneOrMore<{ Device?: OneOrMore<{ uri?: unknown }> }> } }
+
 /** The tuner addresses in Plex's /livetv/dvrs answer. A tuner plugged into the machine itself (usb, dvb) has none. */
-export function tunerHosts(body: any): string[] {
-  const list = (v: any) => (Array.isArray(v) ? v : v ? [v] : [])
+export function tunerHosts(body: unknown): string[] {
+  const list = <T>(v: OneOrMore<T>): T[] => (Array.isArray(v) ? v : v ? [v] : [])
   const out = new Set<string>()
-  for (const d of list(body?.MediaContainer?.Dvr)) for (const dev of list(d?.Device)) {
+  for (const d of list((body as DvrAnswer | null | undefined)?.MediaContainer?.Dvr)) for (const dev of list(d?.Device)) {
     const uri = String(dev?.uri ?? '')
     if (!uri) throw new Error('Plex lists a live-TV tuner without an address')
     if (!/^https?:/i.test(uri)) continue
