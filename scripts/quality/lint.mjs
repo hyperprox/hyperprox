@@ -1,4 +1,4 @@
-// One ESLint worker: node lint.mjs <group>. Prints [{ rule, file, line, text, context, message }] as JSON.
+// One ESLint worker: node lint.mjs <group>. Prints { files, problems: [{ rule, file, line, text, context, message }] } as JSON.
 // The gate starts one per group; together they take a third of the time of a single process.
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
@@ -16,7 +16,8 @@ export const GROUPS = {
 
 const eslint = new FlatESLint({ cwd: root, overrideConfigFile: path.join(here, 'eslint.config.mjs') })
 const out = []
-for (const res of await eslint.lintFiles(GROUPS[process.argv[2]])) {
+const results = await eslint.lintFiles(GROUPS[process.argv[2]])
+for (const res of results) {
   const file = path.relative(root, res.filePath).split(path.sep).join('/')
   const lines = fs.readFileSync(res.filePath, 'utf8').split('\n')
   const near = (i, step) => { for (i += step; i >= 0 && i < lines.length; i += step) if (lines[i].trim()) return lines[i].trim(); return '' }
@@ -29,4 +30,4 @@ for (const res of await eslint.lintFiles(GROUPS[process.argv[2]])) {
     if (/(\/\/|\/\*)\s*(eslint-disable|jscpd:ignore-start)/.test(l) && !/\s--\s+\S/.test(l)) add('disable-needs-reason', i + 1, 'A check is switched off here without a reason.')
   })
 }
-process.stdout.write(JSON.stringify(out))
+process.stdout.write(JSON.stringify({ files: results.length, problems: out }))

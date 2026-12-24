@@ -3,6 +3,7 @@
 //
 //   pnpm quality                    check; fails on any problem that is not in the recorded baseline
 //   pnpm quality:shrink             take fixed problems out of the baseline (it can never add one)
+//   pnpm quality:shrink --many-fixed   the same after a big clean-up, when more than half of a list is gone
 //   pnpm quality:accept "reason"    record today's new problems anyway, with the reason, for a reviewer to see
 //
 // It checks: dead code (knip), duplicated code (jscpd, and copies.mjs for exact copies), common mistakes (ESLint) and file size.
@@ -15,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findCopies, joinCopies } from './copies.mjs'
+import { tooFew } from './sanity.mjs'
 import { compare, compareClones } from './ratchet.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -72,6 +74,14 @@ function run(cmd, argv, heap = 4096) {
   })
 }
 
+/** Stops the gate when a check read far fewer files than there are. */
+function mustHaveRead(kind, files, expected) {
+  const why = tooFew({ kind, files, expected, found: 0, recorded: 0 })
+  if (why) throw new Error(why)
+}
+const CODE = /\.(ts|tsx|js|jsx|mjs|cjs)$/
+const productFiles = pattern => sourceFiles().filter(f => pattern.test(f) && !NOT_PRODUCT.test(f))
+
 // ── The checks. Each returns [{ rule, file, line, fp, text, message, size? }]. ──────────────────────────────────────
 async function deadCode() {
   const { issues } = JSON.parse(await run('node_modules/.bin/knip', ['-c', 'scripts/quality/knip.json', '--no-exit-code', '--no-progress', '--reporter', 'json']))
@@ -90,7 +100,9 @@ async function deadCode() {
 async function duplicates() {
   const skip = ['node_modules', '.next*', 'dist*', 'public', 'test', 'local-plugins', '.pnpm-store', '.ci-tools', '.pw'].map(d => `**/${d}/**`).join(',')
   await run('node_modules/.bin/jscpd', ['.', '-l', String(CLONE_LINES), '-k', String(CLONE_TOKENS), '-x', '100000', '--max-size', '10mb', '-f', 'typescript,tsx,javascript,jsx', '-i', skip, '-r', 'json', '-o', tmp, '--silent'])
-  return JSON.parse(read(path.join(tmp, 'jscpd-report.json'))).duplicates.map(d => {
+  const report = JSON.parse(read(path.join(tmp, 'jscpd-report.json')))
+  mustHaveRead('duplicates', report.statistics?.total?.sources, productFiles(CODE).length)
+  return report.duplicates.map(d => {
     const lines = d.fragment.split('\n').map(l => l.replace(/\s+/g, '')).filter(Boolean)
     const at = f => `${f.name}:${f.start}`
     return { rule: 'clone', file: [d.firstFile.name, d.secondFile.name].sort().join(' + '), line: d.firstFile.start, where: `${at(d.firstFile)} and ${at(d.secondFile)}`, fp: sha(lines.join('\n')), text: lines.map(l => sha(l, 4)).join(' '), size: d.lines, message: `the same ${d.lines} lines twice` }
@@ -100,13 +112,20 @@ async function duplicates() {
 const SOURCE = /\.(ts|tsx|mjs|cjs|js|jsx|py|sh|ps1|css)$/
 const NOT_PRODUCT = /(^|\/)(node_modules|\.next[^/]*|dist[^/]*|public|test|vendor|generated|local-plugins|\.pnpm-store|\.ci-tools)\//
 function copies() {
-  return findCopies(sourceFiles().filter(f => SOURCE.test(f) && !NOT_PRODUCT.test(f)).map(file => ({ file, text: read(file) })))
+  const files = productFiles(SOURCE)
+  mustHaveRead('copies', files.length, 1)
+  return findCopies(files.map(file => ({ file, text: read(file) })))
 }
 
 async function mistakes() {
   if (!prismaReady()) console.log('note: run `pnpm --filter @hyperprox/api exec prisma generate` first, or database calls have no types to check')
-  const parts = await Promise.all(['api', 'frontend', 'rest'].map(g => run(process.execPath, [path.join(here, 'lint.mjs'), g])))
-  return parts.flatMap(p => JSON.parse(p)).map(({ context, ...m }) => ({ ...m, fp: sha(`${m.text}\n${context}`), text: m.text.slice(0, 80) }))
+  const groups = { api: /^apps\/api\/src\//, frontend: /^apps\/frontend\/(app|components|lib)\//, rest: /^apps\/(api|frontend)\/test\// }
+  const parts = await Promise.all(Object.entries(groups).map(async ([g, where]) => {
+    const { files, problems } = JSON.parse(await run(process.execPath, [path.join(here, 'lint.mjs'), g]))
+    mustHaveRead(`mistakes (${g})`, files, sourceFiles().filter(f => where.test(f) && CODE.test(f) && !f.includes('/local-plugins/')).length)
+    return problems
+  }))
+  return parts.flat().map(({ context, ...m }) => ({ ...m, fp: sha(`${m.text}\n${context}`), text: m.text.slice(0, 80) }))
 }
 // Without the generated client every database call is untyped, and a forgotten await on one would go unseen.
 function prismaReady() {
@@ -116,7 +135,7 @@ function prismaReady() {
 
 const sourceFiles = () => git(['ls-files', '-co', '--exclude-standard']).split('\n').filter(f => f && fs.existsSync(f))
 function fileSize() {
-  const files = sourceFiles().filter(f => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && (!f.endsWith('.d.ts') || f.startsWith('packages/types/')))
+  const files = sourceFiles().filter(f => CODE.test(f) && (!f.endsWith('.d.ts') || f.startsWith('packages/types/')))
   const long = files.map(f => ({ rule: 'too-long', file: f, line: 1, fp: 'size', text: 'size', size: countLines(read(f)) })).filter(p => p.size > WARN_LINES)
   const warn = long.filter(p => p.size <= MAX_LINES).sort((a, b) => b.size - a.size)
   if (warn.length) console.log(`warning: ${warn.length} files are over ${WARN_LINES} lines (they fail at ${MAX_LINES}): ${warn.slice(0, 5).map(p => `${p.file} ${p.size}`).join(', ')}${warn.length > 5 ? ', ...' : ''}`)
@@ -185,6 +204,8 @@ async function main() {
     const file = baselineFile(kind)
     const starting = !fs.existsSync(file)
     const recorded = starting ? [] : unpack(read(file))
+    const doubt = tooFew({ kind, found: found.length, recorded: recorded.length, manyFixed: mode === 'shrink' && args.includes('--many-fixed') })
+    if (doubt) throw new Error(doubt)
     const { fresh, matched, gone } = compareFor(kind)(found, recorded, renames)
     // A long file that grew is not a fixed problem next to a new one: say what it was.
     const grown = kind === 'file-size' ? fresh.filter(p => gone.some(e => (renames.get(e.file) ?? e.file) === p.file)) : []

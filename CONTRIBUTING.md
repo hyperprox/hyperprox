@@ -24,6 +24,7 @@ Problems that were there before the gate are recorded in `scripts/quality/baseli
 shrink. Moving or renaming code does not make an old problem new; making a long file longer does.
 
 - **You fixed old problems:** run `pnpm quality:shrink` and commit the baseline, so they cannot come back.
+- **You fixed more than half of a list:** the gate takes that for a check that did not work. Run `pnpm quality:shrink --many-fixed`.
 - **It is wrong about dead code:** something outside the code uses it (a script, a service file). Add that file as an entry in
   `scripts/quality/knip.json`, or put `/** @public used by <what> */` above the export.
 - **It has to stay:** run `pnpm quality:accept "the reason"`. This adds today's new problems to the baseline and writes each
