@@ -221,7 +221,7 @@ test('restart-all, somebody watching: the reason and the time it gives up are on
   whenWaiting(fake, store, (_id, w) => { seen = w })
   const t0 = fake.t
   const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
-  assert.match(seen, /^2 Plex streams active, so node-a is not restarted yet\. Next check \d\d:\d\d; it gives up at \d\d:\d\d$/)
+  assert.match(seen, /^2 Plex streams active, so node-a is not restarted yet \(HyperProx cannot tell whether playback depends on it: where Plex runs is not known\)\. Next check \d\d:\d\d; it gives up at \d\d:\d\d$/)
   const j = await status(store, job.id)
   assert.ok(fake.t - t0 <= 125 * MIN, 'never past its window')
   assert.equal(j.status, 'done')

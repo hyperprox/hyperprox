@@ -627,6 +627,20 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
       })
     }
 
+    // "Restart now anyway": the restart waiting for viewers stops waiting for them. A signed-in admin only, always confirmed.
+    fastify.post<{ Params: { id: string }; Body: { target?: unknown } }>('/jobs/:id/restart-anyway', async (req, reply) => {
+      const target = req.body?.target
+      if (typeof target !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(target)) return sendRefusal(reply, 400, 'invalid_request', 'target must be a node or a guest id')
+      const s = svc()
+      // Confirmed first, and never by an API token (requireConfirm refuses it).
+      if (!(await confirmed(req, reply))) return reply
+      if (!(await s.store.getJob(req.params.id).catch(() => null))) return sendRefusal(reply, 404, 'not_found', `No job ${req.params.id}`)
+      try {
+        const job = await s.runner.restartAnyway(req.params.id, target, req.session?.email)
+        return reply.status(202).send({ job: jobView(job, await s.store.getSteps(job.id)) })
+      } catch (e) { return sendError(reply, e) }
+    })
+
     // Roll a guest back to the snapshot this job took, after one of its app steps failed. Paused jobs only.
     fastify.post<{ Params: { id: string }; Body: { target?: unknown } }>('/jobs/:id/rollback', async (req, reply) => {
       const target = req.body?.target

@@ -241,6 +241,13 @@ test('a restart run and an update run are named differently, in the bar and afte
 test('a waiting run says what for; a held one says it carries on by itself and does not ask for Resume', () => {
   const w = runBar(J({ plan: rebootPlan, steps: [S(1, 'node-a', 'node-reboot', 'running')], waiting: '2 Plex streams active, so node-a is not restarted yet. Next check 18:57; it gives up at 21:47' }), k => k)!
   assert.match(w.text, /^Waiting for 2 Plex streams active.*gives up at 21:47$/)
+  // People watching: how many, why it matters, and the button only in a run a person started.
+  const J2 = (canSkip: boolean, viewers: number | null = 2) => runBar(J({ plan: rebootPlan, steps: [S(1, 'node-a', 'node-reboot', 'running')], waiting: '2 Plex streams active, so node-a is not restarted yet (Plex runs on it). Next check 18:57; it gives up at 21:47', viewerWait: { target: 'node-a', viewers, why: 'Plex runs on it', canSkip } }), k => k)!
+  assert.equal(J2(true).text, 'Waiting for 2 viewers before restarting node-a. Next check 18:57; it gives up at 21:47')
+  assert.match(J2(true, 1).text, /for 1 viewer before/); assert.match(J2(true, null).text, /Plex did not say how many/)
+  const bar = (canSkip: boolean) => renderToStaticMarkup(<RunBar bar={J2(canSkip)} canStop stopping={false} onCancel={() => {}} onAnyway={() => {}} output={null} />)
+  assert.match(bar(true), /Why: Plex runs on it\./); assert.match(bar(true), /Restart now anyway/)
+  assert.ok(!/Restart now anyway/.test(bar(false))); assert.match(bar(false), /started on its own, so it keeps waiting/)
   const held = J({ status: 'paused', pauseReason: 'HyperProx is locked, so this run is waiting. It carries on by itself when somebody signs in within a day', plan: { steps: [], warnings: [], hold: { kind: 'locked', since: T0, until: T0 } } })
   const html = renderToStaticMarkup(<JobPanel job={held} logs={[]} busy={false} onConfirm={() => {}} onCancel={() => {}} onResume={() => {}} />)
   assert.match(html, /You do not have to press anything/); assert.ok(!/Nothing further runs until you resume/.test(html)); assert.match(html, />Cancel</)

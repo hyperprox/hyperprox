@@ -153,7 +153,6 @@ export function watchTargets(opts: { everyMs?: number; log?: (m: string, level?:
   }
   const timer = setInterval(() => { void tick() }, opts.everyMs ?? 5 * 60_000)
   timer.unref?.()
-  onUnlock(() => { void tick() })
-  if (isUnlocked()) void tick()
+  onUnlock(() => { void tick() })   // also runs for a state the keyholder restored before this
   return () => { stopped = true; clearInterval(timer) }
 }

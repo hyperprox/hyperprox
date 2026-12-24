@@ -69,7 +69,7 @@ export function StatusTop({ eyebrow, tag, headline, sub, auto, last, held, notic
 }
 
 /** The slim bar while a run is live. The raw output is under "Show output". */
-export function RunBar({ bar, canStop, stopping, onCancel, output }: { bar: RunBarModel; canStop: boolean; stopping: boolean; onCancel: () => void; output: ReactNode }) {
+export function RunBar({ bar, canStop, stopping, onCancel, onAnyway, output }: { bar: RunBarModel; canStop: boolean; stopping: boolean; onCancel: () => void; onAnyway?: () => void; output: ReactNode }) {
   const pct = bar.total ? Math.round((bar.done / bar.total) * 100) : 0
   return (
     <section aria-label={bar.kind === 'restart' ? 'Restart progress' : 'Update progress'} className="space-y-2 rounded-xl border p-3" style={{ background: 'var(--surface-raised)', borderColor: bar.waiting ? 'var(--warn)' : 'var(--accent)' }}>
@@ -78,6 +78,14 @@ export function RunBar({ bar, canStop, stopping, onCancel, output }: { bar: RunB
         <p className="min-w-0 flex-1 basis-60 text-sm font-semibold" style={{ color: 'var(--text-bright)', overflowWrap: 'anywhere' }} role="status">{bar.text}</p>
         {canStop && <Btn small kind="danger" onClick={onCancel} disabled={stopping}>{stopping ? 'Cancelling…' : 'Cancel run'}</Btn>}
       </div>
+      {bar.viewers && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="min-w-0 flex-1 basis-60 text-xs" style={{ color: 'var(--text-soft)', overflowWrap: 'anywhere' }}>
+            Why: {bar.viewers.why}.{!bar.viewers.canSkip && ' This run started on its own, so it keeps waiting.'}
+          </p>
+          {bar.viewers.canSkip && onAnyway && <Btn small onClick={onAnyway} disabled={stopping}>Restart now anyway</Btn>}
+        </div>
+      )}
       <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--border-dim)' }} aria-hidden>
         <div className="h-full rounded-full" style={{ width: `${pct}%`, background: 'var(--accent)', transition: 'width 300ms' }} />
       </div>

@@ -285,8 +285,21 @@ export type UpdatesPlan = {
   startedBy?: { email: string; at: string }
   /** OSDs a Ceph step has restarted and seen back, by step id: a step taken up again goes on with the rest. */
   osdsDone?: Record<string, number[]>
+  /** The restart that waits for viewers right now (UpdatesJob.viewerWait shows it). */
+  viewerWait?: UpdatesViewerWait | null
   /** The run gave up waiting for the script that works on HyperProx's own machine while it was still running there. */
   unended?: { node: string; stepId: string; target: string; since: string } | null
+}
+
+/** A restart held back by people watching, because it would interrupt them. */
+export interface UpdatesViewerWait {
+  target: string
+  /** Streams playing, or null when Plex did not say. */
+  viewers: number | null
+  /** Why this machine matters to playback, or why that cannot be told. */
+  why: string
+  /** A person started this run, so an admin may restart it anyway. */
+  canSkip: boolean
 }
 
 /**
@@ -482,6 +495,8 @@ export type UpdatesJob = {
   cancelling?:  boolean
   /** A running run that is waiting for something (viewers, Ceph, HA): what for, and when it gives up. */
   waiting?:     string | null
+  /** Set beside `waiting` when it is people watching that hold a restart back. */
+  viewerWait?:  UpdatesViewerWait
   kind?:        UpdatesRunKind
   plan:         UpdatesPlan
   report?:      UpdatesReport | null

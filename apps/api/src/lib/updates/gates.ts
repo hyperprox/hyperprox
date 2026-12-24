@@ -156,15 +156,15 @@ export function holdsPinGate(node: string, facts: NodeFacts | null | undefined, 
   return pass(`${node}: holds and pin in place`)
 }
 
-export interface StreamGate extends GateResult { /** true when the reason is viewers, so waiting can help */ waiting: boolean }
+export interface StreamGate extends GateResult { /** true when the reason is viewers, so waiting can help */ waiting: boolean; /** How many are watching; null when Plex did not say. */ viewers?: number | null }
 
 export async function streamGate(exec: UpdatesExecutor, policy: Policy): Promise<StreamGate> {
   if (!policy.plexBlocksReboots) return { ok: true, waiting: false, reason: 'streams do not block reboots (policy)' }
   try {
     const n = await exec.plexStreams()
     if (n === null) return { ok: true, waiting: false, reason: 'no Plex source configured' }
-    if (n > 0) return { ok: false, waiting: true, reason: `${n} Plex stream${n === 1 ? '' : 's'} active` }
-    return { ok: true, waiting: false, reason: 'no Plex streams' }
+    if (n > 0) return { ok: false, waiting: true, viewers: n, reason: `${n} Plex stream${n === 1 ? '' : 's'} active` }
+    return { ok: true, waiting: false, viewers: 0, reason: 'no Plex streams' }
   } catch (e: any) {
     // Not knowing whether anyone is watching is treated like someone watching.
     return { ok: false, waiting: true, reason: `the Plex source did not answer (${e.message})` }

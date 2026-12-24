@@ -83,7 +83,7 @@ offers the reset) and the built-in safe defaults are used for dry runs.
 5. **Nodes, one at a time**, gates checked before each. `apt-get upgrade` or
    `apt-get dist-upgrade` as the node's policy says → Proxmox services active → holds and
    pin checked again. If a reboot is needed and the policy says `reboot: auto`: wait for
-   viewers (below), check quorum, Ceph and HA again (the wait can be hours), run the
+   viewers if it would interrupt them (below), check quorum, Ceph and HA again (the wait can be hours), run the
    Ceph safety check below for every OSD on the node, set `noout`,
    turn on HA maintenance for the node, wait for HA to move its guests, reboot, and wait
    up to 15 minutes for the node to be online **with a new boot id**, every OSD up and
@@ -179,9 +179,28 @@ database), with the nodes one at a time in policy order and HyperProx's own node
 5. **Each guest** that still asks for a reboot (asked again right then: a node reboot may already have restarted
    it): HA guests through `ha-manager`, never `pct`/`qm`; others with `pct reboot` or `qm reboot`.
 
-**Only when nobody is watching.** With it on (or with `quiet.plex_streams_block_reboots` in the policy) and the Plex plug-in connected, each reboot waits while Plex reports
-streams, asking again every 10 minutes; a Plex that does not answer counts as viewers. When the window ends first,
-that reboot and the rest wait for the next window.
+**Only when nobody is watching.** With it on (or with `quiet.plex_streams_block_reboots` in the policy) and the Plex plug-in connected, a reboot that would interrupt
+playback waits while Plex reports streams, asking again every 10 minutes; a Plex that does not answer counts as viewers. When
+the window ends first, that reboot waits for the next window.
+
+*Which machines wait.* HyperProx looks at each check, and once more right before it sets anything or restarts a guest, because HA can move a guest at any time; if the answer changed, it waits again. A restart waits when the machine is:
+
+- the guest Plex runs in, or the node that guest is on now;
+- the guest or node Plex's live-TV tuner address belongs to, or the node under it;
+- a node or guest that serves files those guests use (an NFS or SMB share);
+- a node whose disks a Ceph pool they use cannot do without (one copy only, or fewer than `min_size` left), or that has the only
+  Ceph metadata server that could serve their CephFS. A pool with enough copies elsewhere and a standby metadata server are no reason.
+
+Every other node or guest is restarted without waiting, and its step says so in one line. A file server at an
+address that no node or guest has is outside the cluster (a separate NAS) and is no reason to wait. When HyperProx cannot tell (the Plex
+address is a proxy's or a forwarder's, a node or guest whose addresses could not be read when one of them might be that file server, a mount it does not know, Ceph that does not answer), the
+restart waits, and the page says what could not be read. The same rule holds in update runs and for guest restarts in a rolling reboot.
+
+*Order.* Machines that do not have to wait go first, also before `order: first`; Ceph steps and HyperProx's own machine keep their place.
+
+*Restart now anyway.* In a run a person started, the page shows how many are watching (never who), why the machine matters, and a
+**Restart now anyway** button: a signed-in admin only, confirmed and audited, never an API token. It ends only that machine's wait for viewers, for that one try (a Resume waits again);
+backups, quorum, Ceph and HA are still checked. A scheduled run or a reboot window has no such button and keeps waiting.
 
 **When something goes wrong** the run **stops** (it never pauses half-done waiting for a person), leaves the
 cluster as safe as it can, and sends one message saying what happened. A node that did not come back keeps `noout`
@@ -580,7 +599,7 @@ from restarting services after a library upgrade.
 | `schedule.enabled` | `false` | Run on the schedule. Needs a policy file that loads. |
 | `schedule.cron` | `0 8 * * 3` | Five fields, local time: minute hour day month weekday. `*`, numbers, `a-b`, `*/n`, `a-b/n`, lists. No names (`WED`). |
 | `schedule.window_hours` | `4` | How long a reboot may wait for viewers, counted from when the run started executing. |
-| `quiet.plex_streams_block_reboots` | `true` | A reboot waits while the Plex plug-in reports active streams. Without the plug-in configured the check passes. |
+| `quiet.plex_streams_block_reboots` | `true` | A reboot that would interrupt playback waits while the Plex plug-in reports active streams. Without the plug-in configured the check passes. |
 | `ceph.accepted_warnings` | none | Ceph health codes that do not stop a run. |
 | `nodes.default` | `{ upgrade: upgrade, reboot: manual }` | Applies to every node. |
 | `nodes.<name>.upgrade` | | `upgrade` (never adds or removes packages) or `dist-upgrade`. A node set to `upgrade` cannot be given anything else. A node that sets `require_holds` or `require_pin` but not `upgrade` gets `upgrade`, never the default's `dist-upgrade`. |
@@ -818,7 +837,7 @@ The same gates apply as to every update: admin only, never an API token, a confi
 | A gate fails between steps (quorum, Ceph, HA) | The job **pauses** with the reason. Nothing runs until you press Resume; a health failure is never retried on its own. |
 | A guest fails (apt, unhealthy container, failed check) | That guest's remaining steps are skipped and the step names its snapshot. Other guests carry on. The Ceph and node phases do not start: the job pauses. Resume retries the failed guest. |
 | A node upgrade fails, or holds/pin are missing before or after it | The job pauses. Holds and pins are never repaired automatically. |
-| Viewers are watching when a reboot is due | Re-checked every 5 minutes until `window_hours`; then that reboot is skipped, the node is marked *reboot pending*, and the run continues. If the Plex source does not answer, that counts as viewers. |
+| Viewers are watching when a reboot that would interrupt them is due | Re-checked every 5 minutes until `window_hours`; then that reboot is skipped, the node is marked *reboot pending*, and the run continues. If the Plex source does not answer, that counts as viewers. |
 | HA cannot move every guest off a node | Maintenance and `noout` are cleared (the node never went down), the node is not rebooted, and the job pauses. |
 | A node stays up but its boot id never changes, or refuses the reboot | It did not reboot: both flags are cleared and the job pauses. |
 | A flag cannot be cleared | The job pauses and names the flag that is LEFT ON. |

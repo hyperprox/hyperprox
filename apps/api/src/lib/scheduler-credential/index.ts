@@ -191,6 +191,12 @@ export async function schedulerPlexStreams(): Promise<number | null | undefined>
   return Number(j?.MediaContainer?.size ?? 0)
 }
 
+/** The sealed Plex address and token in the scheduler context, null without a copy, undefined outside the context. */
+export function schedulerPlex(): { url: string; token: string } | null | undefined {
+  const b = als.getStore()
+  return b ? b.plex ?? null : undefined
+}
+
 // ---- making it ---------------------------------------------------------------
 
 /** An OpenSSH public key line for an ed25519 KeyObject. */

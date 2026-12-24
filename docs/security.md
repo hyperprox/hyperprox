@@ -206,7 +206,7 @@ those scheduled maintenance sends, and only if the node's own policy file allows
 version, without the last two lists, allows no guest restart or start until the next unlock. **A missing or unreadable policy file
 refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 
-- Reads and checks on a node: facts, simulate, services, quorum, boot-id, whether Ceph is there, Ceph state and OK-to-stop, the
+- Reads and checks on a node: facts, simulate, services, quorum, boot-id, whether Ceph is there, Ceph state and OK-to-stop, what is mounted (`cat /proc/mounts`), the node's addresses (`ip -o addr show`), the
   result file of HyperProx's own update script; `apt-get update`;
   `apt-get upgrade` with the held-package and Ceph start guards; the installed-versions check; the Ceph `noout` flag; leaving
   HA maintenance (any node); `systemctl` nothing else.
@@ -227,7 +227,7 @@ refuses every guest action, `dist-upgrade` and reboots (fail closed).**
 - For all of these the id must be digits only; the gate refuses an id on the policy's lists, a guest whose live config
   carries `hyperprox-ignore` or a static address on an excluded subnet, and a guest whose config it cannot read. Scripts must be
   one of HyperProx's own fixed guest scripts on stdin (the pending-updates check, `apt-get update`, `apt-get upgrade`, the
-  reboot-required check, the compose project list, whether apt is running), compared whole. A reboot also refuses `reboot: never`.
+  reboot-required check, the compose project list, whether apt is running, what is mounted, whether Plex runs there), compared whole. A reboot also refuses `reboot: never`.
 
 Anything else is refused (exit 126, with the reason) and logged to the node's syslog as `hyperprox-maint-gate`. The gate reads no environment
 settings; its allow-list (`maint-gate.json`) is built from the same code the update runner uses and must be root-owned.

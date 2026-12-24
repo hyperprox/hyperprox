@@ -59,7 +59,7 @@ test('the card: off by default, 03:00 for 3 hours, the node waiting, no run and 
 test('an API token can change nothing: settings, Reboot now and Make safe all refuse it', async () => {
   session = { sid: 'token:t1', role: 'admin', email: 'bot@example.com' }
   try {
-    for (const [method, url, payload] of [['PUT', '/api/updates/reboots/settings', { nodes: true }], ['POST', '/api/updates/reboots/now', {}], ['POST', '/api/updates/reboots/make-safe', undefined]] as const) {
+    for (const [method, url, payload] of [['PUT', '/api/updates/reboots/settings', { nodes: true }], ['POST', '/api/updates/reboots/now', {}], ['POST', '/api/updates/reboots/make-safe', undefined], ['POST', '/api/updates/jobs/x/restart-anyway', { target: 'node-a' }]] as const) {
       const r = await app.inject({ method, url, payload: payload as any })
       assert.equal(r.statusCode, 403, url)
       assert.equal(r.json().code, 'token_forbidden', url)
@@ -107,6 +107,31 @@ test('Reboot now: confirmed, audited, the rolling reboot runs; Make safe has not
   const again = await confirmed('POST', '/api/updates/reboots/now', {})
   assert.equal(again.res.statusCode, 409)
   assert.match(again.res.json().error, /Nothing needs a reboot/)
+})
+
+test('Restart now anyway: confirmed by an admin, audited, refused once nothing waits', async () => {
+  const sleep = fake.sleep, plex = fake.plex
+  let open!: () => void
+  const waiting = new Promise<void>(seen => {
+    const gate = new Promise<void>(r => { open = r })
+    fake.sleep = async ms => { if ((await store.activeJob())?.plan.viewerWait) { seen(); await gate } return sleep.call(fake, ms) }
+  })
+  fake.plex = [2]
+  try {
+    const started = await confirmed('POST', '/api/updates/reboots/now', { all: true })
+    assert.equal(started.res.statusCode, 202, started.res.body)
+    await waiting
+    const id = started.res.json().job.id
+    const job = (await app.inject({ method: 'GET', url: `/api/updates/jobs/${id}` })).json().job
+    assert.equal(job.viewerWait.viewers, 2); assert.equal(job.viewerWait.canSkip, true)
+    const { first, res } = await confirmed('POST', `/api/updates/jobs/${id}/restart-anyway`, { target: job.viewerWait.target })
+    assert.match(first.json().confirm.summary, /while people are watching/)
+    assert.equal(res.statusCode, 202, res.body)
+    assert.ok(store.audits.some(x => x.action === 'updates.job.restart-anyway' && (x.details as any).by === 'admin@example.com'))
+    fake.plex = [0]; open()
+    await runner.idle(); await runner.idle()
+    assert.equal((await confirmed('POST', `/api/updates/jobs/${id}/restart-anyway`, { target: job.viewerWait.target })).res.statusCode, 409)
+  } finally { open(); fake.sleep = sleep; fake.plex = plex }
 })
 
 test('an update run can ask for the next window; it is confirmed with the run and audited', async () => {

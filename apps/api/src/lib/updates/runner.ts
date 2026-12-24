@@ -25,7 +25,8 @@
 
 import os from 'node:os'
 import { planHash, PLAN_CHANGED } from './plan-hash'
-import type { UpdatesClusterRef, UpdatesInventory, UpdatesItemOutcome, UpdatesPlan, UpdatesPlanItem, UpdatesRebootPreview, UpdatesRebootResult, UpdatesRebootRun, UpdatesReport, UpdatesStepAction, UpdatesTargetOutcome, UpdatesHold, UpdatesWsPayload } from './types'
+import type { UpdatesClusterRef, UpdatesInventory, UpdatesItemOutcome, UpdatesPlan, UpdatesPlanItem, UpdatesRebootPreview, UpdatesRebootResult, UpdatesRebootRun, UpdatesReport, UpdatesStepAction, UpdatesTargetOutcome, UpdatesHold, UpdatesViewerWait, UpdatesWsPayload } from './types'
+import { PlaybackNeeds, type Concern } from './playback'
 import type { UpdatesExecutor, GuestListing, LineSink } from './executor'
 import { parseOsdOkToStop, parseCephState, parseOsdFlags, judgeRestoredState, type CephState } from './ceph-safety'
 import { prepareAptCache, type AptCacheHook } from './apt-cache'
@@ -238,6 +239,8 @@ const ISOLATED_NODE_ACTIONS: UpdatesStepAction[] = ['node-upgrade', 'node-packag
 const PLUGIN_BUSY = /^not run: .*nothing in it is updated until that finishes$/
 const retryable = (r: string | null | undefined) => !!r && (r === AFTER_GUEST_FAILURE || r === AFTER_ITEM_FAILURE || r.startsWith(DEPENDS_ON) || r.startsWith(BACKUP_RUNNING) || PLUGIN_BUSY.test(r))
 const STALE_NOOUT = 'Ceph noout is set — left by an earlier run that stopped (a failed OSD restart, a node that did not return, a HyperProx restart mid-step) or set by hand. Nothing restarts or reboots while it is set: bring every OSD back up, then clear it with `ceph osd unset noout`'
+/** Steps on machines that do not depend on each other's order (Ceph's do, and HyperProx's own comes last). */
+const MOVABLE_ACTIONS: UpdatesStepAction[] = ['node-upgrade', 'node-packages', 'node-reboot', 'kernel-cleanup', 'guest-reboot']
 const INTERRUPTED = 'interrupted by a HyperProx restart'
 /** An automatic reboot run reached the end of its window: what is left waits for the next one. */
 const WINDOW_CLOSED = 'the reboot window closed; it waits for the next window'
@@ -293,6 +296,8 @@ export class UpdatesRunner {
   private unendedJob: string | null | undefined = undefined
   /** A guest that must wait because of the lock; the run is held once the guests beside it are done. */
   private guestHeld = new Map<string, Held>()
+  /** Restarts an admin told not to wait for viewers, by step id. */
+  private viewersOverruled = new Set<string>()
 
   constructor(private deps: RunnerDeps) {
     this.store = deps.store
@@ -918,6 +923,7 @@ export class UpdatesRunner {
     const quiet = await this.waitUntilClear(jobId, step, policy, log, () => this.backupBusy(guest.node, guest.vmid))
     if (!quiet.ok) return { status: 'skipped', reason: `${quiet.reason} — it waits for the next window` }
     if (this.cancelRequested.has(jobId)) return { status: 'skipped', reason: 'cancelled before the restart started — it waits for the next window' }
+    if (await this.viewersAgain(jobId, step, policy, log)) return this.guestRebootStep(jobId, step, policy, log)
     const t0 = this.exec.now()
     const back = await this.rebootGuest(guest, log)
     if (!back.ok) return { status: 'failed', reason: back.reason }
@@ -1365,6 +1371,7 @@ export class UpdatesRunner {
     const load = this.deps.loadPolicy()
     if (!load.loaded) return this.pause(jobId, `The policy file no longer loads: ${load.error}`)
     const policy = load.policy
+    await this.setViewerWait(jobId, null)   // left by a restart of HyperProx in the middle of that wait
     const jobNow = await this.mustGet(jobId)
     // Kept with the job: a restart must not give the wait for viewers its whole time again.
     if (jobNow.plan.runStartedAt) this.runStartedAt.set(jobId, Date.parse(jobNow.plan.runStartedAt))
@@ -1439,8 +1446,12 @@ export class UpdatesRunner {
     }
 
     // --- Ceph, nodes, self: strictly one step at a time -------------------------------
-    for (const listed of (await this.store.getSteps(jobId)).filter(s => !isGuestStep(s))) {
-      if (listed.action === 'preflight' || listed.action === 'refresh') continue
+    const left = (await this.store.getSteps(jobId)).filter(s => !isGuestStep(s) && !['preflight', 'refresh'].includes(s.action))
+    let lastTarget: string | null = null
+    while (left.length) {
+      const listed: StepRecord = await this.nextStep(left, lastTarget, policy, !!rr?.quiet)
+      left.splice(left.indexOf(listed), 1)
+      lastTarget = listed.target
       if (!await this.stillRunning(jobId)) return
       // Re-read: a failure earlier in this loop may have skipped it since the list was read.
       const step = (await this.store.getSteps(jobId)).find(x => x.id === listed.id) ?? listed
@@ -2403,14 +2414,19 @@ export class UpdatesRunner {
         this.mustBeOpen()
         const g = await streamGate(this.exec, pol)
         if (g.ok) return g
+        if (this.viewersOverruled.has(step.id)) { log(`not waiting for viewers (${g.reason}): an admin chose to restart ${step.target} anyway`); return { ok: true, reason: 'restarted anyway' } }
+        const c = await this.playbackConcern(step)
+        if (c.kind === 'no') { const said = `${g.reason}, but playback does not depend on ${step.target}, so it does not wait for them`; log(said); return { ok: true, reason: said } }
+        const about = c.kind === 'yes' ? c.why : `HyperProx cannot tell whether playback depends on it: ${c.why}`
         if (this.exec.now() + every > windowEnd) return { ok: false, reason: rr ? `${g.reason} until the reboot window closed` : `${g.reason} until the ${policy.schedule.windowHours} h window closed` }
         const next = this.exec.now() + every
-        log(`${g.reason} — re-checking in ${Math.round(every / 60_000)} min`)
+        log(`${g.reason} — re-checking in ${Math.round(every / 60_000)} min (${about})`)
         // Live, not at the end of the step: the page shows what the step is really doing.
         shown = true
         await this.setStep(step, { output: `Waiting: ${g.reason}, next check ${torontoClock(next)}` }).catch(() => undefined)
-        await this.waiting(jobId, `${g.reason}, so ${step.target} is not restarted yet. Next check ${torontoClock(next)}; it gives up at ${torontoClock(windowEnd)}`)
-        while (this.exec.now() < next) {
+        await this.setViewerWait(jobId, { target: step.target, viewers: g.viewers ?? null, why: about, canSkip: this.startedByHand(await this.mustGet(jobId)) })
+        await this.waiting(jobId, `${g.reason}, so ${step.target} is not restarted yet (${about}). Next check ${torontoClock(next)}; it gives up at ${torontoClock(windowEnd)}`)
+        while (this.exec.now() < next && !this.viewersOverruled.has(step.id)) {
           if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for streams to end' }
           this.mustBeOpen()
           await this.exec.sleep(Math.min(slice, next - this.exec.now()))
@@ -2418,7 +2434,7 @@ export class UpdatesRunner {
         if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for streams to end' }
       }
     } finally {
-      if (shown) { await this.setStep(step, { output: null }).catch(() => undefined); await this.waiting(jobId, null).catch(() => undefined) }
+      if (shown) { await this.setStep(step, { output: null }).catch(() => undefined); await this.setViewerWait(jobId, null).catch(() => undefined); await this.waiting(jobId, null).catch(() => undefined) }
     }
   }
 
@@ -2458,6 +2474,65 @@ export class UpdatesRunner {
     } finally { await this.waiting(jobId, null).catch(() => undefined) }
   }
 
+  /** Whether restarting this step's machine would interrupt playback, read now. */
+  private async playbackConcern(step: StepRecord, needs?: PlaybackNeeds): Promise<Concern> {
+    try { return await (needs ?? await PlaybackNeeds.read(this.exec)).of(step.action === 'guest-reboot' ? { vmid: Number(step.target) } : { node: step.target }) }
+    catch (e: any) { return { kind: 'unknown', why: String(e?.message ?? e) } }
+  }
+
+  private async setViewerWait(jobId: string, v: UpdatesViewerWait | null): Promise<void> {
+    const job = await this.store.getJob(jobId)
+    if (job && (v || job.plan.viewerWait)) await this.store.updateJob(jobId, { plan: { ...job.plan, viewerWait: v } })
+  }
+
+  /** Only a run a person started may be told not to wait. */
+  private startedByHand(job: JobRecord): boolean { return job.trigger === 'manual' && job.plan.reboots?.kind !== 'window' }
+
+  /**
+   * "Restart now anyway": the restart waiting for viewers stops waiting for them. Only that wait: backups, quorum, Ceph, HA
+   * and every other check still come first. `target` is what the person saw waiting, so a click never lands on another machine.
+   */
+  async restartAnyway(id: string, target: string, actor?: string): Promise<JobRecord> {
+    const job = await this.mustGet(id)
+    if (!this.startedByHand(job)) throw new JobStateError('This run started on its own, so it keeps waiting until nobody is watching.')
+    const step = (await this.store.getSteps(id)).find(s => s.status === 'running' && s.target === target)
+    if (job.status !== 'running' || !this.live.has(id) || this.cancelRequested.has(id) || !step || job.plan.viewerWait?.target !== target) {
+      throw new JobStateError(`${target} is not waiting for viewers any more.`)
+    }
+    await this.store.audit('updates.job.restart-anyway', id, { target, viewers: job.plan.viewerWait.viewers, ...auditBy(actor) })
+    this.viewersOverruled.add(step.id)
+    return job
+  }
+
+  /**
+   * The machine whose steps come next. One whose restart people watching hold back goes after the ones that need not wait.
+   * Ceph steps and HyperProx's own machine keep their place, a machine's own steps keep their order, and when it cannot be
+   * told who has to wait nothing moves.
+   */
+  private async nextStep(left: StepRecord[], last: string | null, policy: Policy, quiet: boolean): Promise<StepRecord> {
+    const head = left[0]
+    const movable = (s: StepRecord) => MOVABLE_ACTIONS.includes(s.action)
+    if (!movable(head) || head.status !== 'pending' || left.some(s => s.status === 'failed')) return head
+    const until = left.findIndex(s => !movable(s))
+    const block = (until < 0 ? left : left.slice(0, until)).filter(s => s.status === 'pending')
+    const begun = block.find(s => s.target === last)
+    if (begun) return begun   // a machine that was begun is finished first
+    const restarts = (t: string) => block.find(s => s.target === t && (s.action === 'guest-reboot' || (s.action === 'node-reboot' && detailKey(s) !== DETAIL.rebootManual)))
+    const targets = [...new Set(block.map(s => s.target))]
+    if (targets.length < 2 || !restarts(head.target)) return head
+    // Also with nobody watching yet: somebody may start while an earlier machine is still busy.
+    const g = await streamGate(this.exec, quiet ? { ...policy, plexBlocksReboots: true } : policy)
+    if (g.ok && g.viewers !== 0) return head   // viewers hold nothing back here
+    const needs = await PlaybackNeeds.read(this.exec)
+    for (const t of targets) {
+      const r = restarts(t)
+      if (r && (await this.playbackConcern(r, needs)).kind !== 'no') continue
+      if (t !== head.target) this.log(`${t} goes before ${head.target}, which viewers can hold back`)
+      return block.find(s => s.target === t)!
+    }
+    return head
+  }
+
   /** Wait out running backups, looked at every few minutes, until no restart may begin any more. Not being able to tell counts as running. */
   private async waitForBackups(jobId: string, step: StepRecord, policy: Policy, log: LineSink, busy: () => Promise<string | null>): Promise<GateResult> {
     const end = await this.lastRebootStart(jobId, policy)
@@ -2476,6 +2551,19 @@ export class UpdatesRunner {
         if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for a backup to finish' }
       }
     } finally { if (shown) await this.waiting(jobId, null).catch(() => undefined) }
+  }
+
+  /**
+   * Right before a restart begins: would it interrupt somebody now? The gates since the wait can take minutes, and HA may have
+   * moved Plex here in them. True: go back and wait again.
+   */
+  private async viewersAgain(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<boolean> {
+    if (this.viewersOverruled.has(step.id)) return false
+    const quiet = !!(await this.rebootRunOf(jobId))?.quiet
+    const g = await streamGate(this.exec, { ...policy, plexBlocksReboots: quiet || policy.plexBlocksReboots })
+    if (g.ok || (await this.playbackConcern(step)).kind === 'no') return false
+    log(`${g.reason}, and a restart of ${step.target} would interrupt them now: waiting again`)
+    return true
   }
 
   /**
@@ -2548,6 +2636,7 @@ export class UpdatesRunner {
     }
     const flagWords = [maintenance ? 'maintenance' : '', ceph ? 'noout' : ''].filter(Boolean).join(' and ') || 'nothing to clear'
     const bootBefore = await this.bootId(node)
+    if (await this.viewersAgain(jobId, step, policy, log)) return this.nodeReboot(jobId, step, policy, log)
     const busyNow = await this.backupBusy(null, null)
     if (busyNow) { this.rebootPending.add(node); return { status: 'skipped', reason: `${BACKUP_RUNNING} (${busyNow}) — reboot pending` } }
     // The last moment nothing is on yet: the wait for viewers may have used up the time before the idle lock.
@@ -2824,6 +2913,7 @@ export class UpdatesRunner {
         }
         await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node) })
       }
+      if (await this.viewersAgain(jobId, step, policy, log)) return this.selfStep(jobId, step, policy, log)
       const busyNow = await this.backupBusy(null, null)
       if (busyNow) { this.rebootPending.add(node); return { status: 'skipped', reason: `${BACKUP_RUNNING} (${busyNow}) — reboot pending` } }
       // From here the script acts: how long the node is away, and how long the run may wait for it, count from now.
@@ -2951,7 +3041,7 @@ export class UpdatesRunner {
     const started = await this.setStep(step, { status: 'running', reason: null, startedAt: step.startedAt ?? new Date(this.exec.now()), endedAt: null })
     step.startedAt = started.startedAt
     let out: Outcome
-    try { out = await fn(log) }
+    try { try { out = await fn(log) } finally { this.viewersOverruled.delete(step.id) } }   // "Restart now anyway" was for this try only
     catch (e: any) {
       if (e instanceof Held) {
         // Nothing of the step was done, so it waits its turn again; one that goes on outside the API stays running.

@@ -80,6 +80,7 @@ export default function UpdatesPage() {
   const [reboot, setReboot] = useState<UpdatesNode | null>(null)
   const [scope, setScope] = useState<UpdatesScope>('all')
   const [rollback, setRollback] = useState<string | null>(null)
+  const [anyway, setAnyway] = useState<string | null>(null)
   // Everything that can be updated, as a tree, and what is ticked. A choice lives on this page only; it travels with
   // the run's start request, and approving one (an app's update, a guest updated without a snapshot) is ticking it.
   const [tree, setTree] = useState<UpdatesTargetTree | null>(null)
@@ -323,7 +324,7 @@ export default function UpdatesPage() {
       if (p.kind === 'job') {
         const j = p.job
         if (ACTIVE.includes(j.status)) {
-          if (cur?.id === j.id) setActive(a => (a ? { ...a, ...j, steps: a.steps } : a))
+          if (cur?.id === j.id) setActive(a => (a ? { ...a, waiting: undefined, viewerWait: undefined, ...j, steps: a.steps } : a))
           else loadJob(j.id)
         } else if (cur?.id === j.id) loadJob(j.id)
         else loadJobs()
@@ -512,6 +513,15 @@ export default function UpdatesPage() {
       return
     }
     setLogs([]); setActive(r.body.job)
+  }
+
+  const restartAnyway = async () => {
+    const target = anyway
+    if (!target || !active) return
+    setAnyway(null); setBusy(true); setNotice(null)
+    const r = await apiJson<{ job: UpdatesJob }>(`/api/updates/jobs/${encodeURIComponent(active.id)}/restart-anyway`, 'POST', { target }, IN_PAGE)
+    setBusy(false)
+    setNotice(r.ok ? { tone: 'info', text: `${target} no longer waits for viewers. The other checks come first, then it restarts.` } : { tone: 'crit', text: apiError(r, 'restart') })
   }
 
   const doRollback = async (given?: string) => {
@@ -721,7 +731,7 @@ export default function UpdatesPage() {
                       onConfirm={() => jobAction('confirm')} onCancel={() => jobAction('cancel')} onResume={() => jobAction('resume')}
                       onRollback={setRollback} />
           ) : (
-            <RunBar bar={bar} canStop={active.status === 'running'} stopping={stopping || !!active.cancelling} onCancel={() => setConfirmStop(true)}
+            <RunBar bar={bar} canStop={active.status === 'running'} stopping={stopping || !!active.cancelling} onCancel={() => setConfirmStop(true)} onAnyway={() => setAnyway(active.viewerWait?.target ?? null)}
                     output={<><LogTail lines={logs} steps={active.steps} selected={null} onClear={() => undefined} /><div className="mt-2"><StepList steps={active.steps} onRollback={undefined} /></div></>} />
           )}
         </>
@@ -856,6 +866,19 @@ export default function UpdatesPage() {
           <div className="flex justify-end gap-2">
             <Btn kind="primary" onClick={() => void runRestartAll()} disabled={!restartPlan.nodes.length && !restartPlan.guests.length}>{restartWhen === 'now' ? 'Restart now' : 'Restart in the quiet window'}</Btn>
             <Btn onClick={() => setRestartPlan(null)}>Cancel</Btn>
+          </div>
+        </ConfirmDialog>
+      )}
+
+      {anyway && active && (
+        <ConfirmDialog title={`Restart ${anyway} now?`} onClose={() => setAnyway(null)}>
+          <p className="text-sm" style={{ color: 'var(--text-soft)' }}>
+            {bar?.viewers?.count ?? 'People'} may be cut off: what they are playing stops until {anyway} is back.
+            Backups, quorum, Ceph and HA are still checked first. Only this restart stops waiting; a later one waits again.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Btn kind="danger" onClick={() => void restartAnyway()}>Restart now anyway</Btn>
+            <Btn onClick={() => setAnyway(null)}>Keep waiting</Btn>
           </div>
         </ConfirmDialog>
       )}

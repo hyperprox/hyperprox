@@ -13,7 +13,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { hasRole } from '../lib/roles'
 import { execFile } from 'node:child_process'
 import { networkInterfaces } from 'node:os'
-import { isUnlocked, onUnlock } from '../lib/vault/state'
+import { onUnlock } from '../lib/vault/state'
 import { getProviderCredentials, setCredentials } from '../lib/credentials'
 import { pluginAddress, pluginRead } from '../lib/plugin-host'
 import { mikrotikPlugin } from '../plugins/mikrotik'
@@ -129,14 +129,15 @@ export function buildVpnRoutes(deps: VpnRouteDeps = {}): FastifyPluginAsync {
     if (handoff) {
       const h = handoff
       const take = () => { void consumeInstallMarker(h).catch(e => fastify.log.warn(`[vpn-handoff] ${e?.message ?? e}`)) }
-      onUnlock(take)
-      fastify.addHook('onReady', async () => { if (isUnlocked()) take() })
+      onUnlock(take)   // both cases
     }
     if (deps.sweep !== false) {
       let t: NodeJS.Timeout | null = null
-      fastify.addHook('onReady', async () => { void service.sweepRotations().catch(() => 0); t = setInterval(() => { void service.sweepRotations().catch(() => 0) }, 3600_000); t.unref?.() })
+      let started = false
+      fastify.addHook('onReady', async () => { started = true; void service.sweepRotations().catch(() => 0); t = setInterval(() => { void service.sweepRotations().catch(() => 0) }, 3600_000); t.unref?.() })
       fastify.addHook('onClose', async () => { if (t) clearInterval(t) })
-      onUnlock(() => { void service.sweepRotations().catch(() => 0) })
+      // A state restored while starting: the first sweep above, a moment later, is the one for it.
+      onUnlock(how => { if (how === 'restored' && !started) return; void service.sweepRotations().catch(() => 0) })
     }
     fastify.addHook('preHandler', adminOnly)
     const noStore = (reply: FastifyReply) => reply.header('cache-control', 'no-store')
