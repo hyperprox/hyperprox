@@ -13,7 +13,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import type { CertsStartTls } from './types'
+import type { CertsStartTls } from '@hyperprox/types'
 import { parseCron } from '../updates/cron'
 
 // js-yaml ships no types; only load() is used.

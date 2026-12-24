@@ -9,8 +9,20 @@
     "dev":       "pnpm --parallel --filter './apps/*' dev",
     "build":     "pnpm --filter './apps/*' build",
     "lint":      "pnpm --filter './apps/*' lint",
-    "typecheck": "pnpm --filter './apps/*' typecheck",
+    "typecheck": "pnpm --filter @hyperprox/types --filter './apps/*' typecheck",
     "demo":      "bash scripts/demo.sh",
-    "release":   "bash scripts/release.sh"
+    "release":   "bash scripts/release.sh",
+    "quality":        "node scripts/quality/gate.mjs",
+    "quality:shrink": "node scripts/quality/gate.mjs --shrink",
+    "quality:accept": "node scripts/quality/gate.mjs --accept"
+  },
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "8.58.2",
+    "@typescript-eslint/parser": "8.58.2",
+    "eslint": "8.57.1",
+    "eslint-plugin-react-hooks": "5.2.0",
+    "jscpd": "5.4.3",
+    "knip": "6.54.0",
+    "typescript": "5.9.3"
   }
 }

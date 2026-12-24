@@ -27,7 +27,7 @@ The hardware rules read each server's sensors through node_exporter:
 |---|---|---|
 | GPUNotResponding | an AMD or nouveau graphics card reads above 150 °C for 1 minute: no card runs that hot, so it has hung | critical |
 | GPUHot | an AMD graphics card above 90 °C for 5 minutes | warning |
-| CPUHot | a processor above 90 °C for 5 minutes | warning |
+| CPUHot | a processor above 90 °C for 5 minutes; on AMD chips that report a higher figure for fan control beside the real one (first and second Threadripper, some older Ryzen), the real one, above 63, 70 or 80 °C depending on the chip | warning |
 | FanStuckAtMax | a fan at full speed for 15 minutes | warning |
 | MonitoringTargetDown | Prometheus cannot read a source (Proxmox, Ceph, GPU exporters) for 5 minutes; a node that stops answering is NodeDown | warning |
 

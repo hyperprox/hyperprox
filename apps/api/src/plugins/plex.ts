@@ -9,7 +9,7 @@
 // =============================================================================
 
 import type { Plugin, PluginContext, PluginTileData, PluginDetail, PluginMetric } from '../lib/plugin-host'
-import type { PlexVisual } from '../lib/plugin-visual-types'
+import type { PlexVisual } from '@hyperprox/types'
 import { artRef } from '../lib/plex-art'
 import { accountNames, historyStats, mergeSessions, playMode, playerState, librarySections, plexSessions, sectionCount, withTautulliQuality } from '../lib/plex-direct'
 import { plexProvider } from '../lib/app-updates/plex-app'

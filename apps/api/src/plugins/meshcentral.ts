@@ -29,7 +29,7 @@ import type {
   AppContext, AppFix, AppInstall, AppIssue, AppRelease, AppStepResult, AppUpdateProvider, Plugin, PluginContext, PluginDetail,
   PluginTileData,
 } from '../lib/plugin-host'
-import type { MeshVisual } from '../lib/plugin-visual-types'
+import type { MeshVisual } from '@hyperprox/types'
 import {
   type NpmInstall, describeNpmInstall, detectNpmInstalls, installKey, npmApply, npmFactsScript, npmRelease, npmUpdateBlocker,
   parseNpmFacts, waitForSteadyService,

@@ -9,7 +9,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import type { UpdatesInventory } from './types'
+import type { UpdatesInventory } from '@hyperprox/types'
 
 export interface InventorySnapshots {
   load(clusterId: string): UpdatesInventory | null

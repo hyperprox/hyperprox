@@ -8,7 +8,7 @@
 //  `apt update` installs nothing.
 // =============================================================================
 
-import type { UpdatesInventory } from './types'
+import type { UpdatesInventory } from '@hyperprox/types'
 import type { GuestListing, UpdatesExecutor } from './executor'
 import { GUEST_REFRESH_SCRIPT } from './commands'
 import { FRESH_MS, PER_NODE_CAP, TOTAL_CAP, isFresh, runLimited } from './pool'

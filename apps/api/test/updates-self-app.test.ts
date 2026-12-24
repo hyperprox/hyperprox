@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { parsePolicy } from '../src/lib/updates/policy'
 import { buildPlan } from '../src/lib/updates/planner'
 import { buildTargets, buildSelectedPlan, targetId } from '../src/lib/updates/targets'
-import type { UpdatesGuest, UpdatesInventory } from '../src/lib/updates/types'
+import type { UpdatesGuest, UpdatesInventory } from '@hyperprox/types'
 
 const app = (provider: string, key: string, vmid = 150) => ({
   provider, name: provider === 'ollama' ? 'Ollama' : 'Demo', key, installed: '0.40.5', latest: '0.40.19', location: '/opt/x', runAs: 'root',

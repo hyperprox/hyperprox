@@ -14,7 +14,7 @@
 
 import { getCredential, setCredential, listCredentialKeys } from './credentials'
 import { canonicalIp, classifyAddress } from './notify/ssrf'
-import type { PluginVisual } from './plugin-visual-types'
+import type { PluginVisual } from '@hyperprox/types'
 import { PluginHttpError, PluginWrongAppError, bareForbidden, permissionFromBody, plainHttpToHttps } from './plugin-test-reason'
 
 export const PLUGIN_CATEGORY = 'plugin'

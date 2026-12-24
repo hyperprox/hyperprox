@@ -1,4 +1,4 @@
-// Shapes follow packages/types/src/updates.ts (not imported: the API build does not reach outside apps/api).
+// Shapes follow packages/types/src/updates.d.ts.
 type UpdatesPkgChange = { name: string; from: string | null; to: string; security?: boolean }
 type PlanStep = { seq: number; target: string; action: string; detail?: string }
 

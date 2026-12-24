@@ -7,7 +7,7 @@
 //  message goes out through the notification bus (lib/notify), as one event.
 // =============================================================================
 
-import type { CertsVerdict } from './types'
+import type { CertsVerdict } from '@hyperprox/types'
 import type { NotifyEventInput, Severity } from '../notify/types'
 
 export interface AlertState { key: string; verdict: CertsVerdict; reason: string | null }

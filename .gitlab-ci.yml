@@ -1,6 +1,6 @@
 # HyperProx CI. Shell-executor runners with Node 22 and git; pnpm comes from corepack.
 #
-# Shape:  install -> check (typecheck x2, secrets, deps, sast, private-names) -> test (api in shards, frontend, setup, hardware) -> build (app, demo)
+# Shape:  install -> check (typecheck x2, secrets, deps, sast, private-names, quality) -> test (api in shards, frontend, setup, hardware) -> build (app, demo)
 #         -> screens (Playwright against the built demo, PNGs kept as artifacts).
 # Runs on merge requests and on pushes to any branch. Heavy jobs prefer runners tagged "big".
 #
@@ -135,13 +135,27 @@ typecheck-api:
   extends: .pnpm
   stage: check
   needs: [install]
-  script: pnpm --filter @hyperprox/api exec prisma generate && pnpm --filter @hyperprox/api typecheck
+  script: pnpm --filter @hyperprox/api exec prisma generate && pnpm --filter @hyperprox/types typecheck && pnpm --filter @hyperprox/api typecheck
 
 typecheck-frontend:
   extends: [.pnpm, .heavy]
   stage: check
   needs: [install]
   script: pnpm --filter @hyperprox/frontend typecheck
+
+# The code-quality gate: dead code, duplicated code, common mistakes and file size. It fails only on problems that are not in
+# scripts/quality/baseline/, and that baseline may only shrink. See "Quality gate" in CONTRIBUTING.md.
+quality:
+  extends: [.pnpm, .heavy]
+  stage: check
+  needs: [install]
+  timeout: 15m
+  variables:
+    GIT_DEPTH: "0"   # it compares the baseline with main's, and follows renames
+  script:
+    - pnpm --filter @hyperprox/api exec prisma generate
+    - node --test scripts/quality/test/*.test.mjs
+    - pnpm quality
 
 # The API suite split four ways with node's own --test-shard. It runs on every pipeline, branches included, and a
 # failure blocks the pipeline: no retry, no allow_failure. Each job gets its own TMPDIR and fails
@@ -177,6 +191,14 @@ test-scripts:
   extends: .pnpm
   stage: test
   needs: [install]
+  cache:
+    - key:
+        files: [pnpm-lock.yaml]
+      paths: [.pnpm-store/]
+      policy: pull
+    - key:
+        files: [scripts/ci-tools.sh]
+      paths: [.ci-tools/]
   script:
     - |
       for t in bootstrap-node-login bootstrap-standalone ci-fresh-install ci-private-names cli-status env-lock install-checks install-config install-dns install-ref installer-ui release-switch; do
@@ -261,10 +283,16 @@ fresh-install:
   timeout: 40m
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $FRESH_INSTALL == "1" && $PVE_TOKEN_SECRET
+  cache:
+    key:
+      files: [scripts/ci-tools.sh]
+    paths: [.ci-tools/]
   script:
+    - . scripts/ci-tools.sh jq   # downloads a pinned copy when the runner has none
     - bash scripts/test-ci-fresh-install.sh
     - bash scripts/ci-fresh-install.sh
   after_script:
+    - . scripts/ci-tools.sh jq
     - bash scripts/ci-fresh-install.sh cleanup
 
 # Nightly with fresh-install, or by hand on main: the CrowdSec plug-in's real install script in throwaway Debian 12 and

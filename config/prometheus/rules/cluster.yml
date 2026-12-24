@@ -249,19 +249,35 @@ groups:
           title: "Graphics card hot"
           plain: "The graphics card has been above 90 °C for 5 minutes (now {{ $value | printf \"%.0f\" }} °C). Check its fans and airflow."
 
-      # Some AMD processors (Threadripper and older Ryzen) report Tctl with a fixed offset of up to 27 °C
-      # above the real temperature, and Tdie beside it. Where a chip has a Tdie, its Tctl is left out.
+      # Some AMD processors (first and second Threadripper, some first and second Ryzen) report Tctl a fixed
+      # number of degrees above the real temperature, and the real one beside it as Tdie. Linux's k10temp driver
+      # has the list (drivers/hwmon/k10temp.c, tctl_offset_table): 27 °C for Threadripper 19xx and 29xx, 20 for
+      # Ryzen 1600X, 1700X and 1800X, 10 for 2700X. "Tdie is the real measured temperature, and Tctl is used for
+      # fan control" (kernel docs, hwmon/k10temp). The driver takes the offset off Tdie only, so Tccd can carry
+      # it too. Where a chip has a Tdie, only Tdie is read.
+      #
+      # The limit of such a chip is lower by the same number: AMD gives 68 °C as the maximum for Threadripper
+      # 1920X, which is 95 on the Tctl scale. So 90 on that scale, 5 below the maximum, is where the warning
+      # comes: Tdie 63 with an offset of 27, 70 with 20, 80 with 10. The message works the number out per chip.
       - alert: CPUHot
         expr: |
-          max by (instance, node, hpx_cluster, hpx_node, chip) (
-            (
+          (
+            max by (instance, node, hpx_cluster, hpx_node, chip) (
               node_hwmon_temp_celsius
-              * on (instance, chip) group_left (chip_name)
-              node_hwmon_chip_names{chip_name=~"k10temp|coretemp"}
+              and on (instance, chip) node_hwmon_chip_names{chip_name=~"k10temp|coretemp"}
+              unless on (instance, chip) node_hwmon_sensor_label{label="Tdie"}
+            ) > 90
+          )
+          or
+          (
+            max by (instance, node, hpx_cluster, hpx_node, chip) (
+              node_hwmon_temp_celsius
+              and on (instance, chip) node_hwmon_chip_names{chip_name="k10temp"}
+              and on (instance, chip, sensor) node_hwmon_sensor_label{label="Tdie"}
             )
-            unless on (instance, chip, sensor)
-            (node_hwmon_sensor_label{label="Tctl"} and on (instance, chip) node_hwmon_sensor_label{label="Tdie"})
-          ) > 90
+            and on (instance, chip)
+            ((node_hwmon_temp_celsius and on (instance, chip, sensor) node_hwmon_sensor_label{label="Tctl"}) > 90)
+          )
         for: 5m
         labels:
           severity: warning
@@ -269,7 +285,10 @@ groups:
           summary: "CPU temperature high on {{ $labels.node }}"
           description: "The processor on {{ $labels.node }} is {{ $value }}°C."
           title: "Processor hot"
-          plain: "The processor has been above 90 °C for 5 minutes (now {{ $value | printf \"%.0f\" }} °C). Check its fans and airflow."
+          plain: >-
+            The processor has been above
+            {{ with printf "90 - round(max(node_hwmon_temp_celsius{instance=%q,chip=%q} and on (instance, chip, sensor) node_hwmon_sensor_label{label=\"Tctl\"}) - max(node_hwmon_temp_celsius{instance=%q,chip=%q} and on (instance, chip, sensor) node_hwmon_sensor_label{label=\"Tdie\"}))" $labels.instance $labels.chip $labels.instance $labels.chip | query }}{{ . | first | value | printf "%.0f" }}{{ else }}90{{ end }}
+            °C for 5 minutes (now {{ $value | printf "%.0f" }} °C). Check its fans and airflow.
 
       # A fan whose control is switched off (pwm_enable 0) always runs at full speed by design and is left out.
       - alert: FanStuckAtMax

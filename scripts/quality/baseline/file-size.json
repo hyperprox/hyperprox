@@ -1,0 +1,14 @@
+{
+ "apps/api/src/lib/catalogue-installer.ts": [
+  "too-long size 3148 size"
+ ],
+ "apps/api/src/lib/nextcloud/service.ts": [
+  "too-long size 1511 size"
+ ],
+ "apps/api/src/lib/remote/service.ts": [
+  "too-long size 1713 size"
+ ],
+ "apps/setup/setup.js": [
+  "too-long size 1753 size"
+ ]
+}

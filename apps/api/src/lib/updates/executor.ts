@@ -8,7 +8,7 @@
 //  node, or keep a node from coming back, without a cluster.
 // =============================================================================
 
-import type { UpdatesPkgChange } from './types'
+import type { UpdatesPkgChange } from '@hyperprox/types'
 import { livePve } from '../pve-env'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'
@@ -36,11 +36,48 @@ export interface ClusterStatus {
   standalone?: boolean
 }
 
+/** One row of Proxmox's /storage: the fields playback.ts reads. */
+export interface StorageRow {
+  storage: string; type: string; path?: string; server?: string
+  /** Proxmox writes 1; a JSON client in between may have made it a string or a boolean. */
+  shared?: number | string | boolean
+  pool?: string; 'data-pool'?: string; monhost?: string; 'fs-name'?: string
+}
+
 /** A vzdump task as the node's task list shows it. `ok` null: still running. */
 export interface BackupTask { node: string; at: number; ok: boolean | null; vmid: number | null }
 
 export interface HaService { sid: string; node: string; state: string }
-export interface HaStatus { services: HaService[]; maintenanceNodes: string[] }
+export interface HaStatus {
+  services: HaService[]; maintenanceNodes: string[]
+  /** HA's own services that are between two states, in words: a node's manager waiting for its lock, a master being elected. */
+  settling?: string[]
+}
+/** What a node's HA manager (LRM) or the master (CRM) reports when all is well. Maintenance is read apart from this, and disarmed HA shows in its guests. */
+const HA_WELL = new Set(['active', 'idle', 'maintenance', 'maintenance mode', 'disarm mode'])
+/** What it looks like when a node's HA services are switched off. */
+const HA_OFF = new Set(['old timestamp - dead?', 'unable to read lrm status'])
+const LRM_WORDS: Record<string, string> = {
+  wait_for_agent_lock: 'is waiting for its lock', lost_agent_lock: 'has lost its lock', startup: 'is starting', 'restart mode': 'is restarting',
+  'old timestamp - dead?': 'does not answer', 'unable to read lrm status': 'cannot be read', 'detected time drift!': 'has a clock that differs',
+}
+/**
+ * HA's own services that are not settled, from the status rows of Proxmox's HA (pve-ha-manager, API2/HA/Status.pm): anything
+ * not known to be well counts. Only while HA looks after a running guest, and a node without one may have its HA services
+ * switched off: many people do that, and it says nothing about the guests elsewhere.
+ */
+export function haSettling(rows: { type?: string; node?: string; status?: string }[], services: HaService[]): string[] {
+  const busy = new Set(services.filter(s => !['stopped', 'disabled', 'ignored'].includes(s.state)).map(s => s.node))
+  if (!busy.size) return []
+  // "<node> (<status>, <watchdog>, <time>)"
+  const said = (r: { status?: string }) => (/\(([^,)]*)/.exec(r.status ?? '')?.[1] ?? r.status ?? '').trim()
+  const lrm = rows.filter(r => r.type === 'lrm')
+  return [
+    ...lrm.filter(r => !HA_WELL.has(said(r)) && (busy.has(r.node ?? '') || !HA_OFF.has(said(r)))).map(r => `${r.node}'s HA manager ${LRM_WORDS[said(r)] ?? `reports "${said(r)}"`}`),
+    ...[...busy].filter(n => !lrm.some(r => r.node === n)).map(n => `nothing is known of ${n}'s HA manager`),
+    ...rows.filter(r => r.type === 'master' && !HA_WELL.has(said(r))).map(r => (said(r) === 'old timestamp - dead?' ? 'no HA master elected yet' : `the HA master reports "${said(r)}"`)),
+  ]
+}
 
 export interface CephHealth {
   status:     string                     // HEALTH_OK | HEALTH_WARN | HEALTH_ERR
@@ -91,7 +128,7 @@ export interface UpdatesExecutor {
   /** Where Plex runs and what its live TV is read from (playback.ts). Absent or throwing: every restart waits for viewers. */
   playbackSource?(): Promise<PlaybackSource>
   /** /storage as Proxmox answers it. Throws when unreadable. */
-  storageRows?(): Promise<any[]>
+  storageRows?(): Promise<StorageRow[]>
   /** The IPv4 addresses a running guest reports. Throws when it does not answer. */
   guestAddresses?(guest: GuestRef): Promise<string[]>
   /** A host name's IPv4 address, or null. */
@@ -232,8 +269,9 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 
     async haStatus() {
       const rows = mustArray(await pve.fetchStrict<any[]>('/cluster/ha/status/current'), 'HA status')
+      const services = rows.filter(r => r.type === 'service').map(r => ({ sid: String(r.sid), node: String(r.node), state: String(r.state ?? r.crm_state ?? '') }))
       return {
-        services: rows.filter(r => r.type === 'service').map(r => ({ sid: String(r.sid), node: String(r.node), state: String(r.state ?? r.crm_state ?? '') })),
+        services, settling: haSettling(rows, services),
         maintenanceNodes: rows.filter(r => r.type === 'lrm' && /maintenance/i.test(String(r.status))).map(r => String(r.node)),
       }
     },
@@ -259,7 +297,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       return { url, liveTv: tunerHosts(await r.json()) }
     },
 
-    async storageRows() { return mustArray(await pve.fetchStrict<any[]>('/storage'), 'storage list') },
+    async storageRows() { return mustArray<StorageRow>(await pve.fetchStrict<unknown>('/storage'), 'storage list') },
 
     async guestAddresses(g) {
       const base = `/nodes/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}`

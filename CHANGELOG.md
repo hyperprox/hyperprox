@@ -23,6 +23,13 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
+- **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.
+  - Technical: `haGateRetrying` waits out passing service states, an LRM waiting for its lock or restarting, and a master election (`HaStatus.settling`), in every gate of a run, remote clusters included.
+- **The checks before a server is updated or restarted are fresher and stricter.** After any wait, all of them are read together once more. A state of Proxmox's high-availability service that HyperProx does not know no longer counts as fine, and no restart begins once the restart window has closed.
+- **A paused automatic run no longer blocks the next ones for good.** When its own time window is over and no step was left half-done, it ends as failed and keeps its reason. A run you started, or one with something half-done, still waits for you.
+  - Technical: `expirePausedSchedule`, looked at every 10 minutes.
+- **The "Processor hot" alert and the dashboard show the real temperature on older AMD Threadripper and Ryzen processors.** These chips report a second figure, up to 27 °C too high, for fan control. The alert now names the real temperature and warns at a lower limit that fits the chip.
+  - Technical: `CPUHot` and the package temperature in `lib/gpu-live.ts` read only Tdie where k10temp has one; the limit is 90 °C less the chip's Tctl offset.
 - **Automatic updates failed every time HyperProx was locked, and now they run.** The key they log in with was saved in a format the SSH library cannot read. An existing key is converted by itself; you do not have to set anything up again.
   - Technical: ed25519 keys are written in OpenSSH format; a sealed PKCS8 key is rewritten when read, and `bundleProblem` asks ssh2's `parseKey`.
 - **More that stopped the same runs further on is fixed:** the check of each machine's identity, the question whether Ceph is there, putting a node in maintenance, restarting guests that are in HA, and starting guests again after their node's restart.
@@ -53,6 +60,8 @@ know or do before they install. Newest entry at the top.
 - **One failed check while GitLab restarts is a quiet line on the website's card.** It turns red after three in a row.
 - **A website's Health button also tests name lookups from inside its container,** so a site that loads but cannot reach other sites is noticed.
 - Machines that do not have to wait for viewers restart first, so one that waits no longer holds up the rest.
+- **Every change to HyperProx is now checked for sloppy code before it can go in:** code nothing uses, copied code, ignored errors and files that grow too long. A change that adds any of these is stopped.
+  - Technical: `pnpm quality` and the `quality` CI job (knip, jscpd and an own check for exact copies, ESLint, file size) against a recorded baseline that may only shrink. `test-ci-fresh-install.sh` and `test-install-config.sh` no longer skip themselves in CI.
 - An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
 ### Before you update
 - Sign in once after installing this. That is when the nodes get the new safety rules and HyperProx copies their identities; until then automatic runs still fail, and say so.

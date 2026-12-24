@@ -12,7 +12,7 @@
 // =============================================================================
 
 import { canRunWhileLocked, openBundle, runAsScheduler, type SchedulerBundle } from '../scheduler-credential'
-import type { UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus, UpdatesRebootWindowRow, UpdatesRestartPlan } from './types'
+import type { UpdatesInventory, UpdatesRebootHistoryRow, UpdatesRebootSettings, UpdatesRebootStatus, UpdatesRebootWindowRow, UpdatesRestartPlan } from '@hyperprox/types'
 import { restartPlan, withoutCovered } from './restart-plan'
 import type { ClusterUpdates } from './service'
 import { HOME_ID } from '../clusters/registry'
@@ -25,7 +25,6 @@ import {
 import { selfVmidOf } from './inventory'
 import { parseStreak, type FailStreak } from './auto-install'
 import { deployRunning, isUpdatingItself } from '../maintenance'
-import type { UpdatesInventory } from './types'
 import type { Policy } from './policy'
 
 export interface AutoRebootsDeps {

@@ -34,7 +34,7 @@ import { guardsFrom, homeGuards, homeGuardsCached } from './guards'
 import { lastComposeOwnership } from '../compose-owners'
 import { busyJobs } from '../long-jobs'
 import { productionAptCacheHook, type AptCacheHook } from './apt-cache'
-import type { UpdatesInventory, UpdatesWsPayload } from './types'
+import type { UpdatesInventory, UpdatesWsPayload } from '@hyperprox/types'
 import { AutoReboots, type Postponed } from './auto-reboots'
 import { FileAutoInstall, FileAutoRun, addFailure, recordAutoRun, withAutoInstall, type AutoInstallStore, type AutoRunStore, type FailStreak } from './auto-install'
 import { PUT_OFF, alertName, alertReason, alertStep, namedIn } from './alert-words'
@@ -348,13 +348,14 @@ export class UpdatesRuntime {
     catch (e: any) { this.log(`[updates] could not carry on the waiting run: ${e?.message ?? e}`, 'error'); return null }
   }
 
-  /** Cancel a plan nobody confirmed within a day (any cluster's). Returns the job id, or null. */
+  /** Cancel a plan nobody confirmed within a day, and end a scheduled run that stayed paused past its own window (any cluster's). Returns the job id, or null. */
   async expireWaitingPlans(): Promise<string | null> {
     const active = await this.store.activeJob().catch(() => null)
-    if (!active || active.status !== 'awaiting-confirm') return null
+    if (!active || !['awaiting-confirm', 'paused'].includes(active.status)) return null
     const id = jobCluster(active)
     if (!clusterRow(id)) return null
-    return this.services.get(id).runner.expireUnconfirmed().catch((e: any) => { this.log(`[updates] could not expire a waiting plan: ${e.message}`, 'error'); return null })
+    const { runner } = this.services.get(id)
+    return (active.status === 'paused' ? runner.expirePausedSchedule() : runner.expireUnconfirmed()).catch((e: unknown) => { this.log(`[updates] could not end a waiting run: ${e instanceof Error ? e.message : String(e)}`, 'error'); return null })
   }
 
   /** The home scheduler and the daily check's timer. Each waits for an unlocked HyperProx itself. Returns the stop. */

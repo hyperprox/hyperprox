@@ -10,7 +10,7 @@
 // =============================================================================
 
 import { createHash } from 'node:crypto'
-import type { UpdatesPlan } from './types'
+import type { UpdatesPlan } from '@hyperprox/types'
 
 /**
  * A step's detail without what moves while the lists refresh: the "(N packages)" count, version strings, and a

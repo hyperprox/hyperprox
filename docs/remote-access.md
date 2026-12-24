@@ -270,7 +270,7 @@ learns what is there. While HyperProx is locked it does not look.
 ## API for other pages
 
 Other pages (the guest drill-down, list badges) use `/api/remote/v1`, typed as `VpnStatusSource` in
-`packages/types/src/remote.ts` and implemented in `apps/frontend/lib/vpn.ts`. Machine ids are `node-<name>`,
+`packages/types/src/remote.d.ts` and implemented in `apps/frontend/lib/vpn.ts`. Machine ids are `node-<name>`,
 `lxc-<vmid>`, `qemu-<vmid>`.
 
 | Call | Who | |

@@ -11,7 +11,7 @@
 // =============================================================================
 
 import type { ShownUpdate } from '../plugin-host'
-import type { UpdatesAllPlan, UpdatesCard, UpdatesCardProgram, UpdatesPlan } from './types'
+import type { UpdatesAllPlan, UpdatesCard, UpdatesCardProgram, UpdatesPlan } from '@hyperprox/types'
 import type { AppEntry } from './app-update'
 import { isNewer } from './app-update'
 

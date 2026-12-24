@@ -3,7 +3,7 @@
 //
 //  The point of Updates is that nobody has to press Reboot after a kernel update. A node or guest that needs a
 //  reboot is rebooted on its own, in a window the person chose, one machine at a time, through the same engine as
-//  the Reboot button (lib/updates/runner.ts): quorum, Ceph and HA gates, noout and HA maintenance, the kernel pin
+//  the Reboot button (lib/updates/runner/node-reboot.ts): quorum, Ceph and HA gates, noout and HA maintenance, the kernel pin
 //  and holds read again before anything is set, HyperProx's own node last through a handoff.
 //
 //  This file holds what that engine needs and can be tested on its own:
@@ -21,7 +21,7 @@ import type { NodeFacts } from './commands'
 import type { GateResult } from './gates'
 import { guestPolicy, nodePolicy, type Policy } from './policy'
 import { localParts } from '../placement/windows'
-import type { UpdatesInventory, UpdatesRebootSettings, UpdatesRebootWindow, UpdatesRebootWindowRow } from './types'
+import type { UpdatesInventory, UpdatesRebootSettings, UpdatesRebootWindow, UpdatesRebootWindowRow } from '@hyperprox/types'
 import type { FailStreak } from './auto-install'
 
 // --- settings ---------------------------------------------------------------------------------

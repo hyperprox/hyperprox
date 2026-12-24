@@ -11,7 +11,7 @@
 //  the daily check (lib/updates/check.ts) waits for none: it skips while any job is active.
 // =============================================================================
 
-import type { UpdatesClusterRef, UpdatesPlan } from './types'
+import type { UpdatesClusterRef, UpdatesPlan } from '@hyperprox/types'
 import { ActiveJobError, type JobRecord, type NewStep, type StepRecord, type UpdatesStore } from './store'
 import { JobStateError } from './runner'
 

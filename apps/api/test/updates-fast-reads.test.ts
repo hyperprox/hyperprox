@@ -10,7 +10,7 @@ import { refreshLists } from '../src/lib/updates/refresh'
 import { UpdatesRunner } from '../src/lib/updates/runner'
 import { MemoryStore } from '../src/lib/updates/store'
 import { parsePolicy } from '../src/lib/updates/policy'
-import type { UpdatesInventory } from '../src/lib/updates/types'
+import type { UpdatesInventory } from '@hyperprox/types'
 import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'
 
 const POLICY = 'nodes:\n  default: { upgrade: upgrade, reboot: manual }\nguests:\n  default: { reboot: never }\nbatch_size: 2\n'

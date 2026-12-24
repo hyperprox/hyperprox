@@ -16,7 +16,7 @@
     "plugins":            [{ "name": "next" }],
     "paths": {
       "@/*":               ["./*"],
-      "@hyperprox/types":  ["../../packages/types/src/index.ts"],
+      "@hyperprox/types":  ["../../packages/types/src/index.d.ts"],
       "@local-plugins":    ["./local-plugins/index.ts", "./lib/local-plugins-none.ts"]
     }
   },

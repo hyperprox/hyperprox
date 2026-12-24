@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { UpdatesRunner } from '../src/lib/updates/runner'
 import { MemoryStore, CANCELLING_REASON, jobView } from '../src/lib/updates/store'
 import { FakeCluster, node, guest, pkg, policyLoad, FAST } from './updates-fake'
-import type { UpdatesWsPayload } from '../src/lib/updates/types'
+import type { UpdatesWsPayload } from '@hyperprox/types'
 
 const POLICY = `
 nodes:

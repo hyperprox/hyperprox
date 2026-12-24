@@ -23,7 +23,7 @@
 // =============================================================================
 
 import { EXCLUSIONS_UNKNOWN_WORDS, REMOTE_EXCLUDED_WORDS } from './look-inside'
-import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesPlanItem, UpdatesTarget, UpdatesTargetKind } from './types'
+import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesPlanItem, UpdatesTarget, UpdatesTargetKind } from '@hyperprox/types'
 import { type Policy, guestPolicy, nodePolicy, nodeProtectionBlock } from './policy'
 import { isCephPackage, isGuardedKernelPackage, isComposeDir, composeKey, COMPOSE_NAME, PKG_NAME } from './commands'
 import { orderNodes, cephTarget, DETAIL, type PlanContext, type PlanStep } from './planner'

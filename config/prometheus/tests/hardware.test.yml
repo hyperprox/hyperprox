@@ -51,7 +51,7 @@ tests:
               title: "Fan stuck at full speed"
               plain: "A fan has run at full speed for 15 minutes: something is hot, or a sensor or GPU has hung."
 
-  # A hot but working AMD card, a hot processor whose Tctl carries an offset, and a fan with control switched off.
+  # A hot but working AMD card, a processor near its 68 °C limit whose Tctl carries an offset of 27, and a fan with control switched off.
   - interval: 1m
     input_series:
       - series: 'node_hwmon_chip_names{instance="b:9100",job="node",node="n1",chip="gpu0",chip_name="amdgpu"}'
@@ -65,9 +65,9 @@ tests:
       - series: 'node_hwmon_sensor_label{instance="b:9100",job="node",node="n1",chip="cpu0",sensor="temp2",label="Tdie"}'
         values: '1x20'
       - series: 'node_hwmon_temp_celsius{instance="b:9100",job="node",node="n1",chip="cpu0",sensor="temp1"}'
-        values: '97x20'
-      - series: 'node_hwmon_temp_celsius{instance="b:9100",job="node",node="n1",chip="cpu0",sensor="temp2"}'
         values: '70x10 93x10'
+      - series: 'node_hwmon_temp_celsius{instance="b:9100",job="node",node="n1",chip="cpu0",sensor="temp2"}'
+        values: '43x10 66x10'
       - series: 'node_hwmon_pwm{instance="b:9100",job="node",node="n1",chip="fan0",sensor="pwm1"}'
         values: '255x20'
       - series: 'node_hwmon_pwm_enable{instance="b:9100",job="node",node="n1",chip="fan0",sensor="pwm1"}'
@@ -82,7 +82,7 @@ tests:
               description: "The AMD graphics card on n1 is 95°C."
               title: "Graphics card hot"
               plain: "The graphics card has been above 90 °C for 5 minutes (now 95 °C). Check its fans and airflow."
-      # Tctl reads 97 the whole time but has a Tdie beside it, so only Tdie counts: 70, then 93 from minute 11.
+      # The real temperature is Tdie: 43, then 66 from minute 11, above this chip's 63 (90 less its offset of 27).
       - eval_time: 10m
         alertname: CPUHot
         exp_alerts: []
@@ -92,12 +92,83 @@ tests:
           - exp_labels: { severity: warning, instance: "b:9100", node: n1, chip: cpu0 }
             exp_annotations:
               summary: "CPU temperature high on n1"
-              description: "The processor on n1 is 93°C."
+              description: "The processor on n1 is 66°C."
               title: "Processor hot"
-              plain: "The processor has been above 90 °C for 5 minutes (now 93 °C). Check its fans and airflow."
+              plain: "The processor has been above 63 °C for 5 minutes (now 66 °C). Check its fans and airflow."
       - eval_time: 19m
         alertname: FanStuckAtMax
         exp_alerts: []
+
+  # Readings of a Threadripper 1920X under steady load: Tctl 83 and Tccd1 84 carry the offset, the processor is at
+  # 56 °C. Nothing is wrong. A Ryzen 1800X (offset 20) at 72 is above its 70. Chips without a Tdie warn above 90.
+  - interval: 1m
+    input_series:
+      - series: 'node_hwmon_chip_names{instance="t:9100",job="node",node="n1",chip="tr",chip_name="k10temp"}'
+        values: '1x20'
+      - series: 'node_hwmon_sensor_label{instance="t:9100",job="node",node="n1",chip="tr",sensor="temp1",label="Tctl"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="t:9100",job="node",node="n1",chip="tr",sensor="temp1"}'
+        values: '83x20'
+      - series: 'node_hwmon_sensor_label{instance="t:9100",job="node",node="n1",chip="tr",sensor="temp2",label="Tdie"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="t:9100",job="node",node="n1",chip="tr",sensor="temp2"}'
+        values: '56x20'
+      - series: 'node_hwmon_sensor_label{instance="t:9100",job="node",node="n1",chip="tr",sensor="temp3",label="Tccd1"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="t:9100",job="node",node="n1",chip="tr",sensor="temp3"}'
+        values: '84x20'
+      - series: 'node_hwmon_chip_names{instance="r:9100",job="node",node="n1",chip="ryz",chip_name="k10temp"}'
+        values: '1x20'
+      - series: 'node_hwmon_sensor_label{instance="r:9100",job="node",node="n1",chip="ryz",sensor="temp1",label="Tctl"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="r:9100",job="node",node="n1",chip="ryz",sensor="temp1"}'
+        values: '92x20'
+      - series: 'node_hwmon_sensor_label{instance="r:9100",job="node",node="n1",chip="ryz",sensor="temp2",label="Tdie"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="r:9100",job="node",node="n1",chip="ryz",sensor="temp2"}'
+        values: '72x20'
+      - series: 'node_hwmon_chip_names{instance="z:9100",job="node",node="n1",chip="zen",chip_name="k10temp"}'
+        values: '1x20'
+      - series: 'node_hwmon_sensor_label{instance="z:9100",job="node",node="n1",chip="zen",sensor="temp1",label="Tctl"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="z:9100",job="node",node="n1",chip="zen",sensor="temp1"}'
+        values: '92x20'
+      - series: 'node_hwmon_sensor_label{instance="z:9100",job="node",node="n1",chip="zen",sensor="temp2",label="Tccd1"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="z:9100",job="node",node="n1",chip="zen",sensor="temp2"}'
+        values: '88x20'
+      - series: 'node_hwmon_chip_names{instance="i:9100",job="node",node="n1",chip="intel",chip_name="coretemp"}'
+        values: '1x20'
+      - series: 'node_hwmon_sensor_label{instance="i:9100",job="node",node="n1",chip="intel",sensor="temp1",label="Package id 0"}'
+        values: '1x20'
+      - series: 'node_hwmon_temp_celsius{instance="i:9100",job="node",node="n1",chip="intel",sensor="temp1"}'
+        values: '89x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CPUHot
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "r:9100", node: n1, chip: ryz }
+            exp_annotations:
+              summary: "CPU temperature high on n1"
+              description: "The processor on n1 is 72°C."
+              title: "Processor hot"
+              plain: "The processor has been above 70 °C for 5 minutes (now 72 °C). Check its fans and airflow."
+          - exp_labels: { severity: warning, instance: "z:9100", node: n1, chip: zen }
+            exp_annotations:
+              summary: "CPU temperature high on n1"
+              description: "The processor on n1 is 92°C."
+              title: "Processor hot"
+              plain: "The processor has been above 90 °C for 5 minutes (now 92 °C). Check its fans and airflow."
+    promql_expr_test:
+      # The dashboard's processor temperature (PKG_TEMP in apps/api/src/lib/gpu-live.ts, checked to be the same text
+      # by apps/api/test/gpu-dials.test.ts): Tdie where a chip has one.
+      - expr: 'max by (instance) ((node_hwmon_temp_celsius{hpx_cluster="",sensor="temp1"} unless on (chip, instance) node_hwmon_sensor_label{label="Tdie",hpx_cluster=""} or node_hwmon_temp_celsius{hpx_cluster=""} and on (chip, instance, sensor) node_hwmon_sensor_label{label="Tdie",hpx_cluster=""}) * on (chip, instance) group_left (chip_name) node_hwmon_chip_names{chip_name=~"coretemp|k10temp",hpx_cluster=""})'
+        eval_time: 10m
+        exp_samples:
+          - { labels: '{instance="t:9100"}', value: 56 }
+          - { labels: '{instance="r:9100"}', value: 72 }
+          - { labels: '{instance="z:9100"}', value: 92 }
+          - { labels: '{instance="i:9100"}', value: 89 }
 
   # The only pve target down: Proxmox's status feed is down (critical), not a "blind chart" warning. A node's exporter
   # down while Proxmox says the node is online is a notice, not "down".

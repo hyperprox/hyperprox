@@ -11,7 +11,7 @@
 //  and the page asks again, the same pattern as the inventory.
 // =============================================================================
 
-import type { UpdatesApp, UpdatesGuest, UpdatesInventory } from './types'
+import type { UpdatesApp, UpdatesGuest, UpdatesInventory } from '@hyperprox/types'
 import type { AppEnv, ReadProgress } from './apps'
 import { readGuestApps } from './apps'
 import type { UpdatesExecutor } from './executor'

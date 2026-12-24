@@ -3,13 +3,13 @@
 //
 //  Plex now playing, the arr pipeline, Unmanic's workers, the router and
 //  MeshCentral each return their page's figures as a typed `visual` object
-//  (lib/plugin-visual-types.ts). These lines say the same in plain sentences,
+//  (PluginVisual in @hyperprox/types). These lines say the same in plain sentences,
 //  worked out by code, so the assistant answers from the page's own numbers.
 //  No address, port forward, MAC or log line is put in, and every line also
 //  goes through stripAddresses.
 // =============================================================================
 
-import type { PluginVisual } from '../plugin-visual-types'
+import type { PluginVisual } from '@hyperprox/types'
 import { stripAddresses } from '../redact-addresses'
 
 const mbps = (bps: number | null | undefined) => (bps == null ? 'unknown' : `${(bps * 8 / 1e6).toFixed(1)} Mb/s`)

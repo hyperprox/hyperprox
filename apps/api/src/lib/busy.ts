@@ -126,5 +126,5 @@ export const RESTART_RECOVERY_COVERED: Record<string, string> = {
   'lib/catalogue-installer.ts': "source 'catalogue-installs' (index.ts)",
   'lib/certs/service.ts':       'DB_JOB_TABLES: ManagedCertificate',
   'lib/updates/runtime.ts':     'DB_JOB_TABLES: UpdateJob',
-  'lib/updates/runner.ts':      'DB_JOB_TABLES: UpdateJob',
+  'lib/updates/runner/recovery.ts': 'DB_JOB_TABLES: UpdateJob',
 }

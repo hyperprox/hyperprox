@@ -2,7 +2,7 @@
 // Fixture shapes follow what Proxmox returns; every name, address and id is generic.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { UpdatesInventory, UpdatesNode, UpdatesGuest } from '../src/lib/updates/types'
+import type { UpdatesInventory, UpdatesNode, UpdatesGuest } from '@hyperprox/types'
 import { buildPlan, orderNodes } from '../src/lib/updates/planner'
 import { parsePolicy, defaultPolicy, nodePolicyView } from '../src/lib/updates/policy'
 import {

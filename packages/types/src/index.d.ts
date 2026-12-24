@@ -1,5 +1,9 @@
 // =============================================================================
 //  HyperProx — Shared Types
+//
+//  The one home of the types the API and the pages share. They are .d.ts files because the API compiles with
+//  rootDir ./src: TypeScript refuses a .ts file outside it (TS6059), but not a declaration file. So only types
+//  can live here, never a value: nothing of this package exists at run time.
 // =============================================================================
 
 // --- Proxy -------------------------------------------------------------------

@@ -10,7 +10,7 @@
 
 import { nodeRebootNeeded } from './reboots'
 import os from 'node:os'
-import type { UpdatesGuest, UpdatesInventory, UpdatesNode } from './types'
+import type { UpdatesGuest, UpdatesInventory, UpdatesNode } from '@hyperprox/types'
 import type { UpdatesExecutor, GuestListing } from './executor'
 import { type Policy, guestPolicy, nodePolicy, nodePolicyView, effectiveUpgrade } from './policy'
 import {

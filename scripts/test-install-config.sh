@@ -5,12 +5,16 @@
 # second run changes nothing. Then they check that install.sh and deploy.sh call it where it has to run,
 # and that docker-compose.yml binds Prometheus and Grafana to loopback and has no npm service.
 #
-#   bash scripts/test-install-config.sh        (as root, for the chown checks; needs docker for the last part)
+#   bash scripts/test-install-config.sh        (without root it runs under fakeroot; needs docker for the last part)
 set -euo pipefail
 if [ "$(id -u)" != 0 ]; then
-  # hyperprox-config gives Prometheus and Grafana their data folders (chown), which only root can do.
-  echo "skip  install config checks (need root: hyperprox-config chowns the data folders)"
-  exit 0
+  # hyperprox-config gives Prometheus and Grafana their data folders (chown), which only root can do. fakeroot
+  # answers chown, chmod and stat as root would, for this process and its children only: no real file changes
+  # owner and nothing gets a privilege, so an ordinary CI user runs every check below.
+  . "$(dirname "${BASH_SOURCE[0]}")/ci-tools.sh" fakeroot
+  echo "not root: running under fakeroot"
+  fakeroot bash "${BASH_SOURCE[0]}" "$@"
+  exit
 fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

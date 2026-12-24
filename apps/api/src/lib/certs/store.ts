@@ -12,7 +12,7 @@
 // =============================================================================
 
 import type { PrismaClient } from '@prisma/client'
-import type { CertsEvent, CertsManaged, CertsProbe } from './types'
+import type { CertsEvent, CertsManaged, CertsProbe } from '@hyperprox/types'
 
 export type ManagedStatus = CertsManaged['status']
 

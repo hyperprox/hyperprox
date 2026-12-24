@@ -2,6 +2,7 @@
 // temperature for built-in graphics, and the last hour. No node and no Prometheus: recorded text and fakes.
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { parseGpuDetail, throttleWords, pstateWords, GPU_DETAIL_SCRIPT } from '../src/lib/gpu-detail'
 import { readGpuLive, readGpuHistory, mergeDetail, withLiveAndGuests, _resetGpuGuestCache } from '../src/lib/gpu-live'
 import type { PromQuery } from '../src/lib/clusters/overview'
@@ -177,4 +178,14 @@ test('the GPU list order is fixed whatever order Proxmox lists the nodes in, and
     assert.deepEqual(out.map(n => n.node), want)
     assert.equal((out[1].gpus[0] as any).live.busy, 2, 'figures stay with their GPU')
   }
+})
+
+test('processor temperature: where a chip has a Tdie, only that is read; the query is the one Prometheus is tested with', async () => {
+  const asked: string[] = []
+  await readGpuLive(async e => { asked.push(e); return [] })
+  const q = asked.find(e => /coretemp\|k10temp/.test(e))
+  assert.ok(q)
+  assert.match(q, /unless on \(chip, instance\) node_hwmon_sensor_label\{label="Tdie"/)
+  const promTest = fs.readFileSync(new URL('../../../config/prometheus/tests/hardware.test.yml', import.meta.url), 'utf8')
+  assert.ok(promTest.includes(q.replace('max by (node)', 'max by (instance)')), 'hardware.test.yml tests this very query')
 })
