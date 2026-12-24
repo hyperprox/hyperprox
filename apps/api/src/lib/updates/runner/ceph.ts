@@ -6,13 +6,13 @@ import { parseOsdOkToStop, parseCephState, judgeRestoredState, type CephState } 
 import { SAFETY_SKIP, osdVerdict, osdNames, monVerdict, annotatePlanSafety } from '../ceph-checks'
 import type { Policy } from '../policy'
 import { DETAIL } from '../planner'
-import { quorumGate, cephGateRetrying, haGateRetrying, judgeCeph, quorumHaGates, type GateResult } from '../gates'
+import { cephGateRetrying, haGateRetrying, judgeCeph, quorumHaGates, type GateResult } from '../gates'
 import {
   CEPH_NOOUT_SET, CEPH_NOOUT_UNSET, cephInstallCommand, cephRestartCommand, cephOsdRestartCommand, CEPH_STATE_COMMAND, cephOsdOkToStopCommand,
   haMaintenance, isCephPackage, tail,
 } from '../commands'
 import type { StepRecord } from '../store'
-import { torontoClock, type Outcome, Held, STALE_NOOUT } from './shared'
+import { torontoClock, DEFAULT_TIMING, type Outcome, Held, STALE_NOOUT } from './shared'
 import { RunnerWaits } from './waits'
 
 /** Ceph: its gates, its own updates and daemon restarts, and the noout and maintenance flags around a node restart. */
@@ -260,16 +260,22 @@ export abstract class RunnerCeph extends RunnerWaits {
     return present
   }
 
-  protected async cephGateFor(jobId: string, policy: Policy): Promise<GateResult> {
-    try { return await this.combine([cephGateRetrying(this.exec, policy, await this.ceph(jobId), this.gateWait(jobId, this.timing.transientWaitMs ?? 5 * 60_000)), this.nooutGate(jobId)]) }
+  protected async cephGateFor(jobId: string, policy: Policy, maxMs = this.timing.transientWaitMs ?? 5 * 60_000): Promise<GateResult> {
+    try { return await this.combine([cephGateRetrying(this.exec, policy, await this.ceph(jobId), this.gateWait(jobId, maxMs)), this.nooutGate(jobId)]) }
     catch (e: any) { return { ok: false, reason: `could not tell whether Ceph is configured: ${e.message}` } }
   }
 
-  /** HA settled. What passes by itself is waited out, shown on the run, never past the run's own window. */
-  protected async haGateFor(jobId: string): Promise<GateResult> {
+  private get haWaitMs(): number { return this.timing.haMaintenanceWaitMs ?? 10 * 60_000 }
+  /** The end of the run's own window, or null for a run without one. */
+  private async windowEndOf(jobId: string): Promise<number | null> {
     const job = await this.mustGet(jobId)
-    const end = job.plan.reboots ? Date.parse(job.plan.reboots.windowEnd) : this.scheduleEnd(job)
-    const wait = this.gateWait(jobId, this.timing.haMaintenanceWaitMs ?? 10 * 60_000)
+    return job.plan.reboots ? Date.parse(job.plan.reboots.windowEnd) : this.scheduleEnd(job)
+  }
+
+  /** HA settled. What passes by itself is waited out, shown on the run, never past the run's own window. */
+  protected async haGateFor(jobId: string, maxMs = this.haWaitMs): Promise<GateResult> {
+    const end = await this.windowEndOf(jobId)
+    const wait = this.gateWait(jobId, maxMs)
     let told = false
     try {
       return await haGateRetrying(this.exec, () => [...this.ownMaintenance], {
@@ -280,10 +286,33 @@ export abstract class RunnerCeph extends RunnerWaits {
 
   /** Quorum, Ceph and HA: what must hold before anything that can take a machine down. */
   protected async clusterGates(jobId: string, policy: Policy): Promise<GateResult> {
-    if (this.remote) return this.combine([...await quorumHaGates(this.exec, true, () => this.haGateFor(jobId)), this.cephGateFor(jobId, policy)].map(g => Promise.resolve(g)))
-    // HA first: it may wait for minutes, and quorum and Ceph must hold now, not before that.
-    const ha = await this.haGateFor(jobId)
-    return this.combine([quorumGate(this.exec), this.cephGateFor(jobId, policy), Promise.resolve(ha)])
+    // Each gate may wait for minutes, and what was read before that is old by then. So all three are read once more together,
+    // with nothing waited for; if one changed, the waiting goes on, within the limit the HA wait began with.
+    const until = Math.min(this.exec.now() + this.haWaitMs, await this.windowEndOf(jobId) ?? Infinity)
+    const left = () => Math.max(0, until - this.exec.now())
+    let g = await this.waitedGates(jobId, policy)
+    let told = false
+    try {
+      while (g.ok) {
+        const now = await this.gatesNow(jobId, policy)
+        if (now.ok || !left() || this.stopWaiting(jobId)) return now
+        told = true
+        await this.waiting(jobId, `the cluster to settle (${now.reason}); gives up at ${torontoClock(until)}`)
+        await this.exec.sleep(Math.min(this.timing.waitSliceMs ?? DEFAULT_TIMING.waitSliceMs!, left()))
+        g = await this.waitedGates(jobId, policy, left())
+      }
+      return g
+    } finally { if (told) await this.waiting(jobId, null) }
+  }
+
+  private async waitedGates(jobId: string, policy: Policy, maxMs?: number): Promise<GateResult> {
+    // HA first: it waits longest.
+    const ha = await quorumHaGates(this.exec, this.remote, () => this.haGateFor(jobId, maxMs))
+    return this.combine([...ha.map(x => Promise.resolve(x)), this.cephGateFor(jobId, policy, maxMs === undefined ? undefined : Math.min(maxMs, this.timing.transientWaitMs ?? 5 * 60_000))])
+  }
+
+  private async gatesNow(jobId: string, policy: Policy): Promise<GateResult> {
+    return this.combine([quorumHaGates(this.exec, this.remote).then(g => this.combine(g.map(x => Promise.resolve(x)))), this.cephGateFor(jobId, policy, 0)])
   }
 
   /** The cluster gates, waited for up to cephSettleMs but not past the reboot window (never skipped): the last answer when they never pass. */

@@ -163,6 +163,44 @@ test('a node restart waits for HA to settle before it, and a rolling restart sto
   assert.ok(stuck.t - t1 <= 5 * MIN); assert.equal(stuck.ran(/systemctl reboot/), false)
 })
 
+/** After node-a's upgrade a Ceph monitor is away for 3 minutes; one minute in, `change` happens, and `back` 4 minutes later. */
+function cephBusyThen(fake: HaFake, change: () => void, back?: () => void) {
+  let t0: number | null = null, changed = false
+  fake.inject = (w, c) => { if (w === 'node-a' && /with-new-pkgs$/.test(c)) { t0 = fake.t; assert.ok(fake.ceph); fake.ceph.checks = ['MON_DOWN'] } return undefined }
+  const sleep = fake.sleep.bind(fake)
+  fake.sleep = async ms => {
+    await sleep(ms)
+    if (t0 === null) return
+    if (!changed && fake.t - t0 >= MIN) { changed = true; change() }
+    if (fake.t - t0 >= 3 * MIN && fake.ceph) fake.ceph.checks = []
+    if (fake.t - t0 >= 5 * MIN) back?.()
+  }
+}
+
+test('what changes while Ceph is waited for is seen: everything is read together once more before the next node', async () => {
+  for (const change of [(f: HaFake) => { f.haServices = [{ sid: 'ct:120', node: 'node-a', state: 'error' }] }, (f: HaFake) => { f.nodes[2].online = false }]) {
+    const fake = three(); cephBusyThen(fake, () => change(fake))
+    const { runner, store } = setup(fake)
+    const job = await runner.start('run', 'schedule'); await settle(runner)
+    assert.equal((await get(store, job.id)).status, 'paused'); assert.deepEqual(upgraded(fake), ['node-a'])
+  }
+})
+
+test('a pause that begins while Ceph is waited for is waited out too, within the same limit', async () => {
+  for (const ends of [true, false]) {
+    const fake = three()
+    cephBusyThen(fake, () => { fake.haServices = [{ sid: 'ct:120', node: 'node-a', state: 'starting' }] }, ends ? () => { fake.haServices[0].state = 'started' } : undefined)
+    let last = 0; const read = fake.haStatus.bind(fake), t0 = fake.t
+    fake.haStatus = async () => { if (upgraded(fake).length === 2 && !last) last = fake.t; return read() }
+    const { runner, store } = setup(fake)
+    const job = await runner.start('run', 'schedule'); await settle(runner)
+    const j = await get(store, job.id)
+    assert.equal(j.status, ends ? 'done' : 'paused', j.pauseReason ?? '')
+    if (ends) assert.ok(last - t0 >= 5 * MIN, 'node-b waited for the guest')
+    else { assert.match(j.pauseReason ?? '', /HA not settled: ct:120 starting/); assert.ok(fake.t - t0 < 11 * MIN, `${(fake.t - t0) / MIN} min`) }
+  }
+})
+
 test("HA's own services as Proxmox words them", () => {
   const on = [{ sid: 'ct:120', node: 'node-a', state: 'started' }]
   const rows = (lrm: string, master = 'node-b (active, Thu Dec 24 08:02:20 2026)') => [{ type: 'quorum', node: 'node-b', status: 'OK' }, { type: 'master', node: 'node-b', status: master }, { type: 'lrm', node: 'node-a', status: `node-a (${lrm}, Thu Dec 24 08:02:20 2026)` }]
