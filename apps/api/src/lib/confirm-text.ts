@@ -292,6 +292,8 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/infra\/vms\/([^/]+)\/(\d+)\/(lxc|qemu)\/snapshots\/([^/]+)\/rollback$/, m =>
     `Roll ${guest(m[3], m[2])} on ${m[1]} back to "${str(decodeURIComponent(m[4]), 40)}"? Everything since that snapshot is lost, and a running guest is stopped.`],
   ['POST', /^\/api\/infra\/guest-config\/apply$/, () => 'Apply these changes to the guest\'s configuration? Some take effect only after it restarts.'],
+  ['POST', /^\/api\/infra\/guest-dns\/([^/]+)\/(\d+)$/, (m, _p, b) =>
+    `Change the DNS server of container ${m[2]} on ${m[1]}${str(b?.nameserver, 60) ? ` to ${str(b.nameserver, 60)}` : ' to one it can reach'}? It is set in Proxmox and in the running container; nothing restarts.`],
   ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/(lxc|qemu)\/(\d+)\/resize$/, (m, _p, b) =>
     `Grow ${str(b?.disk, 12) || 'the disk'} of ${guest(m[2], m[3])} on ${m[1]}${str(b?.size, 12) ? ` (${str(b.size, 12)})` : ''}? A disk can only be made bigger, never smaller again.`],
   ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/lxc\/(\d+)\/shrink$/, (m, _p, b) =>

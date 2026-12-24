@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto'
 import type { ProxmoxClient } from '../proxmox-client'
 import { NODE_RE } from '../route-params'
 import { ROOT_STORAGE_RANK, ROOTFS_EXCLUDED, pickTemplate, parseCidr } from '../wizard-placement'
+import { containerNameserver } from '../guest-dns'
 
 export type CreateCode = 'invalid' | 'permission' | 'headroom' | 'limit' | 'busy' | 'role' | 'not-found'
 
@@ -342,6 +343,7 @@ async function createChecked(d: CreateDeps, spec: CleanSpec, steps: string[], sl
   const body: Record<string, string | number> = {
     vmid, hostname: spec.hostname, ostemplate: spec.template, storage: spec.storage, rootfs: `${spec.storage}:${spec.diskGb}`,
     memory: spec.memoryMb, swap: spec.swapMb, cores: spec.cores, net0: spec.net0, unprivileged: spec.unprivileged ? 1 : 0, start: 0, description,
+    nameserver: await containerNameserver(p => d.pve.fetchStrict(p), node.node),
   }
   if (spec.features) body.features = spec.features
   if (spec.sshPublicKey) body['ssh-public-keys'] = spec.sshPublicKey

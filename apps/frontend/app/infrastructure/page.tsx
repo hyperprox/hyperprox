@@ -13,6 +13,7 @@ import { Notice } from '@/components/vault/ui'
 import { SectionBoundary } from '@/components/layout/SectionBoundary'
 import { GuestTable, type BackupColumn } from '@/components/guest-config/GuestList'
 import { BackupJobDialog, useBackupStatus } from '@/components/plugins/pbs/BackupChip'
+import { GuestDnsNotice } from '@/components/guest-config/GuestDnsNotice'
 import { GuestDrawer } from '@/components/guest-config/GuestDrawer'
 import { DevicesPanel } from '@/components/guest-config/DevicesPanel'
 import { CreateGuestModal } from '@/components/guest-config/CreateGuest'
@@ -194,6 +195,7 @@ function InfrastructureView() {
 
       </SectionBoundary>
 
+      {canAdmin && <SectionBoundary what="DNS check"><GuestDnsNotice /></SectionBoundary>}
       <HudHeader level={2} label="Compute status" eyebrow="Compute" title={title} chips={chips}
         ring={{ value: liveRows.length ? running / liveRows.length : 0, text: `${running}/${liveRows.length}`, label: 'guests running' }}
         actions={

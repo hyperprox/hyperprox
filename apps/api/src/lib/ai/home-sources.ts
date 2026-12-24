@@ -414,7 +414,7 @@ export function housesSource(d: HousesDeps): AskSource {
 // ---------------------------------------------------------------------------
 
 export interface SiteLite { id: string; name: string; kind: 'static-site' | 'wordpress' | string; kindName: string; domain: string | null; url: string | null; vmid: number; node: string; hasVault: boolean }
-export interface SiteHealthLite { container: boolean | null; public: { ok: boolean; detail: string } | null }
+export interface SiteHealthLite { container: boolean | null; public: { ok: boolean; detail: string } | null; /** Set when name lookups inside the site's container fail. */ names?: string }
 
 export interface SitesDeps {
   sites(): Promise<SiteLite[]>
@@ -485,9 +485,9 @@ export function sitesAnswer(prompt: string, s: SourceSummary): string | null {
   }
   if (/\b(up|down|working|online|offline|reachable|answer\w*|alive|running|broken)\b/.test(p)) {
     return pick.map(f => {
-      if (f.health.public) return f.health.public.ok ? `${f.site.name} is up: ${f.site.url} answers.` : `${f.site.name} is not answering at ${f.site.url}: it ${clean(f.health.public.detail)}.`
+      if (f.health.public) return f.health.public.ok ? `${f.site.name} is up: ${f.site.url} answers.${f.health.names ? ` ${f.health.names}` : ''}` : `${f.site.name} is not answering at ${f.site.url}: it ${clean(f.health.public.detail)}.`
       if (f.health.container === null) return `${f.site.name}'s health could not be checked.`
-      return `${f.site.name} is LAN only; its container ${f.health.container ? 'answers' : 'does not answer'}.`
+      return `${f.site.name} is LAN only; its container ${f.health.container ? 'answers' : 'does not answer'}.${f.health.names ? ` ${f.health.names}` : ''}`
     }).join(' ')
   }
   if (/\b(six.?point|standard|backed up|backup|monitor\w*|missing|covers?)\b/.test(p)) {

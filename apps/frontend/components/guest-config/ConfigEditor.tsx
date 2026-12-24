@@ -109,7 +109,7 @@ export function ConfigEditor({ view, canEdit, onSaved }: { view: GuestView; canE
           {isLxc ? <Field label="Hostname"><input style={FIELD} value={f.hostname} onChange={set('hostname')} disabled={dis} /></Field>
                  : <Field label="Name"><input style={FIELD} value={f.name} onChange={set('name')} disabled={dis} /></Field>}
           <Field label="Tags" hint="space separated"><input style={FIELD} value={f.tags} onChange={set('tags')} disabled={dis} /></Field>
-          <Field label="DNS servers" hint="empty: the node's"><input style={FIELD} value={f.nameserver} onChange={set('nameserver')} disabled={dis} /></Field>
+          <Field label="DNS servers" hint="empty: a copy of the node's, which a container may not reach"><input style={FIELD} value={f.nameserver} onChange={set('nameserver')} disabled={dis} /></Field>
           <Field label="Search domain"><input style={FIELD} value={f.searchdomain} onChange={set('searchdomain')} disabled={dis} /></Field>
         </div>
         <Field label="Description"><textarea style={{ ...FIELD, height: 90, padding: 10 }} value={f.description} onChange={set('description')} disabled={dis} /></Field>

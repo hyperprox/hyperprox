@@ -13,6 +13,7 @@
 import { BackupRefusal, form, kindOf, NODE_OK, seg, sidOf, type Loaded, type Pve } from './context'
 import { type JobCtx } from './jobstore'
 import { hasBindMounts } from './plan'
+import { containerNameserver, dnsList, dnsProblem } from '../../guest-dns'
 
 export const TEST_TAG = 'hpx-restore-test'
 export const RESTORE_TAG = 'hpx-restored'
@@ -145,6 +146,11 @@ export async function restoreNew(env: Env, c: JobCtx, l: Loaded, p: NewParams): 
   if (type === 'lxc' && p.ip && typeof conf.net0 === 'string') {
     const n = withContainerIp(conf.net0, p.ip)
     if (n) { set.net0 = n; notes.push(`net0 address ${p.ip}`) }
+  }
+  // A backup of a container that named no DNS server, or one only its old node could reach, would come back without lookups.
+  if (type === 'lxc' && !dnsList(conf.nameserver).some(a => !dnsProblem(a))) {
+    set.nameserver = await containerNameserver(q => env.pve.fetchStrict(q), p.node)
+    notes.push(`DNS server ${set.nameserver}`)
   }
   if (p.disconnected) { Object.assign(set, linkDownNets({ ...conf, ...(set.net0 ? { net0: set.net0 } : {}) })); notes.push('every network link down') }
   await env.pve.fetchStrict(base, 'PUT', form(set))

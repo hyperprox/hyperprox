@@ -46,6 +46,8 @@ export interface StaticGitDeps {
   spawn(p: Promise<unknown>): void
   /** Whether this origin (https://host[:port]) answers over TLS with a certificate that checks out. Missing: never offered. */
   httpsAnswers?(origin: string): Promise<boolean>
+  /** Whether this address is (or its name leads to) a private or loopback one, which GitLab refuses for webhooks. */
+  isPrivate(url: string): Promise<boolean>
 }
 
 // ── input checks ─────────────────────────────────────────────────────────────
@@ -123,7 +125,10 @@ case "$WEB_ROOT" in *..*|*//*|*/) echo "HPX_ERROR The web folder $WEB_ROOT is no
 mkdir -p "$REL" "$SRC" "$META"; chmod 755 "$STATE" "$REL"
 exec 9>"$STATE/deploy.lock"
 flock -n 9 || { echo "HPX_BUSY"; exit 0; }
-fail() { printf '%s\n' "$1" > "$STATE/last-error"; echo "HPX_ERROR $1"; exit 1; }
+# last-error: the failure that is still current. fails: how many in a row. last-good: when the repository was last read and nothing was wrong.
+num() { n=$(cat "$1" 2>/dev/null); case "$n" in ''|*[!0-9]*) echo 0 ;; *) echo "$n" ;; esac; }
+fail() { n=$(( $(num "$STATE/fails") + 1 )); echo "$n" > "$STATE/fails"; printf '%s\n' "$1" > "$STATE/last-error"; echo "HPX_FAILS $n"; echo "HPX_ERROR $1"; exit 1; }
+good() { rm -f "$STATE/last-error" "$STATE/fails"; date +%s > "$STATE/last-good"; }
 # record_build STATUS SECONDS COMMIT ERROR PAGES: the latest build attempt (build.json) and the latest good one (build-ok.json).
 record_build() {
   err=$(printf '%s' "$4" | tr -d '\000-\037"\\' | cut -c1-300)
@@ -149,7 +154,7 @@ case "$cmd" in
     git -C "$SRC" remote add origin "$GIT_URL"
     out=$(git -C "$SRC" fetch -q --depth 1 origin "$GIT_BRANCH" 2>&1) || fail "The pull failed, so the old site is still being served: $(printf '%s' "$out" | tail -4 | tr '\n' ' ') [from $GIT_URL]"
     sha=$(git -C "$SRC" rev-parse FETCH_HEAD)
-    if [ "$cmd" = poll ] && [ "$sha" = "$(cat "$STATE/commit" 2>/dev/null)" ] && [ -L "$WEB_ROOT" ]; then echo HPX_UNCHANGED; exit 0; fi
+    if [ "$cmd" = poll ] && [ "$sha" = "$(cat "$STATE/commit" 2>/dev/null)" ] && [ -L "$WEB_ROOT" ]; then good; echo HPX_UNCHANGED; exit 0; fi
     git -C "$SRC" checkout -q -f -B site FETCH_HEAD || fail "Could not check out $sha."
     git -C "$SRC" clean -q -fdx
     FROM="$SRC"; [ -n "$GIT_DIR_SERVED" ] && FROM="$SRC/$GIT_DIR_SERVED"
@@ -197,7 +202,7 @@ case "$cmd" in
     rm -rf "$REL/$id"; mkdir -p "$REL/$id"
     rsync -a --no-links --exclude .git --chmod=D755,F644 "$FROM/" "$REL/$id/" || { rm -rf "$REL/$id"; fail "Copying the new release failed, so the old site is still being served."; }
     firstswitch; switch "$REL/$id"
-    printf '%s\n' "$sha" > "$META/$id"; printf '%s\n' "$sha" > "$STATE/commit"; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error"
+    printf '%s\n' "$sha" > "$META/$id"; printf '%s\n' "$sha" > "$STATE/commit"; date +%s > "$STATE/deployed-at"; good
     if [ -n "$BUILT" ]; then record_build ok "$BUILT" "$sha" "" "$(find "$REL/$id" -name '*.html' ! -name 404.html ! -path '*/pagefind/*' | wc -l)"; fi
     ls -1 "$REL" | sort -r | tail -n +4 | while read -r r; do rm -rf "$REL/$r" "$META/$r"; done
     report ;;
@@ -206,16 +211,17 @@ case "$cmd" in
     prev=$(ls -1 "$REL" | sort -r | awk -v c="$cur" 'f{print; exit} $0==c{f=1}')
     [ -n "$prev" ] || fail "There is no earlier release to go back to."
     switch "$REL/$prev"
-    cat "$META/$prev" > "$STATE/commit" 2>/dev/null; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error"
+    cat "$META/$prev" > "$STATE/commit" 2>/dev/null; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error" "$STATE/fails"
     report ;;
   check)
-    # Can the site's own credentials still read the branch? Used by re-check; it changes nothing.
+    # Can the site's own credentials still read the branch? Used by re-check. Reading it ends an earlier failed pull; a failed
+    # build or copy is not disproved by it, so that stays.
     export GIT_TERMINAL_PROMPT=0
     export GIT_ASKPASS=/etc/hyperprox/git-askpass GIT_DEPLOY_USER
     [ -f /etc/hyperprox/deploy_key ] && export GIT_SSH_COMMAND="ssh -i /etc/hyperprox/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/hyperprox/known_hosts -o BatchMode=yes -o ConnectTimeout=15"
     out=$(timeout 40 git ls-remote --heads "$GIT_URL" "refs/heads/$GIT_BRANCH" 2>&1); rc=$?
     if [ "$rc" -ne 0 ]; then echo "HPX_CHECK_FAIL $(printf '%s' "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"; exit 0; fi
-    if [ -n "$out" ]; then echo HPX_CHECK_OK; else echo HPX_CHECK_NOBRANCH; fi
+    if [ -n "$out" ]; then case "$(cat "$STATE/last-error" 2>/dev/null)" in ''|"The pull failed"*) good ;; esac; echo HPX_CHECK_OK; else echo HPX_CHECK_NOBRANCH; fi
     exit 0 ;;
   url)
     # Point the site at another clone address (http to https), keeping every other setting.
@@ -225,7 +231,8 @@ case "$cmd" in
     echo HPX_URL ;;
   status)
     [ -L "$WEB_ROOT" ] && report
-    [ -s "$STATE/last-error" ] && echo "HPX_LASTERR $(head -c 300 "$STATE/last-error" | tr '\n' ' ')"
+    [ -s "$STATE/last-error" ] && echo "HPX_LASTERR $(head -c 300 "$STATE/last-error" | tr '\n' ' ')" && echo "HPX_FAILS $(num "$STATE/fails")"
+    [ -s "$STATE/last-good" ] && echo "HPX_LASTGOOD $(num "$STATE/last-good")"
     exit 0 ;;
   revert)
     systemctl disable --now site-deploy-poll.timer 2>/dev/null; rm -f /etc/systemd/system/site-deploy-poll.timer /etc/systemd/system/site-deploy-poll.service
@@ -302,11 +309,12 @@ rm -f /etc/systemd/system/site-pull.timer
 /usr/local/bin/site-deploy timer on
 `
 }
+/** Written next to the old one and renamed over it: a poll that is running keeps reading the copy it started with. */
 export function siteDeployInstall(): string {
-  return `cat > /usr/local/bin/site-deploy <<'HPXDEPLOY'\n${SITE_DEPLOY_SCRIPT}HPXDEPLOY\nchmod 755 /usr/local/bin/site-deploy`
+  return `cat > /usr/local/bin/site-deploy.$$ <<'HPXDEPLOY'\n${SITE_DEPLOY_SCRIPT}HPXDEPLOY\nchmod 755 /usr/local/bin/site-deploy.$$\nmv -f /usr/local/bin/site-deploy.$$ /usr/local/bin/site-deploy`
 }
 
-interface Reading { ok: boolean; commit?: string; release?: string; at?: number; error?: string; unchanged?: boolean; releases: Array<{ id: string; commit: string }> }
+interface Reading { ok: boolean; commit?: string; release?: string; at?: number; error?: string; unchanged?: boolean; busy?: boolean; /** Failures in a row, this one included. */ fails?: number; releases: Array<{ id: string; commit: string }> }
 export function readOutput(code: number | null, output: string): Reading {
   const lines = output.split('\n')
   const ok = lines.find(l => l.startsWith('HPX_OK '))?.split(' ')
@@ -314,9 +322,32 @@ export function readOutput(code: number | null, output: string): Reading {
   const releases = lines.filter(l => l.startsWith('HPX_REL ')).map(l => { const [, id, commit] = l.split(' '); return { id, commit: commit ?? '' } }).slice(0, 3)
   if (ok && code === 0) return { ok: true, commit: ok[1], release: ok[2], at: Number(ok[3]) * 1000, releases }
   if (lines.includes('HPX_UNCHANGED')) return { ok: true, unchanged: true, releases }
-  if (lines.includes('HPX_BUSY')) return { ok: false, error: 'A deploy is already running. Try again in a minute.', releases }
+  if (lines.includes('HPX_BUSY')) return { ok: false, busy: true, error: 'A deploy is already running. Try again in a minute.', releases }
   const text = err ? err.slice('HPX_ERROR '.length) : output.trim().split('\n').slice(-3).join(' ').slice(0, 300) || `The site's container answered with exit code ${code}.`
-  return { ok: false, error: text.slice(0, 400), releases }
+  return { ok: false, error: text.slice(0, 400), fails: numberAfter('HPX_FAILS ', lines), releases }
+}
+const numberAfter = (key: string, lines: string[]) => Number(lines.find(l => l.startsWith(key))?.slice(key.length)) || undefined
+
+/** What `site-deploy status` says, onto the record. While a deploy runs the script only says it is busy: the record stands. */
+function applyStatus(g: GitSite, output: string): void {
+  const lines = output.split('\n')
+  if (lines.includes('HPX_BUSY')) return
+  const rd = readOutput(0, output)
+  if (rd.commit) { g.lastCommit = rd.commit; g.lastDeployedAt = rd.at; g.releases = rd.releases }
+  const good = numberAfter('HPX_LASTGOOD ', lines)
+  if (good) g.lastGoodAt = good * 1000
+  g.lastError = lines.find(l => l.startsWith('HPX_LASTERR '))?.slice('HPX_LASTERR '.length) ?? null
+  g.failCount = g.lastError ? numberAfter('HPX_FAILS ', lines) : undefined
+}
+
+/** This many failed checks in a row, and "GitLab is restarting" stops being the likely story. */
+const CALM_FAILURES = 3
+/**
+ * A failed pull that is probably GitLab restarting (its front answers 502, 503 or 504) and that the next five-minute check
+ * will try again: shown quietly. Everything else is an error at once, and so is a site with no timer to try again.
+ */
+function pullIsWaiting(g: Pick<GitSite, 'mode' | 'lastError' | 'failCount'>): boolean {
+  return g.mode === 'polling' && /returned error: 50[234]\b/.test(g.lastError ?? '') && !!g.failCount && g.failCount < CALM_FAILURES
 }
 
 // ── the service ──────────────────────────────────────────────────────────────
@@ -352,18 +383,34 @@ function glError(e: unknown, creatingProject = false): Error {
   return e as Error
 }
 
-/** Why the push webhook could not be added, in words a person can act on. GitLab's own reason decides. */
+/** Why the push webhook could not be added, in words a person can act on. */
 export const LOCAL_HOOK_NOTE = 'Checks GitLab for changes every 5 minutes.'
-export const LOCAL_HOOK_HINT = 'GitLab blocks webhooks to local addresses. An admin can allow them in GitLab Admin > Settings > Network > Outbound requests, then use Check webhook.'
-/** GitLab's own reason says it refuses webhooks to local addresses: polling is then the normal state, not a fault. */
-export const hookBlockedLocally = (e: unknown) => /blocked|local network|localhost|loopback/i.test(String((e as any)?.reason ?? ''))
-export function hookFailure(e: unknown): string {
+export const LOCAL_HOOK_HINT = 'HyperProx\'s public address is on your own network, and GitLab blocks webhooks to local addresses. An admin can allow them in GitLab Admin > Settings > Network > Outbound requests, then use Re-check.'
+const gitlabReasonOf = (e: unknown) => String((e as { reason?: unknown } | null)?.reason ?? '')
+/** GitLab answers a hook address it will not use with 422 {"error":"Invalid url given"}: why (blocked, local) is not in it. */
+const urlRefused = (e: unknown) => /HTTP 422/.test(e instanceof Error ? e.message : '') && /^invalid url given/i.test(gitlabReasonOf(e))
+/** GitLab refuses webhooks to local addresses: polling is then the normal state, not a fault. `localUrl`: ours is one. */
+const hookBlockedLocally = (e: unknown, localUrl = false) => /blocked|local network|localhost|loopback/i.test(gitlabReasonOf(e)) || (localUrl && urlRefused(e))
+export function hookFailure(e: unknown, localUrl = false): string {
   const m = String((e as any)?.message ?? e), reason = String((e as any)?.reason ?? '')
-  if (hookBlockedLocally(e)) return LOCAL_HOOK_NOTE
-  if (unavailable(e, m)) return 'GitLab is restarting or unavailable, so the webhook could not be added. Use Check webhook in a minute.'
+  if (hookBlockedLocally(e, localUrl)) return LOCAL_HOOK_NOTE
+  if (unavailable(e, m)) return 'GitLab is restarting or unavailable, so the webhook could not be added. Use Re-check in a minute.'
   if (/HTTP 40[13]/.test(m)) return 'The saved GitLab token cannot add webhooks to this project. It needs Maintainer access.'
+  if (urlRefused(e)) return 'GitLab would not use HyperProx\'s public address for the webhook. Check the address in Settings.'
   if (reason) return `GitLab would not add the webhook: ${reason.replace(/\.$/, '')}.`
   return `The webhook could not be set up (${glError(e).message.slice(0, 120)}).`
+}
+/** What releases before 2026-12-24 stored when GitLab answered 422 to the hook: it blamed the project's name. */
+const OLD_HOOK_WORDS = /^The webhook could not be set up \(GitLab did not accept the request|^GitLab would not add the webhook: Invalid url given/
+
+/** The git block as a page shows it: a reason stored in an older release's wrong words put right (nobody has to press anything),
+ *  no warning about pushes that are never sent, and whether a failed pull is only waiting for the next check. */
+export async function gitView(g: GitSite, localUrl: () => Promise<boolean>) {
+  const words = g.mode !== 'polling' || !OLD_HOOK_WORDS.test(g.modeReason) ? {}
+    : await localUrl().catch(() => false) ? { modeReason: LOCAL_HOOK_NOTE, modeHint: LOCAL_HOOK_HINT }
+      : { modeReason: 'GitLab did not accept the webhook. Use Re-check to try again. Checking every 5 minutes instead.' }
+  const p = g.plainHttp && !g.hookId ? { ...g.plainHttp, webhook: false } : g.plainHttp
+  return { ...g, ...words, plainHttp: p && (p.clone || p.webhook) ? p : undefined, waiting: pullIsWaiting(g), sshUrl: undefined, keyId: undefined, tokenId: undefined, hookId: undefined }
 }
 
 /** Plain http on either path a secret takes: the clone (the deploy token) or GitLab's push to HyperProx (the webhook secret). */
@@ -465,17 +512,20 @@ export class StaticGit {
     } catch (e) { await undo(); throw e }
     if (!first.ok) { await undo(); throw new GitSiteRefusal(502, 'first_pull_failed', first.error ?? 'The first pull failed.') }
     site.git = { repoPath: path, projectId, sshUrl, branch, dir, webRoot, keyId: null, tokenId, hookId: null, mode: 'polling', modeReason: 'Not checked yet.',
-      lastCommit: first.commit, lastDeployedAt: first.at, lastError: null, releases: first.releases }
-    site.git.plainHttp = await this.plainHttp(site.git.sshUrl)
+      lastCommit: first.commit, lastDeployedAt: first.at, lastError: null, lastGoodAt: first.at, releases: first.releases }
+    site.git.plainHttp = await this.plainHttp(site.git.sshUrl, false)
     await this.d.save(site)
     await this.d.audit('site.git.connect', `site:${site.id}`, { by: who, project: path, branch, dir: dir || '/', ...(site.git.plainHttp ? { plainHttp: true } : {}) })
     await this.checkMode(site.id)
     return (await this.d.load(site.id))!
   }
 
-  /** Whether a secret travels over plain http, and the https address to offer when GitLab answers on it. Undefined: all https. */
-  private async plainHttp(cloneUrl: string): Promise<GitSite['plainHttp']> {
-    const p = plainHttpOf(cloneUrl, this.d.publicUrl())
+  private async localAddress(base: string | undefined): Promise<boolean> { return !!base && await this.d.isPrivate(base).catch(() => false) }
+
+  /** Whether a secret travels over plain http, and the https address to offer when GitLab answers on it. Undefined: all https.
+   *  Without a webhook nothing is sent to HyperProx, so its own address does not count. */
+  private async plainHttp(cloneUrl: string, hook: boolean): Promise<GitSite['plainHttp']> {
+    const p = plainHttpOf(cloneUrl, hook ? this.d.publicUrl() : undefined)
     if (!p.clone && !p.webhook) return undefined
     let httpsUrl: string | null = null
     if (p.clone && this.d.httpsAnswers) {
@@ -495,8 +545,11 @@ export class StaticGit {
     const c = await this.conn()
     if (verify) await this.verifyLink(site, c)
     const base = this.d.publicUrl()
+    const local = await this.localAddress(base)
     let mode: GitSite['mode'] = 'polling', reason = '', hint: string | undefined
-    if (!base) reason = 'HyperProx has no public address saved, so GitLab has nowhere to send a push.'
+    if (!base) { reason = `${LOCAL_HOOK_NOTE} HyperProx has no public address saved, so GitLab has nowhere to send a push.`; hint = 'Save a public address for HyperProx in Settings, then use Re-check.' }
+    // Known before asking: GitLab refuses a local address unless its admin allowed them. Re-check asks anyway, in case they did.
+    else if (local && !verify && !g.hookId) { reason = LOCAL_HOOK_NOTE; hint = LOCAL_HOOK_HINT }
     else {
       try {
         const v = await this.d.vaultGet(site.id)
@@ -509,14 +562,15 @@ export class StaticGit {
         if (g.hookId) await c.post(`/api/v4/projects/${g.projectId}/hooks/${g.hookId}/test/push_events`, null).catch(() => {})
         if (g.hookId && await this.d.hookArrived(site.id, since)) mode = 'webhook'
         else reason = 'GitLab could not deliver a push to HyperProx\'s public address.'
-      } catch (e) { reason = hookFailure(e); if (hookBlockedLocally(e)) hint = LOCAL_HOOK_HINT }
+      } catch (e) { reason = hookFailure(e, local); if (hookBlockedLocally(e, local)) hint = LOCAL_HOOK_HINT }
     }
     g.mode = mode; g.modeReason = mode === 'webhook' ? 'GitLab tells HyperProx on every push.' : hint ? reason : `${reason} Checking every 5 minutes instead.`
     g.modeHint = hint
-    g.plainHttp = await this.plainHttp(g.sshUrl)
+    g.plainHttp = await this.plainHttp(g.sshUrl, !!g.hookId)
     // Reinstall the container's deploy script first, so a site connected by an older release gets the current timer and service units.
-    const t = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}`).catch(e => ({ code: 1, output: String(e?.message ?? e) }))
+    const t = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy timer ${mode === 'webhook' ? 'off' : 'on'}\n/usr/local/bin/site-deploy status`).catch(e => ({ code: 1, output: String(e?.message ?? e) }))
     const timerFailed = t.code !== 0
+    if (!timerFailed) applyStatus(g, t.output)
     if (timerFailed) g.modeReason += ' (The container timer could not be changed.)'
     await this.d.save(site)
     // Polling is the only thing that publishes a push, so a timer that is not running is an error, not a footnote.
@@ -561,7 +615,7 @@ export class StaticGit {
             g.hookId = Number(h?.id) || null; await this.d.save(site)
             await this.d.audit('site.git.hook.readded', `site:${site.id}`, { project: g.repoPath, was, now: g.hookId })
           } catch (e) {
-            throw new GitSiteRefusal(409, 'webhook_missing', `The webhook HyperProx added to ${g.repoPath} was removed in GitLab, and adding it again failed: ${hookFailure(e)} Pushes are picked up every 5 minutes until it is back.`)
+            throw new GitSiteRefusal(409, 'webhook_missing', `The webhook HyperProx added to ${g.repoPath} was removed in GitLab, and adding it again failed: ${hookBlockedLocally(e, await this.localAddress(base)) ? 'GitLab blocks webhooks to local addresses.' : hookFailure(e)} Pushes are picked up every 5 minutes until it is back.`)
           }
         }
       }
@@ -639,7 +693,7 @@ export class StaticGit {
       throw new GitSiteRefusal(bad.status, bad.code, `${bad.message} The site stays on http.`)
     }
     g.sshUrl = to
-    g.plainHttp = await this.plainHttp(to)
+    g.plainHttp = await this.plainHttp(to, !!g.hookId)
     await this.d.save(site)
     await this.d.audit('site.git.https', `site:${site.id}`, { by: who, ok: true, to: origin })
     return site
@@ -651,8 +705,8 @@ export class StaticGit {
     const r = await this.reading(site, `set -e\n/usr/local/bin/site-deploy ${why === 'poll' ? 'poll' : 'deploy'}`)
     await this.mutate(siteId, g => {
       if (r.ok && !r.unchanged) { g.lastCommit = r.commit; g.lastDeployedAt = r.at; g.releases = r.releases }
-      if (r.ok) g.lastError = null
-      else g.lastError = r.error ?? 'The pull failed.'
+      if (r.ok) { g.lastError = null; g.failCount = undefined; g.lastGoodAt = this.d.now() }
+      else if (!r.busy) { g.lastError = r.error ?? 'The pull failed.'; g.failCount = r.fails }
     })
     await this.d.audit('site.git.deploy', `site:${site.id}`, { by: who, trigger: why, ok: r.ok, commit: r.commit, ...(r.ok ? {} : { error: r.error }) })
     return r
@@ -661,7 +715,7 @@ export class StaticGit {
   async rollback(siteId: string, who: string): Promise<Reading> {
     const site = await this.site(siteId, true)
     const r = await this.reading(site, 'set -e\n/usr/local/bin/site-deploy rollback')
-    if (r.ok) await this.mutate(siteId, g => { g.lastCommit = r.commit; g.lastDeployedAt = r.at; g.lastError = null; g.releases = r.releases })
+    if (r.ok) await this.mutate(siteId, g => { g.lastCommit = r.commit; g.lastDeployedAt = r.at; g.lastError = null; g.failCount = undefined; g.releases = r.releases })
     await this.d.audit('site.git.rollback', `site:${site.id}`, { by: who, ok: r.ok, commit: r.commit, ...(r.ok ? {} : { error: r.error }) })
     return r
   }
@@ -669,15 +723,10 @@ export class StaticGit {
   /** What the container is serving now (timer-driven polls change it without HyperProx being asked). */
   async refresh(siteId: string): Promise<SiteRecord> {
     const site = await this.site(siteId, true)
-    const r = await this.d.run(site, '/usr/local/bin/site-deploy status').catch(() => null)
+    // The script goes in first: a container set up by an older release then keeps its last error only while it is current.
+    const r = await this.d.run(site, `set -e\n${siteDeployInstall()}\n/usr/local/bin/site-deploy status`).catch(() => null)
     if (!r || r.code !== 0) return site
-    const ok = r.output.split('\n').find(l => l.startsWith('HPX_OK '))?.split(' ')
-    const err = r.output.split('\n').find(l => l.startsWith('HPX_LASTERR '))
-    const rd = readOutput(0, r.output)
-    return this.mutate(siteId, g => {
-      if (ok) { g.lastCommit = ok[1]; g.lastDeployedAt = Number(ok[3]) * 1000; g.releases = rd.releases }
-      g.lastError = err ? err.slice('HPX_LASTERR '.length) : null
-    })
+    return this.mutate(siteId, g => applyStatus(g, r.output))
   }
 
   /** GitLab's push webhook. Returns what to answer; the deploy runs after the answer. */

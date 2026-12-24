@@ -711,13 +711,13 @@ export function InstallWizard({ recipe, onClose, onStarted, initialOptions }: {
                   <Field label="Gateway">
                     <input value={gateway} onChange={e => { setTouchedNet(true); setGateway(e.target.value.trim()) }} style={INPUT} inputMode="decimal" />
                   </Field>
-                  <Field label="DNS servers" hint="Optional. Blank uses the node's.">
+                  <Field label="DNS servers" hint="Optional. Blank uses your naming settings, then the node's, or 1.1.1.1 when a container cannot reach those.">
                     <input value={dns} onChange={e => setDns(e.target.value)} placeholder="192.0.2.53" style={INPUT} inputMode="decimal" />
                   </Field>
                 </div>
               )}
               {mode === 'dhcp' && (
-                <Field label="DNS servers" hint="Optional. Blank uses what DHCP or the node gives.">
+                <Field label="DNS servers" hint="Optional. Blank uses your naming settings, then the node's, or 1.1.1.1 when a container cannot reach those.">
                   <input value={dns} onChange={e => setDns(e.target.value)} placeholder="192.0.2.53" style={INPUT} inputMode="decimal" />
                 </Field>
               )}

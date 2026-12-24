@@ -209,7 +209,7 @@ export default function NamingSettingsPage() {
               <Field label="Last address">
                 <input value={form.rangeEnd} onChange={e => set('rangeEnd', e.target.value)} placeholder="192.0.2.254" style={INPUT} inputMode="decimal" spellCheck={false} />
               </Field>
-              <Field label="DNS servers" hint="Up to three, space-separated. Blank uses the node's.">
+              <Field label="DNS servers" hint="Up to three, space-separated. Blank uses the node's, or 1.1.1.1 when a container cannot reach those.">
                 <input value={form.dns} onChange={e => set('dns', e.target.value)} placeholder="192.0.2.53" style={INPUT} inputMode="decimal" spellCheck={false} />
               </Field>
               <div className="grid grid-cols-2 gap-4">

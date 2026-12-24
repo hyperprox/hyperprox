@@ -108,14 +108,14 @@ export default function SitesPage() {
 
   const health = async (s: Site) => {
     setBusy(s.id + 'h'); say(s.id, '')
-    const r = await apiJson<{ data: { checks: Array<{ url: string; ok: boolean; detail: string }> } }>(`/api/sites/${s.id}/health`)
+    const r = await apiJson<{ data: { checks: Array<{ url: string; ok: boolean; detail: string; skipped?: boolean }> } }>(`/api/sites/${s.id}/health`)
     setBusy('')
     if (!r.ok) { say(s.id, r.error ?? 'Could not check.'); return }
     const checks = r.body!.data.checks
     const bad = checks.filter(c => !c.ok).length
     const when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     const verdict = checks.length === 0 ? 'nothing to check' : bad === 0 ? 'all good' : `${bad} of ${checks.length} failing`
-    say(s.id, [`Checked ${when}: ${verdict}`, ...checks.map(c => `${c.ok ? '✓' : '✕'} ${c.url} ${c.detail}`)].join('\n'))
+    say(s.id, [`Checked ${when}: ${verdict}`, ...checks.map(c => `${c.skipped ? '–' : c.ok ? '✓' : '✕'} ${c.url} ${c.detail}`)].join('\n'))
   }
   // A hand-set name stays whatever the container's hostname becomes. Asked for, then confirmed, then audited by the server.
   const rename = async (s: Site) => {

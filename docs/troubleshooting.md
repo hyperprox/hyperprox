@@ -7,6 +7,7 @@
 | HyperProx will not start | The API waits for the vault. Check `docker logs hyperprox-vault` and `journalctl -u hyperprox-api -n 50`. |
 | The setup page says a key is required | Use the link with `#k=` (an older `?k=` link also works). Until the owner account exists, `hyperprox setup-link` on the HyperProx machine prints the whole link again. Once the owner has signed in there is no key and no setup page: sign in at `/login`. |
 | Creating the owner says "This install has no setup key" | Add one on the HyperProx machine: `echo "SETUP_SECRET=$(openssl rand -hex 32)" >> /opt/hyperprox/.env`, then enter that value as the setup key on `/login`. |
+| A WordPress admin page hangs, or a container cannot install updates | Its DNS server may be one it cannot reach. **Infrastructure** lists such containers with a **Fix DNS** button; a website's **Health** button tests it too. |
 | HA shows `n/a` | The Proxmox token needs `Sys.Audit` on `/` to read HA status. |
 | A node shows `no meter` | Open **Settings → Setup checklist**: it shows, per node, whether health and power monitoring are on and why not. Some CPUs and all VMs have no power counters. |
 | Monitoring has no node data | **Settings → Setup checklist → Check now** updates Prometheus's list of nodes. Check there that health monitoring is done on each node. |

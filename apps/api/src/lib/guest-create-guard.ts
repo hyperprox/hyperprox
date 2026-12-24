@@ -6,6 +6,7 @@
 //  names a host folder, so a field is checked for its shape here before it is sent. Pure functions: the route calls
 //  guestCreateProblem and sends nothing when it returns text.
 // =============================================================================
+import { chosenDnsProblem } from './guest-dns'
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 const NODE = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$/
@@ -34,6 +35,8 @@ export function guestCreateProblem(kind: 'lxc' | 'vm', node: unknown, params: un
     if (!isInt(Number(p.rootfs_size), 1, 1_048_576)) return 'The disk size must be a whole number of GB.'
     if (p.swap !== undefined && !isInt(Number(p.swap), 0, 1_048_576)) return 'swap must be a whole number.'
     if (p.features !== undefined && p.features !== '' && (typeof p.features !== 'string' || !FEATURES.test(p.features))) return 'The features line is not valid.'
+    const dns = p.nameserver === undefined || typeof p.nameserver === 'string' ? chosenDnsProblem(p.nameserver) : 'The DNS servers are not valid.'
+    if (dns) return dns
     if (p.ssh_public_keys !== undefined && p.ssh_public_keys !== '' && (typeof p.ssh_public_keys !== 'string' || !KEYS.test(p.ssh_public_keys))) return 'The public keys are not valid.'
     if (p.password !== undefined && typeof p.password !== 'string') return 'The password is not valid.'
   } else {

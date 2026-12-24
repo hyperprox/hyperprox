@@ -64,6 +64,7 @@ function world(o: { gitlabUrl?: string; publicUrl?: string; httpsAnswers?: boole
     now: () => 1_765_000_000_000,
     audit: async (action, _r, details) => { audits.push({ action, details }) },
     hookArrived: async () => box.hookArrives,
+    isPrivate: async () => false,
     spawn: () => {},
     httpsAnswers: async () => o.httpsAnswers ?? false,
   }

@@ -75,6 +75,16 @@ top of the Catalogue page. It is tested before it is stored, kept in the vault, 
 the Terminal's shared guest login. An SSH key is better than a password. If an install fails, the
 wizard offers to remove only the container it made. See [docs/catalogue-wizard.md](../catalogue-wizard.md).
 
+## Sites served from GitLab
+
+The card shows the commit that is live, when the last good check was, and how changes arrive. With a webhook,
+GitLab tells HyperProx about each push. Without one, the site's container checks every 5 minutes. That is the
+normal state when HyperProx's address is on your own network, because GitLab refuses webhooks to local
+addresses unless its admin allows them (Admin > Settings > Network > Outbound requests; then use Re-check).
+
+A check that fails while GitLab restarts is a quiet line; after three in a row it is an error. Any other
+failure is an error at once. Either goes away at the next good check, and the old site is served meanwhile.
+
 ## New website
 
 **New website** (a tab of Websites) is the Catalogue's install wizard with a public name: pick the kind, then a domain
@@ -92,8 +102,9 @@ points where the run set it). The certificate is left on the proxy.
 Each site then has **Open site**, **Open WordPress admin** (a sign-in link that works once, for 60 seconds,
 POSTed so no access log keeps it; admin only, a confirmation, audited), **Open Ghost admin** (its
 `/ghost/` page; sign in with the owner email and the password from the vault), **Reveal password** (through
-the vault), **Pull now** for a static site, **Health** for the container and the public address, and
-**Metrics**. Each card also shows today's visitors and a sparkline of the last 24 hours. A Ghost site's card
+the vault), **Pull now** for a static site, **Health** for the container, the public address
+and name lookups from inside the container (a site that cannot look names up hangs on every page that calls
+another site), and **Metrics**. Each card also shows today's visitors and a sparkline of the last 24 hours. A Ghost site's card
 also shows its Ghost version, published posts and members, read with the Admin API key from the vault (the
 key never reaches the browser; kept for five minutes, **Refresh** reads again).
 

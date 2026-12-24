@@ -85,6 +85,7 @@ import { getCluster } from '../lib/clusters/registry'
 import { productionHAControl } from './ha-control'
 import { listSites, getSite, siteHealth, realPublishDeps } from '../lib/sites'
 import { realRun } from './sites'
+import { siteLookup } from '../lib/guest-dns'
 import { findRecipe } from '../lib/catalogue'
 import { wizardView, placementFor, previewInstall, proposeFor, readLiveAddresses, notePartial } from '../lib/catalogue-installer'
 import { runPluginDetail } from '../lib/plugin-host'
@@ -425,10 +426,11 @@ function productionClusterSources(c: ClusterRef, facts: TemplateFacts | null, pr
       health: async id => {
         const s = await getSite(id)
         if (!s) return { container: null, public: null }
-        const checks = await siteHealth(s, probe)
+        const checks = await siteHealth(s, probe, x => siteLookup(x, realRun))
         const pub = s.url ? checks.find(x => x.url.startsWith(s.url!)) : undefined
         const ct = s.localUrl ? checks.find(x => x.url.startsWith(s.localUrl!)) : undefined
-        return { container: ct ? ct.ok : null, public: pub ? { ok: pub.ok, detail: pub.detail } : null }
+        const names = checks.find(x => !x.skipped && !x.ok && x !== pub && x !== ct)
+        return { ...(names ? { names: `${names.url} ${names.detail}` } : {}), container: ct ? ct.ok : null, public: pub ? { ok: pub.ok, detail: pub.detail } : null }
       },
       certs: async () => (isUnlocked() ? certs() : null),
     }),

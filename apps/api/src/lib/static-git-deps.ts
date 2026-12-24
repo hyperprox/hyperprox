@@ -3,7 +3,7 @@ import { getProviderCredentials, setCredentials, deleteProviderCredentials } fro
 import { auditCredentialUse } from './audit'
 import { getSite, recordSite } from './sites'
 import { savedPublicUrl } from './notify/public-url'
-import { effectivePublicUrl } from './notify/service'
+import { effectivePublicUrl, resolvesPrivate } from './notify/service'
 import { realConnection } from './gitlab/client'
 import { realRun } from '../routes/sites'
 import type { StaticGitDeps } from './static-git'
@@ -21,6 +21,7 @@ export function realStaticGitDeps(): StaticGitDeps {
     load: getSite,
     // The saved Settings address, else the install's HYPERPROX_PUBLIC_URL (the same rule notifications use).
     publicUrl: () => effectivePublicUrl(process.env, savedPublicUrl()),
+    isPrivate: resolvesPrivate,
     now: Date.now,
     audit: auditCredentialUse,
     // GitLab's test delivery is quick; a hook that has not arrived in a few seconds is treated as unreachable.

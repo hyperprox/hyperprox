@@ -491,7 +491,7 @@ export function NewSiteWizard({ recipes, onClose, onDone, previewId }: { recipes
                     </div>
                   </Field>
                   {mode === 'static' && <Field label="Gateway"><input className={field} value={gateway} onChange={e => { setTouchedNet(true); setGateway(e.target.value.trim()) }} /></Field>}
-                  {mode === 'static' && <Field label="DNS servers" hint="Optional. Blank uses the node's."><input className={field} value={dns} onChange={e => setDns(e.target.value)} placeholder="192.0.2.53" /></Field>}
+                  {mode === 'static' && <Field label="DNS servers" hint="Optional. Blank uses your naming settings, then the node's, or 1.1.1.1 when a container cannot reach those."><input className={field} value={dns} onChange={e => setDns(e.target.value)} placeholder="192.0.2.53" /></Field>}
                   <Field label="VLAN tag" hint="Optional; blank for none.">
                     <input className={field} type="number" min={1} max={4094} value={vlan} onChange={e => setVlan(e.target.value === '' ? '' : Number(e.target.value))} />
                   </Field>

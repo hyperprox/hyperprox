@@ -30,10 +30,10 @@ import type { LinkRecord } from './transcode/setup'
 import { sharedPlexSignin } from './plex-signin-shared'
 import { pickMediaServer, serversFromSettings } from './arr/media-server'
 import { managedSecret, type ManagedProxyRegistration } from './proxy/managed-recipes'
-import { execOnNode } from './node-exec'
+import { execOnNode, type ExecResult } from './node-exec'
 import { terminalKeyForNewContainer, keyForCreate, type NewContainerKey } from './terminal-keyfix'
 import type { CreatePVE } from './wizard-executor'
-import type { ExecResult } from './node-exec'
+import { chosenDnsProblem, containerNameserver } from './guest-dns'
 import { setCredential, setCredentials, getProviderCredentials, vaultWritable, deleteProviderCredentials, getCredential } from './credentials'
 import { saveSettings, getSettings } from './plugin-host'
 import { PLUGINS } from '../plugins'
@@ -567,7 +567,7 @@ export async function createFromPlan(
   set('storage', plan.storage); set('rootfs', `${plan.storage}:${plan.diskGb}`)
   set('memory', plan.memoryMb); set('swap', plan.swapMb); set('cores', plan.cores)
   set('net0', planNet0(plan))
-  if (plan.dns) set('nameserver', plan.dns)
+  set('nameserver', await containerNameserver(p => client.fetchStrict(p), plan.node, plan.dns))
   // Proxmox Backup Server's datastore: a disk of its own on the same storage (left out of vzdump: backups of
   // backups), or a NAS export the node mounts, given to the container after the create, before its first start.
   const pbs = recipe.setup === 'pbs' ? plan.options ?? {} : null
@@ -1885,7 +1885,7 @@ export function checkPlan(
   if (naming && input.ip !== 'dhcp' && !policy.errors.length && !policy.override) checks.push(`${bareIp(String(input.ip))} is inside your range ${naming.rangeStart}–${naming.rangeEnd}.`)
   if (recipe.options?.length) errors.push(...checkOptions(recipe, input.options, { trustHidden: true }).errors)
   if (input.dns && !DNS_LIST.test(input.dns)) errors.push(`"${input.dns}" is not a list of IPv4 DNS servers.`)
-  else if (input.dns && input.dns.split(/[\s,]+/).some(d => !parseCidr(`${d}/32`))) errors.push(`"${input.dns}" holds an address that is not IPv4.`)
+  else if (chosenDnsProblem(input.dns)) errors.push(chosenDnsProblem(input.dns)!)
 
   return { errors, warnings, checks: checks.filter(Boolean), unknowns, ...(policy.override ? { override: policy.override } : {}) }
 }

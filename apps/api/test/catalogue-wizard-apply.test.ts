@@ -158,12 +158,12 @@ test("clean-up: refuses a container without this install's mark, one under HA, a
   assert.deepEqual(g.deletes, [])
 })
 
-test("create: DHCP plans send ip=dhcp and no gateway; no DNS means no nameserver", async () => {
+test("create: DHCP plans send ip=dhcp and no gateway; no DNS chosen still names a server", async () => {
   assert.equal(planNet0({ bridge: "vmbr1", ip: "dhcp" }), "name=eth0,bridge=vmbr1,ip=dhcp,firewall=1")
   const f = new FakePve()
   await createFromPlan({ ...INPUT({ ip: "dhcp", gateway: undefined, dns: undefined }), template: TMPL, unprivileged: true },
     findRecipe("gitea")!, "job-1", f.client)
-  assert.equal(f.creates[0].body.get("nameserver"), null)
+  assert.equal(f.creates[0].body.get("nameserver"), "1.1.1.1")
   assert.equal(f.creates[0].body.get("unprivileged"), "1")
 })
 

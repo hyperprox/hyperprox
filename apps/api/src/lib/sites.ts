@@ -26,6 +26,7 @@ import type { HostSpec } from './proxy/types'
 import { wizardStore } from './catalogue-store'
 import { findRecipe, healthProblem, answerProblem, WP_LOGIN_MU_PLUGIN, type CatalogueRecipe } from './catalogue'
 import { ownHeaders } from './own-user-agent'
+import type { HealthCheck } from './guest-dns'
 import { npmCertificateUsers } from './npm-cert-users'
 export { WP_LOGIN_MU_PLUGIN } from './catalogue'
 
@@ -444,6 +445,8 @@ export interface GitSite {
   /** Set when polling is the expected state (GitLab blocks webhooks to local addresses): how to get instant updates, shown folded. */
   modeHint?: string
   lastCommit?: string; lastDeployedAt?: number; lastHookAt?: number; lastError?: string | null
+  /** lastGoodAt: when the repository was last read and nothing was wrong. failCount: failed checks in a row while lastError stands. */
+  lastGoodAt?: number; failCount?: number
   releases: Array<{ id: string; commit: string }>
   /** Set when a secret travels over plain http: the clone (the deploy token) or GitLab's push to HyperProx (the webhook
    *  secret). httpsUrl: GitLab's https address, when it answered there with a valid certificate. */
@@ -586,13 +589,15 @@ export function makeAdminLogin(site: SiteRecord, now = Date.now()): { token: str
 }
 
 /** A health read of a site: the container and, when published, the public address. */
-export async function siteHealth(site: SiteRecord, probe: (url: string) => Promise<{ status: number; body: string } | null>): Promise<Array<{ url: string; ok: boolean; detail: string }>> {
+export async function siteHealth(
+  site: SiteRecord, probe: (url: string) => Promise<{ status: number; body: string } | null>, looksUp: (site: SiteRecord) => Promise<HealthCheck>,
+): Promise<HealthCheck[]> {
   const recipe = findRecipe(site.recipeId)
   if (!recipe) return []
   const urls = [site.localUrl, site.url].filter((u): u is string => Boolean(u))
-  return Promise.all(urls.map(async u => {
+  return Promise.all([...urls.map(async u => {
     const r = await probe(u + recipe.healthPath)
     const p = answerProblem(recipe, r ? r.status : null, r?.body)
     return { url: u + recipe.healthPath, ok: !p, detail: p ?? `answered ${r!.status}` }
-  }))
+  }), looksUp(site)])
 }

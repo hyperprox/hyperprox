@@ -19,6 +19,7 @@ import { availableCt, downloadCt, downloadUrl, formBody as form, guestRows, Temp
 import { NOT_FOR_TEMPLATES } from './storage-pick'
 import { checkProblem, checkScript, confWritten, inithooksConf, isTurnkeyTemplate, parseCheck, redactedConf, validDomain, validEmail, writeConfScript, type Check } from './turnkey-install'
 import { PUBLISH_STEPS, planPublish, runPublish, cleanupPublish, type PublishDeps, type PublishLedger } from '../sites'
+import { chosenDnsProblem, containerNameserver } from '../guest-dns'
 
 const enc = encodeURIComponent
 const NAME = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
@@ -141,6 +142,7 @@ export async function plan(d: TplDeps, rawInput: unknown, owner: string, now = D
   if (i.kind === 'ct' && !int(i.diskGb, 1, 65_536)) errors.push('A container needs a disk size in GB.')
   if (i.vlan !== undefined && !int(i.vlan, 1, 4094)) errors.push('The VLAN tag must be 1 to 4094.')
   if (i.dns && !DNS.test(i.dns)) errors.push('DNS servers are IPv4 addresses separated by commas or spaces.')
+  else { const bad = chosenDnsProblem(i.dns); if (bad) errors.push(bad) }
   if (!/^[A-Za-z][A-Za-z0-9_.-]{0,14}$/.test(i.bridge)) errors.push('Pick a network bridge.')
   if (i.publicKey && !isPublicKey(i.publicKey)) errors.push('That is not an SSH public key line (ssh-ed25519 AAAA… or ssh-rsa AAAA…).')
   if (i.ciUser && !CI_USER.test(i.ciUser)) errors.push('The user name must be lower-case letters, digits, dash or underscore.')
@@ -336,7 +338,7 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
       await step('create', async () => {
         const body: Record<string, string | number | boolean | undefined> = {
           vmid: i.vmid, hostname: i.name, ostemplate: i.source, storage: i.storage, rootfs: `${i.storage}:${i.diskGb}`, memory: i.memoryMb, cores: i.cores, swap: Math.min(i.memoryMb, 512),
-          net0: ctNet0(i), unprivileged: i.unprivileged !== false, start: false, onboot: i.onboot === true, features: 'nesting=1', nameserver: i.dns?.replace(/[ ,]+/g, ' ').trim(),
+          net0: ctNet0(i), unprivileged: i.unprivileged !== false, start: false, onboot: i.onboot === true, features: 'nesting=1', nameserver: await containerNameserver(p => d.pve.fetchStrict(p), i.node, i.dns),
           password: secrets.root_password, 'ssh-public-keys': secrets.ssh_public_key, description: `Created by HyperProx Templates (${job.jobId})`,
           tags: /turnkey/i.test(i.source) ? 'turnkey' : undefined,
         }
@@ -370,7 +372,7 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
         const ci = Object.values(cfg).some(v => typeof v === 'string' && /cloudinit/.test(v))
         const set: Record<string, string | number | undefined> = { cores: i.cores, memory: i.memoryMb, net0: rewriteVmNet(cfg.net0, i) }
         if (ci) {
-          set.ipconfig0 = ipConfig0(i); set.nameserver = i.dns?.replace(/[ ,]+/g, ' ').trim()
+          set.ipconfig0 = ipConfig0(i); set.nameserver = await containerNameserver(p => d.pve.fetchStrict(p), i.node, i.dns)
           if (i.access !== 'none') set.ciuser = secrets.user
           if (secrets.root_password) set.cipassword = secrets.root_password
           if (secrets.ssh_public_key) set.sshkeys = enc(secrets.ssh_public_key + '\n')
