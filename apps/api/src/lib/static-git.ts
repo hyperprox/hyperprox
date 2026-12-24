@@ -214,14 +214,17 @@ case "$cmd" in
     cat "$META/$prev" > "$STATE/commit" 2>/dev/null; date +%s > "$STATE/deployed-at"; rm -f "$STATE/last-error" "$STATE/fails"
     report ;;
   check)
-    # Can the site's own credentials still read the branch? Used by re-check. Reading it ends an earlier failed pull; a failed
-    # build or copy is not disproved by it, so that stays.
+    # Can the site's own credentials still read the branch? Used by re-check. An earlier failed pull is over only
+    # when the branch is at the commit being served: with a webhook nothing else fetches a commit that pull missed.
     export GIT_TERMINAL_PROMPT=0
     export GIT_ASKPASS=/etc/hyperprox/git-askpass GIT_DEPLOY_USER
     [ -f /etc/hyperprox/deploy_key ] && export GIT_SSH_COMMAND="ssh -i /etc/hyperprox/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/etc/hyperprox/known_hosts -o BatchMode=yes -o ConnectTimeout=15"
     out=$(timeout 40 git ls-remote --heads "$GIT_URL" "refs/heads/$GIT_BRANCH" 2>&1); rc=$?
     if [ "$rc" -ne 0 ]; then echo "HPX_CHECK_FAIL $(printf '%s' "$out" | tail -4 | tr '\n' ' ' | cut -c1-300)"; exit 0; fi
-    if [ -n "$out" ]; then case "$(cat "$STATE/last-error" 2>/dev/null)" in ''|"The pull failed"*) good ;; esac; echo HPX_CHECK_OK; else echo HPX_CHECK_NOBRANCH; fi
+    if [ -n "$out" ]; then
+      if [ "$(printf '%s' "$out" | grep -oE '^[0-9a-f]{40,64}' | head -1)" = "$(cat "$STATE/commit" 2>/dev/null)" ]; then case "$(cat "$STATE/last-error" 2>/dev/null)" in ''|"The pull failed"*) good ;; esac; fi
+      echo HPX_CHECK_OK
+    else echo HPX_CHECK_NOBRANCH; fi
     exit 0 ;;
   url)
     # Point the site at another clone address (http to https), keeping every other setting.

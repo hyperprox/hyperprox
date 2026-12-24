@@ -78,6 +78,7 @@ test('containers with a DNS server they cannot use: each named with its reason a
   const g = { vmid: 101, name: 'garden', node: 'node-a' }
   const list = (findings: object[], msg: { text: string; ok: boolean } | null = null) => renderToStaticMarkup(<DnsFindings report={{ findings: findings as any, unchecked: [{ ...g, name: 'shed' }] }} busy={0} msg={msg} onFix={() => {}} />)
   const html = list([{ ...g, why: 'Its DNS server 100.100.100.100 is Tailscale’s own DNS.' }])
-  assert.match(html, /1 container has a DNS server it cannot use/); assert.match(html, /garden/); assert.match(html, />Fix DNS<\/button>/); assert.match(html, /Could not look inside: shed/)
-  assert.equal(list([]), ''); assert.match(list([], { text: 'Fixed.', ok: true }), /Fixed\./)
+  assert.match(html, /1 container has a DNS server it cannot use/); assert.match(html, /garden/); assert.match(html, />Fix DNS<\/button>/); assert.match(html, /could not look inside: shed/)
+  const only = list([]); assert.match(only, /could not look inside: shed/); assert.doesNotMatch(only, /--warn|Fix DNS/)
+  assert.equal(renderToStaticMarkup(<DnsFindings report={{ findings: [], unchecked: [] }} busy={0} msg={null} onFix={() => {}} />), ''); assert.match(list([], { text: 'Fixed.', ok: true }), /Fixed\./)
 })

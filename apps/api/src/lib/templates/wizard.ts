@@ -19,7 +19,7 @@ import { availableCt, downloadCt, downloadUrl, formBody as form, guestRows, Temp
 import { NOT_FOR_TEMPLATES } from './storage-pick'
 import { checkProblem, checkScript, confWritten, inithooksConf, isTurnkeyTemplate, parseCheck, redactedConf, validDomain, validEmail, writeConfScript, type Check } from './turnkey-install'
 import { PUBLISH_STEPS, planPublish, runPublish, cleanupPublish, type PublishDeps, type PublishLedger } from '../sites'
-import { chosenDnsProblem, containerNameserver } from '../guest-dns'
+import { chosenDnsProblem, cloneNameserver, containerNameserver } from '../guest-dns'
 
 const enc = encodeURIComponent
 const NAME = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
@@ -372,7 +372,7 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
         const ci = Object.values(cfg).some(v => typeof v === 'string' && /cloudinit/.test(v))
         const set: Record<string, string | number | undefined> = { cores: i.cores, memory: i.memoryMb, net0: rewriteVmNet(cfg.net0, i) }
         if (ci) {
-          set.ipconfig0 = ipConfig0(i); set.nameserver = await containerNameserver(p => d.pve.fetchStrict(p), i.node, i.dns)
+          set.ipconfig0 = ipConfig0(i); set.nameserver = await cloneNameserver(p => d.pve.fetchStrict(p), i.node, { chosen: i.dns, template: cfg.nameserver, dhcp: i.ip === 'dhcp' })
           if (i.access !== 'none') set.ciuser = secrets.user
           if (secrets.root_password) set.cipassword = secrets.root_password
           if (secrets.ssh_public_key) set.sshkeys = enc(secrets.ssh_public_key + '\n')

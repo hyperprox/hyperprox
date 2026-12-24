@@ -18,7 +18,7 @@ import { auditCredentialUse } from '../lib/audit'
 import { sendFailure } from '../lib/failure'
 import { answerData } from '../lib/http/answer'
 import { ProxmoxUnreachableError, proxmoxUnanswered } from '../lib/proxmox-client'
-import { containerNameserver } from '../lib/guest-dns'
+import { containerNameserver, ipv6Only } from '../lib/guest-dns'
 
 // Not cached here: the token arrives from the vault after start-up and can change (lib/pve-env.ts).
 const getClient = pveFromEnv
@@ -146,7 +146,7 @@ export const proxmoxRoutes: FastifyPluginAsync = async (fastify) => {
     }
     return wrap(r, async () => {
       const pve = getClient()
-      return pve.createLXC(b.node, { ...b.params, nameserver: await containerNameserver(p => pve.fetchStrict(p), b.node, b.params.nameserver) })
+      return pve.createLXC(b.node, { ...b.params, nameserver: await containerNameserver(p => pve.fetchStrict(p), b.node, b.params.nameserver, { v6: ipv6Only(b.params) }) })
     })
   })
 

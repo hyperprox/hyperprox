@@ -28,7 +28,7 @@ export function GuestDnsNotice() {
 
 export function DnsFindings({ report, busy, msg, onFix }: { report: Report | null; busy: number; msg: { text: string; ok: boolean } | null; onFix: (g: Guest) => void }) {
   const findings = report?.findings ?? [], unchecked = report?.unchecked ?? []
-  if (!findings.length && !msg) return null
+  if (!findings.length && !unchecked.length && !msg) return null
   return (
     <section aria-label="Containers that cannot look names up" className={styles.callout} style={{ display: 'flex', flexDirection: 'column', gap: 8, borderColor: findings.length ? 'var(--warn)' : undefined }}>
       {findings.length > 0 && <>
@@ -40,8 +40,8 @@ export function DnsFindings({ report, busy, msg, onFix }: { report: Report | nul
             <button type="button" className={styles.btn} disabled={!!busy} onClick={() => onFix(g)}>{busy === g.vmid ? 'Fixing…' : 'Fix DNS'}</button>
           </div>
         ))}
-        {unchecked.length > 0 && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Could not look inside: {unchecked.map(g => g.name).join(', ')}.</span>}
       </>}
+      {unchecked.length > 0 && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>DNS not checked, because HyperProx could not look inside: {unchecked.slice(0, 5).map(g => g.name).join(', ')}{unchecked.length > 5 ? ` and ${unchecked.length - 5} more` : ''}.</span>}
       {msg && <span role={msg.ok ? 'status' : 'alert'} style={{ fontSize: 13, color: msg.ok ? 'var(--good)' : 'var(--crit-soft)' }}>{msg.text}</span>}
     </section>
   )

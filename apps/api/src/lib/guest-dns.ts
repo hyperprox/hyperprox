@@ -12,12 +12,15 @@ import { readSavedNaming } from './naming'
 import { isRemoteContext } from './clusters/context'
 
 export const FALLBACK_DNS = '1.1.1.1'
+const FALLBACK_DNS_V6 = '2606:4700:4700::1111'
+
+export const isLoopback = (address: string) => /^127\./.test(address) || address === '::1'
 
 /** Why a container cannot use this DNS server, in words that follow its address; null when it can. */
 export function dnsProblem(address: string): string | null {
   const a = address.trim().toLowerCase()
   if (!isIP(a)) return 'is not an address'
-  if (/^127\./.test(a) || a === '::1') return 'is a loopback address, which inside a container means the container itself'
+  if (isLoopback(a)) return 'is a loopback address, which inside a container means the container itself'
   if (a === '100.100.100.100' || a.startsWith('fd7a:115c:a1e0:')) return 'is Tailscale\'s own DNS, which only a machine running Tailscale can reach'
   const cgnat = /^100\.(\d+)\./.exec(a)
   if (cgnat && Number(cgnat[1]) >= 64 && Number(cgnat[1]) <= 127) return 'is in Tailscale\'s range (100.64.0.0/10), which only a machine running Tailscale can reach'
@@ -36,18 +39,25 @@ export async function nodeDns(get: (path: string) => Promise<unknown>, node: str
   return [r?.dns1, r?.dns2, r?.dns3].filter((x): x is string => typeof x === 'string' && x !== '')
 }
 
+/** Whether a guest's network lines give it IPv6 and no IPv4 at all, so an IPv4 server is one it cannot reach. */
+export function ipv6Only(conf: Record<string, unknown>): boolean {
+  const nets = Object.entries(conf).filter(([k, v]) => /^net\d+$/.test(k) && typeof v === 'string').map(([, v]) => String(v))
+  const has = (key: string) => nets.some(n => { const v = new RegExp(`(?:^|,)${key}=([^,]+)`).exec(n)?.[1]; return !!v && v !== 'manual' })
+  return !has('ip') && has('ip6')
+}
+
 /**
  * The `nameserver` value for a container about to be created on `node`: always at least one server, never one it cannot
  * reach. Throws when the person's own choice is such a server, rather than quietly using another. The saved settings
- * describe the home network, so another cluster's containers go by their node.
+ * describe the home network, so another cluster's containers go by their node. `v6`: the container has IPv6 only.
  */
 export async function containerNameserver(
   get: (path: string) => Promise<unknown>, node: string, chosen?: unknown,
-  saved: () => Promise<{ dns: string[] } | null> = readSavedNaming,
+  { saved = readSavedNaming, v6 = false }: { saved?: () => Promise<{ dns: string[] } | null>; v6?: boolean } = {},
 ): Promise<string> {
   const bad = chosenDnsProblem(chosen)
   if (bad) throw new Error(`${bad} Nothing was created.`)
-  const usable = (l: string[] | undefined) => (l ?? []).filter(a => !dnsProblem(a))
+  const usable = (l: string[] | undefined) => (l ?? []).filter(a => !dnsProblem(a) && (!v6 || isIP(a) === 6))
   const picks = [
     async () => dnsList(chosen),
     async () => isRemoteContext() ? [] : usable((await saved())?.dns),
@@ -57,7 +67,20 @@ export async function containerNameserver(
     const l = await pick().catch(() => [])
     if (l.length) return l.slice(0, 3).join(' ')
   }
-  return FALLBACK_DNS
+  return v6 ? FALLBACK_DNS_V6 : FALLBACK_DNS
+}
+
+/**
+ * The `nameserver` to set on a VM cloned from a cloud-init template; undefined leaves it as it is. The template's own
+ * stands. With none there Proxmox puts the node's servers into cloud-init, on DHCP too, so a DHCP clone is left alone
+ * only while the node's can be used.
+ */
+export async function cloneNameserver(get: (path: string) => Promise<unknown>, node: string, o: { chosen?: string; template?: unknown; dhcp: boolean }): Promise<string | undefined> {
+  if (!dnsList(o.chosen).length) {
+    if (dnsList(o.template).length) return undefined
+    if (o.dhcp && !(await nodeDns(get, node).catch(() => [])).some(a => dnsProblem(a))) return undefined
+  }
+  return containerNameserver(get, node, o.chosen)
 }
 
 // ── can a site look names up? ────────────────────────────────────────────────

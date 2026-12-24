@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Fastify from 'fastify'
-import { LOOKUP_SCRIPT, chosenDnsProblem, containerNameserver, dnsProblem, siteLookup } from '../src/lib/guest-dns'
+import { LOOKUP_SCRIPT, chosenDnsProblem, cloneNameserver, containerNameserver, dnsProblem, siteLookup } from '../src/lib/guest-dns'
 import { checkGuestDns, fixGuestDns, parseLook, resolverProblem, type GuestDnsDeps } from '../src/lib/guest-dns-check'
 import { buildGuestDnsRoutes } from '../src/routes/guest-dns'
 import { MemoryWizardStore, setWizardStore } from '../src/lib/catalogue-store'
@@ -43,12 +43,12 @@ test('which addresses a container cannot use: loopback, Tailscale\'s own, and Ta
 
 test('the order: chosen, then the naming settings, then the node\'s, then 1.1.1.1; never one that cannot be reached', async () => {
   const saved = async () => ({ dns: [TAILSCALE, '192.0.2.7'] })
-  assert.equal(await containerNameserver(nodeWith('192.0.2.53'), 'node-a', '198.51.100.1, 198.51.100.2', saved), '198.51.100.1 198.51.100.2')
-  assert.equal(await containerNameserver(nodeWith('192.0.2.53'), 'node-a', undefined, saved), '192.0.2.7')
-  assert.equal(await containerNameserver(nodeWith('127.0.0.53', '192.0.2.53'), 'node-a', '', none), '192.0.2.53')
-  assert.equal(await containerNameserver(nodeWith(TAILSCALE), 'node-a', undefined, none), '1.1.1.1')
-  assert.equal(await containerNameserver(async () => { throw new Error('offline') }, 'node-a', undefined, async () => { throw new Error('unreadable') }), '1.1.1.1')
-  await assert.rejects(containerNameserver(nodeWith('192.0.2.53'), 'node-a', TAILSCALE, none), /Tailscale.*Nothing was created/)
+  assert.equal(await containerNameserver(nodeWith('192.0.2.53'), 'node-a', '198.51.100.1, 198.51.100.2', { saved }), '198.51.100.1 198.51.100.2')
+  assert.equal(await containerNameserver(nodeWith('192.0.2.53'), 'node-a', undefined, { saved }), '192.0.2.7')
+  assert.equal(await containerNameserver(nodeWith('127.0.0.53', '192.0.2.53'), 'node-a', '', { saved: none }), '192.0.2.53')
+  assert.equal(await containerNameserver(nodeWith(TAILSCALE), 'node-a', undefined, { saved: none }), '1.1.1.1')
+  assert.equal(await containerNameserver(async () => { throw new Error('offline') }, 'node-a', undefined, { saved: async () => { throw new Error('unreadable') } }), '1.1.1.1')
+  await assert.rejects(containerNameserver(nodeWith('192.0.2.53'), 'node-a', TAILSCALE, { saved: none }), /Tailscale.*Nothing was created/)
 })
 
 // ── every path that creates a container, on a Tailscale node ─────────────────
@@ -115,10 +115,10 @@ test('the Create container form: the default, the person\'s own choice, and a re
   try {
     const create = (o: object) => app.inject({ method: 'POST', url: '/api/proxmox/lxc', payload: { node: 'node-a', params: { vmid: 200, hostname: 'x', ostemplate: TPL, storage: 'pool', rootfs_size: 8, memory: 512, cores: 1, net0: 'name=eth0,bridge=vmbr0,ip=10.0.0.9/24,gw=10.0.0.1', ...o } } })
     const made = await create({}); assert.equal(made.statusCode, 200, made.body)
-    await create({ nameserver: '192.0.2.53' })
+    await create({ nameserver: '192.0.2.53' }); await create({ net0: 'name=eth0,bridge=vmbr0,ip6=auto' })
     const no = await create({ nameserver: '127.0.0.53' })
     assert.equal(no.statusCode, 400); assert.match(no.json().error, /loopback/)
-    assert.deepEqual(sent(w), ['1.1.1.1', '192.0.2.53'])
+    assert.deepEqual(sent(w), ['1.1.1.1', '192.0.2.53', '2606:4700:4700::1111'])
   } finally { ProxmoxClient.prototype.fetchStrict = real; await app.close() }
   assert.match(guestCreateProblem('lxc', 'node-a', { nameserver: 5 })!, /./)
 })
@@ -126,7 +126,7 @@ test('the Create container form: the default, the person\'s own choice, and a re
 test('a restore as a new container: kept when the backup names a server it can use, set when it names none or one it cannot', async () => {
   const src = { storage: 'pbs-a', type: 'ct' as const, id: 101, time: 1_800_000_000 }
   const { volidOf } = await import('../src/lib/pbs/guest-backups/restore')
-  for (const [had, want] of [[undefined, '1.1.1.1'], [TAILSCALE, '1.1.1.1'], ['192.0.2.53', null]] as const) {
+  for (const [had, want] of [[undefined, '1.1.1.1'], [TAILSCALE, '1.1.1.1'], ['192.0.2.53', null], ['127.0.0.1', null]] as const) {
     const w = pveOnTailscale({ ...(had ? { nameserver: had } : {}) })
     const strict = w.pve.fetchStrict
     w.pve.fetchStrict = async (p: string, m = 'GET', b?: string) => m === 'GET' && p.includes('/content') ? [{ volid: volidOf('pbs-a', 'ct', 101, src.time), content: 'backup' }] : strict(p, m, b)
@@ -184,26 +184,27 @@ test('the check: only containers that cannot use their server are named; Tailsca
     102: { box: { resolv: NS(TAILSCALE), tailscale: true } },
     103: { box: { resolv: NS('127.0.0.53'), resolver: true } },
     104: { box: { resolv: NS('127.0.0.53') } },
-    105: { nameserver: '192.0.2.53' },
+    105: { nameserver: '192.0.2.53', box: { resolv: NS('127.0.0.53'), link: true } },
     106: { box: { resolv: NS('192.0.2.53') } },
     107: {},
     108: { status: 'stopped' },
     109: { box: { resolv: '' } },
   })
   const r = await checkGuestDns(c.d)
-  assert.deepEqual(r.findings.map(f => f.vmid), [101, 104, 109])
-  assert.match(r.findings[0].why, /100\.100\.100\.100 is Tailscale's own DNS/); assert.match(r.findings[1].why, /loopback/); assert.match(r.findings[2].why, /no DNS server/)
+  assert.deepEqual(r.findings.map(f => f.vmid), [101, 104, 105, 109])
+  assert.match(r.findings[0].why, /100\.100\.100\.100 is Tailscale's own DNS/); assert.match(r.findings[1].why, /loopback/); assert.match(r.findings[3].why, /no DNS server/)
+  assert.match(r.findings[2].why, /already set to 192\.0\.2\.53, which the container uses once it restarts/, 'a good server in Proxmox is not yet one in the container')
   assert.deepEqual(r.unchecked.map(g => g.vmid), [107], 'not looked at is said, never taken as fine')
-  assert.ok(!c.looked.includes(105) && !c.looked.includes(108), 'a container with a good server set, or stopped, is not entered')
+  assert.ok(!c.looked.includes(108), 'a stopped container is not entered')
   assert.equal(resolverProblem(parseLook('HPX_CT 1\nHPX_READ\nHPX_NS 100.64.3.4\n').get(1)!)?.includes('100.64.0.0/10'), true)
 })
 
 test('the fix: set in Proxmox and in the running container, tested, audited; a container that is fine by now is left alone', async () => {
-  const c = cluster({ 101: { box: { resolv: `search tail.ts.net\noptions edns0\n${NS(TAILSCALE)}` } }, 102: { box: { resolv: NS(TAILSCALE), tailscale: true } }, 107: {} })
+  const c = cluster({ 101: { box: { resolv: `search example.lan tail.ts.net\noptions edns0\n${NS(TAILSCALE)}` } }, 102: { box: { resolv: NS(TAILSCALE), tailscale: true } }, 107: {} })
   const r = await fixGuestDns(c.d, { node: 'node-a', vmid: 101 }, undefined, { by: 'admin@example.test' })
   assert.deepEqual([r.nameserver, r.works], ['1.1.1.1', true]); assert.match(r.message, /name lookups inside it work/)
   assert.deepEqual(c.puts, [['/nodes/node-a/lxc/101/config', { nameserver: '1.1.1.1' }]])
-  assert.equal(c.box().resolv(), 'options edns0\nnameserver 1.1.1.1\n')
+  assert.equal(c.box().resolv(), 'search example.lan\noptions edns0\nnameserver 1.1.1.1\n')
   assert.deepEqual(c.audits, [['guest.dns.fix', 'ct/101', { by: 'admin@example.test', node: 'node-a', was: TAILSCALE, nameserver: '1.1.1.1', works: true }]])
   await assert.rejects(fixGuestDns(c.d, { node: 'node-a', vmid: 102 }, undefined, {}), /can use now, so nothing was changed/)
   await assert.rejects(fixGuestDns(c.d, { node: 'node-a', vmid: 107 }, undefined, {}), /could not look inside/)
@@ -252,4 +253,34 @@ test('website health: the name lookup inside the container counts, says why it f
   const all = await siteHealth(site, async () => ({ status: 200, body: '<h1>hi</h1>' }), async () => bad)
   assert.deepEqual(all.map(c => c.ok), [true, false])
   assert.match(LOOKUP_SCRIPT, /wordpress\.org/)
+})
+
+test('a fix whose lookup fails stays listed, over reloads, until a lookup inside works; the fix may be tried again', async () => {
+  const cts: Parameters<typeof cluster>[0] = { 101: { box: { resolv: NS(TAILSCALE), getent: 'fails' } } }
+  const c = cluster(cts)
+  await fixGuestDns(c.d, { node: 'node-a', vmid: 101 }, '192.0.2.53', {})
+  cts[101] = { nameserver: '192.0.2.53', box: { resolv: NS('192.0.2.53'), getent: 'fails' } }
+  for (let i = 0; i < 2; i++) assert.match((await checkGuestDns(c.d)).findings[0].why, /changed its DNS server to 192\.0\.2\.53, but lookups inside still fail/)
+  assert.equal((await fixGuestDns(c.d, { node: 'node-a', vmid: 101 }, undefined, {})).nameserver, '1.1.1.1', 'not the one that just failed')
+  cts[101].box!.getent = 'works'
+  assert.deepEqual((await checkGuestDns(c.d)).findings, [])
+  cts[101].box!.getent = 'fails'
+  assert.deepEqual((await checkGuestDns(c.d)).findings, [], 'forgotten once it worked')
+})
+
+test('the fix puts the server already set in Proxmox to work, and gives an IPv6-only container a server it can reach', async () => {
+  const c = cluster({ 101: { nameserver: '192.0.2.53', box: { resolv: NS(TAILSCALE) } }, 102: { box: { resolv: NS(TAILSCALE) } } }), get = c.d.pve.get
+  assert.equal((await fixGuestDns(c.d, { node: 'node-a', vmid: 101 }, undefined, {})).nameserver, '192.0.2.53')
+  c.d.pve.get = async (p: string) => p.endsWith('/config') ? { net0: 'name=eth0,bridge=vmbr0,ip6=2001:db8::9/64' } as any : get(p)
+  assert.equal((await fixGuestDns(c.d, { node: 'node-a', vmid: 102 }, undefined, {})).nameserver, '2606:4700:4700::1111')
+  assert.equal(await containerNameserver(nodeWith('192.0.2.53', '2001:db8::53'), 'node-a', undefined, { saved: async () => ({ dns: ['192.0.2.7'] }), v6: true }), '2001:db8::53')
+})
+
+test('a cloned VM keeps its template\'s server; Proxmox gives a DHCP clone the node\'s, so that is replaced only when it cannot be used', async () => {
+  const good = nodeWith('192.0.2.53'), bad = nodeWith(TAILSCALE)
+  assert.equal(await cloneNameserver(bad, 'node-a', { template: '198.51.100.9', dhcp: false }), undefined)
+  assert.equal(await cloneNameserver(bad, 'node-a', { template: '198.51.100.9', dhcp: false, chosen: '192.0.2.1' }), '192.0.2.1')
+  assert.equal(await cloneNameserver(good, 'node-a', { dhcp: true }), undefined)
+  assert.equal(await cloneNameserver(bad, 'node-a', { dhcp: true }), '1.1.1.1')
+  assert.equal(await cloneNameserver(good, 'node-a', { dhcp: false }), '192.0.2.53')
 })

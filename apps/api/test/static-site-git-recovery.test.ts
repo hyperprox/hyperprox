@@ -82,6 +82,20 @@ test("a failed build stays visible: neither a poll nor a re-check that reads the
   } finally { srv.stop() }
 })
 
+test("webhook mode: a re-check that reads the branch does not hide a commit the failed pull missed; it does once that commit is served", async () => {
+  const { w, srv, id, card } = await served()
+  try {
+    const check = () => spawnSync("bash", [`${w.S}/bin/site-deploy`, "check"], { encoding: "utf8" }).stdout
+    w.push(id, { "index.html": "two\n" })
+    srv.down(true); await w.sg.deploy("s1", "webhook", "GitLab webhook"); srv.down(false)
+    assert.match(check(), /^HPX_CHECK_OK$/m)
+    assert.match((await card()).lastError!, /502/, "the pushed commit is still not live"); assert.equal(w.served(), "one\n")
+    await w.sg.deploy("s1", "manual", "a"); srv.down(true); await w.sg.deploy("s1", "manual", "a"); srv.down(false)
+    assert.match((await card()).lastError!, /502/); check()
+    assert.equal((await card()).lastError, null, "the branch is at the commit being served")
+  } finally { srv.stop() }
+})
+
 test("a container set up by an older release gets the new script when its card is read, and its old error ends at the next check", async () => {
   const { w, srv, poll, card } = await served()
   try {

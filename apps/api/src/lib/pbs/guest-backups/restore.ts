@@ -13,7 +13,7 @@
 import { BackupRefusal, form, kindOf, NODE_OK, seg, sidOf, type Loaded, type Pve } from './context'
 import { type JobCtx } from './jobstore'
 import { hasBindMounts } from './plan'
-import { containerNameserver, dnsList, dnsProblem } from '../../guest-dns'
+import { containerNameserver, dnsList, dnsProblem, ipv6Only, isLoopback } from '../../guest-dns'
 
 export const TEST_TAG = 'hpx-restore-test'
 export const RESTORE_TAG = 'hpx-restored'
@@ -148,8 +148,9 @@ export async function restoreNew(env: Env, c: JobCtx, l: Loaded, p: NewParams): 
     if (n) { set.net0 = n; notes.push(`net0 address ${p.ip}`) }
   }
   // A backup of a container that named no DNS server, or one only its old node could reach, would come back without lookups.
-  if (type === 'lxc' && !dnsList(conf.nameserver).some(a => !dnsProblem(a))) {
-    set.nameserver = await containerNameserver(q => env.pve.fetchStrict(q), p.node)
+  // A loopback address was set by hand for a resolver inside the container: it came back with it, so it stays.
+  if (type === 'lxc' && !dnsList(conf.nameserver).some(a => !dnsProblem(a) || isLoopback(a))) {
+    set.nameserver = await containerNameserver(q => env.pve.fetchStrict(q), p.node, undefined, { v6: ipv6Only(conf) })
     notes.push(`DNS server ${set.nameserver}`)
   }
   if (p.disconnected) { Object.assign(set, linkDownNets({ ...conf, ...(set.net0 ? { net0: set.net0 } : {}) })); notes.push('every network link down') }

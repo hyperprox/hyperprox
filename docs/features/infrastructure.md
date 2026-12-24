@@ -36,7 +36,9 @@ itself, Proxmox copies the node's, and on a node that runs Tailscale only the no
 
 When a running container has a server it cannot use, admins see it at the top of this page with a **Fix DNS**
 button. The fix is set in Proxmox and in the running container, so nothing restarts, and a lookup is tested
-afterwards. A container that runs Tailscale, or a resolver of its own, is left alone.
+afterwards. A container whose test fails, or that needs a restart first, stays listed until its lookups work.
+A container that runs Tailscale, or a resolver of its own, is left alone. Proxmox still copies the node's search
+domain, so on a Tailscale node a `ts.net` search line in a container is normal and harmless.
 
 ### Templates: convert and clone
 
