@@ -35,13 +35,23 @@ know or do before they install. Newest entry at the top.
   - Technical: worked out at that moment from guests, mounts, storages, the Ceph layout and Plex's tuner list (`lib/updates/playback.ts`). The node gate gains two read-only commands, `cat /proc/mounts` and `ip -o addr show`; its guest scripts gain the first and a check whether Plex runs there. Asked again right before HA maintenance is set and before a guest restart.
 - **After an update of HyperProx itself, the nodes get their new safety rules straight away.** Before, that waited, without a word, until the next sign-in.
   - Technical: `onUnlock` callbacks registered after the keyholder restored the open state now run once for it; the repeat runs of the VPN handover and sweeps at start are gone.
+- **A website no longer says "Last pull failed" for hours after GitLab came back.** The message now goes at the next good check, even when there was nothing new to publish, and the card shows when the last good check was. A failure that is still going on stays visible.
+  - Technical: `site-deploy poll` clears `last-error` on an unchanged branch and writes `last-good` and `fails`; the script is replaced by a rename, and refreshed when a site's card is read.
+- **The website card no longer blames a project's name when GitLab refuses a webhook.** When HyperProx's address is on your own network, GitLab refuses it by default, and the card says so calmly: checking every 5 minutes is then simply how it works. Cards with the old message put themselves right.
+  - Technical: GitLab answers 422 `{"error":"Invalid url given"}` without saying why, so HyperProx judges its own address.
+- **New containers always get a DNS server they can reach.** On a node that runs Tailscale they were given one only the node can use, so nothing inside could look up a name, and WordPress admin pages hung. HyperProx now sets the one you chose, else the one in Naming & addresses, else the node's when it is usable, else 1.1.1.1.
+  - Technical: every create and "restore as new" sets `nameserver` (`lib/guest-dns.ts`); loopback and 100.64.0.0/10 are refused.
 ### New
+- **Infrastructure warns about containers with a DNS server they cannot use,** with a Fix DNS button that corrects it without a restart. Admins only, confirmed first, and written to the audit log.
+  - Technical: `GET /api/infra/guest-dns`, `POST /api/infra/guest-dns/:node/:vmid`; refused to API tokens.
 - **Restart now anyway.** When a restart you started waits for viewers, the Updates page says how many and why, and an admin can go ahead without waiting. Every other check still comes first.
 - **You are told when an automatic update or restart fails,** the first time, also while HyperProx is locked, and more strongly when it fails again.
 - **You are told when a restart keeps being put off,** after three windows in a row, with the machine and the reason.
 - **Every restart window leaves a line on the Updates page:** what ran, or why nothing did.
 - **HyperProx tries its scheduled access every time you sign in** and says on the Updates page if it would not work.
 ### Improved
+- **One failed check while GitLab restarts is a quiet line on the website's card.** It turns red after three in a row.
+- **A website's Health button also tests name lookups from inside its container,** so a site that loads but cannot reach other sites is noticed.
 - Machines that do not have to wait for viewers restart first, so one that waits no longer holds up the rest.
 - An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
 ### Before you update

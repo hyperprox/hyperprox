@@ -186,6 +186,8 @@ export function tokenForbidden(method: string, path: string): boolean {
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/plugins\/arrstack\/router(\/|$)/.test(p)) return true
   // Growing a guest's disk: a signed-in admin's act, never a token's (reads too: it maps a guest's storage).
   if (/^\/api\/infra\/guest-disk(\/|$)/.test(p)) return true
+  // Containers with a DNS server they cannot use: it looks inside guests and changes one, a signed-in admin's act.
+  if (/^\/api\/infra\/guest-dns(\/|$)/.test(p)) return true
   // Storage space: emptying a recycle bin is a signed-in admin's act, never a token's.
   if (m !== 'GET' && m !== 'HEAD' && /^\/api\/storage\/space(\/|$)/.test(p)) return true
   // MikroTik LAN guard (adds and removes a firewall rule on the router): a signed-in admin's act, never a token's.

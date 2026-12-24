@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { GitMessage, GitPicker, GitCard, PlainHttpWarning } from '../components/sites/GitSource'
+import { DnsFindings } from '../components/guest-config/GuestDnsNotice'
 
 const src = readFileSync(new URL('../components/sites/GitSource.tsx', import.meta.url), 'utf8')
 const card = readFileSync(new URL('../components/sites/SiteUpdatesCard.tsx', import.meta.url), 'utf8')
@@ -58,4 +59,26 @@ test('the card: Re-check and Disconnect for a linked site; a failed revoke shows
   assert.match(stuck, />Retry<\/button>/); assert.doesNotMatch(stuck, />Disconnect from GitLab</)
   const http = renderToStaticMarkup(<GitCard siteId="s1" siteName="Garden" git={{ ...info, plainHttp: { clone: true, webhook: false, httpsUrl: null } }} adoptable onChange={() => {}} />)
   assert.match(http, /aria-label="Plain http warning"/)
+})
+
+const polling = { ...info, mode: 'polling' as const, modeReason: 'Checks GitLab for changes every 5 minutes.', modeHint: 'GitLab blocks webhooks to local addresses.', lastGoodAt: 1_765_000_000_000 }
+const FAILED = 'The pull failed, so the old site is still being served: The requested URL returned error: 502'
+const draw = (git: object) => renderToStaticMarkup(<GitCard siteId="s1" siteName="Garden" git={{ ...polling, ...git }} adoptable onChange={() => {}} />)
+
+test('a failed check while GitLab restarts is a calm line; one that keeps failing is an error with its count; a good site shows neither', () => {
+  const calm = draw({ lastError: FAILED, failCount: 1, waiting: true })
+  assert.match(calm, /role="status"[^>]*>GitLab did not answer the last check/); assert.doesNotMatch(calm, /role="alert"|--crit|Last pull failed/)
+  const bad = draw({ lastError: FAILED, failCount: 3, waiting: false })
+  assert.match(bad, /role="alert"[^>]*>Last pull failed \(3 times in a row\): The pull failed/); assert.match(bad, /Last good check: /)
+  const good = draw({ lastError: null, waiting: false })
+  assert.match(good, /Last good check: /); assert.doesNotMatch(good, /role="alert"|--warn|--crit/)
+})
+
+test('containers with a DNS server they cannot use: each named with its reason and a fix; nothing shown when all are fine', () => {
+  const g = { vmid: 101, name: 'garden', node: 'node-a' }
+  const list = (findings: object[], msg: { text: string; ok: boolean } | null = null) => renderToStaticMarkup(<DnsFindings report={{ findings: findings as any, unchecked: [{ ...g, name: 'shed' }] }} busy={0} msg={msg} onFix={() => {}} />)
+  const html = list([{ ...g, why: 'Its DNS server 100.100.100.100 is Tailscale’s own DNS.' }])
+  assert.match(html, /1 container has a DNS server it cannot use/); assert.match(html, /garden/); assert.match(html, />Fix DNS<\/button>/); assert.match(html, /could not look inside: shed/)
+  const only = list([]); assert.match(only, /could not look inside: shed/); assert.doesNotMatch(only, /--warn|Fix DNS/)
+  assert.equal(renderToStaticMarkup(<DnsFindings report={{ findings: [], unchecked: [] }} busy={0} msg={null} onFix={() => {}} />), ''); assert.match(list([], { text: 'Fixed.', ok: true }), /Fixed\./)
 })

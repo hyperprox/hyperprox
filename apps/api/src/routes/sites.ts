@@ -35,7 +35,10 @@ import { getProviderCredentials } from '../lib/credentials'
 import { ghostStats, type GhostStatsDeps } from '../lib/ghost/stats'
 import { sendFailure } from '../lib/failure'
 import { auditBy } from '../lib/http/request-actor'
-import { StaticGit, GitSiteRefusal } from '../lib/static-git'
+import { StaticGit, GitSiteRefusal, gitView } from '../lib/static-git'
+import { siteLookup, type HealthCheck } from '../lib/guest-dns'
+import { effectivePublicUrl, resolvesPrivate } from '../lib/notify/service'
+import { savedPublicUrl } from '../lib/notify/public-url'
 
 export interface SiteRouteDeps {
   whoami(): string
@@ -43,6 +46,10 @@ export interface SiteRouteDeps {
   /** Run a script inside a site's container, from its node. */
   run(site: SiteRecord, script: string): Promise<{ code: number | null; output: string }>
   probe(url: string): Promise<{ status: number; body: string } | null>
+  /** Whether HyperProx's public address is on the local network (GitLab refuses webhooks to one). */
+  localPublicUrl(): Promise<boolean>
+  /** The outbound name lookup of the health check, made inside the site's container. */
+  looksUp(site: SiteRecord): Promise<HealthCheck>
   audit(action: string, resource: string, details?: Record<string, unknown>): Promise<void>
   now(): number
   /** The home cluster's guest IDs, or null when Proxmox cannot be read (a site's container is then "unknown"). */
@@ -132,7 +139,7 @@ export function adminUrlOf(s: Pick<SiteRecord, 'recipeId' | 'url' | 'localUrl'>)
 }
 
 /** What the page shows for a site. Never a secret: the vault item is named, and revealed through the vault. */
-function view(s: SiteRecord, ids: Set<number> | null = null) {
+async function siteView(s: SiteRecord, localUrl: () => Promise<boolean>, ids: Set<number> | null = null) {
   return {
     adopted: isAdoptedSite(s),
     /** Whether its container is still on the cluster: 'gone' marks the card "Container gone". */
@@ -142,7 +149,7 @@ function view(s: SiteRecord, ids: Set<number> | null = null) {
     vaultItem: s.vault ? itemName(s.vault.category, s.vault.provider) : null,
     adminUrl: adminUrlOf(s),
     jobId: s.jobId,
-    git: s.git ? { ...s.git, sshUrl: undefined, keyId: undefined, tokenId: undefined, hookId: undefined } : null,
+    git: s.git ? await gitView(s.git, localUrl) : null,
     createdAt: s.createdAt,
   }
 }
@@ -157,6 +164,8 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     now: Date.now,
     guestIds: realGuestIds,
     guestNames: realGuestNames,
+    localPublicUrl: async () => { const u = effectivePublicUrl(process.env, savedPublicUrl()); return !!u && resolvesPrivate(u) },
+    looksUp: site => siteLookup(site, realRun),
     deletion: () => { throw new Error('not loaded') },
     staticGit: () => { throw new Error('not loaded') },
     ghost: { readSecrets: getProviderCredentials, get: ghostGet, now: Date.now },
@@ -164,6 +173,7 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
   }
   const deletion = async () => (over.deletion ? over.deletion() : loadDeletion())
   let sg: StaticGit | null = null
+  const view = (s: SiteRecord, ids: Set<number> | null = null) => siteView(s, () => d.localPublicUrl(), ids)
   const staticGit = async (): Promise<StaticGit> => over.staticGit ? over.staticGit() : (sg ??= new StaticGit((await import('../lib/static-git-deps')).realStaticGitDeps()))
   const previews = new DeletePreviewStore(() => d.now())
   const roleOf = (q: FastifyRequest): Role => (q.session?.role ?? 'viewer') as Role
@@ -209,7 +219,7 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     // POST /:id/git/connect | deploy | rollback | recheck | adopt — admin, a person's decision (tokens refused)
     fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/connect', async (q, reply) => {
       if (!gitGuard(q, reply, 'connect a site to GitLab')) return
-      try { return reply.send({ success: true, data: view(await (await staticGit()).connect(q.params.id, q.body ?? {}, who(q))) }) } catch (e) { return gitFail(reply, e) }
+      try { return reply.send({ success: true, data: await view(await (await staticGit()).connect(q.params.id, q.body ?? {}, who(q))) }) } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string } }>('/:id/git/deploy', async (q, reply) => {
       if (!gitGuard(q, reply, 'deploy a site from GitLab')) return
@@ -227,27 +237,27 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
     })
     fastify.get<{ Params: { id: string } }>('/:id/git', async (q, reply) => {
       if (!gitGuard(q, reply, "read a site's GitLab link")) return
-      try { reply.header('Cache-Control', 'no-store'); return reply.send({ success: true, data: view(await (await staticGit()).refresh(q.params.id)) }) } catch (e) { return gitFail(reply, e) }
+      try { reply.header('Cache-Control', 'no-store'); return reply.send({ success: true, data: await view(await (await staticGit()).refresh(q.params.id)) }) } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string } }>('/:id/git/recheck', async (q, reply) => {
       if (!gitGuard(q, reply, "re-check a site's GitLab link")) return
-      try { return reply.send({ success: true, data: view(await (await staticGit()).checkMode(q.params.id, true)) }) } catch (e) { return gitFail(reply, e) }
+      try { return reply.send({ success: true, data: await view(await (await staticGit()).checkMode(q.params.id, true)) }) } catch (e) { return gitFail(reply, e) }
     })
     // POST /:id/git/unlink — revoke the deploy token and webhook in GitLab, then stop serving from it (refused, still linked, if revoking fails)
     fastify.post<{ Params: { id: string } }>('/:id/git/unlink', async (q, reply) => {
       if (!gitGuard(q, reply, 'disconnect a site from GitLab')) return
-      try { return reply.send({ success: true, data: view(await (await staticGit()).disconnect(q.params.id, who(q))) }) } catch (e) { return gitFail(reply, e) }
+      try { return reply.send({ success: true, data: await view(await (await staticGit()).disconnect(q.params.id, who(q))) }) } catch (e) { return gitFail(reply, e) }
     })
     // POST /:id/git/https — pull over https instead of plain http, when GitLab answers there
     fastify.post<{ Params: { id: string } }>('/:id/git/https', async (q, reply) => {
       if (!gitGuard(q, reply, 'switch a site to https')) return
-      try { return reply.send({ success: true, data: view(await (await staticGit()).useHttps(q.params.id, who(q))) }) } catch (e) { return gitFail(reply, e) }
+      try { return reply.send({ success: true, data: await view(await (await staticGit()).useHttps(q.params.id, who(q))) }) } catch (e) { return gitFail(reply, e) }
     })
     fastify.post<{ Params: { id: string }; Body: any }>('/:id/git/adopt', async (q, reply) => {
       if (!gitGuard(q, reply, 'move a site into GitLab')) return
       try {
         const r = await (await staticGit()).adopt(q.params.id, q.body ?? {}, who(q))
-        return reply.send({ success: true, data: { site: view(r.site), hash: r.hash, project: r.projectPath } })
+        return reply.send({ success: true, data: { site: await view(r.site), hash: r.hash, project: r.projectPath } })
       } catch (e) { return gitFail(reply, e) }
     })
 
@@ -256,7 +266,7 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
       const [listed, ids, names] = await Promise.all([listSites(), d.guestIds().catch(() => null), d.guestNames().catch(() => null)])
       // A card named from its container's hostname shows the hostname as it is now. A read never writes.
       const sites = listed.map(s => followHostname(s, names?.get(s.vmid)) ?? s)
-      return reply.send({ success: true, data: { sites: sites.map(s => view(s, ids)) } })
+      return reply.send({ success: true, data: { sites: await Promise.all(sites.map(s => view(s, ids))) } })
     })
 
     // POST /:id/rename — name the website by hand (the page confirms first); the card then keeps the name
@@ -361,11 +371,11 @@ export function buildSiteRoutes(over: Partial<SiteRouteDeps> = {}): FastifyPlugi
       return reply.send({ success: true, data: r })
     })
 
-    // GET /:id/health — the container's own address and, when published, the public one
+    // GET /:id/health — the container's own address, the public one when published, and name lookups from inside it
     fastify.get<{ Params: { id: string } }>('/:id/health', async (q, reply) => {
       const site = await getSite(q.params.id)
       if (!site) return reply.status(404).send({ success: false, error: 'No such site' })
-      return reply.send({ success: true, data: { checks: await siteHealth(site, d.probe) } })
+      return reply.send({ success: true, data: { checks: await siteHealth(site, d.probe, d.looksUp) } })
     })
 
     // GET /:id/ghost — the Ghost card: version, published posts and members, read with HyperProx's Admin API key

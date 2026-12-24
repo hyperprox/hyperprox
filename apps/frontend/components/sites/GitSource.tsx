@@ -13,7 +13,7 @@ export interface GitProject { id: number; path: string; defaultBranch: string | 
 export interface GitSel { project: GitProject | null; branch: string; dir: string }
 export interface GitInfo {
   repoPath: string; branch: string; dir: string; webRoot: string; mode: 'webhook' | 'polling'; modeReason: string; modeHint?: string
-  lastCommit?: string; lastDeployedAt?: number; lastError?: string | null; releases: Array<{ id: string; commit: string }>
+  lastCommit?: string; lastDeployedAt?: number; lastError?: string | null; lastGoodAt?: number; waiting?: boolean; failCount?: number; releases: Array<{ id: string; commit: string }>
   /** A secret travels over plain http: the clone (deploy token) or GitLab's push to HyperProx (webhook secret). */
   plainHttp?: { clone: boolean; webhook: boolean; httpsUrl: string | null }
   /** What HyperProx could not revoke in GitLab on the last disconnect. */
@@ -166,7 +166,9 @@ export function GitCard({ siteId, siteName, git, adoptable, onChange }: { siteId
         <span style={{ flex: '1 1 240px' }}>Still in GitLab: {info.revokeFailed}</span>
         <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('u', 'unlink', undefined, 'Disconnected. The deploy token and webhook were removed from GitLab.')}>{busy === 'u' ? 'Retrying…' : 'Retry'}</button>
       </div>}
-      {info.lastError && <div role="alert" style={{ fontSize: 13, color: 'var(--crit-soft)', border: '1px solid var(--crit)', borderRadius: 6, padding: '6px 8px' }}>Last pull failed: {info.lastError}</div>}
+      {info.lastGoodAt && <span style={muted}>Last good check: {ago(info.lastGoodAt)}</span>}
+      {info.lastError && info.waiting && <span role="status" style={muted}>GitLab did not answer the last check. It is probably restarting; the site is still served and the next check is within 5 minutes.</span>}
+      {info.lastError && !info.waiting && <div role="alert" style={{ fontSize: 13, color: 'var(--crit-soft)', border: '1px solid var(--crit)', borderRadius: 6, padding: '6px 8px' }}>Last pull failed{(info.failCount ?? 0) > 1 ? ` (${info.failCount} times in a row)` : ''}: {info.lastError}</div>}
       <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
         <button type="button" className={styles.btn} disabled={!!busy} onClick={() => void act('d', 'deploy', undefined, 'Deployed.')}>{busy === 'd' ? 'Deploying…' : 'Deploy now'}</button>
         <button type="button" className={styles.btn} disabled={!!busy || info.releases.length < 2} onClick={() => void act('r', 'rollback', undefined, 'Rolled back to the previous release.')}>{busy === 'r' ? 'Rolling back…' : 'Roll back to previous'}</button>

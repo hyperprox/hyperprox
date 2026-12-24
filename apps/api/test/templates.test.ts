@@ -169,6 +169,7 @@ test('wizard: plan then apply creates, saves the login first, starts, adds HA an
   assert.deepEqual(job.steps.map(s => s.status), ['done', 'done', 'done', 'done', 'done', 'done'])
   assert.ok(c.saved['apps/guest-ct-105'].root_password)
   const post = c.calls.find(x => x.method === 'POST' && /\/lxc$/.test(x.path))!
+  assert.ok(new URLSearchParams(post.body).get('nameserver'), 'a DNS server is always named (lib/guest-dns.ts)')
   const b = new URLSearchParams(post.body)
   assert.equal(b.get('password'), c.saved['apps/guest-ct-105'].root_password)
   assert.equal(b.get('net0'), 'name=eth0,bridge=vmbr0,ip=192.0.2.105/24,gw=192.0.2.1,firewall=1')

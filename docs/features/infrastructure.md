@@ -28,6 +28,18 @@ serial ports and cards that can be passed to a VM, each named in plain words, wi
 whether it can be shared.
 
 
+### DNS servers containers can reach
+
+HyperProx always names a DNS server for a container it creates: the one you chose, else the one in
+**Settings → Naming & addresses**, else the node's own when a container can use it, else 1.1.1.1. Left to
+itself, Proxmox copies the node's, and on a node that runs Tailscale only the node can reach that.
+
+When a running container has a server it cannot use, admins see it at the top of this page with a **Fix DNS**
+button. The fix is set in Proxmox and in the running container, so nothing restarts, and a lookup is tested
+afterwards. A container whose test fails, or that needs a restart first, stays listed until its lookups work.
+A container that runs Tailscale, or a resolver of its own, is left alone. Proxmox still copies the node's search
+domain, so on a Tailscale node a `ts.net` search line in a container is normal and harmless.
+
 ### Templates: convert and clone
 
 On a VM's drawer (admin), **Convert to template…** turns a stopped VM that is not in HA into a template. It says it is one way: a template can be cloned but never started again. HyperProx checks that Proxmox reports it as a template afterwards. Tick **Templates** in the guest list's filters to see your templates; open one and press **Clone…** for the same install form the Catalogue uses (linked or full clone).

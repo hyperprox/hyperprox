@@ -36,6 +36,7 @@ import { publishableHostname } from './ai/templates/fields'
 import type { DeployFields } from './ai/templates/deploy-service'
 import type { StepSpec } from './ai/templates/types'
 import type { TerminalCredential } from './ssh-broker'
+import { containerNameserver } from './guest-dns'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -288,6 +289,7 @@ export async function stepCreateLXC(
     storage:      f.storage,
     rootfs_size:  f.disk_gb,
     net0,
+    nameserver:   await containerNameserver(p => pve.fetchStrict(p), node),
     unprivileged: true,
     start:        true,
     onboot:       true,

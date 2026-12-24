@@ -452,6 +452,8 @@ export class ProxmoxClient {
     swap?: number
     cores: number
     net0?: string
+    /** Always given (lib/guest-dns.ts): without one Proxmox copies the node's own, which a container may not reach. */
+    nameserver: string
     description?: string
     password?: string
     ssh_public_keys?: string
@@ -470,6 +472,7 @@ export class ProxmoxClient {
       swap:         params.swap ?? 512,
       cores:        params.cores,
       net0:         params.net0 ?? 'name=eth0,bridge=vmbr0,ip=dhcp',
+      nameserver:   params.nameserver,
       unprivileged: params.unprivileged ? 1 : 0,
       start:        params.start ? 1 : 0,
     }
