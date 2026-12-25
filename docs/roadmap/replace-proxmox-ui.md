@@ -2,7 +2,7 @@
 
 The goal is that HyperProx is the only interface anyone needs for a Proxmox VE 9 cluster. This page compares the Proxmox VE web interface, area by area, with what HyperProx does today. Every area HyperProx adds follows the same rules: it goes through the vault and the role checks, every change asks for a confirmation that names what it will change and is written to the audit log, every problem it shows has a button that fixes it, nothing is a dead end, and it works at phone width.
 
-**Where it stands (36 areas):** 17 covered, 12 partial, 7 missing. Backups and restores and the Firewall were the first missing areas and are now covered.
+**Where it stands (36 areas):** 14 covered, 15 partial, 7 missing. Backups and restores and the Firewall were the first missing areas and are now covered.
 
 - **Covered:** you can do what the Proxmox page does without leaving HyperProx.
 - **Partial:** part of it is here, or HyperProx has its own version of the same job; the gap is named.
@@ -38,15 +38,15 @@ The number in the last column of the table is that order.
 | Datacenter | Metric servers | Bundled Prometheus and Grafana, with a one-click read-only token; no editor for Proxmox's own metric-server list | partial | 10 |
 | Datacenter | Notifications (targets, matchers) | HyperProx's own channels and families (Discord, Slack, Teams, ntfy, Gotify, Telegram, webhook); Proxmox's notification targets and matchers are not edited | partial | 8 |
 | Datacenter | Resource mappings (PCI, USB) | Each node's devices listed in plain words, with who uses each; no mapping management | partial | 10 |
-| Node | Node summary, status, reboot and shutdown | Node tiles, drawer, reboot with a maintenance plan | covered |  |
+| Node | Node summary, status, reboot and shutdown | Node tiles, drawer, reboot with a maintenance plan; no shutdown | partial |  |
 | Node | Shell and console | The Deck terminal (SSH, tmux) and guest consoles | covered |  |
 | Node | Updates | Updates page with pinned kernels, holds and automatic reboots | covered |  |
 | Node | System: services, time, hosts, DNS, syslog | Nothing | missing | 6 |
 | Node | Network (bridges, bonds, VLANs, apply) | Nothing | missing | 6 |
-| Node | Disks (LVM, LVM-thin, directory, ZFS, SMART, wipe) | Disk health appears in monitoring; no disk or pool management | missing | 6 |
+| Node | Disks (LVM, LVM-thin, directory, ZFS, SMART, wipe) | Nothing; the Storage page shows pools and how full they are | missing | 6 |
 | Node | Certificates | Certificates page | partial | 8 |
 | Guest | Create (VM, container, from template, from ISO, cloud-init base systems) | Create and Catalogue wizards | covered |  |
-| Guest | Power, console, migrate, clone, convert to template, destroy | Guest drawer and Infrastructure actions, each confirmed | covered |  |
+| Guest | Power, console, migrate, clone, convert to template, destroy | Guest drawer and Infrastructure actions, each confirmed. A VM has a noVNC screen; a container is reached over SSH only, so one that SSH cannot reach has no console here | partial |  |
 | Guest | Hardware and options (CPU, memory, disks, network, devices, start-up) | Config editor with preview, read-back and undo | covered |  |
 | Guest | Disk move and resize | Part of the config editor for mount points and disks; no move between storages | partial | 6 |
 | Guest | Snapshots | List, make, roll back, delete | covered |  |
@@ -56,7 +56,7 @@ The number in the last column of the table is that order.
 | Guest | Guest permissions | Nothing (see Permissions) | missing | 7 |
 | Storage | Backups on a storage (size, date, verify state, notes, protected, remove) | Backups: every backup-capable storage including backup server datastores | covered | 1 (done) |
 | Storage | Single-file restore from a backup server snapshot | Browse and download files (beta) | covered | 1 (done) |
-| Storage | ISO images and container templates | Storage page: download, upload and remove | covered |  |
+| Storage | ISO images and container templates | Storage page: download from Proxmox's list or a link, and remove; no upload from your computer | partial |  |
 | Storage | Disk images and container volumes of a storage | Shown per guest; not listed per storage | partial | 5 |
 
 ## Rules for every new area
