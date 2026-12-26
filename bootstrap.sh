@@ -1395,6 +1395,17 @@ node_memory_free_mb() {
 # A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
 refuse() { NO_CARD=1; die "$*"; }
 SIZE_NOTES=()
+# A power cut or a killed run cannot clean up after itself: its container still carries a run's mark. It is named, with the
+# way to remove it, and never touched here: another install may be running this moment.
+tell_unfinished() {
+  local f id
+  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
+    [ -f "$f" ] && awk '!/^#/ {exit} {print}' "$f" | grep -qE '^#hyperprox-install-[0-9a-f]+$' || continue
+    id="$(basename "$f" .conf)"
+    warn "Container $id is an install of HyperProx that did not finish (or one that is still running). This run makes its own."
+    note "If no install is running, remove the unfinished one: curl -fsSL ${HPX_RAW_BASE:-https://raw.githubusercontent.com/hyperprox/hyperprox/main}/uninstall.sh | bash -s -- --vmid $id"
+  done
+}
 # Two guests with one name are hard to tell apart in Proxmox and in DNS, so a default name that is taken gets a number.
 guest_named() { grep -qsxiE "(hostname|name): ${1//./\\.}" "$PVE_ETC"/nodes/*/lxc/*.conf "$PVE_ETC"/nodes/*/qemu-server/*.conf; }
 free_hostname() {
@@ -1753,6 +1764,7 @@ main() {
   #     address that fit the cluster's numbering offered first; -y, a flag or no terminal: no question.
   # -------------------------------------------------------------------------
   ui_step "Your container"
+  tell_unfinished
   free_hostname
   if [ -z "$CTID" ] && [ "$NET" = dhcp ]; then
     detect_numbering

@@ -1252,6 +1252,18 @@ test('DNS: an existing HyperProx\'s Naming & addresses DNS is preferred; its tok
   }
 })
 
+test('an install a power cut left behind is named, with how to remove it, and a new one is made beside it', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { guests: { 'node-a/lxc/300': '#hyperprox-install-0123456789abcdef\nhostname: hyperprox\n', 'node-a/lxc/301': '#HyperProx, installed by bootstrap.sh on 2026-01-01\nhostname: x\n' } })
+  try {
+    const out = plain(c.run(['-y']).stdout).replace(/\s+/g, ' ')
+    assert.match(out, /Container 300 is an install of HyperProx that did not finish/)
+    assert.match(out, /uninstall\.sh \| bash -s -- --vmid 300/)
+    assert.doesNotMatch(out, /Container 301 is an install/)
+    assert.match(createLine(c), /--hostname hyperprox-2 /)
+    assert.doesNotMatch(c.calls(), /pct (stop|destroy) 300/)
+  } finally { c.cleanup() }
+})
+
 // Whatever the environment lacks, the installer must not trip over it: a login shell, cron and `env -i` all differ.
 test('a full -y run with TERM, LANG, HOME or all of them missing, with and without a terminal', () => {
   for (const drop of [['TERM'], ['LANG'], ['HOME'], ['TERM', 'LANG', 'HOME', 'TMPDIR']]) for (const tty of [true, false]) {
