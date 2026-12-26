@@ -55,6 +55,14 @@ hp_only_on() {
     END { if (wide || !out) exit 1; print out }'
 }
 
+# hp_port_user PORT: something listens on PORT; prints the program's name when it can be told.
+hp_port_user() {
+  local l; l="$(ss -ltnpH 2>/dev/null | awk -v p=":$1" 'substr($4, length($4) - length(p) + 1) == p')"
+  [ -n "$l" ] || return 1
+  grep -oE 'users:\(\("[^"]+' <<< "$l" | head -1 | cut -d'"' -f2
+  return 0
+}
+
 # hp_answers PORT PATTERN: the exporter on PORT serves metrics matching PATTERN, now (waits up to ~10 s).
 hp_answers() {
   local i

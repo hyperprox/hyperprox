@@ -904,7 +904,9 @@ no_dns_advice() {   # CTID
   fi
 }
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
+  local end=$((SECONDS + 120))      # by the clock: one lookup at a dead server takes seconds itself
   for _ in $(seq 1 60); do
+    [ "$SECONDS" -lt "$end" ] || return 1
     pct exec "$1" -- getent hosts deb.debian.org >/dev/null 2>&1 && return 0
     sleep "${HPX_RETRY_PAUSE:-2}"
   done
@@ -1824,7 +1826,7 @@ main() {
   fi
   [ -n "$CTID" ] || CTID="$(pvesh get /cluster/nextid)"
   [[ "$CTID" =~ ^[0-9]+$ ]] || die "Could not get a free container ID from Proxmox."
-  if f="$(id_in_use "$CTID")"; then die "ID $CTID is already used ($f). Pass --vmid to choose another."; fi
+  if f="$(id_in_use "$CTID")"; then refuse "ID $CTID is already used ($f). Pass --vmid to choose another. Nothing was changed."; fi
   if [ "$ASK_PLACEMENT" -eq 1 ] && [ -z "$CTID_GIVEN" ]; then
     if [ -n "$CONV_ID" ]; then
       why="Your guests follow <node#><IP> numbering ($CONV_MATCH of $CONV_TOTAL do), so on $THIS_NODE the next free one is $CONV_ID, which goes with ${CONV_IP%%/*}."
@@ -1840,7 +1842,7 @@ main() {
   else
     if [ "$NET" != "${CONV_IP:-}" ]; then
       addr_in_configs "${NET%%/*}" && die "Another guest's config already uses ${NET%%/*}. Choose another --ip."
-      addr_answers "${NET%%/*}" && die "Something already answers on ${NET%%/*}. Choose another --ip."
+      addr_answers "${NET%%/*}" && refuse "Something already answers on ${NET%%/*}. Choose another --ip. Nothing was changed."
     fi
     ui_kv "Network" "$NET, gateway $GATEWAY, on $BRIDGE${VLAN:+, VLAN $VLAN}"
   fi
@@ -2163,7 +2165,7 @@ main() {
     if [ "$st" = done ]; then
       if [ -f "$NODE_DIR/$step-undo.sh" ]; then NODE_UNDO+=("$node"$'\t'"$step-undo"); else NODE_LEFT+=("$node"$'\t'"$step"); fi
     fi
-    [ "$step" != node-exporter ] || [ "$st" != skipped ] || HW_NX[$node]=elsewhere
+    [ "$step" != node-exporter ] || [[ "$st" != skipped && "$st" != failed ]] || HW_NX[$node]=elsewhere    # said above; no check of an exporter that is not there
     check "$st" "$label" "$node" "$why"
     case "$st" in done|already) ok "$node — $label: $why";; skipped) note "$node — $label: $why";; *) warn "$node — $label: $why";; esac
   done

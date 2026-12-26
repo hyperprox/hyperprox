@@ -303,3 +303,28 @@ test('a node another HyperProx watches over a private link: node_exporter is lef
     } finally { n.cleanup() }
   }
 })
+
+test('node_exporter: another program on its port, or a start that fails, leaves no package behind', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [port, had, starts, result, purged] of [
+    [9100, false, true, /^HPX-RESULT\tskipped\tport 9100 is used by another program here \(python3\), so nothing was installed/m, false],
+    [22, false, false, /^HPX-RESULT\tfailed\tnode_exporter would not start: listen error: no/m, true],
+    [22, true, false, /^HPX-RESULT\tfailed\tnode_exporter would not start/m, false],
+  ]) {
+    const n = fakeNode({ drm_vendors: [], answering: {} })
+    try {
+      const calls = path.join(n.root, 'calls'), pkg = path.join(n.root, 'pkg')
+      if (had) fs.writeFileSync(pkg, '')
+      const w = (c, body) => fs.writeFileSync(path.join(n.bin, c), `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 })
+      w('ss', `echo 'LISTEN 0 5 0.0.0.0:${port} 0.0.0.0:* users:(("python3",pid=7,fd=3))'`)
+      w('apt-get', `case "$*" in *-s*) ;; *install*) : > ${pkg};; esac`)
+      w('dpkg-query', `[ -e ${pkg} ] && echo 'install ok installed'`)
+      w('systemctl', starts ? '' : 'exit 1'); w('journalctl', "echo 'listen error: no'")
+      const r = n.run(read('common.sh') + read('node-exporter.sh'))
+      assert.match(r.stdout, result, r.stdout + r.stderr)
+      const log = fs.readFileSync(calls, 'utf8')
+      assert.equal(/apt-get .*purge prometheus-node-exporter/.test(log), purged)
+      if (port === 9100) assert.doesNotMatch(log, /apt-get/)
+    } finally { n.cleanup() }
+  }
+})
