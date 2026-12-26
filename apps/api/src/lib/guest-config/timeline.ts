@@ -107,8 +107,8 @@ export function taskEvents(inp: TimelineInputs): TimelineEvent[] {
   for (const t of tasks) {
     const k = kindOf(t.type)
     if (!k) continue
-    const failed = failedText(t)
     const running = t.endtime === undefined || t.endtime === null
+    const failed = running ? undefined : failedText(t)   // a running one has the status RUNNING
     const ev: TimelineEvent = {
       id: `task:${t.upid}`, at: isoOf(t.starttime), category: k.category, source: 'task', words: k.words,
       actor: whoWords(t.user), node: t.node, outcome: running ? 'running' : failed ? 'failed' : 'ok', upid: t.upid,
