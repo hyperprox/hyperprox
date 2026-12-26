@@ -147,7 +147,9 @@ there after a restart.
 
 The first line holds the network, `10.10.10`, and the name of the bridge. If the server uses one of them already (a VPN, or
 a network you made before), the paste says so and changes nothing. Then change it in that first line, for example to
-`10.10.20` or `vmbr9`, paste again, and use the same in step 2.
+`10.10.20` or `vmbr9`, paste again, and use the same in step 2. If it says the same about `10.10.20`, a VPN on the server
+carries all its traffic: switch that off first. The paste cannot notice an OpenVPN that is off, or any VPN that is off and
+covers a wider range (such as `10.0.0.0/8`), so if you have one, choose a network that it does not use.
 
 ```bash
 net=10.10.10 br=vmbr1
@@ -155,14 +157,14 @@ file=/etc/network/interfaces old=/root/interfaces.before-$br
 nat="POSTROUTING -s $net.0/24 ! -o $br -j MASQUERADE"
 way="$(ip -4 route show default | grep -oE '(via [0-9.]+ )?dev [^ ]+' | head -1)"
 if [ -z "$way" ]; then echo "STOP: this server has no IPv4 connection, and this needs one. Nothing was changed."
-elif [ -e $file.new ]; then echo "STOP: Proxmox has network changes waiting. Open the node, then Network, and press Apply Configuration or Revert. Then paste this again. Nothing was changed."
+elif [ -e $file.new ]; then echo "STOP: Proxmox has network changes waiting. Open the node, then Network, and press Revert if you don't know these changes (applying them can cut your connection), or Apply Configuration if they are yours. Then paste this again. Nothing was changed."
 elif ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && iptables -t nat -C $nat 2>/dev/null; then echo "$br is ready already. Nothing was changed."
+elif ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && grep -qsF "$nat" $file; then echo "STOP: $br is there, but its way out is gone. Run this, then paste again: ifreload -a. Nothing was changed."
 elif ip link show $br >/dev/null 2>&1 || grep -rqsw $br /etc/network; then echo "STOP: there is another $br. Use another name in both steps, such as vmbr9. Nothing was changed."
 elif [[ "$(ip -4 route get $net.2 2>/dev/null)" != *"$way "* ]] || [ -n "$(ip -4 route show table all root $net.0/24)" ] || grep -rqsF "$net." /etc/network /etc/wireguard; then echo "STOP: $net.x is in use on this server. Use another network in both steps, such as 10.10.20. Nothing was changed."
+elif ! cp $file $old || ! cmp -s $file $old; then rm -f $old; echo "STOP: could not save a copy of the network file. Is the disk full? Nothing was changed."
 else
-cp $file $old
-cat >> $file <<EOF
-
+part="
 auto $br
 iface $br inet static
     address $net.1/24
@@ -171,11 +173,15 @@ iface $br inet static
     bridge-fd 0
     post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
     post-up   iptables -t nat -C $nat 2>/dev/null || iptables -t nat -A $nat
-    post-down iptables -t nat -D $nat
-EOF
-ifup $br
+    post-down iptables -t nat -D $nat"
+if printf '%s\n' "$part" >> $file && printf '%s\n' "$part" | cat $old - | cmp -s - $file; then ifup $br; fi
 if ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && iptables -t nat -C $nat; then echo "$br is ready. Go on with step 2."
-else ifdown $br; cp $old $file; echo "STOP: $br did not start. The network file is as it was before."; fi
+else
+ip link show $br >/dev/null 2>&1 && ifdown $br
+truncate -s "$(stat -c %s $old)" $file
+if cmp -s $old $file; then echo "STOP: $br did not start. Is the disk full? The network file is as it was before."
+else echo "STOP: $br did not start, and the network file could not be put back. Do NOT restart the server before $file is the same as $old again."; fi
+fi
 fi
 ```
 

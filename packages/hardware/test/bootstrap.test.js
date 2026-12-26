@@ -1328,6 +1328,10 @@ ip() { case "$*" in
 iptables() { local r="\${*:4}"; case "$3" in -C) grep -qxF -- "$r" nat 2>/dev/null;; -A) echo "$r" >> nat;; -D) sed -i 1d nat;; esac; }
 ifup() { [ -z "\${UP_FAILS:-}" ] || return 1; touch up; iptables -t nat -A POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE; }
 ifdown() { rm -f up; }
+# A full disk: a copy or an added part that ends early, with or without an error. A pipe is no disk.
+cp() { [ "\${FULL:-}" = copy ] || { command cp "$@"; return; }; : > "$2"; echo "cp: No space left on device" >&2; return 1; }
+printf() { if [ -p /dev/stdout ] || [[ "\${FULL:-}" != append* ]]; then builtin printf "$@"; else builtin printf '%s' "\${2:0:30}"; [ "$FULL" = append-quiet ]; fi; }
+truncate() { [ -z "\${NO_BACK:-}" ] || return 1; command truncate "$@"; }
 `
   return { dir, file, before, text: () => fs.readFileSync(file, 'utf8'), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
     unknown: () => fs.existsSync(path.join(dir, 'state/unknown')),
@@ -1360,7 +1364,8 @@ test('the guide\'s first step stops, with nothing changed, where it would cut a 
     ['one address of it routed elsewhere', { INSIDE: '10.10.10.77 dev wg0' }, /10\.10\.10\.x is in use/],
     ['a VPN on it that is off now', {}, /10\.10\.10\.x is in use/, g => { fs.mkdirSync(path.join(g.dir, 'wg')); fs.writeFileSync(path.join(g.dir, 'wg/wg0.conf'), 'Address = 10.10.10.1/24\n') }],
     ['no IPv4', { NO_V4: '1' }, /no IPv4 connection/],
-    ['changes waiting in Proxmox', {}, /changes waiting.*Apply Configuration/, g => fs.writeFileSync(`${g.file}.new`, 'x')],
+    ['changes waiting in Proxmox', {}, /changes waiting.*press Revert if you don't know these changes/, g => fs.writeFileSync(`${g.file}.new`, 'x')],
+    ['no room for the copy', { FULL: 'copy' }, /could not save a copy of the network file\. Is the disk full\?/],
     ['another vmbr1', {}, /there is another vmbr1\. Use another name in both steps/, g => fs.writeFileSync(path.join(g.dir, 'net/sdn'), 'iface vmbr1\n')],
   ]) {
     const g = guideStep(env)
@@ -1371,15 +1376,36 @@ test('the guide\'s first step stops, with nothing changed, where it would cut a 
       assert.match(out, /^STOP: .*Nothing was changed\.\n$/, name)
       assert.equal(g.text(), g.before, name)
       assert.deepEqual(fs.readdirSync(path.join(g.dir, 'state')), [], name)
+      assert.ok(!fs.existsSync(path.join(g.dir, 'interfaces.before-vmbr1')), name)
     } finally { g.cleanup() }
   }
 })
 
-test('the guide\'s first step: a bridge that does not start leaves the file as it was, and a second paste tries again', () => {
+test('the guide\'s first step: a bridge that does not start, or a full disk, leaves the file as it was; a second paste tries again', () => {
+  for (const env of [{ UP_FAILS: '1' }, { FULL: 'append' }, { FULL: 'append-quiet' }]) {
+    const g = guideStep()
+    try {
+      assert.equal(g.paste(env), 'STOP: vmbr1 did not start. Is the disk full? The network file is as it was before.\n')
+      assert.equal(g.text(), g.before)
+      assert.deepEqual(fs.readdirSync(path.join(g.dir, 'state')), [])
+      assert.equal(g.paste(), 'vmbr1 is ready. Go on with step 2.\n')
+    } finally { g.cleanup() }
+  }
+})
+
+test('the guide\'s first step: a file that cannot be put back is said so, with where the copy is', () => {
   const g = guideStep()
   try {
-    assert.equal(g.paste({ UP_FAILS: '1' }), 'STOP: vmbr1 did not start. The network file is as it was before.\n')
-    assert.equal(g.text(), g.before)
-    assert.equal(g.paste(), 'vmbr1 is ready. Go on with step 2.\n')
+    assert.match(g.paste({ FULL: 'append', NO_BACK: '1' }), /could not be put back\. Do NOT restart the server before \S+\/interfaces is the same as \S+\/interfaces\.before-vmbr1 again\.\n$/)
+    assert.equal(fs.readFileSync(path.join(g.dir, 'interfaces.before-vmbr1'), 'utf8'), g.before)
+  } finally { g.cleanup() }
+})
+
+test('the guide\'s first step: its own bridge without its NAT rule is told how to get it back', () => {
+  const g = guideStep()
+  try {
+    g.paste(); const after = g.text(); fs.rmSync(path.join(g.dir, 'state/nat'))
+    assert.match(g.paste(), /^STOP: vmbr1 is there, but its way out is gone\. Run this, then paste again: ifreload -a\. Nothing was changed\.\n$/)
+    assert.equal(g.text(), after)
   } finally { g.cleanup() }
 })
