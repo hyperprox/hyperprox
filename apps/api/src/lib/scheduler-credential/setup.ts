@@ -22,6 +22,7 @@ import { KEYFILE, keyFileScript } from './keyfile'
 import { GATE_PATH, GATE_PATTERNS_PATH, GATE_POLICY_PATH, GATE_STATE_DIR, authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
 import { whenProxmoxEnvReady } from '../credentials'
+import { heldLoginStored } from '../setup-handoff'
 import {
   SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealed, runAsScheduler, saveProof, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
 } from './index'
@@ -205,7 +206,10 @@ export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => vo
           if (problem) log(`[scheduler] scheduled maintenance would not work while HyperProx is locked: ${problem}`, 'error')
           else log('[scheduler] checked: scheduled maintenance can reach every online node while HyperProx is locked')
         }
-        else await setUpSchedulerCredential(m => log(m))
+        else {
+          await heldLoginStored()   // the first sign-in after setup: the node login reaches the vault just after the unlock
+          await setUpSchedulerCredential(m => log(m))
+        }
       } catch (e: any) { log(revoking ? `[scheduler] revoke is still pending: ${e?.message ?? e}` : `[scheduler] could not set up the scheduler credential: ${e?.message ?? e}`, 'warn') }
       finally { migrating = false }
     })()
