@@ -1,4 +1,5 @@
 // The dashboard's at-a-glance logic and the bell's merged list (lib/dashboard-glance.ts, lib/bell-items.ts).
+import './css-stub'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { storageRows, levelOf, clusterHealth, liveEvents, ageWords } from '../lib/dashboard-glance'
