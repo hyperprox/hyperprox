@@ -34,6 +34,8 @@ jobs:
             if gh release view "$tag" >/dev/null 2>&1; then echo "= $tag already published"; continue; fi
             if [ "$(git cat-file -t "$tag")" != tag ]; then echo "! $tag is not an annotated tag, skipped"; continue; fi
             if ! git -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v "$tag" >/dev/null 2>&1; then echo "! $tag is not signed by a key in .github/allowed_signers, skipped"; continue; fi
+            # Installs update along main: a release tagged anywhere else could never reach the next one.
+            if ! git merge-base --is-ancestor "$tag^{commit}" origin/main; then echo "::error::$tag is not in main's history; not published"; failed=1; continue; fi
             version="${tag#v}"
             notes="RELEASE_NOTES/${version}.md"
             if git cat-file -e "$tag:$notes" 2>/dev/null; then
@@ -45,3 +47,4 @@ jobs:
             gh release create "$tag" --title "$tag" --notes-file /tmp/notes.md $pre --verify-tag
             echo "+ published $tag"
           done
+          exit "${failed:-0}"

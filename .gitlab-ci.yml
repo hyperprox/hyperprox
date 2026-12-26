@@ -120,6 +120,11 @@ private-names:
     - bash scripts/test-ci-private-names.sh
     - bash scripts/ci-private-names.sh
 
+# A release tagged outside main's history can never update: caught here, on every pipeline after the tag exists.
+release-tags:
+  extends: .security
+  script: bash scripts/ci-release-tags.sh
+
 # Warms the pnpm store once per lockfile; every other job pulls it and installs from it in seconds.
 install:
   extends: .pnpm
