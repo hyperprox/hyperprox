@@ -175,17 +175,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
       {ask && <AskModal ask={ask} onClose={() => setAsk(null)} />}
       {resize && <DiskWizard row={row} onClose={() => setResize(false)} onDone={() => { void loadDisks(); onRefresh() }} />}
       {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
-      {canAdmin && disks?.unresolved?.map(j => (
-        <Notice key={j.id} kind={j.down ? 'error' : 'warn'}>
-          <div className="space-y-2">
-            <div>{j.down ? 'This container may be stopped after a failed disk shrink. ' : ''}{j.message}</div>
-            <div className="flex gap-2 flex-wrap">
-              {j.hasBackup && <PrimaryButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Restore original', `/api/infra/guest-disk/jobs/${j.id}/restore-original`, 'POST', undefined, () => void loadDisks())}>Restore original</PrimaryButton>}
-              <GhostButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Start', `/api/infra/guest-disk/jobs/${j.id}/start`, 'POST', undefined, () => void loadDisks())}>Start it</GhostButton>
-              {j.hasBackup && !j.down && <GhostButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Remove the backup', `/api/infra/guest-disk/jobs/${j.id}/accept`, 'POST', undefined, () => void loadDisks())}>Remove the backup</GhostButton>}
-            </div>
-          </div>
-        </Notice>))}
+      {canAdmin && disks?.leftovers?.map(t => <Notice key={t} kind="warn">{t}</Notice>)}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
           ['CPU', `${cpuPct}% of ${row.maxcpu} core${row.maxcpu === 1 ? '' : 's'}`, cpuPct],

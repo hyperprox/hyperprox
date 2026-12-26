@@ -1,15 +1,21 @@
 // Backups and restores for the whole cluster (lib/backups): which guests a job selects, the safety rules (a backup
 // server is never put into a job that writes to itself, found from the storage's address and never a name), the job
 // form, run now, backing a guest up now, the backups on a storage (notes, protection, removal with the number typed),
-// restoring to a new or the same number onto a chosen storage, the guests no job covers with a fix, stale numbers,
+// restoring to a new number onto a chosen storage (over a guest is paused), the guests no job covers with a fix, stale numbers,
 // and the role / confirm / token gates. A fake cluster answers; nothing real is contacted and every name is made up.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import Fastify from 'fastify'
 import {
   backupRows, backupStorages, candidateJobs, cleanJobInput, guestVerdicts, jobParams, keepOfJob, problemsOf, propString, runParams, runPlan, safeVolid,
   selectedGuests, selectionOf, type CoverGuest, type PveJob, type StorageInfo,
 } from '../src/lib/backups/model'
 import { BackupsArea } from '../src/lib/backups/service'
+import { setBackupsArea } from '../src/lib/backups'
+import { backupsRoutes } from '../src/routes/backups'
+import { clusterContext } from '../src/lib/clusters/context'
 import { MemoryJobStore } from '../src/lib/pbs/guest-backups/jobstore'
 import type { Pve } from '../src/lib/pbs/guest-backups/context'
 import { needsConfirm, requiredRole } from '../src/lib/roles'
@@ -340,23 +346,28 @@ test('restore from a file storage as a new guest: the archive named exactly, ont
   assert.match(String(pve.guests.find(x => x.vmid === 300).config.net0), /link_down=1/)
 })
 
-test('restore over the same number: the number typed, nothing touched when it is wrong, the other kind refused', async () => {
-  const { area, pve } = fakeCluster()
-  const v = 'share:backup/vzdump-qemu-202-2026_01_01-00_00_00.vma.zst'
-  const before = pve.calls.length
-  await assert.rejects(area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'none', ackNoSafety: true, confirmId: 'db' }), (e: any) => e.code === 'confirm' && /202/.test(e.message))
-  await assert.rejects(area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'none', confirmId: '202' }), (e: any) => e.code === 'no_safety_unacknowledged')
-  assert.ok(pve.calls.slice(before).every(c => c.startsWith('GET')), 'a refused restore changes nothing')
-  const rec = await area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'none', ackNoSafety: true, confirmId: '202', targetStorage: 'fast', startAfter: false })
-  const done = await settle(area, rec.id)
-  assert.equal(done.state, 'done', done.error)
-  assert.ok(pve.calls.some(c => /^POST \/nodes\/n2\/qemu .*vmid=202.*force=1.*storage=fast/.test(c)))
+test('restoring over a guest is paused: refused on this cluster and on a remote one, before Proxmox is asked anything', async () => {
+  const { area, pve, audits } = fakeCluster()
+  const app = Fastify(); let cluster = 'home'
+  app.addHook('preHandler', async (req: any) => { req.session = { sid: 's', email: 'admin@example.com', role: 'admin' } })
+  app.addHook('onRequest', (_req, _reply, done) => { clusterContext.run({ id: cluster, kind: cluster === 'home' ? 'home' : 'remote' }, done) })
+  setBackupsArea(area); await app.register(backupsRoutes, { prefix: '/api/backups' })
+  try {
+    for (cluster of ['home', 'c2']) for (const safety of ['backup', 'none']) {
+      const r = await app.inject({ method: 'POST', url: '/api/backups/restore/over', payload: { storage: 'share', volid: 'share:backup/vzdump-qemu-202-2026_01_01-00_00_00.vma.zst', node: 'n2', safety, ackNoSafety: true, confirmId: '202' } })
+      assert.equal(r.statusCode, 409); assert.equal(r.json().code, 'paused')
+      assert.match(r.json().error, /paused until it has been proved on real servers.*as a new guest works/)
+    }
+  } finally { setBackupsArea(null); await app.close() }
+  assert.deepEqual(pve.calls, []); assert.equal(audits.filter(a => a.d.result === 'refused:paused').length, 4)
 })
 
-test('restoring over the guest that hosts the backup server is refused', async () => {
-  const { area, pve } = fakeCluster()
-  pve.content.share.push({ content: 'backup', ctime: 1, subtype: 'lxc', vmid: 105, volid: 'share:backup/vzdump-lxc-105-2026_01_01-00_00_00.tar.zst' })
-  await assert.rejects(area.restoreOverOriginal(actor(), { storage: 'share', volid: 'share:backup/vzdump-lxc-105-2026_01_01-00_00_00.tar.zst', node: 'n1', safety: 'none', ackNoSafety: true, confirmId: '105' }), (e: any) => e.code === 'self_restore')
+test('nothing in the API can restore over a guest: no request to Proxmox asks for it, whoever starts it', () => {
+  const src = join(__dirname, '..', 'src'), files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.ts'))
+  assert.ok(files.length > 300)
+  const bad = files.filter(f => readFileSync(join(src, f), 'utf8').split('\n').some(l => /\b(ostemplate|archive)\b/.test(l) && /\bforce\b\s*[:=]\s*['"]?(true|1)/.test(l)))
+  assert.deepEqual(bad, [])
+  assert.ok(!files.some(f => /guest-shrink/.test(f)))
 })
 
 test('single files are for a backup server snapshot only, and say so for a file storage', async () => {
