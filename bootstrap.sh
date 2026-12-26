@@ -1390,6 +1390,8 @@ node_memory_free_mb() {
 #  100 GB; a smaller machine gets what fits, down to 4 GB and 32 GB, and is told
 #  so. Less than that is refused here, while there is nothing to undo.
 # ---------------------------------------------------------------------------
+# A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
+refuse() { NO_CARD=1; die "$*"; }
 SIZE_NOTES=()
 size_container() {
   local cpus free gb best
@@ -1401,36 +1403,36 @@ size_container() {
   elif [ -n "$MEMORY" ]; then
     [ "$free" -ge "$MEMORY" ] || SIZE_NOTES+=("This node has ${free} MB of memory free, less than the ${MEMORY} MB you asked for. If it runs out, guests slow down or are stopped.")
   elif [ "$free" -ge 9216 ]; then MEMORY=8192
-  elif [ "$free" -ge 4096 ]; then
+  elif [ "$free" -ge 3600 ]; then                           # an install peaks at 3.5 GB, while it builds
     MEMORY="$(( (free - 512) / 1024 * 1024 ))"; [ "$MEMORY" -ge 4096 ] || MEMORY=4096
     SIZE_NOTES+=("Memory: ${MEMORY} MB instead of the usual 8192, because this node has ${free} MB free. You can raise it later in Proxmox.")
   else
-    die "Not enough free memory on this node: HyperProx needs 4 GB (4096 MB) and ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead anyway, add --memory 4096."
+    refuse "Not enough free memory on this node: HyperProx needs about 4 GB and ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead anyway, add --memory 4096."
   fi
 
   if [ -n "$STORAGE" ]; then
     gb="$(storage_free_gb "$STORAGE")"
-    [ -n "$gb" ] || die "Storage '$STORAGE' is not active on this node, or cannot hold containers."
+    [ -n "$gb" ] || refuse "Storage '$STORAGE' is not active on this node, or cannot hold containers."
   else
     STORAGE="$(pick_rootfs_storage "${DISK:-100}")"
     [ -n "$STORAGE" ] || [ -n "$DISK" ] || STORAGE="$(pick_rootfs_storage 36)"
     if [ -z "$STORAGE" ]; then
       best="$(pvesm status -content rootdir 2>/dev/null | awk 'NR > 1 && $3 == "active" { printf "%d %s\n", $6 / 1048576, $1 }' | sort -rn | head -1)"
-      [ -n "$best" ] || die "No storage on this node can hold a container. In Proxmox, open Datacenter > Storage, edit one and add 'Container' to its Content. Nothing was changed."
-      [ -z "$DISK" ] || die "No storage on this node has ${DISK} GB free for the container. The most is ${best%% *} GB, on '${best#* }'. Pass a smaller --disk. Nothing was changed."
-      die "Not enough free disk on this node: HyperProx needs 32 GB with a little to spare, and the most free is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
+      [ -n "$best" ] || refuse "No storage on this node can hold a container. In Proxmox, open Datacenter > Storage, edit one and add 'Container' to its Content. Nothing was changed."
+      [ -z "$DISK" ] || refuse "No storage on this node has ${DISK} GB free for the container. The most is ${best%% *} GB, on '${best#* }'. Pass a smaller --disk. Nothing was changed."
+      refuse "Not enough free disk on this node: HyperProx needs 32 GB with a little to spare, and the most free is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
     fi
     gb="$(storage_free_gb "$STORAGE")"
   fi
   if [ -n "$DISK" ]; then
     if [ "$gb" -lt "$DISK" ]; then
-      [ "$gb" -ge 16 ] || die "Storage '$STORAGE' has ${gb} GB free; HyperProx needs at least 16. Nothing was changed."
+      [ "$gb" -ge 16 ] || refuse "Storage '$STORAGE' has ${gb} GB free; HyperProx needs at least 16. Nothing was changed."
       SIZE_NOTES+=("Storage '$STORAGE' has ${gb} GB free, less than the ${DISK} GB you asked for. If it fills up, everything on it stops.")
     fi
   elif [ "$gb" -ge 100 ]; then DISK=100
   else
     DISK="$(( gb * 9 / 10 ))"                               # a tenth stays free: a full storage stops every guest on it
-    [ "$DISK" -ge 32 ] || die "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs 32 GB with a little to spare. Free some space there or name another with --storage. Nothing was changed."
+    [ "$DISK" -ge 32 ] || refuse "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs 32 GB with a little to spare. Free some space there or name another with --storage. Nothing was changed."
     SIZE_NOTES+=("Disk: ${DISK} GB instead of the usual 100, because '$STORAGE' has ${gb} GB free. You can make it bigger later in Proxmox.")
   fi
 }

@@ -402,8 +402,8 @@ test('size: a small server gets what fits, and is told so', () => {
   assert.match(r.out.replace(/\s+/g, ' '), /54 GB instead of the usual 100, because 'local-lvm' has 60 GB free/)
 })
 
-test('size: a node with just over 4 GB free still gets an install, at the smallest size', () => {
-  assert.match(sized({ memFree: 4237 }).create, /--memory 4096 /)
+test('size: a node with nearly 4 GB free still gets an install, at the smallest size', () => {
+  assert.match(sized({ memFree: 3988 }).create, /--memory 4096 /)
 })
 
 test('size: ZFS cache counts as free memory', () => {
@@ -422,6 +422,7 @@ test('size: too little memory or disk is refused before anything is made, in pla
     const r = sized(opts, args)
     assert.notEqual(r.status, 0, String(why))
     assert.match(r.out, why)
+    assert.equal(r.out.split(/\[fail\]/).length, 2, 'said once, without a failure card: ' + r.out)
     assert.doesNotMatch(r.calls, /pct create|token add|pveam (update|download)/)
   }
 })
