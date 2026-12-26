@@ -203,7 +203,7 @@ cmd_pve_exporter() {
 }
 
 cmd_uninstall() {
-  local dry=0 yes=0 a u d id addr url="https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh"
+  local dry=0 yes=0 a u d id addr added url="https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh"
   for a in "$@"; do case "$a" in --dry-run) dry=1 ;; -y|--yes) yes=1 ;; *) echo "usage: hyperprox uninstall [--dry-run] [-y]" >&2; return 2 ;; esac; done
   if grep -qs '"source":"bootstrap"' "${HYPERPROX_DIR}/data/setup/bootstrap.json"; then
     echo "HyperProx has this container to itself, and it added things to your Proxmox nodes, so it is removed from there."
@@ -221,6 +221,7 @@ cmd_uninstall() {
   local sysd="${SYSTEMD_DIR:-/etc/systemd/system}" link="${HYPERPROX_LINK:-/usr/local/bin/hyperprox}" seal="${HYPERPROX_SEAL_DIR:-/var/lib/hyperprox-scheduler}"
   local units=(); for u in "$sysd"/hyperprox-*.service; do [[ -e "$u" ]] && units+=("$(basename "$u")"); done
   id="$(envval HYPERPROX_INSTALL_ID)"; addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  added="$(tr ' ' ':' 2>/dev/null < "$d/data/setup/node-work.txt" | grep -E '^[A-Za-z0-9.-]+:[a-z-]+$' | paste -sd, -)" || added=""
   [[ "$dry" == 1 ]] && echo "Would be removed from this machine:" || echo "Will be removed from this machine:"
   echo "  - HyperProx's services: ${units[*]:-none}"
   echo "  - its Docker containers and their data: settings, history and the password vault"
@@ -229,7 +230,8 @@ cmd_uninstall() {
   echo "  - Docker, Node.js and other packages the installer added: other programs may use them by now"
   echo "  - backups in /root/hyperprox-backups, if there are any"
   echo "  - what HyperProx has on your Proxmox nodes. On a node's Shell, this lists it (without --dry-run it removes it):"
-  echo "      curl -fsSL ${url} | bash -s -- --dry-run --address ${addr:-ADDRESS}${id:+ --install-id $id}"
+  echo "      curl -fsSL ${url} | bash -s -- --dry-run --address ${addr:-ADDRESS}${id:+ --install-id $id}${added:+ --added $added}"
+  [[ "$dry" == 1 ]] || echo "    Copy that line now: this machine's record of it goes too."
   if [[ "$dry" == 1 ]]; then echo; echo "Dry run: nothing was changed."; return 0; fi
   if [[ "$yes" != 1 ]]; then
     if [[ ! -t 0 ]]; then echo "uninstall: nobody to ask; run it in a terminal, or add -y. Nothing was changed." >&2; return 1; fi

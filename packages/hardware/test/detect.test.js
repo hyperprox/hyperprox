@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const hw = require('..')
 const fs = require('node:fs')
 const path = require('node:path')
+const os = require('node:os')
 const { fakeNode, loadFixtures } = require('./harness')
 
 for (const fx of loadFixtures()) {
@@ -327,4 +328,16 @@ test('node_exporter: another program on its port, or a start that fails, leaves 
       if (port === 9100) assert.doesNotMatch(log, /apt-get/)
     } finally { n.cleanup() }
   }
+})
+
+test('what was added to a node is recorded for uninstall.sh: only "done", once, and an undo takes it off', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-work-'))
+  const read = () => fs.readFileSync(path.join(dir, 'data/setup/node-work.txt'), 'utf8')
+  const row = (node, step, status = 'done') => ({ node, step, status })
+  assert.equal(hw.recordNodeWork(dir, [row('a', 'node-exporter'), row('b', 'node-exporter', 'already'), row('b', 'rapl', 'failed')]), true)
+  hw.recordNodeWork(dir, [row('a', 'node-exporter'), row('b', 'amd-gpu-metrics')])
+  assert.equal(read(), 'a node-exporter\nb amd-gpu-metrics\n')
+  hw.recordNodeWork(dir, [row('b', 'amd-gpu-metrics-undo')])
+  assert.equal(read(), 'a node-exporter\n')
+  assert.equal(hw.recordNodeWork('/dev/null', [row('a', 'rapl')]), false, 'a record that cannot be written never throws')
 })

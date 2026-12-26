@@ -1714,7 +1714,7 @@ const server = http.createServer(async (req, res) => {
       const serviceHosts = sanitizeServiceHosts(body.serviceHosts)
       const svc = applyServices(services, serviceHosts)   // the Existing-services toggles take effect here, not only at the end
       writeProgress({ answers, services, serviceHosts })
-      void onboard.applyAnswers(answers, ctx, nodeRunner())
+      void onboard.applyAnswers(answers, ctx, nodeRunner(), HPX_DIR)
       return sendJson(res, 200, { ok: true, services: svc.applied })
     }
     if (req.method === 'GET' && route === 'apply-status') {

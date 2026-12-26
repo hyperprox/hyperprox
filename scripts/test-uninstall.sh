@@ -77,7 +77,7 @@ answer() { printf '%s\n' "$2" > "$1"; echo "$1"; }
 cluster dry; before="$(state)"; out="$(run --dry-run)"; rc=$?
 check "dry run: succeeds and changes nothing"                 '[[ $rc -eq 0 && "$(state)" == "$before" ]] && ! grep -qE "^pct (destroy|shutdown)|token remove|acl delete|user delete" "$W/calls"'
 check "  it names the container, tokens, keys and node files" 'grep -q "container 100" <<< "$out" && grep -q "root@pam!hyperprox-exporter and" <<< "$out" && grep -q "2 SSH key lines" <<< "$out" && grep -q "on pve1: package prometheus-node-exporter" <<< "$out" && grep -q "on pve2: .*99-hyperprox-rapl" <<< "$out"'
-check "  monitoring that was there before is not on the list" '! grep -q "on pve2: package" <<< "$out" && ! sed "/^Left as it is/,\$d" <<< "$out" | grep -q "on pve1: .*rapl"'
+check "  monitoring that was there before is not among what goes" '! sed "/^Left as it is/,\$d" <<< "$out" | grep -q "on pve2: package\|on pve1: .*rapl"'
 check "  a token nobody can place is listed as left"          'grep -q "hyperprox-old: nothing says" <<< "$out" && ! grep -q "!backup" <<< "$out"'
 
 cluster no; before="$(state)"; out="$(HPX_TTY="$(answer "$tmp/a" no)" run)"; rc=$?
@@ -169,6 +169,14 @@ cluster vm; rm "$W/pve/nodes/pve1/lxc/100.conf"; printf 'root@pam\thyperprox-vm-
 out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d)"; rc=$?
 check "HyperProx in a VM: its token and maintenance key go, by install id and address" '[[ $rc -eq 0 ]] && ! grep -q 0a1b2c3d "$W/tokens" && ! grep -q "from=\"192.0.2.50\"" "$W/ssh/authorized_keys" && grep -qP "\thyperprox\t" "$W/tokens" && ! grep -q "^pct destroy" "$W/calls"'
 
+cluster later; printf 'pve2 node-exporter\npve1 rapl\n; rm -rf x\n' > "$W/ct100/opt/hyperprox/data/setup/node-work.txt"; out="$(run -y)"; rc=$?
+check "monitoring added later, by the wizard or the Setup checklist, goes too" '[[ $rc -eq 0 && ! -e "$W/sys-pve2/pkg-prometheus-node-exporter" && ! -e "$W/sys-pve1/etc/udev/rules.d/99-hyperprox-rapl.rules" ]]'
+cluster vm2; rm "$W/pve/nodes/pve1/lxc/100.conf"; out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d --added pve2:node-exporter,pve2:rapl)"; rc=$?
+check "  and for a HyperProx on another machine, by the list it printed" '[[ $rc -eq 0 && ! -e "$W/sys-pve2/pkg-prometheus-node-exporter" && ! -e "$W/sys-pve2/etc/udev/rules.d/99-hyperprox-rapl.rules" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]]'
+check "  node_exporter nobody recorded: left, and said"        'grep -q "on pve1: package prometheus-node-exporter (nothing says" <<< "$out"'
+out="$(run -y --address 192.0.2.50 --added "pve2;reboot")"; rc=$?
+check "  a list that is not one: refused"                      '[[ $rc -ne 0 ]] && grep -q "added takes the list" <<< "$out"'
+
 # ---- `hyperprox uninstall`, on the machine HyperProx runs on ----------------------------------------------------------
 stand_in docker <<< '[ -z "${FAKE_DOCKER_DOWN:-}" ]'
 machine() {
@@ -177,8 +185,8 @@ machine() {
   ln -s "$H/bin/hyperprox" "$W/link"
 }
 cli() { PATH="$B:$PATH" HYPERPROX_DIR="$H" SYSTEMD_DIR="$W/units" HYPERPROX_LINK="$W/link" HYPERPROX_SEAL_DIR="$W/seal" bash "$H/bin/hyperprox" uninstall "$@" 2>&1 < /dev/null; }
-machine m1; before="$(state)"; out="$(cli --dry-run)"; rc=$?
-check "hyperprox uninstall --dry-run: lists, changes nothing, names the command for the nodes" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q -- "--install-id 0a1b2c3d" <<< "$out"'
+machine m1; printf 'pve1 node-exporter\npve2 rapl\n' > "$H/data/setup/node-work.txt"; before="$(state)"; out="$(cli --dry-run)"; rc=$?
+check "hyperprox uninstall --dry-run: lists, changes nothing, names the command for the nodes" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q -- "--install-id 0a1b2c3d --added pve1:node-exporter,pve2:rapl$" <<< "$out"'
 out="$(cli)"; rc=$?
 check "  without a terminal and without -y: refused"           '[[ $rc -ne 0 && "$(state)" == "$before" ]]'
 out="$(FAKE_DOCKER_DOWN=1 cli -y)"; rc=$?

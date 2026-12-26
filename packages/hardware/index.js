@@ -271,6 +271,29 @@ async function runNodeWork(plan, exec, onEvent = () => {}) {
   return results
 }
 
+/**
+ * Keep what HyperProx itself added to a node, as "node step" lines in data/setup/node-work.txt, so uninstall.sh takes
+ * away exactly that. Only a "done" counts: "already there" was somebody else's. bootstrap.sh keeps its own record. A
+ * record that cannot be written never fails the work it describes; it returns false.
+ */
+function recordNodeWork(dir, results) {
+  const done = (results ?? []).filter(r => r.status === 'done' && r.node && STEPS.includes(r.step))
+  if (!done.length) return true
+  const file = path.join(dir, 'data/setup/node-work.txt')
+  try {
+    let have = []
+    try { have = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) } catch {}
+    const lines = new Set(have)
+    for (const r of done) {
+      if (r.step.endsWith('-undo')) lines.delete(`${r.node} ${r.step.slice(0, -5)}`)
+      else lines.add(`${r.node} ${r.step}`)
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, [...lines].map(l => l + '\n').join(''), { mode: 0o600 })
+    return true
+  } catch { return false }
+}
+
 // ── Prometheus targets ───────────────────────────────────────────────────────
 
 /**
@@ -364,5 +387,5 @@ module.exports = {
   NODE_DIR, STEPS, STEP_LABEL, QUESTIONS, AI_MODEL,
   probeScript, stepScript, parseProbe, classifyPci, fromProxmox, parseResult,
   summarise, gpuWords, gpuGap, applicableQuestions, defaultAnswers,
-  planNodeWork, unknownNodes, runNodeWork, targetsFor, mergeTargets, verifyOutcome,
+  planNodeWork, unknownNodes, runNodeWork, recordNodeWork, targetsFor, mergeTargets, verifyOutcome,
 }

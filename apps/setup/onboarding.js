@@ -150,7 +150,7 @@ const job = { status: 'idle', events: [], results: [], checks: [], nodes: [], su
  * Probe every node with the held login (falling back to Proxmox's view where it does not work), plan the
  * node work for these answers, run it one node at a time, then check from here.
  */
-async function applyAnswers(answers, ctx, rawRun = sshRun) {
+async function applyAnswers(answers, ctx, rawRun = sshRun, dir = null) {
   const run = pinned(rawRun)
   if (job.status === 'running') return { ok: false, error: 'Already running.' }
   Object.assign(job, { status: 'running', events: [], results: [], checks: [], answers })
@@ -177,6 +177,7 @@ async function applyAnswers(answers, ctx, rawRun = sshRun) {
     }
     const res = await hw.runNodeWork(runnable, (node, script) => run(ctx.addrs[node] || node, login, script), e => job.events.push(e))
     job.results.push(...res)
+    if (dir) hw.recordNodeWork(dir, res)   // so uninstalling takes it away again
     job.checks = await checkFromHere(answers, nodes, ctx.addrs)
     job.status = 'done'
   } catch (e) {

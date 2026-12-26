@@ -325,7 +325,8 @@ the cluster, add `--vmid N`. `-y` skips the question.
 
 **HyperProx on a machine you made yourself** (Option 2): run `hyperprox uninstall --dry-run` there, then
 `hyperprox uninstall`. It removes the services, the Docker containers with their data, and `/opt/hyperprox`; Docker
-and Node.js stay. It also prints the command that removes its tokens and keys from your Proxmox nodes.
+and Node.js stay. It also prints the command that removes its tokens, keys and monitoring from your Proxmox nodes: copy it
+before you go ahead, because the record it is made from is removed too.
 
 ## Removing HyperProx's Proxmox tokens by hand
 

@@ -295,6 +295,7 @@ test('running one item: one node at a time, only where needed, audited without v
   assert.deepEqual(job.results.map((x: any) => `${x.node}:${x.status}`), ['node-b:done', 'node-c:done'])
   assert.deepEqual(job.checks.map((x: any) => `${x.node}:${x.status}`), ['node-a:ok', 'node-b:ok', 'node-c:ok'])
   assert.ok(audits.some(a => a.action === 'node_login.use' && a.resource === 'node:node-b'))
+  assert.equal(readFileSync(join(dir, 'data/setup/node-work.txt'), 'utf8'), 'node-b node-exporter\nnode-c node-exporter\n', 'recorded, so uninstalling takes them away')
 })
 
 test('a second item while one runs is refused, not queued behind it', async () => {

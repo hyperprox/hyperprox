@@ -354,6 +354,7 @@ async function runItem(job: Job, by: string, deps: ChecklistDeps): Promise<void>
       await auditCredentialUse('node_login.use', `node:${node}`, { ...auditBy(by), purpose: `setup checklist: ${id}` })
       return deps.hardware.exec(det.addresses[node] ?? node, creds.get(node)!, script)
     })
+    hardware.recordNodeWork(deps.hyperproxDir, results)   // so uninstalling takes it away again
     for (const r of results) job.results.push({ node: r.node, label: r.label, status: r.status, reason: r.reason })
     await deps.syncTargets().catch(() => undefined)
     // Two scrapes, so a power rate exists before it is checked.

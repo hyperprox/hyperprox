@@ -27,7 +27,7 @@ Usage: uninstall.sh [--dry-run] [--vmid N] [-y]
 
   --dry-run   Say what would be removed and what would stay; change nothing
   --vmid N    Which HyperProx container, when there is more than one
-  --address IP [--install-id ID]
+  --address IP [--install-id ID] [--added LIST]
               HyperProx is not in a container of this cluster (a virtual machine, another computer): remove what
               the one at this address has on the nodes. `hyperprox uninstall` prints both values
   -y, --yes   Do not ask. Without it you type the container's number to confirm
@@ -41,7 +41,7 @@ GATE=/usr/local/lib/hyperprox/maint-gate
 SCHED_USER=hyperprox-scheduler@pve; SCHED_ROLE=HyperProxScheduler
 MARK='HyperProx, installed by bootstrap.sh'
 WG_MARK='HyperProx WireGuard server, installed by bootstrap.sh'
-DRY=0; YES=0; CTID=""; FAILED=0; ADDR=""; ID_ARG=""
+DRY=0; YES=0; CTID=""; FAILED=0; ADDR=""; ID_ARG=""; ADDED=""
 PLAN=(); LEFT=()
 
 say()  { printf '%s\n' "$*"; }
@@ -206,6 +206,9 @@ for f in "$R"/usr/local/lib/hyperprox/* "$R"/usr/local/bin/*hyperprox* "$R"/usr/
 done
 # Known, but nothing says this install added it (its record is missing, or it belongs to another HyperProx).
 if [ "$SHARED" = 0 ]; then
+  if ! step node-exporter && dpkg-query -W -f='${Status}' prometheus-node-exporter 2>/dev/null | grep -q 'install ok installed'; then
+    kept "package prometheus-node-exporter (nothing says this install added it. If nothing else reads this node's figures: apt purge prometheus-node-exporter)"
+  fi
   for f in "$R"/etc/systemd/system/hyperprox-*-gpu-exporter.service "$R"/etc/systemd/system/hyperprox-drive-health.timer "$R"/etc/udev/rules.d/99-hyperprox-rapl.rules "$R"/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf; do
     [ -e "$f" ] || continue
     case "$f" in *intel-gpu*) s=intel-gpu-exporter;; *nvidia-gpu*) s=nvidia-gpu-exporter;; *drive-health*) s=drive-health;; *rapl*) s=rapl;; *) s=amd-gpu-metrics;; esac
@@ -223,6 +226,7 @@ main() {
       --vmid) CTID="${2:-}"; [[ "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || die "--vmid takes a container number, such as 105."; shift 2;;
       --address) ADDR="${2:-}"; [[ "$ADDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--address takes HyperProx's IPv4 address."; shift 2;;
       --install-id) ID_ARG="${2:-}"; [[ "$ID_ARG" =~ ^[a-f0-9]{8}$ ]] || die "--install-id takes the 8 characters 'hyperprox uninstall' printed."; shift 2;;
+      --added) ADDED="${2:-}"; [[ "$ADDED" =~ ^[A-Za-z0-9.-]+:[a-z-]+(,[A-Za-z0-9.-]+:[a-z-]+)*$ ]] || die "--added takes the list 'hyperprox uninstall' printed."; shift 2;;
       -y|--yes) YES=1; shift;;
       -h|--help) usage; exit 0;;
       *) die "Unknown option: $1 (try --help)";;
@@ -234,13 +238,13 @@ main() {
   [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s)"
 
   # ---- which HyperProx ------------------------------------------------------
-  local all conf="" host ip made=0 other wg="" f env="" rec="" id steps="" what
+  local all conf="" host ip made=0 other wg="" f env="" rec="" work="" id steps="" what
   all="$(hyperprox_cts)"; CT_RUNS=0
   if [ -n "$ADDR" ]; then
     [ -z "$CTID" ] || die "Use --vmid or --address, not both."
     ip="$ADDR"; id="$ID_ARG"; host=""; CTID=none; what="the HyperProx at $ip"
   else
-  [ -z "$ID_ARG" ] || die "--install-id goes with --address."
+  [ -z "$ID_ARG$ADDED" ] || die "--install-id and --added go with --address."
   if [ -z "$CTID" ]; then
     [ -n "$all" ] || die "No container here carries bootstrap.sh's mark, so nothing was removed. If you made HyperProx's container yourself, name it: --vmid N (that container itself is then left for you to delete)."
     [ "$(wc -l <<< "$all")" -eq 1 ] || die "There is more than one HyperProx here: containers $(paste -sd' ' <<< "$all"). Say which with --vmid."
@@ -255,7 +259,7 @@ main() {
   # What is in it says which tokens and node files are its own. Without that nothing may go, the container least of all.
   mount_ct || die "Container $CTID is off and could not be opened to read what HyperProx did. Nothing was changed. If Proxmox shows it as locked (mounted), run: pct unmount $CTID   Otherwise start it, and run this again."
   [ -n "$(ct_file /etc/hostname)" ] || die "Container $CTID could not be read, so there is no telling what is HyperProx's. Nothing was changed. Start it (or restart it) and run this again."
-  env="$(ct_file /opt/hyperprox/.env)"; rec="$(ct_file /opt/hyperprox/data/setup/bootstrap.json)"
+  env="$(ct_file /opt/hyperprox/.env)"; rec="$(ct_file /opt/hyperprox/data/setup/bootstrap.json)"; work="$(ct_file /opt/hyperprox/data/setup/node-work.txt)"
   unmount_ct
   [ "$made" -eq 1 ] || [ -n "$env" ] || die "Container $CTID ($host) does not hold a HyperProx, so nothing was removed."
   id="$(sed -n 's/^HYPERPROX_INSTALL_ID=//p' <<< "$env" | tr -cd 'a-f0-9' | head -c 8)"; what="HyperProx in container $CTID ($host${ip:+, $ip}) on $THIS_NODE"
@@ -303,12 +307,14 @@ main() {
   local sched=0
   pveum user list --output-format json 2>/dev/null | grep -qF "\"$SCHED_USER\"" && { [ -n "$other" ] || sched=1; }
 
-  # What bootstrap.sh recorded as done (not "already there") on each node, as "node<TAB>step".
+  # What bootstrap.sh recorded as done (not "already there") on each node, as "node<TAB>step"; then what the setup wizard and
+  # the Setup checklist added later, by their own record.
   steps="$(json '
     my %s = ("Health monitoring","node-exporter","Drive health and temperature","drive-health","Power monitoring","rapl","Intel GPU monitoring","intel-gpu-exporter","NVIDIA GPU monitoring","nvidia-gpu-exporter","AMD GPU monitoring","amd-gpu-metrics","Built-in graphics for containers","igpu-access");
     for (@{ $d->{results} // [] }) { print "$_->{node}\t$s{$_->{label}}\n" if $_->{status} eq "done" && $s{$_->{label}} }' <<< "$rec")"
+  steps="$({ printf '%s\n' "$steps"; tr -d '\r' <<< "$work" | tr ' ' '\t'; tr ',:' '\n\t' <<< "$ADDED"; } | grep -E $'^[A-Za-z0-9.-]+\t[a-z-]+$' | sort -u)"
 
-  if [ "$made" -eq 1 ] && [ -z "$rec" ]; then
+  if [ "$made" -eq 1 ] && [ -z "$rec$work" ]; then
     LEFT+=("monitoring on the nodes: this install has no record of what it added there (it did not finish?), so nothing was assumed")
   fi
   if [ "$made" -eq 1 ]; then
