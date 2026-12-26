@@ -88,6 +88,39 @@ test('a deploy that changes the keyholder program restarts it, and says it locks
   assert.equal(fs.readFileSync(path.join(t.tmp, 'lib', 'hyperprox-keyholder'), 'utf8').includes('# a new version'), true)
 })
 
+test('a stop gets 5 seconds: well inside the 30 HyperProx waits for its own restart of the keyholder', () => {
+  const t = setup()
+  assert.equal(t.run().status, 0)
+  const service = fs.readFileSync(path.join(t.tmp, 'systemd', 'hyperprox-keyholder.service'), 'utf8').split('[Service]')[1].split('[Install]')[0]
+  assert.match(service, /^TimeoutStopSec=5$/m)
+})
+
+test('only the unit changed: written and reloaded, but no restart, so HyperProx stays unlocked', () => {
+  const t = setup()
+  assert.equal(t.run().status, 0)
+  const unit = path.join(t.tmp, 'systemd', 'hyperprox-keyholder.service'), now = fs.readFileSync(unit, 'utf8')
+  const before = now.replace('TimeoutStopSec=5\n', '')          // as an older version wrote it
+  assert.notEqual(before, now)
+  fs.writeFileSync(unit, before)
+  t.reset()
+  const r = t.run()
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(fs.readFileSync(unit, 'utf8'), now)
+  assert.deepEqual(t.callsNow().filter(c => !/^(show|is-active|enable)/.test(c)), ['daemon-reload'])
+  assert.match(r.stdout, /left alone/)
+  assert.doesNotMatch(r.stdout, /Restarting it now/)
+})
+
+test('the unit and the program changed: the new unit is loaded before the one restart, so the old program is already stopped by it', () => {
+  const t = setup()
+  assert.equal(t.run().status, 0)
+  fs.appendFileSync(path.join(t.tmp, 'systemd', 'hyperprox-keyholder.service'), '# older\n')
+  fs.appendFileSync(path.join(t.hp, 'bin', 'hyperprox-keyholder'), '\n# a new version\n')
+  t.reset()
+  assert.equal(t.run().status, 0)
+  assert.deepEqual(t.callsNow().filter(c => /^(daemon-reload|start|stop|restart)/.test(c)), ['daemon-reload', 'restart hyperprox-keyholder.service'])
+})
+
 test('a stopped keyholder is started again, without a restart of anything else', () => {
   const t = setup()
   assert.equal(t.run().status, 0)
