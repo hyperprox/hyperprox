@@ -2,8 +2,7 @@
 //  HyperProx — Updates: the executor
 //
 //  Everything the Updates feature does to, or reads from, the cluster goes
-//  through this interface. The runner, gates and inventory never import { taskOk, waitPveTask } from '../pve-task'
-import an SSH
+//  through this interface. The runner, gates and inventory never import an SSH
 //  or HTTP client; production binds them to proxmox-client and node-exec here,
 //  and every test binds a fake. That is what lets a test fail an `apt` run on a
 //  node, or keep a node from coming back, without a cluster.
@@ -11,6 +10,7 @@ import an SSH
 
 import type { UpdatesPkgChange } from '@hyperprox/types'
 import { livePve } from '../pve-env'
+import { taskOk, waitPveTask } from '../pve-task'
 import type { ProxmoxClient } from '../proxmox-client'
 import { execOnNode, execInGuest, nodeCredential, nodeExec, vmScriptCommand, containerScriptCommand, type ExecResult } from '../node-exec'
 import { lookup } from 'node:dns/promises'

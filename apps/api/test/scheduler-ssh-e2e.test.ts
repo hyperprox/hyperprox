@@ -1,6 +1,7 @@
 // A scheduled run while HyperProx is locked, end to end: the vault locked, the sealed credential, a real SSH login with its
 // key (ssh2 on both ends), the real gate deciding on every command. The first version of this credential passed every
 // test and failed every night, because no test ever gave its key to the library that logs in with it.
+import { opensshPublicKey } from '../src/lib/ssh-keypair'
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -36,7 +37,7 @@ guests:
   "161": { reboot: auto }
 self: { vmid: 999 }
 `
-const pkcs8Pair = () => { const { publicKey, privateKey } = generateKeyPairSync('ed25519'); return { privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, publicKey: sc.opensshPublicKey(publicKey) } }
+const pkcs8Pair = () => { const { publicKey, privateKey } = generateKeyPairSync('ed25519'); return { privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, publicKey: opensshPublicKey(publicKey, 'hyperprox-scheduler') } }
 const bundle = (ssh: { privateKey: string; publicKey: string }, nodes?: SshNodes): sc.SchedulerBundle => ({
   v: 1, createdAt: '2027-01-01T00:00:00Z',
   proxmox: { host: '192.0.2.10', port: 8006, tokenId: `${sc.SCHEDULER_USER}!${sc.SCHEDULER_TOKEN}`, secret: 'not-a-real-secret' },
