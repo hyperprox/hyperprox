@@ -12,7 +12,7 @@
 
 import { lockGuest } from '../../guest-lock'
 import { saysGone } from '../../pve-task'
-import { BackupRefusal, form, seg, type Loaded } from './context'
+import { form, seg, type Loaded } from './context'
 import { type JobCtx, type JobRec } from './jobstore'
 import { backupsOf, checkOver, disksIn, missingDisks, runningOn, SAFETY_NOTE, unlockWords, type Conf, type OverParams, type Row } from './over-checks'
 import { checkSource, iso, nameOf, nowOf, silence, sleepOf, statusOf, TaskFailed, waitTask, type Env } from './restore'

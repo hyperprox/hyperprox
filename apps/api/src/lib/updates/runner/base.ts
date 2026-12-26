@@ -15,7 +15,7 @@ import { homeGuards } from '../guards'
 import type { GuardContext } from '../targets'
 import { handoffNodeOf } from '../handoff'
 import { jobView, stepView, type JobRecord, type StepRecord, type UpdatesStore } from '../store'
-import { JobStateError, type RunnerTiming, DEFAULT_TIMING, type RunnerDeps, Held, BOOT_ID } from './shared'
+import { JobStateError, type RunnerTiming, DEFAULT_TIMING, type RunnerDeps, Held, BOOT_ID, wordsOf } from './shared'
 
 /** What the runner remembers, and the small reads and writes every other part is built on. */
 export abstract class RunnerBase {
@@ -106,7 +106,7 @@ export abstract class RunnerBase {
    */
   protected async taskBusy(node: string | null, vmid: number | null): Promise<string | null> {
     let own: RunningTask[]
-    try { own = await this.restores() } catch (e: any) { return `HyperProx could not read its own list of restores (${e?.message ?? e})` }
+    try { own = await this.restores() } catch (e) { return `HyperProx could not read its own list of restores (${wordsOf(e)})` }
     try {
       const mine = [...await this.exec.runningTasks(), ...own].filter(t => node === null || (vmid !== null && t.vmid === vmid) || (t.type === 'vzdump' && t.node === node))
       // The oldest: the one that is most likely to hang.

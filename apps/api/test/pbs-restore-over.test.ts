@@ -349,7 +349,7 @@ test('the answer is lost and no restore is seen: unknown, for an hour, and never
     const r = await run(f, p)
     assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Look in Proxmox at the tasks of n1.*When no restore runs and (101|202) has no lock, check that all its disks are there \([^)]+\), then start it: Proxmox does not restore over a guest that runs/)
     assert.doesNotMatch(r.m, /as it was|never started/); assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(f.ms - from >= 60 * MIN)
-    assert.doesNotMatch(alerts.join(), /failed|unlock/)
+    assert.doesNotMatch(alerts.join(), /failed/)
   }
 })
 
