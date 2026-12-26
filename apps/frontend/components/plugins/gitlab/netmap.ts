@@ -1,7 +1,7 @@
 // Pure rules for the live runner network map: where each runner is drawn, which queued jobs nobody can take, and which
 // packets to send when the state between two polls really changed. No timers and no drawing here.
 
-import type { GuestFacts, Group, Job, NodeTile, Overview, QueuedJob, Runner } from './logic'
+import type { GuestFacts, Group, Job, NodeTile, Overview, QueuedJob, Runner, RunnerJob } from './logic'
 
 export type Zone = 'home' | 'remote' | 'elsewhere'
 export interface NetNode {
@@ -160,10 +160,18 @@ export function runnerWarnings(r: Runner, asks: string[][]): RunnerWarning[] {
 // ── Layout: where each node sits, for a wide and a narrow map ────────────────
 export interface Pos { x: number; y: number; k: number }
 export interface Layout {
-  vb: [number, number]; hub: Pos; orbit: number; amber: { x: number; y: number }
+  vb: [number, number]; hub: Pos; orbit: number
   pos: Map<string, Pos>; home: [number, number, number, number]; remote: [number, number, number, number] | null
   bound: { vert: true; x: number } | { vert: false; y: number } | null
+  wires: Wire[]
+  /** The narrow map only: what stands beside each node's circle. */
+  rows: Map<string, Row> | null
 }
+/** A drawn stretch of link, and the nodes whose jobs travel over it. */
+export interface Wire { pts: Array<[number, number]>; keys: string[] }
+/** One node's row on the narrow map: a ring and the whole name for every running job, small rings for the free slots. */
+export interface Row { jobs: Array<{ job: RunnerJob; x: number; y: number; lines: string[]; box: Box }>; free: Array<{ x: number; y: number }>; more: { n: number; x: number; y: number } | null }
+type Frame = Omit<Layout, 'wires' | 'rows'>
 /** Radius from cores alone: bigger with more cores, held between a readable minimum and a maximum. */
 export const coreRadius = (cores: number | null): number => (cores === null ? 44 : Math.max(42, Math.min(64, 30 + cores * 2.2)))
 
@@ -212,19 +220,18 @@ export function nodeStats(n: Pick<NetNode, 'cpu' | 'nodeCpu'>): [string, string]
   return [`runner ${f(n.cpu)}`, `node ${f(n.nodeCpu)}`]
 }
 
+export const allPaused = (n: Pick<NetNode, 'runners'>): boolean => n.runners.length > 0 && n.runners.every(r => r.state === 'paused')
+
 /** Names of nodes a core link passes too close to (within the node's ring and a little more). Empty means every link is clear. */
 export function crossings(nodes: NetNode[], l: Layout): Array<{ link: string; node: string; gap: number }> {
-  const out: Array<{ link: string; node: string; gap: number }> = [], h = l.hub
-  for (const a of nodes) {
-    const A = l.pos.get(a.key); if (!A) continue
-    const vx = A.x - h.x, vy = A.y - h.y, len2 = vx * vx + vy * vy || 1
-    for (const b of nodes) {
-      if (b === a) continue
-      const B = l.pos.get(b.key); if (!B) continue
-      const t = Math.max(0, Math.min(1, ((B.x - h.x) * vx + (B.y - h.y) * vy) / len2))
-      const d = Math.hypot(h.x + t * vx - B.x, h.y + t * vy - B.y), room = nodeRadius(b.cores, b.label) * B.k + 8
-      if (d < room) out.push({ link: a.key, node: b.key, gap: Math.round(d - room) })
-    }
+  const out: Array<{ link: string; node: string; gap: number }> = []
+  for (const a of nodes) for (const b of nodes) {
+    const B = l.pos.get(b.key); if (b === a || !B) continue
+    const d = Math.min(...linkSegs([a], l).map(g => {
+      const vx = g.x2 - g.x1, vy = g.y2 - g.y1, t = Math.max(0, Math.min(1, ((B.x - g.x1) * vx + (B.y - g.y1) * vy) / (vx * vx + vy * vy || 1)))
+      return Math.hypot(g.x1 + t * vx - B.x, g.y1 + t * vy - B.y)
+    })), room = nodeRadius(b.cores, b.label) * B.k + 8
+    if (d < room) out.push({ link: a.key, node: b.key, gap: Math.round(d - room) })
   }
   return out
 }
@@ -236,7 +243,7 @@ export const ZONE_PAD = 24
 /** How far from its centre a node's drawing reaches: ring, halo, job ports with their leader lines, the PAUSED tag and the "more slots" note. */
 export const nodeReach = (n: Pick<NetNode, 'cores' | 'label' | 'ports'>): number => nodeRadius(n.cores, n.label) + (n.ports > 8 ? 56 : 38)
 /** Every zone box grown to hold each of its nodes with ZONE_PAD to spare, and the map grown to hold the boxes. Nodes are never moved or shrunk. */
-function fitZones(nodes: NetNode[], l: Layout): Layout {
+function fitZones(nodes: NetNode[], l: Frame): Frame {
   const grow = (z: Layout['home'], list: NetNode[]): Layout['home'] => {
     let x0 = z[0], y0 = z[1], x1 = z[0] + z[2], y1 = z[1] + z[3]
     for (const n of list) { const P = l.pos.get(n.key); if (!P) continue; const R = nodeReach(n) * P.k; x0 = Math.min(x0, P.x - R - ZONE_PAD); y0 = Math.min(y0, P.y - R - ZONE_PAD); x1 = Math.max(x1, P.x + R + ZONE_PAD); y1 = Math.max(y1, P.y + R + ZONE_PAD) }
@@ -247,77 +254,114 @@ function fitZones(nodes: NetNode[], l: Layout): Layout {
   return { ...l, home, remote, vb: [l.vb[0], bottom] }
 }
 /** Move the whole drawing down so the highest zone box or ring is TOP_CLEAR below the legend. */
-function clearTop(nodes: NetNode[], l: Layout): Layout {
+function clearTop(nodes: NetNode[], l: Frame): Frame {
   const top = Math.min(l.home[1], l.remote ? l.remote[1] : Infinity, ...nodes.map(n => { const P = l.pos.get(n.key); return P ? P.y - nodeReach(n) * P.k : Infinity }), l.hub.y - 80 * l.hub.k)
   const dy = Math.max(0, Math.ceil(TOP_CLEAR - top))
   if (!dy) return l
   const pos = new Map<string, Pos>(); l.pos.forEach((P, k) => pos.set(k, { ...P, y: P.y + dy }))
   const mv = (z: Layout['home']): Layout['home'] => [z[0], z[1] + dy, z[2], z[3]]
-  return { ...l, vb: [l.vb[0], l.vb[1] + dy], hub: { ...l.hub, y: l.hub.y + dy }, amber: { ...l.amber, y: l.amber.y + dy }, pos, home: mv(l.home), remote: l.remote ? mv(l.remote) : null, bound: l.bound && !l.bound.vert ? { ...l.bound, y: l.bound.y + dy } : l.bound }
+  return { ...l, vb: [l.vb[0], l.vb[1] + dy], hub: { ...l.hub, y: l.hub.y + dy }, pos, home: mv(l.home), remote: l.remote ? mv(l.remote) : null }
 }
-export function layout(nodes: NetNode[], narrow: boolean): Layout { return clearTop(nodes, fitZones(nodes, rawLayout(nodes, narrow))) }
-function rawLayout(nodes: NetNode[], narrow: boolean): Layout {
+export function layout(nodes: NetNode[], narrow: boolean): Layout {
+  if (narrow) return rowLayout(nodes)
+  const l = clearTop(nodes, fitZones(nodes, wideLayout(nodes)))
+  return { ...l, rows: null, wires: nodes.map(n => { const P = l.pos.get(n.key)!; return { pts: [[l.hub.x, l.hub.y], [P.x, P.y]], keys: [n.key] } }) }
+}
+function wideLayout(nodes: NetNode[]): Frame {
   const homeish = nodes.filter(n => n.zone !== 'remote'), rem = nodes.filter(n => n.zone === 'remote')
   const pos = new Map<string, Pos>()
   const rad = (n: NetNode) => nodeRadius(n.cores, n.label)
-  if (!narrow) {
-    const W = rem.length ? 1200 : 880, H = 600, hub = { x: 440, y: 300, k: 1 }
-    const n = homeish.length
-    // Spread evenly round the whole core, so no quarter of the map is left empty.
-    // With a remote, a clear corridor (+-36 degrees) is left on the core's right so its link never crosses a home node.
-    homeish.forEach((nd, i) => {
-      const deg = rem.length ? 36 + ((i + 0.5) * 288) / n : n === 1 ? -20 : -110 - 180 / n + (i * 360) / n
-      const a = (deg * Math.PI) / 180
-      pos.set(nd.key, { x: Math.round(hub.x + 250 * Math.cos(a)), y: Math.round(hub.y + 185 * Math.sin(a)), k: 1 })
-    })
-    // The remote zone is only as tall as its nodes need, centred on the core.
-    let remote: Layout['remote'] = null
-    if (rem.length) {
-      const rr = Math.max(...rem.map(rad)), sp = Math.min(2 * (rr + 42), (H - 100) / rem.length), h = rem.length * sp + 20
-      rem.forEach((nd, i) => pos.set(nd.key, { x: 1050, y: Math.round(hub.y + (i - (rem.length - 1) / 2) * sp), k: 1 }))
-      remote = [930, Math.round(hub.y - h / 2), 240, Math.round(h)]
-    }
-    return { vb: [W, H], hub, orbit: 114, amber: { x: hub.x - 215, y: hub.y + 70 }, pos, home: [30, 40, 835, 520], remote, bound: rem.length ? { vert: true, x: 892 } : null }
-  }
-  const K = 0.9, ROW = 200
-  // A side column sits at 100 / 300, or further in when a big node's drawing would come nearer than ZONE_PAD to the zone's edge (4 / 396: the zone box grows out to there).
-  const side = (nd: NetNode, left: boolean) => (left ? Math.max(100, 4 + ZONE_PAD + nodeReach(nd) * K) : Math.min(300, 396 - ZONE_PAD - nodeReach(nd) * K))
-  // With a remote, every home node sits above the core, so the link down to the remote row crosses none of them.
-  const above = homeish.filter((_, i) => rem.length || i % 2 === 0), below = rem.length ? [] : homeish.filter((_, i) => i % 2 === 1)
-  // With a remote the odd one out goes in the row farthest from the core, so no link to a nearer row passes it.
-  const row = (list: NetNode[], y0: number) => list.forEach((nd, i) => {
-    const off = rem.length && list.length % 2 ? 1 : 0, j = i + off, r = Math.floor(j / 2), inRow = off ? (r === 0 ? 1 : 2) : Math.min(2, list.length - r * 2)
-    pos.set(nd.key, { x: inRow === 1 ? 200 : side(nd, j % 2 === 0), y: y0 + r * ROW, k: K })
+  const W = rem.length ? 1200 : 880, H = 600, hub = { x: 440, y: 300, k: 1 }
+  const n = homeish.length
+  // Spread evenly round the whole core, so no quarter of the map is left empty.
+  // With a remote, a clear corridor (+-36 degrees) is left on the core's right so its link never crosses a home node.
+  homeish.forEach((nd, i) => {
+    const deg = rem.length ? 36 + ((i + 0.5) * 288) / n : n === 1 ? -20 : -110 - 180 / n + (i * 360) / n
+    const a = (deg * Math.PI) / 180
+    pos.set(nd.key, { x: Math.round(hub.x + 250 * Math.cos(a)), y: Math.round(hub.y + 185 * Math.sin(a)), k: 1 })
   })
-  const ar = Math.ceil(above.length / 2), br = Math.ceil(below.length / 2)
-  const y0 = 160, hubY = ar ? y0 + (ar - 1) * ROW + 160 : 120
-  row(above, y0); row(below, hubY + 160)
-  const lastY = br ? hubY + 160 + (br - 1) * ROW : hubY
-  const homeBottom = lastY + 110
-  let bound: Layout['bound'] = null, remote: Layout['remote'] = null, H = homeBottom + 14
+  // The remote zone is only as tall as its nodes need, centred on the core.
+  let remote: Layout['remote'] = null
   if (rem.length) {
-    const by = homeBottom + 22, ry = by + 14
-    rem.forEach((nd, i) => { const r = Math.floor(i / 2), inRow = Math.min(2, rem.length - r * 2); pos.set(nd.key, { x: inRow === 1 ? 200 : side(nd, i % 2 === 0), y: ry + 110 + r * ROW, k: K }) })
-    const rr = Math.ceil(rem.length / 2), rh = 150 + rr * ROW - 40
-    bound = { vert: false, y: by }; remote = [14, ry, 372, rh]; H = ry + rh + 14
+    const rr = Math.max(...rem.map(rad)), sp = Math.min(2 * (rr + 42), (H - 100) / rem.length), h = rem.length * sp + 20
+    rem.forEach((nd, i) => pos.set(nd.key, { x: 1050, y: Math.round(hub.y + (i - (rem.length - 1) / 2) * sp), k: 1 }))
+    remote = [930, Math.round(hub.y - h / 2), 240, Math.round(h)]
   }
-  return { vb: [400, H], hub: { x: 200, y: hubY, k: 0.8 }, orbit: 80, amber: { x: 296, y: hubY + 70 }, pos, home: [14, 36, 372, homeBottom - 36], remote, bound }
+  return { vb: [W, H], hub, orbit: 114, pos, home: [30, 40, 835, 520], remote, bound: rem.length ? { vert: true, x: 892 } : null }
 }
 
-/** Every link from the core to a node, as a segment the labels must keep clear of. */
-export function linkSegs(nodes: NetNode[], l: Layout, pad = 5): Seg[] {
-  return nodes.flatMap(n => { const P = l.pos.get(n.key); return P ? [{ x1: l.hub.x, y1: l.hub.y, x2: P.x, y2: P.y, pad }] : [] })
+// The narrow map: the core on top, a spine down the left edge, and one node per row with its jobs listed beside its circle.
+/** Text size of a job's name on the narrow map, in map units. */
+export const ROW_FONT = 12
+const SPINE = 30, RIM = 10 /* the use ring round a circle */, RIGHT = 378, ITEM_GAP = 6, SLOT_STEP = 19, FREE_ROWS = 2
+/** A job's whole name, on up to three lines. A shard's "1/4" is never split; only a third line that is still too long is shortened. */
+export function wrapJob(name: string, max: number, lines = 3): string[] {
+  const n = name.trim()
+  if (n.length <= max || lines === 1) return [abbrevJob(n, max)]
+  const word = /^.*[-_.:\s]/.exec(n.slice(0, max))?.[0].length ?? 0, cut = word < max / 2 ? max : word
+  return [n.slice(0, cut).trim(), ...wrapJob(n.slice(cut), max, lines - 1)]
+}
+/** A row's jobs and free slots, stacked round y = 0, and half the height they take. */
+function rowOf(n: NetNode, x: number): { row: Row; half: number } {
+  const left = x + 16, max = Math.floor((RIGHT - left - 10) / (ROW_FONT * 0.61)), perLine = Math.floor((RIGHT - x) / SLOT_STEP)
+  const jobs = n.runners.flatMap(r => r.jobs ?? []).sort((a, b) => a.id - b.id).map(job => ({ job, lines: wrapJob(job.name, max) }))
+  const free = Math.max(0, n.ports - jobs.length), shown = Math.min(free, FREE_ROWS * perLine)
+  const row: Row = { jobs: [], free: [], more: null }
+  let y = 0
+  const next = (h: number) => { const mid = y + h / 2; y += h + ITEM_GAP; return mid }
+  for (const { job, lines } of jobs) {
+    const h = lines.length * 15 + 7, mid = next(h)
+    row.jobs.push({ job, lines, x, y: mid, box: { x: left, y: mid - h / 2, w: Math.max(...lines.map(l => labelWidth(l, ROW_FONT))), h } })
+  }
+  for (let i = 0; i < shown; i += perLine) { const mid = next(14); for (let k = i; k < Math.min(shown, i + perLine); k++) row.free.push({ x: x + (k - i) * SLOT_STEP, y: mid }) }
+  if (free > shown) row.more = { n: free - shown, x: x - 7, y: next(12) }
+  return { row, half: (y - ITEM_GAP) / 2 }
+}
+const lower = (r: Row, dy: number): Row => ({
+  jobs: r.jobs.map(j => ({ ...j, y: j.y + dy, box: { ...j.box, y: j.box.y + dy } })), free: r.free.map(f => ({ ...f, y: f.y + dy })), more: r.more && { ...r.more, y: r.more.y + dy },
+})
+function rowLayout(nodes: NetNode[]): Layout {
+  const pos = new Map<string, Pos>(), rows = new Map<string, Row>(), wires: Wire[] = []
+  const rad = (n: NetNode) => nodeRadius(n.cores, n.label) + RIM, widest = Math.max(0, ...nodes.map(rad))
+  const cx = SPINE + 14 + widest, jobX = cx + widest + 26
+  const hub: Pos = { x: 200, y: TOP_CLEAR + 88, k: 0.8 }
+  const homeish = nodes.filter(n => n.zone !== 'remote'), rem = nodes.filter(n => n.zone === 'remote'), order = [...homeish, ...rem]
+  let from: Wire['pts'] = [[hub.x, hub.y], [SPINE, hub.y]]
+  /** Stack these nodes from y down; the answer is where their zone box ends. */
+  const stack = (list: NetNode[], y: number): number => {
+    for (const n of list) {
+      const { row, half } = rowOf(n, jobX), r = rad(n), cy = Math.round(y + Math.max(half, r + (allPaused(n) ? 26 : 0)))
+      pos.set(n.key, { x: cx, y: cy, k: 1 }); rows.set(n.key, lower(row, cy - half))
+      wires.push({ pts: [...from, [SPINE, cy]], keys: order.slice(order.indexOf(n)).map(m => m.key) }, { pts: [[SPINE, cy], [cx - r + RIM, cy]], keys: [n.key] })
+      from = [[SPINE, cy]]; y = Math.ceil(cy + Math.max(half, r)) + 24
+    }
+    return y - 4
+  }
+  const homeEnd = stack(homeish, hub.y + 88), home: Layout['home'] = [14, TOP_CLEAR, 372, homeEnd - TOP_CLEAR]
+  const l = { hub, orbit: 80, pos, home, wires, rows }
+  if (!rem.length) return { ...l, vb: [400, homeEnd + 14], remote: null, bound: null }
+  const top = homeEnd + 38, end = stack(rem, top + 48)
+  return { ...l, vb: [400, end + 14], remote: [14, top, 372, end - top], bound: { vert: false, y: homeEnd + 24 } }
+}
+
+/** The links from the core to these nodes, as segments the labels must keep clear of. */
+export function linkSegs(nodes: Array<Pick<NetNode, 'key'>>, l: Layout, pad = 5): Seg[] {
+  return l.wires.filter(w => nodes.some(n => w.keys.includes(n.key))).flatMap(w => w.pts.slice(1).map(([x2, y2], i) => ({ x1: w.pts[i][0], y1: w.pts[i][1], x2, y2, pad })))
+}
+/** The way from the core to a node along its links, as an SVG path; `back` is the same way home. */
+export function route(key: string, l: Layout, back = false): string {
+  const pts = l.wires.filter(w => w.keys.includes(key)).flatMap((w, i) => (i ? w.pts.slice(1) : w.pts))
+  return `M${(back ? pts.reverse() : pts).map(([x, y]) => `${x} ${y}`).join(' L')}`
 }
 
 /** The "INTERNET / TUNNEL" label: centred in the longest stretch of the divider that no link crosses, kept inside the map, short form when only a short stretch is free. */
 export interface BoundLabel { text: string; /** Anchor (centre of the text's baseline) in map units. */ x: number; y: number; vert: boolean; box: Box }
 export function boundLabel(nodes: NetNode[], l: Layout): BoundLabel | null {
   const b = l.bound; if (!b) return null
-  const h = l.hub, rem = nodes.filter(n => n.zone === 'remote').flatMap(n => { const P = l.pos.get(n.key); return P ? [P] : [] })
   const lo = b.vert ? 34 : 18, hi = b.vert ? l.vb[1] - 34 : l.vb[0] - 18, G = 12
-  const cuts = rem.flatMap(P => {
-    const t = b.vert ? (b.x - h.x) / (P.x - h.x || 1) : (b.y - h.y) / (P.y - h.y || 1)
-    return t > 0 && t < 1 ? [b.vert ? h.y + t * (P.y - h.y) : h.x + t * (P.x - h.x)] : []
+  const cuts = linkSegs(nodes.filter(n => n.zone === 'remote'), l).flatMap(({ x1, y1, x2, y2 }) => {
+    const t = b.vert ? (b.x - x1) / (x2 - x1 || 1) : (b.y - y1) / (y2 - y1 || 1)
+    return t > 0 && t < 1 ? [b.vert ? y1 + t * (y2 - y1) : x1 + t * (x2 - x1)] : []
   }).sort((p, q) => p - q)
   const spans: Array<[number, number]> = []; let from = lo
   for (const c of cuts) { if (c - G > from) spans.push([from, c - G]); from = Math.max(from, c + G) }
@@ -405,5 +449,5 @@ export function portLabelCands(w: number, h: number, ca: number, sa: number): Ar
   const nudged = side.flatMap(c => [{ dx: c.dx, dy: c.dy - h }, { dx: c.dx, dy: c.dy + h }])
   return Math.abs(ca) > 0.5 ? [...side, ...vert, ...nudged] : [...vert, ...side, ...nudged]
 }
-/** A label's width in map units: the mono face is about 6.1 per character at 10px, plus the pill's padding. */
-export const labelWidth = (text: string): number => Math.ceil(text.length * 6.1 + 10)
+/** A label's width in map units: the mono face is about 0.61 em per character, plus the pill's padding. */
+export const labelWidth = (text: string, size = 10): number => Math.ceil(text.length * size * 0.61 + 10)
