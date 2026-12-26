@@ -12,7 +12,7 @@ import {
   haMaintenance, isCephPackage, tail,
 } from '../commands'
 import type { StepRecord } from '../store'
-import { torontoClock, DEFAULT_TIMING, type Outcome, Held, STALE_NOOUT } from './shared'
+import { torontoClock, DEFAULT_TIMING, type Outcome, Held, STALE_NOOUT, wordsOf } from './shared'
 import { RunnerWaits } from './waits'
 
 /** Ceph: its gates, its own updates and daemon restarts, and the noout and maintenance flags around a node restart. */
@@ -239,7 +239,7 @@ export abstract class RunnerCeph extends RunnerWaits {
     if (on.maintenance) { try { await this.mustExec(peer, haMaintenance(node, false), log); on.maintenance = false } catch { left.push(`HA maintenance on ${node}`) } }
     if (on.noout) { try { await this.mustExec(peer, CEPH_NOOUT_UNSET, log); on.noout = false } catch { left.push('Ceph noout') } }
     // They are off (or named below) whether or not that can be written down.
-    await this.noteFlags(jobId, node, on).catch((e: any) => log(`the flags on ${node} could not be written down: ${e?.message ?? e}`))
+    await this.noteFlags(jobId, node, on).catch((e: unknown) => log(`the flags on ${node} could not be written down: ${wordsOf(e)}`))
     if (left.length) throw new Error(`could not clear ${left.join(' and ')} — LEFT ON, clear by hand`)
   }
 

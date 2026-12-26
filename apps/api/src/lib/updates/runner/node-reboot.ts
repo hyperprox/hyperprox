@@ -11,7 +11,7 @@ import {
 import { quorumGate, judgeCephSettled, type GateResult } from '../gates'
 import { NODE_REBOOT_COMMAND, tail } from '../commands'
 import type { StepRecord } from '../store'
-import { DEFAULT_TIMING, type Outcome, Held, notRun, WINDOW_CLOSED } from './shared'
+import { DEFAULT_TIMING, type Outcome, notRun, WINDOW_CLOSED, wordsOf } from './shared'
 import { RunnerNodes } from './nodes'
 
 /** Restarting a node: who goes down with it, the quorum, and getting it and its guests back. */
@@ -180,16 +180,15 @@ export abstract class RunnerReboots extends RunnerNodes {
     this.ownFlags.delete(node)   // the gates found neither on: an older note is not about these
     let off: Awaited<ReturnType<typeof lastChecks>>
     try { off = await lastChecks() }
-    catch (e: any) {
+    catch (e) {
       const on = this.ownFlags.get(node)
       if (!on?.maintenance && !on?.noout) throw e
-      const undone = await this.clearFlags(jobId, peer, node, log).then(() => `${[on.maintenance ? 'maintenance' : '', on.noout ? 'noout' : ''].filter(Boolean).join(' and ')} cleared again`, (x: any) => String(x?.message ?? x))
-      if (e instanceof Held && undone.endsWith('cleared again')) throw e
-      throw new Error(`${e?.message ?? e}; ${undone}; ${node} was not rebooted`)
+      const undone = await this.clearFlags(jobId, peer, node, log).then(() => `${[on.maintenance ? 'maintenance' : '', on.noout ? 'noout' : ''].filter(Boolean).join(' and ')} cleared again`, wordsOf)
+      throw new Error(`${wordsOf(e)}; ${undone}; ${node} was not rebooted`)
     }
     if (off) {
       const { reason } = off
-      await this.clearFlags(jobId, peer, node, log).catch((x: any) => { throw new Error(reason.replace(cleared, String(x?.message ?? x))) })
+      await this.clearFlags(jobId, peer, node, log).catch((x: unknown) => { throw new Error(reason.replace(cleared, wordsOf(x))) })
       return off
     }
     log(`rebooting ${node}`)

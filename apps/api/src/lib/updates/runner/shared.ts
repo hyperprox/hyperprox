@@ -172,6 +172,8 @@ export const AFTER_GUEST_FAILURE = 'an earlier step for this guest failed'
 export const AFTER_ITEM_FAILURE = 'an earlier step of this item failed'
 /** A Proxmox task was running where the item would act (`busy`, from taskBusy): the item is left alone, and Resume tries it again. */
 export const notRun = (busy: string) => `not run: ${busy}`
+/** What an error says, whatever was thrown. */
+export const wordsOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 /** Words as the start of a sentence. */
 export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 const TASK_BUSY = /^not run: .*( is running \(on |its task list could not be read)/
