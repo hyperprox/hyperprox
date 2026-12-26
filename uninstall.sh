@@ -90,6 +90,17 @@ ct_file() {
 }
 unmount_ct() { [ "$MOUNTED" -eq 0 ] || pct unmount "$CTID" >/dev/null 2>&1; MOUNTED=0; }
 
+# A copy of this HyperProx (a clone, or a backup restored beside it) logs in with the same tokens and keys, and has the same
+# install id. Its .env says so; a container that cannot be asked, or gives no clear answer, counts as one.
+is_copy() {   # is_copy CTID CONF MARKED
+  local out node; node="$(conf_node "$2")"
+  out="$(on_node "$node" 2>/dev/null <<< "pct status $1 | grep -q running && pct exec $1 -- sh -c 'if [ -e /opt/hyperprox/.env ]; then cat /opt/hyperprox/.env && echo HPX-READ; else echo HPX-NONE; fi' </dev/null")" || out=""
+  if grep -qx HPX-NONE <<< "$out"; then return 1; fi
+  grep -qx HPX-READ <<< "$out" || return 0
+  out="$(sed -n 's/^HYPERPROX_INSTALL_ID=//p' <<< "$out" | tr -cd 'a-f0-9' | head -c 8)"
+  [ "$out" = "$id" ]
+}
+
 # ---- tokens -----------------------------------------------------------------
 # Every API token as "user<TAB>name<TAB>comment", and every user as "user". root@pam is always there: a list without it is no list.
 all_tokens() {
@@ -157,8 +168,10 @@ unit() {   # stop and delete a unit HyperProx wrote
   [ "$DRY" = 1 ] || systemctl disable --now "$1" >/dev/null 2>&1 || true
   gone "$R/etc/systemd/system/$1"; [ "$DRY" = 1 ] || systemctl daemon-reload >/dev/null 2>&1 || true
 }
+NXWAS="$R/etc/hyperprox/node-exporter-was"
+installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
 pkg() {    # a package this install added: only if nothing else would go with it
-  dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' || return 0
+  installed "$1" || return 0
   local sim; sim="$(apt-get -s -q purge "$1" 2>/dev/null)"
   if [ "$(grep -cE '^(Remv|Purg) ' <<< "$sim")" != 1 ] || grep -qE '^Inst ' <<< "$sim"; then kept "package $1 (other packages use it)"; return 0; fi
   [ "$DRY" = 1 ] || DEBIAN_FRONTEND=noninteractive apt-get -q -y purge "$1" </dev/null >/dev/null 2>&1 || { printf 'BAD\tpackage %s\n' "$1"; return 0; }
@@ -193,7 +206,17 @@ if [ "$SHARED" = 0 ]; then
   if step node-exporter; then
     # A HyperProx elsewhere (Clusters) may have taken it over since: its record says so.
     if [ -e "$R/etc/hyperprox/node-exporter-prior" ] || [ -e "$R/etc/hyperprox/node-exporter-installed" ]; then kept "node_exporter (another HyperProx watches this node with it)"
-    else gone "$R/etc/default/prometheus-node-exporter.hyperprox-orig"; pkg prometheus-node-exporter; fi
+    elif grep -qx installed=no "$NXWAS" 2>/dev/null; then gone "$R/etc/default/prometheus-node-exporter.hyperprox-orig"; pkg prometheus-node-exporter; gone "$NXWAS"
+    elif grep -qx installed=yes "$NXWAS" 2>/dev/null; then
+      # It was there before, and off: HyperProx only switched it on.
+      if [ "$DRY" = 0 ]; then
+        grep -qx enabled=yes "$NXWAS" || systemctl disable prometheus-node-exporter >/dev/null 2>&1 || true
+        grep -qx active=yes "$NXWAS" || systemctl stop prometheus-node-exporter >/dev/null 2>&1 || true
+      fi
+      kept "package prometheus-node-exporter (it was here before HyperProx, switched off; it is switched off again)"; gone "$NXWAS"
+    elif installed prometheus-node-exporter; then
+      kept "package prometheus-node-exporter (an earlier version added it or only switched it on, and did not keep which. If nothing else reads this node's figures: apt purge prometheus-node-exporter)"
+    fi
   fi
   if step rapl && [ -e "$R/etc/udev/rules.d/99-hyperprox-rapl.rules" ]; then
     gone "$R/etc/udev/rules.d/99-hyperprox-rapl.rules"
@@ -202,7 +225,18 @@ if [ "$SHARED" = 0 ]; then
       for f in "$R"/sys/class/powercap/*/energy_uj; do [ -e "$f" ] && chmod o-r "$f" 2>/dev/null; done
     fi
   fi
-  if step intel-gpu-exporter; then unit hyperprox-intel-gpu-exporter.service; gone "$R/usr/local/lib/hyperprox/intel-gpu-exporter.py"; fi
+  if step intel-gpu-exporter; then
+    unit hyperprox-intel-gpu-exporter.service; gone "$R/usr/local/lib/hyperprox/intel-gpu-exporter.py"
+    if [ -e "$R/etc/hyperprox/intel-gpu-tools-added" ]; then pkg intel-gpu-tools; gone "$R/etc/hyperprox/intel-gpu-tools-added"
+    elif installed intel-gpu-tools; then kept "package intel-gpu-tools (HyperProx may have added it. If you do not use intel_gpu_top: apt purge intel-gpu-tools)"; fi
+    # On a node with Docker it is a container with full rights. Ours carries a label; an older one, or somebody else's, does not.
+    if command -v docker >/dev/null 2>&1 && c="$(docker ps -aq --filter name='^/?intel-gpu-exporter$' 2>/dev/null)" && [ -n "$c" ]; then
+      if [ -z "$(docker ps -aq --filter name='^/?intel-gpu-exporter$' --filter label=dev.hyperprox.added=1 2>/dev/null)" ]; then
+        kept "Docker container intel-gpu-exporter, which runs with full rights (nothing on it says HyperProx made it. If you did not: docker rm -f intel-gpu-exporter)"
+      elif [ "$DRY" = 1 ] || docker rm -f intel-gpu-exporter >/dev/null 2>&1; then did "Docker container intel-gpu-exporter"
+      else printf 'BAD\tDocker container intel-gpu-exporter\n'; fi
+    fi
+  fi
   if step nvidia-gpu-exporter; then unit hyperprox-nvidia-gpu-exporter.service; for f in "$R"/usr/local/lib/hyperprox/nvidia_gpu_exporter-*; do gone "$f"; done; fi
   # The maintenance gate and what it keeps: one per cluster, and no other HyperProx uses it.
   for f in "$R/usr/local/lib/hyperprox/maint-gate" "$R/usr/local/lib/hyperprox/maint-gate.json" "$R/etc/hyperprox/maint-policy" \
@@ -214,7 +248,7 @@ if step igpu-access; then kept "built-in graphics open to containers (undo: Sett
 known() {
   case "${1#"$R"}" in
     /usr/local/lib/hyperprox/maint-gate|/usr/local/lib/hyperprox/maint-gate.json|/usr/local/lib/hyperprox/intel-gpu-exporter.py|/usr/local/lib/hyperprox/nvidia_gpu_exporter-*) ;;
-    /etc/hyperprox/maint-policy|/etc/hyperprox/node-exporter-prior|/etc/hyperprox/node-exporter-installed) ;;
+    /etc/hyperprox/maint-policy|/etc/hyperprox/node-exporter-prior|/etc/hyperprox/node-exporter-installed|/etc/hyperprox/node-exporter-was|/etc/hyperprox/intel-gpu-tools-added) ;;
     /var/lib/hyperprox-gate|/var/lib/hyperprox-gate-backups|/var/lib/hyperprox-updates) ;;
     /usr/local/lib/hyperprox/drive-health.py|/usr/local/lib/hyperprox/drive-health-remove|/etc/hyperprox/drive-health-dir|/etc/hyperprox/smartmontools-added) ;;
     /etc/systemd/system/hyperprox-drive-health.service|/etc/systemd/system/hyperprox-drive-health.timer|/var/lib/hyperprox-drives) ;;
@@ -230,7 +264,7 @@ for f in "$R"/usr/local/lib/hyperprox/* "$R"/usr/local/bin/*hyperprox* "$R"/usr/
 done
 # Known, but nothing says this install added it (its record is missing, or it belongs to another HyperProx).
 if [ "$SHARED" = 0 ]; then
-  if ! step node-exporter && dpkg-query -W -f='${Status}' prometheus-node-exporter 2>/dev/null | grep -q 'install ok installed'; then
+  if ! step node-exporter && installed prometheus-node-exporter; then
     kept "package prometheus-node-exporter (nothing says this install added it. If nothing else reads this node's figures: apt purge prometheus-node-exporter)"
   fi
   for f in "$R"/etc/systemd/system/hyperprox-*-gpu-exporter.service "$R"/etc/systemd/system/hyperprox-drive-health.timer "$R"/etc/udev/rules.d/99-hyperprox-rapl.rules "$R"/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf; do
@@ -292,6 +326,7 @@ main() {
   mount_ct || die "Container $CTID is off and could not be opened to read what HyperProx did. Nothing was changed. If Proxmox shows it as locked (mounted), run: pct unmount $CTID   Otherwise start it, and run this again."
   [ -n "$(ct_file /etc/hostname)" ] || die "Container $CTID could not be read, so there is no telling what is HyperProx's. Nothing was changed. Start it (or restart it) and run this again."
   env="$(ct_file /opt/hyperprox/.env)"; rec="$(ct_file /opt/hyperprox/data/setup/bootstrap.json)"; work="$(ct_file /opt/hyperprox/data/setup/node-work.txt)"
+  [ -z "$(ct_file /var/lib/tailscale/tailscaled.state | head -c 1)" ] || LEFT+=("its machine in your Tailscale network: remove it at https://login.tailscale.com/admin/machines")
   SCHED_KEY="$(ct_file /opt/hyperprox/data/scheduler-key.pub | awk '$1 == "ssh-ed25519" && $2 ~ /^AAAA[A-Za-z0-9+\/=]+$/ {print $2; exit}')"
   NL_KEY="$(json 'print $1 if ($d->{nodeLoginKey} // "") =~ m{^ssh-ed25519 (AAAA[A-Za-z0-9+/=]+)}' <<< "$rec")"
   unmount_ct
@@ -312,11 +347,21 @@ main() {
       < <(keys_awk 'kind == "old" {print num}' | sort -un | grep -vxF -f <(printf '%s\n' "$all"))
   fi
 
+  # A copy lives on the same tokens and keys, so they stay. Looked for among HyperProx's containers and any of the same name.
+  local copies="" c
+  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
+    c="$(basename "$f" .conf)"
+    [ -f "$f" ] && [ "$c" != "$CTID" ] && { is_ours "$f" || { [ -n "$host" ] && [ "$(conf_get "$f" hostname)" = "$host" ]; }; } || continue
+    is_copy "$c" "$f" && copies="${copies:+$copies, }$c"
+  done
+  [ -z "$copies" ] || other="${other:+$other, }container $copies with this one's tokens and keys"
+
   # ---- the plan -------------------------------------------------------------
   # Tokens: this install's by its record (.env), its install id, or the container number in the comment.
-  local tokens=() u n c envtok
+  local tokens=() u n envtok
   envtok="$(sed -n 's/^PROXMOX_TOKEN_ID=//p' <<< "$env" | tr -d "\"' " | head -1)"; envtok="${envtok##*!}"
-  while IFS=$'\t' read -r u n c; do
+  [ -z "$copies" ] || LEFT+=("this HyperProx's API tokens, SSH keys and maintenance key: container $copies may be a copy of it and would stop working without them. If it is not a copy, start it and run this again; when the copy is no longer needed, remove it with this too")
+  [ -n "$copies" ] || while IFS=$'\t' read -r u n c; do
     [ -n "$n" ] || continue
     if { [ -n "$id" ] && [[ "$c" == *"[install $id]"* ]]; } || [[ "$c" == *"HyperProx [container $CTID]"* ]] \
        || { [ -n "$envtok" ] && [ "$n" = "$envtok" ] && [ "$u" = root@pam ] && [[ "$n" == hyperprox* ]] && { [ -z "$c" ] || [[ "$c" == HyperProx* ]]; }; }; then
@@ -356,9 +401,13 @@ main() {
     done
   fi
 
+  # Held while HyperProx restarts a node, so that two never go at once. One left behind would block the next HyperProx.
+  local lock="$PVE_ETC/priv/hyperprox-reboot.lock"
+  { [ -e "$lock" ] && [ -z "$other" ]; } || lock=""
+
   local keys_n=0
   if [ -r "$KEYS" ]; then
-    keys_n="$(keys_awk 'kind == "mine" {n++} END {print n + 0}')"
+    [ -n "$copies" ] || keys_n="$(keys_awk 'kind == "mine" {n++} END {print n + 0}')"
     while IFS= read -r f; do LEFT+=("line $f of $KEYS: HyperProx's key is on it, but not alone or not as HyperProx wrote it. Remove only the part from its last 'ssh-ed25519' on; anything before that is another key"); done < <(keys_awk 'kind == "odd" {print NR}')
     while IFS= read -r f; do conf_of "$f" >/dev/null || LEFT+=("the SSH key hyperprox-ct$f in $KEYS: there is no container $f. If this HyperProx had that number earlier, or nothing uses it, delete that line"); done < <(keys_awk 'kind == "old" {print num}' | sort -un)
   fi
@@ -387,6 +436,7 @@ main() {
   [ "$sched" -eq 0 ] || say "  - Proxmox user $SCHED_USER and role $SCHED_ROLE (scheduled maintenance)"
   [ "$keys_n" -eq 0 ] || say "  - $keys_n SSH key line$([ "$keys_n" -eq 1 ] || echo s) of its own in $KEYS"
   [ ! -e "$PW_DIR/hyperprox-$CTID.txt" ] || say "  - $PW_DIR/hyperprox-$CTID.txt (the container's root password)"
+  [ -z "$lock" ] || say "  - $lock (its mark that a node is being restarted)"
   for t in "${PLAN[@]}"; do say "  - $t"; done
   f=0; [ ! -r "$KEYS" ] || f="$(awk '$NF ~ /^hyperprox-(deck|xfer):/ {n++} END {print n + 0}' "$KEYS")"
   [ "$f" -eq 0 ] || LEFT+=("$f SSH key line(s) of a HyperProx elsewhere that manages this server (hyperprox-deck, hyperprox-xfer)")
@@ -426,6 +476,7 @@ main() {
     if drop_keys; then ok "Removed its SSH keys. The file as it was, readable by root only: $KEYS_COPY"
     else bad "Could not change $KEYS; it is as it was"; fi
   fi
+  [ -z "$lock" ] || { rm -rf -- "$lock" && ok "Removed $lock"; } || bad "Could not remove $lock"
   if [ "$sched" -eq 1 ]; then
     while IFS=$'\t' read -r u n c; do [ "$u" = "$SCHED_USER" ] && remove_token "$u" "$n"; done <<< "$alltok"
     pveum acl delete / --users "$SCHED_USER" --roles "$SCHED_ROLE" >/dev/null 2>&1

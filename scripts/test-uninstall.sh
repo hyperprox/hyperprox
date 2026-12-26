@@ -22,7 +22,7 @@ stand_in apt-get <<< 'p="${@: -1}"; case "$*" in *-s*) echo "Purg $p [1]"; [ ! -
 stand_in pct <<'S'
 case "$1" in
   status) if grep -qx "$2" "$W/running"; then echo "status: running"; else echo "status: stopped"; fi;;
-  exec) grep -qx "$2" "$W/running" || exit 1; case "$*" in *cat*) cat "$W/ct$2${@: -1}";; esac;;
+  exec) grep -qx "$2" "$W/running" || exit 1; case "$*" in *HPX-READ*) f="$W/ct$2/opt/hyperprox/.env"; if [ -e "$f" ]; then cat "$f"; echo HPX-READ; else echo HPX-NONE; fi;; *cat*) cat "$W/ct$2${@: -1}";; esac;;
   mount) [ ! -e "$W/mounted-$2" ] && ! grep -qx "$2" "$W/running" || exit 1; touch "$W/mounted-$2";;
   unmount) rm "$W/mounted-$2";;
   shutdown) [ -z "${FAKE_STUCK:-}" ] || exit 1; sed -i "/^$2\$/d" "$W/running";;
@@ -67,8 +67,11 @@ cluster() {
     mkdir -p "$W/sys-$n/usr/local/lib/hyperprox" "$W/sys-$n/etc/hyperprox" "$W/sys-$n/etc/udev/rules.d"
     touch "$W/sys-$n$GATE" "$W/sys-$n/etc/hyperprox/maint-policy" "$W/sys-$n/pkg-prometheus-node-exporter" "$W/sys-$n/etc/udev/rules.d/99-hyperprox-rapl.rules"
   done
+  printf 'installed=no\nenabled=no\nactive=no\n' > "$W/sys-pve1/etc/hyperprox/node-exporter-was"
 }
-second() {   # another HyperProx, in 101 on pve2
+on2() { cp "$W/sys-pve1/etc/hyperprox/node-exporter-was" "$W/sys-pve2/etc/hyperprox/"; }   # and pve2 likewise
+second() {   # another HyperProx, in 101 on pve2, with an install id of its own
+  mkdir -p "$W/ct101/opt/hyperprox"; echo HYPERPROX_INSTALL_ID=99999999 > "$W/ct101/opt/hyperprox/.env"; echo 101 >> "$W/running"
   printf '#HyperProx, installed by bootstrap.sh on 2026-02-02\nhostname: hyperprox-2\nnet0: name=eth0,ip=192.0.2.51/24\n' > "$W/pve/nodes/pve2/lxc/101.conf"
 }
 state() { (cd "$W" && find . -type f ! -name calls ! -path './tmp/*' | sort | xargs cat; find . ! -path './tmp/*' ! -name calls | sort) | cksum; }
@@ -102,6 +105,19 @@ check "two HyperProx: the number is asked for"                '[[ $rc -ne 0 ]] &
 out="$(run -y --vmid 100)"; rc=$?
 check "  the other one's token is not called unused"          'grep -q "hyperprox-old: not this one" <<< "$out"'
 check "  only 100 goes; gate, monitoring and maintenance user stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/pve/nodes/pve2/lxc/101.conf" && -e "$W/sys-pve1$GATE" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -s "$W/sched" ]]'
+
+# A backup restored beside the original, or a clone: the same tokens, keys and install id.
+kept() { grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox-ct100$" "$W/ssh/authorized_keys" && grep -q AAAAfour "$W/ssh/authorized_keys" && [[ -s "$W/sched" && -e "$W/sys-pve1$GATE" && -e "$W/sys-pve2$GATE" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]]; }
+cluster copy; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; out="$(run -y --vmid 101)"; rc=$?
+check "a restored copy is removed: the original keeps every token, key and gate" '[[ $rc -ne 0 ]] && grep -q "Run this there" <<< "$out" && kept'
+cat "$W/pve/nodes/pve2/lxc/101.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; rm "$W/pve/nodes/pve2/lxc/101.conf"; mkdir -p "$W/ct101/etc"; echo x > "$W/ct101/etc/hostname"; out="$(run -y --vmid 101)"; rc=$?
+check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 may be a copy of it" <<< "$out"'
+cluster copyoff; second; sed -i /101/d "$W/running"; out="$(run -y --vmid 100)"; rc=$?
+check "another HyperProx that is off could be a copy: tokens and keys stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "If it is not a copy, start it" <<< "$out"'
+cluster samename; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null
+check "a copy without bootstrap.sh's mark is known by its name" 'kept'
+cluster namesake; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; rm "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null
+check "a container of that name without HyperProx in it changes nothing" '! grep -qP "\thyperprox\t" "$W/tokens" && [[ ! -s "$W/sched" ]]'
 
 cluster off; echo 105 > "$W/running"; before="$(state)"; out="$(run --dry-run)"; rc=$?
 check "HyperProx switched off: a dry run reads it and leaves it unmounted" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q "root@pam!hyperprox and" <<< "$out" && grep -q "on pve1: package" <<< "$out"'
@@ -152,6 +168,31 @@ cluster renum; sed -i 's/hyperprox-ct100$/hyperprox-ct88/' "$W/ssh/authorized_ke
 check "a key under a number no container has: named"          'grep -q "hyperprox-ct88 .*no container 88" <<< "$out"'
 sed -i 's/{"results"/{"nodeLoginKey":"ssh-ed25519 AAAAtwo hyperprox-ct88","results"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; run -y > /dev/null
 check "  and removed when its record says it is its own"      '! grep -q AAAAtwo "$W/ssh/authorized_keys" && grep -q hyperprox-ct1001 "$W/ssh/authorized_keys"'
+
+# node_exporter: only what this install brought is taken away.
+nx() { cluster "$1"; if [ -n "$2" ]; then printf "$2" > "$W/sys-pve1/etc/hyperprox/node-exporter-was"; else rm "$W/sys-pve1/etc/hyperprox/node-exporter-was"; fi; }
+nx on 'installed=yes\nenabled=no\nactive=no\n'; out="$(run -y)"
+check "node_exporter that was there, off: stays, and is off again" '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" && ! -e "$W/sys-pve1/etc/hyperprox" ]] && grep -qx "systemctl disable prometheus-node-exporter" "$W/calls" && grep -qx "systemctl stop prometheus-node-exporter" "$W/calls" && grep -q "it was here before HyperProx" <<< "$out"'
+nx stopped 'installed=yes\nenabled=yes\nactive=no\n'; run -y >/dev/null
+check "  enabled but stopped: only stopped"                   '! grep -q "systemctl disable prometheus-node-exporter" "$W/calls" && grep -qx "systemctl stop prometheus-node-exporter" "$W/calls"'
+nx old ''; out="$(run -y)"
+check "  an older version's record does not say which: left, with the command" '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && grep -q "on pve1: .*did not keep which.*apt purge prometheus-node-exporter" <<< "$out"'
+nx taken 'installed=no\n'; touch "$W/sys-pve1/etc/hyperprox/node-exporter-prior"; run -y >/dev/null
+check "  another HyperProx watches the node with it now: left" '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]]'
+
+# The Intel exporter: a service, or a container with full rights on a node with Docker.
+intel() { cluster "$1"; sed -i 's/"label":"Power monitoring","node":"pve2"/"label":"Intel GPU monitoring","node":"pve2"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; touch "$W/sys-pve2/pkg-intel-gpu-tools"; }
+stand_in docker <<'S'
+[ -n "${FAKE_DOCKER:-}" ] || exit 1
+case "$*" in *label=*) [ "$FAKE_DOCKER" = theirs ] || [ -e "$W/rmd" ] || echo c1;; "ps "*) [ -e "$W/rmd" ] || echo c1;; "rm "*) touch "$W/rmd";; esac
+S
+intel ig1; touch "$W/sys-pve2/etc/hyperprox/intel-gpu-tools-added"; out="$(FAKE_DOCKER=ours run -y)"
+check "Intel GPU: its container and the package it added go"  '[[ -e "$W/rmd" && ! -e "$W/sys-pve2/pkg-intel-gpu-tools" ]]'
+intel ig2; out="$(FAKE_DOCKER=theirs run -y)"
+check "  without proof both stay, named with their command"   '[[ ! -e "$W/rmd" && -e "$W/sys-pve2/pkg-intel-gpu-tools" ]] && grep -q "docker rm -f intel-gpu-exporter" <<< "$out" && grep -q "apt purge intel-gpu-tools" <<< "$out"'
+
+cluster rest; mkdir -p "$W/pve/priv/hyperprox-reboot.lock" "$W/ct100/var/lib/tailscale"; echo '{}' > "$W/ct100/var/lib/tailscale/tailscaled.state"; out="$(run -y)"
+check "the restart lock goes; the Tailscale machine is named" '[[ ! -e "$W/pve/priv/hyperprox-reboot.lock" ]] && grep -q "login.tailscale.com/admin/machines" <<< "$out"'
 
 cluster shared; touch "$W/sys-pve1/needs-prometheus-node-exporter" "$W/sys-pve2/etc/hyperprox/node-exporter-prior"; out="$(run -y)"
 check "a package others use stays, and is listed"             '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && grep -q "other packages use it" <<< "$out"'
@@ -210,9 +251,9 @@ cluster vm; rm "$W/pve/nodes/pve1/lxc/100.conf"; printf 'root@pam\thyperprox-vm-
 out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d)"; rc=$?
 check "HyperProx in a VM: its token and maintenance key go, by install id and address" '[[ $rc -eq 0 ]] && ! grep -q 0a1b2c3d "$W/tokens" && ! grep -q "from=\"192.0.2.50\"" "$W/ssh/authorized_keys" && grep -qP "\thyperprox\t" "$W/tokens" && ! grep -q "^pct destroy" "$W/calls"'
 
-cluster later; printf 'pve2 node-exporter\npve1 rapl\n; rm -rf x\n' > "$W/ct100/opt/hyperprox/data/setup/node-work.txt"; out="$(run -y)"; rc=$?
+cluster later; on2; printf 'pve2 node-exporter\npve1 rapl\n; rm -rf x\n' > "$W/ct100/opt/hyperprox/data/setup/node-work.txt"; out="$(run -y)"; rc=$?
 check "monitoring added later, by the wizard or the Setup checklist, goes too" '[[ $rc -eq 0 && ! -e "$W/sys-pve2/pkg-prometheus-node-exporter" && ! -e "$W/sys-pve1/etc/udev/rules.d/99-hyperprox-rapl.rules" ]]'
-cluster vm2; rm "$W/pve/nodes/pve1/lxc/100.conf"; out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d --added pve2:node-exporter,pve2:rapl)"; rc=$?
+cluster vm2; on2; rm "$W/pve/nodes/pve1/lxc/100.conf"; out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d --added pve2:node-exporter,pve2:rapl)"; rc=$?
 check "  and for a HyperProx on another machine, by the list it printed" '[[ $rc -eq 0 && ! -e "$W/sys-pve2/pkg-prometheus-node-exporter" && ! -e "$W/sys-pve2/etc/udev/rules.d/99-hyperprox-rapl.rules" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]]'
 check "  node_exporter nobody recorded: left, and said"        'grep -q "on pve1: package prometheus-node-exporter (nothing says" <<< "$out"'
 out="$(run -y --address 192.0.2.50 --added "pve2;reboot")"; rc=$?

@@ -330,6 +330,37 @@ test('node_exporter: another program on its port, or a start that fails, leaves 
   }
 })
 
+test('node_exporter that was installed but off: said so, the earlier state is kept, and a failure puts it back', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [had, answers, status] of [[true, true, 'done'], [false, true, 'done'], [true, false, 'failed'], [false, false, 'failed']]) {
+    const n = fakeNode({ drm_vendors: [], answering: {} })
+    try {
+      const calls = path.join(n.root, 'calls'), pkg = path.join(n.root, 'pkg'), was = path.join(n.sys, 'etc/hyperprox/node-exporter-was')
+      if (had) fs.writeFileSync(pkg, '')
+      // The harness links some names to the real programs: the link goes first, or this would write into the program itself.
+      const w = (c, body) => { const f = path.join(n.bin, c); fs.rmSync(f, { force: true }); fs.writeFileSync(f, `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 }) }
+      fs.symlinkSync('/bin/rmdir', path.join(n.bin, 'rmdir'))
+      w('ss', ''); w('journalctl', ''); w('sleep', '')
+      w('apt-get', `case "$*" in *-s*) ;; *install*) : > ${pkg};; esac`)
+      w('dpkg-query', `[ -e ${pkg} ] && echo 'install ok installed'`)
+      w('systemctl', `case "$1" in is-*) exit 1;; enable) ${answers ? `echo 'node_exporter_build_info 1' > ${n.root}/answering/9100` : ':'};; esac`)
+      const script = read('common.sh') + read('node-exporter.sh'), r = n.run(script), log = fs.readFileSync(calls, 'utf8')
+      assert.match(r.stdout, new RegExp(`^HPX-RESULT\\t${status}\\t`, 'm'), r.stdout + r.stderr)
+      if (status === 'done') {
+        assert.equal(/installed already, but not running: switched on/.test(r.stdout), had)
+        assert.equal(fs.readFileSync(was, 'utf8'), `installed=${had ? 'yes' : 'no'}\nenabled=no\nactive=no\n`)
+        fs.rmSync(path.join(n.root, 'answering/9100'))   // stopped since: a second run keeps what the first one found
+        n.run(script)
+        assert.match(fs.readFileSync(was, 'utf8'), new RegExp(`^installed=${had ? 'yes' : 'no'}\n`))
+      } else {
+        assert.ok(!fs.existsSync(was))
+        assert.equal(/purge/.test(log), !had)
+        assert.equal(/^systemctl disable prometheus-node-exporter$/m.test(log) && /^systemctl stop prometheus-node-exporter$/m.test(log), had, log)
+      }
+    } finally { n.cleanup() }
+  }
+})
+
 test('what was added to a node is recorded for uninstall.sh: only "done", once, and an undo takes it off', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-work-'))
   const read = () => fs.readFileSync(path.join(dir, 'data/setup/node-work.txt'), 'utf8')
