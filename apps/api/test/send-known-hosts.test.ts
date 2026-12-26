@@ -42,6 +42,7 @@ test('only the confirmed key goes into known_hosts', async () => {
     const runner: any = {
       linkAddress: () => '198.18.0.21',
       sshAddress: async () => '198.51.100.21',
+      signsIn: async () => true,
       run: async (_c: string, _n: string, script: string) => script.includes('RRSYNC')
         ? { code: 0, output: `RRSYNC /usr/bin/rrsync\n${other}\n${good}\nOK /srv/media` }
         : { code: 0, output: '1\n' },

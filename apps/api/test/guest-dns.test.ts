@@ -131,7 +131,7 @@ test('a restore as a new container: kept when the backup names a server it can u
     const strict = w.pve.fetchStrict
     w.pve.fetchStrict = async (p: string, m = 'GET', b?: string) => m === 'GET' && p.includes('/content') ? [{ volid: volidOf('pbs-a', 'ct', 101, src.time), content: 'backup' }] : strict(p, m, b)
     const l: any = { guests: [], mine: [{ storage: 'pbs-a' }] }
-    const c: any = { step: async () => {}, done: async () => {}, log: async () => {}, cancelled: () => false }
+    const c: any = { step: async () => {}, done: async () => {}, log: async () => {}, flush: async () => {}, cancelled: () => false }
     await restoreNew({ pve: w.pve, sleep: async () => {}, now: Date.now } as any, c, l, { source: src, node: 'node-a', storage: 'pool', vmid: 301, ip: null, disconnected: false, start: false } as any)
     assert.equal(w.puts[0].get('nameserver'), want, String(had))
   }
