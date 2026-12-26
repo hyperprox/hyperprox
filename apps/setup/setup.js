@@ -761,7 +761,7 @@ const S = {
   providers:{ godaddy:{ enabled:false, key:'', secret:'' }, npm:{ enabled:false, host:'', port:'81' } },
   scan: { status: 'idle', error: '' },   // idle | running | done | failed: whether the service scan really ran
   hwState: { status: 'idle', attempt: 0, error: '' },   // idle | loading | ok | failed
-  hw: null, answers: {}, login: { username:'root', password:'', privateKey:'' }, loginRows: null, apply: null, finish: null
+  hw: null, answers: {}, login: { username:'root', password:'', privateKey:'' }, loginRows: null, apply: null, finish: null, finishLate: false
 }
 
 function renderSteps(){
@@ -1027,13 +1027,30 @@ function stepProviders(){
 // still opens the wizard on :3001 has the app on :3000.
 const APP = location.port === '3001' ? 'http://' + location.hostname + ':3000' : location.origin
 
+// How the last page starts: what is going on, never a tick for something that is not finished or did not work.
+// late: it takes longer than it should. go: the owner account can be made now.
+function finishView(f, late){
+  const status = f ? f.status : null
+  if (status === 'done') return { mark: '<div class="success-icon">✓</div>', title: 'Cluster connected', note: '', go: true }
+  if (status === 'done-with-problems' || status === 'failed') {
+    const bad = (f.checklist || []).filter(r => r.status === 'failed').map(r => (r.label || r.id || '') + (r.node ? ' on ' + r.node : ''))
+    return { mark: '<div class="success-icon" style="color:var(--amber)">!</div>', title: 'Connected, but not everything worked', note: 'Did not work: ' + (bad.join(', ') || 'see below') + '. You can go on; Settings, Setup checklist has each of these with a button to try again.', go: true }
+  }
+  if (!late) return { mark: '<div class="success-icon"><span class="spinner"></span></div>', title: 'Finishing the setup...', note: 'Each line appears when it is done.', go: false }
+  if (!status) return { mark: '<div class="success-icon" style="color:var(--amber)">?</div>', title: 'No word from HyperProx', note: 'The setup does not say how far it is, so nothing here is known to have worked. You can go on, and look at Settings, Setup checklist after you sign in.', go: true }
+  const last = (f.checklist || [])[f.checklist.length - 1]
+  return { mark: '<div class="success-icon"><span class="spinner"></span></div>', title: 'Still working on it', note: 'This takes longer than usual.' + (last ? ' Last finished: ' + (last.label || last.id || '') + (last.node ? ' on ' + last.node : '') + '.' : ' Nothing is finished yet.') + ' It goes on by itself: you can wait here, or go on and look at Settings, Setup checklist later.', go: true }
+}
+
 function stepDone(){
+  const v = finishView(S.finish, S.finishLate)
   const ip  = location.hostname
   return \`<div class="card" style="text-align:center">
-    <div class="success-icon">✓</div>
-    <div class="card-title" style="margin-bottom:.5rem">Cluster connected</div>
+    \${v.mark}
+    <div class="card-title" style="margin-bottom:.5rem">\${escHtml(v.title)}</div>
+    \${v.note ? '<div class="card-desc" style="margin-bottom:1rem">' + escHtml(v.note) + '</div>' : ''}
     \${S.finish ? '<div style="text-align:left;margin-bottom:1rem">' + checkRows(S.finish.checklist) + '</div>' : ''}
-    <div class="card-desc" style="margin-bottom:1rem">One step left: <strong>create the owner vault account</strong>. Open HyperProx and you will land on the sign-in page, which offers to create it. Choose an email and a master password, then scan the QR code with an authenticator app.</div>
+    \${v.go ? \`<div class="card-desc" style="margin-bottom:1rem">One step left: <strong>create the owner vault account</strong>. Open HyperProx and you will land on the sign-in page, which offers to create it. Choose an email and a master password, then scan the QR code with an authenticator app.</div>
     <div class="card-desc" style="margin-bottom:1.5rem">Two-factor authentication is required for the owner. The master password unlocks HyperProx and is never stored, so keep it safe: this release has no password recovery.</div>
     <div class="card-desc" style="margin-bottom:1rem">The button below carries your setup key to the sign-in page. Opened another way, the page asks for it: it is the part of the setup link after <code>k=</code>.</div>
     <div class="link-row"><span style="color:var(--muted)">Create owner</span><span class="link-url">\${APP}/login</span></div>
@@ -1043,6 +1060,7 @@ function stepDone(){
         <button class="btn btn-primary" style="width:100%;font-size:16px">Create the owner account →</button>
       </a>
     </div>
+    \` : ''}
   </div>\`
 }
 
@@ -1154,13 +1172,19 @@ function bind(){
       setErr('prov-err', (res.errors || [res.error]).join(' '))
       btnProv.disabled = false; btnProv.textContent = 'Finish setup →'; return
     }
-    for(let i = 0; i < 120; i++){
-      await new Promise(r => setTimeout(r, 1500))
+    S.finish = null; S.finishLate = false
+    go(4)
+    // Drawn as it arrives. After three minutes the page says so and goes on asking, less often.
+    for(let i = 0; cur === 4; i++){
+      await new Promise(r => setTimeout(r, S.finishLate ? 5000 : 1500))
+      const before = JSON.stringify([S.finish, S.finishLate])
       let st = null
       try { st = await api('GET','/api/setup/finish-status') } catch {}
-      if(st && st.ok && st.finish){ S.finish = st.finish; if(st.finish.status !== 'running') break }
+      if(st && st.ok && st.finish) S.finish = st.finish
+      if(i >= 119) S.finishLate = true
+      if(cur === 4 && JSON.stringify([S.finish, S.finishLate]) !== before) render()
+      if(S.finish && S.finish.status !== 'running') break
     }
-    go(4)
   }
 }
 

@@ -244,6 +244,23 @@ test('finishing: health already running is a yes, so its nodes go on the metrics
   assert.equal(setup.settledNodeAnswers(page, null, [mk('node-a')])['node-health'], false, 'asked, and answered no')
 })
 
+test('the last page: a tick only when everything is done; else what goes on, what failed, or that nothing is known', () => {
+  const at = setup.WIZARD_HTML.indexOf('function finishView('), end = setup.WIZARD_HTML.indexOf('\n}\n', at) + 2
+  assert.ok(at > 0, 'the page decides it in one place')
+  const view = new Function(`${setup.WIZARD_HTML.slice(at, end)}; return finishView`)()
+  const row = (label, status) => ({ label, status, node: 'pve1' })
+  const tick = v => v.mark.includes('✓')
+  assert.equal(tick(view({ status: 'done', checklist: [] }, false)), true)
+  const cases = [[null, false], [null, true], [{ status: 'running', checklist: [] }, false], [{ status: 'running', checklist: [row('Charts', 'done')] }, true],
+    [{ status: 'failed', checklist: [] }, false], [{ status: 'done-with-problems', checklist: [row('Charts', 'done'), row('Metrics', 'failed')] }, true]].map(a => view(...a))
+  for (const v of cases) { assert.equal(tick(v), false); assert.notEqual(v.title, 'Cluster connected') }
+  assert.deepEqual(cases.map(v => v.go), [false, true, false, true, true, true], 'nobody is held for good')
+  assert.match(cases[3].note, /longer than usual\. Last finished: Charts on pve1/)
+  assert.match(cases[5].note, /Did not work: Metrics on pve1\./)
+  const click = setup.WIZARD_HTML.slice(setup.WIZARD_HTML.indexOf("'/api/setup/complete'"))
+  assert.ok(click.indexOf('go(4)') < click.indexOf('finish-status'), 'the page is shown first, then filled in')
+})
+
 test('questions: a node whose state could not be read is unknown, never "already in place"', () => {
   const igpu = { kind: 'integrated', vendor: 'intel', name: 'UHD 630' }
   const nodes = [mk('node-a', { gpus: [igpu], igpuAccess: null }), mk('node-b', { gpus: [igpu], igpuAccess: 'open' })]
