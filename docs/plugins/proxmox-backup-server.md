@@ -188,7 +188,7 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
     after a minute and looks for that restore for an hour. Do not start or change the guest in that time. If nothing is
     seen, it tells you that it does not know. The way out: look in Proxmox at the node's tasks and at the guest. When no restore
     runs and the guest has no lock, check that all its disks are there, then start it. Proxmox does not restore over a guest that
-    runs. **Stop looking** in the run ends the hour early. It stops nothing in Proxmox: the restore may still begin.
+    runs. **Stop looking** in the run ends this early (it can last a day when the server does not answer). It stops nothing in Proxmox: the restore may still begin.
   - **During the whole job, that hour too,** HyperProx does not start, change, move or update the guest, and restarts no node
     of that cluster. It cannot stop you, HA or a script from doing so in Proxmox itself.
   - **Not in a backup server's backup of a container:** files that a `.pxarexclude` file inside the container lists. HyperProx

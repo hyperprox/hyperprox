@@ -78,7 +78,7 @@ function lost(hung = false) {
   pve.late = 1e12
   // It is looked for in small steps of real time, so a test can press the button.
   const env = { pollMs: 0, now: () => pve.ms, sleep: async (ms: number) => { pve.ms += Math.min(ms, 1000); await new Promise(r => setTimeout(r, 1)) }, alert: async (_v: number, t: string, l: string[]) => { alerts.push(`${t}: ${l.join(' ')}`) } }
-  if (hung) pve.after = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) pve.down.add('n1') }
+  if (hung) pve.before = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) pve.down.add('n1') }
   const audit = async (_a: string, _r: string, d: any) => { audits.push(d) }
   return { pve, volid, env, alerts, audits, audit }
 }
@@ -96,7 +96,9 @@ for (const page of ['backups', 'plug-in'] as const) for (const hung of [false, t
       const mark = busyJobs('pbs').find(j => j.id === `pbs-${rec.id}`)!
       assert.deepEqual(mark.guest, { kind: 'lxc', vmid: 101, ...(page === 'backups' ? {} : { cluster: 'c1' }) })
       assert.equal(busyInGuest([mark], 101).length, page === 'backups' ? 1 : 0, 'a guest of another cluster is another guest')
+      await assert.rejects(stop(), (e: any) => e.code === 'not_looking', 'a restore that is not looked for cannot be stopped like this')
       await until(async () => !!(await store.get(rec.id))!.looking)
+      if (hung) { const from = x.pve.calls.length; await until(() => x.pve.calls.length > from + 3); assert.ok(x.pve.down.has('n1')) }
       await assert.rejects(stop({ ...admin, role: 'operator' }), (e: any) => e.code === 'forbidden'); await assert.rejects(stop({ ...admin, token: 't' }), (e: any) => e.code === 'token_forbidden')
       await assert.rejects(stop(admin, 'nope'), (e: any) => e.code === 'not_looking')
       await assert.rejects(page === 'backups' ? svc.stopLooking('i1', admin, rec.id) : area.stopLooking(admin, rec.id), (e: any) => e.code === 'not_looking')

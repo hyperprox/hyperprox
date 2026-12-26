@@ -20,7 +20,7 @@ export function StopLooking({ path }: { path: string }) {
   }
   return (
     <div className="flex flex-col items-start gap-2">
-      <Notice kind="warn">Proxmox has not answered the request for this restore, so HyperProx is looking for it, for an hour at most. Until then it does not start, change or update the guest, and it does not restart any server. Stop looking only when you have looked in Proxmox yourself. It stops nothing there: the restore may still begin, and it deletes the guest&apos;s disks.</Notice>
+      <Notice kind="warn">Proxmox has not answered the request for this restore, so HyperProx is looking for it, for an hour, or longer while the server does not answer. Until then it does not start, change or update the guest, and it does not restart any server. Stop looking only when you have looked in Proxmox yourself. It stops nothing there: the restore may still begin, and it deletes the guest&apos;s disks.</Notice>
       {said ? <b role="status">{said}</b> : <GhostButton disabled={b.busy} onClick={stop}>Stop looking</GhostButton>}
       <ErrorLine error={b.error} />
     </div>
