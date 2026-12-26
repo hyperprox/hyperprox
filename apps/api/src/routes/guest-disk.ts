@@ -3,11 +3,10 @@
 //
 //    GET  /:node/:type/:vmid          admin: the guest's disks, each with its size, the free space on its storage and
 //                                     (a container's root disk) what is used.
-//    POST /:node/:type/:vmid/shrink   container only: backup, restore smaller, check. GET /jobs/:id, POST /jobs/:id/undo, /accept.
 //    POST /:node/:type/:vmid/resize   admin, confirmed on the page (lib/roles.ts), never an API token (lib/api-tokens.ts
 //                                     tokenForbidden). Body { disk, size }: size is "+10G" (add) or "60G" (make it).
 //                                     Grow only; the logic and its refusals are lib/guest-disk.ts. Audited.
-//  No master password: a disk only gets bigger, nothing is lost.
+//  No master password: a disk only gets bigger, nothing is lost. A disk is never made smaller here: see lib/shrink-leftovers.ts.
 // =============================================================================
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify'
@@ -15,11 +14,11 @@ import type { PrismaClient } from '@prisma/client'
 import { sendFailure, sendRefusal } from '../lib/failure'
 import { hasRole } from '../lib/roles'
 import { auditBy } from '../lib/http/request-actor'
-import { VM_SHRINK_LINE } from '../lib/guest-shrink'
-import { DiskRefusal, diskKeyOk, growDisk, readDisks, type GuestRef } from '../lib/guest-disk'
+import { DiskRefusal, growDisk, readDisks, type GuestRef } from '../lib/guest-disk'
 import type { GuestPve } from '../lib/guest-config/service'
-import { SHRINK_LINE, acceptShrink, keepLonger, keptJobFor, unresolvedFor, restoreOriginal, startIt, withGuestLock, recoverJobs, sweepKept, jobById, planShrink, startShrink, undoShrink, type ShrinkJob } from '../lib/guest-shrink'
-import { parseSize } from '../lib/guest-disk'
+import { GuestBusy, withGuestLock } from '../lib/guest-lock'
+import { shrinkLeftovers, type Leftover } from '../lib/shrink-leftovers'
+import { isRemoteContext } from '../lib/clusters/context'
 import { isUnlocked } from '../lib/vault/state'
 import { publish } from '../lib/notify'
 import { livePveAdapter, prismaAudit } from '../lib/guest-config/pve-adapter'
@@ -27,18 +26,16 @@ import { livePveAdapter, prismaAudit } from '../lib/guest-config/pve-adapter'
 export interface GuestDiskDeps {
   pve: () => GuestPve
   audit: (action: string, resource: string, details: Record<string, unknown>) => Promise<void>
-  /** The critical notice for a container that may be down. */
-  notify?: (j: ShrinkJob, kind: 'down') => Promise<void>
+  /** Shrinks an older version left behind (tests give their own). */
+  leftovers?: () => Leftover[]
 }
-
-/** A job as the page sees it: the steps, the state, and whether the backup is still there. */
-const view = (j: ShrinkJob) => ({ id: j.id, guest: j.guest, disk: j.disk, fromGiB: j.fromGiB, toGiB: j.toGiB, steps: j.steps, state: j.state, message: j.message, note: j.note, hasBackup: !!j.backup || j.safety.length > 0, down: j.down, warning: j.warning, expiresAt: j.expiresAt })
 
 const STATUS = { bad_request: 400, refused: 422, not_found: 404, no_room: 422 } as const
 
 export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAsync {
   const fail = (reply: FastifyReply, e: unknown) => e instanceof DiskRefusal
     ? sendRefusal(reply, STATUS[e.code], e.code, e.message)
+    : e instanceof GuestBusy ? sendRefusal(reply, 409, 'busy', e.message)
     : /HyperProx is locked|VaultLocked/i.test(String((e as Error)?.message ?? '')) || (e as Error)?.name === 'VaultLockedError'
       ? sendRefusal(reply, 423, 'locked', 'HyperProx is locked — sign in first.', { locked: true })
       : sendFailure(reply.request, reply, e, 'The disk could not be read or grown. The details are in the log.', { status: 502 })
@@ -58,63 +55,11 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
     fastify.get('/:node/:type/:vmid', async (req: any, reply) => {
       const ok = guard(req, reply); if (!ok) return
       try {
-        const pve = deps().pve()
-        const data = await readDisks(pve, ok.g)
-        // Whether a container can be shrunk right now, and the one-line reason when it cannot (the smallest size is the page's to show).
-        let shrinkWhy: string | null = null
-        if (ok.g.type === 'qemu') shrinkWhy = VM_SHRINK_LINE
-        else {
-          const root = data.disks.find(d => d.key === 'rootfs')
-          if (!root?.bytes) shrinkWhy = 'This container’s root disk could not be read.'
-          else try { await planShrink(pve, ok.g, 'rootfs', Math.max(1, Math.round(root.bytes / 1024 ** 3) - 1)) } catch (e) { if (!(e instanceof DiskRefusal) || !/smallest size that works|not smaller/.test(e.message)) shrinkWhy = e instanceof DiskRefusal ? e.message : 'It could not be checked.' }
-        }
-        const kept = keptJobFor(ok.g)
-        return { success: true, data: { ...data, shrinkWhy, keptJob: kept ? view(kept) : null, unresolved: unresolvedFor(ok.g).map(view) } }
+        const data = await readDisks(deps().pve(), ok.g)
+        let leftovers: string[] = []
+        if (!isRemoteContext()) try { leftovers = (deps().leftovers ?? shrinkLeftovers)().filter(x => x.vmid === ok.g.vmid).map(x => x.words) } catch (e) { leftovers = [(e as Error).message] }
+        return { success: true, data: { ...data, leftovers } }
       } catch (e) { return fail(reply, e) }
-    })
-
-    // Shrink a container's disk (lib/guest-shrink.ts): a job that backs up, restores smaller and checks, with progress.
-    fastify.post('/:node/:type/:vmid/shrink', async (req: any, reply) => {
-      const ok = guard(req, reply); if (!ok) return
-      const b = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {}
-      try {
-        const d = deps()
-        if (ok.g.type !== 'lxc') throw new DiskRefusal(VM_SHRINK_LINE)
-        if (!diskKeyOk('lxc', b.disk)) throw new DiskRefusal('Name rootfs or a mount point such as mp0.', 'bad_request')
-        const size = parseSize(b.size)
-        if (size.add) throw new DiskRefusal('Give the size the disk should become, like 6G.', 'bad_request')
-        const plan = await planShrink(d.pve(), ok.g, b.disk, size.gib)
-        return { success: true, data: view(startShrink({ pve: d.pve(), audit: d.audit, notify: d.notify }, ok.g, plan, ok.session.email)), line: SHRINK_LINE }
-      } catch (e) { return fail(reply, e) }
-    })
-
-    const jobGuard = (req: any, reply: FastifyReply): ShrinkJob | null => {
-      if (req.apiToken) { sendRefusal(reply, 403, 'token_forbidden', 'API tokens cannot use this route.'); return null }
-      if (!req.session || !hasRole(req.session.role, 'admin')) { sendRefusal(reply, 403, 'forbidden', 'This needs the admin role.'); return null }
-      const j = /^[0-9a-f-]{36}$/.test(String(req.params.id)) ? jobById(req.params.id) : null
-      if (!j) { sendRefusal(reply, 404, 'not_found', 'No such job.'); return null }
-      return j
-    }
-    fastify.get('/jobs/:id', async (req: any, reply) => { const j = jobGuard(req, reply); if (j) return { success: true, data: view(j) } })
-    fastify.post('/jobs/:id/undo', async (req: any, reply) => {
-      const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await undoShrink({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
-    })
-    fastify.post('/jobs/:id/keep', async (req: any, reply) => {
-      const j = jobGuard(req, reply); if (!j) return
-      try { keepLonger(j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
-    })
-    fastify.post('/jobs/:id/restore-original', async (req: any, reply) => {
-      const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await restoreOriginal({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
-    })
-    fastify.post('/jobs/:id/start', async (req: any, reply) => {
-      const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await startIt({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
-    })
-    fastify.post('/jobs/:id/accept', async (req: any, reply) => {
-      const j = jobGuard(req, reply); if (!j) return
-      try { const d = deps(); await acceptShrink({ pve: d.pve(), audit: d.audit, notify: d.notify }, j); return { success: true, data: view(j) } } catch (e) { return fail(reply, e) }
     })
 
     fastify.post('/:node/:type/:vmid/resize', async (req: any, reply) => {
@@ -122,7 +67,7 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
       const b = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {}
       try {
         const d = deps()
-        return { success: true, data: await withGuestLock(ok.g, () => growDisk(d.pve(), ok.g, b, d.audit, auditBy(ok.session.email))) }
+        return { success: true, data: await withGuestLock(ok.g.vmid, 'a disk change', () => growDisk(d.pve(), ok.g, b, d.audit, auditBy(ok.session.email))) }
       } catch (e) { return fail(reply, e) }
     })
   }
@@ -130,20 +75,15 @@ export function buildGuestDiskRoutes(deps: () => GuestDiskDeps): FastifyPluginAs
 
 export const guestDiskRoutes: FastifyPluginAsync = async (fastify) => {
   const db: PrismaClient = fastify.prisma
-  // A restart mid-shrink must never leave a container down: finish or undo it as soon as Proxmox can be asked (the
-  // token is in the vault, so until it is unlocked this retries each minute). The same timer runs the 7-day clean-up.
-  const notify = (j: ShrinkJob) => publish({ type: 'jobs.disk.shrink-down', severity: 'critical', title: `Container ${j.guest.vmid} may be stopped after a failed shrink: Restore it`, lines: ['A shrink of its disk failed and HyperProx could not bring it back. Open the guest’s Overview: Restore original, or Start it.'], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.guest.vmid) }, fingerprint: `shrink-down:${j.id}` })
-  const deps = { pve: livePveAdapter(), audit: prismaAudit(db), notify }
-  await fastify.register(buildGuestDiskRoutes(() => ({ pve: livePveAdapter, audit: prismaAudit(db), notify })))
-  let recovered = false, nextTry = 0, tries = 0
-  const tick = async () => {
-    if (!isUnlocked()) return
-    try {
-      if (!recovered && Date.now() >= nextTry) { recovered = await recoverJobs(deps); if (!recovered) nextTry = Date.now() + Math.min(600_000, 60_000 * 2 ** Math.min(tries++, 4)) }
-      if (recovered) await sweepKept(deps, (j, days) => publish({ type: 'jobs.disk.backup-expiring', severity: 'info', title: `The backup kept from shrinking container ${j.guest.vmid} goes in ${days} day`, lines: ['Open the guest’s Resize disk to keep it longer, undo the shrink, or confirm it looks good.'], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.guest.vmid) }, fingerprint: `shrink-expiry:${j.id}:${j.expiresAt}` }))
-    } catch (err: any) { fastify.log.warn({ err: err?.message }, '[guest-disk] shrink job check failed') }
+  await fastify.register(buildGuestDiskRoutes(() => ({ pve: livePveAdapter, audit: prismaAudit(db) })))
+  // An update cannot normally cut a shrink off (it waited for one), but a power cut can: say so once HyperProx is unlocked.
+  let told = false
+  const tell = async () => {
+    if (told || !isUnlocked()) return
+    told = true
+    try { for (const j of shrinkLeftovers().filter(x => x.interrupted)) await publish({ type: 'jobs.disk.interrupted', severity: 'critical', title: `Check container ${j.vmid}: a disk change was cut off`, lines: [j.words], link: '/infrastructure', where: 'Infrastructure page', subject: { kind: 'guest', name: String(j.vmid) }, fingerprint: `shrink-cut:${j.vmid}` }) }
+    catch (err: any) { fastify.log.warn({ err: err?.message }, '[guest-disk] old disk shrinks could not be checked') }
   }
-  void tick()
-  const timer = setInterval(() => { void tick() }, 60_000); timer.unref()
+  const timer = setInterval(() => { void tell() }, 60_000); timer.unref()
   fastify.addHook('onClose', async () => clearInterval(timer))
 }

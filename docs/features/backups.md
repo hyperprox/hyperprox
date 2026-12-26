@@ -23,7 +23,7 @@ The form covers the schedule, the storage, the mode (snapshot, suspend, stop), t
 
 Pick a storage (a backup server's datastore or a file storage). Backups are grouped by guest, newest first, with a search and filters (the guest is gone, protected, failed verify). Each backup shows its date, size, format, whether the backup server verified it, its note and whether it is protected. For an admin:
 
-- **Restore.** *As a new guest*: you choose the node, the storage for the disks and the number (the next free one, or the next by your naming rule); the network starts disconnected unless you untick that and acknowledge the risk of a clash; start it afterwards if you like. *Over the guest*: the guest is stopped (through HA when it is HA-managed), the current state is kept first (a backup, a snapshot, or nothing if you acknowledge it), the disks are replaced, and the guest is started again if it was running. **You type the guest's number**, and the confirmation message names it. A guest that hosts a backup server is never restored over.
+- **Restore.** *As a new guest*: you choose the node, the storage for the disks and the number (the next free one, or the next by your naming rule); the network starts disconnected unless you untick that and acknowledge the risk of a clash; start it afterwards if you like. *Over the guest* is paused until it has been proved on real servers: HyperProx refuses it.
 - **Files** (backup server snapshots only, beta): browse a snapshot and download a file or a folder. For a file storage, restore the whole guest.
 - **Note**, **Protect / Unprotect** (a protected backup is skipped by pruning and removal), and **Remove**: you type the guest's number, a protected backup is refused, and the backup is read back as gone.
 

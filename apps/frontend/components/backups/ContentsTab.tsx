@@ -1,14 +1,14 @@
 'use client'
 
 // The backups on a storage, grouped by guest: size, date, whether a backup server verified it, protection and notes.
-// From each: restore (as a new guest or over the original, onto a chosen storage), browse single files (a backup
+// From each: restore (as a new guest, onto a chosen storage), browse single files (a backup
 // server snapshot), edit the note, protect, or remove (the guest's number typed).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiJson } from '@/lib/api'
 import { DangerButton, GhostButton, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import { Pill } from '@/components/visual/kit'
-import { ago, canRestore, filterBackups, gib, groupBackups, typedId, when, type BackupRow, type Overview, type Run, type StorageView } from '@/lib/backups-view'
+import { OVER_PAUSED, ago, canRestore, filterBackups, gib, groupBackups, typedId, when, type BackupRow, type Overview, type Run, type StorageView } from '@/lib/backups-view'
 import { API, Card, ErrorLine, Field, Row, SEL, Small, Warnings, useBusy, write } from './ui'
 
 interface Contents { storage: StorageView; node: string; rows: BackupRow[] }
@@ -110,21 +110,14 @@ function RemoveDialog({ storage, row, onClose, onStarted }: { storage: string; r
 }
 
 function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage: string; row: BackupRow; node: string; ov: Overview; onClose: () => void; onStarted: (r: Run) => void }) {
-  const exists = !!row.guest?.exists
   const guest = ov.guests.find(g => g.vmid === row.vmid)
   const [opts, setOpts] = useState<Options | null>(null)
-  const [mode, setMode] = useState<'new' | 'over'>('new')
   const [n, setN] = useState(node)
   const [target, setTarget] = useState('')
   const [newId, setNewId] = useState('')
   const [start, setStart] = useState(false)
   const [disconnected, setDisconnected] = useState(true)
   const [ackClash, setAckClash] = useState(false)
-  const [typed, setTyped] = useState('')
-  const [safety, setSafety] = useState<'backup' | 'snapshot' | 'none'>('backup')
-  const [ackNoSafety, setAckNoSafety] = useState(false)
-  const [startAfter, setStartAfter] = useState(true)
-  const [safetyStorage, setSafetyStorage] = useState('')
   const [acks, setAcks] = useState<string[]>([])
   const b = useBusy()
   useEffect(() => {
@@ -139,43 +132,24 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
     })()
     return () => { live = false }
   }, [n, guest])
-  const over = mode === 'over'
-  useEffect(() => { if (over && guest) setN(guest.node) }, [over, guest])
   const id = row.vmid ?? 0
   const body = { storage, volid: row.volid, node: n, targetStorage: target }
   const go = async () => {
-    const r = over
-      ? await b.run(() => write<Run>('/restore/over', 'POST', { ...body, confirmId: typed.trim(), safety, ackNoSafety, startAfter, safetyStorage: safetyStorage || undefined }))
-      : await b.run(() => write<Run>('/restore/new', 'POST', { ...body, newId: Number(newId), start, disconnected, ackClash }))
+    const r = await b.run(() => write<Run>('/restore/new', 'POST', { ...body, newId: Number(newId), start, disconnected, ackClash }))
     if (r.ok && r.data) onStarted(r.data)
   }
-  const valid = over ? typed.trim() === String(id) && (safety !== 'none' || ackNoSafety) : Number(newId) >= 100 && (disconnected || ackClash)
+  const valid = Number(newId) >= 100 && (disconnected || ackClash)
   return (
-    <Modal title={`Restore the backup of ${row.guest?.name ?? 'guest'} (${id}) from ${when(row.time)}`} onClose={onClose} footer={<><GhostButton onClick={onClose}>Cancel</GhostButton>{over ? <DangerButton disabled={b.busy || !valid} onClick={go}>Replace guest {id}</DangerButton> : <PrimaryButton disabled={b.busy || !valid} onClick={go}>Restore as guest {newId || 'new'}</PrimaryButton>}</>}>
+    <Modal title={`Restore the backup of ${row.guest?.name ?? 'guest'} (${id}) from ${when(row.time)}`} onClose={onClose} footer={<><GhostButton onClick={onClose}>Cancel</GhostButton><PrimaryButton disabled={b.busy || !valid} onClick={go}>Restore as guest {newId || 'new'}</PrimaryButton></>}>
       <div className="flex flex-col gap-3">
-        <fieldset style={{ border: 0, padding: 0, margin: 0 }} className="flex flex-col gap-2">
-          <label className="flex items-start gap-2 text-sm"><input type="radio" name="rm" className="mt-1" checked={!over} onChange={() => setMode('new')} /><span><b>As a new guest.</b> The original is not touched. {row.type === 'ct' ? 'Its network starts disconnected unless you change that.' : 'Its network starts disconnected unless you change that.'}</span></label>
-          <label className="flex items-start gap-2 text-sm" style={{ opacity: exists ? 1 : 0.5 }}><input type="radio" name="rm" className="mt-1" disabled={!exists} checked={over} onChange={() => setMode('over')} /><span><b>Over guest {id}.</b> {exists ? 'The guest is stopped and its disks are replaced by this backup.' : 'That guest no longer exists, so there is nothing to replace: restore it as a new guest.'}</span></label>
-        </fieldset>
-        <Field label="Node"><select style={SEL} value={n} disabled={over} onChange={e => setN(e.target.value)}>{(opts?.nodes ?? [n]).map(x => <option key={x}>{x}</option>)}</select></Field>
-        <Field label="Put the disks on" hint={over ? 'Leave as is to put them back where they were.' : undefined}><select style={SEL} value={target} onChange={e => setTarget(e.target.value)}>{over && <option value="">Where they were</option>}{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
-        {!over && (
-          <>
-            <Field label="Number of the new guest" hint={opts?.suggestion?.note}><input style={SEL} inputMode="numeric" value={newId} onChange={e => setNewId(e.target.value.replace(/\D/g, '').slice(0, 9))} /></Field>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={disconnected} onChange={e => setDisconnected(e.target.checked)} />Start with the network disconnected (recommended: a copy can clash with the original)</label>
-            {!disconnected && <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--warn-2)' }}><input type="checkbox" className="mt-1" checked={ackClash} onChange={e => setAckClash(e.target.checked)} />With its network connected, the copy may clash with the original (the same name and possibly the same address). <b>I understand.</b></label>}
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={start} onChange={e => setStart(e.target.checked)} />Start it when the restore is done</label>
-          </>
-        )}
-        {over && (
-          <>
-            <Field label="Keep the current state first"><select style={SEL} value={safety} onChange={e => setSafety(e.target.value as any)}><option value="backup">Make a backup of it first</option><option value="snapshot">Take a snapshot of it first</option><option value="none">Keep nothing</option></select></Field>
-            {safety === 'backup' && <Field label="Write that backup to"><select style={SEL} value={safetyStorage} onChange={e => setSafetyStorage(e.target.value)}><option value="">Automatic</option>{(opts?.backupStorages ?? []).map(s => <option key={s}>{s}</option>)}</select></Field>}
-            {safety === 'none' && <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--warn-2)' }}><input type="checkbox" className="mt-1" checked={ackNoSafety} onChange={e => setAckNoSafety(e.target.checked)} />Nothing of the current state is kept. <b>I understand.</b></label>}
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={startAfter} onChange={e => setStartAfter(e.target.checked)} />Start it again afterwards if it was running</label>
-            <Field label={`Type the guest's number (${id}) to replace it`}><input style={SEL} inputMode="numeric" value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" /></Field>
-          </>
-        )}
+        <p className="text-sm"><b>As a new guest.</b> The original is not touched. Its network starts disconnected unless you change that.</p>
+        {row.guest?.exists && <Small>{OVER_PAUSED}</Small>}
+        <Field label="Node"><select style={SEL} value={n} onChange={e => setN(e.target.value)}>{(opts?.nodes ?? [n]).map(x => <option key={x}>{x}</option>)}</select></Field>
+        <Field label="Put the disks on"><select style={SEL} value={target} onChange={e => setTarget(e.target.value)}>{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
+        <Field label="Number of the new guest" hint={opts?.suggestion?.note}><input style={SEL} inputMode="numeric" value={newId} onChange={e => setNewId(e.target.value.replace(/\D/g, '').slice(0, 9))} /></Field>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={disconnected} onChange={e => setDisconnected(e.target.checked)} />Start with the network disconnected (recommended: a copy can clash with the original)</label>
+        {!disconnected && <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--warn-2)' }}><input type="checkbox" className="mt-1" checked={ackClash} onChange={e => setAckClash(e.target.checked)} />With its network connected, the copy may clash with the original (the same name and possibly the same address). <b>I understand.</b></label>}
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={start} onChange={e => setStart(e.target.checked)} />Start it when the restore is done</label>
         <Warnings extra={null} acks={acks} setAcks={setAcks} />
         <ErrorLine error={b.error} />
       </div>

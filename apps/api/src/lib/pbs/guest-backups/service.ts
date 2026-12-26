@@ -14,7 +14,7 @@ import { coverageOf, deadIds, jobEnabled, listsByNumber, orphanGroups, type Cove
 import { BackupRefusal, permissionRefusal, loadCluster, kindOf, type Loaded, type Pve, type PbsIdentity } from './context'
 import { addGuest, createJob, fixDeadIds, previewAdd, previewCreate, removeGuest } from './jobs'
 import { startJob, type JobRec, type JobStore } from './jobstore'
-import { restoreNew, restoreOver, listFiles, type Env, type NewParams, type OverParams, type Source, volidOf } from './restore'
+import { overPaused, restoreNew, listFiles, type Env, type NewParams, type Source, volidOf } from './restore'
 import { runRestoreTest } from './test'
 
 export interface Actor { sid: string; email: string; role: Role; token: string | null }
@@ -234,20 +234,8 @@ export class BackupsService {
     return this.track(iid, actor, 'restore.new', `Restore ${source.type}/${source.id} as ${p.vmid}`, ['Check the backup', 'Restore', 'Set it up as a copy', ...(p.start ? ['Start it'] : [])], { clusterId, source: `${source.type}/${source.id}@${source.time}`, newId: p.vmid, node: p.node, disconnected: p.disconnected }, c => restoreNew({ ...this.d.env, pve } as Env, c, l, p))
   }
 
-  async restoreOverOriginal(iid: string, actor: Actor, b: Record<string, unknown>): Promise<JobRec> {
-    try { this.guard(actor) } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', result: `refused:${e.code}` }); throw e }
-    this.limit(actor, 'restore', 4)
-    const clusterId = String(b.clusterId ?? '')
-    const { l, pve } = await this.load(iid, clusterId)
-    const source = this.source(l, b)
-    const safety = b.safety === 'snapshot' || b.safety === 'backup' || b.safety === 'none' ? b.safety : 'backup'
-    const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? ''), safety, startAfter: b.startAfter !== false }
-    try {
-      const { validateOver } = await import('./restore')
-      validateOver(l, p)
-      if (safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
-    } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: source.id, result: `refused:${e.code ?? 'error'}` }); throw e }
-    return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, ['Check the backup and the guest', 'Stop it', 'Keep the current state', 'Restore', 'Bring it back'], { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}`, safety }, c => restoreOver({ ...this.d.env, pve } as Env, c, l, p))
+  async restoreOverOriginal(iid: string, actor: Actor, b: Record<string, unknown>): Promise<never> {
+    try { this.guard(actor); throw overPaused() } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', clusterId: String(b.clusterId ?? '').slice(0, 60), result: `refused:${e.code}` }); throw e }
   }
 
   async files(iid: string, clusterId: string, o: { storage?: unknown; type?: unknown; id?: unknown; time?: unknown; node?: unknown; path?: unknown }) {

@@ -23,6 +23,11 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
+- **Restoring a backup over an existing guest is paused** until it has been proved on real servers. Some ways it could go wrong would delete a disk or leave the guest switched off. Restoring a backup as a new guest works as before.
+  - Technical: `POST …/restore/over` answers 409 `paused` in both backup services, and the code behind it is removed.
+- **Making a disk smaller is taken out.** Proxmox can only do it by deleting the container and restoring a backup, and HyperProx cannot prove first that the backup has everything. Making a disk bigger works as before.
+  - A backup that an earlier version kept from this is never deleted by HyperProx any more: its name is on the container's page. If one was cut off half-way, HyperProx does nothing more to the container and tells you to check it.
+  - Technical: `guest-shrink.ts` and its routes are gone; `shrink-leftovers.ts` only reads the old job file.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.

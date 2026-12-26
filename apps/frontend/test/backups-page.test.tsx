@@ -12,7 +12,7 @@ import { NAV } from '../components/layout/nav'
 import { Problems, NotBackedUp } from '../components/backups/OverviewTab'
 import { JobsTab } from '../components/backups/JobsTab'
 import {
-  ago, canRestore, filterBackups, fixFor, formBody, formFromJob, formReady, gib, groupBackups, keepWords, newForm, scheduleWords, selectionWords, typedId,
+  OVER_PAUSED, ago, canRestore, filterBackups, fixFor, formBody, formFromJob, formReady, gib, groupBackups, keepWords, newForm, scheduleWords, selectionWords, typedId,
   type BackupRow, type JobView, type Overview,
 } from '../lib/backups-view'
 
@@ -112,4 +112,11 @@ test('Backups is in the menu, and nothing on the page is a wide table (it has to
     const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8')
     assert.doesNotMatch(src, /<table|<thead|<tr[ >]/, `${f} uses a table`)
   }
+})
+
+test('no page offers a restore over a guest or a smaller disk; both restore dialogs say why, and new-guest restores stay', () => {
+  const read = (f: string) => fs.readFileSync(path.join(__dirname, '..', 'components', f), 'utf8')
+  for (const f of ['backups/ContentsTab.tsx', 'plugins/pbs/PbsBackups.tsx']) { const t = read(f); assert.ok(!/restore\/over/.test(t), f); assert.ok(t.includes('{OVER_PAUSED}'), f); assert.match(t, /restore\/new/) }
+  assert.match(OVER_PAUSED, /^Restoring over an existing guest is paused until it has been proved on real servers\. Restoring a backup as a new guest works\.$/)
+  assert.ok(!/\/shrink|restore-original|make it smaller'/i.test(read('guest-config/DiskWizard.tsx') + read('guest-config/GuestDrawer.tsx')))
 })

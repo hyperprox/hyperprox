@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { coverageOf, deadIds, addVerdict, hasBindMounts, hasBackedUpBindMounts, configIps, cleanNewJob, orphanGroups, type CoverGuest, type PveJob } from '../src/lib/pbs/guest-backups/plan'
 import { loadCluster, type Pve } from '../src/lib/pbs/guest-backups/context'
 import { addGuest, removeGuest, createJob, fixDeadIds, previewAdd } from '../src/lib/pbs/guest-backups/jobs'
-import { restoreNew, restoreOver, linkDownNets, allLinkDown, withContainerIp, withTag, volidOf, fileRows, validateOver, TEST_TAG, type Env } from '../src/lib/pbs/guest-backups/restore'
+import { restoreNew, linkDownNets, allLinkDown, withContainerIp, withTag, volidOf, fileRows, TEST_TAG, type Env } from '../src/lib/pbs/guest-backups/restore'
 import { runRestoreTest, isOurThrowaway } from '../src/lib/pbs/guest-backups/test'
 import { JobCtx, MemoryJobStore, startJob, failOrphans, type JobRec } from '../src/lib/pbs/guest-backups/jobstore'
 import { cleanSchedule, due, nextToTest, testedMap, EMPTY_SCHEDULE } from '../src/lib/pbs/guest-backups/schedule'
@@ -268,33 +268,6 @@ test('restore as new (VM): unique MACs requested, network disconnected, stays st
   assert.ok(pve.calls.some(c => /^POST \/nodes\/n1\/qemu .*archive=.*unique=1/.test(c)))
 })
 
-test('restore over the original: the name typed, the backup server refused, HA stopped then put back, the state kept first', async () => {
-  const pve = fakeCluster({ ha: { 'ct:101': 'started' } })
-  const l = await loadCluster(pve, identity)
-  const p = { source: src, node: 'n1', vmid: 101, confirmName: 'wrong', safety: 'backup' as const, startAfter: true }
-  assert.throws(() => validateOver(l, p), (e: any) => e.code === 'confirm')
-  assert.throws(() => validateOver(l, { ...p, source: { ...src, id: 105 }, vmid: 105, confirmName: 'bk' }), (e: any) => e.code === 'self_restore')
-  assert.throws(() => validateOver(l, { ...p, source: { ...src, type: 'vm' }, confirmName: 'web' }), (e: any) => e.code === 'mismatch')
-  const r = await restoreOver(env(pve), ctx(), l, { ...p, confirmName: 'web' })
-  assert.match(String(r.kept), /new backup of the current state/)
-  const calls = pve.calls
-  const iStop = calls.findIndex(c => /PUT \/cluster\/ha\/resources\/ct%3A101 state=stopped/.test(c))
-  const iBak = calls.findIndex(c => /vzdump/.test(c))
-  const iRes = calls.findIndex(c => /^POST \/nodes\/n1\/lxc .*force=1/.test(c))
-  const iBack = calls.findIndex(c => /PUT \/cluster\/ha\/resources\/ct%3A101 state=started/.test(c))
-  assert.ok(iStop >= 0 && iBak > iStop && iRes > iBak && iBack > iRes, `order: ${[iStop, iBak, iRes, iBack]}`)
-})
-
-test('restore over: a bind mount cannot be snapshotted, a lock blocks it', async () => {
-  const pve = fakeCluster({ guests: [{ type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'stopped', config: { hostname: 'web', mp0: '/srv/x,mp=/x', rootfs: 'fast:v' }, snaps: [] }] })
-  const l = await loadCluster(pve, identity)
-  const p = { source: src, node: 'n1', vmid: 101, confirmName: 'web', safety: 'snapshot' as const, startAfter: false }
-  await assert.rejects(restoreOver(env(pve), ctx(), l, p), (e: any) => e.code === 'no_snapshot_possible')
-  assert.ok(!pve.calls.some(c => /^POST \/nodes\/n1\/lxc /.test(c)))
-  pve.guests[0].config.lock = 'backup'
-  await assert.rejects(restoreOver(env(pve), ctx(), l, { ...p, safety: 'none' }), /locked/)
-})
-
 test('restore test: restores to a throwaway with the network down, checks it boots, removes it; leaves other guests alone', async () => {
   const pve = fakeCluster()
   const l = await loadCluster(pve, identity)
@@ -397,6 +370,10 @@ test('the service refuses an API token and a non-admin by name, and audits the r
   assert.equal(audits.length, 3)
   assert.equal(pve.calls.filter(c => c.startsWith('PUT') || c.startsWith('POST') || c.startsWith('DELETE')).length, 0, 'nothing was changed')
   const admin = { sid: 's', email: 'admin@example.com', role: 'admin' as const, token: null }
+  const seen = pve.calls.length
+  for (const safety of ['backup', 'snapshot', 'none']) await assert.rejects(svc.restoreOverOriginal('i1', admin, { clusterId: 'c1', storage: 'pbs-a', type: 'ct', id: 101, time: 1_800_000_000, node: 'n1', confirmName: 'web', safety, ackNoSafety: true }), (e: any) => e.code === 'paused' && e.status === 409 && /paused until it has been proved on real servers.*as a new guest works/.test(e.message))
+  assert.equal(pve.calls.length, seen, 'a restore over a guest asks Proxmox nothing, on any cluster')
+  assert.equal(audits.at(-1).d.result, 'refused:paused')
   const r = await svc.addToJob('i1', admin, 'c1', 'daily', 202, ['stopped'])
   assert.equal(r.ok, true)
   assert.equal(audits.at(-1).d.result, 'done')

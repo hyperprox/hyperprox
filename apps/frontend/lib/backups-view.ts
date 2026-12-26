@@ -136,3 +136,6 @@ export function fixFor(p: Problem): FixButton | null {
 export function warningsOf(extra: any): Array<{ code: string; words: string }> {
   return Array.isArray(extra?.warnings) ? extra.warnings.filter((w: any) => typeof w?.code === 'string' && typeof w?.words === 'string') : []
 }
+
+/** Why no page offers a restore over a guest (the API refuses it with the same words). */
+export const OVER_PAUSED = 'Restoring over an existing guest is paused until it has been proved on real servers. Restoring a backup as a new guest works.'

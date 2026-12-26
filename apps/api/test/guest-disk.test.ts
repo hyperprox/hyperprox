@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Fastify from 'fastify'
 import { parseSize, sizeBytes, describeDisk, disksOf, planGrow, growDisk, DiskRefusal, MAX_GIB } from '../src/lib/guest-disk'
+import type { Leftover } from '../src/lib/shrink-leftovers'
 import { buildGuestDiskRoutes } from '../src/routes/guest-disk'
 import { requiredRole, needsConfirm, needsPassword } from '../src/lib/roles'
 import { tokenForbidden } from '../src/lib/api-tokens'
@@ -103,12 +104,13 @@ test('growing: audited before and after, and a Proxmox failure is audited and pa
   assert.deepEqual(audits, ['start', 'failed'])
 })
 
+let leftovers: undefined | (() => Leftover[])
 // ── the route ────────────────────────────────────────────────────────────────────────────────────────────────────────
 async function app(session: any, token = false, cfg: any = { rootfs: 'ceph-a:vm-123-disk-0,size=8G' }) {
   const f = fakePve(cfg)
   const server = Fastify()
   server.addHook('preHandler', async (req: any) => { req.session = session; if (token) req.apiToken = { id: 't' } })
-  await server.register(buildGuestDiskRoutes(() => ({ pve: () => f.pve, audit: noAudit })), { prefix: '/api/infra/guest-disk' })
+  await server.register(buildGuestDiskRoutes(() => ({ pve: () => f.pve, audit: noAudit, leftovers })), { prefix: '/api/infra/guest-disk' })
   return { server, f }
 }
 const URL = '/api/infra/guest-disk/node-a/lxc/123'
@@ -143,4 +145,17 @@ test('roles: admin, confirmed on the page, refused to tokens, no master password
   assert.equal(needsConfirm('POST', p), true); assert.equal(needsPassword('POST', p), false)
   assert.equal(tokenForbidden('POST', p), true); assert.equal(tokenForbidden('GET', URL), true)
   assert.match(describeAction('POST', p, p, {}, { disk: 'rootfs', size: '+4G' }), /Grow rootfs of container 123 on node-a \(\+4G\).*never smaller/)
+})
+
+test('making a disk smaller is gone: every old route is a 404 and asks Proxmox nothing; what an old one left is told', async () => {
+  const { server, f } = await app({ role: 'owner', email: 'a@x' }), id = '3b241101-e2bb-4255-8caf-4136c566a962'
+  for (const url of [`${URL}/shrink`, ...['undo', 'accept', 'keep', 'restore-original', 'start'].map(x => `/api/infra/guest-disk/jobs/${id}/${x}`)]) assert.equal((await server.inject({ method: 'POST', url, payload: { disk: 'rootfs', size: '4G' } })).statusCode, 404, url)
+  assert.equal(f.calls.length, 0)
+  try {
+    leftovers = () => [{ vmid: 123, node: 'node-a', interrupted: true, backups: [], words: 'cut off' }, { vmid: 9, node: 'node-a', interrupted: false, backups: [], words: 'not this one' }]
+    assert.deepEqual((await server.inject({ method: 'GET', url: URL })).json().data.leftovers, ['cut off'])
+    leftovers = () => { throw new Error('the list is damaged') }
+    const r = (await server.inject({ method: 'GET', url: URL })).json(); assert.deepEqual(r.data.leftovers, ['the list is damaged']); assert.equal(r.data.disks.length, 1, 'the disks are still shown')
+  } finally { leftovers = undefined }
+  assert.ok(f.calls.every(c => c[0] === 'GET'))
 })
