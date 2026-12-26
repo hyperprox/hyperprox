@@ -179,7 +179,7 @@ test('SIGTERM wipes, tells the API, and exits 0', LIMIT, async () => {
 })
 
 // The signal lands after Python's last look for signals and before the wait for the next request (fakes/keyholder-late-signal.py).
-for (const signal of ['TERM', 'INT']) for (const when of ['a client is connected', 'a request is half read', 'the last client has just gone'] as const) {
+for (const signal of ['TERM', 'INT', 'TERM+INT', 'INT+TERM']) for (const when of ['a client is connected', 'a request is half read', 'the last client has just gone'] as const) {
   test(`SIG${signal} just before it goes to sleep, while ${when}: it wakes, wipes and exits 0`, LIMIT, async () => {
     const armed = path.join(keyholderDir(), 'now')
     const k = await kh([], [path.join(__dirname, 'fakes', 'keyholder-late-signal.py'), KEYHOLDER_BIN, signal, armed])
@@ -187,7 +187,7 @@ for (const signal of ['TERM', 'INT']) for (const when of ['a client is connected
     await c.connect()
     await c.unlock(SNAP, 60_000)
     if (when === 'the last client has just gone') { fs.writeFileSync(armed, ''); c.close() }
-    else if (when === 'a client is connected') { fs.writeFileSync(armed, ''); await c.touch() }
+    else if (when === 'a client is connected') { fs.writeFileSync(armed, ''); await c.touch().catch(() => {}) }   // no answer when it was not asleep again yet
     else {
       const s = net.createConnection(k.socket)
       s.on('error', () => {})
@@ -198,11 +198,38 @@ for (const signal of ['TERM', 'INT']) for (const when of ['a client is connected
     }
     await waitFor(() => k.proc.exitCode !== null, 3000, 'the keyholder to stop')
     assert.equal(k.proc.exitCode, 0)
-    assert.match(k.output(), /locked \(stop\)[^]*stopped; nothing held/)
+    assert.match(k.output(), /locked \(stop\)[^]*stopped; nothing held[^]*held [1-9]\d* bytes, 0 left/)
+    assert.equal(fs.existsSync(k.socket), false)
     assert.equal(fs.existsSync(armed), false, 'the signal was given')
     if (when !== 'the last client has just gone') { await waitFor(() => events.length > 0, 1000, 'the word that it locked'); assert.deepEqual(events, ['stop']) }
   })
 }
+
+test('a stop signal before it takes its first request is a clean stop too', LIMIT, async () => {
+  const k = await startKeyholder({ expectFail: true, program: [path.join(__dirname, 'fakes', 'keyholder-late-signal.py'), KEYHOLDER_BIN, 'TERM', path.join(keyholderDir(), 'start')] })
+  running.push(k)
+  assert.equal(await k.exited, 0, k.output())
+  assert.doesNotMatch(k.output(), /crashed/)
+  assert.equal(fs.existsSync(k.socket), false)
+})
+
+test('every way to lock overwrites the snapshot in memory, and a client that goes takes its buffers along', LIMIT, () => {
+  const code = `
+import argparse, importlib.machinery, importlib.util, json, socket, sys
+loader = importlib.machinery.SourceFileLoader('kh', sys.argv[1])
+spec = importlib.util.spec_from_loader('kh', loader); kh = importlib.util.module_from_spec(spec); loader.exec_module(kh)
+k = kh.Keyholder(argparse.Namespace(socket='', allow_uid=[0], allow_unit=None)); left = {}
+for reason in ['idle', 'manual', 'restart', 'stop']:
+    held = k.snapshot = bytearray(b'c2VjcmV0'); k.lock(reason); left[reason] = [k.snapshot, held.hex()]
+a, b = socket.socketpair(); c = kh.Client(a, 1); k.clients[a.fileno()] = c
+c.inbuf += b'half'; c.outbuf += b'full'; k.drop(c); left['client'] = [c.inbuf.hex(), c.outbuf.hex()]
+print(json.dumps(left))
+`
+  const r = spawnSync('python3', ['-B', '-c', code, KEYHOLDER_BIN], { encoding: 'utf8', timeout: 20_000 })
+  assert.equal(r.status, 0, r.stderr)
+  const zero = [null, '00'.repeat(8)]
+  assert.deepEqual(JSON.parse(r.stdout), { idle: zero, manual: zero, restart: zero, stop: zero, client: ['00000000', '00000000'] })
+})
 
 test('nothing sensitive in its logs', LIMIT, async () => {
   const k = await kh()

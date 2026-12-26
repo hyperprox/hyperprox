@@ -465,14 +465,20 @@ def main():
     harden()
     kh = Keyholder(args)
 
+    stopping = []
+
     def stop(_sig, _frm):
-        raise Stop()
+        if not stopping:             # once: a second signal must not interrupt the wiping
+            stopping.append(True)
+            raise Stop()
 
     kh.wake_on_signals()
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
     try:
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
         kh.run()
+    except Stop:                     # before the loop began
+        kh.shutdown()
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001  any crash is a lock: memory goes with the process
