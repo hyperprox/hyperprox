@@ -1451,6 +1451,17 @@ is_public_ip() {
   [[ ! "$1" =~ ^(0|10|127)\. && ! "$1" =~ ^192\.168\. && ! "$1" =~ ^169\.254\. && ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. && ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]
 }
 
+# Sets _def, the default answer to watching these nodes: no when one of them has a public address. Says why, once.
+PUBLIC_SAID=""
+public_default() {
+  local n pub=(); _def=yes
+  for n in "$@"; do is_public_ip "$(node_ip "$n")" && pub+=("$n"); done
+  [ "${#pub[@]}" -gt 0 ] || return 0
+  _def=no
+  [ "$PUBLIC_SAID" = "${pub[*]}" ] || warn "$(join_list "${pub[@]}") $([ "${#pub[@]}" -eq 1 ] && echo has || echo have) a public address: anyone on the internet could read these figures there (ports 9100, 8081, 9835), unless a firewall closes those ports to all but HyperProx."
+  PUBLIC_SAID="${pub[*]}"
+}
+
 # ---------------------------------------------------------------------------
 #  How big the container is, and where. The usual size is 4 cores, 8 GB and
 #  100 GB; a smaller machine gets what fits, down to 4 GB and 20 GB, and is told
@@ -1833,9 +1844,9 @@ main() {
   if [[ "$TEMPLATE" == debian-13-* && -n "$_pc" && "$(printf '%s\n' "$_pc" "$_pc_need" | newest)" != "$_pc" ]]; then
     _t12="$(grep '^debian-12-standard_' <<< "$ALL_HAVE" | newest || true)"
     [ -n "$_t12" ] || _t12="$(grep '^debian-12-standard_' <<< "$CANDIDATES" | newest || true)"
-    [ -n "$_t12" ] || die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
-      apt-get update && apt-get install pve-container
-    If it stays at $_pc, the node gets no updates: see the node's Updates → Repositories page in Proxmox."
+    [ -n "$_t12" ] || die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made.
+    First look at the node's Updates → Repositories page in Proxmox: without a subscription it needs the no-subscription repository there (Add → No-Subscription), or it gets no updates. Then run these, and this installer again:
+      apt-get update && apt-get install pve-container"
     TEMPLATE="$_t12"
     note "Debian 12 for the container: this Proxmox (pve-container $_pc) cannot make a Debian 13 one; that needs $_pc_need or newer. HyperProx works the same on both."
   fi
@@ -1967,12 +1978,7 @@ main() {
     ok "Health monitoring already running on all $NS"; A_NODE_HEALTH=yes
   else
     partial NX_NEED REACHED
-    _pub=(); for node in "${NX_NEED[@]}"; do is_public_ip "$(node_ip "$node")" && _pub+=("$node"); done
-    _def=yes
-    if [ "${#_pub[@]}" -gt 0 ]; then
-      _def=no
-      warn "$(join_list "${_pub[@]}") $([ "${#_pub[@]}" -eq 1 ] && echo has || echo have) a public address: anyone on the internet could read these figures there (ports 9100, 8081, 9835), unless a firewall closes those ports to all but HyperProx."
-    fi
+    public_default "${NX_NEED[@]}"
     ask_yn A_NODE_HEALTH "$_def" "$Q_NODE_HEALTH" "$W_NODE_HEALTH" "Node health (CPU, memory, disks)"
   fi
   if [ "${#RAPL_ANY[@]}" -eq 0 ]; then A_POWER=no
@@ -1988,7 +1994,8 @@ main() {
   else
     [ "$AMD_ANY" -eq 1 ] && note "AMD GPUs are read by node_exporter, so on those nodes this also needs node health monitoring."
     partial GPU_NEED GPU_ANY
-    ask_yn A_GPU yes "$Q_GPU" "$W_GPU" "GPU monitoring"
+    public_default "${GPU_NEED[@]}"
+    ask_yn A_GPU "$_def" "$Q_GPU" "$W_GPU" "GPU monitoring"
   fi
   # Offered on nodes with built-in Intel or AMD graphics, but the default is no, even with -y.
   if [ "${#IGPU_ANY[@]}" -eq 0 ]; then A_IGPU=no

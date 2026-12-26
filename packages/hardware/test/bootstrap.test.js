@@ -1098,7 +1098,7 @@ test('Proxmox too old for Debian 13.1 and later: said before anything is made, w
       const out = plain(r.stdout + r.stderr)
       assert.equal(r.status, ok ? 0 : 1, `${v}: ${out}`)
       if (ok) continue
-      assert.match(out, /apt-get update && apt-get install pve-container/)
+      assert.match(out, /Repositories page[^]*no-subscription[^]*apt-get update && apt-get install pve-container/)
       assert.match(out, new RegExp(v.replaceAll('.', '\\.')))
       assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)
     } finally { c.cleanup() }
@@ -1167,7 +1167,6 @@ test('--password: says where it can be seen', () => {
   assert.match(looks({}, ['-y', '--password', 'x1y2z3a4'], {}).out, /--password is in this shell's history/)
   assert.doesNotMatch(looks({}, ['-y'], {}).out, /shell's history/)
 })
-
 test('a HyperProx is here already: said that this makes a second one, how to update instead, and asked at a terminal', () => {
   const opts = { guests: { 'node-a/lxc/300': '#HyperProx, installed by bootstrap.sh on 2026-01-02\nhostname: hyperprox\n' } }
   const r = looks(opts, ['-y'], {})
@@ -1179,11 +1178,13 @@ test('a HyperProx is here already: said that this makes a second one, how to upd
     assert.equal(t.status, 1, out); assert.match(out, /Make a second HyperProx\?/); assert.doesNotMatch(c.calls(), /^pct create/m)
   } finally { c.cleanup() }
 })
-
 test('a node with a public address: warned that the figures would be public', () => {
   const at = ip => c => { const f = path.join(c.root, 'bin/pvesh'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replaceAll('127.0.0.2', ip), { mode: 0o755 }) }
   assert.match(looks({}, ['-y'], {}, at('203.0.113.7')).out, /node-a has a public address: anyone on the internet could read/)
   for (const ip of ['10.1.2.3', '172.20.0.1', '192.168.9.9', '100.99.1.1']) assert.doesNotMatch(looks({}, ['-y'], {}, at(ip)).out, /public address/)
+  const c = cluster({ 'node-a': 'fresh-intel-node' }, { have: [T13_AMD] }); at('203.0.113.7')(c)
+  const out = plain(c.run(['--dry-run'], '', { HPX_TTY: c.tty('\n'.repeat(30)) }).stdout); c.cleanup()
+  assert.match(out, /monitor your GPUs[^[]*\[y\/N\]/); assert.match(out, /watch the health[^[]*\[y\/N\]/); assert.equal(out.match(/has a public address/g).length, 1)
 })
 
 test('--keep-on-failure keeps the container for a look', () => {
