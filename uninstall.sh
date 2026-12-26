@@ -386,6 +386,7 @@ main() {
     [ "$u" != "$SCHED_USER" ] || continue
     for t in "${tokens[@]}"; do [ "$t" = "$u"$'\t'"$n" ] && continue 2; done
     if [ "$u" = hyperprox@pve ]; then LEFT+=("API token ${u}!${n}: a HyperProx elsewhere may manage this server with it")
+    elif [ -n "$copies" ]; then :   # said above
     elif [ -n "$other" ]; then LEFT+=("API token ${u}!${n}: not this one's; the other HyperProx may be using it")
     else LEFT+=("API token ${u}!${n}: nothing says this HyperProx made it. If nothing uses it: Datacenter > Permissions > API Tokens"); fi
   done <<< "$alltok"

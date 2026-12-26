@@ -111,7 +111,7 @@ kept() { grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox-ct100$" "$W/
 cluster copy; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; out="$(run -y --vmid 101)"; rc=$?
 check "a restored copy is removed: the original keeps every token, key and gate" '[[ $rc -ne 0 ]] && grep -q "Run this there" <<< "$out" && kept'
 cat "$W/pve/nodes/pve2/lxc/101.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; rm "$W/pve/nodes/pve2/lxc/101.conf"; mkdir -p "$W/ct101/etc"; echo x > "$W/ct101/etc/hostname"; out="$(run -y --vmid 101)"; rc=$?
-check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 is a copy of it" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
+check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 is a copy of it" <<< "$out" && ! grep -q "HyperProx is removed\|not this one" <<< "$out"'
 cluster copyoff; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; sed -i /101/d "$W/running"; run -y --vmid 100 > /dev/null; rc=$?
 check "a copy that is off is read too: tokens and keys stay"  '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && ! -e "$W/mounted-101" ]] && kept'
 cluster copyshut; second; sed -i /101/d "$W/running"; touch "$W/mounted-101"; before="$(state)"; out="$(run -y --vmid 100)"; rc=$?
