@@ -111,6 +111,8 @@ esac; exit 0`)
         [[ "$*" == *"tailscale status --json"* ]] && { echo '{"Self":{"DNSName":"hyperprox.example-tailnet.ts.net.","TailscaleIPs":["100.101.102.103"]}}'; exit 0; }
         [[ "$*" == *"WIREGUARD_SERVER_RECIPE"* ]] && { echo 'echo recipe'; exit 0; }
         [[ "$*" == *"WG_ADDRESS="*"bash -s"* ]] && { echo "HP_WG_PUB=\${FAKE_WG_PUB:-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=}"; exit 0; }
+        # After the node login: what was found is handed to the setup page.
+        [[ "$*" == *"mkdir -p /opt/hyperprox/data/setup"* ]] && [ -n "\${FAKE_HANDOVER_FAIL:-}" ] && exit 1
         [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1
         [[ "$*" == *"hostname -I"* ]] && echo 10.9.9.50; exit 0;;
   push) cp "$3" "${root}/pushed-\${4##*/}"; exit 0;;
@@ -884,6 +886,58 @@ test('a failed install undoes what it made, and never touches what was there bef
     assert.ok(c.steps().includes('node-b Undo'), `built-in graphics undone: ${c.steps()}`)
     assert.match(out, /Left in place on node-b: Health monitoring/)
     assert.doesNotMatch(c.calls(), /^pveam remove/m, 'the template was already there')
+  } finally { c.cleanup() }
+})
+
+// The owner's own keys share root's authorized_keys with the one bootstrap.sh adds.
+const OWNER = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwnerOwnerOwnerOwnerOwnerOwnerOwnerOwner owner@laptop'
+const withKeys = text => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  const f = path.join(c.root, '.ssh/authorized_keys')
+  if (text !== null) fs.writeFileSync(f, text)
+  return { c, f, keys: () => fs.readFileSync(f, 'utf8') }
+}
+
+test('the node-login key gets a line of its own when the last key in the file has no line end', () => {
+  for (const before of [OWNER, `${OWNER}\n`, `# mine\n${OWNER}\n\n`, null]) {
+    const { c, keys } = withKeys(before)
+    try {
+      const r = c.run(['-y', '--node-login'])
+      assert.equal(r.status, 0, plain(r.stdout + r.stderr))
+      const kept = before === null ? '' : before.endsWith('\n') ? before : `${before}\n`
+      assert.ok(keys().startsWith(kept), JSON.stringify(keys()))
+      assert.match(keys().slice(kept.length), /^ssh-ed25519 \S+ hyperprox-ct900\n$/, JSON.stringify(before))
+      assert.deepEqual(fs.readdirSync(path.join(c.root, '.ssh')), ['authorized_keys'], 'no copy is left beside it')
+    } finally { c.cleanup() }
+  }
+})
+
+test('a failed install takes its node-login key out again and leaves every other key', () => {
+  for (const before of [OWNER, `${OWNER}\n`, `# mine\n${OWNER}\n\n`, '', null]) {
+    const { c, keys } = withKeys(before)
+    try {
+      const r = c.run(['-y', '--node-login'], '', { FAKE_HANDOVER_FAIL: '1' })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 1, out)
+      assert.match(out, /Removed the node-login key \(hyperprox-ct900\)/, JSON.stringify(before))
+      assert.equal(keys(), !before || before.endsWith('\n') ? before ?? '' : `${before}\n`)
+      assert.deepEqual(fs.readdirSync(path.join(c.root, '.ssh')), ['authorized_keys'])
+    } finally { c.cleanup() }
+  }
+})
+
+test('a key file that cannot be written: said so, the install goes on, and the file is as it was', () => {
+  const { c, f, keys } = withKeys(OWNER)
+  try {
+    // A write that stores only part of it, as a full disk does.
+    fs.writeFileSync(path.join(c.root, 'bin/tee'), `#!/bin/bash\n[ "$1" = -a ] || exec /usr/bin/tee "$@"\nhead -c 9 >> "\${@: -1}"; exit 1\n`, { mode: 0o755 })
+    const r = c.run(['-y', '--node-login'])
+    const out = plain(r.stdout + r.stderr)
+    assert.equal(r.status, 0, out)
+    assert.match(out, /Could not add HyperProx's key to .*authorized_keys, which is as it was/)
+    assert.equal(keys(), OWNER)
+    assert.doesNotMatch(out, /to revoke it/, 'no key was added, so none to revoke')
+    assert.deepEqual(fs.readdirSync(path.dirname(f)), ['authorized_keys'])
   } finally { c.cleanup() }
 })
 
