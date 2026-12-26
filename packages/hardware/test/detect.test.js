@@ -364,7 +364,7 @@ test('node_exporter that was installed but off: said so, the earlier state is ke
 test('apt: broken from before is named as such; an upgrade or a removal of anything else is refused', () => {
   const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
   for (const [sim, code, words] of [
-    ['E: dpkg was interrupted, you must manually run dpkg --configure -a', 100, /own package system is broken, from before HyperProx.*dpkg --configure -a && apt-get -f install/],
+    ['E: dpkg was interrupted, you must manually run dpkg --configure -a', 100, /own package system is broken, from before HyperProx.*apt says: dpkg was interrupted, you must manually run dpkg --configure -a/],
     ['E: Unable to locate package prometheus-node-exporter', 100, /apt cannot install prometheus-node-exporter here: Unable to locate package/],
     ['Inst libc6 [2.40] (2.41 Debian)\nInst prometheus-node-exporter (1.9)', 0, /would upgrade or remove other packages/],
     ['Remv other [1]\nInst prometheus-node-exporter (1.9)', 0, /would upgrade or remove other packages/],

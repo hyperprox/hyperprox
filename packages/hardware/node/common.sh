@@ -27,7 +27,7 @@ hp_safe_apt_install() {
     apt-get -q update >/dev/null 2>&1 || true
     sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || {
       if grep -qiE 'dpkg was interrupted|unmet dependencies|fix-broken|half-(installed|configured)' <<< "$sim"; then
-        echo "this node's own package system is broken, from before HyperProx. Repair it on the node with: dpkg --configure -a && apt-get -f install"
+        echo "this node's own package system is broken, from before HyperProx. Put that right first. apt says: $(grep -m1 '^E: ' <<< "$sim" | cut -c4-200)"
       else echo "apt cannot install ${want[*]} here: $(grep -m1 '^E: ' <<< "$sim" | cut -c4-160)"; fi
       return 1
     }
