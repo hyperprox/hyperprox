@@ -45,6 +45,9 @@ function cluster(nodes, opts = {}) {
   fs.writeFileSync(path.join(root, 'tokens'), (opts.tokens ?? []).join('\n') + (opts.tokens?.length ? '\n' : ''))
   fs.writeFileSync(path.join(root, 'rootdir'), opts.rootdir ??
     'Name Type Status Total Used Available %\nnas cifs active 9000000000 0 9000000000 0.00%\nlocal-lvm lvmthin active 300000000 0 300000000 0.00%\nsmall zfspool active 50000000 0 50000000 0.00%\n')
+  // Memory free on the node, in MB (opts.memFree): plenty unless the test says otherwise.
+  fs.writeFileSync(path.join(root, 'meminfo'), `MemTotal: 33554432 kB\nMemAvailable: ${(opts.memFree ?? 24576) * 1024} kB\n`)
+  if (opts.arc) fs.writeFileSync(path.join(root, 'arcstats'), `size 4 ${opts.arc.size}\nc_min 4 ${opts.arc.min}\n`)
   const log = path.join(root, 'calls.log')
   const w = (n, body) => fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${log}\n${body}\n`, { mode: 0o755 })
   const nodeJson = JSON.stringify(Object.keys(nodes).map(n => ({ node: n, status: 'online' })))
@@ -160,7 +163,7 @@ printf 'HPX-RESULT\\tdone\\tset up (%s)\\n' "$step"`)
 id="\${@: -1}"; c="$HPX_PVE_ETC/lxc/$id.conf"
 awk 'BEGIN { l = "lxc.cgroup2.devices.allow: c 10:200 rwm\\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" } /^\\[/ && !d { print l; d = 1 } { print } END { if (!d) print l }' "$c" > "$c.new" && mv "$c.new" "$c"`)
   fs.mkdirSync(path.join(root, '.ssh'), { recursive: true })
-  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HPX_SSH_DIR: path.join(root, '.ssh'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', ...extra })
+  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_MEMINFO: path.join(root, 'meminfo'), HPX_ARCSTATS: path.join(root, 'arcstats'), HPX_CPUS: '8', HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HPX_SSH_DIR: path.join(root, '.ssh'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', ...extra })
   // A file of answers standing in for the keyboard (HPX_TTY).
   const tty = answers => { const f = path.join(root, `tty-${Math.random().toString(36).slice(2)}`); fs.writeFileSync(f, answers); return f }
   const run = (args, input, extra = {}) => spawnSync('/bin/bash', [BOOTSTRAP, ...args], {
@@ -372,6 +375,57 @@ test('rootfs storage: block storage with room, not the biggest network share or 
     const out = plain(c.run(['-y', '--dry-run']).stdout)
     assert.match(out, /Rootfs storage: local-lvm/)
   } finally { c.cleanup() }
+})
+
+// ── Size: what fits, and a refusal before anything is made ────────────────────────────────────────────
+
+const GB = 1048576   // KiB, as pvesm prints them
+const stores = (...rows) => 'Name Type Status Total Used Available %\n' + rows.map(([n, t, gb]) => `${n} ${t} active ${999 * GB} 0 ${gb * GB} 0.00%`).join('\n') + '\n'
+const sized = (opts, args = [], extra = {}) => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, opts)
+  try {
+    const r = c.run(['-y', ...args], '', extra)
+    return { out: plain(r.stdout + r.stderr), status: r.status, create: createLine(c), calls: c.calls() }
+  } finally { c.cleanup() }
+}
+
+test('size: a roomy node gets the usual 4 cores, 8 GB and 100 GB, and no remark', () => {
+  const r = sized({})
+  assert.match(r.create, /--cores 4 --memory 8192 .*--rootfs local-lvm:100 /)
+  assert.doesNotMatch(r.out, /instead of the usual/)
+})
+
+test('size: a small server gets what fits, and is told so', () => {
+  const r = sized({ memFree: 6300, rootdir: stores(['local-lvm', 'lvmthin', 60], ['local', 'dir', 40]) }, [], { HPX_CPUS: '2' })
+  assert.match(r.create, /--cores 2 --memory 5120 .*--rootfs local-lvm:54 /)
+  assert.match(r.out, /5120 MB instead of the usual 8192/)
+  assert.match(r.out.replace(/\s+/g, ' '), /54 GB instead of the usual 100, because 'local-lvm' has 60 GB free/)
+})
+
+test('size: ZFS cache counts as free memory', () => {
+  assert.match(sized({ memFree: 3000, arc: { size: 9e9, min: 1e9 } }).create, /--memory 8192 /)
+})
+
+test('size: too little memory or disk is refused before anything is made, in plain words', () => {
+  for (const [opts, args, why] of [
+    [{ memFree: 3000 }, [], /Not enough free memory on this node/],
+    [{ rootdir: stores(['local-lvm', 'lvmthin', 20]) }, [], /Not enough free disk on this node.*20 GB, on 'local-lvm'/],
+    [{ rootdir: stores() }, [], /No storage on this node can hold a container/],
+    [{ rootdir: stores(['a', 'lvmthin', 20], ['b', 'dir', 500]) }, ['--storage', 'a'], /Storage 'a' has 20 GB free/],
+    [{}, ['--memory', '2048'], /--memory 2048 is too small/],
+    [{}, ['--disk', '8'], /--disk 8 is too small/],
+  ]) {
+    const r = sized(opts, args)
+    assert.notEqual(r.status, 0, String(why))
+    assert.match(r.out, why)
+    assert.doesNotMatch(r.calls, /pct create|token add|pveam (update|download)/)
+  }
+})
+
+test('size: what was asked for is kept, with a warning when the node has less', () => {
+  const r = sized({ memFree: 5000, rootdir: stores(['a', 'lvmthin', 40]) }, ['--storage', 'a', '--disk', '64', '--memory', '6144'])
+  assert.match(r.create, /--memory 6144 .*--rootfs a:64 /)
+  assert.match(r.out.replace(/\s+/g, ' '), /5000 MB of memory free, less than the 6144 MB.*40 GB free, less than the 64 GB/)
 })
 
 // ── Numbering ──────────────────────────────────────────────────────────────────────────────────────────

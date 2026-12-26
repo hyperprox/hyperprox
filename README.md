@@ -66,7 +66,7 @@ Search Console runs two to three days behind and a new property starts with litt
 | Requirement | Details |
 |---|---|
 | Proxmox VE | Shell access as `root` on one node |
-| Container (bootstrap defaults) | 4 cores, 8 GB RAM, 100 GB disk, privileged with nesting and keyctl |
+| Container (bootstrap defaults) | 4 cores, 8 GB RAM, 100 GB disk; on a smaller node what fits, down to 4 GB RAM and 32 GB disk. Privileged, with nesting and keyctl |
 | Network | Outbound internet during install (Debian, Docker, NodeSource and GitHub) |
 | Browser | Any current browser on Windows, macOS, Linux, iOS or Android |
 

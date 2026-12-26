@@ -102,9 +102,9 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 |---|---|---|
 | `--vmid N` | asked; fits your numbering, or next free | Container ID |
 | `--hostname NAME` | `hyperprox` | Container hostname |
-| `--cores N` | `4` | CPU cores |
-| `--memory MB` | `8192` | Memory |
-| `--disk GB` | `100` | Root disk |
+| `--cores N` | `4`, or all of them on a smaller node | CPU cores |
+| `--memory MB` | `8192`, or less when the node has less free | Memory; at least `4096` |
+| `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 32 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
 | `--storage NAME` | block storage with room | Storage for the root disk |
 | `--bridge NAME` | `vmbr0` | Network bridge |
 | `--ip CIDR` | asked; fits your numbering, or `dhcp` | Static address, for example `192.0.2.50/24` |

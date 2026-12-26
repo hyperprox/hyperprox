@@ -33,7 +33,7 @@
 set -euo pipefail
 
 CTID=""            ; HOSTNAME="hyperprox"
-CORES=4            ; MEMORY=8192        ; DISK=100
+CORES=""           ; MEMORY=""          ; DISK=""          # empty: 4 cores, 8192 MB and 100 GB, or what fits (size_container)
 BRIDGE="vmbr0"     ; NET="dhcp"         ; GATEWAY=""
 STORAGE=""         ; TEMPLATE_STORAGE=""
 PASSWORD=""        ; ASSUME_YES=0       ; DRY_RUN=0       ; KEEP_ON_FAILURE=0
@@ -438,9 +438,9 @@ Usage: bootstrap.sh [options]
   --vmid N            Container ID           (default: asked at a terminal, offering one that fits your
                                              numbering or the next free; with -y or no terminal, that one)
   --hostname NAME     Container hostname     (default: hyperprox)
-  --cores N           CPU cores              (default: 4)
-  --memory MB         Memory in MB           (default: 8192)
-  --disk GB           Disk in GB             (default: 100)
+  --cores N           CPU cores              (default: 4, or all of them on a smaller node)
+  --memory MB         Memory in MB           (default: 8192, or less when the node has less free; at least 4096)
+  --disk GB           Disk in GB             (default: 100, or less when no storage has that much; at least 32)
   --storage NAME      Storage for the rootfs (default: block storage with room, most free first)
   --bridge NAME       Network bridge         (default: vmbr0)
   --ip CIDR           Static address, e.g. 10.0.0.50/24 (default: asked at a terminal, offering one that
@@ -1354,18 +1354,80 @@ pick_template_storage() {
 }
 
 # ---------------------------------------------------------------------------
-#  Storage for the container's disk: one that is active, can hold DISK GB, and
+#  Storage for the container's disk: one that is active, has $1 GB free, and
 #  is block storage if there is any (a container's root on a network file share
 #  is slow and fragile). Among equals, the most space free.
 # ---------------------------------------------------------------------------
 pick_rootfs_storage() {
-  pvesm status -content rootdir 2>/dev/null | awk -v need="$(( DISK * 1024 * 1024 ))" '
+  pvesm status -content rootdir 2>/dev/null | awk -v need="$(( $1 * 1024 * 1024 ))" '
     NR > 1 && $3 == "active" && $6 + 0 >= need {
       tier = 3
       if ($2 ~ /^(rbd|zfspool|lvmthin|lvm|iscsidirect)$/) tier = 1
       else if ($2 ~ /^(dir|btrfs|zfs)$/) tier = 2
       printf "%d %.0f %s\n", tier, $6, $1
     }' | sort -k1,1n -k2,2nr | head -1 | awk '{print $3}'
+}
+# GB free on a storage that is active and takes containers; nothing when it is not.
+storage_free_gb() {
+  pvesm status -content rootdir 2>/dev/null | awk -v s="$1" 'NR > 1 && $1 == s && $3 == "active" { printf "%d\n", $6 / 1048576 }'
+}
+
+# Memory this node can still give away, in MB: what the kernel calls available, plus what ZFS's cache hands back
+# when asked (the kernel does not count it).
+node_memory_free_mb() {
+  local arc=0 stats="${HPX_ARCSTATS:-/proc/spl/kstat/zfs/arcstats}"
+  [ -r "$stats" ] && arc="$(awk '$1 == "size" {s = $3} $1 == "c_min" {m = $3} END { d = (s - m) / 1048576; printf "%d", (d > 0 ? d : 0) }' "$stats")"
+  awk -v arc="$arc" '$1 == "MemAvailable:" { printf "%d\n", $2 / 1024 + arc }' "${HPX_MEMINFO:-/proc/meminfo}" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+#  How big the container is, and where. The usual size is 4 cores, 8 GB and
+#  100 GB; a smaller machine gets what fits, down to 4 GB and 32 GB, and is told
+#  so. Less than that is refused here, while there is nothing to undo.
+# ---------------------------------------------------------------------------
+SIZE_NOTES=()
+size_container() {
+  local cpus free gb best
+  cpus="${HPX_CPUS:-$(nproc 2>/dev/null || echo 4)}"
+  if [ -z "$CORES" ]; then CORES=4; [ "$cpus" -ge 4 ] || CORES="$cpus"; fi
+
+  free="$(node_memory_free_mb || true)"
+  if [ -z "$free" ]; then MEMORY="${MEMORY:-8192}"          # nothing to go by: the usual size
+  elif [ -n "$MEMORY" ]; then
+    [ "$free" -ge "$MEMORY" ] || SIZE_NOTES+=("This node has ${free} MB of memory free, less than the ${MEMORY} MB you asked for. If it runs out, guests slow down or are stopped.")
+  elif [ "$free" -ge 9216 ]; then MEMORY=8192
+  elif [ "$free" -ge 4608 ]; then
+    MEMORY="$(( (free - 512) / 1024 * 1024 ))"
+    SIZE_NOTES+=("Memory: ${MEMORY} MB instead of the usual 8192, because this node has ${free} MB free. You can raise it later in Proxmox.")
+  else
+    die "Not enough free memory on this node: HyperProx needs 4 GB (4096 MB) with a little left for the node, and ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead anyway, add --memory 4096."
+  fi
+
+  if [ -n "$STORAGE" ]; then
+    gb="$(storage_free_gb "$STORAGE")"
+    [ -n "$gb" ] || die "Storage '$STORAGE' is not active on this node, or cannot hold containers."
+  else
+    STORAGE="$(pick_rootfs_storage "${DISK:-100}")"
+    [ -n "$STORAGE" ] || [ -n "$DISK" ] || STORAGE="$(pick_rootfs_storage 36)"
+    if [ -z "$STORAGE" ]; then
+      best="$(pvesm status -content rootdir 2>/dev/null | awk 'NR > 1 && $3 == "active" { printf "%d %s\n", $6 / 1048576, $1 }' | sort -rn | head -1)"
+      [ -n "$best" ] || die "No storage on this node can hold a container. In Proxmox, open Datacenter > Storage, edit one and add 'Container' to its Content. Nothing was changed."
+      [ -z "$DISK" ] || die "No storage on this node has ${DISK} GB free for the container. The most is ${best%% *} GB, on '${best#* }'. Pass a smaller --disk. Nothing was changed."
+      die "Not enough free disk on this node: HyperProx needs 32 GB with a little to spare, and the most free is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
+    fi
+    gb="$(storage_free_gb "$STORAGE")"
+  fi
+  if [ -n "$DISK" ]; then
+    if [ "$gb" -lt "$DISK" ]; then
+      [ "$gb" -ge 16 ] || die "Storage '$STORAGE' has ${gb} GB free; HyperProx needs at least 16. Nothing was changed."
+      SIZE_NOTES+=("Storage '$STORAGE' has ${gb} GB free, less than the ${DISK} GB you asked for. If it fills up, everything on it stops.")
+    fi
+  elif [ "$gb" -ge 100 ]; then DISK=100
+  else
+    DISK="$(( gb * 9 / 10 ))"                               # a tenth stays free: a full storage stops every guest on it
+    [ "$DISK" -ge 32 ] || die "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs 32 GB with a little to spare. Free some space there or name another with --storage. Nothing was changed."
+    SIZE_NOTES+=("Disk: ${DISK} GB instead of the usual 100, because '$STORAGE' has ${gb} GB free. You can make it bigger later in Proxmox.")
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1501,7 +1563,10 @@ main() {
     || die "--hostname must be a host name: letters, digits and hyphens, optionally dotted."
   [[ "$BRIDGE" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "--bridge must be a network interface name, e.g. vmbr0."
   [ -z "$GATEWAY" ] || [[ "$GATEWAY" =~ $ipv4 ]] || die "--gateway must be an IPv4 address."
-  for v in CORES MEMORY DISK; do [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || die "--${v,,} must be a whole number."; done
+  for v in CORES MEMORY DISK; do [ -z "${!v}" ] || [[ "${!v}" =~ ^[1-9][0-9]{0,8}$ ]] || die "--${v,,} must be a whole number."; done
+  # Below these the install runs out part-way, so they are refused here, while there is nothing to undo.
+  [ -z "$MEMORY" ] || [ "$MEMORY" -ge 4096 ] || die "--memory $MEMORY is too small: HyperProx needs at least 4096 (4 GB)."
+  [ -z "$DISK" ] || [ "$DISK" -ge 16 ] || die "--disk $DISK is too small: HyperProx needs at least 16 (GB); 32 or more is better."
   [ -z "$CTID" ] || [[ "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || die "--vmid must be a number of 100 or more."
   if [ -n "$REF" ]; then
     [[ "$REF" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$REF" != *..* && "$REF" != -* ]] || die "--ref must be a tag, branch or commit id."
@@ -1564,14 +1629,10 @@ main() {
   # -------------------------------------------------------------------------
   #  2. Where to put it
   # -------------------------------------------------------------------------
-  if [ -z "$STORAGE" ]; then
-    STORAGE="$(pick_rootfs_storage)"
-    [ -n "$STORAGE" ] || die "No active storage on this node can hold a ${DISK} GB container disk. Pass --storage, or a smaller --disk."
-  else
-    pvesm status -content rootdir 2>/dev/null | awk -v s="$STORAGE" 'NR>1 && $1==s && $3=="active" {f=1} END {exit !f}' \
-      || die "Storage '$STORAGE' is not active on this node, or cannot hold containers."
-  fi
+  size_container
   ui_kv "Rootfs storage" "$STORAGE"
+  ui_kv "Container size" "${CORES} cores, ${MEMORY} MB memory, ${DISK} GB disk"
+  for v in "${SIZE_NOTES[@]}"; do note "$v"; done
   choose_dns
   case "$DNS_FROM" in
     "")   ui_kv "DNS" "the node's own" ;;
