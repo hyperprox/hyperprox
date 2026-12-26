@@ -664,7 +664,7 @@ test('VPN: Tailscale with TS_AUTHKEY joins unattended; the key is on no command 
     const marker = JSON.parse(c.pushed('vpn-pending.json'))
     assert.deepEqual(marker.entries, [{ kind: 'tailscale', ctid: 900, machineId: 'lxc-900', hostname: 'hyperprox', ip: '100.101.102.103', dnsName: 'hyperprox.example-tailnet.ts.net' }])
     assert.ok(!c.pushed('vpn-pending.json').includes('tskey'))
-    assert.match(c.pushed('bootstrap.json'), /"vpn":"tailscale"/)
+    assert.match(c.pushed('bootstrap.json'), /"wireguardCt":"".*"vpn":"tailscale"/)
   } finally { c.cleanup() }
 })
 
@@ -680,7 +680,7 @@ test('VPN: WireGuard -y makes its own unprivileged container, runs the recipe th
     const marker = JSON.parse(c.pushed('vpn-pending.json'))
     assert.deepEqual(marker.entries, [{ kind: 'wireguard', ctid: 901, machineId: 'lxc-901', iface: 'hp-wg0', address: '10.99.0.1/24',
       listenPort: 51820, endpoint: 'vpn.example.com:51820', publicKey: 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=' }])
-    assert.doesNotMatch(c.pushed('vpn-pending.json'), /private/i)
+    assert.doesNotMatch(c.pushed('vpn-pending.json'), /private/i); assert.equal(JSON.parse(c.pushed('bootstrap.json')).wireguardCt, '901', 'uninstall.sh goes by it')
     assert.match(out, /forward UDP 51820 to 10\.9\.9\.50/)
   } finally { c.cleanup() }
 })
