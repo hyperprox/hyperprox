@@ -317,3 +317,10 @@ test('the wizard follows the theme, fits a phone, and asks for no missing icon',
   assert.match(html, /@media \(max-width:520px\)\{\.btn-row\{flex-wrap:wrap\}\.btn-row \.hint\{flex:1 1 100%/)
   assert.match(html, /placeholder="https:\/\/pve\.example\.com"/)
 })
+
+test('HyperProx\'s own figures, refused until there is an owner, do not make setup say "partly"', async () => {
+  const rows = own => [{ metric: { job: 'prometheus' }, value: [0, '1'] }, { metric: { job: 'pve' }, value: [0, '1'] }, { metric: { job: 'hyperprox-plugins' }, value: [0, own] }]
+  const get = async () => JSON.stringify({ status: 'success', data: { result: rows('0') } })
+  const v = await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {} })
+  assert.equal(v.ok, true); assert.match(v.reason, /2 of 2 targets up/)
+})

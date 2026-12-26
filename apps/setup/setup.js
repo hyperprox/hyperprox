@@ -542,7 +542,9 @@ function watchedElsewhere(boot) {
   return new Set(rows.filter(r => r && r.label === 'Health monitoring' && r.status === 'skipped' && /answers only on/.test(String(r.reason))).map(r => r.node))
 }
 
-/** Ask Prometheus a real query; success means it answers. { ok, reason }. */
+/** HyperProx's own figures: refused until the owner account exists (the vault is locked), so during setup they are never up. */
+const LOCKED_UNTIL_OWNER = new Set(['hyperprox-plugins'])
+
 /**
  * Ask Prometheus a real query until every target it has is up. Done only then: a snapshot taken before the file_sd
  * targets loaded said "1 of 2 targets up" and was shown as done. Once it answers, it gets `settleMs` more for the
@@ -558,7 +560,7 @@ async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new
       try {
         const d = JSON.parse(t)
         if (d.status === 'success') {
-          const rows = (Array.isArray(d.data && d.data.result) ? d.data.result : []).filter(r => !(r && r.metric && r.metric.job === 'node' && elsewhere.has(r.metric.node)))
+          const rows = (Array.isArray(d.data && d.data.result) ? d.data.result : []).filter(r => !(r && r.metric && (LOCKED_UNTIL_OWNER.has(r.metric.job) || (r.metric.job === 'node' && elsewhere.has(r.metric.node)))))
           const up = rows.filter(r => r && Array.isArray(r.value) && String(r.value[1]) === '1').length
           if (rows.length && up === rows.length) return { ok: true, reason: upTargetsWords(rows) }
           if (!answered) { answered = Date.now(); deadline = Math.min(deadline, answered + settleMs) }
