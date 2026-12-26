@@ -135,6 +135,7 @@ test('one failed read after the flags are on: they come off again, and the reaso
   const r = await restart(fake)
   flagsOff(fake); assert.equal(r.step.status, 'failed')
   assert.equal(r.step.reason, 'HTTP 595; maintenance and noout cleared again; node-b was not rebooted')
+  assert.notEqual(alertReason(r.step.reason), "Ceph's noout flag is set", 'it is off again')
   // One that cannot be cleared is named, the other still comes off.
   const stuck = cluster(); once(stuck)
   stuck.inject = (_w, c) => (c === 'ceph osd unset noout' ? { code: 1, output: 'mon down', timedOut: false } : undefined)
