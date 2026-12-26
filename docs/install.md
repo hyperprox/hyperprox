@@ -105,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--hostname NAME` | `hyperprox` | Container hostname |
 | `--cores N` | `4`, or all of them on a smaller node | CPU cores |
 | `--memory MB` | `8192`, or less when the node has less free | Memory; at least `4096` |
-| `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 32 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
+| `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 20 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
 | `--storage NAME` | block storage with room | Storage for the root disk |
 | `--bridge NAME` | `vmbr0` | Network bridge |
 | `--ip CIDR` | asked; fits your numbering, or `dhcp` | Static address, for example `192.0.2.50/24` |
@@ -136,7 +136,7 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 
 Use this for your own container, a VM or bare metal. Supported systems are Debian 11, 12 or 13 and
 Ubuntu 22.04 or 24.04. It needs at least 2 cores, 4 GB of memory (8 GB with charts and a local AI) and
-32 GB of disk (100 GB is comfortable: charts keep up to a quarter of the free disk, at most 40 GB). The installer
+20 GB of disk (32 GB or more is better: charts keep up to a quarter of the free disk, at most 40 GB). The installer
 checks first and stops, with nothing installed, when there is less than 4 GB of memory or 12 GB of free disk.
 
 In a Proxmox container:

@@ -440,7 +440,7 @@ Usage: bootstrap.sh [options]
   --hostname NAME     Container hostname     (default: hyperprox)
   --cores N           CPU cores              (default: 4, or all of them on a smaller node)
   --memory MB         Memory in MB           (default: 8192, or less when the node has less free; at least 4096)
-  --disk GB           Disk in GB             (default: 100, or less when no storage has that much; at least 32)
+  --disk GB           Disk in GB             (default: 100, or less when no storage has that much; at least 20)
   --storage NAME      Storage for the rootfs (default: block storage with room, most free first)
   --bridge NAME       Network bridge         (default: vmbr0)
   --ip CIDR           Static address, e.g. 10.0.0.50/24 (default: asked at a terminal, offering one that
@@ -1387,7 +1387,7 @@ node_memory_free_mb() {
 
 # ---------------------------------------------------------------------------
 #  How big the container is, and where. The usual size is 4 cores, 8 GB and
-#  100 GB; a smaller machine gets what fits, down to 4 GB and 32 GB, and is told
+#  100 GB; a smaller machine gets what fits, down to 4 GB and 20 GB, and is told
 #  so. Less than that is refused here, while there is nothing to undo.
 # ---------------------------------------------------------------------------
 # A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
@@ -1415,12 +1415,12 @@ size_container() {
     [ -n "$gb" ] || refuse "Storage '$STORAGE' is not active on this node, or cannot hold containers."
   else
     STORAGE="$(pick_rootfs_storage "${DISK:-100}")"
-    [ -n "$STORAGE" ] || [ -n "$DISK" ] || STORAGE="$(pick_rootfs_storage 36)"
+    [ -n "$STORAGE" ] || [ -n "$DISK" ] || STORAGE="$(pick_rootfs_storage 23)"
     if [ -z "$STORAGE" ]; then
       best="$(pvesm status -content rootdir 2>/dev/null | awk 'NR > 1 && $3 == "active" { printf "%d %s\n", $6 / 1048576, $1 }' | sort -rn | head -1)"
       [ -n "$best" ] || refuse "No storage on this node can hold a container. In Proxmox, open Datacenter > Storage, edit one and add 'Container' to its Content. Nothing was changed."
       [ -z "$DISK" ] || refuse "No storage on this node has ${DISK} GB free for the container. The most is ${best%% *} GB, on '${best#* }'. Pass a smaller --disk. Nothing was changed."
-      refuse "Not enough free disk on this node: HyperProx needs 32 GB with a little to spare, and the most free is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
+      refuse "Not enough free disk on this node: HyperProx needs 20 GB with a little to spare, and the most free is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
     fi
     gb="$(storage_free_gb "$STORAGE")"
   fi
@@ -1432,7 +1432,7 @@ size_container() {
   elif [ "$gb" -ge 100 ]; then DISK=100
   else
     DISK="$(( gb * 9 / 10 ))"                               # a tenth stays free: a full storage stops every guest on it
-    [ "$DISK" -ge 32 ] || refuse "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs 32 GB with a little to spare. Free some space there or name another with --storage. Nothing was changed."
+    [ "$DISK" -ge 20 ] || refuse "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs 20 GB with a little to spare. Free some space there or name another with --storage. Nothing was changed."
     SIZE_NOTES+=("Disk: ${DISK} GB instead of the usual 100, because '$STORAGE' has ${gb} GB free. You can make it bigger later in Proxmox.")
   fi
 }
@@ -1573,7 +1573,7 @@ main() {
   for v in CORES MEMORY DISK; do [ -z "${!v}" ] || [[ "${!v}" =~ ^[1-9][0-9]{0,8}$ ]] || die "--${v,,} must be a whole number."; done
   # Below these the install runs out part-way, so they are refused here, while there is nothing to undo.
   [ -z "$MEMORY" ] || [ "$MEMORY" -ge 4096 ] || die "--memory $MEMORY is too small: HyperProx needs at least 4096 (4 GB)."
-  [ -z "$DISK" ] || [ "$DISK" -ge 16 ] || die "--disk $DISK is too small: HyperProx needs at least 16 (GB); 32 or more is better."
+  [ -z "$DISK" ] || [ "$DISK" -ge 16 ] || die "--disk $DISK is too small: HyperProx needs at least 16 (GB); 32 or more leaves room for charts and updates."
   [ -z "$CTID" ] || [[ "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || die "--vmid must be a number of 100 or more."
   if [ -n "$REF" ]; then
     [[ "$REF" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$REF" != *..* && "$REF" != -* ]] || die "--ref must be a tag, branch or commit id."

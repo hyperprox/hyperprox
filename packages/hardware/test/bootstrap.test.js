@@ -406,6 +406,10 @@ test('size: a node with nearly 4 GB free still gets an install, at the smallest 
   assert.match(sized({ memFree: 3988 }).create, /--memory 4096 /)
 })
 
+test('size: a node with 26 GB free gets a 23 GB disk', () => {
+  assert.match(sized({ rootdir: stores(['local-lvm', 'lvmthin', 26]) }).create, /--rootfs local-lvm:23 /)
+})
+
 test('size: ZFS cache counts as free memory', () => {
   assert.match(sized({ memFree: 3000, arc: { size: 9e9, min: 1e9 } }).create, /--memory 8192 /)
 })
@@ -413,7 +417,7 @@ test('size: ZFS cache counts as free memory', () => {
 test('size: too little memory or disk is refused before anything is made, in plain words', () => {
   for (const [opts, args, why] of [
     [{ memFree: 3000 }, [], /Not enough free memory on this node/],
-    [{ rootdir: stores(['local-lvm', 'lvmthin', 20]) }, [], /Not enough free disk on this node.*20 GB, on 'local-lvm'/],
+    [{ rootdir: stores(['local-lvm', 'lvmthin', 19]) }, [], /Not enough free disk on this node.*19 GB, on 'local-lvm'/],
     [{ rootdir: stores() }, [], /No storage on this node can hold a container/],
     [{ rootdir: stores(['a', 'lvmthin', 20], ['b', 'dir', 500]) }, ['--storage', 'a'], /Storage 'a' has 20 GB free/],
     [{}, ['--memory', '2048'], /--memory 2048 is too small/],
