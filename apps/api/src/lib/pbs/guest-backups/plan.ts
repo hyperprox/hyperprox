@@ -68,12 +68,6 @@ export function deadIds(jobs: PveJob[], liveIds: Iterable<number>): Array<{ jobI
   return out
 }
 
-/** A container's bind mounts: an mpN whose source is a host path (not a storage volume). */
-export function hasBindMounts(config: Record<string, unknown> | null | undefined): boolean {
-  if (!config) return false
-  return Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.trim().startsWith('/'))
-}
-
 const ON = /(?:^|,)backup=(1|yes|on|true)(?:,|$)/i
 /** A container's extra disk (an mpN line) is in its backups only when it says so: without backup=1 vzdump leaves it out. */
 export const inBackups = (mp: unknown): boolean => ON.test(String(mp ?? ''))

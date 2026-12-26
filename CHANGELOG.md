@@ -29,6 +29,9 @@ know or do before they install. Newest entry at the top.
   - Technical: with an explicit `rootfs`, Proxmox does not recreate `mpN` volumes; raw `lxc.*` lines are dropped for anyone but root@pam.
 - **Stopping, shutting down or restarting a guest now asks first.** One click used to do it at once. A plain message says what will happen; there is no password. For the guest HyperProx itself runs in, it says HyperProx goes offline and can only be started again from Proxmox. Starting a guest is still one click.
   - Technical: `confirmPower` in the infra, proxmox and clusters power routes and `PUT /api/infra/ha/:sid`; API tokens are not asked. `confirm.alwaysShow` shows the shared dialog even after a page's own.
+- **"Restore over this guest" no longer offers a snapshot as the way back.** The restore deletes the guest's snapshots, so only a new backup really keeps the current state. The page now says so.
+- **Restoring over a container is refused when it would delete a disk that no backup holds.** The page names the disk. Restore the backup as a new guest instead. A VM's disks that are left out of backups are kept, and the page tells you to attach them again.
+  - Technical: a non-bind `mpN` without `backup=1`, and `unusedN`, on containers: checked at the request and again before the guest is stopped (`disks_not_in_backups`). `safety: "snapshot"` answers 409 `snapshot_not_kept`.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.

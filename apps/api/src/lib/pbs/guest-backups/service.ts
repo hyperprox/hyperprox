@@ -240,14 +240,14 @@ export class BackupsService {
     const clusterId = String(b.clusterId ?? '')
     const { l, pve } = await this.load(iid, clusterId)
     const source = this.source(l, b)
-    const safety = b.safety === 'snapshot' || b.safety === 'backup' || b.safety === 'none' ? b.safety : 'backup'
-    const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? ''), safety, startAfter: b.startAfter !== false }
+    let p: OverParams
     try {
-      const { validateOver } = await import('./restore')
+      const { overSafety, validateOver } = await import('./restore')
+      p = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? ''), safety: overSafety(b.safety), startAfter: b.startAfter !== false }
       validateOver(l, p)
-      if (safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
+      if (p.safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
     } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: source.id, result: `refused:${e.code ?? 'error'}` }); throw e }
-    return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, ['Check the backup and the guest', 'Stop it', 'Keep the current state', 'Restore', 'Bring it back'], { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}`, safety }, c => restoreOver({ ...this.d.env, pve } as Env, c, l, p))
+    return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, ['Check the backup and the guest', 'Stop it', 'Keep the current state', 'Restore', 'Bring it back'], { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}`, safety: p.safety }, c => restoreOver({ ...this.d.env, pve } as Env, c, l, p))
   }
 
   async files(iid: string, clusterId: string, o: { storage?: unknown; type?: unknown; id?: unknown; time?: unknown; node?: unknown; path?: unknown }) {

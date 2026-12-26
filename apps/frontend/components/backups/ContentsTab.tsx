@@ -121,7 +121,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
   const [disconnected, setDisconnected] = useState(true)
   const [ackClash, setAckClash] = useState(false)
   const [typed, setTyped] = useState('')
-  const [safety, setSafety] = useState<'backup' | 'snapshot' | 'none'>('backup')
+  const [safety, setSafety] = useState<'backup' | 'none'>('backup')
   const [ackNoSafety, setAckNoSafety] = useState(false)
   const [startAfter, setStartAfter] = useState(true)
   const [safetyStorage, setSafetyStorage] = useState('')
@@ -155,7 +155,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
       <div className="flex flex-col gap-3">
         <fieldset style={{ border: 0, padding: 0, margin: 0 }} className="flex flex-col gap-2">
           <label className="flex items-start gap-2 text-sm"><input type="radio" name="rm" className="mt-1" checked={!over} onChange={() => setMode('new')} /><span><b>As a new guest.</b> The original is not touched. {row.type === 'ct' ? 'Its network starts disconnected unless you change that.' : 'Its network starts disconnected unless you change that.'}</span></label>
-          <label className="flex items-start gap-2 text-sm" style={{ opacity: exists ? 1 : 0.5 }}><input type="radio" name="rm" className="mt-1" disabled={!exists} checked={over} onChange={() => setMode('over')} /><span><b>Over guest {id}.</b> {exists ? 'The guest is stopped and its disks are replaced by this backup.' : 'That guest no longer exists, so there is nothing to replace: restore it as a new guest.'}</span></label>
+          <label className="flex items-start gap-2 text-sm" style={{ opacity: exists ? 1 : 0.5 }}><input type="radio" name="rm" className="mt-1" disabled={!exists} checked={over} onChange={() => setMode('over')} /><span><b>Over guest {id}.</b> {exists ? 'The guest is stopped, its disks are replaced by this backup and its snapshots are deleted.' : 'That guest no longer exists, so there is nothing to replace: restore it as a new guest.'}</span></label>
         </fieldset>
         <Field label="Node"><select style={SEL} value={n} disabled={over} onChange={e => setN(e.target.value)}>{(opts?.nodes ?? [n]).map(x => <option key={x}>{x}</option>)}</select></Field>
         <Field label="Put the disks on" hint={over ? 'Leave as is to put them back where they were.' : undefined}><select style={SEL} value={target} onChange={e => setTarget(e.target.value)}>{over && <option value="">Where they were</option>}{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
@@ -169,7 +169,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
         )}
         {over && (
           <>
-            <Field label="Keep the current state first"><select style={SEL} value={safety} onChange={e => setSafety(e.target.value as any)}><option value="backup">Make a backup of it first</option><option value="snapshot">Take a snapshot of it first</option><option value="none">Keep nothing</option></select></Field>
+            <Field label="Keep the current state first"><select style={SEL} value={safety} onChange={e => setSafety(e.target.value as any)}><option value="backup">Make a backup of it first</option><option value="none">Keep nothing</option></select></Field>
             {safety === 'backup' && <Field label="Write that backup to"><select style={SEL} value={safetyStorage} onChange={e => setSafetyStorage(e.target.value)}><option value="">Automatic</option>{(opts?.backupStorages ?? []).map(s => <option key={s}>{s}</option>)}</select></Field>}
             {safety === 'none' && <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--warn-2)' }}><input type="checkbox" className="mt-1" checked={ackNoSafety} onChange={e => setAckNoSafety(e.target.checked)} />Nothing of the current state is kept. <b>I understand.</b></label>}
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={startAfter} onChange={e => setStartAfter(e.target.checked)} />Start it again afterwards if it was running</label>

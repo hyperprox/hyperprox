@@ -16,7 +16,7 @@ import { auditBy } from '../http/request-actor'
 import { BackupRefusal, findPbsGuest, form, kindOf, loadCluster, NODE_OK, permissionRefusal, seg, type Loaded, type Pve } from '../pbs/guest-backups/context'
 import { addGuest, fixDeadIds, removeGuest } from '../pbs/guest-backups/jobs'
 import { startJob, type JobRec, type JobStore } from '../pbs/guest-backups/jobstore'
-import { cleanFilePath, downloadPath, listFiles, restoreNew, restoreOver, validateNew, validateOver, waitTask, type Env, type NewParams, type OverParams, type Source } from '../pbs/guest-backups/restore'
+import { cleanFilePath, downloadPath, listFiles, restoreNew, restoreOver, validateNew, overSafety, validateOver, waitTask, type Env, type NewParams, type OverParams, type Source } from '../pbs/guest-backups/restore'
 import { coverageOf, deadIds, type CoverGuest } from '../pbs/guest-backups/plan'
 import type { Actor } from '../pbs/guest-backups/service'
 import {
@@ -475,7 +475,7 @@ export class BackupsArea {
     try {
       const { row, ctx } = await this.rowOf(String(b.storage ?? ''), b.volid)
       const source = this.sourceOf(row)
-      const safety = b.safety === 'snapshot' || b.safety === 'backup' || b.safety === 'none' ? b.safety : 'backup'
+      const safety = overSafety(b.safety)
       const safetyStorage = typeof b.safetyStorage === 'string' && ctx.storages.some(s => s.storage === b.safetyStorage) ? b.safetyStorage : undefined
       const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: '', confirmId: String(b.confirmId ?? ''), safety, startAfter: b.startAfter !== false, storage: typeof b.targetStorage === 'string' && STORAGE_RE.test(b.targetStorage) ? b.targetStorage : undefined, safetyStorage }
       validateOver(ctx.mineFor, p)

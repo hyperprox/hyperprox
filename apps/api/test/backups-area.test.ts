@@ -346,6 +346,7 @@ test('restore over the same number: the number typed, nothing touched when it is
   const before = pve.calls.length
   await assert.rejects(area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'none', ackNoSafety: true, confirmId: 'db' }), (e: any) => e.code === 'confirm' && /202/.test(e.message))
   await assert.rejects(area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'none', confirmId: '202' }), (e: any) => e.code === 'no_safety_unacknowledged')
+  await assert.rejects(area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'snapshot', confirmId: '202' }), (e: any) => e.code === 'snapshot_not_kept')
   assert.ok(pve.calls.slice(before).every(c => c.startsWith('GET')), 'a refused restore changes nothing')
   const rec = await area.restoreOverOriginal(actor(), { storage: 'share', volid: v, node: 'n2', safety: 'none', ackNoSafety: true, confirmId: '202', targetStorage: 'fast', startAfter: false })
   const done = await settle(area, rec.id)

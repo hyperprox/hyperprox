@@ -12,7 +12,7 @@
 
 import { BackupRefusal, form, kindOf, NODE_OK, seg, sidOf, type Loaded, type Pve } from './context'
 import { type JobCtx } from './jobstore'
-import { hasBindMounts } from './plan'
+import { inBackups } from './plan'
 import { containerNameserver, dnsList, dnsProblem, ipv6Only, isLoopback } from '../../guest-dns'
 
 export const TEST_TAG = 'hpx-restore-test'
@@ -176,8 +176,8 @@ export async function restoreNew(env: Env, c: JobCtx, l: Loaded, p: NewParams): 
 
 export interface OverParams {
   source: Source; node: string; vmid: number; confirmName: string
-  /** What to keep of the current state: a Proxmox snapshot, a backup to this server, or nothing (acknowledged). */
-  safety: 'snapshot' | 'backup' | 'none'
+  /** What to keep of the current state: a new backup, or nothing (acknowledged). A snapshot is no way back: the restore deletes it. */
+  safety: 'backup' | 'none'
   startAfter: boolean
   /** The cluster-wide page asks for the number typed, not the name. */
   confirmId?: string
@@ -186,6 +186,25 @@ export interface OverParams {
   /** Where the safety backup is written (default: the first storage of this backup server). */
   safetyStorage?: string
 }
+
+/** The safety net a request asks for (a backup when it names none). */
+export function overSafety(v: unknown): OverParams['safety'] {
+  if (v === 'snapshot') throw new BackupRefusal('snapshot_not_kept', 'A snapshot cannot be the way back: restoring over a guest deletes its snapshots too. Choose to back it up first.', 409)
+  return v === 'none' ? 'none' : 'backup'
+}
+
+/**
+ * Proxmox deletes every disk a container has when it is restored over, the unused ones too (PVE::LXC destroy_lxc_container). A mount
+ * point without backup=1 is in no backup, so it comes back empty. A VM keeps the disks its backup does not have, as unused disks.
+ */
+const lostDisks = (type: 'lxc' | 'qemu', conf: Record<string, unknown> | null | undefined): string[] => type !== 'lxc' ? []
+  : Object.entries(conf ?? {}).filter(([k, v]) => /^unused\d+$/.test(k) || (/^mp\d+$/.test(k) && !String(v).trim().startsWith('/') && !inBackups(v))).map(([k]) => k).sort()
+function refuseLostDisks(name: string, type: 'lxc' | 'qemu', conf: Record<string, unknown> | null | undefined): void {
+  const lost = lostDisks(type, conf)
+  if (lost.length) throw new BackupRefusal('disks_not_in_backups', `${name} has disks that are left out of its backups (${lost.join(', ')}). Restoring over it would delete them with everything on them, so nothing was changed. Restore the backup as a new guest instead.`, 409)
+}
+/** A VM's disks marked backup=0. */
+const leftOut = (conf: Record<string, unknown>): string[] => Object.entries(conf).filter(([k, v]) => /^(scsi|virtio|sata|ide)\d+$/.test(k) && /(?:^|,)backup=(0|no|off|false)(?:,|$)/i.test(String(v))).map(([k]) => k).sort()
 
 export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'lxc' | 'qemu' } {
   const g = l.guests.find(x => x.vmid === p.vmid)
@@ -198,6 +217,7 @@ export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'l
     if (String(p.confirmId).trim() !== String(p.vmid)) throw new BackupRefusal('confirm', `Type the guest's number exactly (${p.vmid}) to restore over it.`, 428)
   } else if (String(p.confirmName ?? '') !== name) throw new BackupRefusal('confirm', `Type the guest's name exactly (${name}) to restore over it.`, 428)
   if (p.node !== g.node) throw new BackupRefusal('bad_node', `${name} is on ${g.node}, not ${p.node}.`)
+  refuseLostDisks(name, g.type, l.configs.get(p.vmid))
   return { name, type: g.type }
 }
 
@@ -212,8 +232,7 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
   if (!Array.isArray(tasks)) throw new Error('The cluster task list could not be read, so HyperProx cannot tell whether a backup of this guest is running. Nothing was changed.')
   if (tasks.some(t => t?.type === 'vzdump' && !t?.endtime && (String(t?.id ?? '') === '' || String(t?.id) === String(p.vmid)))) throw new Error('A backup is running. Nothing is restored over a guest while a backup might be reading it; try again when it ends.')
   const volid = await checkSource(env, l, p.source, p.node)
-  const bind = type === 'lxc' && hasBindMounts(conf0)
-  if (p.safety === 'snapshot' && bind) throw new BackupRefusal('no_snapshot_possible', `${name} has a bind mount, so Proxmox cannot snapshot it. Choose "back it up first" or acknowledge that nothing of the current state is kept.`, 409)
+  refuseLostDisks(name, type, conf0)   // again, on the config as it is now
   await c.done('Check the backup and the guest', `${volid} is listed; ${name} is not locked and no backup is running.`)
 
   const ha = l.ha.get(sid) ?? null
@@ -230,16 +249,7 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
 
   let kept = 'nothing of the current state'
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
-  if (p.safety === 'snapshot') {
-    await c.step('Keep the current state')
-    const sn = `pre-restore-${stamp}`
-    const up = await env.pve.fetchStrict<string>(`${base}/snapshot`, 'POST', form({ snapname: sn, description: 'before a restore by HyperProx' }))
-    await waitTask(env, c, p.node, up, { what: 'The snapshot' })
-    const list = await env.pve.fetchStrict<any[]>(`${base}/snapshot`)
-    if (!list.some(s => s?.name === sn)) throw new Error('The safety snapshot is not listed after it was made, so nothing was restored.')
-    kept = `snapshot ${sn} (read back; a restore over the guest may remove it, so it is a quick undo only until then)`
-    await c.done('Keep the current state', kept)
-  } else if (p.safety === 'backup') {
+  if (p.safety === 'backup') {
     await c.step('Keep the current state')
     const target = p.safetyStorage ?? l.mine[0]?.storage
     if (!target) throw new Error('No storage of this backup server to write the safety backup to.')
@@ -254,7 +264,8 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
   const upid = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/${type}`, 'POST',
     type === 'lxc' ? form({ vmid: p.vmid, ostemplate: volid, restore: true, force: true, storage, start: false }) : form({ vmid: p.vmid, archive: volid, force: true, start: false, storage }))
   await waitTask(env, c, p.node, upid, { what: 'The restore' })
-  await c.done('Restore', `${name} was restored from ${iso(p.source.time)}.`)
+  const detached = type === 'qemu' ? leftOut(conf0) : []
+  await c.done('Restore', `${name} was restored from ${iso(p.source.time)}.${detached.length ? ` Its disks that are left out of backups (${detached.join(', ')}) were not deleted, but they are no longer attached: Proxmox lists them as unused disks. Attach them again there.` : ''}`)
 
   await c.step('Bring it back')
   const after = await env.pve.fetchStrict<Record<string, unknown>>(`${base}/config`)

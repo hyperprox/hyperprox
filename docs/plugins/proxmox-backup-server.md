@@ -159,9 +159,11 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
   number if none are saved), the node and storage you choose, new MAC addresses, and by default every network link down
   until you reconnect it. A VM keeps its address inside the guest.
 - **Over the original:** type the guest's name; HA is stopped through HA (and set back afterwards), the guest is stopped,
-  the current state is kept first (a new backup to this server is the default; a Proxmox snapshot is offered where
-  possible, and may be removed by the restore itself), then restored and brought back. It is refused for the backup server
-  itself, while a backup of the guest runs, or while it is locked.
+  the current state is kept first in a new backup to this server (unless you choose to keep nothing), then restored and
+  brought back. A snapshot is not offered as the way back, because the restore deletes the guest's snapshots. It is refused
+  for the backup server itself, while a backup of the guest runs, while it is locked, and for a container with a disk that
+  is left out of its backups: the restore would delete that disk. A VM's disks that are left out of backups are kept, but
+  you have to attach them again in Proxmox.
 - **Browse files (beta):** lists a backup's files through Proxmox's file-restore. A download depends on Proxmox's
   file-restore helper and may time out on some systems; the page then offers to restore the whole guest as new instead.
 

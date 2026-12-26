@@ -155,7 +155,7 @@ export function RestoreSheet({ serverId, cluster, g, store, ns, onClose }: { ser
   const [start, setStart] = useState(false)
   const [clash, setClash] = useState(false)
   const [typed, setTyped] = useState('')
-  const [safety, setSafety] = useState<'backup' | 'snapshot' | 'none'>('backup')
+  const [safety, setSafety] = useState<'backup' | 'none'>('backup')
   const [ackNone, setAckNone] = useState(false)
   const [startAfter, setStartAfter] = useState(true)
   const storage = cluster.storages.find(s => s.datastore === store && s.ns === ns)?.storage ?? cluster.storages[0]?.storage ?? ''
@@ -214,11 +214,10 @@ export function RestoreSheet({ serverId, cluster, g, store, ns, onClose }: { ser
           {snap && mode === 'over' && (
             <div className="flex flex-col gap-2 rounded-md border p-3" style={{ borderColor: 'var(--crit)' }}>
               <b style={{ color: 'var(--crit)' }}>This replaces {g.name} with its state at {at(snap.time)}.</b>
-              <small style={{ color: 'var(--text-soft)' }}>Everything written to it since is gone from the guest. It is stopped first{g.ha ? ' (it is HA-managed, so HyperProx tells HA to stop it and puts HA back after)' : ''}, restored, and brought back as it was. {g.isPbsServer ? 'It is the backup server itself, so this is refused.' : ''}</small>
+              <small style={{ color: 'var(--text-soft)' }}>Everything written to it since is gone from the guest, and its snapshots are deleted. It is stopped first{g.ha ? ' (it is HA-managed, so HyperProx tells HA to stop it and puts HA back after)' : ''}, restored, and brought back as it was. {g.isPbsServer ? 'It is the backup server itself, so this is refused.' : ''}</small>
               <div className="flex flex-col gap-1 text-sm" style={{ color: 'var(--text)' }}>
                 <span>Keep the current state first:</span>
-                <label className="flex gap-2"><input type="radio" checked={safety === 'backup'} onChange={() => setSafety('backup')} />Back it up first (a new backup on this server; the real way back)</label>
-                <label className="flex gap-2"><input type="radio" checked={safety === 'snapshot'} onChange={() => setSafety('snapshot')} disabled={g.bindMounts} />Take a Proxmox snapshot first{g.bindMounts ? ' (not possible: it has a bind mount)' : ' (a restore over the guest may remove it)'}</label>
+                <label className="flex gap-2"><input type="radio" checked={safety === 'backup'} onChange={() => setSafety('backup')} />Back it up first (a new backup on this server)</label>
                 <label className="flex gap-2"><input type="radio" checked={safety === 'none'} onChange={() => setSafety('none')} />Keep nothing</label>
                 {safety === 'none' && <label className="flex gap-2" style={{ color: 'var(--crit-soft)' }}><input type="checkbox" checked={ackNone} onChange={e => setAckNone(e.target.checked)} />I understand nothing of the current state is kept.</label>}
                 <label className="flex gap-2"><input type="checkbox" checked={startAfter} onChange={e => setStartAfter(e.target.checked)} />Start it again afterwards</label>
