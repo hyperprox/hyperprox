@@ -193,3 +193,27 @@ test("the own node's restart script asks for every task, in the same words", () 
   assert.match(s.slice(at, boot), /clear_flags\s+result false "skipped for safety: \$busy\./)
   assert.equal(spawnSync('bash', ['-n'], { input: s, encoding: 'utf8' }).status, 0)
 })
+
+test("the own node's script waits a few minutes for tasks to end, then gives up with the task named; nothing running goes on at once", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-tasks-')), s = handoff.selfNodeRebootScript('j', 's', 'node-a', { ceph: false })
+  // The part between the drain and the last quorum check, with a clock that only sleep moves.
+  const from = s.indexOf('settle_end='), part = s.slice(from, s.indexOf('# Right before the reboot'))
+  assert.ok(from > 0 && part.includes('done'))
+  const run = (busyFor: number) => {
+    fs.writeFileSync(`${dir}/pvesh`, `#!/bin/sh\n[ "$(cat ${dir}/t)" -lt ${busyFor} ] && echo '[{"type":"vzmigrate","node":"b","id":"7"}]' || echo '[]'\n`, { mode: 0o755 })
+    fs.writeFileSync(`${dir}/t`, '0')
+    const r = spawnSync('bash', ['-c', `target=node-a; date() { cat ${dir}/t; }; sleep() { echo $(( $(cat ${dir}/t) + $1 )) > ${dir}/t; }; clear_flags() { echo cleared; }; result() { echo "$@"; }\n${part}\necho goes-on`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8', timeout: 60_000 })
+    return { said: r.stdout.trim(), code: r.status, waited: Number(fs.readFileSync(`${dir}/t`, 'utf8')) }
+  }
+  try {
+    assert.deepEqual(run(0), { said: 'goes-on', code: 0, waited: 0 })
+    assert.deepEqual(run(60), { said: 'goes-on', code: 0, waited: 60 })
+    const never = run(1e9)
+    assert.equal(never.code, 1); assert.equal(never.waited, 180)
+    assert.match(never.said, /^cleared\nfalse skipped for safety: a move to another node is running \(on b, guest 7\)\. node-a was not rebooted; the reboot is pending$/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('only open consoles are harmless', () => {
+  assert.deepEqual([...tasks.HARMLESS_TASKS].sort(), ['spiceproxy', 'spiceshell', 'vncproxy', 'vncshell'])
+})
