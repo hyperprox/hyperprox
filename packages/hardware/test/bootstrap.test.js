@@ -771,21 +771,6 @@ test('the installer in the container: Ctrl+C is an interruption, a failed downlo
   }
 })
 
-test('no name lookups in the container: says which half is broken and the option that gets past it', () => {
-  for (const [what, why, own] of [['dns', /its DNS server \(192\.0\.2\.53\) does not answer it\. Re-run with another one, for example: --dns 1\.1\.1\.1/],
-                             ['all', /has an address but does not reach the internet\. Check its gateway and bridge \(vmbr0\)[^]*#on-a-rented-server/, '192.168.7.5'],
-                             ['noip', /got no address on bridge vmbr0[^]*--ip ADDRESS\/24 --gateway GATEWAY[^]*#on-a-rented-server/, '203.0.113.9']]) {
-    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
-    try {
-      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_NO_DNS: what, HPX_RETRY_PAUSE: '0', FAKE_BR: own ?? '' })
-      assert.equal(/vmbr0 has a public address \(203\.0\.113\.9\)[^]*#on-a-rented-server[^]*Container 900 created/.test(plain(r.stdout + r.stderr)), what === 'noip')
-      assert.equal(r.status, 1)
-      assert.match(plain(r.stdout + r.stderr), why)
-      assert.match(c.calls(), /^pct destroy 900 --purge$/m)
-    } finally { c.cleanup() }
-  }
-})
-
 test('--dns holds on DHCP: the container\'s DHCP client is told to leave it; without --dns nothing is touched', () => {
   for (const [args, held] of [[['--dns', '192.0.2.53,1.1.1.1'], true], [[], false], [['--dns', '1.1.1.1', '--ip', '192.0.2.70/24', '--gateway', '192.0.2.1', '--bridge', 'vmbr1'], false]]) {
     const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })

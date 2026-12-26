@@ -144,38 +144,69 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 
 ### On a rented server
 
-A provider such as Hetzner or OVH lets only the server's own address onto its network. A container on `vmbr0` then gets no
-address there, and one you make up for it does not reach the internet. Give HyperProx a network of its own on the node:
+Most providers (Hetzner, OVH and others) let only the server's own address onto their network. A container on `vmbr0` then
+gets no address, and one you make up for it does not reach the internet. If your provider gives you more addresses, use one:
+`--ip` and `--gateway` as the provider says. Otherwise give HyperProx a network of its own inside the node, in two steps.
+They need a server with an IPv4 address of its own.
 
-1. In the node's Shell, make a second bridge whose traffic leaves with the server's own address. This is Proxmox's own
-   way (its manual calls it masquerading). `vmbr0` is not touched. Run it once; if you have a `vmbr1` already, use another name.
+**Step 1.** In Proxmox open the node, then Shell, and paste this. It only adds a second bridge, `vmbr1`, whose traffic leaves
+with the server's own address (Proxmox's manual calls it masquerading). `vmbr0` is not changed, and the new bridge is still
+there after a restart.
 
-   ```bash
-   cat >> /etc/network/interfaces <<'EOF'
+The first line holds the network, `10.10.10`, and the name of the bridge. If the server uses one of them already (a VPN, or
+a network you made before), the paste says so and changes nothing. Then change it in that first line, for example to
+`10.10.20` or `vmbr9`, paste again, and use the same in step 2.
 
-   auto vmbr1
-   iface vmbr1 inet static
-       address 10.10.10.1/24
-       bridge-ports none
-       bridge-stp off
-       bridge-fd 0
-       post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
-       post-up   iptables -t nat -A POSTROUTING -s 10.10.10.0/24 -o vmbr0 -j MASQUERADE
-       post-down iptables -t nat -D POSTROUTING -s 10.10.10.0/24 -o vmbr0 -j MASQUERADE
-   EOF
-   ifreload -a
-   ```
+```bash
+net=10.10.10 br=vmbr1
+file=/etc/network/interfaces old=/root/interfaces.before-$br
+nat="POSTROUTING -s $net.0/24 ! -o $br -j MASQUERADE"
+way="$(ip -4 route show default | grep -oE '(via [0-9.]+ )?dev [^ ]+' | head -1)"
+if [ -z "$way" ]; then echo "STOP: this server has no IPv4 connection, and this needs one. Nothing was changed."
+elif [ -e $file.new ]; then echo "STOP: Proxmox has network changes waiting. Open the node, then Network, and press Apply Configuration or Revert. Then paste this again. Nothing was changed."
+elif ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && iptables -t nat -C $nat 2>/dev/null; then echo "$br is ready already. Nothing was changed."
+elif ip link show $br >/dev/null 2>&1 || grep -rqsw $br /etc/network; then echo "STOP: there is another $br. Use another name in both steps, such as vmbr9. Nothing was changed."
+elif [[ "$(ip -4 route get $net.2 2>/dev/null)" != *"$way "* ]] || [ -n "$(ip -4 route show table all root $net.0/24)" ] || grep -rqsF "$net." /etc/network /etc/wireguard; then echo "STOP: $net.x is in use on this server. Use another network in both steps, such as 10.10.20. Nothing was changed."
+else
+cp $file $old
+cat >> $file <<EOF
 
-2. Install HyperProx on it:
+auto $br
+iface $br inet static
+    address $net.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+    post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
+    post-up   iptables -t nat -C $nat 2>/dev/null || iptables -t nat -A $nat
+    post-down iptables -t nat -D $nat
+EOF
+ifup $br
+if ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && iptables -t nat -C $nat; then echo "$br is ready. Go on with step 2."
+else ifdown $br; cp $old $file; echo "STOP: $br did not start. The network file is as it was before."; fi
+fi
+```
 
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --bridge vmbr1 --ip 10.10.10.2/24 --gateway 10.10.10.1
-   ```
+**Step 2.** When it says that the bridge is ready, install HyperProx on it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --bridge vmbr1 --ip 10.10.10.2/24 --gateway 10.10.10.1
+```
 
 HyperProx is then not on the internet, and your browser cannot open its address by itself. At the end the installer shows a
-command for your own computer, such as `ssh -N -L 8443:10.10.10.2:443 root@<server>`. Leave it open and use the link
-under it, which starts with `https://localhost:8443`. To reach HyperProx every day without that, choose Tailscale when the
-installer asks about remote access.
+command for your own computer, such as `ssh -N -L 8443:10.10.10.2:443 root@<server>`. Leave it open, and use the link
+under it, which starts with `https://localhost:8443`. After setup, type `https://localhost:8443/login` in full, with the
+`:8443`.
+
+To reach HyperProx every day without that, choose Tailscale when the installer asks about remote access. WireGuard does not
+work on this network: its container asks for an address by DHCP, and nothing gives one here.
+
+**If HyperProx's container still has no connection,** look at the provider's own firewall (in its web page) and at Proxmox's
+firewall, if you switched that on. The container must be able to go out, and to reach the node on ports 22, 8006 and 9100.
+
+**To undo step 1,** first remove HyperProx, or give its container another network: without `vmbr1` it does not start any
+more. Then run `ifdown vmbr1` and delete the part of `/etc/network/interfaces` from `auto vmbr1` to the `post-down` line. The
+file as it was before is `/root/interfaces.before-vmbr1`.
 
 ## Option 2: install.sh on a machine you already have
 

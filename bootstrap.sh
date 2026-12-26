@@ -895,20 +895,49 @@ hold_dns_in() {   # CTID SERVERS
     for i in $(seq 30); do [ -z "$(hostname -I | tr -d "[:space:]")" ] || break; sleep 1; done; sleep 1
     { echo "# --- BEGIN PVE ---"; for n in ${HPX_DNS//,/ }; do echo "nameserver $n"; done; echo "# --- END PVE ---"; } > /etc/resolv.conf' </dev/null
 }
-# At a provider only the server's own address and network card may use the network, so a container on that bridge reaches nothing.
-RENTED="On a rented server the provider usually lets nothing but the server's own address onto its network. HyperProx then needs a network of its own on this node, in two steps: https://github.com/hyperprox/hyperprox/blob/main/docs/install.md#on-a-rented-server"
-# A bridge without a network card of the node: its containers can be reached from the node, not from your computer.
-inside_only() { local p; p="$(ls "${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" 2>/dev/null | grep -vE '^(veth|tap|fw(pr|ln|br))')" || true; [ -d "${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" ] && [ -z "$p" ]; }
-# The container looks names up nowhere: which half is broken, and the option that gets past it.
+# A rented server: most providers let nothing but the server's own address and network card onto their network, so a
+# container on that bridge reaches nothing, whatever address it has.
+RENTED_STEPS="https://github.com/hyperprox/hyperprox/blob/main/docs/install.md#on-a-rented-server"
+is_public_ip() {   # an IPv4 address the internet can reach: not private, shared (100.64/10), link-local or loopback
+  is_ipv4 "$1" || return 1
+  [[ ! "$1" =~ ^(0|10|127)\. && ! "$1" =~ ^192\.168\. && ! "$1" =~ ^169\.254\. && ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. && ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]
+}
+# Said before anything is made, and nothing more: with extra addresses from the provider the container works there.
+rented_note() {
+  local a
+  for a in $(ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'); do
+    is_public_ip "$a" || continue
+    note "$BRIDGE has a public address ($a), as on a rented server. If your provider gives you more addresses, or hands them out there, go on. With only this one, a container usually gets no connection there: first give HyperProx a network of its own, in two steps:"
+    echo "    $RENTED_STEPS"   # on a line of its own: a wrapped link cannot be opened
+    return 0
+  done
+}
+# The container looks names up nowhere: which half is broken, and what gets past it.
 no_dns_advice() {   # CTID
-  local ns; ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
+  local ns rented="On a rented server this is usual: the provider lets only the server's own address onto its network. Give HyperProx a network of its own, in two steps:"$'\n'"    $RENTED_STEPS"
+  ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
   if [ -z "$(pct exec "$1" -- hostname -I 2>/dev/null | tr -d '[:space:]')" ]; then
-    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. If nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY.$([ -n "$VLAN" ] || echo " If the bridge needs a VLAN, add --vlan N.") $RENTED"
+    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. At home, if nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY.$([ -n "$VLAN" ] || echo " If the bridge needs a VLAN, add --vlan N.") $rented"
   elif pct exec "$1" -- timeout 5 bash -c ': < /dev/tcp/1.1.1.1/443' 2>/dev/null; then
     echo "The container reaches the internet, but its DNS server (${ns:-none}) does not answer it. Re-run with another one, for example: --dns 1.1.1.1"
   else
-    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE${VLAN:+, VLAN $VLAN}), then re-run. $RENTED"
+    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE${VLAN:+, VLAN $VLAN}), then re-run. $rented"
   fi
+}
+# A bridge without a network card of the node: its containers can be reached from the node, not from your computer.
+inside_only() {
+  local d="${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" p
+  [ -d "$d" ] || return 1
+  for p in "$d"/*; do case "${p##*/}" in '*'|veth*|tap*|fwpr*|fwln*|fwbr*) ;; *) return 1;; esac; done
+}
+tunnel_link() {   # the setup link for your own browser, when only the node reaches the container
+  local me; inside_only || return 0
+  me="$(node_ip "$THIS_NODE")"
+  echo "  $BRIDGE is a network inside this node, so your browser cannot open that link by itself."
+  echo "  On your own computer run this, and leave it open:"
+  echo "    ssh -N -L 8443:${CT_IP}:443 root@${me:-<address of this node>}"
+  ui_link "  Then open (private):" "${SETUP_URL/"$CT_IP"/localhost:8443}"
+  echo
 }
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
   local end=$((SECONDS + 120))      # by the clock: one lookup at a dead server takes seconds itself
@@ -1450,12 +1479,6 @@ node_memory_free_mb() {
   awk -v arc="$arc" '$1 == "MemAvailable:" { printf "%d\n", $2 / 1024 + arc }' "${HPX_MEMINFO:-/proc/meminfo}" 2>/dev/null
 }
 
-# An IPv4 address the internet can reach: not private, shared (100.64/10, Tailscale), link-local or loopback.
-is_public_ip() {
-  is_ipv4 "$1" || return 1
-  [[ ! "$1" =~ ^(0|10|127)\. && ! "$1" =~ ^192\.168\. && ! "$1" =~ ^169\.254\. && ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. && ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]
-}
-
 # Sets _def, the default answer to watching these nodes: no when one of them has a public address. Says why, once.
 PUBLIC_SAID=""
 public_default() {
@@ -1778,8 +1801,6 @@ main() {
     _brs="$(for b in "${HPX_SYSFS:-/sys}"/class/net/*/bridge; do [ -e "$b" ] && basename "$(dirname "$b")"; done | grep -vE '^(fwbr|docker|br-)' | paste -sd' ' -)" || true
     die "There is no network bridge '$BRIDGE' on this node. ${_brs:+It has: $_brs. }Pass the one your guests use: --bridge NAME"
   fi
-  _own="$(ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | awk '{sub("/.*", "", $4); print $4; exit}')" || true
-  ! is_public_ip "$_own" || warn "$BRIDGE has a public address ($_own). $RENTED"
   # A node that is itself on a VLAN of the bridge (its default route leaves by vmbr0.10): without the same tag the
   # container would sit on another network, usually one with no addresses to give.
   if [ -z "$VLAN" ]; then
@@ -1788,6 +1809,7 @@ main() {
   fi
   ARCH="$(host_arch)" || die "This host's CPU ($(uname -m)) has no Proxmox container template; HyperProx needs amd64 or arm64."
   ui_kv "CPU architecture" "$ARCH"
+  [ "$NET_GIVEN" -eq 1 ] || rented_note
   # This node's name in the cluster (which is not always what `hostname` says).
   THIS_NODE=""
   [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
@@ -2601,15 +2623,6 @@ summary_box() {
   [ "$A_NODE_LOGIN" = yes ] && ui_table_row "Node login" "new SSH key hyperprox-ct${CTID} in root's authorized_keys"
   ui_table_row "Extras" "GoDaddy ${A_DNS} · local AI ${A_AI}$([ "${#IGPU_ANY[@]}" -gt 0 ] && echo " · built-in graphics ${A_IGPU}")"
   ui_table_bottom
-}
-tunnel_link() {   # the setup link for a browser that is not on the node, when only the node reaches the container
-  local me; inside_only || return 0
-  me="$(node_ip "$THIS_NODE")"
-  echo "  $BRIDGE is a network inside this node, so your browser cannot open that link by itself."
-  echo "  On your own computer run this, and leave it open:"
-  echo "    ssh -N -L 8443:${CT_IP}:443 root@${me:-<address of this node>}"
-  ui_link "  Then open (private):" "${SETUP_URL/"$CT_IP"/localhost:8443}"
-  echo
 }
 success_card() {
   local row _s _l _n _w bad=0

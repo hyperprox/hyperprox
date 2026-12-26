@@ -64,7 +64,7 @@ for a in "$@"; do t="$a"; done; ! grep -qxF "$t" ${root}/arpable 2>/dev/null`)
   fs.writeFileSync(path.join(root, 'routes'), (opts.routes ?? []).join('\n') + '\n')
   w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }
 [ "$*" = "route show default" ] && { grep ^default ${root}/routes; exit 0; }
-[ "$1 $2 $3" = "-4 -o addr" ] && [ -n "\${FAKE_BR:-}" ] && echo "2: vmbr0    inet \$FAKE_BR/24 scope global vmbr0"; [ "$1 $2" = "link show" ] && [ "$3" = "\${FAKE_NO_LINK:-}" ] && exit 1; exit 0`)
+[ "$1 $2 $3" = "-4 -o addr" ] && for a in \${FAKE_BRIDGE_IPS:-}; do echo "2: vmbr0    inet $a/24 scope global vmbr0"; done; [ "$1 $2" = "link show" ] && [ "$3" = "\${FAKE_NO_LINK:-}" ] && exit 1; exit 0`)
   fs.writeFileSync(path.join(root, 'vztmpl'), 'Name Type Status Total Used Available %\n' + (opts.vztmpl ?? ['local dir active 900000000 1000 899999000 1%']).join('\n') + '\n')
   for (const [store, list] of Object.entries(opts.storeHas ?? {})) fs.writeFileSync(path.join(root, `has-${store}`), list.join('\n') + '\n')
   fs.writeFileSync(path.join(root, 'resources'), JSON.stringify((opts.resources ?? []).map(id => ({ id: `lxc/${id}`, type: 'lxc', vmid: id }))))
