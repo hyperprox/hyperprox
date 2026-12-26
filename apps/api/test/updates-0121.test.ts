@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { UpdatesRunner, type RunnerDeps } from '../src/lib/updates/runner'
+import { DEFAULT_TIMING } from '../src/lib/updates/runner/shared'
 import { UpdatesScheduler } from '../src/lib/updates/scheduler'
 import { UpdatesRuntime } from '../src/lib/updates/runtime'
 import { MemoryStore, CANCELLING_REASON, jobView } from '../src/lib/updates/store'
@@ -559,16 +560,23 @@ test('a held run whose own-container update is out is not ended by its time limi
 })
 
 test('a 30 minute idle lock: no node restart begins with 15 minutes left; a lock shorter than a restart is refused, saying so', async () => {
-  // 28 minutes left: enough for the drain and the reboot, not for the wait for HA's own moves between them.
-  for (const [idle, left] of [[30, 15], [30, 28], [15, 15]]) {
+  for (const [idle, left] of [[30, 15], [30, 26], [15, 15]]) {
     const fake = cluster(); fake.plex = [0]
     const { runner, store } = setup(fake, undefined, { isUnlocked: () => true, lockOutlook: () => ({ at: fake.t + left * MIN, idleMs: idle * MIN }) })
     const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
     const j = await status(store, job.id)
     if (idle === 30) assert.equal(j.plan.hold?.kind, 'lock-soon')
-    else { assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /locks itself after 15 minutes without use, and restarting node-a may take 30/) }
+    else { assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /locks itself after 15 minutes without use, and restarting node-a may take 27/) }
     assert.equal(fake.ran(/noout|node-maintenance enable|systemctl reboot/), false)
   }
+})
+
+test('the default idle lock of 30 minutes, last used 3 seconds ago: a node restart begins', async () => {
+  const fake = cluster(); fake.plex = [0]
+  const { runner, store } = setup(fake, undefined, { timing: DEFAULT_TIMING, isUnlocked: () => true, lockOutlook: () => ({ at: fake.t + 30 * MIN - 3_000, idleMs: 30 * MIN }) })
+  const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
+  assert.ok(fake.ran(/systemctl reboot/), (await status(store, job.id)).pauseReason ?? '')
+  assert.notEqual((await status(store, job.id)).plan.hold?.kind, 'lock-soon')
 })
 
 test('OSD restarts stop between two OSDs when the idle lock is near, with noout off, and go on with the rest later', async () => {

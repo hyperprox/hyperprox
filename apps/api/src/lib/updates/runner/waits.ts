@@ -43,7 +43,7 @@ export abstract class RunnerWaits extends RunnerReporting {
   protected timeNeeded(step: Pick<StepRecord, 'action' | 'detail'>): number {
     const t = this.timing, spare = 2 * 60_000
     switch (step.action) {
-      case 'node-reboot': return detailKey(step) === DETAIL.rebootManual ? 0 : (detailKey(step) === DETAIL.rebootStandalone ? 0 : t.haDrainMs + (t.taskSettleMs ?? DEFAULT_TIMING.taskSettleMs!)) + t.nodeReturnMs + spare
+      case 'node-reboot': return detailKey(step) === DETAIL.rebootManual ? 0 : (detailKey(step) === DETAIL.rebootStandalone ? 0 : t.haDrainMs) + t.nodeReturnMs + spare
       case 'guest-reboot': return 2 * t.guestBootMs + spare
       // One daemon at a time: each OSD asks for its own time (cephOsdRestart).
       case 'ceph': return t.cephSettleMs + spare

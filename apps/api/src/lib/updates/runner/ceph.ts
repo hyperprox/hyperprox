@@ -228,8 +228,14 @@ export abstract class RunnerCeph extends RunnerWaits {
     this.ownMaintenance.add(node)
     // The gate lets a node put only itself in maintenance (any node may take one out), so a locked run asks the node itself.
     try { await this.mustExec(this.gated ? node : peer, haMaintenance(node, true), log); on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) }
-    // As above: on now, although the command failed.
-    catch (e) { if (!on.maintenance && await this.exec.haStatus().then(h => h.maintenanceNodes.includes(node), () => false)) { on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) } throw e }
+    // As above, but HA takes up a request some seconds later: looked at for half a minute. Never readable counts as on, so it is turned off.
+    catch (e) { if (!on.maintenance && await this.maintenanceShows(node)) { on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) } throw e }
+  }
+
+  private async maintenanceShows(node: string): Promise<boolean> {
+    let read = false
+    const on = await this.waitFor(async () => { const h = await this.exec.haStatus(); read = true; return h.maintenanceNodes.includes(node) }, 30_000)
+    return on || !read
   }
 
   /** The flags this run set, off again: each tried even if the other fails; any left on is named in the error. */

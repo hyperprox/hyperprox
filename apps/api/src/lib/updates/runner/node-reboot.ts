@@ -11,7 +11,7 @@ import {
 import { quorumGate, judgeCephSettled, type GateResult } from '../gates'
 import { NODE_REBOOT_COMMAND, tail } from '../commands'
 import type { StepRecord } from '../store'
-import { DEFAULT_TIMING, type Outcome, notRun, WINDOW_CLOSED, wordsOf } from './shared'
+import { type Outcome, notRun, WINDOW_CLOSED, wordsOf } from './shared'
 import { RunnerNodes } from './nodes'
 
 /** Restarting a node: who goes down with it, the quorum, and getting it and its guests back. */
@@ -151,14 +151,17 @@ export abstract class RunnerReboots extends RunnerNodes {
     const cleared = `${flagWords} cleared`
     /** Turns the flags on, then everything that is asked again right before the command: the outcome that calls it off, or null. */
     const lastChecks = async (): Promise<(Outcome & { reason: string }) | null> => {
+      // One deadline for HA's moves and for the tasks they leave: timeNeeded counts on it.
+      const until = this.exec.now() + this.timing.haDrainMs
+      const left = () => Math.max(0, until - this.exec.now())
       await this.setFlags(jobId, peer, node, ceph, log, maintenance)
       const stopped = (): Outcome & { reason: string } => { this.rebootPending.add(node); return { status: 'skipped', reason: `cancelled before the reboot started (${cleared}) — reboot pending` } }
       const drained = !maintenance || await this.waitFor(async () =>
         !(await this.exec.haStatus()).services.some(s => s.node === node && !['stopped', 'disabled', 'ignored'].includes(s.state)),
-        this.timing.haDrainMs, () => this.cancelRequested.has(jobId))
+        left(), () => this.cancelRequested.has(jobId))
       if (!drained) return this.cancelRequested.has(jobId) ? stopped() : { status: 'failed', reason: `HA could not move every guest off ${node}; ${cleared}, node not rebooted` }
-      // HA's own moves off this node may still be writing their last lines: they end, they do not call the restart off.
-      if (maintenance) await this.waitFor(async () => !await this.taskBusy(null, null), this.timing.taskSettleMs ?? DEFAULT_TIMING.taskSettleMs!, () => this.cancelRequested.has(jobId))
+      // HA's own moves off this node may still be writing their last lines: they get what is left of that time, and one look when nothing is.
+      if (maintenance) await this.waitFor(async () => !await this.taskBusy(null, null), left(), () => this.cancelRequested.has(jobId))
       // The drain can take minutes, so all of it is asked again.
       const late = await this.rebootSafety(jobId, node, log)
       const gate = late.stop ? { stop: late.stop } : await this.rebootGate(node, policy)

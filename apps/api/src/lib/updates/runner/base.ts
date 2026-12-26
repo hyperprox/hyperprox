@@ -193,7 +193,8 @@ export abstract class RunnerBase {
     for (;;) {
       try { if (await cond()) return true } catch { /* keep waiting */ }
       if (this.exec.now() >= deadline || stop?.()) return false
-      const next = this.exec.now() + this.timing.pollMs
+      // The last look is at the deadline itself, never after it.
+      const next = Math.min(this.exec.now() + this.timing.pollMs, deadline)
       while (this.exec.now() < next && !stop?.()) await this.exec.sleep(stop ? Math.min(this.timing.waitSliceMs ?? DEFAULT_TIMING.waitSliceMs!, next - this.exec.now()) : next - this.exec.now())
     }
   }
