@@ -77,7 +77,7 @@ answer() { printf '%s\n' "$2" > "$1"; echo "$1"; }
 cluster dry; before="$(state)"; out="$(run --dry-run)"; rc=$?
 check "dry run: succeeds and changes nothing"                 '[[ $rc -eq 0 && "$(state)" == "$before" ]] && ! grep -qE "^pct (destroy|shutdown)|token remove|acl delete|user delete" "$W/calls"'
 check "  it names the container, tokens, keys and node files" 'grep -q "container 100" <<< "$out" && grep -q "root@pam!hyperprox-exporter and" <<< "$out" && grep -q "2 SSH key lines" <<< "$out" && grep -q "on pve1: package prometheus-node-exporter" <<< "$out" && grep -q "on pve2: .*99-hyperprox-rapl" <<< "$out"'
-check "  monitoring that was there before is not on the list" '! grep -q "on pve2: package" <<< "$out" && ! grep -q "on pve1: .*rapl" <<< "$out"'
+check "  monitoring that was there before is not on the list" '! grep -q "on pve2: package" <<< "$out" && ! sed "/^Left as it is/,\$d" <<< "$out" | grep -q "on pve1: .*rapl"'
 check "  a token nobody can place is listed as left"          'grep -q "hyperprox-old: nothing says" <<< "$out" && ! grep -q "!backup" <<< "$out"'
 
 cluster no; before="$(state)"; out="$(HPX_TTY="$(answer "$tmp/a" no)" run)"; rc=$?
@@ -114,6 +114,12 @@ check "a node that is off: nothing is removed, and it says why" '[[ $rc -ne 0 &&
 
 cluster shared; touch "$W/sys-pve1/needs-prometheus-node-exporter" "$W/sys-pve2/etc/hyperprox/node-exporter-prior"; out="$(run -y)"
 check "a package others use stays, and is listed"             '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && grep -q "other packages use it" <<< "$out"'
+
+cluster new; mkdir -p "$W/sys-pve2/etc/systemd/system/x.service.d"; touch "$W/sys-pve2/etc/systemd/system/hyperprox-something.timer" "$W/sys-pve2/usr/local/lib/hyperprox/something.sh"; out="$(run -y)"; rc=$?
+check "what it does not know is listed and left"              '[[ $rc -eq 0 && -e "$W/sys-pve2/etc/systemd/system/hyperprox-something.timer" ]] && grep -q "on pve2: .*hyperprox-something.timer (named after" <<< "$out" && grep -q "on pve2: .*something.sh (named after" <<< "$out" && ! grep -q "maint-gate (named" <<< "$out"'
+check "  and so is what its record does not claim"            'grep -q "on pve1: .*99-hyperprox-rapl.rules (HyperProx" <<< "$out" && [[ -e "$W/sys-pve1/etc/udev/rules.d/99-hyperprox-rapl.rules" ]]'
+cluster amd; sed -i 's/"label":"Power monitoring","node":"pve2"/"label":"AMD GPU monitoring","node":"pve2"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; mkdir -p "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d"; touch "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d/hyperprox-amd-gpu.conf"; out="$(run -y)"
+check "AMD figures it turned on are turned off again"         '[[ ! -e "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d" ]] && grep -q "systemctl restart prometheus-node-exporter.service" "$W/calls"'
 
 cluster stuck; before="$(state)"; out="$(FAKE_STUCK=1 run -y)"; rc=$?
 check "a container that will not stop: nothing else is touched" '[[ $rc -ne 0 && "$(state)" == "$before" ]]'

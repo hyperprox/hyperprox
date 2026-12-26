@@ -142,6 +142,14 @@ pkg() {    # a package this install added: only if nothing else would go with it
 }
 step() { case " $STEPS " in *" $1 "*) return 0;; esac; return 1; }
 if [ "$SHARED" = 0 ]; then
+  # Its AMD drop-in repeats the unit's command: it goes before the package does, and the exporter goes back to its own.
+  if step amd-gpu-metrics; then
+    for f in "$R"/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf; do
+      [ -e "$f" ] || continue
+      d="$(dirname "$f")"; gone "$f"; [ "$DRY" = 1 ] && continue
+      rmdir "$d" 2>/dev/null || true; systemctl daemon-reload >/dev/null 2>&1 || true; systemctl restart "$(basename "$d" .d)" >/dev/null 2>&1 || true
+    done
+  fi
   if step node-exporter; then
     # A HyperProx elsewhere (Clusters) may have taken it over since: its record says so.
     if [ -e "$R/etc/hyperprox/node-exporter-prior" ] || [ -e "$R/etc/hyperprox/node-exporter-installed" ]; then kept "node_exporter (another HyperProx watches this node with it)"
@@ -161,8 +169,31 @@ if [ "$SHARED" = 0 ]; then
            "$R/var/lib/hyperprox-gate" "$R/var/lib/hyperprox-gate-backups" "$R/var/lib/hyperprox-updates"; do gone "$f"; done
   if [ "$DRY" = 0 ]; then for d in "$R/usr/local/lib/hyperprox" "$R/etc/hyperprox" "$R/var/lib/hyperprox"; do rmdir "$d" 2>/dev/null || true; done; fi
 fi
-if step amd-gpu-metrics; then kept "node_exporter's AMD GPU figures (undo: ARGS in /etc/default/prometheus-node-exporter)"; fi
 if step igpu-access; then kept "built-in graphics open to containers (undo: Settings in HyperProx, or delete /etc/udev/rules.d/99-hyperprox-igpu.rules and restart the node)"; fi
+# Anything else with HyperProx's name on it: from a newer version, another HyperProx, or not finished. Never guessed at, never hidden.
+known() {
+  case "${1#"$R"}" in
+    /usr/local/lib/hyperprox/maint-gate|/usr/local/lib/hyperprox/maint-gate.json|/usr/local/lib/hyperprox/intel-gpu-exporter.py|/usr/local/lib/hyperprox/nvidia_gpu_exporter-*) ;;
+    /etc/hyperprox/maint-policy|/etc/hyperprox/node-exporter-prior|/etc/hyperprox/node-exporter-installed) ;;
+    /var/lib/hyperprox-gate|/var/lib/hyperprox-gate-backups|/var/lib/hyperprox-updates) ;;
+    /etc/udev/rules.d/99-hyperprox-rapl.rules|/etc/udev/rules.d/99-hyperprox-igpu.rules) ;;
+    /etc/systemd/system/hyperprox-intel-gpu-exporter.service|/etc/systemd/system/hyperprox-nvidia-gpu-exporter.service|/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf) ;;
+    *) return 1;;
+  esac
+}
+for f in "$R"/usr/local/lib/hyperprox/* "$R"/usr/local/bin/*hyperprox* "$R"/usr/local/sbin/*hyperprox* "$R"/etc/hyperprox/* "$R"/var/lib/*hyperprox* "$R"/var/lib/hyperprox/* \
+         "$R"/etc/systemd/system/*hyperprox* "$R"/etc/systemd/system/*.d/*hyperprox* "$R"/etc/udev/rules.d/*hyperprox* "$R"/etc/cron.d/*hyperprox* \
+         "$R"/etc/modprobe.d/*hyperprox* "$R"/etc/modules-load.d/*hyperprox* "$R"/etc/sysctl.d/*hyperprox* "$R"/etc/apt/*.d/*hyperprox*; do
+  { [ -e "$f" ] || [ -L "$f" ]; } && ! known "$f" && [ "$f" != "$R/var/lib/hyperprox" ] && kept "$f (named after HyperProx, but this uninstaller does not know it)"
+done
+# Known, but nothing says this install added it (its record is missing, or it belongs to another HyperProx).
+if [ "$SHARED" = 0 ]; then
+  for f in "$R"/etc/systemd/system/hyperprox-*-gpu-exporter.service "$R"/etc/udev/rules.d/99-hyperprox-rapl.rules "$R"/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf; do
+    [ -e "$f" ] || continue
+    case "$f" in *intel-gpu*) s=intel-gpu-exporter;; *nvidia-gpu*) s=nvidia-gpu-exporter;; *rapl*) s=rapl;; *) s=amd-gpu-metrics;; esac
+    step "$s" || kept "$f (HyperProx's, but not added by this install as far as its record says)"
+  done
+fi
 echo HPX-NODE-DONE
 NODE
 }
