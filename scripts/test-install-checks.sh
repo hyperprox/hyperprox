@@ -11,7 +11,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource refuse_on_node confirm; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource refuse_on_node confirm backup_vault; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
@@ -66,6 +66,20 @@ saved="$(cat "${tmp}/bin/docker")"
 out="$(bk '' 'x')"; check "a fresh database: no copy" '[[ -z "$out" && ! -e "${tmp}/bk" ]]'
 out="$(bk _prisma_migrations 'dump')"; check "a database in use is copied first" '[[ "$out" == OK* && "$(cat "${tmp}"/bk/*.sql)" == dump ]]'
 rc=0; out="$(bk _prisma_migrations '')" || rc=$?; check "a copy that fails stops the install and leaves no half file" '[[ $rc -ne 0 && "$out" == DIE* && -z "$(ls "${tmp}"/bk/*.partial 2>/dev/null)" ]]'
+printf '%s\n' "$saved" > "${tmp}/bin/docker"
+
+# The vault likewise, before a newer one may touch it; stopped for the copy, and started again if the copy fails.
+bv() {   # bv HAS RUNNING COPY
+  printf '#!/bin/bash\necho "$*" >> "%s/dk"\ncase "$*" in *State*) echo %s;; "inspect "*) [ %s = yes ];; "volume ls"*) [ %s != gone ] || echo v;; "cp "*) %s;; esac\n' "${tmp}" "$2" "$1" "$1" "$3" > "${tmp}/bin/docker"
+  rm -rf "${tmp}/bv" "${tmp}/dk"; (PATH="${tmp}/bin:$PATH"; LOG_FILE=/dev/null HYPERPROX_BACKUP_DIR="${tmp}/bv"; ok() { echo "OK $*"; }; die() { echo "DIE $*"; }; backup_vault)
+}
+saved="$(cat "${tmp}/bin/docker")"; good="tar -cf - -C ${tmp} bin"
+out="$(bv no false "$good")"; check "a first install: no vault to copy" '[[ -z "$out" && ! -e "${tmp}/bv" ]]'
+out="$(bv yes true "$good")"; check "a vault in use is stopped, then copied, for root only" '[[ "$out" == OK* && "$(stat -c %a "${tmp}"/bv/*.vault.tar)" == 600 && "$(grep -n "^stop" "${tmp}/dk" | cut -d: -f1)" -lt "$(grep -n "^cp" "${tmp}/dk" | cut -d: -f1)" ]]'
+rc=0; out="$(bv yes true "exit 1")" || rc=$?; check "a copy that fails stops the install, starts the vault again and leaves no half file" '[[ $rc -ne 0 && "$out" == DIE* && -z "$(ls "${tmp}/bv")" ]] && grep -q "^start hyperprox-vault" "${tmp}/dk"'
+rc=0; out="$(bv yes true "echo broken")" || rc=$?; check "so does one that is no archive" '[[ $rc -ne 0 && "$out" == DIE* ]]'
+out="$(bv gone false "$good")"; check "its container is gone but its data is there: copied" '[[ "$out" == OK* ]] && grep -q "^compose up --no-start" "${tmp}/dk"'
+check "the copy comes before the vault is started" '[[ "$(sed -n "/^start_services() {/,/^}/p" "${here}/install.sh" | grep -n "backup_vault\|up -d" | head -1)" == *backup_vault ]]'
 printf '%s\n' "$saved" > "${tmp}/bin/docker"
 
 # Downloads: tried again after a dropped connection, and a failure is never taken for success.

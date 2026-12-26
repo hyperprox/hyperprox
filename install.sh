@@ -477,7 +477,7 @@ trap 'exit 130' INT TERM HUP
 
 # ── Root check ────────────────────────────────────────────────────────────────
 # After die() exists: before, a non-root run failed with "die: command not found" instead of the message.
-[[ $EUID -ne 0 ]] && die "Run as root: sudo bash install.sh"
+[[ $EUID -ne 0 ]] && die "This must run as root. Put sudo before bash: curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | sudo bash"
 
 # A yes that somebody typed at the terminal. `curl | bash` has the script on standard input; with nobody there it is a no.
 confirm() {
@@ -757,9 +757,9 @@ disable_apparmor() {
 # Docker's signing key. --yes: a run that stopped between this and Docker itself left the file, and gpg would ask
 # before replacing it.
 docker_key() {
-  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" -o /tmp/hyperprox-docker.asc || return 1
-  gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/hyperprox-docker.asc || return 1
-  rm -f /tmp/hyperprox-docker.asc
+  local f; f="$(mktemp)" || return 1
+  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" -o "$f" && gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg "$f" || { rm -f "$f"; return 1; }
+  rm -f "$f"
 }
 
 # ── Docker CE ─────────────────────────────────────────────────────────────────
@@ -844,9 +844,9 @@ install_node() {
 # Downloaded whole, then run: with `curl | bash` a failed download counts as success, and the distribution's own,
 # older Node.js would be installed instead.
 node_repo() {
-  curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o /tmp/hyperprox-nodesource.sh || return 1
-  bash /tmp/hyperprox-nodesource.sh || return 1
-  rm -f /tmp/hyperprox-nodesource.sh
+  local f; f="$(mktemp)" || return 1
+  curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o "$f" && bash "$f" || { rm -f "$f"; return 1; }
+  rm -f "$f"
 }
 
 _install_node_nodesource() {
@@ -1583,6 +1583,27 @@ backup_database() {
   fi
 }
 
+# The vault's data, before a newer vault may change it: a tar of its folder, taken while it is stopped (it is a database).
+# Restoring it: docker cp - hyperprox-vault:/ < FILE, with the vault stopped.
+backup_vault() {
+  local dir="${HYPERPROX_BACKUP_DIR:-/root/hyperprox-backups}" f running=0
+  if ! docker inspect hyperprox-vault >/dev/null 2>&1; then
+    [[ -n "$(docker volume ls -q --filter label=com.docker.compose.volume=vault_data 2>/dev/null)" ]] || return 0   # a first install
+    docker compose up --no-start --quiet-pull vault >>"${LOG_FILE}" 2>&1 || { die "Could not open the vault's data to copy it; nothing was changed in it. See ${LOG_FILE}"; return 1; }
+  fi
+  [[ "$(docker inspect -f '{{.State.Running}}' hyperprox-vault 2>/dev/null)" != true ]] || running=1
+  mkdir -p "${dir}" && chmod 700 "${dir}"
+  f="${dir}/hyperprox-pre-install-$(date -u +%Y%m%d-%H%M%S).vault.tar"
+  if { [[ "${running}" -eq 0 ]] || docker stop hyperprox-vault >>"${LOG_FILE}" 2>&1; } \
+     && (umask 077; docker cp hyperprox-vault:/data - > "${f}.partial" 2>>"${LOG_FILE}") && tar -tf "${f}.partial" >/dev/null 2>&1; then
+    mv -f "${f}.partial" "${f}"; ok "Vault copied to ${f}"
+    ls -1t "${dir}"/hyperprox-pre-install-*.vault.tar 2>/dev/null | tail -n +4 | xargs -r rm -f --
+  else
+    rm -f "${f}.partial"; [[ "${running}" -eq 0 ]] || docker start hyperprox-vault >>"${LOG_FILE}" 2>&1 || true
+    die "Could not copy the vault before changing it; nothing was changed in it. See ${LOG_FILE}"; return 1
+  fi
+}
+
 # ── Database Migration ────────────────────────────────────────────────────────
 run_migrations() {
   step "Running database migrations"
@@ -1613,6 +1634,7 @@ compose_progress() {
 start_services() {
   step "Starting the vault"
   cd "${HYPERPROX_DIR}"
+  backup_vault
   run_with_spinner "Starting the vault" \
     net_retry docker compose up -d --quiet-pull vault
   VAULT_URL=https://127.0.0.1:8222 VAULT_CA_CERT="${HYPERPROX_DIR}/config/vault-tls/cert.pem" VAULT_WAIT_SECONDS=90 \
