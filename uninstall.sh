@@ -137,8 +137,21 @@ pkg() {    # a package this install added: only if nothing else would go with it
   dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' || return 0
   local sim; sim="$(apt-get -s -q purge "$1" 2>/dev/null)"
   if [ "$(grep -cE '^(Remv|Purg) ' <<< "$sim")" != 1 ] || grep -qE '^Inst ' <<< "$sim"; then kept "package $1 (other packages use it)"; return 0; fi
-  [ "$DRY" = 1 ] || DEBIAN_FRONTEND=noninteractive apt-get -q -y purge "$1" >/dev/null 2>&1 || { printf 'BAD\tpackage %s\n' "$1"; return 0; }
+  [ "$DRY" = 1 ] || DEBIAN_FRONTEND=noninteractive apt-get -q -y purge "$1" </dev/null >/dev/null 2>&1 || { printf 'BAD\tpackage %s\n' "$1"; return 0; }
   did "package $1"
+}
+drive_health() {
+  local undo="$R/usr/local/lib/hyperprox/drive-health-remove" out rc=0 args=()
+  if [ -e "$R/etc/hyperprox/node-exporter-prior" ] || [ -e "$R/etc/hyperprox/node-exporter-installed" ]; then kept "drive health and temperature (another HyperProx watches this node)"; return 0; fi
+  if [ ! -x "$undo" ]; then
+    [ ! -e "$R/etc/systemd/system/hyperprox-drive-health.timer" ] || printf 'BAD\tdrive health and temperature (its undo script %s is missing)\n' "$undo"
+    return 0
+  fi
+  [ "$DRY" = 0 ] || args=(--dry-run)
+  # Its exit code counts too, and it must not read this script, which arrives on standard input.
+  out="$("$undo" "${args[@]}" </dev/null 2>/dev/null)" || rc=$?
+  grep -E $'^(DID|KEPT|BAD)\t' <<< "$out" || true
+  [ "$rc" -eq 0 ] || printf 'BAD\tdrive health and temperature (%s stopped with exit code %s)\n' "$undo" "$rc"
 }
 step() { case " $STEPS " in *" $1 "*) return 0;; esac; return 1; }
 if [ "$SHARED" = 0 ]; then
@@ -150,6 +163,8 @@ if [ "$SHARED" = 0 ]; then
       rmdir "$d" 2>/dev/null || true; systemctl daemon-reload >/dev/null 2>&1 || true; systemctl restart "$(basename "$d" .d)" >/dev/null 2>&1 || true
     done
   fi
+  # Drive health brings its own undo, which knows all its files. It goes before the exporter whose folder it writes in.
+  if step drive-health; then drive_health; fi
   if step node-exporter; then
     # A HyperProx elsewhere (Clusters) may have taken it over since: its record says so.
     if [ -e "$R/etc/hyperprox/node-exporter-prior" ] || [ -e "$R/etc/hyperprox/node-exporter-installed" ]; then kept "node_exporter (another HyperProx watches this node with it)"
@@ -176,6 +191,8 @@ known() {
     /usr/local/lib/hyperprox/maint-gate|/usr/local/lib/hyperprox/maint-gate.json|/usr/local/lib/hyperprox/intel-gpu-exporter.py|/usr/local/lib/hyperprox/nvidia_gpu_exporter-*) ;;
     /etc/hyperprox/maint-policy|/etc/hyperprox/node-exporter-prior|/etc/hyperprox/node-exporter-installed) ;;
     /var/lib/hyperprox-gate|/var/lib/hyperprox-gate-backups|/var/lib/hyperprox-updates) ;;
+    /usr/local/lib/hyperprox/drive-health.py|/usr/local/lib/hyperprox/drive-health-remove|/etc/hyperprox/drive-health-dir|/etc/hyperprox/smartmontools-added) ;;
+    /etc/systemd/system/hyperprox-drive-health.service|/etc/systemd/system/hyperprox-drive-health.timer|/var/lib/hyperprox-drives) ;;
     /etc/udev/rules.d/99-hyperprox-rapl.rules|/etc/udev/rules.d/99-hyperprox-igpu.rules) ;;
     /etc/systemd/system/hyperprox-intel-gpu-exporter.service|/etc/systemd/system/hyperprox-nvidia-gpu-exporter.service|/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf) ;;
     *) return 1;;
@@ -188,9 +205,9 @@ for f in "$R"/usr/local/lib/hyperprox/* "$R"/usr/local/bin/*hyperprox* "$R"/usr/
 done
 # Known, but nothing says this install added it (its record is missing, or it belongs to another HyperProx).
 if [ "$SHARED" = 0 ]; then
-  for f in "$R"/etc/systemd/system/hyperprox-*-gpu-exporter.service "$R"/etc/udev/rules.d/99-hyperprox-rapl.rules "$R"/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf; do
+  for f in "$R"/etc/systemd/system/hyperprox-*-gpu-exporter.service "$R"/etc/systemd/system/hyperprox-drive-health.timer "$R"/etc/udev/rules.d/99-hyperprox-rapl.rules "$R"/etc/systemd/system/*.service.d/hyperprox-amd-gpu.conf; do
     [ -e "$f" ] || continue
-    case "$f" in *intel-gpu*) s=intel-gpu-exporter;; *nvidia-gpu*) s=nvidia-gpu-exporter;; *rapl*) s=rapl;; *) s=amd-gpu-metrics;; esac
+    case "$f" in *intel-gpu*) s=intel-gpu-exporter;; *nvidia-gpu*) s=nvidia-gpu-exporter;; *drive-health*) s=drive-health;; *rapl*) s=rapl;; *) s=amd-gpu-metrics;; esac
     step "$s" || kept "$f (HyperProx's, but not added by this install as far as its record says)"
   done
 fi
@@ -287,7 +304,7 @@ main() {
 
   # What bootstrap.sh recorded as done (not "already there") on each node, as "node<TAB>step".
   steps="$(json '
-    my %s = ("Health monitoring","node-exporter","Power monitoring","rapl","Intel GPU monitoring","intel-gpu-exporter","NVIDIA GPU monitoring","nvidia-gpu-exporter","AMD GPU monitoring","amd-gpu-metrics","Built-in graphics for containers","igpu-access");
+    my %s = ("Health monitoring","node-exporter","Drive health and temperature","drive-health","Power monitoring","rapl","Intel GPU monitoring","intel-gpu-exporter","NVIDIA GPU monitoring","nvidia-gpu-exporter","AMD GPU monitoring","amd-gpu-metrics","Built-in graphics for containers","igpu-access");
     for (@{ $d->{results} // [] }) { print "$_->{node}\t$s{$_->{label}}\n" if $_->{status} eq "done" && $s{$_->{label}} }' <<< "$rec")"
 
   if [ "$made" -eq 1 ] && [ -z "$rec" ]; then
@@ -311,7 +328,7 @@ main() {
       LEFT+=("node $node could not be reached, so nothing on it was looked at. Run this again when it is back, before the container is deleted")
       UNREACHED=1; continue
     fi
-    while IFS=$'\t' read -r k v; do case "$k" in DID) PLAN+=("on $node: $v");; KEPT) LEFT+=("on $node: $v");; esac; done <<< "$out"
+    while IFS=$'\t' read -r k v; do case "$k" in DID) PLAN+=("on $node: $v");; KEPT) LEFT+=("on $node: $v");; BAD) LEFT+=("on $node, needs a look: $v");; esac; done <<< "$out"
   done <<< "$list"
 
   # ---- show it --------------------------------------------------------------

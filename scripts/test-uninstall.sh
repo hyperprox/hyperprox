@@ -121,6 +121,39 @@ check "  and so is what its record does not claim"            'grep -q "on pve1:
 cluster amd; sed -i 's/"label":"Power monitoring","node":"pve2"/"label":"AMD GPU monitoring","node":"pve2"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; mkdir -p "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d"; touch "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d/hyperprox-amd-gpu.conf"; out="$(run -y)"
 check "AMD figures it turned on are turned off again"         '[[ ! -e "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d" ]] && grep -q "systemctl restart prometheus-node-exporter.service" "$W/calls"'
 
+# Drive health: its own undo script does the work (a stand-in here), and what it says and how it ends both count.
+drives() {   # drives NAME: pve2's record names the step, and the undo script is there
+  cluster "$1"; sed -i 's/"label":"Power monitoring","node":"pve2"/"label":"Drive health and temperature","node":"pve2"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"
+  local s="$W/sys-pve2"; mkdir -p "$s/etc/systemd/system" "$s/var/lib/hyperprox-drives"
+  touch "$s"/etc/systemd/system/hyperprox-drive-health.{service,timer} "$s/usr/local/lib/hyperprox/drive-health.py" "$s"/etc/hyperprox/{drive-health-dir,smartmontools-added}
+  cat > "$s/usr/local/lib/hyperprox/drive-health-remove" <<'U'
+#!/bin/bash
+cat > /dev/null
+echo "undo $*" >> "$W/calls"
+[ -n "${1:-}" ] || [ -n "${FAKE_UNDO:-}" ] || rm -rf "$HPX_SYSROOT"/etc/systemd/system/hyperprox-drive-health.* "$HPX_SYSROOT"/usr/local/lib/hyperprox/drive-health* "$HPX_SYSROOT"/etc/hyperprox/{drive-health-dir,smartmontools-added} "$HPX_SYSROOT/var/lib/hyperprox-drives"
+printf 'DID\t/etc/systemd/system/hyperprox-drive-health.timer\nKEPT\tpackage smartmontools (other packages use it)\nHPX-RESULT\tdone\tx\n'
+[ "${FAKE_UNDO:-}" != bad ] || printf 'BAD\t/usr/local/lib/hyperprox/drive-health.py\n'
+[ "${FAKE_UNDO:-}" != fails ] || exit 3
+U
+  chmod +x "$s/usr/local/lib/hyperprox/drive-health-remove"
+}
+drives dr1; before="$(state)"; out="$(run --dry-run)"; rc=$?
+check "drive health: a dry run names what goes and what stays, and changes nothing" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q "on pve2: .*drive-health.timer$" <<< "$out" && grep -q "on pve2: package smartmontools (other" <<< "$out" && ! grep -q "HPX-RESULT\|does not know" <<< "$out"'
+out="$(run -y)"; rc=$?
+check "  a real run takes it away, and the rest of the node is still cleaned after it" '[[ $rc -eq 0 && -z "$(find "$W/sys-pve2" -name "*drive*")" && ! -e "$W/sys-pve2$GATE" ]] && grep -qx "undo " "$W/calls"'
+drives dr2; out="$(FAKE_UNDO=bad run -y)"; rc=$?
+check "  a part it could not remove is shown and counts as a failure" '[[ $rc -ne 0 ]] && grep -q "pve2: could not remove .*drive-health.py" <<< "$out"'
+drives dr3; out="$(FAKE_UNDO=fails run -y)"; rc=$?
+check "  so does the script itself failing"                   '[[ $rc -ne 0 ]] && grep -q "pve2: could not remove .*stopped with exit code 3" <<< "$out"'
+out="$(FAKE_UNDO=fails run --dry-run --vmid 100)"
+check "  and after a failure the container is still there, so it can be run again" '[[ -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && grep -q "on pve2, needs a look: drive health" <<< "$out"'
+drives dr4; rm "$W/sys-pve2/usr/local/lib/hyperprox/drive-health-remove"; out="$(run -y)"; rc=$?
+check "  its undo script missing: said, not passed over"      '[[ $rc -ne 0 ]] && grep -q "undo script .* is missing" <<< "$out"'
+drives dr5; sed -i 's/Drive health and temperature/x/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; out="$(run -y)"; rc=$?
+check "  not this install's by its record: left, and listed"  '[[ $rc -eq 0 && -e "$W/sys-pve2/etc/systemd/system/hyperprox-drive-health.timer" ]] && ! grep -q "^undo" "$W/calls" && grep -q "drive-health.timer (HyperProx.s, but not added" <<< "$out"'
+drives dr6; touch "$W/sys-pve2/etc/hyperprox/node-exporter-prior"; out="$(run -y)"
+check "  another HyperProx watches the node: left"            '! grep -q "^undo" "$W/calls" && grep -q "drive health and temperature (another HyperProx" <<< "$out"'
+
 cluster far; printf 'hyperprox@pve\tremote\t\n' >> "$W/tokens"; echo 'ssh-ed25519 AAAAfive hyperprox-deck:home:pve1' >> "$W/ssh/authorized_keys"; out="$(run -y)"
 check "a HyperProx elsewhere keeps its token and key here"    'grep -qP "^hyperprox@pve\tremote" "$W/tokens" && grep -q "hyperprox-deck:home:pve1" "$W/ssh/authorized_keys" && grep -q "remote: a HyperProx elsewhere may" <<< "$out" && grep -q "1 SSH key line(s) of a HyperProx elsewhere" <<< "$out"'
 
