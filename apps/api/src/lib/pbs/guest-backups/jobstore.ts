@@ -70,33 +70,27 @@ export const restoresNow = async (cluster: string): Promise<Array<JobRec & { gue
 export const overPaused = (): BackupRefusal | null => (process.env.HYPERPROX_RESTORE_OVER === '1' ? null
   : new BackupRefusal('paused', 'Restoring over an existing guest is paused until it has been proved on real servers. Restoring a backup as a new guest works.', 409))
 
-/**
- * Refuses when one of these guests is being restored over. A database that cannot be read refuses too, but not while that restore
- * is paused: none can have begun then, and a database that is down may not stop every start and stop in the cluster.
- */
-async function refuseGuests(cluster: string, vmids: number[]): Promise<void> {
-  if (!vmids.length) return
-  const now = await restoresNow(cluster).catch(e => { if (overPaused()) return []; throw e })
-  if (now.some(j => vmids.includes(j.guest.vmid))) throw new GuestBusy('a restore')
+/** How long a change waits for the database to say whether the guest is being restored over. */
+const READ_MS = 2500
+/** The same, but a database that hangs counts as one that cannot be read. */
+async function restoresSoon(cluster: string): Promise<Array<JobRec & { guest: JobGuest }>> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('The database did not answer, so HyperProx cannot tell whether this guest is being restored.')), READ_MS) })
+  try { return await Promise.race([restoresNow(cluster), late]) } finally { clearTimeout(timer) }
 }
 
 const GUEST_PATH = /^\/nodes\/[^/]+\/(?:lxc|qemu)\/(\d+)(?:[/?]|$)|^\/cluster\/ha\/resources\/(?:ct|vm)(?::|%3A)(\d+)(?:[/?]|$)/i
-/** Before HyperProx changes something in Proxmox: a guest that is being restored over is not started or changed, whoever asks. */
+/**
+ * Before HyperProx changes something in Proxmox: a guest that is being restored over is not started or changed, whoever asks. A
+ * database that cannot be read refuses too, but not while that restore is paused: none can have begun then, and a database that is
+ * down may not stop every start and stop in the cluster. Scripts on a node do not pass here: Proxmox's own lock refuses those.
+ */
 export async function refuseDuringRestore(cluster: string, path: string, body?: string): Promise<void> {
   const m = GUEST_PATH.exec(path) ?? (path === '/cluster/ha/resources' ? /(?:^|&)sid=(?:ct|vm)(?::|%3A)(\d+)(?:&|$)/i.exec(body ?? '') : null)
-  if (m) await refuseGuests(cluster, [Number(m[1] ?? m[2])])
+  if (!m) return
+  const now = await restoresSoon(cluster).catch(e => { if (overPaused()) return []; throw e })
+  if (now.some(j => j.guest.vmid === Number(m[1] ?? m[2]))) throw new GuestBusy('a restore')
 }
-
-/** pct and qm commands that only read, or that work inside a guest that runs (one being restored over is off). */
-const SHELL_READS = 'exec|guest|config|status|list|listsnapshot|pending|push|pull|df|cpusets|showcmd|enter|console|terminal|monitor|help'
-const SHELL_CHANGE = new RegExp(`\\b(?:pct|qm)[ \\t]+(?!(?:${SHELL_READS})\\b)[a-z][\\w-]*[ \\t]+["']?(?:(\\d+)|\\$\\{?(\\w+))|\\bha-manager[ \\t]+[a-z-]+[ \\t]+["']?(?:ct|vm):(\\d+)`, 'g')
-/** The guests a script for a node starts or changes: by number, or by a variable that the script sets to a number. */
-export function guestsChangedBy(script: string): number[] {
-  const vars = new Map([...script.matchAll(/(?:^|[\s;])(\w+)=["']?(\d{1,9})\b/g)].map(m => [m[1], Number(m[2])]))
-  return [...new Set([...script.matchAll(SHELL_CHANGE)].map(m => (m[2] ? vars.get(m[2]) : Number(m[1] ?? m[3]))).filter((n): n is number => n !== undefined))]
-}
-/** The same for a script that HyperProx runs on a node (lib/node-exec.ts, which every one of them goes through). */
-export const refuseScriptDuringRestore = (cluster: string, script: string): Promise<void> => refuseGuests(cluster, guestsChangedBy(script))
 
 export const MAX_LOG = 600
 /** A line, or the reason of a failure: room for every disk of a guest and the commands to put it back. */

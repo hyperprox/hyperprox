@@ -347,7 +347,7 @@ test('the answer is lost and no restore is seen: unknown, for an hour, and never
     f.late = 400 * 60 * MIN; const from = f.ms
     if (lock) f.after = c => { if (/\/tasks\?/.test(c) && restores(f)) f.guests.get(p.vmid)!.conf.lock = 'create' }
     const r = await run(f, p)
-    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Look in Proxmox at the tasks of n1.*When no restore runs and (101|202) has no lock, check that all its disks are there \([^)]+\), then start it: Proxmox does not restore over a guest that runs/)
+    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. First look in Proxmox at the task list of n1 for a restore of (101|202).*If they are and the guest has no lock, start it: Proxmox does not restore over a guest that runs/)
     assert.doesNotMatch(r.m, /as it was|never started/); assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(f.ms - from >= 60 * MIN)
     assert.doesNotMatch(alerts.join(), /failed/)
   }
@@ -383,7 +383,7 @@ test('a node that never comes back: after a day it is given up, and no word that
   const f = ct()
   f.after = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) f.down.add('n1') }
   const r = await run(f, overCt)
-  assert.match(r.m, /does not know how the restore ended.*When no restore runs and 101 has no lock/); assert.doesNotMatch(r.m, /as it was/); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
+  assert.match(r.m, /does not know how the restore ended.*First look in Proxmox at the task list of n1 for a restore of 101/); assert.doesNotMatch(r.m, /as it was/); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
 })
 
 // ── HyperProx killed at every step ───────────────────────────────────────────
@@ -465,16 +465,16 @@ test('a job that ends while the rows are being read is not marked failed after t
   assert.equal(await failOrphans(store), 0); assert.equal((await store.get(j.id))!.state, 'done')
 })
 
-test('nobody knows how it ended: the message names the disks to look for and both ways to put the state from before back', async () => {
-  for (const [f, type, id, back, gone] of [
-    [ct(), 'lxc', 101, 'pct unlock 101; pct restore 101 SAFE --force 1 --storage fast', 'pct restore 101 SAFE --storage fast'],
-    [vm(), 'qemu', 202, 'qm unlock 202; qmrestore SAFE 202 --force 1 --storage fast', 'qmrestore SAFE 202 --storage fast'],
+test('nobody knows how it ended: first whether it worked, then the disks as the guest lists them now, and the commands only when no task runs', async () => {
+  for (const [f, type, id, page, back, gone] of [
+    [ct(), 'lxc', 101, 'Resources', 'pct unlock 101; pct restore 101 SAFE --force 1 --storage fast', 'pct restore 101 SAFE --storage fast'],
+    [vm(), 'qemu', 202, 'Hardware', 'qm unlock 202; qmrestore SAFE 202 --force 1 --storage fast', 'qmrestore SAFE 202 --storage fast'],
   ] as const) {
     const rec = newRec({ over: { cluster: 'home', node: 'n1', type, vmid: id, name: 'web', before: '', disks: ['fast:d-1', 'fast:d-2'], kept: [], source: { volid: f.backups[0].volid, time: TIME }, safety: 'SAFE', storage: 'fast', upid: null, user: 'hpx@pve!t', seen: [] } })
     const m = (await outcome(resumeOverJob(envOf(f), new JobCtx(rec, new MemoryJobStore()), rec))).m
-    assert.ok(m.includes('check that all its disks are there (fast:d-1, fast:d-2), then start it'), m)
-    assert.ok(m.includes(`If no restore runs, but it has a lock or a disk is gone, the restore was cut off: put the state from before back, on n1 as root: ${back}. If no restore runs and ${id} is not there at all: ${gone}.`), m)
-    assert.ok(m.indexOf('While a restore runs, leave the guest alone') < m.indexOf(back))
+    const at = [`a restore of ${id} that began after the backup HyperProx made just before it`, 'If it ended with OK, it worked: put nothing back', `wait until no task at all runs for ${id}`, `open its ${page} page and check that every disk listed there is on its storage`, `put the state from before back, on n1 as root: ${back}. If ${id} is not there at all: ${gone}.`].map(w => { assert.ok(m.includes(w), `${w} | ${m}`); return m.indexOf(w) })
+    assert.deepEqual(at, [...at].sort((a, b) => a - b), 'in this order')
+    assert.doesNotMatch(m, /fast:d-1/, 'a restored guest has other disk names')
   }
 })
 

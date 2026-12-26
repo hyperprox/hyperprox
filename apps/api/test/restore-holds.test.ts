@@ -8,13 +8,7 @@ import { classifyFailure } from '../src/lib/failure'
 import { GuestBusy } from '../src/lib/guest-lock'
 import { busyInGuest, busyJobs } from '../src/lib/long-jobs'
 import { BackupsService } from '../src/lib/pbs/guest-backups/service'
-import { guestsChangedBy, MemoryJobStore, useJobStore, type JobRec } from '../src/lib/pbs/guest-backups/jobstore'
-import { prepareScript as arrScript } from '../src/lib/arr/storage'
-import { prepareScript as k3sScript } from '../src/lib/k3s/catalogue'
-import { applyScript } from '../src/lib/media-folders/scripts'
-import { execOnNode } from '../src/lib/node-exec'
-import { mountScript, unmountScript } from '../src/lib/pbs/nfs'
-import { prepareNoLibraryScript } from '../src/lib/transcode/media'
+import { MemoryJobStore, useJobStore, type JobRec } from '../src/lib/pbs/guest-backups/jobstore'
 import { ProxmoxClient } from '../src/lib/proxmox-client'
 import { describeAction } from '../src/lib/confirm-text'
 import { needsConfirm, requiredRole } from '../src/lib/roles'
@@ -93,21 +87,14 @@ test('paused and no database: guests start and stop; a restore left from when it
   assert.equal(sent.length, 2)
 })
 
-test('scripts HyperProx runs on a node: those that start or change a guest are found in the text, whichever feature wrote them', () => {
-  const layout = { media: 'path', hostPath: '/mnt/media', downloads: 'together' } as any
-  for (const [name, script] of Object.entries({
-    arr: arrScript({ vmid: 101, layout, storage: 'fast', tun: false }), transcode: prepareNoLibraryScript({ vmid: 101, extra: [] }), media: applyScript({ vmid: 101, mounts: [], maps: [] }),
-    nfs: mountScript({ source: '192.0.2.9:/x' }, 101, 'main'), 'nfs away': unmountScript(101), kubernetes: k3sScript(101), restart: 'pct shutdown 101 --timeout 60', ha: "ha-manager set 'ct:101' --state started", braces: 'V=101\nqm start "${V}"',
-  })) assert.deepEqual(guestsChangedBy(script), [101], name)
-  for (const only of ['pct exec 101 -- bash -s', 'pct config 101; pct status 101', 'qm guest exec 101 --timeout 5 -- true', 'qm list', 'echo 101', 'ha-manager status']) assert.deepEqual(guestsChangedBy(only), [], only)
-})
-
-test('such a script does not reach the node while the guest is being restored over', async () => {
-  await store.save(row())
-  const run = (command: string, input?: string) => execOnNode({ host: '192.0.2.1', cred: { username: 'root', port: 22, password: 'x' } as any, command, input, timeoutMs: 1 })
-  await assert.rejects(run('bash -s', prepareNoLibraryScript({ vmid: 101, extra: [] })), GuestBusy)
-  await assert.rejects(run('pct start 101'), GuestBusy)
-  assert.ok(!(await run('pct start 102').catch(e => e) instanceof GuestBusy), 'another guest: it goes on, to a node that is not there')
+test('a database that hangs is one that cannot be read: after a few seconds guests start while it is paused, and do not when it is on', async () => {
+  const sent: string[] = [], c = new ProxmoxClient('192.0.2.1', 8006, 'a@pve!b', 'x'); (c as any).send = async (p: string, m: string) => { sent.push(`${m} ${p}`); return { status: 200, data: null } }
+  store.running = () => new Promise(() => {})
+  const soon = <T>(p: Promise<T>) => { let t: NodeJS.Timeout; return Promise.race([p, new Promise<never>((_, no) => { t = setTimeout(() => no(new Error('still waiting')), 3500) })]).finally(() => clearTimeout(t)) }
+  await soon(c.vmAction('n1', 101, 'lxc', 'start')); assert.equal(sent.length, 1)
+  process.env.HYPERPROX_RESTORE_OVER = '1'
+  try { await assert.rejects(soon(c.vmAction('n1', 101, 'lxc', 'start')), /The database did not answer/) } finally { delete process.env.HYPERPROX_RESTORE_OVER }
+  assert.equal(sent.length, 1)
 })
 
 const admin = { sid: 's', email: 'admin@example.test', role: 'admin' as const, token: null }
@@ -147,7 +134,7 @@ for (const page of ['backups', 'plug-in'] as const) for (const hung of [false, t
       await until(async () => (await store.get(rec.id))!.state !== 'running')
       const end = (await store.get(rec.id))!
       assert.equal(end.state, 'failed'); assert.equal(end.looking, undefined)
-      assert.match(end.error!, /had not seen it when it was told to stop looking\. HyperProx does not know how the restore ended, or whether it began\..*When no restore runs and 101 has no lock, check that all its disks are there \(fast:vm-101-disk-0\), then start it/)
+      assert.match(end.error!, /had not seen it when it was told to stop looking\. HyperProx does not know how the restore ended, or whether it began\. First look in Proxmox at the task list of n1/)
       assert.ok(x.audits.some(a => a.action === 'restore.stop_looking' && a.result === 'done'))
       assert.equal(busyJobs('pbs').some(j => j.id === mark.id), false)
       await assert.rejects(stop(), (e: any) => e.code === 'not_looking')

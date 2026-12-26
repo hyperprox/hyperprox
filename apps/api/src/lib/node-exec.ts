@@ -26,11 +26,10 @@ import {
 } from './ssh-broker'
 import { getCredential, setCredential } from './credentials'
 import { recordPin, pinSource, pinnedKey, isConfirmedSource, type PinSource } from './hostkey-pins'
-import { currentClusterId, currentRemote } from './clusters/context'
+import { currentRemote } from './clusters/context'
 import { assertSafeScript } from './clusters/script-guard'
 import { remoteNodeLoginRaw } from './clusters/registry'
 import { verifyHomeNow } from './hostkey-verify'
-import { refuseScriptDuringRestore } from './pbs/guest-backups/jobstore'
 
 
 /** Credential id for a node, distinct from any guest that shares its name. */
@@ -194,7 +193,6 @@ export async function execOnNode(opts: ExecOptions): Promise<ExecResult> {
     const [pin, src] = await Promise.all([pinnedKey(opts.host, port).catch(() => null), pinSource(opts.host, port).catch(() => null)])
     if (!pin || !isConfirmedSource(src)) await verifyHomeNow().catch(() => undefined)
   }
-  await refuseScriptDuringRestore(currentClusterId(), `${opts.command}\n${opts.input ?? ''}`)
   return execPinned(opts)
 }
 

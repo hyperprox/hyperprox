@@ -114,8 +114,11 @@ const MINUTE = 60_000
 const LOOK_MS = 60 * MINUTE
 /** Without an answer nothing is sure, so nothing is promised: a restore may still begin. */
 const unsure = (s: OverState) => `Do not start or change ${s.name}: a restore may still be running or begin, and it deletes the disks. Look at ${s.vmid} and at the tasks of ${s.node} in Proxmox.`
-/** The way out, for a person, when nobody knows how it ended. Once the guest runs, Proxmox itself refuses a restore over it. */
-const wayOut = (s: OverState) => `Look in Proxmox at the tasks of ${s.node} and at ${s.vmid}. While a restore runs, leave the guest alone. When no restore runs and ${s.vmid} has no lock, check that all its disks are there (${s.disks.join(', ')}), then start it: Proxmox does not restore over a guest that runs. If no restore runs, but it has a lock or a disk is gone, the restore was cut off: put the state from before back, on ${s.node} as root: ${backCmd(s, true)}. If no restore runs and ${s.vmid} is not there at all: ${backCmd(s, false)}`
+/**
+ * The way out, for a person, when nobody knows how it ended. First whether it simply worked: a restored guest has new disk names, and a
+ * lock can be of a backup, a move or a clone, so neither says that it failed. Once the guest runs, Proxmox itself refuses a restore over it.
+ */
+const wayOut = (s: OverState) => `First look in Proxmox at the task list of ${s.node} for a restore of ${s.vmid} that began after the backup HyperProx made just before it. If it still runs, leave the guest alone until it ends. If it ended with OK, it worked: put nothing back, look at the guest and start it. In every other case, wait until no task at all runs for ${s.vmid}. Then open its ${s.type === 'lxc' ? 'Resources' : 'Hardware'} page and check that every disk listed there is on its storage. If they are and the guest has no lock, start it: Proxmox does not restore over a guest that runs. If a disk is missing, no disk is listed, or a lock is left, the restore was cut off: put the state from before back, on ${s.node} as root: ${backCmd(s, true)}. If ${s.vmid} is not there at all: ${backCmd(s, false)}`
 
 /** Our restore, when Proxmox may have it but HyperProx never heard its name: new, asked for by HyperProx, and of this very backup. Never someone else's. */
 async function findRestore(env: Env, c: JobCtx, s: OverState): Promise<string | null> {

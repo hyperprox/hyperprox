@@ -186,14 +186,17 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
     waits for the same restore and tells you how it ended. If the node stops answering, you hear that within minutes.
   - **When Proxmox does not answer the request for the restore**, HyperProx does not know whether it will begin. It says so
     after a minute and looks for that restore for an hour. Do not start or change the guest in that time. If nothing is
-    seen, it tells you that it does not know. The way out: look in Proxmox at the node's tasks and at the guest. When no restore
-    runs and the guest has no lock, check that all its disks are there (the message names them), then start it. Proxmox does not
-    restore over a guest that runs. When no restore runs but the guest has a lock, misses a disk or is gone, put the state from
-    before back: the message has the backup and the command for both cases. **Stop looking** in the run ends this early (it can
+    seen, it tells you that it does not know. The way out: look in the node's task list for a restore of
+    this guest that began after the backup HyperProx made. If it ended with OK, it worked: put nothing back. If not, wait until no
+    task at all runs for the guest, and check on its Resources or Hardware page that every disk listed there is on its storage. Do not
+    compare with the old names: a restored guest normally has new ones. If all is there and it has no lock, start it: Proxmox does not
+    restore over a guest that runs. If a disk is missing, a lock is left or the guest is gone, put the state from before back: the
+    message has the command for both cases. **Stop looking** in the run ends this early (it can
     last a day when the server does not answer): HyperProx looks one last time and stops within seconds. It stops nothing in
     Proxmox: the restore may still begin.
-  - **During the whole job, that hour too,** HyperProx does not start, change, move or update the guest, and restarts no node
-    of that cluster, also not through a command that one of its features runs on a server. It cannot stop you, HA or a script from doing so in Proxmox itself.
+  - **During the whole job, that hour too,** HyperProx's own pages and Updates do not start, change, move or update the guest, and
+    no node of that cluster is restarted. A script that a feature runs on a server is not checked: while the restore runs, Proxmox's own
+    lock on the guest refuses it. HyperProx cannot stop you, HA or a script from doing so in Proxmox itself.
   - **Not in a backup server's backup of a container:** files that a `.pxarexclude` file inside the container lists. HyperProx
     cannot see those files from outside. This goes for the new backup of the current state too.
 - **Browse files (beta):** lists a backup's files through Proxmox's file-restore. A download depends on Proxmox's

@@ -104,7 +104,13 @@ export function startBackupSchedule(prisma: unknown, log?: (m: string) => void):
   // A restore over a guest that a restart cut off goes on as soon as Proxmox can be asked: its token is in the vault.
   const resume = async () => { if (isUnlocked()) await resumeOver(backupJobStore(), (rec, c) => resumeOverJob(overEnv(rec.over!.cluster), c, rec)) }
   let said = ''
-  const tidy = () => tidyJobs(backupJobStore(), resume, log).then(() => { said = '' }, e => { const m = `[pbs] jobs a restart left could not be looked at: ${e?.message ?? e}`; if (m !== said) log?.(said = m) })
+  let busy = false   // a slow database does not pile them up
+  const tidy = async () => {
+    if (busy) return
+    busy = true
+    await tidyJobs(backupJobStore(), resume, log).then(() => { said = '' }, e => { const m = `[pbs] jobs a restart left could not be looked at: ${e?.message ?? e}`; if (m !== said) log?.(said = m) })
+    busy = false
+  }
   void tidy()
   const r = setInterval(() => { void tidy() }, 20_000)
   r.unref?.()
