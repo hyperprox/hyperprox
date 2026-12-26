@@ -200,7 +200,7 @@ export class SelfUpdateService {
           errors.push(e instanceof RateLimitedError ? `${up.where}: rate limit reached until ${e.until.toISOString()}` : `${up.where}: ${e?.message ?? e}`)
         }
       }
-      if (!result) result = { checkedAt: this.now().toISOString(), source: null, available: null, note: '', error: `Could not check for updates. ${errors.join('; ')}` }
+      if (!result) result = { checkedAt: this.now().toISOString(), source: null, available: null, note: '', error: `Could not check for updates. ${errors.join('; ') || `${this.d.config.repoUrl} is not an https address, and HyperProx fetches updates over https only (HYPERPROX_UPDATE_REPO in .env).`}` }
     }
     const prev = this.lastCheck() as (CheckResult & { notifiedSha?: string }) | null
     let notifiedSha = prev?.notifiedSha

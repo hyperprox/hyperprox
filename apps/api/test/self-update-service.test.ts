@@ -435,3 +435,8 @@ test('routes: a viewer sees the summary only; an admin must re-enter the master 
   const settings = await app.inject({ method: 'PUT', url: '/api/self-update/settings', headers: { cookie: admin }, payload: { repoUrl: 'https://evil.example/x.git' } })
   assert.equal(settings.statusCode, 400, 'the upstream is not a setting a page can change')
 })
+
+test('an update address that is not https: the check says so instead of failing without a reason', async () => {
+  const r = rig({ config: { repoUrl: 'http://git.example.com/hyperprox.git', mirrorUrl: null, trustedKeys: null, allowInsecure: false } }, {}, [])
+  assert.match((await r.svc.check()).error ?? '', /http:\/\/git\.example\.com\/hyperprox\.git is not an https address.*HYPERPROX_UPDATE_REPO/)
+})
