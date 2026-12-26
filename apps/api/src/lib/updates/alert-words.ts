@@ -24,7 +24,7 @@ const PHRASES: [RegExp, string][] = [
   [/could not be set back|set it by hand/i, 'a guest was stopped and could not be started again'],
   [/did not stop in time/i, 'a guest did not stop in time'],
   [/not quorate|every node is online|not online|quorum/i, 'not every node is online, or the cluster has no quorum'],
-  [/noout/i, "Ceph's noout flag is set"],
+  [/noout(?! cleared)/i, "Ceph's noout flag is set"],
   [/ceph/i, 'Ceph is not healthy, or could not be read'],
   [/viewer|stream|watching/i, 'people were watching'],
   [/HyperProx (was|is|stayed) locked/i, 'HyperProx was locked'],

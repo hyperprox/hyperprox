@@ -145,7 +145,9 @@ Not being able to tell counts as busy. The reason and the message name the task,
 after 2 days they add that it may hang. HyperProx never stops a task: look at it in Proxmox (Tasks, at the bottom) and stop it
 there if it hangs.
 
-*What it cannot see:* work that is not a task of this cluster. A backup server on this node may be taking a backup from,
+*What it cannot see:* work that is not a task of this cluster. An upgrade started from Proxmox's own **Upgrade** button runs in
+a console window, and an open console does not hold a restart; one typed in a shell is not seen either. Proxmox's **storage replication** runs in the
+background without a task: a restart ends a copy that is under way, and Proxmox starts it again later. A backup server on this node may be taking a backup from,
 or restoring to, a machine **outside** the cluster, or be verifying or cleaning up; a copy or an import may have been started by
 hand in a shell. Check those yourself before you restart its node. A restart put
 off three windows in a row, for a task or anything else, is told with the machine's name and the reason, and again after every third.
