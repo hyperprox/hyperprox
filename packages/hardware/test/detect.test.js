@@ -361,6 +361,41 @@ test('node_exporter that was installed but off: said so, the earlier state is ke
   }
 })
 
+test('apt: broken from before is named as such; an upgrade or a removal of anything else is refused', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [sim, code, words] of [
+    ['E: dpkg was interrupted, you must manually run dpkg --configure -a', 100, /own package system is broken, from before HyperProx.*dpkg --configure -a && apt-get -f install/],
+    ['E: Unable to locate package prometheus-node-exporter', 100, /apt cannot install prometheus-node-exporter here: Unable to locate package/],
+    ['Inst libc6 [2.40] (2.41 Debian)\nInst prometheus-node-exporter (1.9)', 0, /would upgrade or remove other packages/],
+    ['Remv other [1]\nInst prometheus-node-exporter (1.9)', 0, /would upgrade or remove other packages/],
+  ]) {
+    const n = fakeNode({ drm_vendors: [], answering: {} })
+    try {
+      const calls = path.join(n.root, 'calls')
+      const w = (c, body) => { const f = path.join(n.bin, c); fs.rmSync(f, { force: true }); fs.writeFileSync(f, `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 }) }
+      w('ss', ''); w('dpkg-query', ''); w('systemctl', 'exit 1'); w('sleep', '')
+      w('apt-get', `case "$*" in *-s*) echo '${sim}'; exit ${code};; esac`)
+      const r = n.run(read('common.sh') + read('node-exporter.sh'))
+      assert.match(r.stdout, /^HPX-RESULT\tfailed\t/m); assert.match(r.stdout.replace(/\n/g, ' '), words)
+      assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /^apt-get -q -y install/m)
+    } finally { n.cleanup() }
+  }
+})
+
+test('NVIDIA: a download that does not match its checksum is never installed', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  const n = fakeNode({ drm_vendors: ['0x10de'], answering: {} })
+  try {
+    const calls = path.join(n.root, 'calls')
+    const w = (c, body) => { const f = path.join(n.bin, c); fs.rmSync(f, { force: true }); fs.writeFileSync(f, `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 }) }
+    w('nvidia-smi', ''); w('sleep', ''); w('systemctl', ''); w('install', ''); w('tar', '')
+    w('curl', 'o=""; p=""; for a in "$@"; do [ "$p" = -o ] && o="$a"; p="$a"; done; [ -n "$o" ] || exit 7; echo tampered > "$o"')
+    const r = n.run(read('common.sh') + read('nvidia-gpu-exporter.sh')), log = fs.readFileSync(calls, 'utf8')
+    assert.match(r.stdout, /^HPX-RESULT\tfailed\tthe download did not match its published checksum/m, r.stdout + r.stderr)
+    assert.doesNotMatch(log, /^(install|tar|systemctl) /m)
+  } finally { n.cleanup() }
+})
+
 test('what was added to a node is recorded for uninstall.sh: only "done", once, and an undo takes it off', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-work-'))
   const read = () => fs.readFileSync(path.join(dir, 'data/setup/node-work.txt'), 'utf8')

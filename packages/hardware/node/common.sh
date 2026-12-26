@@ -25,7 +25,12 @@ hp_safe_apt_install() {
   sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || {
     # The package lists may never have been fetched on this node. Refreshing them changes no package.
     apt-get -q update >/dev/null 2>&1 || true
-    sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || { echo "apt cannot install ${want[*]} here"; return 1; }
+    sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || {
+      if grep -qiE 'dpkg was interrupted|unmet dependencies|fix-broken|half-(installed|configured)' <<< "$sim"; then
+        echo "this node's own package system is broken, from before HyperProx. Repair it on the node with: dpkg --configure -a && apt-get -f install"
+      else echo "apt cannot install ${want[*]} here: $(grep -m1 '^E: ' <<< "$sim" | cut -c4-160)"; fi
+      return 1
+    }
   }
   # "Inst pkg [old-version] (new ...)" is an upgrade of something already installed; "Remv" a removal.
   if printf '%s\n' "$sim" | grep -qE '^(Inst [^ ]+ \[|Remv |Purg )'; then
