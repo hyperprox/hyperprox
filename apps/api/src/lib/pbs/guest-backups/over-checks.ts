@@ -18,6 +18,8 @@ import { inBackups } from './plan'
 import { checkSource, nameOf, rootStorage, statusOf, type Env, type Source } from './restore'
 
 type Conf = Record<string, unknown>
+/** A line of one of Proxmox's lists: nothing in it is taken for granted. */
+export type Row = Record<string, unknown>
 export interface OverParams {
   source: Source; node: string; vmid: number; confirmName: string
   /** What to keep of the current state: a new backup, or nothing (acknowledged). A snapshot is no way back: the restore deletes it. */
@@ -91,14 +93,14 @@ export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'l
 
 /** A read that must succeed: without it the restore is refused, with what could not be read. */
 async function must<T>(read: Promise<T>, what: string): Promise<T> {
-  return read.catch(e => refuse('unread', `${what} could not be read (${String(e?.message ?? e).slice(0, 160)}).`))
+  return read.catch((e: unknown) => refuse('unread', `${what} could not be read (${String((e as Error)?.message ?? e).slice(0, 160)}).`))
 }
 export const unlockWords = (type: 'lxc' | 'qemu', vmid: number, node: string, lock: string) =>
   `Proxmox still has it locked ("${lock}") and no task is running for it: a task was cut off, for example by a power cut. Check the guest's disks in Proxmox. If they are all there, run this on ${node} as root: ${type === 'lxc' ? 'pct' : 'qm'} unlock ${vmid}.`
 
 /** Proxmox's own task list for one guest: what runs now. */
-export const runningFor = (env: Env, node: string, vmid: number): Promise<any[]> =>
-  env.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/tasks?vmid=${vmid}&source=active`).then(r => (Array.isArray(r) ? r.filter(t => !t?.endtime) : Promise.reject(new Error('no list'))))
+export const runningFor = (env: Env, node: string, vmid: number): Promise<Row[]> =>
+  env.pve.fetchStrict<Row[]>(`/nodes/${seg(node)}/tasks?vmid=${vmid}&source=active`).then(r => (Array.isArray(r) ? r.filter(t => !t?.endtime) : Promise.reject(new Error('no list'))))
 
 export interface OverPlan {
   name: string; type: 'lxc' | 'qemu'; volid: string; conf: Conf
@@ -121,7 +123,7 @@ export async function checkOver(env: Env, l: Loaded, p: OverParams): Promise<Ove
     if (own === null) refuse('own_guest_unknown', `HyperProx cannot tell which guest it runs in itself, so it cannot rule out that it is ${name}. If it is not, shut ${name} down in Proxmox first, then restore over it here.`)
   }
 
-  const haRows = await must(env.pve.fetchStrict<any[]>('/cluster/ha/resources'), 'The HA settings')
+  const haRows = await must(env.pve.fetchStrict<Row[]>('/cluster/ha/resources'), 'The HA settings')
   if (!Array.isArray(haRows)) refuse('unread', 'The HA settings could not be read.')
   const haRow = haRows.find(r => String(r?.sid) === sidOf({ type, vmid: p.vmid })), ha = !haRow || haRow.state === 'ignored' ? null : String(haRow.state ?? 'started')
   if ((ha === 'stopped' || ha === 'disabled') && running) refuse('ha_busy', `HA is set to keep ${name} off, but it is running. Wait until HA has stopped it, or change that first.`)
@@ -131,11 +133,11 @@ export async function checkOver(env: Env, l: Loaded, p: OverParams): Promise<Ove
     refuse('locked', active.length ? `${name} is locked (${String(conf.lock)}): a task is working on it. Try again when it has finished.` : `${name}: ${unlockWords(type, p.vmid, p.node, String(conf.lock))}`)
   }
   if (/^(1|yes|on|true)$/i.test(String(conf.protection ?? ''))) refuse('protected', `${name} has Protection switched on in Proxmox (Options), so Proxmox will not delete it. Switch it off there first.`)
-  const pending = await must(env.pve.fetchStrict<any[]>(`${base}/pending`), 'The changes that wait for a restart')
+  const pending = await must(env.pve.fetchStrict<Row[]>(`${base}/pending`), 'The changes that wait for a restart')
   const waiting = (Array.isArray(pending) ? pending : []).filter(x => x && ('pending' in x || x.delete)).map(x => String(x.key))
   if (waiting.length) refuse('pending', `${name} has changes that wait for a restart (${waiting.join(', ')}). Restart it or undo them first.`)
 
-  const tasks = await must(env.pve.fetchStrict<any[]>('/cluster/tasks'), 'The cluster task list')
+  const tasks = await must(env.pve.fetchStrict<Row[]>('/cluster/tasks'), 'The cluster task list')
   if (!Array.isArray(tasks)) refuse('unread', 'The cluster task list could not be read, so HyperProx cannot tell whether a backup of this guest is running.')
   if (tasks.some(t => t?.type === 'vzdump' && !t?.endtime && ['', String(p.vmid)].includes(String(t?.id ?? '')))) refuse('backup_running', 'A backup is running. Try again when it has finished.')
 
@@ -153,31 +155,46 @@ export async function checkOver(env: Env, l: Loaded, p: OverParams): Promise<Ove
   const fate = diskFate(type, conf, b, p.safety)
   if (fate.lost.length) refuse('disks_not_in_backups', `The restore would delete ${names(conf, fate.lost)} of ${name}, and ${fate.lost.length > 1 ? 'those disks are' : 'that disk is'} left out of its backups. Restore the backup as a new guest instead, or have ${fate.lost.length > 1 ? 'them' : 'it'} backed up first.`)
 
+  // The proof, after a failure, that nothing was deleted. When Proxmox does not show HyperProx a disk, there is no such proof.
+  const hidden = await must(missingDisks(env, p.node, p.vmid, Object.values(disksIn(type, conf))), `The disks of ${name}`)
+  if (hidden.length) refuse('disks_unseen', `Proxmox does not list ${hidden.join(', ')} as a disk of ${name}. The disk is missing or belongs to another guest, or HyperProx's Proxmox token may not see it (it needs VM.Config.Disk). Without that, HyperProx could not tell whether the guest is whole if the restore failed.`)
+
   const storage = p.storage ?? (type === 'lxc' ? rootStorage(conf) ?? undefined : undefined)
   await checkRoom(env, l, p, type, b, storage, Number(row?.size) || 0)
   const safetyStorage = p.safety === 'backup' ? p.safetyStorage ?? l.mine[0]?.storage : undefined
   if (p.safety === 'backup') {
     if (!safetyStorage) refuse('no_safety_storage', 'There is no storage to write the safety backup to.')
-    const s = await must(env.pve.fetchStrict<any>(`${node}/storage/${seg(safetyStorage!)}/status`), `The storage ${safetyStorage}`)
+    const s = await must(env.pve.fetchStrict<Row>(`${node}/storage/${seg(safetyStorage!)}/status`), `The storage ${safetyStorage}`)
     if (!Number(s?.active) || !Number(s?.avail)) refuse('no_safety_storage', `${safetyStorage} is not available on ${p.node} or is full, so the safety backup cannot be written.`)
     // A node can leave paths out of every container backup (/etc/vzdump.conf): the safety backup would not have them.
     if (type === 'lxc') {
-      const d = await must(env.pve.fetchStrict<any>(`${node}/vzdump/defaults?storage=${seg(safetyStorage!)}`), `The backup settings of ${p.node}`)
-      if (d?.['exclude-path']?.length) refuse('node_excludes', `${p.node} leaves paths out of every backup (exclude-path in /etc/vzdump.conf: ${String(d['exclude-path'])}), so the safety backup would not have them.`)
+      const d = await must(env.pve.fetchStrict<Row>(`${node}/vzdump/defaults?storage=${seg(safetyStorage!)}`), `The backup settings of ${p.node}`)
+      if (String(d?.['exclude-path'] ?? '')) refuse('node_excludes', `${p.node} leaves paths out of every backup (exclude-path in /etc/vzdump.conf: ${String(d['exclude-path'])}), so the safety backup would not have them.`)
     }
   }
   return { name, type, volid, conf, ha, running, sourceProtected: Number(row?.protected) === 1, fate, storage, safetyStorage }
 }
 
-export const backupsOf = async (env: Env, node: string, storage: string, vmid: number): Promise<any[]> => {
-  const r = await env.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/storage/${seg(storage)}/content?content=backup&vmid=${vmid}`)
+/** Which of these volumes Proxmox does not list for the guest. */
+export async function missingDisks(env: Env, node: string, vmid: number, disks: string[]): Promise<string[]> {
+  const seen = new Set<string>()
+  for (const storage of new Set(disks.map(d => d.split(':')[0]))) {
+    const rows = await env.pve.fetchStrict<Row[]>(`/nodes/${seg(node)}/storage/${seg(storage)}/content?vmid=${vmid}`)
+    if (!Array.isArray(rows)) throw new Error(`the disks on ${storage} cannot be listed`)
+    for (const r of rows) seen.add(String(r?.volid))
+  }
+  return disks.filter(d => !seen.has(d))
+}
+
+export const backupsOf = async (env: Env, node: string, storage: string, vmid: number): Promise<Row[]> => {
+  const r = await env.pve.fetchStrict<Row[]>(`/nodes/${seg(node)}/storage/${seg(storage)}/content?content=backup&vmid=${vmid}`)
   return Array.isArray(r) ? r : []
 }
 
 /** Room for the new disks. A thick volume takes its full size at once; a thin one what is in it, which the backup's size tells roughly. */
 async function checkRoom(env: Env, l: Loaded, p: OverParams, type: 'lxc' | 'qemu', b: BackupConf, storage: string | undefined, backupSize: number): Promise<void> {
   if (!storage || (type === 'qemu' && !p.storage)) return   // a VM's old disks go first and the new ones take their place
-  const s = await must(env.pve.fetchStrict<any>(`/nodes/${seg(p.node)}/storage/${seg(storage)}/status`), `The storage ${storage}`)
+  const s = await must(env.pve.fetchStrict<Row>(`/nodes/${seg(p.node)}/storage/${seg(storage)}/status`), `The storage ${storage}`)
   if (!Number(s?.active)) refuse('no_room', `The storage ${storage} is not available on ${p.node}.`)
   const full = Object.entries(b.conf).filter(([k, v]) => (type === 'lxc' ? k === 'rootfs' || (/^mp\d+$/.test(k) && inBackups(v)) : b.slots.includes(k)))
     .reduce((n, [, v]) => n + (sizeBytes(/(?:^|,)size=([^,]+)/.exec(String(v))?.[1]) ?? 0), 0)

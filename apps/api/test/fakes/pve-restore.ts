@@ -10,7 +10,7 @@ import type { Pve } from '../../src/lib/pbs/guest-backups/context'
 export type Conf = Record<string, string | number>
 export interface Backup { volid: string; storage: string; vmid: number; type: 'lxc' | 'qemu'; ctime: number; protected: number; size: number; raw: string; data: Record<string, string> }
 interface Task { upid: string; type: string; id: string; node: string; starttime: number; endtime?: number; status?: string; polls: number; end: () => string }
-export type RestoreEnds = 'ok' | 'warnings' | 'refused' | 'fails-before' | 'fails-after' | 'cut-before' | 'cut-after'
+export type RestoreEnds = 'ok' | 'warnings' | 'refused' | 'fails-before' | 'fails-after' | 'cut-before' | 'cut-after' | 'disk-gone'
 
 const DISK = { lxc: /^(rootfs|mp\d+|unused\d+)$/, qemu: /^(scsi|virtio|sata|ide)\d+$|^efidisk0$/ }
 const vol = (v: unknown) => String(v).split(',')[0]
@@ -67,6 +67,7 @@ export class FakeProxmox implements Pve {
     const g = this.guests.get(vmid)!, how = this.restoreEnds
     if (how === 'refused') return "unable to restore CT 101 - restoring 'mp0' to bind mount is only possible for root"
     if (how === 'fails-before') return 'command \'rsync\' failed: exit code 11'
+    if (how === 'disk-gone') { this.volumes.delete(vol(g.conf.rootfs ?? g.conf.scsi0)); return 'error during restore' }
     if (how === 'cut-before') { g.conf.lock = 'create'; return 'unexpected status' }
     const kept: Conf = {}
     for (const [k, v] of Object.entries(g.conf)) if (DISK[g.type].test(k) && owned(v)) {

@@ -19,7 +19,7 @@
 //  and, on a failure, the last lines of the output. A failed build leaves the old release serving, like a failed pull.
 // =============================================================================
 
-import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { GitlabClient } from './gitlab/service'
 import type { SiteRecord, GitSite } from './sites'
 

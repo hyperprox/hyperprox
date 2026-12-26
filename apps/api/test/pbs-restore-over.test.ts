@@ -109,6 +109,8 @@ test('everything Proxmox would refuse is refused while the guest still runs', as
   await refused(full, overCt, /both must fit/)
   const thick = ct(); thick.avail = 6e9; thick.storageType = 'lvm'
   await refused(thick, overCt, /both must fit/)
+  const unseen = ct(); unseen.volumes.clear()
+  await refused(unseen, overCt, /does not list fast:vm-101-disk-0.*VM\.Config\.Disk/)
   const ex = ct(); ex.nodeExcludes = ['/srv/big']
   await refused(ex, overCt, /leaves paths out.*\/srv\/big/)
 })
@@ -221,16 +223,23 @@ test('lost polls and lost answers do not fail the job or start a second restore'
 test('a guest started or changed while it was backed up is not restored over', async () => {
   const f = ct(); f.after = call => { if (/POST .*vzdump/.test(call)) f.guests.get(101)!.conf.memory = 4096 }
   const { result } = await run(f, overCt)
-  assert.match(result.m, /Someone started or changed web/); assert.equal(f.dataOf(101)!.rootfs, 'rootfs now')
+  assert.match(result.m, /Someone started or changed web.*configuration is not what it was before/); assert.equal(f.dataOf(101)!.rootfs, 'rootfs now')
+  assert.ok(!f.calls.some(c => /status\/start/.test(c)), 'someone else is working on it'); assert.equal(alerts.length, 1)
+})
+
+test('a disk that is gone with the config still there is not called untouched, and nothing is started on it', async () => {
+  const f = ct(); f.restoreEnds = 'disk-gone'
+  const { result } = await run(f, overCt)
+  assert.match(result.m, /its disk fast:vm-101-disk-0 is gone.*pct unlock 101; pct restore 101 /); assert.ok(!f.calls.some(c => /status\/start/.test(c)))
 })
 
 // ── HyperProx killed at every step ───────────────────────────────────────────
 
 test('HyperProx killed at every single request, then started again: the data is never lost and the guest runs again', async () => {
-  for (const [make, p, disk] of [[ct, overCt, 'rootfs'], [vm, overVm, 'scsi0']] as const) for (const ha of [false, true]) for (const when of ['before', 'after'] as const) {
+  for (const [make, p, disk] of [[ct, overCt, 'rootfs'], [vm, overVm, 'scsi0']] as const) for (const ha of [false, true]) for (const when of ['before', 'after'] as const) for (const outage of ['long', 'short'] as const) {
     let steps = 0
     for (let n = 1; ; n++) {
-      const f = make(), at = `${disk} ${ha ? 'HA ' : ''}${when} ${n}`, store = new MemoryJobStore(); let dead = false, count = 0
+      const f = make(), at = `${disk} ${ha ? 'HA ' : ''}${when} ${outage} ${n}`, store = new MemoryJobStore(); let dead = false, count = 0
       if (ha) f.ha.set(p === overCt ? 'ct:101' : 'vm:202', 'started')
       const l = await loadCluster(f, { url: 'https://192.0.2.50:8007', fingerprint: null })
       f[when] = () => { if (dead || ++count === n) { dead = true; throw new Error('killed') } }
@@ -242,14 +251,18 @@ test('HyperProx killed at every single request, then started again: the data is 
       const first = restoreOver(envOf(pve, { cluster: `dead-${at}` }), c, l, p).then(() => { done = true }, () => { done = true })
       await Promise.race([first, (async () => { while (!dead && !done) await new Promise(r => setImmediate(r)) })()])
       if (!dead) { steps = n; break }
-      f.before = f.after = () => {}; f.settle()
+      f.before = f.after = () => {}
+      if (outage === 'long') f.settle()   // else the task it asked for still runs when HyperProx is back
       const saved = (await store.get('j'))!
       if (!saved.over) { assert.equal(f.guests.get(p.vmid)!.status, 'running', at); assert.equal(f.dataOf(p.vmid)![disk], `${disk} now`, at); continue }
       const words = await resumeOverJob(envOf(f), new JobCtx(saved, store), saved).then(() => 'done', (e: Error) => e.message)
+      f.settle()
       assert.equal(f.guests.get(p.vmid)?.status, 'running', `${at}: ${words}`)
       const data = f.dataOf(p.vmid)![disk], restored = data === `${disk} old`
       assert.ok(restored || data === `${disk} now`, `${at}: ${data}`)
       assert.equal(words === 'done', restored, `${at}: it says "${words}" with ${data}`)
+      for (const b of f.backups.slice(1)) assert.equal(b.protected, 1, at)
+      if (f.backups[1] && !restored) assert.ok(words.includes(f.backups[1].volid), `${at}: the safety backup is named`)
       if (restored) assert.equal(f.backups[1].data[disk], `${disk} now`, at)
       assert.ok(f.calls.filter(x => /^POST \/nodes\/n1\/(lxc|qemu) /.test(x)).length <= 1, `${at}: restored twice`)
       if (ha) assert.equal([...f.ha.values()][0], 'started', at)

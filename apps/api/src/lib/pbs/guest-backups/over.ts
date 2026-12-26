@@ -16,7 +16,7 @@ import { GuestBusy } from '../../guest-lock'
 import { saysGone } from '../../pve-task'
 import { form, seg, sidOf, type Loaded } from './context'
 import { type JobCtx, type JobRec } from './jobstore'
-import { backupsOf, checkOver, disksIn, holdGuest, runningFor, unlockWords, type OverParams } from './over-checks'
+import { backupsOf, checkOver, disksIn, holdGuest, missingDisks, runningFor, unlockWords, type OverParams, type Row } from './over-checks'
 import { iso, nameOf, sleepOf, TaskFailed, waitTask, type Env } from './restore'
 
 export const OVER_STEPS = ['Check the backup and the guest', 'Stop it', 'Keep the current state', 'Restore', 'Bring it back']
@@ -48,7 +48,7 @@ const haPath = (s: OverState) => `/cluster/ha/resources/${seg(sidOf(s))}`
 const haRuns = (s: OverState) => s.ha !== null && s.ha !== 'stopped' && s.ha !== 'disabled'
 /** Proxmox can be away for a long time (a reboot, a locked HyperProx). While a guest is off, this does not give up for a day. */
 const PATIENCE = 43_200
-const TASK = { backup: ['vzdump'], restore: ['vzrestore', 'qmrestore', 'vzcreate', 'qmcreate'] }
+const TASK = { stop: ['vzshutdown', 'qmshutdown', 'vzstop', 'qmstop'], start: ['vzstart', 'qmstart'], backup: ['vzdump'], restore: ['vzrestore', 'qmrestore', 'vzcreate', 'qmcreate'] }
 
 /** A read that is asked again until Proxmox answers: an answer with an error in it is an answer. */
 async function patient<T>(env: Env, read: () => Promise<T>): Promise<T> {
@@ -62,7 +62,7 @@ async function patient<T>(env: Env, read: () => Promise<T>): Promise<T> {
 
 /** Where the guest is now, anywhere in the cluster; null when it is nowhere. */
 async function locate(env: Env, vmid: number): Promise<{ node: string; status: string } | null> {
-  const rows = await patient(env, () => env.pve.fetchStrict<any[]>('/cluster/resources?type=vm'))
+  const rows = await patient(env, () => env.pve.fetchStrict<Row[]>('/cluster/resources?type=vm'))
   if (!Array.isArray(rows)) throw new Error('Proxmox did not say where the guest is.')
   const g = rows.find(r => Number(r?.vmid) === vmid)
   return g ? { node: String(g.node), status: String(g.status) } : null
@@ -78,8 +78,8 @@ async function waitFor(env: Env, vmid: number, want: string, tries: number): Pro
 }
 
 /** The guest's latest tasks on its node, ended or not. */
-async function tasksOf(env: Env, s: OverState): Promise<any[]> {
-  const rows = await patient(env, () => env.pve.fetchStrict<any[]>(`/nodes/${seg(s.node)}/tasks?vmid=${s.vmid}&limit=200&source=all`))
+async function tasksOf(env: Env, s: OverState): Promise<Row[]> {
+  const rows = await patient(env, () => env.pve.fetchStrict<Row[]>(`/nodes/${seg(s.node)}/tasks?vmid=${s.vmid}&limit=200&source=all`))
   if (!Array.isArray(rows)) throw new Error('Proxmox did not say which tasks ran.')
   return rows
 }
@@ -137,7 +137,7 @@ async function carryOut(env: Env, c: JobCtx, s: OverState): Promise<Record<strin
   await phase(env, c, s, 'stop')
   await c.step(OVER_STEPS[1], haRuns(s) ? `HA runs it, so HA is told to stop it.` : undefined)
   if (haRuns(s)) await env.pve.fetchStrict(haPath(s), 'PUT', form({ state: 'stopped' }))
-  else if (s.wasRunning) await waitTask(env, c, s.node, s.upid = await env.pve.fetchStrict<string>(`${baseOf(s)}/status/shutdown`, 'POST', form({ timeout: 60, forceStop: true })), { what: 'The shutdown', blindPolls: PATIENCE })
+  else if (s.wasRunning) await runPhaseTask(env, c, s, 'The shutdown', TASK.stop, () => env.pve.fetchStrict<string>(`${baseOf(s)}/status/shutdown`, 'POST', form({ timeout: 60, forceStop: true })))
   const at = await waitFor(env, s.vmid, 'stopped', 150)
   if (at?.status !== 'stopped' || at.node !== s.node) throw new Error(at && at.node !== s.node ? `${name} is on ${at.node} now, not on ${s.node}.` : `${name} did not stop in time.`)
   await c.done(OVER_STEPS[1], `${name} is stopped.`)
@@ -148,10 +148,8 @@ async function carryOut(env: Env, c: JobCtx, s: OverState): Promise<Record<strin
     await c.step(OVER_STEPS[2])
     // Protected and remove=0: no keep rule deletes an old backup to make room for it, and none deletes it. stdexcludes=0: /tmp and /var/tmp too.
     await runPhaseTask(env, c, s, 'The safety backup', TASK.backup, () => env.pve.fetchStrict<string>(`/nodes/${seg(s.node)}/vzdump`, 'POST', form({ vmid: s.vmid, storage: keep.storage, mode: 'stop', remove: false, protected: true, stdexcludes: false, 'notes-template': 'Before a restore by HyperProx ({{guestname}})' })))
-    const made = (await patient(env, () => backupsOf(env, s.node, keep.storage, s.vmid))).filter(r => !keep.seen.includes(String(r.volid))).sort((a, b) => Number(b.ctime) - Number(a.ctime))[0]
-    if (!made) throw new Error(`Proxmox says the safety backup is done, but it is not on ${keep.storage}.`)
-    keep.volid = String(made.volid)
-    if (Number(made.protected) !== 1) await setProtected(env, s.node, keep.storage, keep.volid, true)
+    keep.volid = await safetyMade(env, s, keep)
+    if (!keep.volid) throw new Error(`Proxmox says the safety backup is done, but it is not on ${keep.storage}.`)
     await c.done(OVER_STEPS[2], `${keep.volid} (protected)`)
   } else await c.done(OVER_STEPS[2], 'Nothing of the current state is kept (acknowledged).', 'skipped')
 
@@ -164,6 +162,13 @@ async function carryOut(env: Env, c: JobCtx, s: OverState): Promise<Record<strin
   await runPhaseTask(env, c, s, 'The restore', TASK.restore, () => env.pve.fetchStrict<string>(`/nodes/${seg(s.node)}/${type}`, 'POST',
     form(type === 'lxc' ? { vmid: s.vmid, ostemplate: s.source.volid, restore: true, force: true, storage: s.storage, start: false } : { vmid: s.vmid, archive: s.source.volid, force: true, start: false, storage: s.storage })))
   return finish(env, c, s)
+}
+
+/** The safety backup this restore made, looked up on its storage and protected; null when there is none. */
+async function safetyMade(env: Env, s: OverState, keep: NonNullable<OverState['safety']>): Promise<string | null> {
+  const made = (await patient(env, () => backupsOf(env, s.node, keep.storage, s.vmid))).filter(r => !keep.seen.includes(String(r.volid))).sort((a, b) => Number(b.ctime) - Number(a.ctime))[0]
+  if (made && Number(made.protected) !== 1) await setProtected(env, s.node, keep.storage, String(made.volid), true)
+  return made ? String(made.volid) : null
 }
 
 /** The restore is done: start the guest as it was. */
@@ -185,9 +190,11 @@ async function finish(env: Env, c: JobCtx, s: OverState): Promise<Record<string,
 async function bringUp(env: Env, c: JobCtx, s: OverState, start: boolean): Promise<boolean> {
   if (!start || (!haRuns(s) && !s.wasRunning)) return false
   if (haRuns(s)) await env.pve.fetchStrict(haPath(s), 'PUT', form({ state: s.ha! }))
-  else if ((await locate(env, s.vmid))?.status !== 'running') await waitTask(env, c, s.node, s.upid = await env.pve.fetchStrict<string>(`${baseOf(s)}/status/start`, 'POST'), { what: 'The start', blindPolls: PATIENCE })
-  const at = await waitFor(env, s.vmid, 'running', 150)   // on whichever node HA starts it
-  if (at?.status !== 'running') throw new Error(`${s.name} was asked to start but is not running.`)
+  let failed: unknown = null
+  if (!haRuns(s) && (await locate(env, s.vmid))?.status !== 'running')
+    await runPhaseTask(env, c, s, 'The start', TASK.start, () => env.pve.fetchStrict<string>(`${baseOf(s)}/status/start`, 'POST')).catch(e => { failed = e })
+  const at = await waitFor(env, s.vmid, 'running', failed ? 15 : 150)   // on whichever node HA starts it; a start from before a restart may still be going on
+  if (at?.status !== 'running') throw failed ?? new Error(`${s.name} was asked to start but is not running.`)
   return true
 }
 
@@ -203,11 +210,9 @@ async function untouched(env: Env, s: OverState): Promise<string | null> {
   try { conf = await patient(env, () => env.pve.fetchStrict<Conf>(`/nodes/${seg(at.node)}/${s.type}/${s.vmid}/config`)) } catch { return 'its configuration cannot be read' }
   if (conf.lock) return (await runningFor(env, at.node, s.vmid)).length ? `a task is still working on it (lock "${conf.lock}")` : confKey(conf) === s.before ? unlockWords(s.type, s.vmid, at.node, String(conf.lock)) : `the restore was cut off half-way (lock "${conf.lock}")`
   if (confKey(conf) !== s.before) return 'its configuration is not what it was before'
-  for (const storage of new Set(s.disks.map(d => d.split(':')[0]))) {
-    const rows = await patient(env, () => env.pve.fetchStrict<any[]>(`/nodes/${seg(at.node)}/storage/${seg(storage)}/content?vmid=${s.vmid}`)).catch(() => null)
-    const gone = s.disks.filter(d => d.startsWith(`${storage}:`) && !(Array.isArray(rows) ? rows : []).some(r => r?.volid === d))
-    if (gone.length) return Array.isArray(rows) ? `its disk ${gone.join(', ')} is gone` : `its disks on ${storage} cannot be read`
-  }
+  const gone = await patient(env, () => missingDisks(env, at.node, s.vmid, s.disks)).catch(() => null)
+  if (gone === null) return 'its disks cannot be read'
+  if (gone.length) return `its disk ${gone.join(', ')} is gone`
   return null
 }
 
@@ -251,9 +256,11 @@ export async function resumeOverJob(env: Env, c: JobCtx, rec: JobRec): Promise<R
     c.log(`HyperProx was restarted. Going on from: ${s.phase}.`)
     try {
       if (s.phase === 'start') return await finish(env, c, s)
-      if (s.phase !== 'stop') s.upid ??= await findTask(env, s, TASK[s.phase])
-      if (s.upid) await waitTask(env, c, s.node, s.upid, { what: s.phase === 'restore' ? 'The restore' : s.phase === 'backup' ? 'The safety backup' : 'The shutdown', blindPolls: PATIENCE })
-      else if (s.phase === 'restore') throw new TaskFailed('HyperProx was restarted before the restore began.')
+      const [what, asked] = s.phase === 'restore' ? ['The restore', true] : s.phase === 'backup' ? ['The safety backup', !!s.safety] : ['The shutdown', !haRuns(s) && s.wasRunning]
+      if (asked) s.upid ??= await findTask(env, s, TASK[s.phase])
+      if (s.upid) await waitTask(env, c, s.node, s.upid, { what, blindPolls: PATIENCE })
+      if (s.phase === 'backup' && s.safety) s.safety.volid = await safetyMade(env, s, s.safety)
+      if (s.phase === 'restore' && !s.upid) throw new TaskFailed('HyperProx was restarted before the restore began.')
       if (s.phase === 'restore') return await finish(env, c, s)
       throw new Error('HyperProx was restarted before the restore began.')
     } catch (e) { return await settle(env, c, s, e) }
