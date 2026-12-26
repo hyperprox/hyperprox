@@ -18,6 +18,8 @@ set -euo pipefail
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 unset LANGUAGE
 
+# Started from a bare environment (env -i, some job runners) these are unset, or set in this shell only: what it starts needs them.
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" HOME="${HOME:-/root}"
 export DEBIAN_FRONTEND=noninteractive
 
 # ── Flags ────────────────────────────────────────────────────────────────────
@@ -1507,6 +1509,21 @@ wait_postgres() {   # at most a minute
   return 1
 }
 
+# Run over an install that is in use, this brings newer code and may change the database, which only goes forward: keep a
+# copy first, where the in-app updater keeps its own. A fresh database has nothing to keep.
+backup_database() {
+  local dir="${HYPERPROX_BACKUP_DIR:-/root/hyperprox-backups}" f
+  [[ -n "$(docker exec hyperprox-postgres psql -At -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c "select to_regclass('_prisma_migrations')" 2>/dev/null)" ]] || return 0
+  mkdir -p "${dir}" && chmod 700 "${dir}"
+  f="${dir}/hyperprox-pre-install-$(date -u +%Y%m%d-%H%M%S).sql"
+  if (umask 077; docker exec hyperprox-postgres pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" --no-owner > "${f}.partial" 2>>"${LOG_FILE}") && [[ -s "${f}.partial" ]]; then
+    mv -f "${f}.partial" "${f}"; ok "Database copied to ${f}"
+    ls -1t "${dir}"/hyperprox-pre-install-*.sql 2>/dev/null | tail -n +4 | xargs -r rm -f --
+  else
+    rm -f "${f}.partial"; die "Could not copy the database before changing it; nothing was changed in it. See ${LOG_FILE}"; return 1
+  fi
+}
+
 # ── Database Migration ────────────────────────────────────────────────────────
 run_migrations() {
   step "Running database migrations"
@@ -1517,6 +1534,7 @@ run_migrations() {
   cd "${HYPERPROX_DIR}/apps/api"
   source "${HYPERPROX_DIR}/.env"
   export DATABASE_URL
+  backup_database
   run_with_spinner "Generating Prisma client" \
     npx prisma generate --schema ./prisma/schema.prisma
   run_with_spinner "Running Prisma migrations" \

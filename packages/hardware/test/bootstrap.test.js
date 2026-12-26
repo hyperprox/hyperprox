@@ -1251,3 +1251,18 @@ test('DNS: an existing HyperProx\'s Naming & addresses DNS is preferred; its tok
     } finally { d.cleanup() }
   }
 })
+
+// Whatever the environment lacks, the installer must not trip over it: a login shell, cron and `env -i` all differ.
+test('a full -y run with TERM, LANG, HOME or all of them missing, with and without a terminal', () => {
+  for (const drop of [['TERM'], ['LANG'], ['HOME'], ['TERM', 'LANG', 'HOME', 'TMPDIR']]) for (const tty of [true, false]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' })
+    try {
+      const env = c.env({ TERM: 'xterm-256color', LANG: 'C.UTF-8' })
+      for (const d of drop) delete env[d]
+      const cmd = `stty cols 100 2>/dev/null; cat ${BOOTSTRAP} | /bin/bash -s -- -y`
+      const r = tty ? spawnSync('/usr/bin/script', ['-qec', cmd, '/dev/null'], { input: '', encoding: 'utf8', timeout: 60_000, env })
+        : spawnSync('/bin/bash', ['-c', cmd], { input: '', encoding: 'utf8', timeout: 60_000, env })
+      assert.equal(r.status, 0, `${drop} terminal=${tty}: ${(r.stdout + r.stderr).slice(-1200)}`)
+    } finally { c.cleanup() }
+  }
+})

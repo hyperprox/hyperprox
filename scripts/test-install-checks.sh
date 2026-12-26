@@ -11,7 +11,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
@@ -27,6 +27,19 @@ esac
 EOF
 chmod +x "${tmp}/bin/docker"
 cp() { :; }
+# A re-run over a database in use keeps a copy first; a fresh one has none to keep; a failed copy stops the install.
+bk() {   # bk TABLE DUMP -> output; the files are in $tmp/bk
+  cat > "${tmp}/bin/docker" <<D
+#!/bin/bash
+case "\$*" in *to_regclass*) echo "$1";; *pg_dump*) printf '%s' "$2"; [ -n "$2" ];; esac
+D
+  (PATH="${tmp}/bin:$PATH"; LOG_FILE=/dev/null HYPERPROX_BACKUP_DIR="${tmp}/bk" POSTGRES_USER=u POSTGRES_DB=d; ok() { echo "OK $*"; }; die() { echo "DIE $*"; }; backup_database)
+}
+saved="$(cat "${tmp}/bin/docker")"
+out="$(bk '' 'x')"; check "a fresh database: no copy" '[[ -z "$out" && ! -e "${tmp}/bk" ]]'
+out="$(bk _prisma_migrations 'dump')"; check "a database in use is copied first" '[[ "$out" == OK* && "$(cat "${tmp}"/bk/*.sql)" == dump ]]'
+rc=0; out="$(bk _prisma_migrations '')" || rc=$?; check "a copy that fails stops the install and leaves no half file" '[[ $rc -ne 0 && "$out" == DIE* && -z "$(ls "${tmp}"/bk/*.partial 2>/dev/null)" ]]'
+printf '%s\n' "$saved" > "${tmp}/bin/docker"
 ps_with() { FAKE_PS="$1" HYPERPROX_DIR="${tmp}" PATH="${tmp}/bin:$PATH" bash -c "$(declare -f compose_rows container_problems); container_problems"; }
 
 out="$(ps_with 'api hyperprox-api running Up 2 minutes|prometheus hyperprox-prometheus restarting Restarting (1) 3 seconds ago|grafana hyperprox-grafana running Up 1 minute (unhealthy)|redis hyperprox-redis running Up 1 minute (healthy)|old hyperprox-old exited Exited (1) 5 minutes ago')"

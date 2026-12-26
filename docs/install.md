@@ -345,6 +345,16 @@ and its `-exporter`. `pveum user token list root@pam` lists them.
 
 ## Updating HyperProx
 
+**If you run v0.9.0-beta, do this once.** That version came from another repository, and its Updates page cannot find
+anything newer. On the machine HyperProx runs in (in Proxmox: its container, then **Console**), as root, run the installer again:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
+```
+
+It keeps your settings, history and vault, copies the database to `/root/hyperprox-backups` first, and moves the code
+to today's repository. After that, the Updates page works as described here. Take a backup of the container in Proxmox before you start.
+
 **From the app.** The **HyperProx** card at the top of Updates is about the HyperProx application itself: the
 version you run (also in Settings and in the account menu at the top right), the newest version on your channel, and what
 changed between the two. It is separate from the container HyperProx runs in: that container's operating-system

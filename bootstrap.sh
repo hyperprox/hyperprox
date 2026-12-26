@@ -31,6 +31,8 @@
 # its input.
 
 set -euo pipefail
+# Started from a bare environment (env -i, some job runners) these are unset, or set in this shell only: what it starts needs them.
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" HOME="${HOME:-/root}"
 
 CTID=""            ; HOSTNAME="hyperprox"; HOSTNAME_GIVEN=0
 CORES=""           ; MEMORY=""          ; DISK=""          # empty: 4 cores, 8192 MB and 100 GB, or what fits (size_container)
