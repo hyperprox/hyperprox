@@ -282,7 +282,7 @@ function recordNodeWork(dir, results) {
   const file = path.join(dir, 'data/setup/node-work.txt')
   try {
     let have = []
-    try { have = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) } catch {}
+    try { have = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) } catch { /* no record yet */ }
     const lines = new Set(have)
     for (const r of done) {
       if (r.step.endsWith('-undo')) lines.delete(`${r.node} ${r.step.slice(0, -5)}`)
