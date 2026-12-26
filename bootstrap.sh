@@ -2208,7 +2208,7 @@ main() {
     ui_env+=" NO_COLOR=1"
   fi
   local install_rc=0
-  UI_STEP="6 to ${UI_STEPS}"; UI_STEP_TITLE="Installing HyperProx in the container"
+  UI_STEP="6-${UI_STEPS}"; UI_STEP_TITLE="Installing HyperProx"
   pct exec "$CTID" -- bash -c "curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o /tmp/install.sh || exit 97; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /tmp/install.sh < /dev/null" \
     || install_rc=$?
   case "$install_rc" in

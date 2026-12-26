@@ -945,7 +945,7 @@ test('the installer in the container: Ctrl+C is an interruption, a failed downlo
       const out = plain(r.stdout + r.stderr)
       assert.equal(r.status, status, out)
       assert.match(out, why)
-      assert.match(out, /stopped at step 6 to 10\/10 · Installing HyperProx in the container/)
+      assert.match(out, /stopped at step 6-10\/10 · Installing HyperProx/)
       assert.match(c.calls(), /^pct destroy 900 --purge$/m)
     } finally { c.cleanup() }
   }
