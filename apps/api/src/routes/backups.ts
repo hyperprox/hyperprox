@@ -82,6 +82,8 @@ export const backupsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post<B>('/restore/new', async (req, reply) => { try { return reply.status(202).send({ success: true, data: await svc().restoreAsNew(actorOf(req), body(req)) }) } catch (e) { return fail(reply, e) } })
   fastify.post<B>('/restore/over', async (req, reply) => { try { return reply.status(202).send({ success: true, data: await svc().restoreOverOriginal(actorOf(req), body(req)) }) } catch (e) { return fail(reply, e) } })
 
+  fastify.post<{ Params: { id: string } }>('/runs/:id/stop-looking', async (req, reply) => { try { return { success: true, data: await svc().stopLooking(actorOf(req), req.params.id) } } catch (e) { return fail(reply, e) } })
+
   // A download is two steps: a confirmed POST names the file and returns a one-use link; the GET streams it.
   fastify.post<B>('/files/download', async (req, reply) => {
     try {

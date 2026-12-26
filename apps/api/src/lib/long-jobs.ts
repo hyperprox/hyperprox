@@ -23,12 +23,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-export interface LongJobGuest { kind: 'lxc' | 'qemu'; vmid: number }
+/** `cluster` is absent for the home cluster. */
+export interface LongJobGuest { kind: 'lxc' | 'qemu'; vmid: number; cluster?: string }
 export interface LongJob { id: string; owner: string; label: string; pid: number; detached: boolean; at: string; guest?: LongJobGuest }
 
 const cleanGuest = (g: unknown): LongJobGuest | undefined => {
   const x = g as Partial<LongJobGuest> | null | undefined
-  return x && (x.kind === 'lxc' || x.kind === 'qemu') && Number.isInteger(x.vmid) && Number(x.vmid) > 0 ? { kind: x.kind, vmid: Number(x.vmid) } : undefined
+  return x && (x.kind === 'lxc' || x.kind === 'qemu') && Number.isInteger(x.vmid) && Number(x.vmid) > 0 ? { kind: x.kind, vmid: Number(x.vmid), ...(typeof x.cluster === 'string' && x.cluster !== 'home' ? { cluster: x.cluster } : {}) } : undefined
 }
 
 const ID_RE = /^[A-Za-z0-9_.-]{1,80}$/
@@ -80,7 +81,7 @@ export function busyWords(jobs: LongJob[]): string {
   return jobs.map(j => j.label).join('; ')
 }
 
-/** Busy work running in this guest (by VMID), or an empty list. */
+/** Busy work running in this guest of the home cluster (by VMID), or an empty list. */
 export function busyInGuest(jobs: LongJob[], vmid: number): LongJob[] {
-  return jobs.filter(j => j.guest?.vmid === vmid)
+  return jobs.filter(j => j.guest?.vmid === vmid && !j.guest.cluster)
 }

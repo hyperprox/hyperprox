@@ -28,6 +28,7 @@ import { ProxmoxClient } from '../lib/proxmox-client'
 import { pveFromEnv, homePve, forgetRemoteClient, CertificateNotConfirmedError } from '../lib/pve-env'
 import { commandCenter } from '../lib/clusters/overview'
 import { scanCluster } from '../lib/clusters/scan'
+import { GuestBusy } from '../lib/guest-lock'
 import { checkGuest, power, snapshot, backupNow, addToBackupJob, backupStorages, taskStatus, destroy, GuestActionRefusal, type PowerAction } from '../lib/clusters/guest-actions'
 import { forgetAfterDelete } from '../lib/removed-guests/after-delete'
 import { probeHostKey, execOnNode, nodeCredential } from '../lib/node-exec'
@@ -73,6 +74,7 @@ function clusterRefusal(e: any): { status: number; code?: string; error: string;
   if (e?.name === 'VaultLockedError' || /HyperProx is locked/i.test(msg)) return { status: 423, error: 'HyperProx is locked. Sign in to unlock it, then try again. Nothing was done.', extra: { locked: true } }
   if (e instanceof ClusterRefusal) return { status: e.code === 'not-found' ? 404 : e.code === 'conflict' ? 409 : 422, code: e.code, error: msg }
   if (e instanceof GuestActionRefusal) return { status: e.code === 'not-found' ? 404 : e.code === 'confirm' ? 428 : 422, code: e.code, error: msg }
+  if (e instanceof GuestBusy) return { status: 409, code: 'busy', error: msg }
   if (e instanceof CreateRefusal) return { status: ({ role: 403, permission: 403, headroom: 409, busy: 429, limit: 429, 'not-found': 404, invalid: 422 } as const)[e.code], code: e.code === 'permission' ? 'watch_only' : e.code, error: msg, extra: e.extra }
   if (e instanceof CertificateChangedError) return { status: 409, code: 'cert_changed', error: msg, extra: { presented: e.presented } }
   if (e instanceof CertificateNotConfirmedError) return { status: 409, code: 'cert_unconfirmed', error: msg }

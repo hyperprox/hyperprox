@@ -383,6 +383,7 @@ const RULES: Rule[] = [
   }],
   ['POST', /^\/api\/firewall\/pending\/[^/]+\/keep$/, () => 'Keep the firewall change? The automatic undo is cancelled.'],
   ['POST', /^\/api\/firewall\/pending\/[^/]+\/undo$/, () => 'Undo the firewall change now? The rules go back to how they were before it.'],
+  ['POST', /^\/api\/(?:backups\/runs|plugins\/pbs\/instances\/[^/]+\/backups\/jobs-run)\/[^/]+\/stop-looking$/, () => 'Stop looking for this restore? It stops nothing in Proxmox: the restore may still begin, and it deletes the guest\'s disks. HyperProx will start, change and update the guest again, and restart servers. Look first in Proxmox at the guest and at the tasks of its server.'],
   ['POST', /^\/api\/backups\/files\/download$/, (_m, _p, b) => `Download ${str(b?.path, 120) || 'this file'} from the backup of guest ${volGuest(b?.volid)}?`],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/actions\/verify$/, () => 'Start a verify on this backup server now? It reads every backup and can take hours.'],
   ['POST', /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage\/apply$/, () => 'Apply these backup changes on the backup server?'],

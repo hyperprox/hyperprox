@@ -152,7 +152,11 @@ export async function checkOver(env: Env, l: Loaded, p: OverParams): Promise<Ove
   }
 
   const fate = diskFate(type, conf, b)
-  if (fate.lost.length) refuse('disks_not_in_backups', `The restore would delete ${fate.lost.map(k => `${k} (${volumeOf(conf[k])})`).join(', ')} of ${name}, and ${fate.lost.length > 1 ? 'those disks are' : 'that disk is'} left out of its backups. Restore the backup as a new guest instead, or have ${fate.lost.length > 1 ? 'them' : 'it'} backed up first.`)
+  if (fate.lost.length) {
+    // An unused disk is never backed up, so it has to be attached (or removed) first.
+    const unused = fate.lost.filter(k => k.startsWith('unused')), left = fate.lost.filter(k => !unused.includes(k))
+    refuse('disks_not_in_backups', `The restore would delete ${fate.lost.map(k => `${k} (${volumeOf(conf[k])})`).join(', ')} of ${name}, which no backup has.${left.length ? ` For ${left.join(', ')}: switch Backup on for it in Proxmox.` : ''}${unused.length ? ` For ${unused.join(', ')}: Proxmox never backs up an unused disk, so attach it to the container with Backup on, or remove it if you do not need it.` : ''} Or restore the backup as a new guest instead.`)
+  }
   // The proof, after a failure, that nothing was deleted. When Proxmox does not show HyperProx a disk, there is no such proof.
   const hidden = await must(missingDisks(env, p.node, p.vmid, Object.values(disksIn(type, conf))), `The disks of ${name}`)
   if (hidden.length) refuse('disks_unseen', `Proxmox does not list ${hidden.join(', ')} as a disk of ${name}. The disk is missing or belongs to another guest, or HyperProx's Proxmox token may not see it (it needs VM.Config.Disk). Without that, HyperProx could not tell whether the guest is whole if the restore failed.`)
@@ -184,7 +188,7 @@ async function checkSafety(env: Env, l: Loaded, node: string, type: 'lxc' | 'qem
   const kept = (await must(backupsOf(env, node, storage, vmid), `The backups on ${storage}`)).filter(r => Number(r.protected) === 1)
   if (max >= 0 && kept.length >= max) {
     const old = kept.filter(r => String(r.notes ?? '').startsWith(SAFETY_NOTE)).map(r => String(r.volid))
-    refuse('too_many_protected', `Proxmox allows ${max} protected backups of one guest on ${storage}, and there are ${kept.length} already, so the safety backup would be refused. ${old.length ? `These were made before earlier restores: ${old.join(', ')}. Delete the ones you no longer need` : 'Unprotect or delete one'} on the Backups page.`)
+    refuse('too_many_protected', `Proxmox allows ${max} protected backups of one guest on ${storage}, and there are ${kept.length} already, so the safety backup would be refused. ${old.length ? `HyperProx made these: ${old.join(', ')}. Each has the guest as it was at the time in its name, just before a restore was to begin. On the Backups page, unprotect and remove those` : 'On the Backups page, unprotect or remove those'} you no longer need.`)
   }
 }
 

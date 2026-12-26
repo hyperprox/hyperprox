@@ -17,6 +17,7 @@ import { Panel, styles as vs } from '@/components/visual/kit'
 import { Sheet } from '@/components/plugins/home-assistant/HomeVisual'
 import { BackupChip, BackupJobDialog, type GuestRef } from './BackupChip'
 import type { ManagePreview } from './PbsManage'
+import { StopLooking } from '@/components/backups/StopLooking'
 import { OverNotes } from '@/components/backups/OverNotes'
 
 const API = '/api/plugins/pbs'
@@ -26,7 +27,7 @@ interface GuestRow { type: 'vm' | 'ct'; vmid: number; name: string; node: string
 interface ClusterView { overPaused?: string | null; clusterId: string; cluster: string; storages: Array<{ storage: string; datastore: string; ns: string }>; backupStorages: Array<{ storage: string; type: string; pbs: boolean; mine: boolean }>; jobs: JobRow[]; guests: GuestRow[]; dead: Array<{ jobId: string; vmid: number }>; problems: Array<{ code: string; words: string; fix?: string }>; nodes: Array<{ node: string; online: boolean }> }
 interface Orphan { store: string; ns: string; type: 'vm' | 'ct'; id: string; count: number; size: number | null; newest: number | null }
 interface View { clusters: ClusterView[]; orphans: Orphan[]; orphanNote: string | null }
-interface Run { id: string; title: string; state: 'running' | 'done' | 'failed'; steps: Array<{ name: string; state: string; detail?: string }>; log: string[]; result?: Record<string, any>; error?: string; startedAt: string; action: string }
+interface Run { id: string; title: string; state: 'running' | 'done' | 'failed'; steps: Array<{ name: string; state: string; detail?: string }>; log: string[]; result?: Record<string, any>; error?: string; startedAt: string; action: string; looking?: boolean }
 interface Snap { time: number; size: number | null; verify: string; protected: boolean; comment: string | null }
 
 const gib = (b: number | null) => (b === null ? '—' : b >= 1024 ** 4 ? `${(b / 1024 ** 4).toFixed(2)} TiB` : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GiB` : `${Math.max(1, Math.round(b / 1024 ** 2))} MiB`)
@@ -58,6 +59,7 @@ export function RunView({ serverId, run, onEnd }: { serverId: string; run: Run; 
       <b style={{ color: tone }}>{r.title}: {r.state === 'running' ? 'running…' : r.state === 'done' ? 'finished' : 'failed'}</b>
       <ol className="text-sm">{r.steps.map(s => <li key={s.name} style={{ color: s.state === 'failed' ? 'var(--crit-soft)' : s.state === 'done' ? 'var(--good)' : s.state === 'running' ? 'var(--text-bright)' : 'var(--text-dimmer)' }}>{s.state === 'done' ? '✓' : s.state === 'failed' ? '✕' : s.state === 'running' ? '…' : '·'} {s.name}{s.detail ? ` · ${s.detail}` : ''}</li>)}</ol>
       {r.error && <Notice kind="error">{r.error}</Notice>}
+      {r.state === 'running' && r.looking && <StopLooking path={`${API}/instances/${serverId}/backups/jobs-run/${r.id}/stop-looking`} />}
       {r.state === 'done' && r.result?.checks && <Notice kind="info">Booted: {(r.result.checks as string[]).join('; ')}. The throwaway was removed.</Notice>}
       <pre className="max-h-48 overflow-auto rounded-md border p-2 font-mono text-[11px]" style={{ borderColor: 'var(--border-dim)', color: 'var(--text-muted)', background: 'var(--ground-deep)' }} aria-label="Output">{r.log.slice(-60).join('\n') || 'Waiting for output…'}</pre>
     </div>

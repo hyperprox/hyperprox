@@ -161,14 +161,16 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
 - **Over the original is paused** until it has been proved on real servers. The page says so, and restoring as a new guest
   works. This is what it does when it is switched on:
   - Shut the guest down first. HyperProx refuses a guest that runs, or that HA would start.
-  - HyperProx backs up the guest as it is now, always. That backup is protected, so no clean-up removes it: delete it in
-    Backups when you no longer need it. Then it restores. The guest stays off: look at it, then start it.
+  - HyperProx backs up the guest as it is now, always. That backup is protected, so no clean-up removes it. Then it
+    restores. The guest stays off: look at it, then start it. Unprotect and remove that backup in Backups when you no longer need it.
   - If that backup ends with warnings, HyperProx stops before the restore and shows them: something may be missing in it.
   - HyperProx does not change the protection of the backup you restore.
   - **What a restore deletes.** A container: every disk it has now. A VM: each disk whose slot (such as `scsi1`) is also in
     the backup, even when that disk is left out of backups today. A VM disk whose slot is not in the backup is kept as an
-    unused disk, and you attach it again in Proxmox. Snapshots are deleted, and they are not in the new backup. If a disk that would be deleted is in no backup,
-    HyperProx names it and refuses.
+    unused disk. To use it again, edit it on the VM's Hardware page in Proxmox; for an EFI or TPM disk that page cannot do it, and
+    the restore ends with the command. Snapshots are deleted, and they are not in the new backup. If a disk that would be deleted is in no backup,
+    HyperProx names it and refuses: switch Backup on for that disk. An unused disk of a container is never backed up, so attach
+    it with Backup on, or remove it.
   - **Where the disks go.** Back to where they were. Proxmox puts all disks of a restored container on one storage, so when
     they are on more than one you choose it on the Backups page (*Put the disks on*); without a choice it is refused.
   - **It is also refused** for the backup server itself; for a backup of another guest that had the same number before; while
@@ -177,13 +179,18 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
     every backup; and when the backup has folders of the node mounted into the container or hand-written LXC settings, which
     only root can restore. The page then gives the command.
   - **Five protected backups.** Proxmox allows five protected backups of a guest on a storage, unless HyperProx's token has
-    `Datastore.Allocate` there or the storage has its own limit. At the limit HyperProx refuses and names the older ones it made.
+    `Datastore.Allocate` there or the storage has its own limit. At the limit HyperProx refuses and names the ones it made. Each has
+    the guest as it was at that time, just before a restore was to begin.
   - **When something fails**, HyperProx changes nothing more. It tells you whether the guest is as it was, or what is wrong
     with it, which backup has the state from before, and the command to use. If HyperProx restarts during the restore, it
     waits for the same restore and tells you how it ended. If the node stops answering, you hear that within minutes.
   - **When Proxmox does not answer the request for the restore**, HyperProx does not know whether it will begin. It says so
     after a minute and looks for that restore for an hour. Do not start or change the guest in that time. If nothing is
-    seen, it tells you that it does not know, and gives no command: look at the guest and the node's tasks in Proxmox first.
+    seen, it tells you that it does not know. The way out: look in Proxmox at the node's tasks and at the guest. When no restore
+    runs and the guest has no lock, check that all its disks are there, then start it. Proxmox does not restore over a guest that
+    runs. **Stop looking** in the run ends the hour early. It stops nothing in Proxmox: the restore may still begin.
+  - **During the whole job, that hour too,** HyperProx does not start, change, move or update the guest, and restarts no node
+    of that cluster. It cannot stop you, HA or a script from doing so in Proxmox itself.
   - **Not in a backup server's backup of a container:** files that a `.pxarexclude` file inside the container lists. HyperProx
     cannot see those files from outside. This goes for the new backup of the current state too.
 - **Browse files (beta):** lists a backup's files through Proxmox's file-restore. A download depends on Proxmox's

@@ -143,7 +143,8 @@ wait and right before the restart, and leaves the restart for the next window wh
 moved the guests off, tasks get 3 more minutes to end before the restart is put off and the flags come off again.
 Not being able to tell counts as busy. The reason and the message name the task, its node, its guest and how long it has run;
 after 2 days they add that it may hang. HyperProx never stops a task: look at it in Proxmox (Tasks, at the bottom) and stop it
-there if it hangs.
+there if it hangs. A restore over a guest that HyperProx started counts from its first step to its last, also while HyperProx
+does not yet know whether Proxmox will begin it, and after a restart of HyperProx.
 
 *What it cannot see:* work that is not a task of this cluster. A backup server on this node may be taking a backup from,
 or restoring to, a machine **outside** the cluster, or be verifying or cleaning up; a copy or an import may have been started by

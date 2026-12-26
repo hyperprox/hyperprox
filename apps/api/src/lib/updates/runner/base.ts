@@ -6,7 +6,8 @@ import { parseOsdFlags } from '../ceph-safety'
 import type { Policy } from '../policy'
 import { readInventory, findSelfGuest, selfVmidOf, type InventoryOptions, type InventoryResult } from '../inventory'
 import { nodeRebootNeeded } from '../reboots'
-import { taskInWords } from '../../pve/tasks'
+import { taskInWords, type RunningTask } from '../../pve/tasks'
+import { restoresNow } from '../../pbs/guest-backups/jobstore'
 import type { GateResult } from '../gates'
 import { NODE_FACTS_COMMAND, CEPH_OSD_DUMP_COMMAND, parseNodeFacts, tail, type NodeFacts } from '../commands'
 import { currentScheduler } from '../../scheduler-credential'
@@ -105,11 +106,16 @@ export abstract class RunnerBase {
    */
   protected async taskBusy(node: string | null, vmid: number | null): Promise<string | null> {
     try {
-      const mine = (await this.exec.runningTasks()).filter(t => node === null || (vmid !== null && t.vmid === vmid) || (t.type === 'vzdump' && t.node === node))
+      const mine = [...await this.exec.runningTasks(), ...await this.restores()].filter(t => node === null || (vmid !== null && t.vmid === vmid) || (t.type === 'vzdump' && t.node === node))
       // The oldest: the one that is most likely to hang.
       const t = mine.sort((a, b) => a.since - b.since)[0]
       return t ? taskInWords(t, this.exec.now()) : null
     } catch (e: any) { return `Proxmox may be busy: its task list could not be read (${e?.message ?? e})` }
+  }
+
+  /** HyperProx's own restores over a guest: one may still wait for its task, or not know whether Proxmox will begin it. */
+  private async restores(): Promise<RunningTask[]> {
+    return (await restoresNow(this.cluster.id)).map(j => ({ node: j.guest.node, type: 'restore-over', vmid: j.guest.vmid, since: Date.parse(j.startedAt) }))
   }
 
   /** Whether noout is set right now. Throws when the OSD map cannot be read. */

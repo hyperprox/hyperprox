@@ -2,6 +2,7 @@
 //  HyperProx — Proxmox REST API Client
 // =============================================================================
 
+import { refuseDuringRestore } from './pbs/guest-backups/jobstore'
 import { waitPveTask, type TaskState } from './pve-task'
 import https from 'https'
 import { homeTlsAgent } from './home-tls'
@@ -128,18 +129,21 @@ export class ProxmoxClient {
   private baseUrl:    string
   private authHeader: string
   private agent:      https.Agent
+  private cluster:    string
 
   /**
    * `opts.agent`: how the connection is made. A remote cluster passes a PinnedAgent (lib/clusters/tls-pin.ts),
    * which accepts only the certificate the owner confirmed. Without one, the home cluster's: a certificate that
    * verifies normally, or the one pinned for that address (on first use if none is yet; lib/home-tls.ts).
+   * `opts.cluster`: the remote cluster's id.
    */
-  constructor(host: string, port: number, tokenId: string, tokenSecret: string, opts: { agent?: https.Agent } = {}) {
+  constructor(host: string, port: number, tokenId: string, tokenSecret: string, opts: { agent?: https.Agent; cluster?: string } = {}) {
     // An IPv6 address needs brackets in a URL.
     const h = typeof host === 'string' && host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
     this.baseUrl    = `https://${h}:${port}/api2/json`
     this.authHeader = `PVEAPIToken=${tokenId}=${tokenSecret}`
     this.agent      = opts.agent ?? homeTlsAgent()
+    this.cluster    = opts.cluster ?? 'home'
   }
 
   /**
@@ -171,7 +175,12 @@ export class ProxmoxClient {
     return r.data
   }
 
-  private request<T>(path: string, method: string, body: string | undefined, timeoutMs: number): Promise<{ status: number; data: T; message?: string }> {
+  private async request<T>(path: string, method: string, body: string | undefined, timeoutMs: number): Promise<{ status: number; data: T; message?: string }> {
+    if (method !== 'GET') await refuseDuringRestore(this.cluster, path, body)
+    return this.send<T>(path, method, body, timeoutMs)
+  }
+
+  private send<T>(path: string, method: string, body: string | undefined, timeoutMs: number): Promise<{ status: number; data: T; message?: string }> {
     return new Promise((resolveP, rejectP) => {
       // Exactly one outcome, whichever way the request ends. Listening only for the body's 'end' left a
       // promise pending forever when a connection was cut mid-answer: no event, no timer, no handle.

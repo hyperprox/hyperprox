@@ -46,7 +46,7 @@ export const HARMLESS_TASKS = ['vncproxy', 'vncshell', 'spiceproxy', 'spiceshell
 
 /** What a person calls a task, by the type names in Proxmox's source (its fork_worker calls). */
 export const TASK_WORDS: Record<string, string> = {
-  vzdump: 'a backup', vzrestore: 'a restore', qmrestore: 'a restore', vzcreate: 'the creation of a guest', qmcreate: 'the creation of a guest',
+  vzdump: 'a backup', vzrestore: 'a restore', qmrestore: 'a restore', 'restore-over': 'a restore by HyperProx', vzcreate: 'the creation of a guest', qmcreate: 'the creation of a guest',
   vzclone: 'a clone', qmclone: 'a clone', vzmigrate: 'a move to another node', qmigrate: 'a move to another node', hamigrate: 'a move to another node',
   vzmtunnel: 'a move from another cluster', qmtunnel: 'a move from another cluster', move_volume: 'a disk move', qmmove: 'a disk move', resize: 'a disk resize',
   imgcopy: 'a disk copy', download: 'a download', ociregistrypull: 'a download', 'pbs-download': 'a download',

@@ -52,7 +52,7 @@ export function remotePve(r: { id: string; name: string; address: string; port: 
   const key = `${r.address}|${r.port}|${r.certFingerprint}|${t.tokenId}|${t.secret}`
   const hit = remoteCache.get(r.id)
   if (hit?.key === key) return hit.client
-  const client = new ProxmoxClient(r.address, r.port, t.tokenId, t.secret, { agent: new PinnedAgent(r.certFingerprint) })
+  const client = new ProxmoxClient(r.address, r.port, t.tokenId, t.secret, { agent: new PinnedAgent(r.certFingerprint), cluster: r.id })
   remoteCache.set(r.id, { key, client })
   return client
 }

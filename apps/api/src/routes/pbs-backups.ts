@@ -42,7 +42,7 @@ export const pbsBackupsRoutes: FastifyPluginAsync = async (fastify) => {
   // A refusal the gate makes (role, re-confirmation, token) never reaches a handler: record it, like routes/pbs.ts does.
   fastify.addHook('onResponse', async (req, reply) => {
     if (req.method === 'GET' || req.method === 'HEAD' || reply.statusCode < 400 || !req.session || reply.statusCode === 401 || reply.statusCode === 423) return
-    const m = /\/instances\/([^/]+)\/(backups\/[a-z/-]+|manage\/(?:protect|retention))$/.exec(req.url.split('?')[0])
+    const m = /\/instances\/([^/]+)\/(backups\/[a-z/-]+|backups\/jobs-run\/[^/]+\/stop-looking|manage\/(?:protect|retention))$/.exec(req.url.split('?')[0])
     if (!m) return
     await auditCredentialUse('pbs.backups', `pbs:${m[1].replace(/[^a-z0-9]/gi, '').slice(0, 20)}`, { ...auditBy(actorOf(req)), via: req.apiToken ? `api:${req.apiToken.name}` : 'session', action: m[2], result: `refused:http_${reply.statusCode}` }).catch(() => {})
   })
@@ -113,6 +113,9 @@ export const pbsBackupsRoutes: FastifyPluginAsync = async (fastify) => {
       if (!j || j.instanceId !== req.params.iid) return sendRefusal(reply, 404, 'no_job', 'No such job.')
       return { success: true, data: j }
     } catch (e) { return fail(reply, e) }
+  })
+  fastify.post<{ Params: { iid: string; jid: string } }>('/instances/:iid/backups/jobs-run/:jid/stop-looking', async (req, reply) => {
+    try { return { success: true, data: await svc().stopLooking(req.params.iid, actorOf(req), req.params.jid) } } catch (e) { return fail(reply, e) }
   })
   fastify.get<P>('/instances/:iid/backups/jobs-run', async (req, reply) => {
     try { const jobs = await svc().recent(req.params.iid); return { success: true, data: { jobs, lastTests: lastTests(jobs) } } } catch (e) { return fail(reply, e) }

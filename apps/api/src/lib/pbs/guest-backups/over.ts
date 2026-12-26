@@ -47,7 +47,7 @@ async function patient<T>(env: Env, c: JobCtx, s: OverState, read: () => Promise
   for (;;) {
     try { return await read() } catch (e) {
       const ms = nowOf(env) - start
-      if (answered(e) || ms >= DAY) throw e
+      if (answered(e) || c.stopped || ms >= DAY) throw e
       await quiet(ms)
       await sleepOf(env)(env.pollMs ?? 2000)
     }
@@ -118,11 +118,18 @@ const MINUTE = 60_000
 const LOOK_MS = 60 * MINUTE
 /** Without an answer nothing is sure, so nothing is promised and no command is given: a restore may still begin. */
 const unsure = (s: OverState) => `Do not start or change ${s.name}: a restore may still be running or begin, and it deletes the disks. Look at ${s.vmid} and at the tasks of ${s.node} in Proxmox.`
+/** The way out, for a person: once the guest runs, Proxmox itself refuses a restore over it. */
+const wayOut = (s: OverState) => `Look in Proxmox at the tasks of ${s.node} and at ${s.vmid}. While a restore runs, leave the guest alone. When no restore runs and ${s.vmid} has no lock, check that all its disks are there, then start it: Proxmox does not restore over a guest that runs. If it has a lock but no task runs, the restore was cut off, and disks may be gone.`
 
 /** Our restore, when Proxmox may have it but HyperProx never heard its name: new, asked for by HyperProx, and of this very backup. Never someone else's. */
 async function findRestore(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
+  c.rec.looking = true
+  await c.flush()
+  try { return await look(env, c, s) } catch (e) { if (c.stopped) return null; throw e } finally { delete c.rec.looking }
+}
+async function look(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
   const archive = s.source.volid.replace(/^[^:]*:(?:backup\/)?/, ''), start = nowOf(env)
-  for (let told = false; ;) {
+  for (let told = false; !c.stopped;) {
     for (const t of await patient(env, c, s, () => restoresOf(env, s.node, s.vmid))) {
       const upid = String(t.upid)
       if (s.seen.includes(upid) || userOf(upid) !== s.user) continue
@@ -138,6 +145,7 @@ async function findRestore(env: Env, c: JobCtx, s: OverState): Promise<string | 
     }
     await sleepOf(env)(ms < MINUTE ? env.pollMs ?? 2000 : 15_000)
   }
+  return null
 }
 
 /** Waits for the restore, also after a restart, and says how it ended. Changes nothing. */
@@ -147,15 +155,15 @@ async function conclude(env: Env, c: JobCtx, s: OverState, refused: unknown): Pr
   try {
     if (refused) throw new TaskFailed(`Proxmox did not start the restore: ${short(refused)}`)
     s.upid ??= await findRestore(env, c, s)
-    if (!s.upid) throw new Error('HyperProx got no answer to its request for the restore, and saw no such restore for an hour.')
+    if (!s.upid) throw new Error(`HyperProx got no answer to its request for the restore, and ${c.stopped ? 'had not seen it when it was told to stop looking' : 'saw no such restore for an hour'}.`)
     await c.flush()
     await waitTask(env, c, s.node, s.upid, { what: 'The restore', blindMs: DAY, onSilent: m => raise(env, s, m) })
     const now = await patient(env, c, s, () => env.pve.fetchStrict<Conf>(`/nodes/${seg(s.node)}/${s.type}/${s.vmid}/config`)).catch(() => ({}) as Conf)
-    const many = s.kept.length > 1, was = nameOf(now, s.vmid)
-    await c.done(OVER_STEPS[2], `${s.name} was restored from ${iso(s.source.time)} and is off. Look at it, then start it.${Object.keys(now).length && was !== s.name ? ` In that backup it was called ${was}, and it is again.` : ''}${s.kept.length ? ` That backup has no ${s.kept.join(', ')}, so Proxmox kept ${many ? 'those disks' : 'that disk'} but no longer uses ${many ? 'them' : 'it'}: attach ${many ? 'them' : 'it'} again in Proxmox (an unused disk).` : ''}`)
-    return { vmid: s.vmid, node: s.node, type: s.type, running: false, kept: `the state before the restore is in ${s.safety}. It is protected: delete it in Backups when you no longer need it` }
+    const was = nameOf(now, s.vmid)
+    await c.done(OVER_STEPS[2], `${s.name} was restored from ${iso(s.source.time)} and is off. Look at it, then start it.${Object.keys(now).length && was !== s.name ? ` In that backup it was called ${was}, and it is again.` : ''}${keptWords(s)}`)
+    return { vmid: s.vmid, node: s.node, type: s.type, running: false, kept: `the state before the restore is in ${s.safety}. When you no longer need it, unprotect and remove it in Backups` }
   } catch (e) { why = dot(short(e)); known = e instanceof TaskFailed }
-  const doubt = known ? await untouched(env, c, s).catch(e => `${s.name} may be damaged: Proxmox does not answer (${short(e)})`) : `HyperProx does not know how the restore ended, or whether it began. ${unsure(s)}`
+  const doubt = known ? await untouched(env, c, s).catch(e => `${s.name} may be damaged: Proxmox does not answer (${short(e)})`) : `HyperProx does not know how the restore ended, or whether it began. ${wayOut(s)}`
   if (doubt === null) {
     const state = await statusOf(env, s.node, s.type, s.vmid).then(r => r?.status, () => null)
     throw new Error(`${why} ${s.name} is as it was before${state === 'stopped' ? ', and still off' : state ? `, and ${state} now` : ''}. The backup made just now is kept: ${s.safety}.`)
@@ -163,6 +171,13 @@ async function conclude(env: Env, c: JobCtx, s: OverState, refused: unknown): Pr
   const m = `${why} ${dot(doubt)} HyperProx changed nothing more. ${both}`
   await env.alert?.(s.vmid, `${s.name} needs a look after a restore${known ? ' that failed' : ''}`, [m]).catch(() => undefined)
   throw new Error(m)
+}
+
+/** The disks that backup does not have. Proxmox lists each as an unused disk of the VM; its page can attach one as an ordinary disk only, not as an EFI or TPM disk. */
+function keptWords(s: OverState): string {
+  if (!s.kept.length) return ''
+  const many = s.kept.length > 1, special = s.kept.filter(k => /^(efidisk|tpmstate)/.test(k)), was = Object.fromEntries(JSON.parse(s.before) as Array<[string, string]>)
+  return ` That backup has no ${s.kept.join(', ')}, so Proxmox kept ${many ? 'those disks' : 'that disk'} but no longer uses ${many ? 'them' : 'it'}.${special.length < s.kept.length ? ` To use ${many ? 'an ordinary one' : 'it'} again, open the VM's Hardware page in Proxmox and edit the unused disk.` : ''}${special.length ? ` To use ${special.join(' and ')} again, run on ${s.node} as root: qm set ${s.vmid} ${special.map(k => `--${k} ${was[k]}`).join(' ')}` : ''}`
 }
 
 /** The way back, for a person who has looked: given only when it is known that no task works on the guest. */

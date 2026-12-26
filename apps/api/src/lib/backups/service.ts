@@ -14,11 +14,12 @@
 import { taskOk } from '../pve-task'
 import { hasRole } from '../roles'
 import { auditBy } from '../http/request-actor'
+import { HOME_ID } from '../clusters/registry'
 import { BackupRefusal, findPbsGuest, form, kindOf, loadCluster, NODE_OK, permissionRefusal, seg, type Loaded, type Pve } from '../pbs/guest-backups/context'
 import { addGuest, fixDeadIds, removeGuest } from '../pbs/guest-backups/jobs'
 import { validateOver, type OverParams } from '../pbs/guest-backups/over-checks'
 import { OVER_STEPS, overPaused, restoreOver } from '../pbs/guest-backups/over'
-import { startJob, type JobRec, type JobStore } from '../pbs/guest-backups/jobstore'
+import { startJob, stopLooking, type JobGuest, type JobRec, type JobStore } from '../pbs/guest-backups/jobstore'
 import { cleanFilePath, downloadPath, listFiles, restoreNew, validateNew, waitTask, type Env, type NewParams, type Source } from '../pbs/guest-backups/restore'
 import { coverageOf, deadIds, type CoverGuest } from '../pbs/guest-backups/plan'
 import type { Actor } from '../pbs/guest-backups/service'
@@ -81,9 +82,9 @@ export class BackupsArea {
     }
   }
 
-  private async track(actor: Actor, action: string, title: string, steps: string[], what: Record<string, unknown>, run: Parameters<typeof startJob>[2]): Promise<JobRec> {
+  private async track(actor: Actor, action: string, title: string, steps: string[], what: Record<string, unknown>, run: Parameters<typeof startJob>[2], guest?: JobGuest): Promise<JobRec> {
     await this.audit(actor, { action, ...what, result: 'started' })
-    return startJob(this.d.jobs, { instanceId: INSTANCE, action, title, by: actor.email, steps }, async c => {
+    return startJob(this.d.jobs, { instanceId: INSTANCE, action, title, by: actor.email, steps, guest }, async c => {
       try { const r = await run(c); await this.audit(actor, { action, ...what, result: 'done' }); return r }
       catch (e) { await this.audit(actor, { action, ...what, result: 'failed' }); throw permissionRefusal(e) ?? e }
     })
@@ -482,9 +483,14 @@ export class BackupsArea {
       const source = this.sourceOf(row)
       const safetyStorage = ctx.storages.find(s => s.storage === b.safetyStorage) ?? ctx.storages.find(s => s.serverVmid !== source.id) ?? ctx.storages[0]
       const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmId: String(b.confirmId ?? ''), storage: typeof b.targetStorage === 'string' && STORAGE_RE.test(b.targetStorage) ? b.targetStorage : undefined, safetyStorage: safetyStorage?.storage }
-      validateOver(ctx.mineFor, p)
-      return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { ...what, vmid: source.id }, c => restoreOver(this.env(), c, ctx.mineFor, p))
+      const { type } = validateOver(ctx.mineFor, p)
+      return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { ...what, vmid: source.id }, c => restoreOver(this.env(), c, ctx.mineFor, p), { cluster: HOME_ID, node: p.node, kind: type, vmid: p.vmid })
     } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(actor, { action: 'restore.over', ...what, result: `refused:${e.code}` }); throw e }
+  }
+
+  /** Ends the looking for a restore that got no answer. It stops nothing in Proxmox. */
+  async stopLooking(actor: Actor, id: string): Promise<{ ok: boolean; words: string }> {
+    return this.change(actor, 'restore.stop_looking', { run: id }, async () => stopLooking(await this.job(id)))
   }
 
   // ── single files (a Proxmox Backup Server snapshot only) ─────────────────

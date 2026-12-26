@@ -12,7 +12,7 @@ import { wizardStore } from '../../catalogue-store'
 import { isUnlocked } from '../../vault/state'
 import { pbsService } from '../index'
 import { BackupsService } from './service'
-import { MemoryJobStore, failOrphans, resumeOver, prismaJobStore, type JobStore } from './jobstore'
+import { backupJobStore, failOrphans, resumeOver, prismaJobStore, useJobStore } from './jobstore'
 import { cleanSchedule, due, EMPTY_SCHEDULE, nextToTest, testedMap, type TestSchedule } from './schedule'
 import type { Pve } from './context'
 import type { Env } from './restore'
@@ -31,16 +31,15 @@ export const overEnv = (cluster: string): Env => ({
 export const clusterClient = (clusterId: string) => runInCluster(clusterId, () => pveFromEnv())
 
 let svc: BackupsService | null = null
-let store: JobStore = new MemoryJobStore()
 
 export function backupsService(prisma?: unknown): BackupsService {
   if (svc) return svc
-  if (prisma) store = prismaJobStore(prisma)
+  if (prisma) useJobStore(prismaJobStore(prisma))
   svc = new BackupsService({
     clusters: () => listClusters().map(c => ({ id: c.id, name: c.name })),
     pve: clusterPve,
     overEnv,
-    jobs: store,
+    jobs: backupJobStore(),
     audit: auditCredentialUse,
     async server(iid) {
       const p = pbsService()
@@ -58,8 +57,6 @@ export function backupsService(prisma?: unknown): BackupsService {
   })
   return svc
 }
-/** The job store the backups services share (restores and the like are tracked here). */
-export const backupJobStore = (): JobStore => store
 
 // ── scheduled restore tests ─────────────────────────────────────────────────
 
@@ -84,12 +81,12 @@ export async function scheduleTick(now = new Date()): Promise<number> {
     try {
       const s = await readSchedule(m.id)
       if (!due(s, now)) continue
-      if ((await store.running()).some(j => j.instanceId === m.id)) continue
+      if ((await backupJobStore().running()).some(j => j.instanceId === m.id)) continue
       const view = await b.view(m.id)
       const cl = view.clusters.find(c => c.clusterId === s.clusterId)
       if (!cl) continue
       const reading = await pbsService().reading(m.id)
-      const jobs = await store.recent(m.id, 200)
+      const jobs = await backupJobStore().recent(m.id, 200)
       const g = nextToTest(reading.groups, cl.storages.map(x => ({ store: x.datastore, ns: x.ns })), testedMap(jobs))
       await wizardStore().put({ id: rowId(m.id), kind: 'setting', owner: 'system', data: { ...s, lastRunAt: now.toISOString() }, expiresAt: null })
       if (!g || !g.newest) continue
@@ -104,9 +101,9 @@ export async function scheduleTick(now = new Date()): Promise<number> {
 
 export function startBackupSchedule(prisma: unknown, log?: (m: string) => void): () => void {
   backupsService(prisma)
-  void failOrphans(store).then(n => { if (n) log?.(`[pbs] ${n} interrupted job(s) marked failed`) }).catch(() => undefined)
+  void failOrphans(backupJobStore()).then(n => { if (n) log?.(`[pbs] ${n} interrupted job(s) marked failed`) }).catch(() => undefined)
   // A restore over a guest that a restart cut off goes on as soon as Proxmox can be asked: its token is in the vault.
-  const resume = async () => { if (isUnlocked()) await resumeOver(store, (rec, c) => resumeOverJob(overEnv(rec.over!.cluster), c, rec)) }
+  const resume = async () => { if (isUnlocked()) await resumeOver(backupJobStore(), (rec, c) => resumeOverJob(overEnv(rec.over!.cluster), c, rec)) }
   const r = setInterval(() => { void resume().catch(e => log?.(`[pbs] a restore could not go on: ${e?.message ?? e}`)) }, 20_000)
   r.unref?.()
   const t = setInterval(() => { void scheduleTick().catch(e => log?.(`[pbs] schedule: ${e?.message ?? e}`)) }, 15 * 60_000)

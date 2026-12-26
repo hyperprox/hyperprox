@@ -132,7 +132,18 @@ test('VM: a disk that backup has no slot for is kept by Proxmox, unused, and the
   const f = vm({ scsi1: 'fast:vm-202-disk-1,backup=0,size=8G' }), r = await run(f, overVm)
   assert.ok(r.ok, r.m)
   assert.equal(f.guests.get(202)!.conf.unused0, 'fast:vm-202-disk-1'); assert.equal(f.volumes.get('fast:vm-202-disk-1'), 'scsi1 now')
-  assert.match(r.c.rec.log.join('\n'), /no scsi1, so Proxmox kept that disk.*attach it again/)
+  assert.match(r.c.rec.log.join('\n'), /no scsi1, so Proxmox kept that disk.*To use it again, open the VM's Hardware page in Proxmox and edit the unused disk/)
+})
+
+test('VM: an EFI or TPM disk that was kept cannot be attached on the page of Proxmox, so its command is given, with all its settings', async () => {
+  const f = vm({ efidisk0: 'fast:vm-202-disk-1,efitype=4m,size=4M', scsi1: 'fast:vm-202-disk-2,size=8G' }), r = await run(f, overVm), said = r.c.rec.log.join('\n')
+  assert.ok(r.ok, r.m); assert.match(said, /To use an ordinary one again, open.*To use efidisk0 again, run on n1 as root: qm set 202 --efidisk0 fast:vm-202-disk-1,efitype=4m,size=4M/)
+})
+
+test('a disk no backup has: the advice can be followed; an unused one must be attached first, as Proxmox never backs it up', async () => {
+  await refused(ct({ mp0: 'fast:vm-101-disk-1,mp=/d,backup=0,size=8G', unused0: 'fast:vm-101-disk-2' }), overCt, /For mp0: switch Backup on for it in Proxmox\. For unused0: Proxmox never backs up an unused disk, so attach it to the container with Backup on, or remove it/)
+  const f = ct({ mp0: 'fast:vm-101-disk-2,mp=/d,backup=1,size=8G' }), r = await run(f, overCt)
+  assert.ok(r.ok, r.m); assert.equal(f.backups[1].data.mp0, 'mp0 now', 'followed, the safety backup has it')
 })
 
 test('container: every disk goes, so one in no backup is refused; one the safety backup has is not', async () => {
@@ -172,7 +183,7 @@ test('the limit on protected backups: checked first, with the old safety backups
   const f = ct()
   for (let i = 0; i < 4; i++) { const r = await run(f, overCt); assert.ok(r.ok, r.m) }
   f.backups[0].protected = 1   // by a person: with the four safety backups that makes five
-  await refused(f, overCt, /allows 5 protected backups.*there are 5 already.*pbs-a:backup\/ct\/101\/\d+, .*Delete the ones you no longer need on the Backups page/)
+  await refused(f, overCt, /allows 5 protected backups.*there are 5 already.*pbs-a:backup\/ct\/101\/\d+, .*Each has the guest as it was at the time in its name.*On the Backups page, unprotect and remove those you no longer need/)
   assert.ok(!(await run(f, overCt)).m.includes(f.backups[0].volid), 'the backup of the person is not offered for deleting')
   f.backups[0].protected = 0; assert.ok((await run(f, overCt)).ok, 'the fifth is allowed')
   f.allocate = true; assert.ok((await run(f, overCt)).ok, 'Datastore.Allocate: no limit')
@@ -336,7 +347,7 @@ test('the answer is lost and no restore is seen: unknown, for an hour, and never
     f.late = 400 * 60 * MIN; const from = f.ms
     if (lock) f.after = c => { if (/\/tasks\?/.test(c) && restores(f)) f.guests.get(p.vmid)!.conf.lock = 'create' }
     const r = await run(f, p)
-    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Do not start or change (web|db).*deletes the disks/)
+    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Look in Proxmox at the tasks of n1.*When no restore runs and (101|202) has no lock, check that all its disks are there, then start it: Proxmox does not restore over a guest that runs/)
     assert.doesNotMatch(r.m, /as it was|never started|unlock|pct |qm |qmrestore/); assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(f.ms - from >= 60 * MIN)
     assert.doesNotMatch(alerts.join(), /failed|unlock/)
   }
@@ -372,7 +383,7 @@ test('a node that never comes back: after a day it is given up, and no word that
   const f = ct()
   f.after = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) f.down.add('n1') }
   const r = await run(f, overCt)
-  assert.match(r.m, /does not know how the restore ended.*Do not start or change web/); assert.doesNotMatch(r.m, /as it was|unlock|pct /); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
+  assert.match(r.m, /does not know how the restore ended.*When no restore runs and 101 has no lock/); assert.doesNotMatch(r.m, /as it was|unlock|pct /); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
 })
 
 // ── HyperProx killed at every step ───────────────────────────────────────────

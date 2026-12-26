@@ -14,7 +14,7 @@ import type { PbsReading } from '../parse'
 import { coverageOf, deadIds, jobEnabled, listsByNumber, orphanGroups, type CoverGuest, type Orphan } from './plan'
 import { BackupRefusal, permissionRefusal, loadCluster, kindOf, type Loaded, type Pve, type PbsIdentity } from './context'
 import { addGuest, createJob, fixDeadIds, previewAdd, previewCreate, removeGuest } from './jobs'
-import { startJob, type JobRec, type JobStore } from './jobstore'
+import { startJob, stopLooking, type JobGuest, type JobRec, type JobStore } from './jobstore'
 import { restoreNew, listFiles, type Env, type NewParams, type Source, volidOf } from './restore'
 import { validateOver, type OverParams } from './over-checks'
 import { OVER_STEPS, overPaused, restoreOver } from './over'
@@ -218,9 +218,9 @@ export class BackupsService {
     return { storage: o.storage, type, id, time }
   }
 
-  private async track(iid: string, actor: Actor, action: string, title: string, steps: string[], what: Record<string, unknown>, run: Parameters<typeof startJob>[2]): Promise<JobRec> {
+  private async track(iid: string, actor: Actor, action: string, title: string, steps: string[], what: Record<string, unknown>, run: Parameters<typeof startJob>[2], guest?: JobGuest): Promise<JobRec> {
     await this.audit(iid, actor, { action, ...what, result: 'started' })
-    return startJob(this.d.jobs, { instanceId: iid, action, title, by: actor.email, steps }, async c => {
+    return startJob(this.d.jobs, { instanceId: iid, action, title, by: actor.email, steps, guest }, async c => {
       try { const r = await run(c); await this.audit(iid, actor, { action, ...what, result: 'done' }); return r }
       catch (e) { await this.audit(iid, actor, { action, ...what, result: 'failed' }); throw permissionRefusal(e) ?? e }
     })
@@ -250,9 +250,14 @@ export class BackupsService {
       if (paused) throw paused
       const { l, pve } = await this.load(iid, clusterId)
       const source = this.source(l, b), p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? '') }
-      validateOver(l, p)
-      return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}` }, c => restoreOver({ ...this.d.overEnv?.(clusterId), ...this.d.env, pve }, c, l, p))
+      const { type } = validateOver(l, p)
+      return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}` }, c => restoreOver({ ...this.d.overEnv?.(clusterId), ...this.d.env, pve }, c, l, p), { cluster: clusterId, node: p.node, kind: type, vmid: p.vmid })
     } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: Number(b.id) || null, result: `refused:${e.code}` }); throw e }
+  }
+
+  /** Ends the looking for a restore that got no answer. It stops nothing in Proxmox. */
+  async stopLooking(iid: string, actor: Actor, id: string): Promise<{ ok: boolean; words: string }> {
+    return this.change(iid, actor, 'restore.stop_looking', { run: id }, async () => { const j = await this.d.jobs.get(id); return stopLooking(j?.instanceId === iid ? j : null) })
   }
 
   async files(iid: string, clusterId: string, o: { storage?: unknown; type?: unknown; id?: unknown; time?: unknown; node?: unknown; path?: unknown }) {

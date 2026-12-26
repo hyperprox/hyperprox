@@ -130,6 +130,7 @@ export function classifyFailure(err: unknown, friendly?: string): Classified {
   }
   // Cloudflare's own refusals are made into one plain sentence by the client (lib/cloudflare-client.ts cfErrorMessage).
   if (name === 'CloudflareError' && Number(e.statusCode) >= 400 && Number(e.statusCode) < 500) return fail(Number(e.statusCode), 'refused', String(e.message), true)
+  if (name === 'GuestBusy') return fail(409, 'busy', String(e.message), true)
   // A plug-in with nothing to talk to yet, or a credential it still needs: a state to show, in its own words.
   if (name === 'PluginNotConfigured') return fail(409, 'not_configured', String(e.message), true)
   if (name === 'PluginSettingsError') return fail(400, 'credential_required', String(e.message), true)

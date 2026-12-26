@@ -9,6 +9,8 @@
 
 import crypto from 'node:crypto'
 import { endLongJob, registerLongJob } from '../../long-jobs'
+import { BackupRefusal } from './context'
+import { GuestBusy } from '../../guest-lock'
 import type { OverState } from './over'
 
 export type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
@@ -19,7 +21,12 @@ export interface JobRec {
   result?: Record<string, unknown>; error?: string
   /** A restore over a guest that Proxmox was asked for: a restart goes on waiting for it (over.ts). */
   over?: OverState
+  /** The guest a restore over it is about, for the whole job: nothing else may touch it, and no node restarts. */
+  guest?: JobGuest
+  /** It got no answer to its request and looks for the restore: a person may end that (stopLooking). */
+  looking?: boolean
 }
+export interface JobGuest { cluster: string; node: string; kind: 'lxc' | 'qemu'; vmid: number }
 
 export interface JobStore {
   save(j: JobRec): Promise<void>
@@ -50,11 +57,29 @@ export function prismaJobStore(db: any): JobStore {
   }
 }
 
+let shared: JobStore = new MemoryJobStore()
+/** The job store the backups services share (restores and the like are tracked here). */
+export const backupJobStore = (): JobStore => shared
+export const useJobStore = (s: JobStore): void => { shared = s }
+
+/** The restores over a guest that have not ended, from the database: they count after a restart of HyperProx too, while it is still locked. */
+export const restoresNow = async (cluster: string): Promise<Array<JobRec & { guest: JobGuest }>> =>
+  (await shared.running()).filter((j): j is JobRec & { guest: JobGuest } => j.guest?.cluster === cluster)
+
+const GUEST_PATH = /^\/nodes\/[^/]+\/(?:lxc|qemu)\/(\d+)(?:[/?]|$)|^\/cluster\/ha\/resources\/(?:ct|vm)(?::|%3A)(\d+)(?:\?|$)/i
+/** Before HyperProx changes something in Proxmox: a guest that is being restored over is not started or changed, whoever asks. */
+export async function refuseDuringRestore(cluster: string, path: string, body?: string): Promise<void> {
+  const m = GUEST_PATH.exec(path) ?? (path === '/cluster/ha/resources' ? /(?:^|&)sid=(?:ct|vm)(?::|%3A)(\d+)(?:&|$)/i.exec(body ?? '') : null)
+  if (m && (await restoresNow(cluster)).some(j => j.guest.vmid === Number(m[1] ?? m[2]))) throw new GuestBusy('a restore')
+}
+
 export const MAX_LOG = 600
 
 export class JobCtx {
   constructor(readonly rec: JobRec, private store: JobStore) {}
   private last = 0
+  /** A person ended the looking for a restore. */
+  stopped = false
   async flush(force = true): Promise<void> {
     const now = Date.now()
     if (!force && now - this.last < 1500) return
@@ -82,20 +107,28 @@ export class JobCtx {
 }
 
 /** Start a job: it runs in this process, tracked in the store and marked busy until it ends. Resolves with the new record at once. */
-export async function startJob(store: JobStore, o: { instanceId: string; action: string; title: string; by: string; steps: string[] }, run: (c: JobCtx) => Promise<Record<string, unknown>>): Promise<JobRec> {
-  const rec: JobRec = { id: crypto.randomBytes(8).toString('hex'), instanceId: o.instanceId, action: o.action, title: o.title, state: 'running', startedAt: new Date().toISOString(), endedAt: null, by: o.by, steps: o.steps.map(name => ({ name, state: 'pending' })), log: [] }
+export async function startJob(store: JobStore, o: { instanceId: string; action: string; title: string; by: string; steps: string[]; guest?: JobGuest }, run: (c: JobCtx) => Promise<Record<string, unknown>>): Promise<JobRec> {
+  const rec: JobRec = { id: crypto.randomBytes(8).toString('hex'), instanceId: o.instanceId, action: o.action, title: o.title, state: 'running', startedAt: new Date().toISOString(), endedAt: null, by: o.by, steps: o.steps.map(name => ({ name, state: 'pending' })), log: [], ...(o.guest ? { guest: o.guest } : {}) }
   await runTracked(store, rec, run)
   return rec
 }
 
 /** Jobs this process is running now. */
-const live = new Set<string>()
+const live = new Map<string, JobCtx>()
+
+/** Ends the looking for a restore that got no answer. It stops nothing in Proxmox. */
+export function stopLooking(j: JobRec | null): { ok: true; words: string } {
+  const c = j && live.get(j.id)
+  if (!c?.rec.looking) throw new BackupRefusal('not_looking', 'HyperProx is not looking for a restore here (any more).', 409)
+  c.stopped = true
+  return { ok: true, words: 'HyperProx stops looking within a few seconds. The restore may still begin in Proxmox.' }
+}
 
 async function runTracked(store: JobStore, rec: JobRec, run: (c: JobCtx) => Promise<Record<string, unknown>>): Promise<void> {
   const c = new JobCtx(rec, store)
-  live.add(rec.id)
+  live.set(rec.id, c)
   let marked = false
-  try { registerLongJob({ id: `pbs-${rec.id}`, owner: 'pbs', label: `Backup server: ${rec.title}`, detached: false }); marked = true } catch { /* a read-only run dir must not stop a restore from being tracked */ }
+  try { registerLongJob({ id: `pbs-${rec.id}`, owner: 'pbs', label: `Backup server: ${rec.title}`, detached: false, guest: rec.guest }); marked = true } catch { /* a read-only run dir must not stop a restore from being tracked */ }
   await c.flush()
   void (async () => {
     try { rec.result = await run(c); rec.state = 'done' }
@@ -111,7 +144,7 @@ async function runTracked(store: JobStore, rec: JobRec, run: (c: JobCtx) => Prom
 export async function failOrphans(store: JobStore): Promise<number> {
   const rows = (await store.running()).filter(j => !j.over && !live.has(j.id))
   for (const j of rows) {
-    j.state = 'failed'; j.endedAt = new Date().toISOString(); j.error = `HyperProx restarted while this was running. ${j.action === 'restore.over' ? 'Nothing was restored and the guest was not changed. A protected backup with the note "Before a restore by HyperProx" may have been made: delete it in Backups when you do not need it.' : 'Check the task on Proxmox for how far it got.'}`
+    j.state = 'failed'; j.endedAt = new Date().toISOString(); j.error = `HyperProx restarted while this was running. ${j.action === 'restore.over' ? 'Nothing was restored and the guest was not changed. A protected backup with the note "Before a restore by HyperProx" may have been made: when you do not need it, unprotect and remove it in Backups.' : 'Check the task on Proxmox for how far it got.'}`
     for (const s of j.steps) if (s.state === 'running') s.state = 'failed'
     await store.save(j)
   }

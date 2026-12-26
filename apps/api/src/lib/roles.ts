@@ -286,14 +286,14 @@ const PBS_MANAGE_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/manage(\/(
 // restore, a schedule and a download are admin and confirmed in the page (which keeps API tokens out). The previews, the
 // coverage, the options and the job list are reads of the cluster (operator); listing a backup's files and a job's
 // output are admin reads, as they name paths and carry restore output.
-const PBS_BACKUPS_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/backups\/(jobs\/(add|remove|create|fix-dead)|restore\/(new|over)|test|test\/schedule|files\/download)$/
+const PBS_BACKUPS_RECONFIRM = /^\/api\/plugins\/pbs\/instances\/[^/]+\/backups\/(jobs\/(add|remove|create|fix-dead)|restore\/(new|over)|jobs-run\/[^/]+\/stop-looking|test|test\/schedule|files\/download)$/
 const PBS_BACKUPS_ADMIN_READ = /^\/api\/plugins\/pbs\/(instances\/[^/]+\/backups\/(files|jobs-run(\/[^/]+)?|test\/schedule)|backups\/download\/[0-9a-f]+)$/
 // Backups and restores for the whole cluster (routes/backups.ts, lib/backups): the overview, a storage's backups and
 // the restore options name guests (operator); a backup's files and the tracked runs are admin. Every change is admin and
 // re-confirmed; only the job preview (it reads) is not.
 const BACKUPS_ADMIN_READ = /^\/api\/backups\/(files|runs(\/[^/]+)?|download\/[0-9a-f]+)$/
 const BACKUPS_OPERATOR_READ = /^\/api\/backups\/(overview|restore\/options|storages\/[^/]+\/contents)$/
-const BACKUPS_RECONFIRM = /^\/api\/backups\/(jobs(\/(?!preview$)[^/]+(\/(enable|disable|run))?)?|backup-now|contents\/(notes|protect|delete)|restore\/(new|over)|files\/download)$/
+const BACKUPS_RECONFIRM = /^\/api\/backups\/(jobs(\/(?!preview$)[^/]+(\/(enable|disable|run))?)?|backup-now|contents\/(notes|protect|delete)|restore\/(new|over)|runs\/[^/]+\/stop-looking|files\/download)$/
 // The firewall (routes/firewall.ts, lib/firewall): reading rules and what they say about guests is operator; what is waiting to be
 // kept or undone is operator too (it names who changed what). Checking a change is admin and not confirmed (it writes nothing); applying,
 // keeping and undoing are admin and re-confirmed.

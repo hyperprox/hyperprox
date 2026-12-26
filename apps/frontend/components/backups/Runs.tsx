@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiJson } from '@/lib/api'
 import { BusyNote, GhostButton, Modal, Notice, PrimaryButton } from '@/components/vault/ui'
 import type { Run, StorageView } from '@/lib/backups-view'
+import { StopLooking } from './StopLooking'
 import { API, ErrorLine, Field, SEL, Warnings, useBusy, write } from './ui'
 
 export function RunView({ run, onEnd }: { run: Run; onEnd?: (r: Run) => void }) {
@@ -29,6 +30,7 @@ export function RunView({ run, onEnd }: { run: Run; onEnd?: (r: Run) => void }) 
       <b style={{ color: tone }}>{r.title}: {r.state === 'running' ? 'running…' : r.state === 'done' ? 'finished' : 'failed'}</b>
       <ol className="text-sm">{r.steps.map(s => <li key={s.name} style={{ color: s.state === 'failed' ? 'var(--crit-soft)' : s.state === 'done' ? 'var(--good)' : s.state === 'running' ? 'var(--text-bright)' : 'var(--text-dimmer)' }}>{s.state === 'done' ? '✓' : s.state === 'failed' ? '✕' : s.state === 'running' ? '…' : '·'} {s.name}{s.detail ? ` · ${s.detail}` : ''}</li>)}</ol>
       {r.error && <Notice kind="error">{r.error}</Notice>}
+      {r.state === 'running' && r.looking && <StopLooking path={`${API}/runs/${r.id}/stop-looking`} />}
       {r.state === 'running' && <BusyNote>This keeps running on the cluster if you close the page.</BusyNote>}
     </div>
   )

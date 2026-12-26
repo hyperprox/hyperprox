@@ -25,7 +25,7 @@ export interface BackupRow {
   volid: string; storage: string; vmid: number | null; type: 'vm' | 'ct' | 'other'; time: number; size: number | null; format: string; notes: string
   protected: boolean; encrypted: boolean; verify: 'ok' | 'failed' | 'none' | null; guest: { name: string | null; exists: boolean } | null
 }
-export interface Run { id: string; title: string; state: 'running' | 'done' | 'failed'; steps: Array<{ name: string; state: string; detail?: string }>; log: string[]; error?: string; startedAt: string; action: string }
+export interface Run { id: string; title: string; state: 'running' | 'done' | 'failed'; steps: Array<{ name: string; state: string; detail?: string }>; log: string[]; error?: string; startedAt: string; action: string; looking?: boolean }
 
 // ── words ───────────────────────────────────────────────────────────────────
 
