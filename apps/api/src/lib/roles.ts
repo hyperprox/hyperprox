@@ -203,7 +203,7 @@ const CATALOGUE_RECONFIRM = /^\/api\/catalogue\/wizard\/(apply|jobs\/[^/]+\/(cle
 // secret value of a config needs the master password.
 const GUEST_CONFIG_APPLY = /^\/api\/infra\/guest-config\/apply$/
 // Growing a guest's disk (routes/guest-disk.ts): admin (the default), confirmed on the page, never an API token, no master password.
-const GUEST_DISK_RESIZE = /^\/api\/infra\/guest-disk(\/[^/]+\/(lxc|qemu)\/\d+\/(resize|shrink)|\/jobs\/[0-9a-f-]+\/(undo|accept|keep|restore-original|start))$/
+const GUEST_DISK_RESIZE = /^\/api\/infra\/guest-disk\/[^/]+\/(lxc|qemu)\/\d+\/resize$/
 // Giving a container a DNS server it can use (routes/guest-dns.ts): admin, confirmed on the page, never an API token.
 const GUEST_DNS_FIX = /^\/api\/infra\/guest-dns\/[^/]+\/\d+$/
 const GUEST_CONFIG_REVEAL = /^\/api\/infra\/guest-config\/guests\/[^/]+\/[^/]+\/[^/]+\/reveal$/

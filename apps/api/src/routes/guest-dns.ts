@@ -12,7 +12,7 @@ import { sendFailure, sendRefusal } from '../lib/failure'
 import { hasRole } from '../lib/roles'
 import { auditBy } from '../lib/http/request-actor'
 import { currentClusterId } from '../lib/clusters/context'
-import { withGuestLock } from '../lib/guest-shrink'
+import { GuestBusy, withGuestLock } from '../lib/guest-lock'
 import { GuestDnsRefusal, checkGuestDns, fixGuestDns, type DnsReport, type GuestDnsDeps } from '../lib/guest-dns-check'
 import { liveNodeShell, livePveAdapter, prismaAudit } from '../lib/guest-config/pve-adapter'
 
@@ -42,11 +42,12 @@ export function buildGuestDnsRoutes(deps: () => GuestDnsDeps, now: () => number 
       if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(node) || !/^\d{3,9}$/.test(vmid)) return sendRefusal(reply, 400, 'bad_request', 'That is not a container.')
       const g = { node, type: 'lxc' as const, vmid: Number(vmid) }
       try {
-        const data = await withGuestLock(g, () => fixGuestDns(deps(), g, req.body?.nameserver, auditBy(req.session!.email)))
+        const data = await withGuestLock(g.vmid, 'a DNS change', () => fixGuestDns(deps(), g, req.body?.nameserver, auditBy(req.session!.email)))
         kept.delete(currentClusterId())
         return { success: true, data }
       } catch (e) {
         if (e instanceof GuestDnsRefusal) return sendRefusal(reply, STATUS[e.code], e.code, e.message)
+        if (e instanceof GuestBusy) return sendRefusal(reply, 409, 'busy', e.message)
         return sendFailure(reply.request, reply, e, 'The DNS server could not be changed. The details are in the log.', { status: 502 })
       }
     })

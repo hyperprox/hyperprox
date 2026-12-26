@@ -176,17 +176,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
       {ask && <AskModal ask={ask} onClose={() => setAsk(null)} />}
       {resize && <DiskWizard row={row} onClose={() => setResize(false)} onDone={() => { void loadDisks(); onRefresh() }} />}
       {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
-      {canAdmin && disks?.unresolved?.map(j => (
-        <Notice key={j.id} kind={j.down ? 'error' : 'warn'}>
-          <div className="space-y-2">
-            <div>{j.down ? 'This container may be stopped after a failed disk shrink. ' : ''}{j.message}</div>
-            <div className="flex gap-2 flex-wrap">
-              {j.hasBackup && <PrimaryButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Restore original', `/api/infra/guest-disk/jobs/${j.id}/restore-original`, 'POST', undefined, () => void loadDisks())}>Restore original</PrimaryButton>}
-              <GhostButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Start', `/api/infra/guest-disk/jobs/${j.id}/start`, 'POST', undefined, () => void loadDisks())}>Start it</GhostButton>
-              {j.hasBackup && !j.down && <GhostButton style={{ height: 32 }} disabled={busy} onClick={() => void call('Remove the backup', `/api/infra/guest-disk/jobs/${j.id}/accept`, 'POST', undefined, () => void loadDisks())}>Remove the backup</GhostButton>}
-            </div>
-          </div>
-        </Notice>))}
+      {canAdmin && disks?.leftovers?.map(t => <Notice key={t} kind="warn">{t}</Notice>)}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
           ['CPU', `${cpuPct}% of ${row.maxcpu} core${row.maxcpu === 1 ? '' : 's'}`, cpuPct],
@@ -249,12 +239,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
               <option value="">Target node…</option>
               {nodes.filter(n => n.node !== row.node && n.status === 'online').map(n => <option key={n.node} value={n.node}>{n.node}</option>)}
             </select>
-            <GhostButton style={{ height: 42 }} disabled={!target || busy} onClick={() => {
-              const go = () => call('Migration', `/api/infra/vms/${row.node}/${row.vmid}/${row.type}/migrate`, 'POST', { target })
-              // A running container is stopped, moved and started again: say so before it happens.
-              if (running && row.type === 'lxc') setAsk({ title: `Migrate ${row.name} to ${target}?`, text: `${row.name} is running. A container migrates with a restart: it stops here and starts again on ${target}, so whatever it serves is down for that time.`, go: () => void go(), label: 'Migrate' })
-              else void go()
-            }}>Migrate to {target || '…'}</GhostButton>
+            <GhostButton style={{ height: 42 }} disabled={!target || busy} onClick={() => void call('Migration', `/api/infra/vms/${row.node}/${row.vmid}/${row.type}/migrate`, 'POST', { target })}>Migrate to {target || '…'}</GhostButton>
           </div>
           <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>{row.type === 'qemu' ? 'Live migration: the VM keeps running.' : (running ? 'This container is running: it will be restarted on the target node. A plain bind mount blocks migration.' : 'A container migrates with a restart. A plain bind mount blocks it.')}</p>
         </Section>

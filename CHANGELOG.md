@@ -23,10 +23,9 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
-- **Shrinking a container's disk no longer loses what was written while it was backed up.** The container is now stopped first, then backed up, made smaller and started again. Undo works the same way. It is offline the whole time, backup included: a few minutes for a small disk, an hour or more for a big one. If the backup fails, the container is started again.
-  - Technical: `guest-shrink.ts` runs check, stop, backup (`mode=stop`), restore, start; it verifies the container is still stopped before the restore, waits while the vault is locked, and marks itself busy so a deploy waits. A restart before the restore only starts the container.
-- **A disk shrink is refused when Proxmox would lose something.** That is a container with extra disks, with hand-written LXC settings, or the one HyperProx itself runs in. The page says which.
-  - Technical: with an explicit `rootfs`, Proxmox does not recreate `mpN` volumes; raw `lxc.*` lines are dropped for anyone but root@pam.
+- **Making a disk smaller is taken out.** Proxmox can only do it by deleting the container and restoring a backup, and HyperProx cannot prove first that the backup has everything: files a node or a container leaves out of backups would be lost. Making a disk bigger stays. To get a smaller disk, restore a backup as a new guest, check it, and remove the old one yourself.
+  - If an earlier version kept a backup from this, HyperProx now leaves it alone and shows its name on the container's page. It no longer removes one after 7 days.
+  - Technical: `guest-shrink.ts` and its routes are gone; `shrink-leftovers.ts` only reads the old job file. `guest-lock.ts` allows one change per guest at a time.
 - **Stopping, shutting down or restarting a guest now asks first.** One click used to do it at once. A plain message says what will happen; there is no password. For the guest HyperProx itself runs in, it says HyperProx goes offline and can only be started again from Proxmox. Starting a guest is still one click.
   - Technical: `confirmPower` in the infra, proxmox and clusters power routes and `PUT /api/infra/ha/:sid`; API tokens are not asked. `confirm.alwaysShow` shows the shared dialog even after a page's own.
 - **A terminal or file-copy key to another server no longer fails by chance.** About 1 in 256 of these keys was one byte short and never signed in. A new file-copy key is now tried before HyperProx says it works, and taken out again if it does not.
@@ -34,8 +33,12 @@ know or do before they install. Newest entry at the top.
 - **A Proxmox task that ends with warnings counts as done, everywhere.** It could be shown as failed: a restore, a move, a restore test, or the last backup of a guest. A moment without an answer from Proxmox no longer fails a task that is still running.
   - Technical: `lib/pve-task.ts` is the one task waiter and the one reading of a task's exit status.
 - **"Restore over this guest" no longer offers a snapshot as the way back.** The restore deletes the guest's snapshots, so only a new backup really keeps the current state. The page now says so.
-- **Restoring over a container is refused when it would delete a disk that no backup holds.** The page names the disk. Restore the backup as a new guest instead. A VM's disks that are left out of backups are kept, and the page tells you to attach them again.
-  - Technical: a non-bind `mpN` without `backup=1`, and `unusedN`, on containers: checked at the request and again before the guest is stopped (`disks_not_in_backups`). `safety: "snapshot"` answers 409 `snapshot_not_kept`.
+- **Restoring over a guest never deletes a disk that no backup has.** The page names the disk and refuses. For a VM this is also a disk that is left out of backups today, when the older backup has a disk in the same place: Proxmox deletes it.
+- **Restoring over a guest is checked before the guest is stopped.** A lock, Protection, waiting changes, a running backup, too little room, folders of the node in the backup, or HyperProx's own guest: you are told while it still runs, with what to do.
+- **A restore that fails leaves the guest running when it can.** If nothing was deleted, it is started again and HA is put back as it was. If something was, HyperProx stops there, tells you which backups are kept, and gives the command. It goes on after a restart of HyperProx, and waits as long as Proxmox says the restore runs.
+- **The new backup made before a restore is protected.** No clean-up rule removes it, or the backup you restore. Its name is in the result; delete it in Backups when you no longer need it. It now has `/tmp` and `/var/tmp` too.
+  - Technical: `pbs/guest-backups/over-checks.ts` and `over.ts`. The backup's own config comes from `vzdump/extractconfig`; the safety backup is `mode=stop, remove=0, protected=1, stdexcludes=0`; progress is in `JobRec.over`.
+- **Moving a running container asks first**, also in the API: Proxmox stops it, moves it and starts it again. API tokens are not asked.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
