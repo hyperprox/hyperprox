@@ -12,13 +12,14 @@ const job = (o: object) => ({ id: 'x', guest: { node: 'n1', type: 'lxc', vmid: 1
 test('kept backups and a shrink that was cut off are told; one that was closed is not; the file is never changed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hpx-left-')), file = join(dir, 'guest-shrink-jobs.json')
   assert.deepEqual(shrinkLeftovers(dir), [], 'no file: this HyperProx never made a disk smaller')
-  const text = JSON.stringify([job({}), job({ state: 'accepted' }), job({ state: 'running', backup: null }), job({ state: 'failed', safety: [{ storage: 's', volid: 's:backup/ct/101/b' }] }), job({ state: 'undone', backup: null })])
+  const text = JSON.stringify([job({}), job({ state: 'accepted' }), job({ state: 'running', backup: null }), job({ state: 'failed', safety: [{ storage: 's', volid: 's:backup/ct/101/b' }] }), job({ state: 'undone', backup: null }), job({ state: 'failed', down: true, safety: undefined, safetyBackup: { storage: 's', volid: 's:backup/ct/101/c' } }), job({ state: 'failed', down: true, resolved: true })])
   writeFileSync(file, text)
   const l = shrinkLeftovers(dir)
-  assert.equal(l.length, 3)
+  assert.equal(l.length, 5)
   assert.match(l[0].words, /made this container’s disk smaller.*This backup is kept.*s:backup\/ct\/101\/a/)
-  assert.ok(l[1].interrupted); assert.match(l[1].words, /Check that the container is there/)
+  assert.ok(l[1].interrupted); assert.match(l[1].words, /was restarted.*does nothing more to it.*Check in Proxmox/)
   assert.match(l[2].words, /did not work.*101\/a, s:backup\/ct\/101\/b/)
+  assert.ok(l[3].interrupted); assert.match(l[3].words, /could not start container 101 again.*101\/a, s:backup\/ct\/101\/c/); assert.equal(l[4].interrupted, false)
   assert.equal(readFileSync(file, 'utf8'), text)
 })
 

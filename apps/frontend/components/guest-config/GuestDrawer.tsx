@@ -24,6 +24,7 @@ import { MiniBar, StatusDot, TypeBadge, VpnBadge, GpuBadge } from './GuestList'
 import { gpath, type GuestRow, type GuestView } from './types'
 import { HaPanel } from '@/components/ha'
 import { DiskWizard, type DiskView } from './DiskWizard'
+import { OldShrinkNotices } from './OldShrinkNotices'
 import { CreateWizard } from '@/components/templates/CreateWizard'
 
 export function GuestDrawer({ row, nodes, canOperate, canAdmin, onClose, onRefresh, onDelete, remote = false }: {
@@ -176,7 +177,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
       {ask && <AskModal ask={ask} onClose={() => setAsk(null)} />}
       {resize && <DiskWizard row={row} onClose={() => setResize(false)} onDone={() => { void loadDisks(); onRefresh() }} />}
       {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
-      {canAdmin && disks?.leftovers?.map(t => <Notice key={t} kind="warn">{t}</Notice>)}
+      {canAdmin && !!disks?.leftovers?.length && <OldShrinkNotices texts={disks.leftovers} />}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
           ['CPU', `${cpuPct}% of ${row.maxcpu} core${row.maxcpu === 1 ? '' : 's'}`, cpuPct],
