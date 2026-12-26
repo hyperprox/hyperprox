@@ -766,7 +766,7 @@ docker_key() {
 # Why Docker could not start its test container: the known reasons, each with what to do.
 docker_refused() {   # docker_refused FILE: what it said
   if grep -q 'ip_unprivileged_port_start.*permission denied' "${1:-/dev/null}" 2>/dev/null; then
-    echo "Docker is installed, but this Proxmox is too old for it to start anything in a container. On the Proxmox node (not in here): look at Updates → Repositories first (without a subscription it needs the no-subscription repository), then run: apt-get update && apt-get install lxc-pve   It needs lxc-pve 6.0.0-2 or newer on Proxmox 8, 6.0.5-2 on Proxmox 9. Then restart this container and run this again."
+    echo "Docker is installed, but this Proxmox is too old for it to start anything in a container. On the Proxmox node (not in here): under Updates → Repositories, without a subscription, Disable each line from enterprise.proxmox.com and Add → No-Subscription. Then in the node's Shell: apt-get update && apt-get install lxc-pve   It needs lxc-pve 6.0.0-2 or newer on Proxmox 8, 6.0.5-2 on Proxmox 9. Then restart this container and run this again."
   elif [[ "${VIRT_TYPE:-}" == lxc ]]; then echo "Docker is installed but could not start its test container; its own words are above. In Proxmox open this container, then Options > Features: nesting and keyctl must be on. Then restart the container and run this again."
   else echo "Docker is installed but could not start its test container; its own words are above. Look at: systemctl status docker"; fi
 }

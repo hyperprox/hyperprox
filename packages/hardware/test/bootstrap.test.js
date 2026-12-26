@@ -1098,7 +1098,7 @@ test('Proxmox too old for Debian 13.1 and later, or for Docker in a container: s
       const out = plain(r.stdout + r.stderr)
       assert.equal(r.status, ok ? 0 : 1, `${v} ${l}: ${out}`)
       if (ok) continue
-      assert.match(out, /Repositories page[^]*no-subscription[^]*apt-get update && apt-get install lxc-pve pve-container/)
+      assert.match(out, /Repositories[^]*Disable each line from enterprise[^]*No-Subscription[^]*apt-get update && apt-get install lxc-pve pve-container/)
       assert.ok(out.includes(l ?? v), out)
       assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)
     } finally { c.cleanup() }

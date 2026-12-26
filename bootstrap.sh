@@ -1840,8 +1840,10 @@ main() {
   fi
   # Until lxc-pve 6.0.5-2 (Proxmox 9) and 6.0.0-2 (Proxmox 8), of November 2025, no current Docker can start anything in a
   # container ("open sysctl net.ipv4.ip_unprivileged_port_start ... permission denied"). Said now, not after five minutes.
-  _update_first="First look at the node's Updates → Repositories page in Proxmox: without a subscription it needs the no-subscription repository there (Add → No-Subscription), or it gets no updates. Then run these, and this installer again:
-      apt-get update && apt-get install lxc-pve pve-container"
+  # Without a subscription the enterprise repositories make apt-get update fail, so they have to be switched off.
+  _update_first="1. In Proxmox open this node, then Updates → Repositories. Without a subscription: Disable each line from enterprise.proxmox.com (a new Proxmox has two), then Add → No-Subscription.
+    2. In the node's Shell: apt-get update && apt-get install lxc-pve pve-container
+    3. Run this installer again."
   _lx="$(dpkg-query -W -f '${Version}' lxc-pve 2>/dev/null || true)"
   case "$_lx" in [1-5].*|6.0.0-*) _lx_need=6.0.0-2;; *) _lx_need=6.0.5-2;; esac
   [ -z "$_lx" ] || [ "$(printf '%s\n' "$_lx" "$_lx_need" | newest)" = "$_lx" ] \
