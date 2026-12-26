@@ -8,9 +8,12 @@ import { handoffNodeOf, readHandoff } from '../handoff'
 import { CANCELLING_REASON, CANCELLING_SELF_REASON, isCancelling, TERMINAL, type JobRecord, type StepRecord } from '../store'
 import { auditBy } from '../../http/request-actor'
 import { deployRunning, isUpdatingItself } from '../../maintenance'
+import { taskNamedIn } from '../../pve/tasks'
 import { PolicyRequiredError, JobStateError, torontoClock, DEFAULT_TIMING, Held, SAFE_TO_REPEAT, GUEST_ACTIONS, AFTER_GUEST_FAILURE, retryable, sentence, STALE_NOOUT } from './shared'
 import { RunnerPlanning } from './planning'
 
+/** Ends the words of a run that waits for a Proxmox task, and tells them from those of one that waits for a sign-in. */
+const WHEN_FINISHED = 'This run carries on by itself when it has finished'
 const INTERRUPTED = 'interrupted by a HyperProx restart'
 
 /** Something a person should look at before the run is let go: a step that failed or was cut off, a guest or Ceph only partly done, a rollback. */
@@ -299,7 +302,10 @@ export abstract class RunnerRecovery extends RunnerPlanning {
       for (const s of (await this.store.getSteps(job.id)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: `not run: the run waited until ${torontoClock(Date.parse(hold.until))}, its limit` })
     }
     if (late && !handoff) {
-      const why = `${/^A backup/.test(job.pauseReason ?? '') ? 'A backup was running' : hold.kind === 'restart' ? 'It could not carry on after HyperProx restarted' : hold.kind === 'lock-soon' ? 'There was never enough time before the idle lock' : 'HyperProx stayed locked'} until ${torontoClock(Date.parse(hold.until))}, so the run stopped. What was left is listed as not done; start a new run for it`
+      // What it waited for last, when that was Proxmox (below), not a sign-in.
+      const said = job.pauseReason ?? ''
+      const task = said.includes(WHEN_FINISHED) ? sentence(taskNamedIn(said.charAt(0).toLowerCase() + said.slice(1)) ?? 'what Proxmox was doing could not be read') : null
+      const why = `${task ?? (hold.kind === 'restart' ? 'It could not carry on after HyperProx restarted' : hold.kind === 'lock-soon' ? 'There was never enough time before the idle lock' : 'HyperProx stayed locked')} until ${torontoClock(Date.parse(hold.until))}, so the run stopped. What was left is listed as not done; start a new run for it`
       return (await this.finish(job.id, 'failed', why, undefined, ['paused'])) ? job.id : null
     }
     if (!open) {
@@ -329,7 +335,7 @@ export abstract class RunnerRecovery extends RunnerPlanning {
     if (!handoff) {
       const busy = await this.taskInTheWay(job).catch((e: any) => `the guest list could not be read (${e?.message ?? e})`)
       if (busy) {
-        const said = `${sentence(busy)}. This run carries on by itself when it has finished, by ${torontoClock(Date.parse(hold.until))} at the latest`
+        const said = `${sentence(busy)}. ${WHEN_FINISHED}, by ${torontoClock(Date.parse(hold.until))} at the latest`
         if (job.pauseReason !== said) await this.transition(job.id, ['paused'], { pauseReason: said })
         return null
       }
