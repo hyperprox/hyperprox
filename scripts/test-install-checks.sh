@@ -11,11 +11,22 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource refuse_on_node; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource refuse_on_node confirm; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
 warn() { echo "WARN $*"; }; info() { echo "INFO $*"; }
+
+# A question goes to the terminal, never to standard input (`curl | bash` has the script there); nobody there means no.
+says() { [ -z "${2-}" ] || printf '%s' "$2" > "${tmp}/tty"; HPX_TTY="${tmp}/$1" UI_FANCY=0 confirm "Go on?" < /dev/null > /dev/null 2>&1; }
+check "nobody at a terminal: the answer is no"  '! says none'
+check "yes typed at the terminal"               'says tty "yes
+"'
+check "Enter, no and anything else are a no"    '! says tty "
+" && ! says tty "no
+" && ! says tty "yess
+"'
+check "a container Docker cannot work in: only a typed yes or --without-overlay goes on" 'grep -qF "[[ \"\${NO_OVERLAY}\" == true ]] || confirm " "${here}/install.sh" && grep -qE "^ *--without-overlay\) +NO_OVERLAY=true" "${here}/install.sh"'
 
 # On a Proxmox node the installer stops (it would put Docker on the node), with or without a terminal, unless the
 # flag says otherwise. In a guest it says nothing and goes on.

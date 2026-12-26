@@ -5,13 +5,14 @@
 #  Targets:  Proxmox LXC (privileged), bare metal, VM
 #  Usage:    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
 #            — or —
-#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force] [--on-proxmox-node]
+#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force] [--on-proxmox-node] [--without-overlay]
 #
 #  --ref=REF (or HYPERPROX_REF) installs a release tag, branch or commit instead of main; the in-app updater
 #  (Updates page) takes it from there. HYPERPROX_REPO_URL clones a mirror or fork instead of GitHub.
 #
 #  On a Proxmox node itself it stops: bootstrap.sh is for a node, and makes a container for HyperProx.
 #  --on-proxmox-node installs Docker and HyperProx on the node all the same.
+#  --without-overlay goes on in a container whose settings Docker cannot work with, without asking.
 # =============================================================================
 
 set -euo pipefail
@@ -30,12 +31,14 @@ SKIP_BUILD=false
 DEV_MODE=false
 FORCE_REPLACE=false
 ON_NODE=false
+NO_OVERLAY=false
 for arg in "$@"; do
   case $arg in
     --no-build) SKIP_BUILD=true ;;
     --dev)      DEV_MODE=true ;;
     --force)    FORCE_REPLACE=true ;;
     --on-proxmox-node) ON_NODE=true ;;
+    --without-overlay) NO_OVERLAY=true ;;
     --ref=*)    HYPERPROX_REF="${arg#--ref=}" ;;
   esac
 done
@@ -476,13 +479,15 @@ trap 'exit 130' INT TERM HUP
 # After die() exists: before, a non-root run failed with "die: command not found" instead of the message.
 [[ $EUID -ne 0 ]] && die "Run as root: sudo bash install.sh"
 
+# A yes that somebody typed at the terminal. `curl | bash` has the script on standard input; with nobody there it is a no.
 confirm() {
-  # Default to yes when running non-interactively (curl | bash)
-  if [[ ! -t 0 ]]; then return 0; fi
-  if [[ "${UI_FANCY}" -eq 1 ]]; then printf '  %s› %s%s %s[Y/n]%s ' "${C_KEY}" "$1" "${C_OFF}" "${C_DIM}" "${C_OFF}"
-  else printf '  %s [Y/n] ' "$1"; fi
-  read -r reply
-  [[ "${reply,,}" =~ ^(y|yes|)$ ]]
+  local reply="" tty
+  { exec {tty}< "${HPX_TTY:-/dev/tty}"; } 2>/dev/null || return 1
+  if [[ "${UI_FANCY}" -eq 1 ]]; then printf '  %s› %s%s %s[y/N]%s ' "${C_KEY}" "$1" "${C_OFF}" "${C_DIM}" "${C_OFF}" > /dev/tty
+  else printf '  %s [y/N] ' "$1" > /dev/tty; fi 2>/dev/null || true
+  IFS= read -r reply <&"${tty}" || true
+  exec {tty}>&-
+  [[ "${reply,,}" =~ ^(y|yes)$ ]]
 }
 
 # ── Spinner ───────────────────────────────────────────────────────────────────
@@ -605,7 +610,7 @@ detect_environment() {
       warn "Fix in Proxmox (run on your Proxmox node):"
       warn "  pct set <CTID> --features keyctl=1,nesting=1 && pct reboot <CTID>"
       warn "Also ensure the container is set to Unprivileged: No in Options."
-      confirm "Continue anyway?" || die "Aborted. Re-run after fixing LXC configuration."
+      [[ "${NO_OVERLAY}" == true ]] || confirm "Continue anyway?" || die "Stopped; nothing was installed. Run this again after that, or add --without-overlay to go on regardless."
     fi
   fi
 }
