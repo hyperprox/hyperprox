@@ -348,7 +348,7 @@ test('a restart put off three windows in a row: one clear warning with the machi
     await night(15); await night(16); assert.equal(direct.length, 0)
     await night(17); assert.equal(direct.length, 1)
     assert.equal(direct[0].title, 'Restart still waiting after 3 windows: node-b'); assert.equal(direct[0].severity, 'critical')
-    assert.match(direct[0].lines.join(' '), /node-b: a backup was running\. The backups and the restart window overlap/)
+    assert.match(direct[0].lines.join(' '), /node-b: a backup was running \(on node-c, guest 7, for 1 minute\)\. The backups and the restart window overlap/)
     await night(18); assert.equal(direct.length, 1, 'not every night')
     running = false; await night(19)
     assert.ok(fake.ran(/^systemctl reboot$/, 'node-b')); assert.deepEqual(state.get('home').postponed, {})

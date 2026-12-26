@@ -6,6 +6,7 @@ import { parseOsdFlags } from '../ceph-safety'
 import type { Policy } from '../policy'
 import { readInventory, findSelfGuest, selfVmidOf, type InventoryOptions, type InventoryResult } from '../inventory'
 import { nodeRebootNeeded } from '../reboots'
+import { taskInWords } from '../../pve/tasks'
 import type { GateResult } from '../gates'
 import { NODE_FACTS_COMMAND, CEPH_OSD_DUMP_COMMAND, parseNodeFacts, tail, type NodeFacts } from '../commands'
 import { currentScheduler } from '../../scheduler-credential'
@@ -97,13 +98,18 @@ export abstract class RunnerBase {
   /** HyperProx is locked and this work does not run with the scheduler's own credential: it has no logins to use. */
   protected locked(): boolean { return !!this.deps.isUnlocked && !this.deps.isUnlocked() && !currentScheduler() }
 
-  /** A vzdump running on `node` (null: on any), or of guest `vmid`: in words, or null. A read that fails counts as running. */
-  protected async backupBusy(node: string | null, vmid: number | null): Promise<string | null> {
-    if (!this.exec.backupTasks) return null
+  /**
+   * What Proxmox is doing that must end first, in words, or null; a list that cannot be read counts as something.
+   * `node` null, for a node's restart: anything at all, on any node, because a move towards the node or a restore from
+   * a backup server on it runs elsewhere. Otherwise: anything done to guest `vmid`, or a backup on `node`.
+   */
+  protected async taskBusy(node: string | null, vmid: number | null): Promise<string | null> {
     try {
-      const t = (await this.exec.backupTasks({ strict: true })).find(x => x.ok === null && (node === null || x.node === node || (vmid !== null && x.vmid === vmid)))
-      return t ? `on ${t.node}${t.vmid !== null ? `, guest ${t.vmid}` : ''}` : null
-    } catch (e: any) { return `whether one is could not be read: ${e?.message ?? e}` }
+      const mine = (await this.exec.runningTasks()).filter(t => node === null || (vmid !== null && t.vmid === vmid) || (t.type === 'vzdump' && t.node === node))
+      // The oldest: the one that is most likely to hang.
+      const t = mine.sort((a, b) => a.since - b.since)[0]
+      return t ? taskInWords(t, this.exec.now()) : null
+    } catch (e: any) { return `Proxmox may be busy: its task list could not be read (${e?.message ?? e})` }
   }
 
   /** Whether noout is set right now. Throws when the OSD map cannot be read. */

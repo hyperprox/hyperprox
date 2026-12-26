@@ -23,6 +23,9 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
+- **Restarting a server from Updates no longer cuts off a restore, a move or another task in Proxmox.** HyperProx only looked for backups, and even a running backup was not recognised. Now any task on any node, consoles apart, makes the restart wait, also an automatic one. If the task does not end in time, the restart is put off and the message names the task, its guest and how long it has been running.
+  - Technical: `/nodes/<node>/tasks` gives a running task the status `RUNNING`, which was read as finished; `runningTasks` replaces the vzdump-only check in every restart path, and the script that restarts HyperProx's own node asks the same.
+- **A guest that is being restored, moved, cloned or backed up is no longer updated at the same time.** Its update is skipped with the reason.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.

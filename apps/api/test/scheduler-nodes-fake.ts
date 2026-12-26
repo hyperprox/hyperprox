@@ -142,7 +142,8 @@ export async function sshNodes(fake: FakeCluster, publicKey: string, policy: Fak
     if (u === '/nodes') return uptimes()
     let m = /^\/nodes\/([^/]+)\/apt\/update$/.exec(u)
     if (m) return (await fake.nodeAptPending(m[1])).map(x => ({ Package: x.name, Version: x.to, OldVersion: x.from }))
-    if (/\/tasks$/.test(u)) return ((await fake.backupTasks?.()) ?? []).filter(t => u === `/nodes/${t.node}/tasks`).map(t => ({ starttime: t.at / 1000, id: t.vmid === null ? '' : String(t.vmid), ...(t.ok === null ? {} : { endtime: 1, status: t.ok ? 'OK' : 'x' }) }))
+    // As Proxmox answers: only what still runs for source=active, and RUNNING as its status.
+    if (/\/tasks$/.test(u)) return ((await fake.backupTasks?.()) ?? []).filter(t => u === `/nodes/${t.node}/tasks` && (t.ok === null || !p.includes('source=active'))).map(t => ({ type: 'vzdump', starttime: t.at / 1000, id: t.vmid === null ? '' : String(t.vmid), ...(t.ok === null ? { status: 'RUNNING' } : { endtime: 1, status: t.ok ? 'OK' : 'x' }) }))
     if (/\/snapshot$/.test(u)) return []
     m = /^\/nodes\/[^/]+\/(?:lxc|qemu)\/(\d+)\/config$/.exec(u)
     if (m) return fake.guests.find(g => g.vmid === Number(m![1]))!.config

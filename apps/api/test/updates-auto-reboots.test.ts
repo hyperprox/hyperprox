@@ -805,19 +805,19 @@ test('backups: an unattended restart of a node waits for a running backup, on an
   const job = await run(runner, fake); await settle(runner)
   assert.equal((await store.getJob(job.id))!.status, 'done')
   assert.ok(bootedAt(fake)! >= end, 'after the backup')
-  const never = cluster(); vz(never, 'node-b', null, 0, Infinity)
+  const never = cluster(); vz(never, 'node-b', null, never.t, Infinity)
   const b = setup(never); const j = await run(b.runner, never); await settle(b.runner)
   assert.equal(bootedAt(never), undefined); assert.equal(never.noout, false); assert.equal(never.maintenance.size, 0)
-  assert.match((await b.store.getSteps(j.id)).find(x => x.action === 'node-reboot')!.reason!, /a backup is running \(on node-b\).*reboot pending/)
+  assert.match((await b.store.getSteps(j.id)).find(x => x.action === 'node-reboot')!.reason!, /a backup is running \(on node-b, for 3 hours\).*reboot pending/)
 })
 
 test('backups: the scheduled update run asks too; not being able to tell counts as running', async () => {
   const fake = cluster()
-  fake.backupTasks = async o => { if ((o as any)?.strict) throw new Error('HTTP 500'); return [] }
+  fake.readFail.add('runningTasks')
   const { runner, store } = setup(fake)
   const job = await runner.start('run', 'schedule'); await settle(runner)
   assert.equal(bootedAt(fake), undefined)
-  assert.match((await store.getSteps(job.id)).find(x => x.action === 'node-reboot' && x.target === 'node-b')!.reason!, /backup is running \(whether one is could not be read/)
+  assert.match((await store.getSteps(job.id)).find(x => x.action === 'node-reboot' && x.target === 'node-b')!.reason!, /its task list could not be read/)
 })
 
 test('backups: one that begins while viewers are waited for holds the restart; one that begins during the drain takes the flags off again', async () => {
@@ -846,18 +846,11 @@ test('backups: a guest\'s restart waits for a backup of it or on its node, not f
 
 test('backups: a guest that wants a restart right after its update is left for the restart plan while one runs', async () => {
   const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] })], guests: [guest(170, 'node-a', { type: 'qemu', config: { agent: '1' }, rebootAfterUpgrade: true })] })
-  vz(fake, 'node-a', 170, 0, Infinity)
+  fake.backupTasks = async () => (fake.ran(/^guest:apt$/, '170') ? [{ node: 'node-a', at: fake.t, ok: null, vmid: 170 }] : [])
   const { runner, store } = setup(fake, 'nodes: { default: { upgrade: upgrade } }\nguests: { default: { reboot: if-required } }\n')
   const job = await runner.start('run', 'schedule'); await settle(runner)
   assert.equal(fake.ran(/reboot 170/), false)
   assert.match((await store.getSteps(job.id)).find(x => x.action === 'apt')!.output!, /restart needed, not done: a backup is running/)
-})
-
-test('backups: the own node\'s script asks right before its reboot, and takes off what it turned on', () => {
-  const s = selfNodeRebootScript('j', 's', 'node-a', { ceph: true, osds: [1] })
-  const ask = s.indexOf('/cluster/tasks'), boot = s.indexOf('ssh_t systemctl reboot')
-  assert.ok(ask > s.indexOf('node-maintenance enable') && ask < boot)
-  assert.match(s.slice(ask, boot), /vzdump[\s\S]*clear_flags[\s\S]*skipped for safety: a backup is running/)
 })
 
 test('an HA guest is never left down by its restart: started is asked again, from another node too', async () => {

@@ -1,6 +1,9 @@
 // What a message about a failed automatic run may say. It leaves HyperProx (Discord, ntfy, mail), and the raw reason of a
 // failure can hold an address, a command and its output. So the reason is never passed on or trimmed: it is matched to one
-// of the phrases below, and anything unknown points to the Updates page, where a signed-in person reads it whole.
+// of the phrases below (a running Proxmox task is named: what, node, guest, how long), and anything unknown points to the
+// Updates page, where a signed-in person reads it whole.
+
+import { taskNamedIn } from '../pve/tasks'
 
 const PHRASES: [RegExp, string][] = [
   [/policy says|left alone|auto_reboot: false/i, 'your rules leave it to you'],
@@ -13,6 +16,7 @@ const PHRASES: [RegExp, string][] = [
   [/privateKey|authentication|key format/i, 'the scheduled login was not accepted'],
   [/refused \(another reboot|reboot lock/i, 'another restart was under way'],
   [/maint-gate|its gate/i, "the node's safety gate refused the command"],
+  [/its task list could not be read/i, "Proxmox's task list could not be read"],
   [/backup/i, 'a backup was running'],
   [/paused and waits|waits for you|waiting for you|waiting for somebody|needs you/i, 'an earlier run waits for you to press Resume or Cancel'],
   [/did not come back|did not return/i, 'it did not come back after its restart'],
@@ -40,7 +44,7 @@ export const SEE_PAGE = 'the reason is on the Updates page'
 /** The short reason for a message: one of the phrases above, never the text itself. */
 export function alertReason(raw: string | null | undefined): string {
   const s = String(raw ?? '')
-  return PHRASES.find(([re]) => re.test(s))?.[1] ?? SEE_PAGE
+  return taskNamedIn(s) ?? PHRASES.find(([re]) => re.test(s))?.[1] ?? SEE_PAGE
 }
 
 const STEP_WORDS: Record<string, string> = {

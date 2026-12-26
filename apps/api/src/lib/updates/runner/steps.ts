@@ -10,7 +10,7 @@ import { LOOK_INSIDE_WORDS, lookInsideList, lookInsideReason } from '../look-ins
 import { packagesOf, DEPENDS_ON } from '../targets'
 import { handoffNodeOf } from '../handoff'
 import type { StepRecord } from '../store'
-import { torontoClock, type Outcome, Held, GUEST_ACTIONS, GATED_LEFT, AFTER_ITEM_FAILURE, BACKUP_RUNNING, WINDOW_CLOSED } from './shared'
+import { torontoClock, type Outcome, Held, GUEST_ACTIONS, GATED_LEFT, AFTER_ITEM_FAILURE, notRun, sentence, WINDOW_CLOSED } from './shared'
 import { Items } from './items'
 import { RunnerHandoffs } from './handoffs'
 
@@ -110,11 +110,9 @@ export abstract class RunnerSteps extends RunnerHandoffs {
         // A plug-in's long job in this guest (a Nextcloud update, a database repair): left alone, and Resume tries again.
         const busyWhy = guest ? (await this.guardContext()).guestBusy?.(guest.vmid) : null
         if (busyWhy) { for (const s of mine) await this.setStep(s, { status: 'skipped', reason: `not run: ${busyWhy}` }); return }
-        if ((items.active || continued) && guest) {
-          // Backups first: a guest being backed up right now is left alone (and Resume tries it again).
-          const busy = await this.backupBusy(guest.node, guest.vmid)
-          if (busy) { for (const s of mine) await this.setStep(s, { status: 'skipped', reason: `${BACKUP_RUNNING} (${busy})` }); return }
-        }
+        // A guest Proxmox is backing up, restoring, moving or changing right now is left alone too.
+        const busy = guest ? await this.taskBusy(guest.node, guest.vmid) : null
+        if (busy) { for (const s of mine) await this.setStep(s, { status: 'skipped', reason: notRun(busy) }); return }
         return this.runGuest(jobId, t, mine, guest, policy)
       }))
       const held = this.guestHeld.get(jobId)
@@ -167,23 +165,23 @@ export abstract class RunnerSteps extends RunnerHandoffs {
         if (items.brokenBefore(step, now)) { await this.skipItem(jobId, items, step, AFTER_ITEM_FAILURE); continue }
         const waits = await items.unmet(step, now)
         if (waits) { await this.skipItem(jobId, items, step, `${DEPENDS_ON} ${waits}, which did not finish`); continue }
-        // HyperProx's own upgrade acts on its guest: a backup of that guest, or on its node, holds it.
+        // HyperProx's own upgrade acts on its guest: a task of that guest, or a backup on its node, holds it.
         const selfGuest = step.action === 'self' && detailKey(step) === DETAIL.selfGuest ? guests.get(Number(step.target)) : undefined
         const busy = step.action === 'kernel-cleanup' ? null
-          : selfGuest ? await this.backupBusy(selfGuest.node, selfGuest.vmid)
-          : await this.backupBusy(step.target, null)
+          : selfGuest ? await this.taskBusy(selfGuest.node, selfGuest.vmid)
+          : await this.taskBusy(step.target, null)
         if (busy) {
           // Ceph moves on every node together: half an install waits for a person rather than being skipped.
-          if (step.action === 'ceph') return this.pause(jobId, `A backup is running (${busy}); the Ceph item waits. Press Resume when it has finished.`)
-          await this.skipItem(jobId, items, step, `${BACKUP_RUNNING} (${busy})`)
+          if (step.action === 'ceph') return this.pause(jobId, `${sentence(busy)}; the Ceph item waits. Press Resume when it has finished.`)
+          await this.skipItem(jobId, items, step, notRun(busy))
           continue
         }
       }
 
       if (continued && !items.active && step.action !== 'kernel-cleanup') {
         const own = step.action === 'self' && detailKey(step) === DETAIL.selfGuest ? guests.get(Number(step.target)) : undefined
-        const busy = step.action === 'guest-reboot' ? await this.backupBusy(guests.get(Number(step.target))?.node ?? '', Number(step.target)) : await this.backupBusy(own?.node ?? step.target, own?.vmid ?? null)
-        if (busy) return this.pause(jobId, `A backup is running (${busy}); ${step.action} on ${step.target} waits. Press Resume when it has finished`)
+        const busy = step.action === 'guest-reboot' ? await this.taskBusy(guests.get(Number(step.target))?.node ?? '', Number(step.target)) : await this.taskBusy(own?.node ?? step.target, own?.vmid ?? null)
+        if (busy) return this.pause(jobId, `${sentence(busy)}; ${step.action} on ${step.target} waits. Press Resume when it has finished`)
       }
 
       if (step.action !== 'kernel-cleanup' && !(step.action === 'node-reboot' && detailKey(step) === DETAIL.rebootManual)) {

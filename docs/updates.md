@@ -134,10 +134,21 @@ its automatic reboot at (the time)* instead of offering the Reboot button.
 **When.** HyperProx looks every 30 seconds. In the window, at most once per local day (changing the start time mid-window does not give the day a second run), when it is unlocked, no Updates job is
 active and the daily check is not reading, it reads the inventory again and, if anything needs a reboot, starts
 one rolling reboot job. One job at a time still holds for every cluster. When you start an update run, its confirmation offers
-**Backups come first.** Before any restart, by hand or on its own, HyperProx looks for a running backup: on any node before a node
-restarts, of the guest or on its node before a guest does. It waits, asks again after every other wait and right before the
-restart, and leaves the restart for the next window when the backup outlasts this one. Not being able to tell counts as running. A restart put
-off three windows in a row, for a backup or anything else, is told with the machine's name and the reason, and again after every third.
+**What Proxmox is doing comes first.** A node that goes down cuts off whatever runs on it, or with it. So before a node
+restarts, by hand or on its own, HyperProx looks for running Proxmox tasks on **every** node: a backup, a restore, a move, a
+clone, a new guest, a disk move or resize, an import, a download, and any other. Only open consoles do not count. All nodes,
+because a move towards this node, or a restore from a backup server that runs on it, is listed on another one. Before a guest
+restarts or is updated, it looks for a task of that guest, and for a backup on its node. It waits, asks again after every other
+wait and right before the restart, and leaves the restart for the next window when the task outlasts this one. When HA has
+moved the guests off, tasks get 3 more minutes to end before the restart is put off and the flags come off again.
+Not being able to tell counts as busy. The reason and the message name the task, its node, its guest and how long it has run;
+after 2 days they add that it may hang. HyperProx never stops a task: look at it in Proxmox (Tasks, at the bottom) and stop it
+there if it hangs.
+
+*What it cannot see:* work that is not a task of this cluster. A backup server on this node may be taking a backup from,
+or restoring to, a machine **outside** the cluster, or be verifying or cleaning up; a copy or an import may have been started by
+hand in a shell. Check those yourself before you restart its node. A restart put
+off three windows in a row, for a task or anything else, is told with the machine's name and the reason, and again after every third.
 
 **Every window leaves a line.** A run started, nothing needed a restart, or no restart ran and why: HyperProx was locked, another
 run was in the way, a node could not be read. A node that cannot be read is never taken for one that needs nothing: it is asked again every
@@ -201,7 +212,7 @@ restart waits, and the page says what could not be read. The same rule holds in 
 
 *Restart now anyway.* In a run a person started, the page shows how many are watching (never who), why the machine matters, and a
 **Restart now anyway** button: a signed-in admin only, confirmed and audited, never an API token. It ends only that machine's wait for viewers, for that one try (a Resume waits again);
-backups, quorum, Ceph and HA are still checked. A scheduled run or a reboot window has no such button and keeps waiting.
+running Proxmox tasks, quorum, Ceph and HA are still checked. A scheduled run or a reboot window has no such button and keeps waiting.
 
 **When something goes wrong** the run **stops** (it never pauses half-done waiting for a person), leaves the
 cluster as safe as it can, and sends one message saying what happened. A node that did not come back keeps `noout`
@@ -250,8 +261,9 @@ What a chosen run will not do:
   It is refused in the plan with the reason. The rest of the selection still runs.
 - **Touch an excluded guest, or one tagged `hyperprox-ignore`.** HyperProx does not look inside it at all,
   and checks both again right before each guest item runs.
-- **Act where a backup is running.** An item whose guest or node is being backed up is skipped, and says
-  so; choose it again once the backup has finished. The Ceph item pauses the run instead, and goes on
+- **Act where Proxmox is busy.** A guest that is being backed up, restored, moved, cloned or changed, or whose node runs a
+  backup, is skipped, and says so; this holds in every run. A node or HyperProx item is skipped
+  while a backup runs on its node. Choose it again once the task has finished. The Ceph item pauses the run instead, and goes on
   when you press Resume.
 
 Each item stands on its own. If one fails, the rest of that item stops, and so does anything that waits
@@ -839,6 +851,7 @@ The same gates apply as to every update: admin only, never an API token, a confi
 | A guest fails (apt, unhealthy container, failed check) | That guest's remaining steps are skipped and the step names its snapshot. Other guests carry on. The Ceph and node phases do not start: the job pauses. Resume retries the failed guest. |
 | A node upgrade fails, or holds/pin are missing before or after it | The job pauses. Holds and pins are never repaired automatically. |
 | Viewers are watching when a reboot that would interrupt them is due | Re-checked every 5 minutes until `window_hours`; then that reboot is skipped, the node is marked *reboot pending*, and the run continues. If the Plex source does not answer, that counts as viewers. |
+| A Proxmox task is running when a node restart is due (a restore, a move, a backup, any other but a console) | Looked at every 5 minutes until `window_hours` or the restart window is over; then the restart is skipped with the task, its node, its guest and its age, and the node is marked *reboot pending*. |
 | HA cannot move every guest off a node | Maintenance and `noout` are cleared (the node never went down), the node is not rebooted, and the job pauses. |
 | A node stays up but its boot id never changes, or refuses the reboot | It did not reboot: both flags are cleared and the job pauses. |
 | A flag cannot be cleared | The job pauses and names the flag that is LEFT ON. |
@@ -848,7 +861,7 @@ The same gates apply as to every update: admin only, never an API token, a confi
 | A node does not come back within 15 minutes | The job **fails** and leaves `noout` and HA maintenance **on**, so data does not move and guests do not bounce. Clear them by hand once the node is healthy: `ha-manager crm-command node-maintenance disable <node>` and `ceph osd unset noout`. |
 | Old kernel removal would take more than the old kernels with it | Nothing is removed; the step fails and the run continues. |
 | HyperProx restarts mid-job | Between two steps, or while the handoff updates HyperProx's own container or node (always the last step, and the restart that is expected): the job **carries on by itself**, at once or after the next sign-in when HyperProx is locked. Every gate is asked again first. The handoff keeps running on its node and its result is collected. Only when a step was really cut off (apt in the middle of a machine, a guest being rolled back) or `noout` was left on is the job paused for a person: that step is marked failed ("interrupted by a HyperProx restart") and Resume retries it. |
-| HyperProx locks mid-job | The step in progress is finished where it can be; then the job is set aside with the reason on it and carries on by itself after the next sign-in. A run never keeps HyperProx unlocked. A step that must not be left half-done (a node or guest restart, a node upgrade, a Ceph restart) does not begin when the idle lock is due before it would surely be finished; an idle lock shorter than that is said, and the step is refused. Before it carries on, the run's checks are asked again: the window of a scheduled run, quorum, Ceph, HA, space, holds and pin, backups running, viewers, and that the person who started it is still an admin. Nobody signs in within a day (an hour for a run that still has a node to restart, or until the window of a scheduled run or a rolling restart ends): the job stops and lists what was not done. |
+| HyperProx locks mid-job | The step in progress is finished where it can be; then the job is set aside with the reason on it and carries on by itself after the next sign-in. A run never keeps HyperProx unlocked. A step that must not be left half-done (a node or guest restart, a node upgrade, a Ceph restart) does not begin when the idle lock is due before it would surely be finished; an idle lock shorter than that is said, and the step is refused. Before it carries on, the run's checks are asked again: the window of a scheduled run, quorum, Ceph, HA, space, holds and pin, running Proxmox tasks, viewers, and that the person who started it is still an admin. Nobody signs in within a day (an hour for a run that still has a node to restart, or until the window of a scheduled run or a rolling restart ends): the job stops and lists what was not done. |
 | It waits (viewers, Ceph or HA settling) | The page says what for and when it gives up. Cancel ends the wait within seconds. |
 | HA is busy for a moment (guests `starting` or moving, a node's HA manager waiting for its lock, a new HA master being elected) | Upgrading a node restarts its HA services, so this is normal. The run waits up to 10 minutes, never past its own window. A guest in `error`, a fenced node, lost quorum, maintenance somebody else turned on, or HA still not settled at the end stops it, with the reason. A state of HA's services that HyperProx does not know counts as not settled. A node HA has no running guest on may have its HA services switched off; a node that is switched off altogether stops the run, as it always did. Right before a node is updated or restarted, quorum, HA and Ceph are read together once more. A dry run does not wait. Two known limits: a guest that keeps failing to start stays `starting`, so it holds a run for the 10 minutes and then stops it; and until a paused run's own window is over, it still holds back other runs and restart windows. |
 | A scheduled run is paused and nobody presses Resume or Cancel | When its own window (`schedule.window_hours`) is over it ends by itself as failed and keeps its reason, so later scheduled runs and restart windows can start. There is no second message. It keeps waiting when a step failed or was cut off, when a guest or Ceph is only partly updated, or when a person started or resumed the run. |

@@ -20,7 +20,7 @@ import { runPluginMetrics } from '../plugin-host'
 import { plexPlugin } from '../../plugins/plex'
 import { CEPH_PRESENT_COMMAND, NODE_APT_REFRESH_COMMAND, parsePveAptList } from './commands'
 import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, guestExcluded, guestLeftAloneReason, parseTags } from '../guest-guard'
-import { taskRunning, taskVmid } from '../pve/tasks'
+import { HARMLESS_TASKS, taskRunning, taskVmid, type RunningTask } from '../pve/tasks'
 import { tunerHosts, type PlaybackSource } from './playback'
 import { liveAddresses } from '../wizard-placement'
 import { getSettings } from '../plugin-host'
@@ -117,8 +117,10 @@ export interface UpdatesExecutor {
   nodeAptPending(node: string): Promise<UpdatesPkgChange[]>
   /** Active Plex streams, or null when no Plex source is configured. Throws when the source does not answer. */
   plexStreams(): Promise<number | null>
-  /** Recent vzdump tasks on every online node, newest first. Optional: without it no backup is reported. `strict`: throws when one node's cannot be read. */
-  backupTasks?(o?: { strict?: boolean }): Promise<BackupTask[]>
+  /** Recent vzdump tasks on every online node, newest first. Optional: without it no backup is reported. */
+  backupTasks?(): Promise<BackupTask[]>
+  /** What Proxmox is doing now on every online node, consoles left out. Throws when one node's list cannot be read. */
+  runningTasks(): Promise<RunningTask[]>
   /** HA rules (/cluster/ha/rules). Optional: without it no guest is held to a node by a rule. Throws when unreadable. */
   haRules?(): Promise<HaRule[]>
   /** datacenter.cfg's HA shutdown policy (freeze, failover, conditional, migrate). Throws when unreadable. */
@@ -359,11 +361,22 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
       return parsePveAptList(mustArray(await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(node)}/apt/update`), `pending list for ${node}`))
     },
 
-    async backupTasks(o) {
+    async runningTasks() {
+      const out: RunningTask[] = []
+      for (const n of (await exec.clusterStatus()).nodes.filter(x => x.online)) {
+        const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/tasks?source=active&limit=1000`).catch(e => { throw new Error(`${n.name}: ${e?.message ?? e}`) })
+        for (const t of mustArray(rows, `task list for ${n.name}`)) {
+          if (taskRunning(t) && !HARMLESS_TASKS.includes(t.type)) out.push({ node: n.name, type: String(t.type), vmid: taskVmid(t.id), since: Number(t.starttime) * 1000 })
+        }
+      }
+      return out
+    },
+
+    async backupTasks() {
       const s = await exec.clusterStatus()
       const out: BackupTask[] = []
       for (const n of s.nodes.filter(x => x.online)) {
-        const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/tasks?typefilter=vzdump&limit=20&source=all`).catch(e => { if (o?.strict) throw e; return [] })
+        const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/tasks?typefilter=vzdump&limit=20&source=all`).catch(() => [])
         for (const t of Array.isArray(rows) ? rows : []) {
           const at = Number(t.starttime) * 1000
           if (!Number.isFinite(at)) continue
@@ -493,7 +506,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
 
 const EXECUTOR_METHODS: (keyof UpdatesExecutor)[] = [
   'clusterStatus', 'haStatus', 'haResources', 'cephPresent', 'cephHealth', 'listGuests', 'guestConfig', 'nodeAptPending',
-  'plexStreams', 'backupTasks', 'nodeAptRefresh', 'nodeExec', 'guestExec', 'snapshot', 'listSnapshots', 'deleteSnapshot',
+  'plexStreams', 'backupTasks', 'runningTasks', 'nodeAptRefresh', 'nodeExec', 'guestExec', 'snapshot', 'listSnapshots', 'deleteSnapshot',
   'rollbackSnapshot', 'noSnapshots', 'gated', 'nodeUptimes', 'now', 'sleep', 'lookInsideExclusions', 'haRules', 'haShutdownPolicy', 'sharedStorages',
   'playbackSource', 'storageRows', 'guestAddresses', 'resolveHost',
 ]

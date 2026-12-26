@@ -259,22 +259,22 @@ export abstract class RunnerWaits extends RunnerReporting {
     return head
   }
 
-  /** Wait out running backups, looked at every few minutes, until no restart may begin any more. Not being able to tell counts as running. */
-  protected async waitForBackups(jobId: string, step: StepRecord, policy: Policy, log: LineSink, busy: () => Promise<string | null>): Promise<GateResult> {
+  /** Wait out what Proxmox is doing, looked at every few minutes, until no restart may begin any more. Not being able to tell counts as busy. */
+  protected async waitForTasks(jobId: string, step: StepRecord, policy: Policy, log: LineSink, busy: () => Promise<string | null>): Promise<GateResult> {
     const end = await this.lastRebootStart(jobId, policy)
     let shown = false
     try {
       for (;;) {
         this.mustBeOpen()
         const b = await busy()
-        if (!b) return { ok: true, reason: 'no backup is running' }
+        if (!b) return { ok: true, reason: 'no Proxmox task is running' }
         const next = this.exec.now() + this.timing.streamRecheckMs
-        if (next > end) return { ok: false, reason: `a backup is running (${b}) until no restart may begin any more` }
-        log(`a backup is running (${b}); ${step.target} waits, next look ${torontoClock(next)}`)
+        if (next > end) return { ok: false, reason: `${b} until no restart may begin any more` }
+        log(`${b}; ${step.target} waits, next look ${torontoClock(next)}`)
         shown = true
-        await this.waiting(jobId, `a backup to finish (${b}), so ${step.target} is not restarted yet. Next look ${torontoClock(next)}; it gives up at ${torontoClock(end)}`)
+        await this.waiting(jobId, `a Proxmox task to finish: ${b}, so ${step.target} is not restarted yet. Next look ${torontoClock(next)}; it gives up at ${torontoClock(end)}`)
         await this.nap(jobId, next - this.exec.now())
-        if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for a backup to finish' }
+        if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for a Proxmox task to finish' }
       }
     } finally { if (shown) await this.waiting(jobId, null).catch(() => undefined) }
   }
@@ -293,13 +293,13 @@ export abstract class RunnerWaits extends RunnerReporting {
   }
 
   /**
-   * Before any restart, in every kind of run: no backup running, nobody watching, and (a locked run, `gap`) 30 minutes since the
-   * node before. Each wait can be hours, so it is clear only when a backup did not begin during the others.
+   * Before any restart, in every kind of run: no Proxmox task running, nobody watching, and (a locked run, `gap`) 30 minutes since the
+   * node before. Each wait can be hours, so it is clear only when no task began during the others.
    */
   protected async waitUntilClear(jobId: string, step: StepRecord, policy: Policy, log: LineSink, busy: () => Promise<string | null>, gap = false): Promise<GateResult> {
     for (;;) {
       if (gap) { const g = await this.waitForRebootGap(jobId, step, policy, log); if (!g.ok) return g }
-      const b = await this.waitForBackups(jobId, step, policy, log, busy)
+      const b = await this.waitForTasks(jobId, step, policy, log, busy)
       if (!b.ok) return b
       const q = await this.waitForQuiet(jobId, step, policy, log)
       if (!q.ok || this.cancelRequested.has(jobId) || !await busy()) return q
