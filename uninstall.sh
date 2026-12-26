@@ -67,7 +67,7 @@ quorate() { pvesh get /cluster/status --output-format json 2>/dev/null | json 'e
 node_ip() { pvesh get /cluster/status --output-format json 2>/dev/null | json "for (@\$d) { print \$_->{ip} // '' if (\$_->{name} // '') eq '$1' }"; }
 # A script (stdin) on a node, over the cluster's own SSH trust; this node runs it directly.
 on_node() {
-  if [ "$1" = "$THIS_NODE" ]; then bash -s; return; fi
+  if [ "$1" = "$THIS_NODE" ]; then bash -s; return $?; fi
   local ip f kh="" opts=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes -o "HostKeyAlias=$1")
   ip="$(node_ip "$1")"; [ -n "$ip" ] && opts+=(-o "HostName=$ip")
   for f in "$PVE_ETC/nodes/$1/ssh_known_hosts" "$PVE_ETC/priv/known_hosts"; do [ -f "$f" ] && kh="${kh:+$kh }$f"; done
