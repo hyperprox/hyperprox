@@ -489,9 +489,53 @@ confirm() {
 # failure the last 20 lines of that output, before this stops the install.
 run_with_spinner() {
   local msg="$1"; shift
-  ui_try ui_run "${msg}" "$@"
+  if [[ "$1" == net_retry ]]; then
+    net_step "${msg}" "${@:2}"
+    if [[ -n "${NET_WHY}" ]]; then
+      [[ -z "${NESTED}" ]] || echo "${NET_WHY}" > "${HPX_WHY_FILE:-/run/hpx-install-why}"   # for bootstrap.sh's last message
+      die "${msg} failed: ${NET_WHY}. Run the same command again."
+    fi
+  else ui_try ui_run "${msg}" "$@"; fi
   [[ "${UI_RC}" -eq 0 ]] || die "${msg} failed. See ${LOG_FILE} for full output."
 }
+
+# net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
+# install that is minutes in. Every command it is used for can safely run again.
+net_retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [[ "${n}" -lt 3 ]] || return 1
+    echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
+  done
+}
+# net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
+# nothing when that was not the network.
+net_why() {
+  local all l
+  all="$(sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' | tail -n 60)"
+  l="$(grep -iE "(could not|unable to) resolve|failure (in name resolution|resolving)|ENOTFOUND|EAI_AGAIN|no such host|lookup [^ ]+ .*(timeout|misbehaving|refused)" <<< "${all}" | tail -n 1)" || true
+  if [[ -n "${l}" ]]; then
+    l="$(grep -oE '([A-Za-z0-9-]+\.)+[A-Za-z]{2,}' <<< "${l}" | tail -n 1)" || true
+    echo "could not resolve ${l:-a name on the internet}"
+    return 0
+  fi
+  l="$(grep -iE "failed to connect|connection (timed out|reset|refused)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
+}
+# net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
+NET_WHY=""
+net_step() {
+  local out="${UI_OUT:-$UI_LOG}" at
+  at="$(wc -c < "${out}" 2>/dev/null)" || at=0
+  ui_try ui_run "$1" net_retry "${@:2}"
+  NET_WHY=""
+  [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
+}
+# apt-get update calls a list it could not fetch a warning, so it is asked to be strict. A repository that stays broken
+# (not one of ours, say) does not end the install: what it lacks is said by the step that needs it.
+apt_lists() { net_retry apt-get update -qq -o APT::Update::Error-Mode=any || apt-get update -qq; }
 
 # ── Proxmox node check ────────────────────────────────────────────────────────
 # On a node this would put Docker on the hypervisor, and `curl | bash` has nobody to ask. Its command or its cluster
@@ -667,7 +711,7 @@ install_prerequisites() {
   # A run that was interrupted mid-install leaves dpkg half-configured, and every apt-get after it refuses
   # ("dpkg was interrupted, you must manually run 'dpkg --configure -a'"). Finish that first, so re-running is safe.
   finish_interrupted_dpkg
-  run_with_spinner "Updating apt" apt-get update -qq
+  run_with_spinner "Updating apt" apt_lists
 
   local pkgs=(curl wget git gnupg lsb-release ca-certificates
               apt-transport-https openssl jq unzip build-essential
@@ -678,7 +722,7 @@ install_prerequisites() {
   fi
 
   run_with_spinner "Installing packages" \
-    apt-get install -y -qq "${pkgs[@]}"
+    net_retry apt-get install -y -qq "${pkgs[@]}"
 
   ok "System packages installed"
 }
@@ -701,6 +745,12 @@ disable_apparmor() {
   fi
 }
 
+docker_key() {
+  local f; f="$(mktemp)" || return 1
+  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" -o "$f" && gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg "$f" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+}
+
 # ── Docker CE ─────────────────────────────────────────────────────────────────
 install_docker() {
   step "Installing Docker CE"
@@ -711,10 +761,8 @@ install_docker() {
     return
   fi
 
-  info "Adding Docker GPG key..."
   install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" \
-    | gpg --dearmor -o /etc/apt/keyrings/docker.gpg 2>>"${LOG_FILE}"
+  run_with_spinner "Adding Docker's signing key" net_retry docker_key
   chmod a+r /etc/apt/keyrings/docker.gpg
 
   info "Adding Docker apt repository..."
@@ -722,10 +770,10 @@ install_docker() {
 https://download.docker.com/linux/${OS_ID} ${PKG_CODENAME} stable" \
     > /etc/apt/sources.list.d/docker.list
 
-  run_with_spinner "Updating apt (Docker repo)" apt-get update -qq
+  run_with_spinner "Updating apt (Docker repo)" apt_lists
 
   run_with_spinner "Installing Docker CE" \
-    apt-get install -y -qq \
+    net_retry apt-get install -y -qq \
       docker-ce docker-ce-cli containerd.io \
       docker-buildx-plugin docker-compose-plugin
 
@@ -752,6 +800,7 @@ EOF
   # lands in a store the daemon stops reading at the next reboot, and HyperProx comes back with no containers.
   systemctl restart docker
 
+  run_with_spinner "Downloading Docker's test container" net_retry docker pull --quiet hello-world
   ui_try ui_run "Docker smoke test (hello-world)" docker run --rm hello-world
   [[ "${UI_RC}" -eq 0 ]] || die "Docker installed but test container failed. Check LXC nesting settings."
   ok "Docker CE installed and working"
@@ -777,22 +826,41 @@ install_node() {
     ok "pnpm already installed: $(pnpm --version)"
   else
     run_with_spinner "Installing pnpm" \
-      npm install -g "pnpm@${PNPM_EXACT}"
+      net_retry npm install -g "pnpm@${PNPM_EXACT}"
     ok "pnpm $(pnpm --version) installed"
   fi
 }
 
+# Downloaded whole, then run: with `curl | bash` a failed download counts as success, and the distribution's own,
+# older Node.js would be installed.
+node_repo() {
+  local f; f="$(mktemp)" || return 1
+  curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o "$f" && bash "$f" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+}
+
 _install_node_nodesource() {
-  run_with_spinner "Configuring NodeSource repo" \
-    bash -c "curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash -"
+  run_with_spinner "Configuring NodeSource repo" net_retry node_repo
 
   run_with_spinner "Installing Node.js" \
-    apt-get install -y -qq nodejs
+    net_retry apt-get install -y -qq nodejs
 
   ok "Node.js $(node --version) installed"
 }
 
 # ── Clone Repo ────────────────────────────────────────────────────────────────
+# Cloned beside its place and moved there when it is whole: a clone that stopped part-way starts again from nothing, and
+# never leaves half a clone that the next run would take for the real thing.
+clone_whole() {
+  local part="${HYPERPROX_DIR}.cloning"
+  rm -rf "${part}"
+  git clone --quiet "${REPO_URL}" "${part}" || return 1
+  if [[ ! -d "${HYPERPROX_DIR}" ]] || rmdir "${HYPERPROX_DIR}" 2>/dev/null; then mv "${part}" "${HYPERPROX_DIR}"; return; fi
+  # A mounted folder cannot be replaced: git clones straight into it.
+  rm -rf "${part}"
+  git clone --quiet "${REPO_URL}" "${HYPERPROX_DIR}"
+}
+
 clone_repo() {
   step "Cloning HyperProx repository"
 
@@ -837,7 +905,7 @@ clone_repo() {
   fi
 
   run_with_spinner "Cloning repository" \
-    git clone --quiet "${REPO_URL}" "${HYPERPROX_DIR}"
+    net_retry clone_whole
 
   ok "Cloned to ${HYPERPROX_DIR}"
   checkout_ref
@@ -877,7 +945,7 @@ build_app() {
   cd "${HYPERPROX_DIR}"
   info "The first run downloads every package; it can take a few minutes."
   run_with_spinner "Installing npm packages" \
-    pnpm install --frozen-lockfile
+    net_retry pnpm install --frozen-lockfile
   ok "Dependencies installed"
 
   step "Building API"
@@ -885,7 +953,7 @@ build_app() {
   # The API's TypeScript needs the generated Prisma client (Prisma.DbNull, typed transactions).
   # Generating it reads only the schema file — no database needed — so it must happen before the build.
   run_with_spinner "Generating Prisma client" \
-    npx prisma generate --schema ./prisma/schema.prisma
+    net_retry npx prisma generate --schema ./prisma/schema.prisma
   run_with_spinner "Building API" pnpm build
   ok "API built"
 
@@ -1143,8 +1211,7 @@ configure_vault_env() {
   if ! env_has VAULT_ADMIN_TOKEN_HASH; then
     local token hash
     token="$(openssl rand -hex 24)"
-    ui_try ui_run "Pulling the pinned Vaultwarden image" docker pull --quiet "${VAULT_IMAGE}"
-    [[ "${UI_RC}" -eq 0 ]] || die "Could not pull ${VAULT_IMAGE}"
+    run_with_spinner "Pulling the pinned Vaultwarden image" net_retry docker pull --quiet "${VAULT_IMAGE}"
     hash="$(vault_token_hash "${token}")"
     [[ "${hash}" == \$argon2id\$* ]] || die "Could not generate the vault admin token hash (see ${LOG_FILE})"
     {
@@ -1467,7 +1534,7 @@ run_migrations() {
   source "${HYPERPROX_DIR}/.env"
   export DATABASE_URL
   run_with_spinner "Generating Prisma client" \
-    npx prisma generate --schema ./prisma/schema.prisma
+    net_retry npx prisma generate --schema ./prisma/schema.prisma
   run_with_spinner "Running Prisma migrations" \
     npx prisma migrate deploy --schema ./prisma/schema.prisma
   ok "Database migrations applied"
@@ -1486,7 +1553,7 @@ start_services() {
   step "Starting the vault"
   cd "${HYPERPROX_DIR}"
   run_with_spinner "Starting the vault" \
-    docker compose up -d --quiet-pull vault
+    net_retry docker compose up -d --quiet-pull vault
   VAULT_URL=https://127.0.0.1:8222 VAULT_CA_CERT="${HYPERPROX_DIR}/config/vault-tls/cert.pem" VAULT_WAIT_SECONDS=90 \
     ui_try ui_run "Waiting for the vault to answer" "${HYPERPROX_DIR}/bin/wait-for-vault"
   [[ "${UI_RC}" -eq 0 ]] || die "The vault did not start. HyperProx cannot run without it. See: docker logs hyperprox-vault"
@@ -1494,7 +1561,7 @@ start_services() {
 
   step "Starting Docker stack"
   # Pulled first, with a bar: how many of the stack's images are here already. Then started.
-  UI_PROGRESS=compose_progress run_with_spinner "Pulling images" docker compose pull --quiet
+  UI_PROGRESS=compose_progress run_with_spinner "Pulling images" net_retry docker compose pull --quiet
   run_with_spinner "Starting containers (postgres, redis, nginx and the COMPOSE_PROFILES in .env)" \
     docker compose up -d --quiet-pull
   ok "Docker stack started"

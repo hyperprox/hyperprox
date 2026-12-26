@@ -46,7 +46,10 @@ function cluster(nodes, opts = {}) {
   fs.writeFileSync(path.join(root, 'rootdir'), opts.rootdir ??
     'Name Type Status Total Used Available %\nnas cifs active 9000000000 0 9000000000 0.00%\nlocal-lvm lvmthin active 300000000 0 300000000 0.00%\nsmall zfspool active 50000000 0 50000000 0.00%\n')
   const log = path.join(root, 'calls.log')
-  const w = (n, body) => fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${log}\n${body}\n`, { mode: 0o755 })
+  // FAKE_FLAKY="STEP once" or "STEP always": that download finds no name server the first time, or every time.
+  const flaky = `flaky() { case "\${FAKE_FLAKY:-}" in "$1 once") [ -e ${root}/flaky ] && return 1; : > ${root}/flaky;; "$1 always") ;; *) return 1;; esac
+  echo "\${2:-curl: (6) Could not resolve host: files.example.com}" >&2; }`
+  const w = (n, body) => fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${log}\n${flaky}\n${body}\n`, { mode: 0o755 })
   const nodeJson = JSON.stringify(Object.keys(nodes).map(n => ({ node: n, status: 'online' })))
   const statusJson = JSON.stringify(Object.keys(nodes).map((n, i) => ({ type: 'node', name: n, ip: `127.0.0.${i + 2}` })))
   w('pveversion', 'echo "pve-manager/9.1.0/abc (running kernel: 7.0.0-1-pve)"')
@@ -83,7 +86,7 @@ esac`)
   list) [ -n "\${FAKE_LIST_FAIL:-}" ] && exit 1; echo "NAME SIZE"
         # A store with its own listing (opts.storeHas) lists that; any other lists what is downloaded.
         if [ -f ${root}/has-$2 ]; then sed "s|^|$2:vztmpl/|" ${root}/has-$2; else for f in ${tpl}/*; do [ -e "$f" ] && echo "$2:vztmpl/$(basename "$f")   100MB"; done; fi;;
-  download) echo template > "${tpl}/$3";;
+  download) flaky download && exit 1; echo template > "${tpl}/$3";;
   remove) rm -f "${tpl}/\${2#*vztmpl/}";;
 esac; exit 0`)
   w('pct', `case "$1" in
@@ -115,6 +118,10 @@ esac; exit 0`)
         [[ "$*" == *"WG_ADDRESS="*"bash -s"* ]] && { echo "HP_WG_PUB=\${FAKE_WG_PUB:-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=}"; exit 0; }
         # After the node login: what was found is handed to the setup page.
         [[ "$*" == *"mkdir -p /opt/hyperprox/data/setup"* ]] && [ -n "\${FAKE_HANDOVER_FAIL:-}" ] && exit 1
+        [[ "$*" == *"install -y -qq curl"* ]] && flaky prepare "E: Failed to fetch http://files.example.com/curl.deb  Temporary failure resolving 'files.example.com'" && exit 100
+        [[ "$*" == *"cat /run/hpx-install-why"* ]] && { [ ! -e ${root}/why ] || cat ${root}/why; exit 0; }
+        # The command that fetches and runs install.sh is run for real, with the stand-in curl and a /run of its own.
+        [[ "$*" == *"hpx-install-why"* ]] && [[ "\${FAKE_FLAKY:-}" == in* ]] && { c="\${@: -1}"; /bin/bash -c "\${c//\\/run\\/hpx-install-why/${root}\\/why}"; exit $?; }
         [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1
         [[ "$*" == *"getent hosts"* ]] && [ -n "\${FAKE_NO_DNS:-}" ] && exit 2
         [[ "$*" == *"awk "*nameserver* ]] && { echo 192.0.2.53; exit 0; }
@@ -144,7 +151,11 @@ esac; exit 0`)
   w('curl', `for a in "$@"; do case "$a" in http://*|https://*) u="$a";; esac; done
 o=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && o="$a"; prev="$a"; done
 case "$u" in
-  */packages/hardware/node/*.sh) cp "${NODE_SCRIPTS}/\${u##*/}" "$o";;
+  */install.sh) flaky installer && exit 6
+    # inside: install.sh starts, and one of its own downloads gives up, saying why.
+    [ "\${FAKE_FLAKY:-}" = "inside always" ] && { echo "echo 'could not resolve files.example.com' > ${root}/why; exit 1" > "$o"; exit 0; }
+    echo 'exit 0' > "$o";;
+  */packages/hardware/node/*.sh) flaky scripts && exit 6; cp "${NODE_SCRIPTS}/\${u##*/}" "$o";;
   *:9100/metrics) echo 'node_exporter_build_info{version="1.9.1"} 1'; echo "node_rapl_package_joules_total{index=\\"0\\"} $(date +%s).5"; echo 'node_drm_gpu_busy_percent{card="card1"} 3';;
   *:8081/metrics) echo 'igpu_power_package 2.1';;
   *:9835/metrics) echo 'nvidia_smi_memory_total_bytes 8.5e9';;
@@ -168,7 +179,7 @@ printf 'HPX-RESULT\\tdone\\tset up (%s)\\n' "$step"`)
 id="\${@: -1}"; c="$HPX_PVE_ETC/lxc/$id.conf"
 awk 'BEGIN { l = "lxc.cgroup2.devices.allow: c 10:200 rwm\\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" } /^\\[/ && !d { print l; d = 1 } { print } END { if (!d) print l }' "$c" > "$c.new" && mv "$c.new" "$c"`)
   fs.mkdirSync(path.join(root, '.ssh'), { recursive: true })
-  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HPX_SSH_DIR: path.join(root, '.ssh'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', ...extra })
+  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HPX_SSH_DIR: path.join(root, '.ssh'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', HPX_RETRY_PAUSE: '0', ...extra })
   // A file of answers standing in for the keyboard (HPX_TTY).
   const tty = answers => { const f = path.join(root, `tty-${Math.random().toString(36).slice(2)}`); fs.writeFileSync(f, answers); return f }
   const run = (args, input, extra = {}) => spawnSync('/bin/bash', [BOOTSTRAP, ...args], {
@@ -773,7 +784,7 @@ test('the end: one card with the setup link and its key, no yes pipe, the run ma
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
     assert.match(out, /finish the wizard; it already has your answers from here/)
     assert.doesNotMatch(c.calls(), /yes \|/)
-    assert.match(c.calls(), /bash \/tmp\/install\.sh < \/dev\/null/)
+    assert.match(c.calls(), /bash "\$f" < \/dev\/null/)
     assert.match(c.calls(), /^pct set 900 --description HyperProx, installed by bootstrap\.sh on \d{4}-\d\d-\d\d$/m)
     assert.match(out, /checks? (answer|do not answer) from here/)
   } finally { c.cleanup() }
@@ -1408,4 +1419,40 @@ test('the guide\'s first step: its own bridge without its NAT rule is told how t
     assert.match(g.paste(), /^STOP: vmbr1 is there, but its way out is gone\. Run this, then paste again: ifreload -a\. Nothing was changed\.\n$/)
     assert.equal(g.text(), after)
   } finally { g.cleanup() }
+})
+
+test('a download that fails once is tried again, and the install goes on by itself', () => {
+  for (const [what, call] of [['download', /^pveam download /gm], ['prepare', /^pct exec 900 -- bash -c .*install -y -qq curl/gm]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_FLAKY: `${what} once` })
+      assert.equal(r.status, 0, plain(r.stdout + r.stderr))
+      assert.equal(c.calls().match(call).length, 2, what)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a download that fails every time: the reason, run it again, and nothing is left', () => {
+  for (const [what, made] of [['download', false], ['prepare', true], ['installer', true], ['inside', true]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_FLAKY: `${what} always` })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 1, out)
+      assert.match(out, /\[fail\] [^\n]*could not resolve files\.example\.com[^\n]*[Rr]un the same command again\./, what)
+      assert.equal(/^pct destroy 900 --purge$/m.test(c.calls()), made, what)
+      assert.deepEqual([c.templates(), c.tokens(), c.leftovers().filter(f => !/^hyperprox-bootstrap-.*\.log$/.test(f))], [[], [], []], what)
+    } finally { c.cleanup() }
+  }
+})
+
+test('run through a pipe without its files: scripts it cannot fetch are named with the reason; every single fetch is retried', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    const r = c.piped(['-y'], { FAKE_FLAKY: 'scripts always' })
+    assert.equal(r.status, 1)
+    assert.match(plain(r.stdout + r.stderr), /Could not download the node scripts from \S+: could not resolve files\.example\.com\. Run the same command again\./)
+    assert.doesNotMatch(c.calls(), /^pct create/m)
+    for (const l of fs.readFileSync(BOOTSTRAP, 'utf8').split('\n').filter(l => /curl -f.* -o /.test(l) && !/^\s*#|\/dev\/null|install -y|tailscale/.test(l))) assert.match(l, /--retry 3 --retry-all-errors/)
+  } finally { c.cleanup() }
 })

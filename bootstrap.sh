@@ -780,6 +780,40 @@ ask_vpn() {
   why="$(check_wg_subnet "$WG_SUBNET")" || die "$why"
   why="$(check_endpoint "${WG_ENDPOINT:-lan}")" || die "$why"
 }
+# net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
+# install that is minutes in. Every command it is used for can safely run again.
+net_retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [[ "${n}" -lt 3 ]] || return 1
+    echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
+  done
+}
+# net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
+# nothing when that was not the network.
+net_why() {
+  local all l
+  all="$(sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' | tail -n 60)"
+  l="$(grep -iE "(could not|unable to) resolve|failure (in name resolution|resolving)|ENOTFOUND|EAI_AGAIN|no such host|lookup [^ ]+ .*(timeout|misbehaving|refused)" <<< "${all}" | tail -n 1)" || true
+  if [[ -n "${l}" ]]; then
+    l="$(grep -oE '([A-Za-z0-9-]+\.)+[A-Za-z]{2,}' <<< "${l}" | tail -n 1)" || true
+    echo "could not resolve ${l:-a name on the internet}"
+    return 0
+  fi
+  l="$(grep -iE "failed to connect|connection (timed out|reset|refused)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
+}
+# net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
+NET_WHY=""
+net_step() {
+  local out="${UI_OUT:-$UI_LOG}" at
+  at="$(wc -c < "${out}" 2>/dev/null)" || at=0
+  ui_try ui_run "$1" net_retry "${@:2}"
+  NET_WHY=""
+  [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
+}
 # ── Tailscale, in HyperProx's own container. It has /dev/net/tun (the lxc lines written after pct create).
 #    --accept-dns=false: the container keeps its own resolver, so the MagicDNS checks (choose_dns here,
 #    resolv_uses_magicdns in install.sh) see what they saw before. An auth key goes in through a root-only
@@ -809,7 +843,7 @@ setup_tailscale() {
   local out url st t0
   TS_IP=""; TS_DNS=""; TS_URL=""
   # Nothing here may stop the install: every failure warns, says where to finish it, and returns.
-  ui_try ui_run "Installing Tailscale in container $CTID" ts_install
+  ui_try ui_run "Installing Tailscale in container $CTID" net_retry ts_install
   [ "$UI_RC" -eq 0 ] || { warn "Tailscale could not be installed; add it later on the VPN page."; return 0; }
   if [ -n "$TS_KEY" ]; then
     ui_try ui_run "Joining your tailnet with the auth key" ts_up_key
@@ -1305,12 +1339,13 @@ choose_dns() {   # sets DNS, DNS_FROM, DNS_NOTE
 RAW_BASE="${HPX_RAW_BASE:-https://raw.githubusercontent.com/hyperprox/hyperprox/main}"
 NODE_DIR=""
 node_scripts_dir() {   # sets NODE_DIR
-  local here="" f
+  local here="" f why
   [ -f "${BASH_SOURCE[0]:-}" ] && here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if [ -n "$here" ] && [ -f "$here/packages/hardware/node/probe.sh" ]; then NODE_DIR="$here/packages/hardware/node"; return; fi
   NODE_DIR="$(mktemp -d)"; TMP_PATHS+=("$NODE_DIR")
   for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
-    curl -fsSL "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || die "Could not download the node scripts from $RAW_BASE"
+    why="$(curl -fsSL --retry 3 --retry-all-errors "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" 2>&1)" \
+      || { why="$(net_why <<< "$why")"; die "Could not download the node scripts from $RAW_BASE${why:+: $why}. Run the same command again."; }
   done
 }
 
@@ -1662,7 +1697,7 @@ main() {
   #     another CPU is never used, even when it is the only one downloaded.
   # -------------------------------------------------------------------------
   if [ "$DRY_RUN" -ne 1 ]; then
-    ui_try ui_wait "Refreshing Proxmox's template list" pveam update
+    ui_try ui_wait "Refreshing Proxmox's template list" net_retry pveam update
     [ "$UI_RC" -eq 0 ] || warn "Could not refresh the template list; using what is cached."
   fi
   # Storages that take templates, most free space first, and the type of each.
@@ -1981,8 +2016,9 @@ main() {
   if [ "$NEED_DOWNLOAD" -eq 1 ]; then
     note "This is the slow part, usually a minute or two."
     TPL_TRY=1
-    ui_try ui_run "Downloading $TEMPLATE" pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
-    [ "$UI_RC" -eq 0 ] || die "Template download failed."
+    # Proxmox checks the template against its checksum and keeps no half file, so trying again is safe.
+    net_step "Downloading $TEMPLATE" pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
+    [ "$UI_RC" -eq 0 ] || die "Proxmox could not download the container template${NET_WHY:+: $NET_WHY}. Check that this node can reach http://download.proxmox.com, then run the same command again."
   fi
   TEMPLATE_PATH="$(template_path)"
   [ -n "$TEMPLATE_PATH" ] && [ -r "$TEMPLATE_PATH" ] && [ -s "$TEMPLATE_PATH" ] \
@@ -2033,9 +2069,9 @@ main() {
     || die "$(no_dns_advice "$CTID")"
   CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
   ok "Container is up at ${CT_IP:-unknown}"
-  ui_try ui_run "Preparing the container (apt: curl, certificates)" \
+  net_step "Preparing the container (apt: curl, certificates)" \
     pct exec "$CTID" -- bash -c "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates"
-  [ "$UI_RC" -eq 0 ] || die "Could not install curl inside the container."
+  [ "$UI_RC" -eq 0 ] || die "Could not install curl inside the container${NET_WHY:+: $NET_WHY}. Run the same command again."
 
   # Remote access: Tailscale now, while you are here to sign in; WireGuard's container now (the undo covers it),
   # its server once HyperProx is installed (the recipe comes from the installed copy).
@@ -2178,8 +2214,17 @@ main() {
   else
     ui_env+=" NO_COLOR=1"
   fi
-  pct exec "$CTID" -- bash -c "curl -fsSL '$RAW_BASE/install.sh' -o /tmp/install.sh && $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /tmp/install.sh < /dev/null" \
-    || die "The HyperProx installer failed inside the container. To keep the container and look inside, re-run with --keep-on-failure."
+  local install_rc=0 why=""
+  pct exec "$CTID" -- bash -c "f=\$(mktemp) || exit 97; w=/run/hpx-install-why; rm -f \$w; curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o \"\$f\" 2> \$w || { cat \$w >&2; rm -f \"\$f\"; exit 97; }; rm -f \$w; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash \"\$f\" < /dev/null; rc=\$?; rm -f \"\$f\"; exit \$rc" \
+    || install_rc=$?
+  if [ "$install_rc" -ne 0 ]; then
+    # What a download in there said when it gave up, if that was it.
+    why="$(pct exec "$CTID" -- cat /run/hpx-install-why 2>/dev/null)" || true
+    [ -z "$why" ] || why="$(net_why <<< "$why")"
+    [ -z "$why" ] || die "The container lost its connection while downloading HyperProx: $why. It was tried several times. Run the same command again."
+    [ "$install_rc" -ne 97 ] || die "The container could not download the HyperProx installer from $RAW_BASE. Check that it can reach the internet, then run the same command again."
+    die "The HyperProx installer failed inside the container. To keep the container and look inside, re-run with --keep-on-failure."
+  fi
   # install.sh drew steps 6 to 10 itself; from here a failure belongs to the last step, not to step 5.
   UI_STEP="$UI_STEPS"; UI_STEP_TITLE="Finishing the setup"
 
