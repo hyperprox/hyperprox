@@ -22,12 +22,14 @@ stand_in apt-get <<< 'p="${@: -1}"; case "$*" in *-s*) echo "Remv $p [1]"; [ ! -
 stand_in pct <<'S'
 case "$1" in
   status) if grep -qx "$2" "$W/running"; then echo "status: running"; else echo "status: stopped"; fi;;
-  exec) case "$*" in *cat*) cat "$W/ct$2${@: -1}";; esac;;
-  mount|unmount) ;;
+  exec) grep -qx "$2" "$W/running" || exit 1; case "$*" in *cat*) cat "$W/ct$2${@: -1}";; esac;;
+  mount) [ ! -e "$W/mounted-$2" ] && ! grep -qx "$2" "$W/running" || exit 1; touch "$W/mounted-$2";;
+  unmount) rm "$W/mounted-$2";;
   shutdown) [ -z "${FAKE_STUCK:-}" ] || exit 1; sed -i "/^$2\$/d" "$W/running";;
-  destroy) rm -f "$W"/pve/nodes/*/lxc/"$2".conf;;
+  destroy) [ ! -e "$W/mounted-$2" ] || exit 1; rm -f "$W"/pve/nodes/*/lxc/"$2".conf;;
 esac
 S
+stand_in chroot <<< 'id="$(basename "$(dirname "$1")")"; [ -e "$W/mounted-$id" ] && cat "$W/ct$id$3"'
 stand_in pvesh <<'S'
 case "$2" in
   /nodes) echo "[{\"node\":\"pve1\",\"status\":\"online\"},{\"node\":\"pve2\",\"status\":\"${FAKE_PVE2:-online}\"}]";;
@@ -59,6 +61,7 @@ cluster() {
   echo yes > "$W/sched"
   printf 'ssh-ed25519 AAAAone root@pve1\nssh-ed25519 AAAAtwo hyperprox-ct100\nssh-ed25519 AAAAthree hyperprox-ct1001\nrestrict,command="%s",from="192.0.2.50",no-user-rc ssh-ed25519 AAAAfour hyperprox-scheduler\n' "$GATE" > "$W/ssh/authorized_keys"
   echo pw > "$W/pw/hyperprox-100.txt"
+  mkdir -p "$W/ct100/etc" "$W/ct105/etc"; echo hyperprox > "$W/ct100/etc/hostname"; echo files > "$W/ct105/etc/hostname"
   local n; for n in pve1 pve2; do
     mkdir -p "$W/sys-$n/usr/local/lib/hyperprox" "$W/sys-$n/etc/hyperprox" "$W/sys-$n/etc/udev/rules.d"
     touch "$W/sys-$n$GATE" "$W/sys-$n/etc/hyperprox/maint-policy" "$W/sys-$n/pkg-prometheus-node-exporter" "$W/sys-$n/etc/udev/rules.d/99-hyperprox-rapl.rules"
@@ -98,6 +101,13 @@ check "two HyperProx: the number is asked for"                '[[ $rc -ne 0 ]] &
 out="$(run -y --vmid 100)"; rc=$?
 check "  the other one's token is not called unused"          'grep -q "hyperprox-old: not this one" <<< "$out"'
 check "  only 100 goes; gate, monitoring and maintenance user stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/pve/nodes/pve2/lxc/101.conf" && -e "$W/sys-pve1$GATE" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -s "$W/sched" ]]'
+
+cluster off; echo 105 > "$W/running"; before="$(state)"; out="$(run --dry-run)"; rc=$?
+check "HyperProx switched off: a dry run reads it and leaves it unmounted" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q "root@pam!hyperprox and" <<< "$out" && grep -q "on pve1: package" <<< "$out"'
+out="$(run -y)"; rc=$?
+check "  and it is removed like a running one"                '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && ! -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && ! grep -qP "\thyperprox\t" "$W/tokens"'
+cluster locked; echo 105 > "$W/running"; touch "$W/mounted-100"; before="$(state)"; out="$(run -y)"; rc=$?
+check "a container that cannot be read: nothing is removed"   '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "pct unmount 100" <<< "$out"'
 
 cluster away; before="$(state)"; out="$(FAKE_PVE2=offline run -y)"; rc=$?
 check "a node that is off: nothing is removed, and it says why" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Not every node answers" <<< "$out"'

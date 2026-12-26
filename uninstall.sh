@@ -72,14 +72,18 @@ on_node() {
   ssh "${opts[@]}" "$1" 'bash -s'
 }
 
-# A file from inside the container, running or not (a stopped one is mounted for the moment it takes).
+# A file from inside the container, running or not. A stopped one is mounted first, here and not in ct_file: that runs in a
+# subshell, which could not remember that there is something to unmount.
 MOUNTED=0
+mount_ct() {
+  [ "$CT_RUNS" -eq 0 ] || return 0
+  pct mount "$CTID" >/dev/null 2>&1 || return 1
+  MOUNTED=1
+}
 ct_file() {
-  if [ "$CT_RUNS" -eq 1 ]; then pct exec "$CTID" -- cat "$1" 2>/dev/null </dev/null; return 0; fi
-  if [ "$MOUNTED" -eq 0 ]; then pct mount "$CTID" >/dev/null 2>&1 || return 0; MOUNTED=1; fi
-  # Read in a way that a link inside the container cannot lead out of it.
-  local r="${HPX_LXC_DIR:-/var/lib/lxc}/$CTID/rootfs"
-  chroot "$r" /bin/cat "$1" 2>/dev/null </dev/null || true
+  if [ "$CT_RUNS" -eq 1 ]; then pct exec "$CTID" -- cat "$1" 2>/dev/null </dev/null
+  else chroot "${HPX_LXC_DIR:-/var/lib/lxc}/$CTID/rootfs" /bin/cat "$1" 2>/dev/null </dev/null; fi   # chroot: a link in there cannot lead out
+  return 0
 }
 unmount_ct() { [ "$MOUNTED" -eq 0 ] || pct unmount "$CTID" >/dev/null 2>&1; MOUNTED=0; }
 
@@ -197,8 +201,11 @@ main() {
   [ "$(conf_node "$conf")" = "$THIS_NODE" ] || die "Container $CTID is on node $(conf_node "$conf"). Run this there."
   host="$(conf_get "$conf" hostname)"; is_ours "$conf" && made=1
   pct status "$CTID" 2>/dev/null | grep -q running && CT_RUNS=1
-  trap 'unmount_ct' EXIT
+  trap 'unmount_ct' EXIT; trap 'exit 130' INT TERM HUP
   ip="$(conf_ip "$conf")"; [ -n "$ip" ] || [ "$CT_RUNS" -eq 0 ] || ip="$(pct exec "$CTID" -- hostname -I 2>/dev/null </dev/null | awk '{print $1}')"
+  # What is in it says which tokens and node files are its own. Without that nothing may go, the container least of all.
+  mount_ct || die "Container $CTID is off and could not be opened to read what HyperProx did. Nothing was changed. If Proxmox shows it as locked (mounted), run: pct unmount $CTID   Otherwise start it, and run this again."
+  [ -n "$(ct_file /etc/hostname)" ] || die "Container $CTID could not be read, so there is no telling what is HyperProx's. Nothing was changed. Start it (or restart it) and run this again."
   env="$(ct_file /opt/hyperprox/.env)"; rec="$(ct_file /opt/hyperprox/data/setup/bootstrap.json)"
   unmount_ct
   [ "$made" -eq 1 ] || [ -n "$env" ] || die "Container $CTID ($host) does not hold a HyperProx, so nothing was removed."
