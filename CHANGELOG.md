@@ -41,6 +41,8 @@ know or do before they install. Newest entry at the top.
   - Technical: needs lxc-pve 6.0.5-2 on Proxmox 9, 6.0.0-2 on Proxmox 8.
 - **Installing on a rented server is explained.** There a container usually gets no connection on the server's own network, and the install ended with advice that did not help. The installer now says so before it starts, and points to two steps that solve it. At the end it shows how to open HyperProx from your own computer.
   - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.
+- **HyperProx keeps the address you opened it at when it sends you to the sign-in page.** Opened through an SSH tunnel, as `https://localhost:8443`, it used to lose the port and end on a page that does not exist.
+  - Technical: `absolute_redirect off` in `config/nginx`. Existing installs get it with the update.
 - **On Proxmox 7 the installer says at the start that it needs Proxmox 8 or newer.** Nothing is changed on the node.
 - **The installer leaves room for what already runs on your server.** It keeps 1 GB of memory free and stops, with nothing changed, when less than 5 GB is free. You can still go ahead yourself with `--memory`.
 - **More is found out before anything is made:** a cluster without a majority of its servers, a server with IPv6 only or behind a proxy, another HyperProx that is there already (with how to update it instead), and monitoring that would be readable from the internet.
