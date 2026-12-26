@@ -83,8 +83,8 @@ function productionClusters(): ClusterAccess[] {
 
 /** This guest: the one running guest whose MAC, or else fixed address, is this machine's. Never its name: any guest can have that. */
 export async function ownGuest(c: ClusterAccess, local = localIdentity()): Promise<number | null> {
-  const guests = (await c.guests()).filter(g => g.running && !g.template).map(g => ({ ...g, id: String(g.vmid), kind: g.type }))
-  const id = await findSelf(guests, async g => (await c.config(g)) ?? {}, local)
+  const guests = new Map((await c.guests()).filter(g => g.running && !g.template).map(g => [String(g.vmid), g]))
+  const id = await findSelf([...guests].map(([id, g]) => ({ ...g, id, kind: g.type })), async m => (await c.config(guests.get(m.id)!)) ?? {}, local)
   return id === null ? null : Number(id)
 }
 
