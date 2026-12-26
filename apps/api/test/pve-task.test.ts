@@ -24,6 +24,24 @@ test('a poll without an answer does not end the wait; "no such task" does', asyn
   await assert.rejects(waitPveTask(from([new Error('ETIMEDOUT')]), fast), /ETIMEDOUT/, 'in the end it does give up')
 })
 
+test('an empty answer is no answer: not an end, and not a sign of life', async () => {
+  assert.equal(await waitPveTask(from([null as any, undefined as any, {} as any, run, end('OK')]), fast), null)
+  let ms = 0
+  await assert.rejects(waitPveTask(async () => { ms += 60_000; if (ms > 6e6) throw new Error('never gave up'); return null as any }, { ...fast, now: () => ms }), /did not say/)
+})
+
+test('how long there is no answer is told in time, not in polls; an answer starts it again', async () => {
+  let ms = 0; const blind: number[] = [], o = { now: () => ms, sleep: async (n: number) => { ms += n }, onBlind: (n: number) => { blind.push(n) } }
+  const slow = (minutes: number) => async () => { ms += minutes * 60_000; throw new Error('HTTP 595') }
+  await assert.rejects(waitPveTask(slow(1), { ...o, blindMs: 5 * 60_000 }), /595/)
+  assert.ok(ms < 6 * 60_000 && blind.length === 4, `${blind.length} polls in ${ms / 60_000} minutes`)
+  ms = 0; blind.length = 0; let i = 0
+  await waitPveTask(async () => { i++; ms += 60_000; if (i === 20) return end('OK'); if (i % 4 === 0) return run; throw new Error('HTTP 595') }, { ...o, blindMs: 5 * 60_000 })
+  assert.ok(Math.max(...blind) < 4 * 60_000)
+  await waitPveTask(from([new Error('x'), end('OK')]), { ...fast, now: () => 0 })   // a clock that stands still
+  await assert.rejects(waitPveTask(from([new Error('x')]), { ...fast, now: () => 0 }), /x/)
+})
+
 test('no limit: a task that runs for ten hours is waited for; with one, it says the task still runs', async () => {
   let ms = 0
   await waitPveTask(async () => (ms > 10 * 3600_000 ? end('OK') : run), { sleep: async n => { ms += n } })
