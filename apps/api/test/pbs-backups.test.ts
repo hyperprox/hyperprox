@@ -375,3 +375,18 @@ test('the service refuses an API token and a non-admin by name, and audits the r
   assert.equal(v.clusters[0].guests.find(g => g.vmid === 105)?.isPbsServer, true)
   assert.ok(v.clusters[0].problems.some(p => p.code === 'self_backup'), 'a backup server in a job to itself is a problem card')
 })
+
+test('restoring over a guest is paused on the backup server page too: refused before Proxmox is asked anything, and the page is told', async () => {
+  const audits: any[] = [], pve = fakeCluster(), jobs = new MemoryJobStore()
+  const svc = new BackupsService({
+    clusters: () => [{ id: 'c1', name: 'main' }], pve: () => pve, jobs, audit: async (a, r, d) => { audits.push({ a, r, d }) },
+    server: async () => ({ name: 'bk', identity, reading: async () => ({ groups: [], datastores: [], jobs: [], failedTasks: [], health: { state: 'active', reason: null } } as unknown as PbsReading) }),
+  })
+  const admin = { sid: 's', email: 'admin@example.com', role: 'admin' as const, token: null }
+  const ask = (confirmName: string) => svc.restoreOverOriginal('i1', admin, { clusterId: 'c1', storage: 'pbs-a', type: 'vm', id: 202, time: 1_800_000_000, node: 'n1', confirmName })
+  await assert.rejects(ask('db'), (e: any) => e.code === 'paused' && e.status === 409 && /as a new guest works/.test(e.message))
+  assert.deepEqual(pve.calls, []); assert.equal((await jobs.running()).length, 0); assert.equal(audits.at(-1).d.result, 'refused:paused')
+  assert.match(String((await svc.view('i1')).clusters[0].overPaused), /paused until/)
+  process.env.HYPERPROX_RESTORE_OVER = '1'
+  try { await assert.rejects(ask('wrong'), (e: any) => e.code === 'confirm'); assert.equal((await svc.view('i1')).clusters[0].overPaused, null) } finally { delete process.env.HYPERPROX_RESTORE_OVER }
+})
