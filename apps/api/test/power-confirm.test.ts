@@ -100,3 +100,16 @@ test('an API token is not asked: nobody is there to answer, and its role decides
   for (const r of routes(101, 'lxc', 'shutdown')) assert.equal((await send(r)).statusCode, 200)
   assert.equal(did.length, 3)
 })
+
+test('moving a running container asks first, as it is stopped for that; a stopped one, a VM and an API token are not asked', async () => {
+  const move = (vmid: number, type: string): Req => ({ method: 'POST', url: `/api/infra/vms/n1/${vmid}/${type}/migrate`, payload: { target: 'n2' } })
+  const first = await send(move(101, 'lxc'))
+  assert.equal(first.statusCode, 403, first.body); assert.match(first.json().confirm.summary, /Move web \(container 101\).*stopped, moved and started again/); assert.deepEqual(did, [])
+  assert.equal((await send(move(101, 'lxc'), first.json().confirm.token)).statusCode, 200); assert.equal(did.length, 1)
+  assert.match((await send(move(OWN, 'lxc'))).json().confirm.summary, /HyperProx itself runs in this guest/)
+  states[101] = 'stopped'
+  assert.equal((await send(move(101, 'lxc'))).statusCode, 200)
+  assert.equal((await send(move(102, 'qemu'))).statusCode, 200)
+  states[101] = 'running'; token = true
+  assert.equal((await send(move(101, 'lxc'))).statusCode, 200)
+})

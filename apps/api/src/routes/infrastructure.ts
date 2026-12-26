@@ -79,6 +79,11 @@ export const infrastructureRoutes: FastifyPluginAsync = async (fastify) => {
   // Migration
   fastify.post<VMParams & { Body: { target: string; online?: boolean } }>('/vms/:node/:vmid/:type/migrate', async (req, r) => {
     const { node, vmid, type } = req.params
+    // Not known to be off counts as running. A VM moves while it runs.
+    if (type === 'lxc') {
+      const off = await pve.fetchStrict<{ status?: string }>(`/nodes/${encodeURIComponent(node)}/lxc/${vmid}/status/current`).then(s => s?.status === 'stopped', () => false)
+      if (!off && !(await confirmPower(req, r, { type, vmid: Number(vmid) }, 'move'))) return r
+    }
     return answerData(r, () => pve.migrateVM(node, Number(vmid), type, req.body.target, req.body.online ?? true))
   })
 
