@@ -63,7 +63,8 @@ function cluster(nodes, opts = {}) {
   w('arping', `[ "$1" = -V ] && { echo "arping from iputils 20240905"; exit 0; }
 for a in "$@"; do t="$a"; done; ! grep -qxF "$t" ${root}/arpable 2>/dev/null`)
   fs.writeFileSync(path.join(root, 'routes'), (opts.routes ?? []).join('\n') + '\n')
-  w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }; exit 0`)
+  w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }
+[ "$1 $2 $3" = "-4 -o addr" ] && for a in \${FAKE_BRIDGE_IPS:-}; do echo "2: vmbr0    inet $a/24 scope global vmbr0"; done; exit 0`)
   fs.writeFileSync(path.join(root, 'vztmpl'), 'Name Type Status Total Used Available %\n' + (opts.vztmpl ?? ['local dir active 900000000 1000 899999000 1%']).join('\n') + '\n')
   for (const [store, list] of Object.entries(opts.storeHas ?? {})) fs.writeFileSync(path.join(root, `has-${store}`), list.join('\n') + '\n')
   fs.writeFileSync(path.join(root, 'resources'), JSON.stringify((opts.resources ?? []).map(id => ({ id: `lxc/${id}`, type: 'lxc', vmid: id }))))
@@ -115,6 +116,10 @@ esac; exit 0`)
         # After the node login: what was found is handed to the setup page.
         [[ "$*" == *"mkdir -p /opt/hyperprox/data/setup"* ]] && [ -n "\${FAKE_HANDOVER_FAIL:-}" ] && exit 1
         [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1
+        [[ "$*" == *"getent hosts"* ]] && [ -n "\${FAKE_NO_DNS:-}" ] && exit 2
+        [[ "$*" == *"awk "*nameserver* ]] && { echo 192.0.2.53; exit 0; }
+        [[ "$*" == *"/dev/tcp/"* ]] && [ "\${FAKE_NO_DNS:-}" = all ] && exit 1
+        [[ "$*" == *"hostname -I"* ]] && [ "\${FAKE_NO_DNS:-}" = noip ] && exit 0
         [[ "$*" == *"hostname -I"* ]] && echo 10.9.9.50; exit 0;;
   push) cp "$3" "${root}/pushed-\${4##*/}"; exit 0;;
   set) [ -n "\${FAKE_SET_FAIL:-}" ] && { echo "\${FAKE_SET_FAIL}" >&2; exit 255; }; exit 0;;
@@ -1257,4 +1262,65 @@ test('DNS: an existing HyperProx\'s Naming & addresses DNS is preferred; its tok
       assert.ok(plain(r.stdout).includes(TAILSCALE_NOTE))
     } finally { d.cleanup() }
   }
+})
+
+test('no connection in the container: says which half is broken, and on a rented server where the two steps are', () => {
+  for (const [what, why] of [['dns', /its DNS server \(192\.0\.2\.53\) does not answer it\. Re-run with another one, for example: --dns 1\.1\.1\.1/],
+                             ['all', /has an address but does not reach the internet\. Check its gateway and bridge \(vmbr0\)[^]*rented server[^]*\n +https:\S+#on-a-rented-server\n/],
+                             ['noip', /got no address on bridge vmbr0[^]*--ip ADDRESS\/24 --gateway GATEWAY[^]*rented server[^]*\n +https:\S+#on-a-rented-server\n/]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_NO_DNS: what, HPX_RETRY_PAUSE: '0' })
+      assert.equal(r.status, 1)
+      assert.match(plain(r.stdout + r.stderr), why)
+      assert.match(c.calls(), /^pct destroy 900 --purge$/m)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a public address on the bridge: said before anything is made, and it goes on by itself', () => {
+  for (const [ips, args, said] of [['192.168.7.5 203.0.113.9', [], true], ['192.168.7.5 100.100.1.1', [], false], ['', [], false],
+                                   ['203.0.113.9', ['--ip', '203.0.113.10/24', '--gateway', '203.0.113.1'], false]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics', ...args], '', { FAKE_BRIDGE_IPS: ips })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 0, out)
+      assert.equal(/vmbr0 has a public address \(203\.0\.113\.9\)[^]*go on[^]*\n +https:\S+#on-a-rented-server\n[^]*Container 900 created/.test(out), said, out)
+      assert.equal(out.includes('has a public address'), said)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a bridge without a network card: the setup link comes with the way to open it from your own computer', () => {
+  for (const [bridge, inside] of [['vmbr0', false], ['vmbr1', true], ['vmbr2', false]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      for (const p of ['vmbr0/brif/eno1', 'vmbr0/brif/veth7i0', 'vmbr1/brif/veth8i0']) fs.mkdirSync(path.join(c.root, 'sys/class/net', p), { recursive: true })
+      const r = c.run(['-y', '--no-pve-metrics', '--bridge', bridge], '')
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 0, out)
+      assert.equal(/ssh -N -L 8443:10\.9\.9\.50:443 root@\S[^]*https:\/\/localhost:8443\/setup#k=0123456789abcdef/.test(out), inside, out)
+      assert.equal(out.includes('localhost:8443'), inside)
+    } finally { c.cleanup() }
+  }
+})
+
+test('the guide\'s first step for a rented server only adds vmbr1, keeps the file as it was, and does nothing the second time', () => {
+  const guide = fs.readFileSync(path.join(__dirname, '../../../docs/install.md'), 'utf8')
+  const step = guide.split('### On a rented server')[1].split('```bash\n')[1].split('```')[0]
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-guide-'))
+  try {
+    const file = path.join(dir, 'interfaces'), before = 'auto vmbr0\niface vmbr0 inet static\n\taddress 203.0.113.9/24\n\tbridge-ports eno1\n'
+    fs.writeFileSync(file, before)
+    const script = 'ip() { return 1; }; ifup() { echo "ifup $*"; }\n' + step.replaceAll('/etc/network/interfaces', file).replaceAll('/root/', `${dir}/`)
+    const go = () => spawnSync('/bin/bash', ['-c', script], { encoding: 'utf8' })
+    assert.equal(go().stdout, 'ifup vmbr1\nvmbr1 is ready.\n')
+    const after = fs.readFileSync(file, 'utf8')
+    assert.ok(after.startsWith(before + '\nauto vmbr1\niface vmbr1 inet static\n'), after)
+    assert.doesNotMatch(after.slice(before.length), /vmbr0|eno1/)
+    assert.equal(fs.readFileSync(path.join(dir, 'interfaces.before-vmbr1'), 'utf8'), before)
+    assert.equal(go().stdout, 'There is a vmbr1 already: nothing was added.\n')
+    assert.equal(fs.readFileSync(file, 'utf8'), after)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

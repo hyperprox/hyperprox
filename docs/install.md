@@ -134,6 +134,57 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--keep-on-failure` | | After a failure, keep what was made so you can look inside |
 | `-y`, `--yes` | | Take every default and do not ask (or set `HYPERPROX_YES=1`) |
 
+### On a rented server
+
+Most providers (Hetzner, OVH and others) let only the server's own address onto their network. A container on `vmbr0` then
+gets no address, and one you make up for it does not reach the internet. If your provider gives you more addresses, use one:
+`--ip` and `--gateway` as the provider says. Otherwise give HyperProx a network of its own inside the node, in two steps.
+
+**Step 1.** In Proxmox open the node, then Shell, and paste this. It only adds a second bridge, `vmbr1`, whose traffic leaves
+with the server's own address (Proxmox's manual calls it masquerading). Nothing that is there is changed: not `vmbr0`, and
+not your own connection to the server. It is still there after a restart. If there is a `vmbr1` already, it says so and adds nothing.
+
+```bash
+if ip link show vmbr1 >/dev/null 2>&1 || grep -qw vmbr1 /etc/network/interfaces; then echo "There is a vmbr1 already: nothing was added."; else
+cp /etc/network/interfaces /root/interfaces.before-vmbr1
+cat >> /etc/network/interfaces <<'EOF'
+
+auto vmbr1
+iface vmbr1 inet static
+    address 10.10.10.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+    post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
+    post-up   iptables -t nat -A POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE
+    post-down iptables -t nat -D POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE
+EOF
+ifup vmbr1 && echo "vmbr1 is ready."
+fi
+```
+
+**Step 2.** Install HyperProx on it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --bridge vmbr1 --ip 10.10.10.2/24 --gateway 10.10.10.1
+```
+
+HyperProx is then not on the internet, and your browser cannot open its address by itself. At the end the installer shows a
+command for your own computer, such as `ssh -N -L 8443:10.10.10.2:443 root@<server>`. Leave it open, and use the link
+under it, which starts with `https://localhost:8443`. To reach HyperProx every day without that, choose Tailscale when the
+installer asks about remote access.
+
+**If something is in the way:**
+
+- `10.10.10.x` is already in use on the server (a VPN, or a NAT network you made before): use another network, such as
+  `10.10.20`, in both steps. If you already have a bridge with NAT, skip step 1 and give that bridge and a free address of
+  its network in step 2.
+- HyperProx's container still has no connection: look at the provider's own firewall (in its web page) and at Proxmox's
+  firewall, if you switched that on. The container must be able to go out, and to reach the node on ports 22, 8006 and 9100.
+
+**To undo step 1,** when nothing uses `vmbr1` any more: `ifdown vmbr1`, then delete its part of
+`/etc/network/interfaces`, from `auto vmbr1` to the `post-down` line. The file as it was before is `/root/interfaces.before-vmbr1`.
+
 ## Option 2: install.sh on a machine you already have
 
 Use this for your own container, a VM or bare metal. Supported systems are Debian 11, 12 or 13 and

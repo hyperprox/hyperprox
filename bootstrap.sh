@@ -881,10 +881,54 @@ pick_wg_ctid() {   # the next free ID after HyperProx's own
   done
   return 1
 }
+# A rented server: most providers let nothing but the server's own address and network card onto their network, so a
+# container on that bridge reaches nothing, whatever address it has.
+RENTED_STEPS="https://github.com/hyperprox/hyperprox/blob/main/docs/install.md#on-a-rented-server"
+is_public_ip() {   # an IPv4 address the internet can reach: not private, shared (100.64/10), link-local or loopback
+  is_ipv4 "$1" || return 1
+  [[ ! "$1" =~ ^(0|10|127)\. && ! "$1" =~ ^192\.168\. && ! "$1" =~ ^169\.254\. && ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. && ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]
+}
+# Said before anything is made, and nothing more: with extra addresses from the provider the container works there.
+rented_note() {
+  local a
+  for a in $(ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'); do
+    is_public_ip "$a" || continue
+    note "$BRIDGE has a public address ($a), as on a rented server. If your provider gives you more addresses, or hands them out there, go on. With only this one, a container usually gets no connection there: first give HyperProx a network of its own, in two steps:"
+    echo "    $RENTED_STEPS"   # on a line of its own: a wrapped link cannot be opened
+    return 0
+  done
+}
+# The container looks names up nowhere: which half is broken, and what gets past it.
+no_dns_advice() {   # CTID
+  local ns rented="On a rented server this is usual: the provider lets only the server's own address onto its network. Give HyperProx a network of its own, in two steps:"$'\n'"    $RENTED_STEPS"
+  ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
+  if [ -z "$(pct exec "$1" -- hostname -I 2>/dev/null | tr -d '[:space:]')" ]; then
+    echo "The container got no address on bridge $BRIDGE, so it has no network. At home, if nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY. $rented"
+  elif pct exec "$1" -- timeout 5 bash -c ': < /dev/tcp/1.1.1.1/443' 2>/dev/null; then
+    echo "The container reaches the internet, but its DNS server (${ns:-none}) does not answer it. Re-run with another one, for example: --dns 1.1.1.1"
+  else
+    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE), then re-run. $rented"
+  fi
+}
+# A bridge without a network card of the node: its containers can be reached from the node, not from your computer.
+inside_only() {
+  local d="${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" p
+  [ -d "$d" ] || return 1
+  for p in "$d"/*; do case "${p##*/}" in '*'|veth*|tap*|fwpr*|fwln*|fwbr*) ;; *) return 1;; esac; done
+}
+tunnel_link() {   # the setup link for your own browser, when only the node reaches the container
+  local me; inside_only || return 0
+  me="$(node_ip "$THIS_NODE")"
+  echo "  $BRIDGE is a network inside this node, so your browser cannot open that link by itself."
+  echo "  On your own computer run this, and leave it open:"
+  echo "    ssh -N -L 8443:${CT_IP}:443 root@${me:-<address of this node>}"
+  ui_link "  Then open (private):" "${SETUP_URL/"$CT_IP"/localhost:8443}"
+  echo
+}
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
   for _ in $(seq 1 60); do
     pct exec "$1" -- getent hosts deb.debian.org >/dev/null 2>&1 && return 0
-    sleep 2
+    sleep "${HPX_RETRY_PAUSE:-2}"
   done
   return 1
 }
@@ -1587,6 +1631,7 @@ main() {
   ip link show "$BRIDGE" >/dev/null 2>&1 || die "There is no network bridge '$BRIDGE' on this node. Pass --bridge."
   ARCH="$(host_arch)" || die "This host's CPU ($(uname -m)) has no Proxmox container template; HyperProx needs amd64 or arm64."
   ui_kv "CPU architecture" "$ARCH"
+  [ "$NET_GIVEN" -eq 1 ] || rented_note
   # This node's name in the cluster (which is not always what `hostname` says).
   THIS_NODE=""
   [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
@@ -1985,7 +2030,7 @@ main() {
     || warn "Could not set the root password; set it with: pct exec $CTID -- passwd"
   ui_try ui_run "Waiting for the container's network" wait_dns_in "$CTID"
   pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 \
-    || die "The container has no working DNS. Check the bridge and gateway, then re-run."
+    || die "$(no_dns_advice "$CTID")"
   CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
   ok "Container is up at ${CT_IP:-unknown}"
   ui_try ui_run "Preparing the container (apt: curl, certificates)" \
@@ -2347,6 +2392,7 @@ PVEYML
   note "Then: open Plug-ins and press Scan, and HyperProx will find the services"
   note "already running on your network and offer to configure them."
   echo
+  tunnel_link
 }
 
 # ---------------------------------------------------------------------------
@@ -2408,6 +2454,7 @@ success_card() {
   echo
   ui_link "Setup link (private):" "$SETUP_URL"
   echo
+  tunnel_link
 }
 
 # GPU monitoring already covers every Intel, NVIDIA and AMD GPU on NODE.

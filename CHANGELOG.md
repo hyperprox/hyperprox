@@ -38,6 +38,8 @@ know or do before they install. Newest entry at the top.
   - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8.
 - **An older Proxmox on which Docker cannot start is told so at the start too.** Before, the install failed after about five minutes with advice that did not help. The steps it now gives also work on a Proxmox without a subscription.
   - Technical: needs lxc-pve 6.0.5-2 on Proxmox 9, 6.0.0-2 on Proxmox 8.
+- **Installing on a rented server is explained.** There a container usually gets no connection on the server's own network, and the install ended with advice that did not help. The installer now says so before it starts, and points to two steps that solve it. At the end it shows how to open HyperProx from your own computer.
+  - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.
