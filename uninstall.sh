@@ -277,7 +277,8 @@ main() {
     [[ "$n" == hyperprox* || "$u" == hyperprox* ]] || continue
     [ "$u" != "$SCHED_USER" ] || continue
     for t in "${tokens[@]}"; do [ "$t" = "$u"$'\t'"$n" ] && continue 2; done
-    if [ -n "$other" ]; then LEFT+=("API token ${u}!${n}: not this one's; the other HyperProx may be using it")
+    if [ "$u" = hyperprox@pve ]; then LEFT+=("API token ${u}!${n}: a HyperProx elsewhere may manage this server with it")
+    elif [ -n "$other" ]; then LEFT+=("API token ${u}!${n}: not this one's; the other HyperProx may be using it")
     else LEFT+=("API token ${u}!${n}: nothing says this HyperProx made it. If nothing uses it: Datacenter > Permissions > API Tokens"); fi
   done <<< "$alltok"
 
@@ -326,6 +327,8 @@ main() {
   [ "$keys_n" -eq 0 ] || say "  - $keys_n SSH key line$([ "$keys_n" -eq 1 ] || echo s) of its own in $KEYS"
   [ ! -e "$PW_DIR/hyperprox-$CTID.txt" ] || say "  - $PW_DIR/hyperprox-$CTID.txt (the container's root password)"
   for t in "${PLAN[@]}"; do say "  - $t"; done
+  f=0; [ ! -r "$KEYS" ] || f="$(awk '$NF ~ /^hyperprox-(deck|xfer):/ {n++} END {print n + 0}' "$KEYS")"
+  [ "$f" -eq 0 ] || LEFT+=("$f SSH key line(s) of a HyperProx elsewhere that manages this server (hyperprox-deck, hyperprox-xfer)")
   [ -z "$other" ] || LEFT+=("what it shares with another HyperProx on this cluster ($other): monitoring and the maintenance gate on the nodes")
   [ "$made" -eq 0 ] || LEFT+=("the Debian template the container was made from (it can serve other containers; it is under CT Templates on your storage)")
   LEFT+=("backups of the container, and everything you made with HyperProx: guests, DNS records, proxy hosts, firewall rules")

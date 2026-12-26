@@ -121,6 +121,9 @@ check "  and so is what its record does not claim"            'grep -q "on pve1:
 cluster amd; sed -i 's/"label":"Power monitoring","node":"pve2"/"label":"AMD GPU monitoring","node":"pve2"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; mkdir -p "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d"; touch "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d/hyperprox-amd-gpu.conf"; out="$(run -y)"
 check "AMD figures it turned on are turned off again"         '[[ ! -e "$W/sys-pve2/etc/systemd/system/prometheus-node-exporter.service.d" ]] && grep -q "systemctl restart prometheus-node-exporter.service" "$W/calls"'
 
+cluster far; printf 'hyperprox@pve\tremote\t\n' >> "$W/tokens"; echo 'ssh-ed25519 AAAAfive hyperprox-deck:home:pve1' >> "$W/ssh/authorized_keys"; out="$(run -y)"
+check "a HyperProx elsewhere keeps its token and key here"    'grep -qP "^hyperprox@pve\tremote" "$W/tokens" && grep -q "hyperprox-deck:home:pve1" "$W/ssh/authorized_keys" && grep -q "remote: a HyperProx elsewhere may" <<< "$out" && grep -q "1 SSH key line(s) of a HyperProx elsewhere" <<< "$out"'
+
 cluster stuck; before="$(state)"; out="$(FAKE_STUCK=1 run -y)"; rc=$?
 check "a container that will not stop: nothing else is touched" '[[ $rc -ne 0 && "$(state)" == "$before" ]]'
 
