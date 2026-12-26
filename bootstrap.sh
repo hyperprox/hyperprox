@@ -1650,14 +1650,24 @@ main() {
     [ -n "$TEMPLATE" ] || die "No Debian container template for $ARCH is available from Proxmox or on this node's storage."
     warn "No Debian 13 template for $ARCH; using $TEMPLATE"
   fi
+  # Without a subscription the enterprise repositories make apt-get update fail, so they have to be switched off.
+  _update_first="1. In Proxmox open this node, then Updates → Repositories. Without a subscription: Disable each line from enterprise.proxmox.com (a new Proxmox has two), then Add → No-Subscription.
+    2. In the node's Shell: apt-get update && apt-get install lxc-pve pve-container
+    3. Run this installer again."
+  # Until lxc-pve 6.0.5-2 (Proxmox 9) and 6.0.0-2 (Proxmox 8), of November 2025, no current Docker can start anything in a
+  # container ("open sysctl net.ipv4.ip_unprivileged_port_start ... permission denied"). Said now, not after five minutes.
+  _lx="$(dpkg-query -W -f '${Version}' lxc-pve 2>/dev/null || true)"
+  case "$_lx" in [1-5].*|6.0.0-*) _lx_need=6.0.0-2;; *) _lx_need=6.0.5-2;; esac
+  [ -z "$_lx" ] || [ "$(printf '%s\n' "$_lx" "$_lx_need" | newest)" = "$_lx" ] \
+    || die "This Proxmox needs an update first: with its lxc-pve $_lx, Docker cannot start anything in a container. It needs $_lx_need or newer. Nothing was made.
+    $_update_first"
   # Until pve-container 6.0.10 (Proxmox 9) and 5.3.1 (Proxmox 8), Proxmox refused Debian 13.1 and every later 13.x.
   # A version that cannot be read stops nothing: pct create itself would say so, and what was made is undone.
   _pc="$(dpkg-query -W -f '${Version}' pve-container 2>/dev/null || true)"
   case "$_pc" in 6.*) _pc_need=6.0.10;; *) _pc_need=5.3.1;; esac
   if [[ "$TEMPLATE" == debian-13-* && -n "$_pc" && "$(printf '%s\n' "$_pc" "$_pc_need" | newest)" != "$_pc" ]]; then
-    die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
-      apt-get update && apt-get install pve-container
-    If it stays at $_pc, the node gets no updates: see the node's Updates → Repositories page in Proxmox."
+    die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made.
+    $_update_first"
   fi
   NEED_DOWNLOAD=1
   for s in "${TPL_STORES[@]}"; do

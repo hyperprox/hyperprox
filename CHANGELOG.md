@@ -36,6 +36,8 @@ know or do before they install. Newest entry at the top.
   - Technical: `ak_add` and `ak_remove` in `bootstrap.sh`; the file is compared after each write and put back if it differs.
 - **An older Proxmox that cannot make a Debian 13 container is told so at the start,** with the command that updates it. Before, the install stopped halfway and cleaned up.
   - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8.
+- **An older Proxmox on which Docker cannot start is told so at the start too.** Before, the install failed after about five minutes with advice that did not help. The steps it now gives also work on a Proxmox without a subscription.
+  - Technical: needs lxc-pve 6.0.5-2 on Proxmox 9, 6.0.0-2 on Proxmox 8.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.
