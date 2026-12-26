@@ -132,7 +132,7 @@ cat > /dev/null
 echo "undo $*" >> "$W/calls"
 [ -n "${1:-}" ] || [ -n "${FAKE_UNDO:-}" ] || rm -rf "$HPX_SYSROOT"/etc/systemd/system/hyperprox-drive-health.* "$HPX_SYSROOT"/usr/local/lib/hyperprox/drive-health* "$HPX_SYSROOT"/etc/hyperprox/{drive-health-dir,smartmontools-added} "$HPX_SYSROOT/var/lib/hyperprox-drives"
 printf 'DID\t/etc/systemd/system/hyperprox-drive-health.timer\nKEPT\tpackage smartmontools (other packages use it)\nHPX-RESULT\tdone\tx\n'
-[ "${FAKE_UNDO:-}" != bad ] || printf 'BAD\t/usr/local/lib/hyperprox/drive-health.py\n'
+[ "${FAKE_UNDO:-}" != bad ] || { printf 'BAD\t/usr/local/lib/hyperprox/drive-health.py\n'; exit 1; }
 [ "${FAKE_UNDO:-}" != fails ] || exit 3
 U
   chmod +x "$s/usr/local/lib/hyperprox/drive-health-remove"
@@ -142,7 +142,7 @@ check "drive health: a dry run names what goes and what stays, and changes nothi
 out="$(run -y)"; rc=$?
 check "  a real run takes it away, and the rest of the node is still cleaned after it" '[[ $rc -eq 0 && -z "$(find "$W/sys-pve2" -name "*drive*")" && ! -e "$W/sys-pve2$GATE" ]] && grep -qx "undo " "$W/calls"'
 drives dr2; out="$(FAKE_UNDO=bad run -y)"; rc=$?
-check "  a part it could not remove is shown and counts as a failure" '[[ $rc -ne 0 ]] && grep -q "pve2: could not remove .*drive-health.py" <<< "$out"'
+check "  a part it could not remove is shown, once, and counts as a failure" '[[ $rc -ne 0 ]] && grep -q "pve2: could not remove .*drive-health.py" <<< "$out" && ! grep -q "stopped with exit code" <<< "$out"'
 drives dr3; out="$(FAKE_UNDO=fails run -y)"; rc=$?
 check "  so does the script itself failing"                   '[[ $rc -ne 0 ]] && grep -q "pve2: could not remove .*stopped with exit code 3" <<< "$out"'
 out="$(FAKE_UNDO=fails run --dry-run --vmid 100)"

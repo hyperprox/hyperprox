@@ -151,7 +151,8 @@ drive_health() {
   # Its exit code counts too, and it must not read this script, which arrives on standard input.
   out="$("$undo" "${args[@]}" </dev/null 2>/dev/null)" || rc=$?
   grep -E $'^(DID|KEPT|BAD)\t' <<< "$out" || true
-  [ "$rc" -eq 0 ] || printf 'BAD\tdrive health and temperature (%s stopped with exit code %s)\n' "$undo" "$rc"
+  # It ends with 1 when it says itself what could not go: counted once, not twice.
+  [ "$rc" -eq 0 ] || grep -q $'^BAD\t' <<< "$out" || printf 'BAD\tdrive health and temperature (%s stopped with exit code %s)\n' "$undo" "$rc"
 }
 step() { case " $STEPS " in *" $1 "*) return 0;; esac; return 1; }
 if [ "$SHARED" = 0 ]; then
