@@ -151,7 +151,7 @@ ui_wrap_keep() {
 
 # ui_banner WHAT REF: the HYPERPROX banner and its tagline (fancy), or one plain line.
 ui_banner() {
-  if [ "$UI_FANCY" -ne 1 ]; then printf 'HyperProx %s · %s\n' "$1" "$2"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf 'HyperProx %s · %s\n' "$1" "$2"; return; fi
   printf '\n'
   if [ "$UI_W" -ge 78 ]; then
     printf '%s  %s%s\n' \
@@ -170,46 +170,46 @@ ui_banner() {
 # ui_step TITLE: the next numbered step: "━━━ Step 3/10 · Title ━━━…" (plain: "[step 3/10] Title").
 ui_step() {
   UI_STEP=$(( UI_STEP + 1 )); UI_STEP_TITLE="$1"; UI_NEXT=()
-  if [ "$UI_FANCY" -ne 1 ]; then printf '[step %s/%s] %s\n' "$UI_STEP" "$UI_STEPS" "$1"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '[step %s/%s] %s\n' "$UI_STEP" "$UI_STEPS" "$1"; return; fi
   local head="━━━ Step ${UI_STEP}/${UI_STEPS} · $1 "
   printf '%s%s%s%s\n' "$C_ACC" "$head" "$(ui_rep '━' $(( UI_W - ${#head} )))" "$C_OFF"
 }
 # ui_plan MSG...: the long jobs this step runs next (their ui_run messages), listed dim under the spinner.
 ui_plan() { UI_NEXT=("$@"); }
 ui_sub() {   # a heading inside a step
-  if [ "$UI_FANCY" -ne 1 ]; then printf '[ -- ] %s\n' "$1"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '[ -- ] %s\n' "$1"; return; fi
   printf '  %s▸%s %s\n' "$C_ACC" "$C_OFF" "$1"
 }
 
 # ── Result lines. Fancy: "  ✓ text" with the time right-aligned and dim; plain: "[ ok ] text (6s)".
 ui_ok() {
-  if [ "$UI_FANCY" -ne 1 ]; then printf '[ ok ] %s%s\n' "$1" "${2:+ ($2)}"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '[ ok ] %s%s\n' "$1" "${2:+ ($2)}"; return; fi
   if [ -n "${2:-}" ]; then printf '  %s✓%s %s %s%7s%s\n' "$C_OK" "$C_OFF" "$(ui_pad "$1" $(( UI_W - 22 )))" "$C_DIM" "$2" "$C_OFF"
   else printf '  %s✓%s %s\n' "$C_OK" "$C_OFF" "$1"; fi
 }
 ui_kv() {    # KEY VALUE: a found fact. Fancy: key column and dim value; plain: "[ ok ] Key: value".
-  if [ "$UI_FANCY" -ne 1 ]; then printf '[ ok ] %s: %s\n' "$1" "$2"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '[ ok ] %s: %s\n' "$1" "$2"; return; fi
   printf '  %s✓%s %s %s%s%s\n' "$C_OK" "$C_OFF" "$(ui_pad "$1" 25)" "$C_DIM" "$2" "$C_OFF"
 }
 ui_warn() {   # wrapped to the layout's width, the wrapped lines under the text
   local l first=1
-  if [ "$UI_FANCY" -ne 1 ]; then printf '[warn] %s\n' "$1"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '[warn] %s\n' "$1"; return; fi
   while IFS= read -r l; do
     if [ "$first" -eq 1 ]; then printf '  %s!%s %s\n' "$C_WARN" "$C_OFF" "$l"; first=0
     else printf '    %s\n' "$l"; fi
   done < <(ui_wrap $(( UI_W - 4 )) "$1")
 }
 ui_bad() {   # a refused answer or a failed line: red ✗
-  if [ "$UI_FANCY" -ne 1 ]; then printf '[ no ] %s\n' "$1"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '[ no ] %s\n' "$1"; return; fi
   printf '  %s✗ %s%s\n' "$C_ERR" "$1" "$C_OFF"
 }
 ui_note() {     # wrapped to the layout's width between words, every line indented
   local l
-  if [ "$UI_FANCY" -ne 1 ]; then printf '       %s\n' "$1"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '       %s\n' "$1"; return; fi
   while IFS= read -r l; do printf '    %s%s%s\n' "$C_DIM" "$l" "$C_OFF"; done < <(ui_wrap $(( UI_W - 6 )) "$1")
 }
 ui_command() {  # a command to copy, on a line of its own, never wrapped
-  if [ "$UI_FANCY" -ne 1 ]; then printf '       %s\n' "$1"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '       %s\n' "$1"; return; fi
   printf '      %s%s%s\n' "$C_KEY" "$1" "$C_OFF"
 }
 
@@ -311,7 +311,7 @@ ui_try() { local e=0; case $- in *e*) e=1;; esac; set +e; "$@"; UI_RC=$?; [ "$e"
 #    indented below). ui_prompt LABEL DEFAULT: "› ID [160]: " under it (plain: "[160] ").
 ui_ask_box() {
   local l w=$(( UI_BW - 4 ))
-  if [ "$UI_FANCY" -ne 1 ]; then printf '\n  %s\n' "$2"; [ -z "${3:-}" ] || printf '    %s\n' "$3"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '\n  %s\n' "$2"; [ -z "${3:-}" ] || printf '    %s\n' "$3"; return; fi
   printf '\n'
   ui_box_top "$1" "$UI_BW" "$C_ACC"
   while IFS= read -r l; do ui_box_put "$l" "${#l}" "$UI_BW"; done < <(ui_wrap "$w" "$2")
@@ -321,7 +321,7 @@ ui_ask_box() {
 }
 ui_ask_end() { [ "$UI_FANCY" -ne 1 ] || ui_box_bottom "$UI_BW"; }
 ui_prompt() {
-  if [ "$UI_FANCY" -ne 1 ]; then printf '  [%s] ' "$2"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '  [%s] ' "$2"; return; fi
   printf '  %s› %s%s %s[%s]%s: ' "$C_KEY" "$1" "$C_OFF" "$C_DIM" "$2" "$C_OFF"
 }
 # ui_choices DEFAULT ITEM...: numbered rows inside the open box (plain: indented lines), the default one
@@ -374,7 +374,7 @@ ui_box_put() {   # TEXT VISIBLE_LENGTH WIDTH: one line "│ text … │"
 ui_box_bottom() { printf '  %s╰%s╯%s\n' "$UI_BOX_C" "$(ui_rep '─' $(( $1 - 2 )))" "$C_OFF"; }
 ui_card_line() { # TEXT [STYLE] [RIGHT]: a card line with a 2-space margin, wrapped; RIGHT goes to the right edge
   local l w=$(( UI_CW - 8 )) r="${3:-}"
-  if [ -z "$1" ]; then ui_box_put "" 0 "$UI_CW"; return 0; fi
+  if [ -z "$1" ]; then ui_box_put "" 0 "$UI_CW"; return; fi
   [ -z "$r" ] || w=$(( w - ${#r} - 2 ))
   while IFS= read -r l; do
     if [ -n "$r" ]; then ui_box_put " ${2:-}$(ui_pad "$l" "$w")$C_OFF  $C_DIM$r$C_OFF " $(( 1 + w + 2 + ${#r} + 1 )) "$UI_CW"; r=""
@@ -384,7 +384,7 @@ ui_card_line() { # TEXT [STYLE] [RIGHT]: a card line with a 2-space margin, wrap
 # ui_link LABEL URL: a link printed outside any box, on a line of its own and never wrapped, so it can be
 # copied whole however narrow the terminal is (plain output: the same two lines).
 ui_link() {
-  if [ "$UI_FANCY" -ne 1 ]; then printf '%s\n%s\n' "$1" "$2"; return 0; fi
+  if [ "$UI_FANCY" -ne 1 ]; then printf '%s\n%s\n' "$1" "$2"; return; fi
   printf '  %s%s%s\n' "$C_BOLD" "$1" "$C_OFF"
   printf '  %s%s%s\n' "$C_KEY" "$2" "$C_OFF"
 }

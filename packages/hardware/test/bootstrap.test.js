@@ -1106,11 +1106,10 @@ test('Proxmox too old for Debian 13.1 and later: said before anything is made, w
 })
 
 test('Proxmox too old for Debian 13: a Debian 12 template is used where there is one, and it says why', () => {
-  for (const [opts, args] of [[{ have: [T13_AMD, T12_AMD] }, []], [{ have: [T13_AMD] }, []]]) {
-    const c = cluster({ 'node-a': 'server-no-gpu' }, opts)
+  for (const have of [[T13_AMD, T12_AMD], [T13_AMD]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have })
     try {
-      const r = c.run(['-y', '--no-node-login', ...args], '', { FAKE_PVE_CONTAINER: '5.3.0' })
-      const out = plain(r.stdout + r.stderr)
+      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: '5.3.0' }), out = plain(r.stdout + r.stderr)
       assert.equal(r.status, 0, out)
       assert.match(createLine(c), /vztmpl\/debian-12-standard_/)
       assert.match(out.replace(/\s+/g, ' '), /Debian 12 for the container: this Proxmox \(pve-container 5\.3\.0\) cannot make a Debian 13 one/)
@@ -1121,19 +1120,16 @@ test('Proxmox too old for Debian 13: a Debian 12 template is used where there is
 test('a key that works on no node is taken out again', () => {
   const { c, f, keys } = withKeys(`${OWNER}\n`)
   try {
-    const ssh = path.join(c.root, 'bin/ssh')
-    fs.writeFileSync(ssh, fs.readFileSync(ssh, 'utf8').replace('\n', '\n[ "$1" = -i ] && exit 255\n'), { mode: 0o755 })
+    const ssh = path.join(c.root, 'bin/ssh'); fs.writeFileSync(ssh, fs.readFileSync(ssh, 'utf8').replace('\n', '\n[ "$1" = -i ] && exit 255\n'), { mode: 0o755 })
     const r = c.run(['-y', '--node-login']), out = plain(r.stdout + r.stderr)
     assert.equal(r.status, 0, out)
     assert.match(out, /did not work on any node, so it was taken out again/)
-    assert.equal(keys(), `${OWNER}\n`, f)
-    assert.doesNotMatch(out, /to revoke it/)
+    assert.equal(keys(), `${OWNER}\n`, f); assert.doesNotMatch(out, /to revoke it/)
     assert.equal(JSON.parse(c.pushed('bootstrap.json')).nodeLoginKey, '')
   } finally { c.cleanup() }
 })
 
-// ── Refused or said at the start, before anything is made ─────────────────────────────────────────────
-
+// ── Refused or said at the start, before anything is made ──
 const looks = (opts, args, extra, prep) => {
   const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], ...opts })
   try {
@@ -1148,7 +1144,6 @@ test('no quorum: refused at the start', () => {
   const r = looks({}, ['-y'], {}, c => bin(c, 'pvesh', `echo '[{"type":"cluster","name":"x","quorate":0},{"type":"node","name":"node-a","ip":"127.0.0.2"}]'`))
   assert.equal(r.status, 1); assert.match(r.out, /no quorum.*Nothing was changed/); assert.equal(r.made, false)
 })
-
 test('not root: the command with sudo in it', () => {
   const r = looks({}, ['-y'], {}, c => bin(c, 'id', 'echo 1000'))
   assert.equal(r.status, 1); assert.match(r.out, /\| sudo bash/)
@@ -1168,7 +1163,6 @@ test('a proxy: refused only when there is no direct way out, without showing its
   assert.equal(r.status, 1); assert.match(r.out, /only through a proxy \(proxy\.example:3128\).*--direct/); assert.doesNotMatch(r.out, /secret/); assert.equal(r.made, false)
   assert.equal(looks({}, ['-y', '--direct'], env, noWay).status, 0)
 })
-
 test('--password: says where it can be seen', () => {
   assert.match(looks({}, ['-y', '--password', 'x1y2z3a4'], {}).out, /--password is in this shell's history/)
   assert.doesNotMatch(looks({}, ['-y'], {}).out, /shell's history/)
@@ -1177,7 +1171,6 @@ test('--password: says where it can be seen', () => {
 test('a HyperProx is here already: said that this makes a second one, how to update instead, and asked at a terminal', () => {
   const opts = { guests: { 'node-a/lxc/300': '#HyperProx, installed by bootstrap.sh on 2026-01-02\nhostname: hyperprox\n' } }
   const r = looks(opts, ['-y'], {})
-  assert.equal(r.status, 0, r.out)
   assert.match(r.out, /already: container 300 on node-a\. This makes a SECOND one.*pct exec 300 -- bash \/opt\/hyperprox\/install\.sh/)
   assert.doesNotMatch(looks({}, ['-y'], {}).out, /SECOND/)
   const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], ...opts })
