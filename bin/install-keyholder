@@ -62,6 +62,8 @@ RuntimeDirectory=${RUNDIR}
 RuntimeDirectoryMode=0700
 Restart=always
 RestartSec=2
+# A stop is done at once. If it ever hangs, systemd ends the process, and what it holds, after this long.
+TimeoutStopSec=5
 UMask=0077
 # What it holds must never reach a disk: no core dumps, no swap.
 LimitCORE=0

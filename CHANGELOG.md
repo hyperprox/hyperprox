@@ -23,8 +23,8 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
-- **Stopping or restarting the service that keeps HyperProx unlocked no longer hangs now and then.** It could miss the stop and keep the unlocked state in memory until something else happened or the system ended it. After this update HyperProx is locked once: sign in again.
-  - Technical: `bin/hyperprox-keyholder` could sleep through a SIGTERM that landed just before its wait; `set_wakeup_fd` now ends that wait. The program changed, so `bin/install-keyholder` restarts it.
+- **Stopping or restarting the service that keeps HyperProx unlocked no longer hangs now and then.** It could miss the stop and keep the unlocked state in memory until something else happened or the system ended it. The first time you install this update, HyperProx locks once, and one person has to sign in again.
+  - Technical: `bin/hyperprox-keyholder` could sleep through a SIGTERM that landed just before its wait; `set_wakeup_fd` now ends that wait. The program changed, so `bin/install-keyholder` restarts it. Its unit now has `TimeoutStopSec=5`; a change to the unit alone never restarts it.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
