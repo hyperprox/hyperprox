@@ -60,7 +60,8 @@ lines (`[step 4/10] …`, `[ ok ] … (6s)`) with no colour codes, so a log stay
 Then it does the work:
 
 - It creates a **privileged** container from the newest Debian 13 template built for your node's CPU
-  (amd64 or arm64; a template for another CPU is never used, even if it is the only one downloaded), with
+  (amd64 or arm64; a template for another CPU is never used, even if it is the only one downloaded), or Debian 12
+  when your Proxmox is too old to make a Debian 13 one, with
   `nesting=1` and `keyctl=1` (Docker needs them), the TUN device for Tailscale, and start on boot. The root
   disk goes on block storage (Ceph RBD, ZFS or LVM) with room for it, the one with most free space first,
   and only on a file share if there is nothing else.
@@ -87,6 +88,10 @@ Then it does the work:
 `-y` (or `HYPERPROX_YES=1`) takes every default, except that it does not install monitoring software on your nodes unless you add `--host-monitoring`. Without a terminal and without `-y`, it shows the
 defaults and stops before creating anything. `--dry-run` looks and asks, shows the plan, and changes nothing.
 
+If the cluster has a HyperProx already, the installer says so: running it again makes a **second** one beside it.
+To update the one you have, use its Updates page, or run `pct exec <ID> -- bash /opt/hyperprox/install.sh` on its node.
+That copies the database and the password vault to `/root/hyperprox-backups` in the container first, and stops if it cannot.
+
 If the install stops part-way, because you pressed Ctrl+C or something failed, it removes what this run
 created: the container, the tokens it made, a template it downloaded, and built-in graphics or AMD GPU
 settings it turned on. Monitoring software it added to a node is left there (it does no harm) and named,
@@ -107,7 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--vmid N` | asked; fits your numbering, or next free | Container ID |
 | `--hostname NAME` | `hyperprox`, or `hyperprox-2`, … when a guest has that name | Container hostname |
 | `--cores N` | `4`, or all of them on a smaller node | CPU cores |
-| `--memory MB` | `8192`, or less when the node has less free | Memory; at least `4096` |
+| `--memory MB` | `8192`, or less when the node has less free | Memory; at least `4096`. Without this option the installer keeps 1 GB of the node free for what already runs there, and stops when less than 5 GB is free |
 | `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 20 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
 | `--storage NAME` | block storage with room | Storage for the root disk |
 | `--bridge NAME` | `vmbr0` | Network bridge |
@@ -118,11 +123,12 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--token-name NAME` | `hyperprox`, or the next free `hyperprox-2`, … | Name of the Proxmox API token made for HyperProx (the exporter token is `NAME-exporter`); asked at a terminal when `hyperprox` is taken. A name you give here that exists already is kept, and the setup page asks for its secret |
 | `--template-storage NAME` | a storage that already holds a Debian 13 template | Where the container template is kept or downloaded; else a file share that is not CephFS with the most free space |
 | `--ref REF` | `main` | Install a release tag, branch or commit |
-| `--password PASS` | generated | Container root password |
+| `--password PASS` | generated | Container root password. It stays in the shell's history and can be seen in the process list; leave it out to have one made |
+| `--direct` | | The node uses a proxy, but the container can reach the internet without it: do not check that (HyperProx cannot be installed through a proxy yet) |
 | `--skip-exporter` | | Answer no to watching node health |
 | `--skip-rapl` | | Answer no to power monitoring |
 | `--skip-gpu-exporter` | | Answer no to GPU monitoring |
-| `--host-monitoring` | | With `-y` or no terminal, answer yes to node health, power and GPU monitoring (without it they are not installed on your nodes) |
+| `--host-monitoring` | | With `-y` or no terminal, answer yes to node health, power and GPU monitoring (without it they are not installed on your nodes). On a node with a public address anyone could read these figures, unless a firewall closes ports 9100, 8081 and 9835 to all but HyperProx |
 | `--no-charts` | | Answer no to Prometheus and Grafana |
 | `--no-pve-metrics` | | Answer no to reading Proxmox's own metrics |
 | `--ai`, `--no-ai` | | Answer yes or no to a local AI assistant |
@@ -325,6 +331,17 @@ Then the same without `--dry-run`. It shows the list again and asks you to type 
 Export what you still need from the vault first: this cannot be undone. Every node has to be on, or nothing is
 removed. The container goes last, so after an interruption you can run it again. With more than one HyperProx on
 the cluster, add `--vmid N`. `-y` skips the question.
+
+- **A restored backup or a clone of HyperProx's container** uses the same tokens and keys. While there is one, only the
+  container you name is removed; the tokens, keys and maintenance gate stay, and it says so. A clone made as a virtual
+  machine cannot be recognised, so do not remove the original while you still use one.
+- **HyperProx is switched off and gets its address from DHCP:** when it cannot be recognised for sure, nothing is
+  removed and you are asked to start it first.
+- **A node that is on but refuses the login** stops it too. If its SSH is on another port, put that in
+  `/root/.ssh/config`, as it shows you. Do not remove the node from the cluster for this.
+- **The copy of `authorized_keys`** is on the node you ran it on, readable by root only; its full name is shown at the end.
+- **Monitoring that was installed but switched off** before HyperProx is switched off again, not removed. Where there is no
+  record of how it was, it stays, and the command to remove it is shown.
 
 **HyperProx on a machine you made yourself** (Option 2): run `hyperprox uninstall --dry-run` there, then
 `hyperprox uninstall`. It removes the services, the Docker containers with their data, and `/opt/hyperprox`; Docker
