@@ -118,14 +118,32 @@ others() { [[ "$(cut -f2 "$W/tokens" | grep -v "^hyperprox-2" | tr '\n' ' ')" ==
 freed fr1; rec AAAAnew; out="$(run -y --vmid 100)"; rc=$?
 check "a freed number: the new HyperProx takes only what it has on record; the restored one keeps its tokens and keys" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && others && ! grep -q "hyperprox-2" "$W/tokens" && ! grep -q AAAAnew "$W/ssh/authorized_keys"'
 freed fr2; out="$(run -y --vmid 100)"; rc=$?
-check "  without a key on record both keys stay, and are named" '[[ $rc -eq 0 ]] && others && grep -q AAAAnew "$W/ssh/authorized_keys" && grep -q "SSH key hyperprox-ct100 .*another one here may be using it" <<< "$out"'
+check "  without a key on record both keys stay, and are named" '[[ $rc -eq 0 ]] && others && grep -q AAAAnew "$W/ssh/authorized_keys" && [[ "$(grep -c "SSH key hyperprox-ct100 in .*full root login.*If no other HyperProx uses it.*sed -i" <<< "${out%%Still there*}")" -eq 2 ]]'
 freed fr3; rm "$W/pve/nodes/pve2/lxc/101.conf"; rec AAAAnew; out="$(run -y)"
 check "  the restored one is not a container here: its login key is noticed, and what they share stays" 'others && grep -q "one whose login key also has the number 100" <<< "$out"'
 freed fr4; rm "$W/ct100/opt/hyperprox/.env"; out="$(run -y --vmid 100)"; rc=$?
-check "an install that never finished goes, beside a working HyperProx that keeps everything" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && others && grep -q "hyperprox-2: made for a container 100" <<< "$out"'
+check "an install that never finished goes, beside a working HyperProx that keeps everything" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && others && grep -q "hyperprox-2: nothing says it is this one.s.*pveum user token remove root@pam hyperprox-2$" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
 freed fr5; rm "$W/ct100/opt/hyperprox/.env"; sed -i /101/d "$W/running"; touch "$W/mounted-101"; out="$(run -y --vmid 100)"; rc=$?
 check "  also when the working one cannot be read"             '[[ $rc -eq 0 ]] && others'
 check "  no message anywhere advises deleting another HyperProx" '! grep -qiE "or delete it|need that one|Delete the one" "${here}/uninstall.sh"'
+cluster sametok; second; echo PROXMOX_TOKEN_ID=hyperprox >> "$W/ct101/opt/hyperprox/.env"; out="$(run -y --vmid 100)"; rc=$?
+check "a token another HyperProx has on record too stays, with its metrics token" '[[ $rc -eq 0 ]] && grep -qP "\thyperprox\t" "$W/tokens" && grep -qP "\thyperprox-exporter\t" "$W/tokens" && grep -q "hyperprox: another HyperProx here has it on record" <<< "$out"'
+for c in "container 101" "install 99999999"; do
+  cluster "names${c%% *}"; sed -i "s/^root@pam\thyperprox\t\$/root@pam\thyperprox\tHyperProx [$c]/" "$W/tokens"; out="$(run -y)"
+  check "a token on record whose comment names another $c stays, named with its rights and command" 'grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox: nothing says it is this one.s\. It has full administrator rights.*Permissions > API Tokens.*pveum user token remove root@pam hyperprox$" <<< "$out"'
+done
+cluster samekey; second; rec AAAAtwo; mkdir -p "$W/ct101/opt/hyperprox/data/setup"; echo '{"nodeLoginKey":"ssh-ed25519 AAAAtwo x"}' > "$W/ct101/opt/hyperprox/data/setup/bootstrap.json"; out="$(run -y --vmid 100)"
+check "a login key another HyperProx has on record too stays"  'grep -q AAAAtwo "$W/ssh/authorized_keys" && grep -q "an SSH key in .*another HyperProx here has on record" <<< "$out"'
+for f in .env data/scheduler-key.pub; do cluster "shut${f##*.}"; second; mkdir -p "$W/ct101/opt/hyperprox/data"; echo x > "$W/ct101/opt/hyperprox/$f"; before="$(state)"; out="$(FAKE_NOREAD="101/opt/hyperprox/$f" run -y --vmid 100)"; rc=$?
+  check "another HyperProx whose $f is there but cannot be read: stops, nothing is removed" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Container 101 on node pve2 may be a copy" <<< "$out"'
+done
+unfinished() { cluster "$1"; rm -r "$W/ct100/opt"; sed -i '1s/.*/#hyperprox-install-00112233aabbccdd/' "$W/pve/nodes/pve1/lxc/100.conf"; sed -i "s/^root@pam\thyperprox\t\$/root@pam\thyperprox\tHyperProx [container 100]$2/" "$W/tokens"; run -y; }
+out="$(unfinished un1 ' [hyperprox-install-00112233aabbccdd]')"; W="$tmp/un1"
+check "an unfinished install: its tokens go, by the mark of its run" '[[ "$(cut -f2 "$W/tokens" | tr "\n" " ")" == "backup hyperprox-old maintenance " ]]'
+check "  the maintenance user and gate, which nothing ties to it, stay and are named" '[[ -s "$W/sched" && -e "$W/sys-pve1$GATE" ]] && grep -q "pveum user delete" <<< "$out" && grep -q "on pve1: .*maint-gate (scheduled maintenance; nothing says.*rm -r" <<< "$out"'
+out="$(unfinished un2 ' [hyperprox-install-ffffffffffffffff]')"; W="$tmp/un2"
+check "  another run's mark, and no mark: they stay, named"    'grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox: nothing says" <<< "$out"'
+out="$(unfinished un3 '')"; W="$tmp/un3"; check "  (no mark)" 'grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox: nothing says" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
 cluster theirtok; sed -i 's/^root@pam\thyperprox\t$/root@pam\thyperprox\tmine, for backups/' "$W/tokens"; run -y > /dev/null
 check "a token of the name on record with somebody else's comment stays" 'grep -q "mine, for backups" "$W/tokens"'
 cluster named; sed -i 's/^PROXMOX_TOKEN_ID=.*/PROXMOX_TOKEN_ID=lab/' "$W/ct100/opt/hyperprox/.env"; printf 'root@pam\tlab\tHyperProx [container 100]\nother@pve\tlab\tHyperProx [container 100]\n' >> "$W/tokens"; run -y > /dev/null
@@ -198,7 +216,11 @@ check "a write that fails is put back, and the container stays" '[[ $rc -ne 0 &&
 cluster newip; sed -i 's|192.0.2.50/24|192.0.2.77/24|' "$W/pve/nodes/pve1/lxc/100.conf"; before="$(state)"; out="$(run -y)"; rc=$?
 check "an older version at another address than its maintenance key: stops, update and sign in once first" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Update HyperProx, sign in to it once" <<< "$out"'
 out="$(run -y --leave-maintenance-key)"; rc=$?
-check "  told that the key is another one's: goes on, and leaves and names it" '[[ $rc -eq 0 && -s "$W/sched" ]] && grep -q AAAAfour "$W/ssh/authorized_keys" && grep -q "1 scheduled-maintenance key line" <<< "$out"'
+check "  told that the key is another one's: goes on, and leaves and names it" '[[ $rc -eq 0 && -s "$W/sched" ]] && grep -q AAAAfour "$W/ssh/authorized_keys" && ! grep -q "HyperProx is removed" <<< "$out" && sed -n "/^Still there/,\$p" <<< "$out" > "$W/tmp/still" && grep -q "scheduled-maintenance key .*AAAAfour" "$W/tmp/still" && grep -q "pveum user delete hyperprox-scheduler@pve; pveum role delete" "$W/tmp/still" && grep -q "hyperprox-ct100 .*full root login.*AAAAtwo" "$W/tmp/still"'
+grep -o "sed -i .*" "$W/tmp/still" > "$W/tmp/cmds"; bash "$W/tmp/cmds"
+check "  the commands it gives take exactly those key lines out" '[[ "$(awk "{print \$2}" "$W/ssh/authorized_keys" | tr "\n" " ")" == "AAAAone " ]]'
+cluster newip2; sed -i 's|192.0.2.50/24|192.0.2.77/24|' "$W/pve/nodes/pve1/lxc/100.conf"; sed -i '/PROXMOX_TOKEN_ID/d' "$W/ct100/opt/hyperprox/.env"; before="$(state)"; out="$(run -y)"; rc=$?
+check "  also without a token on record" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Update HyperProx, sign in to it once" <<< "$out"'
 cluster dhcp; sed -i 's|ip=192.0.2.50/24|ip=dhcp|' "$W/pve/nodes/pve1/lxc/100.conf"; echo 105 > "$W/running"; before="$(state)"; out="$(run -y)"; rc=$?
 check "off, DHCP, an older version's record: stops and says to start it" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Start the container and run this again" <<< "$out"'
 echo 'ssh-ed25519 AAAAfour hyperprox-scheduler' > "$W/ct100/opt/hyperprox/data/scheduler-key.pub"; out="$(run -y)"; rc=$?
@@ -241,6 +263,8 @@ cluster wg; wgct 110 hyperprox-wg; wgct 111 hyperprox-2-wg; printf 'hostname: hy
 check "its WireGuard container goes; another HyperProx's, and one you made, stay" '[[ "$(left)" == "105.conf 111.conf 112.conf " ]]'
 cluster wg2; wgct 110 hyperprox-wg; wgct 111 hyperprox-wg; out="$(run -y)"
 check "  two of that name: both stay, and are named"           '[[ "$(left)" == "105.conf 110.conf 111.conf " ]] && grep -q "containers 110 111" <<< "$out"'
+cluster wg4; wgct 110 hyperprox-wg; second; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; out="$(run -y --vmid 100)"
+check "  another HyperProx has the same name: it stays, and is named" '[[ "$(left)" == "105.conf 110.conf " ]] && grep -q "container 110, the WireGuard server" <<< "$out"'
 cluster wg3; wgct 110 hyperprox-wg; cp -r "$W/ct100" "$W/ct101"; sed 's/hostname: hyperprox$/hostname: restored/' "$W/pve/nodes/pve1/lxc/100.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; echo 101 >> "$W/running"; run -y --vmid 100 >/dev/null
 check "  a copy of this HyperProx is there: it stays"          '[[ "$(left)" == "101.conf 105.conf 110.conf " ]]'
 
@@ -332,6 +356,8 @@ cluster vm; rm "$W/pve/nodes/pve1/lxc/100.conf"; printf 'root@pam\thyperprox-vm-
 out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d)"; rc=$?
 check "HyperProx in a VM: its token and maintenance key go, by install id and address" '[[ $rc -eq 0 ]] && ! grep -q 0a1b2c3d "$W/tokens" && ! grep -q "from=\"192.0.2.50\"" "$W/ssh/authorized_keys" && grep -qP "\thyperprox\t" "$W/tokens" && ! grep -q "^pct destroy" "$W/calls"'
 
+cluster vm4; rm "$W/pve/nodes/pve1/lxc/100.conf"; run -y --address 192.0.2.50 > /dev/null
+check "  its maintenance key also without an install id"      '! grep -q AAAAfour "$W/ssh/authorized_keys"'
 cluster vm3; second; printf 'root@pam\thyperprox-vm-0a1b2c3d\tHyperProx on vm [install 0a1b2c3d]\n' >> "$W/tokens"; rm "$W/pve/nodes/pve1/lxc/100.conf"; out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d)"; rc=$?
 check "  with a healthy HyperProx container beside it: that one keeps everything" '[[ $rc -eq 0 && -e "$W/pve/nodes/pve2/lxc/101.conf" && -s "$W/sched" && -e "$W/sys-pve1$GATE" ]] && ! grep -q 0a1b2c3d "$W/tokens" && grep -q "hyperprox-ct100$" "$W/ssh/authorized_keys"'
 out="$(run -y --address 192.0.2.51)"; rc=$?

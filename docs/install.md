@@ -335,12 +335,13 @@ the cluster, add `--vmid N`. `-y` skips the question.
 - **A restored backup or a clone of HyperProx's container** uses the same tokens and keys. While there is one, only the
   container you name is removed; the tokens, keys and maintenance gate stay, and it says so. A clone made as a virtual
   machine cannot be recognised, so do not remove the original while you still use one.
-- **What counts as its own** is what it wrote down when it was installed. A container number or an address counts only when
-  there is no such record and no other HyperProx, because both can have been another one's before. Anything without proof
-  stays and is named.
+- **What counts as its own** is what it wrote down when it was installed, and only if no other HyperProx has it on record
+  too. A container number or an address counts only for the keys of an older version, and only with no other HyperProx here,
+  because both can have been another one's before. Everything else stays, and is named with the command that removes it.
 - **An older version that moved to another address, or is off and gets one by DHCP,** kept no record of its
   scheduled-maintenance key. The uninstaller stops and says what to do: start it, or update it and sign in once. If you know
-  that the key is another HyperProx's, add `--leave-maintenance-key`.
+  that the key is another HyperProx's, add `--leave-maintenance-key`: that key, its Proxmox user and the login key then stay,
+  and the uninstaller ends with the list of them.
 - **A node that is on but refuses the login** stops it too. If its SSH is on another port, put that in
   `/root/.ssh/config`, as it shows you. Do not remove the node from the cluster for this.
 - **The copy of `authorized_keys`** is on the node you ran it on, readable by root only; its full name is shown at the end.
