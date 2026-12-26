@@ -94,13 +94,14 @@ export function DiskWizard({ row, onClose, onDone }: { row: GuestRow; onClose: (
     if (!job) return
     setBusy(true); setMsg(null)
     const r = await post(`/api/infra/guest-disk/jobs/${job.id}/${what}`)
-    if (r.ok) setJob(r.data); else setMsg(r.error!)
+    // An undo takes as long as the shrink did: when it is not over yet, follow it.
+    if (r.ok) { setJob(r.data); if (r.data?.state === 'running') await poll(job.id) } else setMsg(r.error!)
     setBusy(false); onDone()
   }
 
   const scale = Math.max(cur, Number.isNaN(n) ? 0 : n, 1)
   const pct = (g: number) => `${Math.min(100, (g / scale) * 100)}%`
-  const sum = disk && !Number.isNaN(n) ? `${disk.key} ${cur} GB → ${n} GB · ${mode === 'shrink' ? 'about 4 min offline · the original is kept until you confirm' : row.type === 'lxc' ? 'no downtime' : 'no downtime · the guest’s partition grows separately'}` : ''
+  const sum = disk && !Number.isNaN(n) ? `${disk.key} ${cur} GB → ${n} GB · ${mode === 'shrink' ? 'offline until it is done · the original is kept until you confirm' : row.type === 'lxc' ? 'no downtime' : 'no downtime · the guest’s partition grows separately'}` : ''
   const card = (title: string, text: string, disabled: boolean, on: () => void) => (
     <button type="button" disabled={disabled} onClick={on} className="text-left rounded-md border p-4 flex-1" style={{ minWidth: 200, borderColor: 'var(--border-soft)', background: 'var(--ground-deep)', opacity: disabled ? 0.55 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}>
       <div className="font-display" style={{ fontSize: 20, color: 'var(--text-bright)' }}>{title}</div>
@@ -125,7 +126,7 @@ export function DiskWizard({ row, onClose, onDone }: { row: GuestRow; onClose: (
         <p className="text-sm font-medium" style={{ color: 'var(--text-bright)' }}>What would you like to do?</p>
         <div className="flex gap-3 flex-wrap">
           {card('Make it bigger', 'Add space. No downtime.', !view.disks.some(d => !d.blocked && d.bytes), () => pick('grow'))}
-          {card('Make it smaller', view.shrinkWhy ?? 'HyperProx backs it up, shrinks it and checks it runs.', !!view.shrinkWhy, () => pick('shrink'))}
+          {card('Make it smaller', view.shrinkWhy ?? 'HyperProx stops it, backs it up, shrinks it and checks it runs.', !!view.shrinkWhy, () => pick('shrink'))}
         </div>
         {!view.disks.some(d => !d.blocked && d.bytes) && <p className="text-[12px]" style={{ color: 'var(--text-dimmer)' }}>None of this guest’s disks can be resized from here.</p>}
       </div>)}
@@ -162,7 +163,8 @@ export function DiskWizard({ row, onClose, onDone }: { row: GuestRow; onClose: (
       {view && step === 3 && disk && (<div className="space-y-3">
         <p className="text-sm font-medium" style={{ color: 'var(--text-bright)' }}>Review</p>
         <p className="text-base font-mono" style={{ color: 'var(--text-bright)' }}>{sum}</p>
-        {mode === 'shrink' && <p className="text-sm" style={{ color: 'var(--text-dim)' }}>HyperProx backs it up first, on a backup storage with room (the cluster’s Proxmox Backup Server if there is one), then stops it, restores it smaller with the same ID and address, and starts it. The backup stays until you say it looks good.</p>}
+        {mode === 'shrink' && <p className="text-sm" style={{ color: 'var(--text-dim)' }}>HyperProx stops it first, so nothing written during the backup is lost. Then it backs it up to a backup storage with room (the cluster’s Proxmox Backup Server if there is one), restores it smaller with the same ID and address, and starts it. The backup stays until you say it looks good.</p>}
+        {mode === 'shrink' && <Notice kind="warn">It is offline the whole time, the backup included: a few minutes for a small disk, an hour or more for a big one.</Notice>}
         {mode === 'grow' && row.type === 'qemu' && <p className="text-sm" style={{ color: 'var(--text-dim)' }}>The virtual disk grows now; the partition inside the VM needs growing afterwards.</p>}
         {row.ha.managed && mode === 'shrink' && <p className="text-sm" style={{ color: 'var(--text-dim)' }}>It is HA-managed, so HyperProx stops and starts it through HA.</p>}
       </div>)}

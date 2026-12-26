@@ -23,6 +23,10 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
+- **Shrinking a container's disk no longer loses what was written while it was backed up.** The container is now stopped first, then backed up, made smaller and started again. Undo works the same way. It is offline the whole time, backup included: a few minutes for a small disk, an hour or more for a big one. If the backup fails, the container is started again.
+  - Technical: `guest-shrink.ts` runs check, stop, backup (`mode=stop`), restore, start; it verifies the container is still stopped before the restore, waits while the vault is locked, and marks itself busy so a deploy waits. A restart before the restore only starts the container.
+- **A disk shrink is refused when Proxmox would lose something.** That is a container with extra disks, with hand-written LXC settings, or the one HyperProx itself runs in. The page says which.
+  - Technical: with an explicit `rootfs`, Proxmox does not recreate `mpN` volumes; raw `lxc.*` lines are dropped for anyone but root@pam.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.

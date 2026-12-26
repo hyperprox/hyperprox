@@ -13,7 +13,7 @@ const G = { node: 'node-a', type: 'lxc' as const, vmid: 123 }
 type Opt = { status?: string; gib?: number; usedGiB?: number; ha?: boolean; extra?: Record<string, string>; snaps?: string[]; fail?: Partial<Record<'backup' | 'shutdown' | 'shutdownDown' | 'restore1' | 'restore2' | 'start' | 'content' | 'delete' | 'protect' | 'snapread' | 'nolog', boolean>>; backupStores?: Array<[string, string, number]>; badSizeAfter?: boolean }
 
 function world(o: Opt = {}) {
-  const w = { status: o.status ?? 'running', gib: o.gib ?? 8, gone: false, calls: [] as string[], restores: [] as any[], backups: [{ volid: 'pbs-a:backup/ct/123/decoy', ctime: 4102444800, size: 9 * GIB }] as any[], tasks: {} as Record<string, string>, logs: {} as Record<string, string>, running: {} as Record<string, number>, prot: {} as Record<string, boolean>, restoreN: 0, ha: o.ha ?? false, deleted: [] as string[] }
+  const w = { status: o.status ?? 'running', gib: o.gib ?? 8, gone: false, calls: [] as string[], restores: [] as any[], backups: [{ volid: 'pbs-a:backup/ct/123/decoy', ctime: 4102444800, size: 9 * GIB }] as any[], tasks: {} as Record<string, string>, logs: {} as Record<string, string>, running: {} as Record<string, number>, prot: {} as Record<string, boolean>, restoreN: 0, ha: o.ha ?? false, deleted: [] as string[], written: 1, onDisk: 1, held: {} as Record<string, number>, vzdumps: [] as any[], active: [] as any[], onBackup: null as null | (() => void) }
   let n = 0
   const task = (what: string, ok = true, log = '') => { const id = `UPID:node-a:${(++n).toString(16)}:0:0:${what}:123:u@pam:`; w.tasks[id] = ok ? 'OK' : 'job errors'; w.logs[id] = log; return id }
   const f = o.fail ?? {}
@@ -28,6 +28,7 @@ function world(o: Opt = {}) {
       if (p === '/storage?content=backup') return stores.map(([storage, type]) => ({ storage, type }))
       if (/\/storage\/[^/]+\/status$/.test(p)) { const s = stores.find(x => p.includes(`/storage/${x[0]}/`))!; return { avail: s[2], active: 1 } }
       if (p.includes('/content?content=backup')) { if (f.content) return []; return w.backups }
+      if (p.includes('/tasks?source=active')) return w.active
       const lg = /\/tasks\/([^/]+)\/log/.exec(p); if (lg) return [{ n: 1, t: w.logs[decodeURIComponent(lg[1])] ?? '' }]
       const t = /\/tasks\/([^/]+)\/status$/.exec(p); if (t) { const u = decodeURIComponent(t[1]); if (w.running[u] > 0) { w.running[u]--; return { status: 'running' } } return { status: 'stopped', exitstatus: w.tasks[u] } }
       throw new Error('unexpected GET ' + p)
@@ -41,9 +42,13 @@ function world(o: Opt = {}) {
     async post(p: string, params: any = {}) {
       w.calls.push('POST ' + p)
       if (p.endsWith('/vzdump')) {
+        w.vzdumps.push({ ...params, status: w.status })
         const pbs = params.storage.startsWith('pbs'), name = pbs ? `ct/123/2026-12-14T0${n}:00:00Z` : `vzdump-lxc-123-${n}.tar.zst`
         const volid = `${params.storage}:backup/${name}`
         if (!f.backup) w.backups.push({ volid, ctime: Math.floor(Date.now() / 1000), size: 3 * GIB })
+        w.held[volid] = w.onDisk
+        if (w.status === 'running') { w.written++; w.onDisk = w.written }   // it goes on writing while it is backed up
+        w.onBackup?.()
         const log = f.nolog ? 'nothing useful' : pbs ? `creating Proxmox Backup Server archive '${name}'` : `creating vzdump archive '/var/lib/vz/dump/${name}'`
         return task('vzdump', !f.backup, log)
       }
@@ -53,6 +58,7 @@ function world(o: Opt = {}) {
         w.restoreN++; w.restores.push(params)
         const bad = (w.restoreN === 1 && f.restore1) || (w.restoreN === 2 && f.restore2)
         w.gone = false
+        if (!bad) w.onDisk = w.held[params.ostemplate] ?? w.onDisk
         if (!bad) w.gib = o.badSizeAfter && w.restoreN === 1 ? w.gib : Number(String(params.rootfs).split(':')[1])
         return task('vzrestore', !bad)
       }
@@ -88,7 +94,7 @@ test('refusals: VM, bind mount, mount point left out of backups, snapshots, stop
 test('the job: back up (PBS preferred), shut down, restore smaller over the same ID, start, check', async () => {
   resetJobs(); const x = world()
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
-  assert.equal(j.state, 'done', j.message); assert.equal(steps(j), 'check:done backup:done stop:done restore:done start:done')
+  assert.equal(j.state, 'done', j.message); assert.equal(steps(j), 'check:done stop:done backup:done restore:done start:done')
   assert.match(j.backup!.volid, /^pbs-a:backup\/ct\/123\/2026/); assert.notEqual(j.backup!.volid, 'pbs-a:backup/ct/123/decoy', 'named by the task log, not the newest'); assert.equal(x.w.prot[j.backup!.volid], true, 'protected while kept')
   assert.deepEqual([x.w.restores[0].vmid, x.w.restores[0].rootfs, x.w.restores[0].force, x.w.restores[0].restore], ['123', 'ceph-a:4', '1', '1'])
   assert.equal(x.w.gib, 4); assert.equal(x.w.status, 'running'); assert.deepEqual(x.audits, ['start', 'backup', 'done'])
@@ -103,29 +109,29 @@ test('an HA container is stopped and started through its HA state, never directl
   assert.deepEqual(x.w.calls.filter(c => c.startsWith('PUT') && c.includes('/ha/')).map(c => JSON.parse(c.split(' ').slice(2).join(' ')).state), ['stopped', 'started'])
 })
 
-test('failure: the backup fails -> nothing touched, never stopped', async () => {
+test('failure: the backup fails -> the container, off by then, is started again and its disk is untouched', async () => {
   resetJobs(); const x = world({ fail: { backup: true } })
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
-  assert.equal(j.state, 'failed'); assert.match(j.message, /Nothing was changed/); assert.equal(steps(j), 'check:done backup:failed stop:pending restore:pending start:pending')
-  assert.equal(x.w.restores.length, 0); assert.equal(x.w.calls.some(c => c.includes('shutdown')), false); assert.equal(x.w.status, 'running')
+  assert.equal(j.state, 'failed'); assert.match(j.message, /started again at its original size \(8 GB\)/); assert.equal(steps(j), 'check:done stop:done backup:failed restore:pending start:pending')
+  assert.equal(x.w.restores.length, 0); assert.equal(x.w.status, 'running'); assert.equal(j.down, false); assert.equal(j.backup, null)
 })
 
-test('failure: the backup is not found afterwards -> nothing touched', async () => {
+test('failure: the backup is not found afterwards -> started again, nothing restored', async () => {
   resetJobs(); const x = world({ fail: { content: true } })
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
-  assert.equal(j.state, 'failed'); assert.match(j.message, /not on the storage/); assert.equal(x.w.restores.length, 0)
+  assert.equal(j.state, 'failed'); assert.match(j.message, /not on the storage/); assert.equal(x.w.restores.length, 0); assert.equal(x.w.status, 'running')
 })
 
-test('failure: no storage has room for a backup -> nothing touched', async () => {
+test('failure: no storage has room for a backup -> refused before the container is stopped', async () => {
   resetJobs(); const x = world({ backupStores: [['dir-a', 'dir', 1 * GIB]] })
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
-  assert.equal(j.state, 'failed'); assert.match(j.message, /No backup storage has room/)
+  assert.equal(j.state, 'failed'); assert.match(j.message, /No backup storage has room.*Nothing was changed/); assert.equal(x.w.calls.some(c => c.includes('shutdown')), false)
 })
 
-test('failure: the shut-down fails -> backup kept, no restore, nothing changed', async () => {
+test('failure: the shut-down fails -> no backup, no restore, still running', async () => {
   resetJobs(); const x = world({ fail: { shutdown: true } })
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
-  assert.equal(j.state, 'failed'); assert.match(j.message, /running at its original size/); assert.equal(steps(j), 'check:done backup:done stop:failed restore:pending start:pending'); assert.equal(x.w.restores.length, 0)
+  assert.equal(j.state, 'failed'); assert.match(j.message, /running at its original size/); assert.equal(steps(j), 'check:done stop:failed backup:pending restore:pending start:pending'); assert.equal(x.w.restores.length, 0)
 })
 
 test('failure: the restore fails -> restored again at the old size and started', async () => {
@@ -376,24 +382,24 @@ test('the backup is protected while kept, unprotected and removed on accept, and
   await acceptShrink(x.deps, j); assert.equal(x.w.prot[volid], false); assert.equal(seen, 'accepted'); assert.equal(x.w.deleted.length, 1)
 })
 
-test('a backup that cannot be protected is removed and the job stops before touching the container', async () => {
+test('a backup that cannot be protected is removed, nothing is restored and the container is started again', async () => {
   resetJobs(); const x = world({ fail: { protect: true } })
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
-  assert.equal(j.state, 'failed'); assert.match(j.message, /Nothing was changed/); assert.equal(x.w.deleted.length, 1); assert.equal(x.w.calls.some(c => c.includes('shutdown')), false)
+  assert.equal(j.state, 'failed'); assert.match(j.message, /started again/); assert.equal(x.w.deleted.length, 1); assert.equal(x.w.restores.length, 0); assert.equal(x.w.status, 'running')
 })
 
 test('a backup whose log does not name the archive is refused; a backup task that failed has its leftover removed', async () => {
   resetJobs(); let x = world({ fail: { nolog: true } })
-  let j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x')); assert.match(j.message, /cannot be identified.*Nothing was changed/); assert.equal(x.w.calls.some(c => c.includes('shutdown')), false)
+  let j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x')); assert.match(j.message, /cannot be identified.*started again/); assert.equal(x.w.restores.length, 0); assert.equal(x.w.status, 'running')
   resetJobs(); x = world({ fail: { backup: true } })
   j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x')); assert.equal(j.state, 'failed'); assert.equal(j.backup, null)
 })
 
-test('undo takes a fresh safety backup before touching the container; a failed restore starts what exists and says where the backups are', async () => {
+test('undo stops the container, then takes the safety backup, then restores; a failed restore starts what exists and says where the backups are', async () => {
   resetJobs(); const x = world()
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
   x.w.calls.length = 0; await undoShrink(x.deps, j)
-  const order = x.w.calls.filter(c => c.startsWith('POST') && /vzdump|shutdown|\/lxc$/.test(c)); assert.match(order[0], /vzdump/); assert.match(order[1], /shutdown/); assert.equal(j.safety.length, 1); assert.equal(j.state, 'undone')
+  const order = x.w.calls.filter(c => c.startsWith('POST') && /vzdump|shutdown|\/lxc$/.test(c)); assert.match(order[0], /shutdown/); assert.match(order[1], /vzdump/); assert.match(order[2], /\/lxc$/); assert.equal(j.safety.length, 1); assert.equal(j.state, 'undone')
   resetJobs(); const y = world(); const k = await done(startShrink(y.deps, G, await planShrink(y.pve, G, 'rootfs', 4), 'a@x'))
   const post = y.pve.post; let n = 0; y.pve.post = async (p: string, a: any) => { if (p === '/nodes/node-a/lxc' && n++ === 0) throw new Error('boom'); return post(p, a) }
   await refused(undoShrink(y.deps, k), /Undo failed: boom.*started again.*are still there/); assert.equal(y.w.status, 'running'); assert.equal(k.state, 'done'); assert.equal(y.w.restores.length, 2, 'the shrink restore, then the latest state restored from the safety backup')
@@ -431,7 +437,7 @@ test('the page is told about unresolved jobs: GET lists them with their state', 
 })
 
 test('failed jobs holding a backup are swept too: notice a day before, then removed; a job whose container may be down is never auto-removed', async () => {
-  resetJobs(); const x = world({ fail: { shutdown: true } })
+  resetJobs(); const x = world({ badSizeAfter: true })
   const j = await done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x')); assert.equal(j.state, 'failed'); assert.ok(j.backup); assert.ok(j.expiresAt)
   const told: number[] = []; const t0 = j.finishedAt!
   await sweepKept(x.deps, async (_j, d) => { told.push(d) }, t0 + 6.5 * 24 * 3600_000); assert.deepEqual(told, [1])
@@ -466,9 +472,9 @@ test('the accept confirmation says it also removes the safety backup', () => {
 })
 
 test('the start-only recovery message is true: with a backup that cannot be found, and with none', async () => {
-  resetJobs(); let dir = tmp(); setStoreDir(dir); let x = world({ status: 'stopped' }); leftBehind(dir, { restoreStarted: false }); await recoverJobs(x.deps)
+  resetJobs(); let dir = tmp(); setStoreDir(dir); let x = world({ status: 'stopped' }); leftBehind(dir); await recoverJobs(x.deps)
   assert.match(jobById(JID)!.message, /backup could not be found on its storage/)
-  resetJobs(); dir = tmp(); setStoreDir(dir); x = world({ status: 'stopped' }); leftBehind(dir, { restoreStarted: false, backup: null }); await recoverJobs(x.deps)
+  resetJobs(); dir = tmp(); setStoreDir(dir); x = world({ status: 'stopped' }); leftBehind(dir, { backup: null }); await recoverJobs(x.deps)
   assert.match(jobById(JID)!.message, /There was no backup/); assert.doesNotMatch(jobById(JID)!.message, /no usable/)
 })
 
@@ -495,4 +501,120 @@ test('Restore original is only for failed or rolled-back jobs; a finished shrink
   await refused(restoreOriginal(x.deps, j), /use Undo/)
   await undoShrink(x.deps, j); assert.equal(j.state, 'undone'); await refused(restoreOriginal(x.deps, j), /use Undo/)
   assert.equal(x.w.restores.length, 2, 'nothing restored by the refused calls')
+})
+
+
+// ── nothing written is lost: off first, then the backup ──────────────────────────────────────────────────────────────
+import { SHRINK_LINE, STEP_LABELS } from '../src/lib/guest-shrink'
+const run4 = async (x: ReturnType<typeof world>) => done(startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'))
+const LOCKED = () => Object.assign(new Error('HyperProx is locked'), { name: 'VaultLockedError' })
+
+test('what the container wrote up to its shut-down is on the smaller disk, and on the old one again after an undo', async () => {
+  resetJobs(); const x = world(); const j = await run4(x)
+  assert.equal(j.state, 'done', j.message); assert.equal(x.w.onDisk, x.w.written, 'the shrink lost what was written while it was backed up')
+  assert.deepEqual(x.w.vzdumps.map(v => [v.status, v.mode]), [['stopped', 'stop']])
+  x.w.written = x.w.onDisk = 7; await undoShrink(x.deps, j)
+  assert.equal(x.w.held[j.safety[0].volid], 7, 'the safety backup holds everything written since the shrink')
+  assert.deepEqual(x.w.vzdumps.map(v => v.status), ['stopped', 'stopped'])
+})
+
+test('something starts the container during the backup: nothing is restored over what it wrote', async () => {
+  resetJobs(); const x = world(); x.w.onBackup = () => { x.w.status = 'running'; x.w.written++; x.w.onDisk = x.w.written }
+  const j = await run4(x)
+  assert.equal(j.state, 'failed'); assert.match(j.message, /started.*while it was being backed up/); assert.equal(x.w.restores.length, 0); assert.equal(x.w.onDisk, x.w.written); assert.equal(x.w.status, 'running')
+})
+
+test('the job file cannot be written just before the restore: nothing is restored and the container is started, not left down', async () => {
+  resetJobs(); const dir = tmp(); setStoreDir(dir); const x = world()
+  x.w.onBackup = () => { fs.writeFileSync(path.join(dir, 'f'), 'x'); setStoreDir(path.join(dir, 'f', 'sub')) }
+  const j = await run4(x)
+  assert.equal(j.state, 'failed', j.message); assert.match(j.message, /job file could not be written/); assert.equal(j.down, false); assert.equal(x.w.restores.length, 0); assert.equal(x.w.status, 'running')
+})
+
+test('a poll that fails now and then does not end the job while the container is off', async () => {
+  resetJobs(); const x = world(); const get = x.pve.get; let n = 0
+  x.pve.get = async (p: string) => { if (/\/tasks\/[^/]+\/status$/.test(p) && n++ % 3 !== 2) throw new Error('ETIMEDOUT'); return get(p) }
+  const j = await run4(x); assert.equal(j.state, 'done', j.message)
+})
+
+test('HyperProx locks itself during the backup: the job waits and goes on after the next sign-in', async () => {
+  resetJobs(); const x = world(); let locked = 0; let note: string | null = null; const job = { j: null as ShrinkJob | null }
+  for (const m of ['get', 'put', 'post'] as const) { const f = x.pve[m]; x.pve[m] = async (p: string, a: any) => { if (locked > 0) { locked--; note = job.j?.note ?? note; throw LOCKED() } return f(p, a) } }
+  x.w.onBackup = () => { locked = 40 }
+  job.j = startShrink(x.deps, G, await planShrink(x.pve, G, 'rootfs', 4), 'a@x'); const j = await done(job.j)
+  assert.equal(j.state, 'done', j.message); assert.match(String(note), /locked.*signs in/i); assert.equal(j.note, null); assert.equal(x.w.status, 'running')
+})
+
+test('HA: a shut-down that is too slow is called back, so HA does not stop the container after the job has ended', async () => {
+  resetJobs(); const x = world({ ha: true }); const put = x.pve.put; const states: string[] = []
+  x.pve.put = async (p: string, a: any) => { if (p.includes('/ha/')) { states.push(a.state); if (a.state === 'stopped') return null } return put(p, a) }
+  const j = await run4(x); assert.equal(j.state, 'failed'); assert.equal(x.w.vzdumps.length, 0); assert.deepEqual(states, ['stopped', 'started'])
+})
+
+test('undo of a container that is stopped leaves it stopped, and never asks Proxmox to shut it down', async () => {
+  resetJobs(); const x = world(); const j = await run4(x); x.w.status = 'stopped'; x.w.calls.length = 0
+  await undoShrink(x.deps, j)
+  assert.equal(j.state, 'undone'); assert.equal(x.w.gib, 8); assert.equal(x.w.status, 'stopped'); assert.match(j.message, /left stopped/)
+  assert.equal(x.w.calls.some(c => /status\/(shutdown|start)$/.test(c)), false)
+})
+
+test('undo is refused when the container has gained something a restore would delete', async () => {
+  for (const [extra, re] of [[{ mp0: 'ceph-a:vm-123-disk-1,mp=/x,size=1G' }, /mp0/], [{ unused0: 'ceph-a:vm-123-disk-5' }, /unused disks/]] as const) {
+    resetJobs(); const o: Opt = {}; const x = world(o); const j = await run4(x); o.extra = { ...extra } as any; x.w.calls.length = 0
+    await refused(undoShrink(x.deps, j), re); assert.equal(j.state, 'done'); assert.equal(x.w.calls.every(c => c.startsWith('GET')), true)
+  }
+})
+
+test('refusals: an extra disk without backup=1 is not in any backup, one with it comes back inside the root disk, and raw LXC lines are dropped', async () => {
+  resetJobs()
+  await refused(planShrink(world({ extra: { mp0: 'ceph-a:vm-123-disk-1,mp=/x,size=1G' } }).pve, G, 'rootfs', 4), /left out of backups/)
+  await refused(planShrink(world({ extra: { mp0: 'ceph-a:vm-123-disk-1,mp=/x,backup=1,size=1G' } }).pve, G, 'rootfs', 4), /extra disk \(mp0\)/)
+  await refused(planShrink(world({ extra: { lxc: [['lxc.apparmor.profile', 'unconfined']] as any } }).pve, G, 'rootfs', 4), /lxc\.apparmor\.profile/)
+})
+
+test('restart during the backup: the container is started, nothing is restored, and the half-made backup is removed', async () => {
+  resetJobs(); const dir = tmp(); setStoreDir(dir); const x = world({ status: 'stopped' })
+  const upid = 'UPID:node-a:0097:0:0:vzdump:123:u@pam:'; x.w.tasks[upid] = 'OK'; x.w.running[upid] = 2; x.w.logs[upid] = "creating Proxmox Backup Server archive 'ct/123/2026-12-14T09:00:00Z'"
+  leftBehind(dir, { backup: null, restoreStarted: false, tasks: [{ what: 'backup:pbs-a', upid }] })
+  assert.equal(await recoverJobs(x.deps), true); const j = jobById(JID)!
+  assert.equal(j.state, 'failed'); assert.match(j.message, /before the disk was changed.*started again at its original size \(8 GB\)/); assert.equal(x.w.status, 'running'); assert.equal(x.w.restores.length, 0); assert.equal(x.w.deleted.length, 1)
+})
+
+test('restart during the backup of an undo: the shrink stands, the container is started, Undo is still offered', async () => {
+  resetJobs(); const dir = tmp(); setStoreDir(dir); const x = world({ status: 'stopped', gib: 4 }); withBackup(x)
+  leftBehind(dir, { op: 'undo', restoreStarted: false }); assert.equal(await recoverJobs(x.deps), true); const j = jobById(JID)!
+  assert.equal(j.state, 'done'); assert.ok(j.backup); assert.equal(x.w.status, 'running'); assert.equal(x.w.restores.length, 0); assert.equal(keptJobFor(G)?.id, JID)
+})
+
+test('restart: a task nobody wrote down is still working on the container -> nothing is decided until it ends', async () => {
+  resetJobs(); const dir = tmp(); setStoreDir(dir); const x = world({ status: 'stopped' }); leftBehind(dir, { backup: null, restoreStarted: false })
+  x.w.active = [{ upid: 'UPID:node-a:1:0:0:vzdump:123:u@pam:', id: '123', status: 'RUNNING' }]
+  for (let i = 0; i < 40; i++) assert.equal(await recoverJobs(x.deps), false)
+  assert.equal(jobById(JID)!.state, 'running'); x.w.active = []; assert.equal(await recoverJobs(x.deps), true); assert.equal(x.w.status, 'running')
+})
+
+test('restart, HA container still running after HA was asked to stop it: HA is told to keep it started', async () => {
+  resetJobs(); const dir = tmp(); setStoreDir(dir); const x = world({ ha: true }); leftBehind(dir, { ha: true, backup: null, restoreStarted: false })
+  await recoverJobs(x.deps); assert.ok(x.w.calls.some(c => c.includes('/ha/') && c.includes('"started"')))
+})
+
+test('the page, the confirmation and the step list say that it is off while it is backed up', () => {
+  assert.deepEqual(Object.keys(STEP_LABELS), ['check', 'stop', 'backup', 'restore', 'start'])
+  const say = (u: string, b: unknown = {}) => describeAction('POST', u, u, {}, b)
+  for (const t of [SHRINK_LINE, say(`${U}/shrink`, { disk: 'rootfs', size: '4G' }), say(`/api/infra/guest-disk/jobs/${JID}/undo`)]) {
+    assert.match(t, /offline the whole time, the backup included/); assert.match(t, /an hour or more/); assert.doesNotMatch(t, /few minutes of downtime/)
+    assert.ok(t.length <= 400, 'the dialog cuts longer text')
+  }
+  assert.ok(say(`${U}/shrink`, { disk: 'rootfs', size: '4G' }).search(/stopped/) < say(`${U}/shrink`, { disk: 'rootfs', size: '4G' }).search(/backed up/))
+})
+
+test('the container HyperProx runs in is never shrunk or undone from here: it would switch itself off half-way', async () => {
+  resetJobs(); const x = world(); const j = await run4(x); x.w.calls.length = 0
+  const server = Fastify(); server.addHook('preHandler', async (req: any) => { req.session = { role: 'admin', email: 'a@x' } })
+  await server.register(buildGuestDiskRoutes(() => ({ pve: () => x.pve, audit: x.deps.audit, self: async () => 123 })), { prefix: '/api/infra/guest-disk' })
+  for (const url of [`${U}/shrink`, `/api/infra/guest-disk/jobs/${j.id}/undo`]) {
+    const r = await server.inject({ method: 'POST', url, payload: { disk: 'rootfs', size: '3G' } }); assert.equal(r.statusCode, 422); assert.match(r.json().error, /HyperProx itself runs in this container/)
+  }
+  assert.match((await server.inject({ method: 'GET', url: U })).json().data.shrinkWhy, /HyperProx itself runs in this container/)
+  assert.equal(x.w.calls.some(c => !c.startsWith('GET')), false)
 })

@@ -95,6 +95,13 @@ export async function ownGuest(c: ClusterAccess, hostname = os.hostname(), local
   return byIp.length === 1 ? byIp[0].g.vmid : null
 }
 
+let ownSeen: { at: number; vmid: number | null } | null = null
+/** The guest HyperProx itself runs in on the home cluster, or null when it cannot be told. Kept for 10 minutes. */
+export async function homeOwnGuest(): Promise<number | null> {
+  if (!ownSeen || Date.now() - ownSeen.at > 600_000) ownSeen = { at: Date.now(), vmid: await ownGuest(access(HOME_ID, homePve())) }
+  return ownSeen.vmid
+}
+
 const productionDeps: ResolveDeps = {
   clusters: productionClusters,
   dns: async host => (await lookup(host, { family: 4 }).catch(() => null))?.address ?? null,

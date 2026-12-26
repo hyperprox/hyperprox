@@ -17,6 +17,8 @@ const guardSummary = (iface: string, nets: string[], routed: Array<{ subnet: str
   `Add to the router: the address list "hyperprox-lan" with ${nets.join(', ')}${routed.length ? `, which also allows ${routed.map(r => `${r.subnet} reached via ${r.via}`).join(', ')}` : ''}, and one rule at the top of the forward chain that drops traffic coming in on ${iface} from any address not in that list. Nothing else is changed. Undo removes exactly those two things.`
 const CIDR = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/
 const named = (v: unknown, fallback: string) => (str(v) ? `"${str(v)}"` : fallback)
+/** A shrink and its undo keep the container off from the first step to the last (lib/guest-shrink.ts OFFLINE_LINE). */
+const OFFLINE = 'It is offline the whole time, the backup included: a few minutes for a small disk, an hour or more for a big one.'
 const guest = (type: string, vmid: string) => `${type === 'qemu' || type === 'vm' ? 'VM' : 'container'} ${vmid}`
 
 
@@ -297,9 +299,9 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/(lxc|qemu)\/(\d+)\/resize$/, (m, _p, b) =>
     `Grow ${str(b?.disk, 12) || 'the disk'} of ${guest(m[2], m[3])} on ${m[1]}${str(b?.size, 12) ? ` (${str(b.size, 12)})` : ''}? A disk can only be made bigger, never smaller again.`],
   ['POST', /^\/api\/infra\/guest-disk\/([^/]+)\/lxc\/(\d+)\/shrink$/, (m, _p, b) =>
-    `Shrink ${str(b?.disk, 12) || 'the disk'} of container ${m[2]} on ${m[1]}${str(b?.size, 12) ? ` to ${str(b.size, 12)}` : ''}? It is backed up, stopped, restored smaller and started again: a few minutes of downtime.`],
-  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/undo$/, () => 'Undo the shrink? The container is stopped and restored from the backup, so anything written since is lost.'],
-  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/restore-original$/, () => 'Restore the original? The container is stopped and restored from the backup, so anything written since is lost.'],
+    `Shrink ${str(b?.disk, 12) || 'the disk'} of container ${m[2]} on ${m[1]}${str(b?.size, 12) ? ` to ${str(b.size, 12)}` : ''}? It is stopped, backed up, restored smaller and started again. ${OFFLINE}`],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/undo$/, () => `Undo the shrink? The container is stopped, backed up as it is now, and put back as it was before the shrink. What was written since is only in that new backup. ${OFFLINE}`],
+  ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/restore-original$/, () => 'Restore the original? The container is stopped and restored from the backup, so anything written since is lost. It is offline until that is done: a few minutes for a small disk, an hour or more for a big one.'],
   ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/start$/, () => 'Start this container?'],
   ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/keep$/, () => 'Keep the backup 7 more days?'],
   ['POST', /^\/api\/infra\/guest-disk\/jobs\/[0-9a-f-]+\/accept$/, () => 'Keep the smaller disk and remove the backup, and the safety backup taken before an Undo if there is one? Undo is no longer possible.'],

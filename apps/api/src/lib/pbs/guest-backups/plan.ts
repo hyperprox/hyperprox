@@ -74,13 +74,17 @@ export function hasBindMounts(config: Record<string, unknown> | null | undefined
   return Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.trim().startsWith('/'))
 }
 
+const ON = /(?:^|,)backup=(1|yes|on|true)(?:,|$)/i
+/** A container's extra disk (an mpN line) is in its backups only when it says so: without backup=1 vzdump leaves it out. */
+export const inBackups = (mp: unknown): boolean => ON.test(String(mp ?? ''))
+
 /**
  * A container bind mount marked backup=1. That is the real problem: vzdump cannot back a host path up. A plain bind
  * mount is fine in snapshot mode (vzdump logs "excluding bind mount point", snapshots the root disk and finishes OK).
  */
 export function hasBackedUpBindMounts(config: Record<string, unknown> | null | undefined): boolean {
   if (!config) return false
-  return Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.trim().startsWith('/') && /(?:^|,)backup=(1|yes|on|true)(?:,|$)/i.test(v))
+  return Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.trim().startsWith('/') && ON.test(v))
 }
 
 /** Every static address a guest's configuration names (container net, VM cloud-init). */
