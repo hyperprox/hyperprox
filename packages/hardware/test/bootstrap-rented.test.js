@@ -3,9 +3,7 @@
 // in docs/install.md: guide-rented-server.test.js).
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { spawnSync } = require('child_process')
 const fs = require('fs')
-const os = require('os')
 const path = require('path')
 const { cluster, T13_AMD } = require('./bootstrap-cluster')
 
