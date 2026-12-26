@@ -338,6 +338,13 @@ the cluster, add `--vmid N`. `-y` skips the question.
 - **What counts as its own** is what it wrote down when it was installed, and only if no other HyperProx has it on record
   too. A container number or an address counts only for the keys of an older version, and only with no other HyperProx here,
   because both can have been another one's before. Everything else stays, and is named with the command that removes it.
+- **Another HyperProx on the cluster** is found by its files, whatever its container is called: the uninstaller looks into
+  every container, and opens one that is off for a moment to do so, without starting it. It cannot look into virtual machines,
+  or into a container that is locked. A container it could not look into is named. A HyperProx in a virtual machine is noticed
+  only by the keys it has here, so with one of those, read the dry run before you go on.
+- **An install that never finished**, beside anything that is or may be another HyperProx, loses only its container. Its tokens
+  and keys stay, and are named with their commands.
+- **The WireGuard container** goes if HyperProx wrote down its number. Older versions did not, so there it is named instead.
 - **An older version that moved to another address, or is off and gets one by DHCP,** kept no record of its
   scheduled-maintenance key. The uninstaller stops and says what to do: start it, or update it and sign in once. If you know
   that the key is another HyperProx's, add `--leave-maintenance-key`: that key, its Proxmox user and the login key then stay,

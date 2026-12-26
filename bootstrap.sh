@@ -2463,8 +2463,8 @@ PVEYML
 
   _answers="$(mktemp)"; TMP_PATHS+=("$_answers"); chmod 600 "$_answers"
   {
-    # The public half of the node login tells uninstall.sh which key is this install's, whatever number its container has by then.
-    printf '{"source":"bootstrap","hostRecord":"%s","nodeLoginKey":"%s","answers":{' "$_hostrec" "$([ "$NL_TRY" -eq 1 ] && printf '%s' "$NL_LINE")"
+    # The public half of the node login, and the WireGuard container's number, tell uninstall.sh what is this install's.
+    printf '{"source":"bootstrap","hostRecord":"%s","nodeLoginKey":"%s","wireguardCt":"%s","answers":{' "$_hostrec" "$([ "$NL_TRY" -eq 1 ] && printf '%s' "$NL_LINE")" "$([ -z "$WG_PUB" ] || printf '%s' "$WG_CTID")"
     printf '"node-health":%s,"power":%s,"gpu":%s,"charts":%s,"proxmox-metrics":%s,"dns":%s,"ai":%s,"igpu-access":%s,"vpn":"%s"},"results":[' \
       "$([ "$A_NODE_HEALTH" = yes ] && echo true || echo false)" "$([ "$A_POWER" = yes ] && echo true || echo false)" \
       "$([ "$A_GPU" = yes ] && echo true || echo false)" "$([ "$A_CHARTS" = yes ] && echo true || echo false)" \
