@@ -965,6 +965,18 @@ test('no name lookups in the container: says which half is broken and the option
   }
 })
 
+test('--dns holds on DHCP: the container\'s DHCP client is told to leave it; without --dns nothing is touched', () => {
+  for (const [args, held] of [[['--dns', '192.0.2.53,1.1.1.1'], true], [[], false], [['--dns', '1.1.1.1', '--ip', '192.0.2.70/24', '--gateway', '192.0.2.1'], false]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics', ...args], '')
+      assert.equal(r.status, 0, plain(r.stdout + r.stderr))
+      assert.equal(/pct exec 900 -- env HPX_DNS=192\.0\.2\.53,1\.1\.1\.1 bash -c [^]*dhclient-enter-hooks/.test(c.calls()), held)
+      if (!held) assert.doesNotMatch(c.calls(), /dhclient-enter-hooks/)
+    } finally { c.cleanup() }
+  }
+})
+
 test('a VLAN on the bridge: given with --vlan, or the one the node itself is on; a missing bridge says what to pass', () => {
   for (const [args, routes, tag] of [[['--vlan', '30'], [], ',tag=30'], [[], ['default via 192.0.2.1 dev vmbr0.10 proto kernel'], ',tag=10'], [[], ['default via 192.0.2.1 dev vmbr0 proto kernel'], '']]) {
     const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], routes })

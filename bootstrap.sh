@@ -884,11 +884,19 @@ pick_wg_ctid() {   # the next free ID after HyperProx's own
   done
   return 1
 }
+# DNS servers you named hold on DHCP too: the container's DHCP client would put the ones it is given in their place at
+# every renewal. With this hook it leaves /etc/resolv.conf to Proxmox, which writes the container's own setting there.
+hold_dns_in() {   # CTID SERVERS
+  pct exec "$1" -- env HPX_DNS="$2" bash -c 'd=/etc/dhcp/dhclient-enter-hooks.d; [ -d "$d" ] || exit 1
+    printf "%s\n" "# Written by HyperProx: this container uses the DNS servers set on it in Proxmox, not those DHCP offers." "make_resolv_conf() { :; }" > "$d/zz-hyperprox-dns" || exit 1
+    for i in $(seq 30); do [ -z "$(hostname -I | tr -d "[:space:]")" ] || break; sleep 1; done; sleep 1
+    { echo "# --- BEGIN PVE ---"; for n in ${HPX_DNS//,/ }; do echo "nameserver $n"; done; echo "# --- END PVE ---"; } > /etc/resolv.conf' </dev/null
+}
 # The container looks names up nowhere: which half is broken, and the option that gets past it.
 no_dns_advice() {   # CTID
   local ns; ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
   if [ -z "$(pct exec "$1" -- hostname -I 2>/dev/null | tr -d '[:space:]')" ]; then
-    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. If nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY. If the bridge needs a VLAN, add --vlan N."
+    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. If nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY.$([ -n "$VLAN" ] || echo " If the bridge needs a VLAN, add --vlan N.")"
   elif pct exec "$1" -- timeout 5 bash -c ': < /dev/tcp/1.1.1.1/443' 2>/dev/null; then
     echo "The container reaches the internet, but its DNS server (${ns:-none}) does not answer it. Re-run with another one, for example: --dns 1.1.1.1"
   else
@@ -1462,7 +1470,7 @@ size_container() {
       best="$(pvesm status -content rootdir 2>/dev/null | awk 'NR > 1 && $3 == "active" { printf "%d %s\n", $6 / 1048576, $1 }' | sort -rn | head -1)"
       [ -n "$best" ] || refuse "No storage on this node can hold a container. In Proxmox, open Datacenter > Storage, edit one and add 'Container' to its Content. Nothing was changed."
       [ -z "$DISK" ] || refuse "No storage on this node has ${DISK} GB free for the container. The most is ${best%% *} GB, on '${best#* }'. Pass a smaller --disk. Nothing was changed."
-      refuse "Not enough free disk on this node: HyperProx needs 20 GB with a little to spare, and the most free is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
+      refuse "Not enough free disk on this node: HyperProx needs at least 23 GB free, and the most is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
     fi
     gb="$(storage_free_gb "$STORAGE")"
   fi
@@ -1474,7 +1482,7 @@ size_container() {
   elif [ "$gb" -ge 100 ]; then DISK=100
   else
     DISK="$(( gb * 9 / 10 ))"                               # a tenth stays free: a full storage stops every guest on it
-    [ "$DISK" -ge 20 ] || refuse "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs 20 GB with a little to spare. Free some space there or name another with --storage. Nothing was changed."
+    [ "$DISK" -ge 20 ] || refuse "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs at least 23 GB free. Free some space there or name another with --storage. Nothing was changed."
     SIZE_NOTES+=("Disk: ${DISK} GB instead of the usual 100, because '$STORAGE' has ${gb} GB free. You can make it bigger later in Proxmox.")
   fi
 }
@@ -2056,6 +2064,9 @@ main() {
   # The root password goes in on stdin, so it is on no command line (and in no process list).
   printf 'root:%s\n' "$PASSWORD" | pct exec "$CTID" -- chpasswd \
     || warn "Could not set the root password; set it with: pct exec $CTID -- passwd"
+  if [ "$NET" = dhcp ] && [ -n "$DNS" ] && [ "$DNS_FROM" != auto ]; then
+    hold_dns_in "$CTID" "$DNS" || warn "Could not make the container keep DNS server ${DNS//,/, }; it uses the one DHCP gives it."
+  fi
   ui_try ui_run "Waiting for the container's network" wait_dns_in "$CTID"
   pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 \
     || die "$(no_dns_advice "$CTID")"
