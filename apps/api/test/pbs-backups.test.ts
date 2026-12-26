@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { coverageOf, deadIds, addVerdict, hasBackedUpBindMounts, configIps, cleanNewJob, orphanGroups, type CoverGuest, type PveJob } from '../src/lib/pbs/guest-backups/plan'
 import { loadCluster, type Pve } from '../src/lib/pbs/guest-backups/context'
 import { addGuest, removeGuest, createJob, fixDeadIds, previewAdd } from '../src/lib/pbs/guest-backups/jobs'
-import { restoreNew, restoreOver, linkDownNets, allLinkDown, withContainerIp, withTag, volidOf, fileRows, overSafety, validateOver, TEST_TAG, type Env } from '../src/lib/pbs/guest-backups/restore'
+import { restoreNew, linkDownNets, allLinkDown, withContainerIp, withTag, volidOf, fileRows, TEST_TAG, type Env } from '../src/lib/pbs/guest-backups/restore'
 import { runRestoreTest, isOurThrowaway } from '../src/lib/pbs/guest-backups/test'
 import { JobCtx, MemoryJobStore, startJob, failOrphans, type JobRec } from '../src/lib/pbs/guest-backups/jobstore'
 import { cleanSchedule, due, nextToTest, testedMap, EMPTY_SCHEDULE } from '../src/lib/pbs/guest-backups/schedule'
@@ -263,67 +263,6 @@ test('restore as new (VM): unique MACs requested, network disconnected, stays st
   assert.equal(r.running, false)
   assert.match(pve.guests.find(x => x.vmid === 302)!.config.net0, /link_down=1/)
   assert.ok(pve.calls.some(c => /^POST \/nodes\/n1\/qemu .*archive=.*unique=1/.test(c)))
-})
-
-test('restore over the original: the name typed, the backup server refused, HA stopped then put back, the state kept first', async () => {
-  const pve = fakeCluster({ ha: { 'ct:101': 'started' } })
-  const l = await loadCluster(pve, identity)
-  const p = { source: src, node: 'n1', vmid: 101, confirmName: 'wrong', safety: 'backup' as const, startAfter: true }
-  assert.throws(() => validateOver(l, p), (e: any) => e.code === 'confirm')
-  assert.throws(() => validateOver(l, { ...p, source: { ...src, id: 105 }, vmid: 105, confirmName: 'bk' }), (e: any) => e.code === 'self_restore')
-  assert.throws(() => validateOver(l, { ...p, source: { ...src, type: 'vm' }, confirmName: 'web' }), (e: any) => e.code === 'mismatch')
-  const r = await restoreOver(env(pve), ctx(), l, { ...p, confirmName: 'web' })
-  assert.match(String(r.kept), /new backup of the current state/)
-  const calls = pve.calls
-  const iStop = calls.findIndex(c => /PUT \/cluster\/ha\/resources\/ct%3A101 state=stopped/.test(c))
-  const iBak = calls.findIndex(c => /vzdump/.test(c))
-  const iRes = calls.findIndex(c => /^POST \/nodes\/n1\/lxc .*force=1/.test(c))
-  const iBack = calls.findIndex(c => /PUT \/cluster\/ha\/resources\/ct%3A101 state=started/.test(c))
-  assert.ok(iStop >= 0 && iBak > iStop && iRes > iBak && iBack > iRes, `order: ${[iStop, iBak, iRes, iBack]}`)
-})
-
-const ctGuest = (config: Record<string, any>) => fakeCluster({ guests: [{ type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'stopped', config: { hostname: 'web', rootfs: 'fast:v', ...config }, snaps: [] }] })
-const overCt = { source: src, node: 'n1', vmid: 101, confirmName: 'web', safety: 'backup' as const, startAfter: false }
-const touched = (pve: { calls: string[] }) => pve.calls.filter(c => !c.startsWith('GET'))
-
-test('restore over: a lock blocks it, a bind mount does not', async () => {
-  const pve = ctGuest({ mp0: '/srv/x,mp=/x' })
-  const l = await loadCluster(pve, identity)
-  await restoreOver(env(pve), ctx(), l, overCt)
-  assert.ok(pve.calls.some(c => /^POST \/nodes\/n1\/lxc /.test(c)))
-  pve.guests[0].config.lock = 'backup'
-  await assert.rejects(restoreOver(env(pve), ctx(), l, { ...overCt, safety: 'none' }), /locked/)
-})
-
-test('restore over a container is refused when a disk of it is in no backup: Proxmox would delete it', async () => {
-  for (const [config, disk] of [[{ mp0: 'fast:vm-101-disk-1,mp=/data,backup=0,size=8G' }, 'mp0'], [{ mp1: 'fast:vm-101-disk-1,mp=/data,size=8G' }, 'mp1'], [{ unused0: 'fast:vm-101-disk-2' }, 'unused0']] as const) {
-    const pve = ctGuest(config)
-    const l = await loadCluster(pve, identity)
-    assert.throws(() => validateOver(l, overCt), (e: any) => e.code === 'disks_not_in_backups' && e.message.includes(disk) && /as a new guest/.test(e.message), disk)
-  }
-  validateOver(await loadCluster(ctGuest({ mp0: 'fast:vm-101-disk-1,mp=/data,backup=1,size=8G' }), identity), overCt)
-})
-
-test('restore over: a disk left out of backups after the request is still seen, before the guest is stopped', async () => {
-  const pve = ctGuest({}); pve.guests[0].status = 'running'
-  const l = await loadCluster(pve, identity)
-  pve.guests[0].config.mp0 = 'fast:vm-101-disk-1,mp=/data,size=8G'
-  await assert.rejects(restoreOver(env(pve), ctx(), l, overCt), (e: any) => e.code === 'disks_not_in_backups')
-  assert.deepEqual(touched(pve), []); assert.equal(pve.guests[0].status, 'running')
-})
-
-test('restore over a VM: a disk left out of backups is kept by Proxmox, and the person is told to attach it again', async () => {
-  const pve = fakeCluster()
-  pve.guests.find(g => g.vmid === 202)!.config.scsi1 = 'fast:vm-202-disk-1,backup=0,size=8G'
-  const l = await loadCluster(pve, identity), said: string[] = []
-  const c = ctx(); const done = c.done.bind(c); c.done = async (...a: any[]) => { said.push(String(a[1] ?? '')); return (done as any)(...a) }
-  await restoreOver(env(pve), c, l, { source: { ...src, type: 'vm', id: 202 }, node: 'n1', vmid: 202, confirmName: 'db', safety: 'none', startAfter: false })
-  assert.match(said.join(' '), /scsi1.*not deleted.*Attach them again/)
-})
-
-test('a snapshot is never the safety net: the restore deletes it', () => {
-  assert.throws(() => overSafety('snapshot'), (e: any) => e.code === 'snapshot_not_kept' && /deletes its snapshots/.test(e.message))
-  assert.deepEqual([overSafety(undefined), overSafety('backup'), overSafety('none')], ['backup', 'backup', 'none'])
 })
 
 test('restore test: restores to a throwaway with the network down, checks it boots, removes it; leaves other guests alone', async () => {

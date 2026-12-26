@@ -158,12 +158,26 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
 - **As a new guest:** a new number and, for a container, a new address from your Naming settings (or the next free
   number if none are saved), the node and storage you choose, new MAC addresses, and by default every network link down
   until you reconnect it. A VM keeps its address inside the guest.
-- **Over the original:** type the guest's name; HA is stopped through HA (and set back afterwards), the guest is stopped,
-  the current state is kept first in a new backup to this server (unless you choose to keep nothing), then restored and
-  brought back. A snapshot is not offered as the way back, because the restore deletes the guest's snapshots. It is refused
-  for the backup server itself, while a backup of the guest runs, while it is locked, and for a container with a disk that
-  is left out of its backups: the restore would delete that disk. A VM's disks that are left out of backups are kept, but
-  you have to attach them again in Proxmox.
+- **Over the original:** type the guest's name. HyperProx checks everything first, while the guest still runs. Then it stops
+  the guest (through HA if HA runs it), backs up its current state (unless you choose to keep nothing), restores, and starts
+  it again as it was. The guest is off the whole time.
+  - The new backup and the one you restore are protected from every clean-up while this runs. The new one stays protected:
+    delete it in Backups when you no longer need it.
+  - A snapshot is not offered as the way back, because the restore deletes the guest's snapshots.
+  - **What a restore deletes.** A container: every disk it has now. A VM: each disk whose slot (such as `scsi1`) is also in
+    the backup, even when that disk is left out of backups today. A VM disk whose slot is not in the backup is kept as an
+    unused disk, and you attach it again in Proxmox. If a disk that would be deleted is in no backup, HyperProx names it and
+    refuses.
+  - **It is also refused** for the backup server itself and for the guest HyperProx runs in; while the guest is locked, being
+    backed up, protected in Proxmox, or has changes that wait for a restart; when the storage has no room (a container needs
+    room for the old and the new disks together); when the node leaves paths out of every backup; and when the backup has
+    folders of the node mounted into the container or hand-written LXC settings, which only root can restore. The page then
+    gives the command.
+  - **When something fails**, the guest is started again only if it is proved to be untouched. If not, HyperProx changes
+    nothing more and tells you what is there, which backups are kept, and the command to use. If HyperProx itself restarts
+    half-way, it goes on where it was.
+  - **Not in a backup server's backup of a container:** files that a `.pxarexclude` file inside the container lists. HyperProx
+    cannot see those files from outside. This goes for the new backup of the current state too.
 - **Browse files (beta):** lists a backup's files through Proxmox's file-restore. A download depends on Proxmox's
   file-restore helper and may time out on some systems; the page then offers to restore the whole guest as new instead.
 

@@ -3,10 +3,11 @@
 // =============================================================================
 
 import dns from 'node:dns/promises'
+import { HOME_ID } from '../clusters/registry'
 import { pveFromEnv } from '../pve-env'
 import { auditCredentialUse } from '../audit'
 import { readSavedNaming, firstCandidate, takenAddresses } from '../naming'
-import { backupJobStore, backupsService } from '../pbs/guest-backups'
+import { backupJobStore, backupsService, overEnv } from '../pbs/guest-backups'
 import type { Pve } from '../pbs/guest-backups/context'
 import { BackupsArea } from './service'
 
@@ -20,6 +21,7 @@ export function backupsArea(prisma?: unknown): BackupsArea {
   backupsService(prisma)   // starts the shared job store on the database
   svc = new BackupsArea({
     pve: homePve,
+    env: overEnv(HOME_ID),
     jobs: backupJobStore(),
     audit: auditCredentialUse,
     resolve: h => dns.resolve4(h),

@@ -5,22 +5,30 @@
 //  read-only token is never widened for this):
 //    restoreNew   a new guest: new ID (and, for a container, address) from the naming rule, a node and storage chosen
 //                 by the person, and by default its network disconnected (link_down) before it ever starts;
-//    restoreOver  over the original: its name typed, HA stopped through the HA API, the current state kept first;
+//    restoreOver  over the original (over.ts);
 //    files        browse the backup and download chosen files (Proxmox's file-restore).
 //  Each restore is a tracked job (jobstore.ts) with live output, and every step is read back.
 // =============================================================================
 
-import { BackupRefusal, form, kindOf, NODE_OK, seg, sidOf, type Loaded, type Pve } from './context'
+import { waitPveTask, type TaskState } from '../../pve-task'
+import { BackupRefusal, form, NODE_OK, seg, type Loaded, type Pve } from './context'
 import { type JobCtx } from './jobstore'
-import { inBackups } from './plan'
 import { containerNameserver, dnsList, dnsProblem, ipv6Only, isLoopback } from '../../guest-dns'
 
 export const TEST_TAG = 'hpx-restore-test'
 export const RESTORE_TAG = 'hpx-restored'
 
-export interface Env { pve: Pve; sleep?: (ms: number) => Promise<void>; pollMs?: number; now?: () => number }
+export interface Env {
+  pve: Pve; sleep?: (ms: number) => Promise<void>; pollMs?: number; now?: () => number
+  /** The cluster this is about (lib/guest-lock.ts). */
+  cluster?: string
+  /** The guest HyperProx runs in, or null when it cannot be told. 'elsewhere' on a cluster HyperProx does not run on. */
+  own?: 'elsewhere' | (() => Promise<number | null>)
+  /** A critical notice, for a guest that may be down. */
+  alert?: (vmid: number, title: string, lines: string[]) => Promise<void>
+}
 export const nowOf = (e: Env): number => (e.now ? e.now() : Date.now())
-const sleepOf = (e: Env) => e.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)))
+export const sleepOf = (e: Env) => e.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)))
 
 // ── pure helpers ────────────────────────────────────────────────────────────
 
@@ -51,30 +59,31 @@ export const nameOf = (config: Record<string, unknown> | null, vmid: number): st
 
 // ── tasks ───────────────────────────────────────────────────────────────────
 
-export async function waitTask(env: Env, c: JobCtx, node: string, upid: unknown, o: { timeoutMs?: number; what: string }): Promise<void> {
+/** Proxmox says this task ended, and that it failed (as opposed to not knowing how it ended). */
+export class TaskFailed extends Error {}
+
+/** Waits for one task, its log copied into the job. Without `timeoutMs`: as long as Proxmox says it runs. */
+export async function waitTask(env: Env, c: JobCtx, node: string, upid: unknown, o: { timeoutMs?: number; blindPolls?: number; what: string }): Promise<void> {
   if (typeof upid !== 'string' || !upid.startsWith('UPID:') || !NODE_OK.test(node)) throw new Error(`Proxmox did not start the task for ${o.what}.`)
-  const sleep = sleepOf(env)
-  const end = nowOf(env) + (o.timeoutMs ?? 3 * 3600_000)
   let from = 0
-  for (;;) {
-    const log = await env.pve.fetchStrict<Array<{ n: number; t: string }>>(`/nodes/${seg(node)}/tasks/${seg(upid)}/log?start=${from}&limit=200`).catch(() => [])
-    for (const l of Array.isArray(log) ? log : []) { c.log(l.t); from = Math.max(from, l.n) }
-    const st = await env.pve.fetchStrict<any>(`/nodes/${seg(node)}/tasks/${seg(upid)}/status`)
-    if (st?.status === 'stopped') {
-      if (st.exitstatus !== 'OK') throw new Error(`${o.what} failed: ${String(st.exitstatus ?? 'unknown').slice(0, 200)}`)
-      return
-    }
-    await c.flush(false)
-    if (nowOf(env) > end) throw new Error(`${o.what} did not finish in time (the task is still on Proxmox: ${upid}).`)
-    await sleep(env.pollMs ?? 2000)
-  }
+  const warned = await waitPveTask(() => env.pve.fetchStrict<TaskState>(`/nodes/${seg(node)}/tasks/${seg(upid)}/status`), {
+    timeoutMs: o.timeoutMs, blindPolls: o.blindPolls, sleep: sleepOf(env), pollMs: env.pollMs ?? 2000,
+    async onPoll() {
+      const log = await env.pve.fetchStrict<Array<{ n: number; t: string }>>(`/nodes/${seg(node)}/tasks/${seg(upid)}/log?start=${from}&limit=200`).catch(() => [])
+      for (const l of Array.isArray(log) ? log : []) { c.log(l.t); from = Math.max(from, l.n) }
+      await c.flush(false)
+    },
+    failed: exit => new TaskFailed(`${o.what} failed: ${exit.slice(0, 200)}`),
+    late: () => new Error(`${o.what} did not finish in time (the task is still on Proxmox: ${upid}).`),
+  })
+  if (warned) c.log(`${o.what} is done; Proxmox noted ${warned.toLowerCase()} in the lines above.`)
 }
 
-async function statusOf(env: Env, node: string, type: string, vmid: number): Promise<any> {
+export async function statusOf(env: Env, node: string, type: string, vmid: number): Promise<any> {
   return env.pve.fetchStrict<any>(`/nodes/${seg(node)}/${type}/${vmid}/status/current`)
 }
 
-async function waitStatus(env: Env, node: string, type: string, vmid: number, want: 'running' | 'stopped', ms: number): Promise<boolean> {
+export async function waitStatus(env: Env, node: string, type: string, vmid: number, want: 'running' | 'stopped', ms: number): Promise<boolean> {
   const sleep = sleepOf(env), end = nowOf(env) + ms
   for (;;) {
     const s = await statusOf(env, node, type, vmid).catch(() => null)
@@ -170,116 +179,6 @@ export async function restoreNew(env: Env, c: JobCtx, l: Loaded, p: NewParams): 
     await c.done('Start it', p.disconnected ? 'It is running with its network disconnected.' : 'It is running.')
   } else await c.log('Left stopped.')
   return { vmid: p.vmid, node: p.node, type, running, disconnected: p.disconnected, ip: p.ip ?? null }
-}
-
-// ── restore over the original ───────────────────────────────────────────────
-
-export interface OverParams {
-  source: Source; node: string; vmid: number; confirmName: string
-  /** What to keep of the current state: a new backup, or nothing (acknowledged). A snapshot is no way back: the restore deletes it. */
-  safety: 'backup' | 'none'
-  startAfter: boolean
-  /** The cluster-wide page asks for the number typed, not the name. */
-  confirmId?: string
-  /** Where the disks go; without it a container goes back to its own root storage and a VM to where its disks were. */
-  storage?: string
-  /** Where the safety backup is written (default: the first storage of this backup server). */
-  safetyStorage?: string
-}
-
-/** The safety net a request asks for (a backup when it names none). */
-export function overSafety(v: unknown): OverParams['safety'] {
-  if (v === 'snapshot') throw new BackupRefusal('snapshot_not_kept', 'A snapshot cannot be the way back: restoring over a guest deletes its snapshots too. Choose to back it up first.', 409)
-  return v === 'none' ? 'none' : 'backup'
-}
-
-/**
- * Proxmox deletes every disk a container has when it is restored over, the unused ones too (PVE::LXC destroy_lxc_container). A mount
- * point without backup=1 is in no backup, so it comes back empty. A VM keeps the disks its backup does not have, as unused disks.
- */
-const lostDisks = (type: 'lxc' | 'qemu', conf: Record<string, unknown> | null | undefined): string[] => type !== 'lxc' ? []
-  : Object.entries(conf ?? {}).filter(([k, v]) => /^unused\d+$/.test(k) || (/^mp\d+$/.test(k) && !String(v).trim().startsWith('/') && !inBackups(v))).map(([k]) => k).sort()
-function refuseLostDisks(name: string, type: 'lxc' | 'qemu', conf: Record<string, unknown> | null | undefined): void {
-  const lost = lostDisks(type, conf)
-  if (lost.length) throw new BackupRefusal('disks_not_in_backups', `${name} has disks that are left out of its backups (${lost.join(', ')}). Restoring over it would delete them with everything on them, so nothing was changed. Restore the backup as a new guest instead.`, 409)
-}
-/** A VM's disks marked backup=0. */
-const leftOut = (conf: Record<string, unknown>): string[] => Object.entries(conf).filter(([k, v]) => /^(scsi|virtio|sata|ide)\d+$/.test(k) && /(?:^|,)backup=(0|no|off|false)(?:,|$)/i.test(String(v))).map(([k]) => k).sort()
-
-export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'lxc' | 'qemu' } {
-  const g = l.guests.find(x => x.vmid === p.vmid)
-  if (!g) throw new BackupRefusal('no_guest', `No guest ${p.vmid} in this cluster. Restore it as a new guest instead.`, 404)
-  if (g.template) throw new BackupRefusal('template', 'That guest is a template.')
-  if (kindOf(g.type) !== p.source.type || p.source.id !== p.vmid) throw new BackupRefusal('mismatch', `That backup is of ${p.source.type}/${p.source.id}, not of ${kindOf(g.type)}/${p.vmid}.`)
-  if (g.isPbsServer) throw new BackupRefusal('self_restore', `${g.name} is the backup server itself: restoring over it would delete the very server the backup is being read from. Restore it as a new guest, or from the backup server's own console.`, 409)
-  const name = nameOf(l.configs.get(p.vmid) ?? null, p.vmid)
-  if (p.confirmId !== undefined) {
-    if (String(p.confirmId).trim() !== String(p.vmid)) throw new BackupRefusal('confirm', `Type the guest's number exactly (${p.vmid}) to restore over it.`, 428)
-  } else if (String(p.confirmName ?? '') !== name) throw new BackupRefusal('confirm', `Type the guest's name exactly (${name}) to restore over it.`, 428)
-  if (p.node !== g.node) throw new BackupRefusal('bad_node', `${name} is on ${g.node}, not ${p.node}.`)
-  refuseLostDisks(name, g.type, l.configs.get(p.vmid))
-  return { name, type: g.type }
-}
-
-export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams): Promise<Record<string, unknown>> {
-  const { name, type } = validateOver(l, p)
-  const sid = sidOf({ type, vmid: p.vmid })
-  const conf0 = (await env.pve.fetchStrict<Record<string, unknown>>(`/nodes/${seg(p.node)}/${type}/${p.vmid}/config`)) ?? {}
-  const base = `/nodes/${seg(p.node)}/${type}/${p.vmid}`
-  await c.step('Check the backup and the guest')
-  if (conf0.lock) throw new Error(`${name} is locked (${String(conf0.lock)}): something else is working on it. Try again when that finishes.`)
-  const tasks = await env.pve.fetchStrict<any[]>('/cluster/tasks').catch(() => null)
-  if (!Array.isArray(tasks)) throw new Error('The cluster task list could not be read, so HyperProx cannot tell whether a backup of this guest is running. Nothing was changed.')
-  if (tasks.some(t => t?.type === 'vzdump' && !t?.endtime && (String(t?.id ?? '') === '' || String(t?.id) === String(p.vmid)))) throw new Error('A backup is running. Nothing is restored over a guest while a backup might be reading it; try again when it ends.')
-  const volid = await checkSource(env, l, p.source, p.node)
-  refuseLostDisks(name, type, conf0)   // again, on the config as it is now
-  await c.done('Check the backup and the guest', `${volid} is listed; ${name} is not locked and no backup is running.`)
-
-  const ha = l.ha.get(sid) ?? null
-  const wasRunning = (await statusOf(env, p.node, type, p.vmid)).status === 'running'
-  await c.step('Stop it', ha ? `${sid} is HA-managed: HA is told to stop it.` : undefined)
-  if (ha) {
-    await env.pve.fetchStrict(`/cluster/ha/resources/${seg(sid)}`, 'PUT', form({ state: 'stopped' }))
-    if (!(await waitStatus(env, p.node, type, p.vmid, 'stopped', 180_000))) throw new Error(`HA did not stop ${name} in time. Nothing was changed; HA is set to stopped: set it back to started if you do not go on.`)
-  } else if (wasRunning) {
-    const up = await env.pve.fetchStrict<string>(`${base}/status/shutdown`, 'POST', form({ timeout: 60, forceStop: true }))
-    await waitTask(env, c, p.node, up, { what: 'The shutdown', timeoutMs: 240_000 })
-  }
-  await c.done('Stop it', `${name} is stopped (HA state was ${ha ?? 'not managed'}; it ${wasRunning ? 'was running' : 'was stopped'}).`)
-
-  let kept = 'nothing of the current state'
-  if (p.safety === 'backup') {
-    await c.step('Keep the current state')
-    const target = p.safetyStorage ?? l.mine[0]?.storage
-    if (!target) throw new Error('No storage of this backup server to write the safety backup to.')
-    const up = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/vzdump`, 'POST', form({ vmid: p.vmid, storage: target, mode: 'stop', 'notes-template': 'Before a restore by HyperProx ({{guestname}})' }))
-    await waitTask(env, c, p.node, up, { what: 'The safety backup' })
-    kept = `a new backup of the current state on ${target}`
-    await c.done('Keep the current state', kept)
-  } else await c.done('Keep the current state', 'Nothing of the current state is kept (acknowledged).', 'skipped')
-
-  await c.step('Restore')
-  const storage = p.storage ?? (type === 'lxc' ? rootStorage(conf0) ?? l.mine[0]?.storage : undefined)
-  const upid = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/${type}`, 'POST',
-    type === 'lxc' ? form({ vmid: p.vmid, ostemplate: volid, restore: true, force: true, storage, start: false }) : form({ vmid: p.vmid, archive: volid, force: true, start: false, storage }))
-  await waitTask(env, c, p.node, upid, { what: 'The restore' })
-  const detached = type === 'qemu' ? leftOut(conf0) : []
-  await c.done('Restore', `${name} was restored from ${iso(p.source.time)}.${detached.length ? ` Its disks that are left out of backups (${detached.join(', ')}) were not deleted, but they are no longer attached: Proxmox lists them as unused disks. Attach them again there.` : ''}`)
-
-  await c.step('Bring it back')
-  const after = await env.pve.fetchStrict<Record<string, unknown>>(`${base}/config`)
-  if (nameOf(after, p.vmid) !== name) throw new Error(`The restored guest is called ${nameOf(after, p.vmid)}, not ${name}. Check it.`)
-  let up = false
-  if (ha) {
-    await env.pve.fetchStrict(`/cluster/ha/resources/${seg(sid)}`, 'PUT', form({ state: ha === 'stopped' || !p.startAfter ? 'stopped' : 'started' }))
-    if (ha !== 'stopped' && p.startAfter) up = await waitStatus(env, p.node, type, p.vmid, 'running', 180_000)
-  } else if (wasRunning && p.startAfter) {
-    const st = await env.pve.fetchStrict<string>(`${base}/status/start`, 'POST')
-    await waitTask(env, c, p.node, st, { what: 'The start', timeoutMs: 300_000 })
-    up = await waitStatus(env, p.node, type, p.vmid, 'running', 60_000)
-  }
-  await c.done('Bring it back', up ? `${name} is running again${ha ? ' (HA started it)' : ''}.` : `${name} is stopped${ha ? ` (HA state ${ha === 'stopped' || !p.startAfter ? 'stopped' : 'started'}; it is not running yet)` : ''}.`)
-  return { vmid: p.vmid, node: p.node, type, running: up, kept }
 }
 
 // ── single files ────────────────────────────────────────────────────────────

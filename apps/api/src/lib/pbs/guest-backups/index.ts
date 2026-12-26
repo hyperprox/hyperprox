@@ -3,7 +3,7 @@
 // =============================================================================
 
 import dns from 'node:dns/promises'
-import { listClusters } from '../../clusters/registry'
+import { HOME_ID, listClusters } from '../../clusters/registry'
 import { runInCluster } from '../../clusters/context'
 import { pveFromEnv } from '../../pve-env'
 import { auditCredentialUse } from '../../audit'
@@ -12,11 +12,21 @@ import { wizardStore } from '../../catalogue-store'
 import { isUnlocked } from '../../vault/state'
 import { pbsService } from '../index'
 import { BackupsService } from './service'
-import { MemoryJobStore, failOrphans, prismaJobStore, type JobStore } from './jobstore'
+import { MemoryJobStore, failOrphans, resumeOver, prismaJobStore, type JobStore } from './jobstore'
 import { cleanSchedule, due, EMPTY_SCHEDULE, nextToTest, testedMap, type TestSchedule } from './schedule'
 import type { Pve } from './context'
+import type { Env } from './restore'
+import { resumeOverJob } from './over'
+import { homeOwnGuest } from '../../guest-resolve'
+import { publish } from '../../notify'
 
 export const clusterPve = (clusterId: string): Pve => ({ fetchStrict: (path, method, body, timeoutMs) => runInCluster(clusterId, () => pveFromEnv().fetchStrict(path, method, body, timeoutMs)) as any })
+
+/** What a restore over a guest needs on one cluster: which guest HyperProx runs in, and how to raise the alarm. */
+export const overEnv = (cluster: string): Env => ({
+  pve: clusterPve(cluster), cluster, own: cluster === HOME_ID ? homeOwnGuest : 'elsewhere',
+  alert: (vmid, title, lines) => publish({ type: 'jobs.restore.guest-down', severity: 'critical', title, lines, link: '/backups', where: 'Backups page', subject: { kind: 'guest', name: String(vmid) }, fingerprint: `restore-over:${cluster}:${vmid}` }),
+})
 
 /** The raw client of one cluster, for streaming a download. */
 export const clusterClient = (clusterId: string) => runInCluster(clusterId, () => pveFromEnv())
@@ -30,6 +40,7 @@ export function backupsService(prisma?: unknown): BackupsService {
   svc = new BackupsService({
     clusters: () => listClusters().map(c => ({ id: c.id, name: c.name })),
     pve: clusterPve,
+    overEnv,
     jobs: store,
     audit: auditCredentialUse,
     async server(iid) {
@@ -95,7 +106,11 @@ export async function scheduleTick(now = new Date()): Promise<number> {
 export function startBackupSchedule(prisma: unknown, log?: (m: string) => void): () => void {
   backupsService(prisma)
   void failOrphans(store).then(n => { if (n) log?.(`[pbs] ${n} interrupted job(s) marked failed`) }).catch(() => undefined)
+  // A restore over a guest that a restart cut off goes on as soon as Proxmox can be asked: its token is in the vault.
+  const resume = async () => { if (isUnlocked()) await resumeOver(store, (rec, c) => resumeOverJob(overEnv(rec.over!.cluster), c, rec)) }
+  const r = setInterval(() => { void resume().catch(e => log?.(`[pbs] a restore could not go on: ${e?.message ?? e}`)) }, 20_000)
+  r.unref?.()
   const t = setInterval(() => { void scheduleTick().catch(e => log?.(`[pbs] schedule: ${e?.message ?? e}`)) }, 15 * 60_000)
   t.unref?.()
-  return () => clearInterval(t)
+  return () => { clearInterval(t); clearInterval(r) }
 }

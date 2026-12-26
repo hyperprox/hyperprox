@@ -174,6 +174,9 @@ function fakeCluster(o: { jobs?: PveJob[]; vzdumpRunning?: boolean; nbuFails?: b
         if (method === 'PUT') { if (q.has('notes')) row.notes = q.get('notes'); if (q.has('protected')) row.protected = Number(q.get('protected')); return null as any }
         if (method === 'DELETE') { content[m[2]].splice(content[m[2]].indexOf(row), 1); return mk(m[1]) as any }
       }
+      if (/^\/nodes\/[^/]+\/(lxc|qemu)\/\d+\/pending$/.test(path) || /^\/nodes\/[^/]+\/tasks\?vmid=/.test(path)) return [] as any
+      if (/^\/nodes\/[^/]+\/vzdump\/extractconfig\?/.test(path)) return 'name: db\n#qmdump#map:scsi0:drive-scsi0:fast:raw:\n' as any
+      if (/^\/nodes\/[^/]+\/storage\/[^/]+\/status$/.test(path)) return { active: 1, avail: 1e12 } as any
       if ((m = /^\/nodes\/([^/]+)\/vzdump$/.exec(path)) && method === 'POST') return mk(m[1]) as any
       if ((m = /^\/nodes\/([^/]+)\/(lxc|qemu)$/.exec(path)) && method === 'POST') {
         const vmid = Number(q.get('vmid'))

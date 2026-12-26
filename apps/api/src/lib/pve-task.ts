@@ -27,6 +27,8 @@ export interface WaitOptions {
   /** The longest wait, or none: as long as Proxmox says it runs. */
   timeoutMs?: number
   pollMs?: number | (() => number)
+  /** Polls in a row without an answer before it gives up. */
+  blindPolls?: number
   sleep?: (ms: number) => Promise<void>
   /** Called before every poll with how long it has been. What it throws ends the wait. */
   onPoll?: (waitedMs: number) => Promise<void> | void
@@ -41,7 +43,7 @@ export async function waitPveTask(read: () => Promise<TaskState | null | undefin
   let blind = 0
   for (let waited = 0; ;) {
     await o.onPoll?.(waited)
-    const st = await read().then(r => { blind = 0; return r }, e => { if (saysGone(e) || ++blind >= BLIND_POLLS) throw e; return null })
+    const st = await read().then(r => { blind = 0; return r }, e => { if (saysGone(e) || ++blind >= (o.blindPolls ?? BLIND_POLLS)) throw e; return null })
     if (st?.status === 'stopped') {
       const exit = String(st.exitstatus ?? 'unknown'), end = taskResult(exit)
       if (end !== 'failed') return end === 'warnings' ? exit : null

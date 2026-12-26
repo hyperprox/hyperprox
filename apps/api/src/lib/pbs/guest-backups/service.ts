@@ -15,7 +15,9 @@ import { coverageOf, deadIds, jobEnabled, listsByNumber, orphanGroups, type Cove
 import { BackupRefusal, permissionRefusal, loadCluster, kindOf, type Loaded, type Pve, type PbsIdentity } from './context'
 import { addGuest, createJob, fixDeadIds, previewAdd, previewCreate, removeGuest } from './jobs'
 import { startJob, type JobRec, type JobStore } from './jobstore'
-import { restoreNew, restoreOver, listFiles, type Env, type NewParams, type OverParams, type Source, volidOf } from './restore'
+import { restoreNew, listFiles, type Env, type NewParams, type Source, volidOf } from './restore'
+import { overSafety, validateOver, type OverParams } from './over-checks'
+import { OVER_STEPS, restoreOver } from './over'
 import { runRestoreTest } from './test'
 
 export interface Actor { sid: string; email: string; role: Role; token: string | null }
@@ -30,6 +32,8 @@ export interface BackupsDeps {
   /** The next free ID and address by the naming rule; null when no rule is saved. */
   suggest?(l: Loaded, node: string): Promise<{ vmid: number; ip: string | null; note: string } | null>
   env?: Partial<Env>
+  /** What a restore over a guest needs to know about its cluster (index.ts). */
+  overEnv?: (clusterId: string) => Partial<Env>
 }
 
 const KEEPERS = 20
@@ -243,12 +247,11 @@ export class BackupsService {
     const source = this.source(l, b)
     let p: OverParams
     try {
-      const { overSafety, validateOver } = await import('./restore')
       p = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? ''), safety: overSafety(b.safety), startAfter: b.startAfter !== false }
       validateOver(l, p)
       if (p.safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
     } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: source.id, result: `refused:${e.code ?? 'error'}` }); throw e }
-    return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, ['Check the backup and the guest', 'Stop it', 'Keep the current state', 'Restore', 'Bring it back'], { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}`, safety: p.safety }, c => restoreOver({ ...this.d.env, pve } as Env, c, l, p))
+    return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}`, safety: p.safety }, c => restoreOver({ ...this.d.overEnv?.(clusterId), ...this.d.env, pve }, c, l, p))
   }
 
   async files(iid: string, clusterId: string, o: { storage?: unknown; type?: unknown; id?: unknown; time?: unknown; node?: unknown; path?: unknown }) {

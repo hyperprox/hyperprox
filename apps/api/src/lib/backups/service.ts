@@ -16,8 +16,10 @@ import { hasRole } from '../roles'
 import { auditBy } from '../http/request-actor'
 import { BackupRefusal, findPbsGuest, form, kindOf, loadCluster, NODE_OK, permissionRefusal, seg, type Loaded, type Pve } from '../pbs/guest-backups/context'
 import { addGuest, fixDeadIds, removeGuest } from '../pbs/guest-backups/jobs'
+import { overSafety, validateOver, type OverParams } from '../pbs/guest-backups/over-checks'
+import { OVER_STEPS, restoreOver } from '../pbs/guest-backups/over'
 import { startJob, type JobRec, type JobStore } from '../pbs/guest-backups/jobstore'
-import { cleanFilePath, downloadPath, listFiles, restoreNew, restoreOver, validateNew, overSafety, validateOver, waitTask, type Env, type NewParams, type OverParams, type Source } from '../pbs/guest-backups/restore'
+import { cleanFilePath, downloadPath, listFiles, restoreNew, validateNew, waitTask, type Env, type NewParams, type Source } from '../pbs/guest-backups/restore'
 import { coverageOf, deadIds, type CoverGuest } from '../pbs/guest-backups/plan'
 import type { Actor } from '../pbs/guest-backups/service'
 import {
@@ -483,7 +485,7 @@ export class BackupsArea {
       if (safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
       if (safety === 'backup' && !safetyStorage && !ctx.storages.length) throw new BackupRefusal('no_safety_storage', 'There is no storage to write the safety backup to.', 409)
       const withSafety: OverParams = safety === 'backup' && !safetyStorage ? { ...p, safetyStorage: ctx.storages.find(s => s.serverVmid !== source.id)?.storage ?? ctx.storages[0].storage } : p
-      return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, ['Check the backup and the guest', 'Stop it', 'Keep the current state', 'Restore', 'Bring it back'], { ...what, vmid: source.id, safety }, c => restoreOver(this.env(), c, ctx.mineFor, withSafety))
+      return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { ...what, vmid: source.id, safety }, c => restoreOver(this.env(), c, ctx.mineFor, withSafety))
     } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(actor, { action: 'restore.over', ...what, result: `refused:${e.code}` }); throw e }
   }
 
