@@ -149,6 +149,8 @@ cluster noid; second; rec AAAAtwo; for c in 100 101; do printf 'PROXMOX_TOKEN_ID
 check "two installs without an install id are not copies of each other" '! grep -q "copy" <<< "$out" && ! grep -q AAAAtwo "$W/ssh/authorized_keys"'
 cluster noid2; second; for c in 100 101; do printf 'PROXMOX_TOKEN_ID=hyperprox\nPOSTGRES_PASSWORD=pw\n' > "$W/ct$c/opt/hyperprox/.env"; done; run -y --vmid 100 > /dev/null
 check "  and a copy without one is still known"                'kept'
+cluster noeof; second; printf 'PROXMOX_TOKEN_ID=x\nPOSTGRES_PASSWORD=other' > "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null; rc=$?
+check "the other one's .env ends without a line end, as after its first sign-in: read all the same" '[[ $rc -eq 0 ]] && ! grep -qP "\thyperprox\t" "$W/tokens"'
 cluster samename; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null
 check "a copy without bootstrap.sh's mark is known by its name" 'kept'
 cluster namesake; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; rm "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null

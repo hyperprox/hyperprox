@@ -110,11 +110,11 @@ is_copy() {   # is_copy CTID CONF: 0 yes, 1 no, 2 it could not be read
   out="$({ printf 'n=%s; root=%q\n' "$1" "${HPX_LXC_DIR:-/var/lib/lxc}/$1/rootfs"; cat <<'S'
 if pct status "$n" | grep -q running; then r() { pct exec "$n" -- cat "$1" </dev/null; }
 else pct mount "$n" >/dev/null 2>&1 || exit 1; trap 'pct unmount "$n" >/dev/null 2>&1' EXIT; r() { chroot "$root" /bin/cat "$1" </dev/null; }; fi
-r /opt/hyperprox/.env; [ -n "$(r /etc/hostname)" ] && echo HPX-READ
+r /opt/hyperprox/.env; [ -n "$(r /etc/hostname)" ] && printf '\nHPX-READ\n'   # on a line of its own: .env may end without a line end
 S
   } | on_node "$(conf_node "$2")" 2>/dev/null)" || out=""
   if ! grep -qx HPX-READ <<< "$out"; then [ -z "$mine" ] && return 1; return 2; fi
-  [ "$(grep -vcx HPX-READ <<< "$out")" -eq 0 ] || THERE=1
+  [ "$(grep -vcE '^(HPX-READ)?$' <<< "$out")" -eq 0 ] || THERE=1
   theirs="$(whose <<< "$out")"
   [ -n "$mine" ] && [ -n "$theirs" ] && grep -qxF -f <(printf '%s\n' "$mine") <<< "$theirs"
 }
