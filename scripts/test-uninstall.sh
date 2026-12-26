@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# uninstall.sh against a made-up two-node cluster (stand-ins for Proxmox's commands; no node and no container is touched):
+# a dry run changes nothing; a real run removes exactly this install's container, tokens, keys, user and node additions; with a
+# second HyperProx on the cluster everything they share stays; what is not provably its own is listed and left.
+#
+#   bash scripts/test-uninstall.sh
+set -uo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
+fail=0
+check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
+GATE=/usr/local/lib/hyperprox/maint-gate
+B="${tmp}/bin"; mkdir -p "$B"
+stand_in() { { echo '#!/usr/bin/env bash'; echo "echo \"${1} \$*\" >> \"\$W/calls\""; cat; } > "$B/$1"; chmod +x "$B/$1"; }
+stand_in pveversion <<< 'echo pve-manager/9.3.1'
+stand_in id <<< 'echo 0'
+stand_in ssh <<< 'n="${@: -2:1}"; HPX_SYSROOT="$W/sys-$n" bash -s'     # the other node: its own folder
+stand_in systemctl <<< 'exit 0'
+stand_in udevadm <<< 'exit 0'
+stand_in dpkg-query <<< '[ -e "$HPX_SYSROOT/pkg-${@: -1}" ] && echo "install ok installed"'
+stand_in apt-get <<< 'p="${@: -1}"; case "$*" in *-s*) echo "Remv $p [1]"; [ ! -e "$HPX_SYSROOT/needs-$p" ] || echo "Remv other [1]";; *) rm -f "$HPX_SYSROOT/pkg-$p";; esac'
+stand_in pct <<'S'
+case "$1" in
+  status) if grep -qx "$2" "$W/running"; then echo "status: running"; else echo "status: stopped"; fi;;
+  exec) case "$*" in *cat*) cat "$W/ct$2${@: -1}";; esac;;
+  mount|unmount) ;;
+  shutdown) [ -z "${FAKE_STUCK:-}" ] || exit 1; sed -i "/^$2\$/d" "$W/running";;
+  destroy) rm -f "$W"/pve/nodes/*/lxc/"$2".conf;;
+esac
+S
+stand_in pvesh <<'S'
+case "$2" in
+  /nodes) echo "[{\"node\":\"pve1\",\"status\":\"online\"},{\"node\":\"pve2\",\"status\":\"${FAKE_PVE2:-online}\"}]";;
+  /cluster/status) echo '[{"type":"node","name":"pve1","ip":"192.0.2.11"},{"type":"node","name":"pve2","ip":"192.0.2.12"}]';;
+  /access/users) perl -MJSON::PP -e 'my %u; while (<STDIN>) { chomp; my ($u, $n, $c) = split /\t/; push @{ $u{$u} }, { tokenid => $n, comment => $c // "" } } print encode_json([ map { { userid => $_, tokens => $u{$_} } } sort keys %u ])' < "$W/tokens";;
+esac
+S
+stand_in pveum <<'S'
+case "$1 $2" in
+  "acl list") perl -MJSON::PP -e 'my @a; while (<STDIN>) { chomp; my ($p, $r, $u) = split / /; push @a, { path => $p, roleid => $r, ugid => $u } } print encode_json(\@a)' < "$W/acl";;
+  "acl delete") grep -vxF "$3 $7 $5" "$W/acl" > "$W/acl.n"; cat "$W/acl.n" > "$W/acl";;
+  "user token") grep -vP "^\Q$4\E\t\Q$5\E\t" "$W/tokens" > "$W/tokens.n"; cat "$W/tokens.n" > "$W/tokens";;
+  "user list") grep -q . "$W/sched" && echo '[{"userid":"root@pam"},{"userid":"hyperprox-scheduler@pve"}]' || echo '[{"userid":"root@pam"}]';;
+  "user delete") : > "$W/sched";;
+esac
+S
+
+# A cluster: HyperProx in 100 on pve1 (made by bootstrap.sh), another guest, and what an install leaves on both nodes.
+cluster() {
+  W="${tmp}/$1"; export W; mkdir -p "$W"/pve/nodes/pve{1,2}/lxc "$W"/{ssh,pw,tmp} "$W/ct100/opt/hyperprox/data/setup"
+  ln -s nodes/pve1 "$W/pve/local"
+  printf '#HyperProx, installed by bootstrap.sh on 2026-01-02\narch: amd64\nhostname: hyperprox\nnet0: name=eth0,bridge=vmbr0,ip=192.0.2.50/24,type=veth\n[old]\nhostname: before\n' > "$W/pve/nodes/pve1/lxc/100.conf"
+  printf '#my HyperProx notes\nhostname: files\nnet0: name=eth0,ip=192.0.2.60/24\n' > "$W/pve/nodes/pve1/lxc/105.conf"
+  printf '100\n105\n' > "$W/running"
+  printf 'PROXMOX_TOKEN_ID=hyperprox\nHYPERPROX_INSTALL_ID=0a1b2c3d\n' > "$W/ct100/opt/hyperprox/.env"
+  echo '{"results":[{"status":"done","label":"Health monitoring","node":"pve1","reason":"x"},{"status":"already","label":"Health monitoring","node":"pve2","reason":"x"},{"status":"done","label":"Power monitoring","node":"pve2","reason":"x"},{"status":"ok","label":"Health answers","node":"pve1","reason":"x"}]}' > "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"
+  printf 'root@pam\thyperprox\t\nroot@pam\thyperprox-exporter\tHyperProx metrics exporter [exporter for root@pam!hyperprox]\nroot@pam\tbackup\tmine\nroot@pam\thyperprox-old\tHyperProx on old [install ffffffff]\nhyperprox-scheduler@pve\tmaintenance\tHyperProx scheduled maintenance\n' > "$W/tokens"
+  printf '/ Administrator root@pam!hyperprox\n/ PVEAuditor root@pam!hyperprox-exporter\n/ PVEAdmin root@pam!backup\n/ HyperProxScheduler hyperprox-scheduler@pve!maintenance\n' > "$W/acl"
+  echo yes > "$W/sched"
+  printf 'ssh-ed25519 AAAAone root@pve1\nssh-ed25519 AAAAtwo hyperprox-ct100\nssh-ed25519 AAAAthree hyperprox-ct1001\nrestrict,command="%s",from="192.0.2.50",no-user-rc ssh-ed25519 AAAAfour hyperprox-scheduler\n' "$GATE" > "$W/ssh/authorized_keys"
+  echo pw > "$W/pw/hyperprox-100.txt"
+  local n; for n in pve1 pve2; do
+    mkdir -p "$W/sys-$n/usr/local/lib/hyperprox" "$W/sys-$n/etc/hyperprox" "$W/sys-$n/etc/udev/rules.d"
+    touch "$W/sys-$n$GATE" "$W/sys-$n/etc/hyperprox/maint-policy" "$W/sys-$n/pkg-prometheus-node-exporter" "$W/sys-$n/etc/udev/rules.d/99-hyperprox-rapl.rules"
+  done
+}
+second() {   # another HyperProx, in 101 on pve2
+  printf '#HyperProx, installed by bootstrap.sh on 2026-02-02\nhostname: hyperprox-2\nnet0: name=eth0,ip=192.0.2.51/24\n' > "$W/pve/nodes/pve2/lxc/101.conf"
+}
+state() { (cd "$W" && find . -type f ! -name calls ! -path './tmp/*' | sort | xargs cat; find . ! -path './tmp/*' ! -name calls | sort) | cksum; }
+run() { PATH="$B:$PATH" TMPDIR="$W/tmp" HPX_SYSROOT="$W/sys-pve1" HPX_PVE_ETC="$W/pve" HPX_SSH_DIR="$W/ssh" HPX_PW_DIR="$W/pw" bash "${here}/uninstall.sh" "$@" 2>&1; }
+answer() { printf '%s\n' "$2" > "$1"; echo "$1"; }
+
+cluster dry; before="$(state)"; out="$(run --dry-run)"; rc=$?
+check "dry run: succeeds and changes nothing"                 '[[ $rc -eq 0 && "$(state)" == "$before" ]] && ! grep -qE "^pct (destroy|shutdown)|token remove|acl delete|user delete" "$W/calls"'
+check "  it names the container, tokens, keys and node files" 'grep -q "container 100" <<< "$out" && grep -q "root@pam!hyperprox-exporter and" <<< "$out" && grep -q "2 SSH key lines" <<< "$out" && grep -q "on pve1: package prometheus-node-exporter" <<< "$out" && grep -q "on pve2: .*99-hyperprox-rapl" <<< "$out"'
+check "  monitoring that was there before is not on the list" '! grep -q "on pve2: package" <<< "$out" && ! grep -q "on pve1: .*rapl" <<< "$out"'
+check "  a token nobody can place is listed as left"          'grep -q "hyperprox-old: nothing says" <<< "$out" && ! grep -q "!backup" <<< "$out"'
+
+cluster no; before="$(state)"; out="$(HPX_TTY="$(answer "$tmp/a" no)" run)"; rc=$?
+check "asked, and answered with anything but the number: nothing changes" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Nothing was changed" <<< "$out"'
+
+cluster real; out="$(HPX_TTY="$(answer "$tmp/a" 100)" run)"; rc=$?
+check "the real run succeeds"                                 '[[ $rc -eq 0 ]] || { echo "$out"; false; }'
+check "  its container is gone, the other guest is not"       '[[ ! -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/pve/nodes/pve1/lxc/105.conf" ]] && grep -qx 105 "$W/running"'
+check "  its tokens and their permissions are gone, others stay" '[[ "$(cut -f2 "$W/tokens" | tr "\n" " ")" == "backup hyperprox-old " && "$(cat "$W/acl")" == "/ PVEAdmin root@pam!backup" ]]'
+check "  its two key lines are gone, the others stay"         '[[ "$(awk "{print \$NF}" "$W/ssh/authorized_keys" | tr "\n" " ")" == "root@pve1 hyperprox-ct1001 " ]]'
+check "  the maintenance user, gate and policy are gone on both nodes" '[[ ! -s "$W/sched" && ! -e "$W/sys-pve1$GATE" && ! -e "$W/sys-pve2$GATE" && ! -e "$W/sys-pve2/etc/hyperprox" ]]'
+check "  node_exporter goes only where HyperProx added it"    '[[ ! -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -e "$W/sys-pve2/pkg-prometheus-node-exporter" ]]'
+check "  and the power rule likewise"                         '[[ -e "$W/sys-pve1/etc/udev/rules.d/99-hyperprox-rapl.rules" && ! -e "$W/sys-pve2/etc/udev/rules.d/99-hyperprox-rapl.rules" ]]'
+check "  the password file is gone"                           '[[ ! -e "$W/pw/hyperprox-100.txt" ]]'
+check "  the container goes after everything else"            '[[ "$(grep -nE "^pct destroy" "$W/calls" | cut -d: -f1)" -gt "$(grep -nE "^pveum user token" "$W/calls" | tail -1 | cut -d: -f1)" ]]'
+out="$(run -y)"; rc=$?
+check "run again: nothing to remove, and it says so"          '[[ $rc -ne 0 ]] && grep -q "nothing was removed" <<< "$out"'
+
+cluster two; second; out="$(run -y)"; rc=$?
+check "two HyperProx: the number is asked for"                '[[ $rc -ne 0 ]] && grep -q "more than one HyperProx here: containers 100 101" <<< "$out" && [[ -e "$W/pve/nodes/pve1/lxc/100.conf" ]]'
+out="$(run -y --vmid 100)"; rc=$?
+check "  only 100 goes; gate, monitoring and maintenance user stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/pve/nodes/pve2/lxc/101.conf" && -e "$W/sys-pve1$GATE" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -s "$W/sched" ]]'
+
+cluster away; before="$(state)"; out="$(FAKE_PVE2=offline run -y)"; rc=$?
+check "a node that is off: nothing is removed, and it says why" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Not every node answers" <<< "$out"'
+
+cluster shared; touch "$W/sys-pve1/needs-prometheus-node-exporter" "$W/sys-pve2/etc/hyperprox/node-exporter-prior"; out="$(run -y)"
+check "a package others use stays, and is listed"             '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && grep -q "other packages use it" <<< "$out"'
+
+cluster stuck; before="$(state)"; out="$(FAKE_STUCK=1 run -y)"; rc=$?
+check "a container that will not stop: nothing else is touched" '[[ $rc -ne 0 && "$(state)" == "$before" ]]'
+
+cluster hand; sed -i 1d "$W/pve/nodes/pve1/lxc/100.conf"; out="$(run -y --vmid 100)"; rc=$?
+check "a container you made yourself is left, its tokens and keys go" '[[ $rc -eq 0 && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && grep -qx 100 "$W/running" && ! grep -qP "\thyperprox\t" "$W/tokens" && ! grep -q "hyperprox-ct100$" "$W/ssh/authorized_keys"'
+out="$(run -y --vmid 105)"; rc=$?
+check "a container without HyperProx in it is refused"        '[[ $rc -ne 0 ]] && grep -q "does not hold a HyperProx" <<< "$out" && [[ -e "$W/pve/nodes/pve1/lxc/105.conf" ]]'
+
+cluster vm; rm "$W/pve/nodes/pve1/lxc/100.conf"; printf 'root@pam\thyperprox-vm-0a1b2c3d\tHyperProx on vm [install 0a1b2c3d] (created by the setup wizard)\n' >> "$W/tokens"
+out="$(run -y --address 192.0.2.50 --install-id 0a1b2c3d)"; rc=$?
+check "HyperProx in a VM: its token and maintenance key go, by install id and address" '[[ $rc -eq 0 ]] && ! grep -q 0a1b2c3d "$W/tokens" && ! grep -q "from=\"192.0.2.50\"" "$W/ssh/authorized_keys" && grep -qP "\thyperprox\t" "$W/tokens" && ! grep -q "^pct destroy" "$W/calls"'
+
+# ---- `hyperprox uninstall`, on the machine HyperProx runs on ----------------------------------------------------------
+stand_in docker <<< '[ -z "${FAKE_DOCKER_DOWN:-}" ]'
+machine() {
+  W="${tmp}/$1"; export W; H="$W/opt/hyperprox"; mkdir -p "$H"/{bin,apps/api,data/setup} "$W/units/hyperprox-api.service.d" "$W/seal"
+  cp "${here}/bin/hyperprox" "$H/bin/"; touch "$H/docker-compose.yml" "$W/units/hyperprox-api.service" "$W/units/ssh.service"; echo "HYPERPROX_INSTALL_ID=0a1b2c3d" > "$H/.env"
+  ln -s "$H/bin/hyperprox" "$W/link"
+}
+cli() { PATH="$B:$PATH" HYPERPROX_DIR="$H" SYSTEMD_DIR="$W/units" HYPERPROX_LINK="$W/link" HYPERPROX_SEAL_DIR="$W/seal" bash "$H/bin/hyperprox" uninstall "$@" 2>&1 < /dev/null; }
+machine m1; before="$(state)"; out="$(cli --dry-run)"; rc=$?
+check "hyperprox uninstall --dry-run: lists, changes nothing, names the command for the nodes" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q -- "--install-id 0a1b2c3d" <<< "$out"'
+out="$(cli)"; rc=$?
+check "  without a terminal and without -y: refused"           '[[ $rc -ne 0 && "$(state)" == "$before" ]]'
+out="$(FAKE_DOCKER_DOWN=1 cli -y)"; rc=$?
+check "  Docker down: the folder stays, so it can be run again" '[[ $rc -ne 0 && -d "$H" ]]'
+out="$(cli -y)"; rc=$?
+check "  -y: services, folder, command and key are gone, nothing else" '[[ $rc -eq 0 && ! -e "$H" && ! -e "$W/link" && ! -e "$W/seal" && "$(ls "$W/units")" == ssh.service ]]'
+machine m2; echo '{"source":"bootstrap","results":[]}' > "$H/data/setup/bootstrap.json"; before="$(state)"; out="$(cli -y)"; rc=$?
+check "  in a container bootstrap.sh made: points to the node, changes nothing" '[[ $rc -eq 0 && "$(state)" == "$before" ]] && grep -q "uninstall.sh | bash -s -- --dry-run" <<< "$out"'
+machine m3; rm "$H/docker-compose.yml"; out="$(cli -y)"; rc=$?
+check "  a folder that is not HyperProx is never deleted"      '[[ $rc -ne 0 && -d "$H" ]]'
+exit "${fail}"

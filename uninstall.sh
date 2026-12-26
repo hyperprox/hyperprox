@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+#
+# HyperProx — uninstall. Run it on the Proxmox node HyperProx was installed from:
+#
+#   curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh | bash -s -- --dry-run
+#   curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh | bash
+#
+# It removes what one HyperProx install made, and nothing else:
+#   - its container (and the WireGuard one bootstrap.sh made beside it),
+#   - its Proxmox API tokens with their permission lines, and its scheduled-maintenance user and role,
+#   - its SSH keys in root's authorized_keys, and its maintenance gate on every node,
+#   - the monitoring it added to the nodes (only where the install's own record says HyperProx added it),
+#   - the file with the container's root password.
+# Each thing needs proof that it is this install's: a mark, a name with its container's number, or its record. What looks like
+# HyperProx's but has no proof is listed at the end with how to remove it, and is left. Guests you made with HyperProx, other
+# guests, backups, storage and your settings are never touched. A second HyperProx on the cluster keeps what it uses.
+#
+# --dry-run changes nothing. It can be run again after an interruption: the container goes last, so the proof is still there.
+#
+# One function, called on the last line: a cut-off download runs nothing.
+
+set -uo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: uninstall.sh [--dry-run] [--vmid N] [-y]
+
+  --dry-run   Say what would be removed and what would stay; change nothing
+  --vmid N    Which HyperProx container, when there is more than one
+  --address IP [--install-id ID]
+              HyperProx is not in a container of this cluster (a virtual machine, another computer): remove what
+              the one at this address has on the nodes. `hyperprox uninstall` prints both values
+  -y, --yes   Do not ask. Without it you type the container's number to confirm
+USAGE
+}
+
+PVE_ETC="${HPX_PVE_ETC:-/etc/pve}"
+KEYS="${HPX_SSH_DIR:-/root/.ssh}/authorized_keys"
+PW_DIR="${HPX_PW_DIR:-/root}"
+GATE=/usr/local/lib/hyperprox/maint-gate
+SCHED_USER=hyperprox-scheduler@pve; SCHED_ROLE=HyperProxScheduler
+MARK='HyperProx, installed by bootstrap.sh'
+WG_MARK='HyperProx WireGuard server, installed by bootstrap.sh'
+DRY=0; YES=0; CTID=""; FAILED=0; ADDR=""; ID_ARG=""
+PLAN=(); LEFT=()
+
+say()  { printf '%s\n' "$*"; }
+ok()   { printf '[ ok ] %s\n' "$*"; }
+bad()  { printf '[fail] %s\n' "$*"; FAILED=1; }
+die()  { printf '[fail] %s\n' "$*" >&2; exit 1; }
+
+# ---- reading the cluster ----------------------------------------------------
+json() { perl -MJSON::PP -e 'local $/; my $d = eval { decode_json(<STDIN>) }; exit 0 unless defined $d; '"$1"; }   # json 'perl using $d'
+conf_of() { local f; for f in "$PVE_ETC"/nodes/*/lxc/"$1".conf; do [ -f "$f" ] && { echo "$f"; return 0; }; done; return 1; }
+conf_node() { local d="${1%/lxc/*}"; echo "${d##*/}"; }
+# Only the current config, not its snapshots; the description is its leading # lines.
+conf_desc() { awk '!/^#/ {exit} {sub(/^#/, ""); print}' "$1"; }
+conf_get()  { awk -v k="$2:" '/^\[/ {exit} $1 == k {sub(/^[^:]*: */, ""); print; exit}' "$1"; }
+conf_ip()   { awk '/^\[/ {exit} /^net[0-9]+:/ && match($0, /ip=[0-9.]+\//) {print substr($0, RSTART + 3, RLENGTH - 4); exit}' "$1"; }
+is_ours()   { conf_desc "$1" | grep -qE "^(${MARK}|hyperprox-install-[0-9a-f]+$)"; }
+hyperprox_cts() { local f; for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do [ -f "$f" ] && is_ours "$f" && basename "$f" .conf; done | sort -n; }
+
+nodes() { pvesh get /nodes --output-format json 2>/dev/null | json 'print "$_->{node}\t$_->{status}\n" for sort { $a->{node} cmp $b->{node} } @$d'; }
+node_ip() { pvesh get /cluster/status --output-format json 2>/dev/null | json "for (@\$d) { print \$_->{ip} // '' if (\$_->{name} // '') eq '$1' }"; }
+# A script (stdin) on a node, over the cluster's own SSH trust; this node runs it directly.
+on_node() {
+  if [ "$1" = "$THIS_NODE" ]; then bash -s; return; fi
+  local ip f kh="" opts=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes -o "HostKeyAlias=$1")
+  ip="$(node_ip "$1")"; [ -n "$ip" ] && opts+=(-o "HostName=$ip")
+  for f in "$PVE_ETC/nodes/$1/ssh_known_hosts" "$PVE_ETC/priv/known_hosts"; do [ -f "$f" ] && kh="${kh:+$kh }$f"; done
+  [ -n "$kh" ] && opts+=(-o "GlobalKnownHostsFile=$kh")
+  ssh "${opts[@]}" "$1" 'bash -s'
+}
+
+# A file from inside the container, running or not (a stopped one is mounted for the moment it takes).
+MOUNTED=0
+ct_file() {
+  if [ "$CT_RUNS" -eq 1 ]; then pct exec "$CTID" -- cat "$1" 2>/dev/null </dev/null; return 0; fi
+  if [ "$MOUNTED" -eq 0 ]; then pct mount "$CTID" >/dev/null 2>&1 || return 0; MOUNTED=1; fi
+  # Read in a way that a link inside the container cannot lead out of it.
+  local r="${HPX_LXC_DIR:-/var/lib/lxc}/$CTID/rootfs"
+  chroot "$r" /bin/cat "$1" 2>/dev/null </dev/null || true
+}
+unmount_ct() { [ "$MOUNTED" -eq 0 ] || pct unmount "$CTID" >/dev/null 2>&1; MOUNTED=0; }
+
+# ---- tokens -----------------------------------------------------------------
+# Every API token as "user<TAB>name<TAB>comment".
+all_tokens() {
+  pvesh get /access/users --full 1 --output-format json 2>/dev/null | json '
+    for my $u (@$d) { for my $t (@{ $u->{tokens} // [] }) { my $c = $t->{comment} // ""; $c =~ s/\s+/ /g; print "$u->{userid}\t$t->{tokenid}\t$c\n" } }'
+}
+acl_of() { pveum acl list --output-format json 2>/dev/null | json "for (@\$d) { print \"\$_->{path}\t\$_->{roleid}\n\" if \$_->{ugid} eq '$1' }"; }
+# Its permission lines first: Proxmox keeps a deleted token's lines, and a later token of that name would inherit them.
+remove_token() {   # user name
+  local p r
+  while IFS=$'\t' read -r p r; do [ -n "$p" ] && pveum acl delete "$p" --tokens "$1!$2" --roles "$r" >/dev/null 2>&1; done < <(acl_of "$1!$2")
+  pveum user token remove "$1" "$2" >/dev/null 2>&1
+}
+
+# ---- keys -------------------------------------------------------------------
+# Rewrite authorized_keys without the lines awk's condition matches. The file is shared by the cluster: a copy is kept, and
+# nothing is written unless exactly the expected lines go and others remain.
+drop_keys() {   # awk-condition
+  local old gone new bk
+  [ -r "$KEYS" ] || return 1
+  old="$(awk 'END {print NR}' "$KEYS")"; gone="$(awk "$1 {n++} END {print n + 0}" "$KEYS")"
+  [ "$gone" -gt 0 ] || return 0
+  new="$(awk "!($1)" "$KEYS")"
+  [ -n "$new" ] || [ "$old" -eq "$gone" ] || return 1
+  bk="$(mktemp "${TMPDIR:-/tmp}/authorized_keys.before-hyperprox-uninstall.XXXXXX")" && cat "$KEYS" > "$bk" || return 1
+  if [ -n "$new" ]; then printf '%s\n' "$new" > "$KEYS"; else : > "$KEYS"; fi || { cat "$bk" > "$KEYS"; return 1; }
+  [ "$(awk 'END {print NR}' "$KEYS")" -eq $((old - gone)) ] || { cat "$bk" > "$KEYS"; return 1; }
+  KEYS_COPY="$bk"
+}
+KEYS_COPY=""
+
+# ---- what is done on a node -------------------------------------------------
+# Sent with a first line that sets what to remove: STEPS (the monitoring this install added) and SHARED (1: another HyperProx
+# is on this cluster, so what the two would share stays).
+node_script() {
+  cat <<'NODE'
+set -u
+R="${HPX_SYSROOT:-}"
+did() { printf 'DID\t%s\n' "$1"; }
+kept() { printf 'KEPT\t%s\n' "$1"; }
+gone() { [ -e "$1" ] || return 0; if [ "$DRY" = 1 ]; then did "$1"; elif rm -rf -- "$1"; then did "$1"; else printf 'BAD\t%s\n' "$1"; fi; }
+unit() {   # stop and delete a unit HyperProx wrote
+  [ -e "$R/etc/systemd/system/$1" ] || return 0
+  [ "$DRY" = 1 ] || systemctl disable --now "$1" >/dev/null 2>&1 || true
+  gone "$R/etc/systemd/system/$1"; [ "$DRY" = 1 ] || systemctl daemon-reload >/dev/null 2>&1 || true
+}
+pkg() {    # a package this install added: only if nothing else would go with it
+  dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' || return 0
+  local sim; sim="$(apt-get -s -q remove "$1" 2>/dev/null)"
+  if [ "$(grep -c '^Remv ' <<< "$sim")" != 1 ] || grep -qE '^Inst ' <<< "$sim"; then kept "package $1 (other packages use it)"; return 0; fi
+  [ "$DRY" = 1 ] || DEBIAN_FRONTEND=noninteractive apt-get -q -y remove "$1" >/dev/null 2>&1 || { printf 'BAD\tpackage %s\n' "$1"; return 0; }
+  did "package $1"
+}
+step() { case " $STEPS " in *" $1 "*) return 0;; esac; return 1; }
+if [ "$SHARED" = 0 ]; then
+  if step node-exporter; then
+    # A HyperProx elsewhere (Clusters) may have taken it over since: its record says so.
+    if [ -e "$R/etc/hyperprox/node-exporter-prior" ] || [ -e "$R/etc/hyperprox/node-exporter-installed" ]; then kept "node_exporter (another HyperProx watches this node with it)"
+    else gone "$R/etc/default/prometheus-node-exporter.hyperprox-orig"; pkg prometheus-node-exporter; fi
+  fi
+  if step rapl && [ -e "$R/etc/udev/rules.d/99-hyperprox-rapl.rules" ]; then
+    gone "$R/etc/udev/rules.d/99-hyperprox-rapl.rules"
+    if [ "$DRY" = 0 ]; then
+      udevadm control --reload-rules >/dev/null 2>&1 || true
+      for f in "$R"/sys/class/powercap/*/energy_uj; do [ -e "$f" ] && chmod o-r "$f" 2>/dev/null; done
+    fi
+  fi
+  if step intel-gpu-exporter; then unit hyperprox-intel-gpu-exporter.service; gone "$R/usr/local/lib/hyperprox/intel-gpu-exporter.py"; fi
+  if step nvidia-gpu-exporter; then unit hyperprox-nvidia-gpu-exporter.service; for f in "$R"/usr/local/lib/hyperprox/nvidia_gpu_exporter-*; do gone "$f"; done; fi
+  # The maintenance gate and what it keeps: one per cluster, and no other HyperProx uses it.
+  for f in "$R/usr/local/lib/hyperprox/maint-gate" "$R/usr/local/lib/hyperprox/maint-gate.json" "$R/etc/hyperprox/maint-policy" \
+           "$R/var/lib/hyperprox-gate" "$R/var/lib/hyperprox-gate-backups" "$R/var/lib/hyperprox-updates"; do gone "$f"; done
+  if [ "$DRY" = 0 ]; then for d in "$R/usr/local/lib/hyperprox" "$R/etc/hyperprox" "$R/var/lib/hyperprox"; do rmdir "$d" 2>/dev/null || true; done; fi
+fi
+if step amd-gpu-metrics; then kept "node_exporter's AMD GPU figures (undo: ARGS in /etc/default/prometheus-node-exporter)"; fi
+if step igpu-access; then kept "built-in graphics open to containers (undo: Settings in HyperProx, or delete /etc/udev/rules.d/99-hyperprox-igpu.rules and restart the node)"; fi
+echo HPX-NODE-DONE
+NODE
+}
+
+main() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) DRY=1; shift;;
+      --vmid) CTID="${2:-}"; [[ "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || die "--vmid takes a container number, such as 105."; shift 2;;
+      --address) ADDR="${2:-}"; [[ "$ADDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--address takes HyperProx's IPv4 address."; shift 2;;
+      --install-id) ID_ARG="${2:-}"; [[ "$ID_ARG" =~ ^[a-f0-9]{8}$ ]] || die "--install-id takes the 8 characters 'hyperprox uninstall' printed."; shift 2;;
+      -y|--yes) YES=1; shift;;
+      -h|--help) usage; exit 0;;
+      *) die "Unknown option: $1 (try --help)";;
+    esac
+  done
+  command -v pveversion >/dev/null 2>&1 || die "This runs on a Proxmox node, not inside HyperProx's container. In Proxmox open the node, then Shell, and run it there."
+  [ "$(id -u)" -eq 0 ] || die "This must run as root."
+  THIS_NODE=""; [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
+  [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s)"
+
+  # ---- which HyperProx ------------------------------------------------------
+  local all conf="" host ip made=0 other wg="" f env="" rec="" id steps="" what
+  all="$(hyperprox_cts)"; CT_RUNS=0
+  if [ -n "$ADDR" ]; then
+    [ -z "$CTID" ] || die "Use --vmid or --address, not both."
+    ip="$ADDR"; id="$ID_ARG"; host=""; CTID=none; what="the HyperProx at $ip"
+  else
+  [ -z "$ID_ARG" ] || die "--install-id goes with --address."
+  if [ -z "$CTID" ]; then
+    [ -n "$all" ] || die "No container here carries bootstrap.sh's mark, so nothing was removed. If you made HyperProx's container yourself, name it: --vmid N (that container itself is then left for you to delete)."
+    [ "$(wc -l <<< "$all")" -eq 1 ] || die "There is more than one HyperProx here: containers $(tr '\n' ' ' <<< "$all"). Say which with --vmid."
+    CTID="$all"
+  fi
+  conf="$(conf_of "$CTID")" || die "There is no container $CTID in this cluster."
+  [ "$(conf_node "$conf")" = "$THIS_NODE" ] || die "Container $CTID is on node $(conf_node "$conf"). Run this there."
+  host="$(conf_get "$conf" hostname)"; is_ours "$conf" && made=1
+  pct status "$CTID" 2>/dev/null | grep -q running && CT_RUNS=1
+  trap 'unmount_ct' EXIT
+  ip="$(conf_ip "$conf")"; [ -n "$ip" ] || [ "$CT_RUNS" -eq 0 ] || ip="$(pct exec "$CTID" -- hostname -I 2>/dev/null </dev/null | awk '{print $1}')"
+  env="$(ct_file /opt/hyperprox/.env)"; rec="$(ct_file /opt/hyperprox/data/setup/bootstrap.json)"
+  unmount_ct
+  [ "$made" -eq 1 ] || [ -n "$env" ] || die "Container $CTID ($host) does not hold a HyperProx, so nothing was removed."
+  id="$(sed -n 's/^HYPERPROX_INSTALL_ID=//p' <<< "$env" | tr -cd 'a-f0-9' | head -c 8)"; what="HyperProx in container $CTID ($host${ip:+, $ip}) on $THIS_NODE"
+  fi
+
+  # ---- another HyperProx on this cluster ------------------------------------
+  # Another marked container, another one's maintenance key, or another container's node login.
+  other="$(grep -vx "$CTID" <<< "$all" | tr '\n' ' ')"; other="${other% }"
+  local mine_sched='0'
+  # The scheduled-maintenance key names no container; it is bound to HyperProx's address.
+  [ -z "$ip" ] || mine_sched="(index(\$0, \"command=\\\"$GATE\\\"\") && index(\$0, \"from=\\\"$ip\\\"\"))"
+  if [ -r "$KEYS" ]; then
+    f="$(awk "index(\$0, \"command=\\\"$GATE\\\"\") && !($mine_sched) {n++} END {print n + 0}" "$KEYS")"
+    [ "$f" -eq 0 ] || other="${other:+$other, }one that runs scheduled maintenance here"
+    while IFS= read -r f; do conf_of "$f" >/dev/null && other="${other:+$other, }container $f"; done \
+      < <(awk '{print $NF}' "$KEYS" | sed -n 's/^hyperprox-ct\([0-9]*\)$/\1/p' | grep -vx "$CTID" | sort -un | grep -vxF -f <(printf '%s\n' "$all"))
+  fi
+
+  # ---- the plan -------------------------------------------------------------
+  # Tokens: this install's by its record (.env), its install id, or the container number in the comment.
+  local tokens=() u n c envtok
+  envtok="$(sed -n 's/^PROXMOX_TOKEN_ID=//p' <<< "$env" | tr -d "\"' " | head -1)"; envtok="${envtok##*!}"
+  local alltok; alltok="$(all_tokens)"
+  while IFS=$'\t' read -r u n c; do
+    [ -n "$n" ] || continue
+    if { [ -n "$id" ] && [[ "$c" == *"[install $id]"* ]]; } || [[ "$c" == *"HyperProx [container $CTID]"* ]] \
+       || { [ -n "$envtok" ] && [ "$n" = "$envtok" ] && [ "$u" = root@pam ] && [[ "$n" == hyperprox* ]] && { [ -z "$c" ] || [[ "$c" == HyperProx* ]]; }; }; then
+      tokens+=("$u"$'\t'"$n")
+    fi
+  done <<< "$alltok"
+  # Its read-only metrics token names the main one in its comment.
+  local t
+  for t in "${tokens[@]}"; do
+    while IFS=$'\t' read -r u n c; do [[ "$c" == *"[exporter for ${t%%$'\t'*}!${t#*$'\t'}]"* ]] && tokens+=("$u"$'\t'"$n"); done <<< "$alltok"
+  done
+  while IFS=$'\t' read -r u n c; do
+    [[ "$n" == hyperprox* || "$u" == hyperprox* ]] || continue
+    [ "$u" != "$SCHED_USER" ] || continue
+    for t in "${tokens[@]}"; do [ "$t" = "$u"$'\t'"$n" ] && continue 2; done
+    LEFT+=("API token ${u}!${n}: nothing says this HyperProx made it. If nothing uses it: Datacenter > Permissions > API Tokens")
+  done <<< "$alltok"
+
+  local sched=0
+  pveum user list --output-format json 2>/dev/null | grep -qF "\"$SCHED_USER\"" && { [ -n "$other" ] || sched=1; }
+
+  # What bootstrap.sh recorded as done (not "already there") on each node, as "node<TAB>step".
+  steps="$(json '
+    my %s = ("Health monitoring","node-exporter","Power monitoring","rapl","Intel GPU monitoring","intel-gpu-exporter","NVIDIA GPU monitoring","nvidia-gpu-exporter","AMD GPU monitoring","amd-gpu-metrics","Built-in graphics for containers","igpu-access");
+    for (@{ $d->{results} // [] }) { print "$_->{node}\t$s{$_->{label}}\n" if $_->{status} eq "done" && $s{$_->{label}} }' <<< "$rec")"
+
+  if [ "$made" -eq 1 ] && [ -z "$rec" ]; then
+    LEFT+=("monitoring on the nodes: this install has no record of what it added there (it did not finish?), so nothing was assumed")
+  fi
+  if [ "$made" -eq 1 ]; then
+    for f in "$PVE_ETC/nodes/$THIS_NODE"/lxc/*.conf; do
+      [ -f "$f" ] && conf_desc "$f" | grep -q "^${WG_MARK}" && [ "$(conf_get "$f" hostname)" = "${host}-wg" ] && wg="$(basename "$f" .conf)"
+    done
+  fi
+
+  local keys_n=0
+  [ -r "$KEYS" ] && keys_n="$(awk "\$NF == \"hyperprox-ct$CTID\" || $mine_sched {n++} END {print n + 0}" "$KEYS")"
+
+  # ---- each node: look first ------------------------------------------------
+  local list node st out shared=0 k v; list="$(nodes)"; [ -n "$other" ] && shared=1
+  node_do() { { printf 'DRY=%s; SHARED=%s; STEPS=%q\n' "$1" "$shared" "$(awk -F'\t' -v n="$2" '$1 == n {printf "%s ", $2}' <<< "$steps")"; node_script; } | on_node "$2" 2>/dev/null; }
+  while IFS=$'\t' read -r node st; do
+    [ -n "$node" ] || continue
+    if [ "$st" != online ] || ! out="$(node_do 1 "$node" </dev/null)" || ! grep -q HPX-NODE-DONE <<< "$out"; then
+      LEFT+=("node $node could not be reached, so nothing on it was looked at. Run this again when it is back, before the container is deleted")
+      UNREACHED=1; continue
+    fi
+    while IFS=$'\t' read -r k v; do case "$k" in DID) PLAN+=("on $node: $v");; KEPT) LEFT+=("on $node: $v");; esac; done <<< "$out"
+  done <<< "$list"
+
+  # ---- show it --------------------------------------------------------------
+  say ""
+  say "${what^}"
+  say ""
+  say "$([ "$DRY" -eq 1 ] && echo 'Would be removed:' || echo 'Will be removed:')"
+  if [ "$made" -eq 1 ]; then say "  - container $CTID with everything in it: settings, history and the password vault"
+  elif [ "$CTID" != none ]; then LEFT+=("container $CTID: you made it, not bootstrap.sh. Delete it in Proxmox when you no longer need what is in it"); fi
+  [ -z "$wg" ] || say "  - container $wg ($host-wg), its WireGuard server"
+  for t in "${tokens[@]}"; do say "  - API token ${t%%$'\t'*}!${t#*$'\t'} and its permissions"; done
+  [ "$sched" -eq 0 ] || say "  - Proxmox user $SCHED_USER and role $SCHED_ROLE (scheduled maintenance)"
+  [ "$keys_n" -eq 0 ] || say "  - $keys_n SSH key line$([ "$keys_n" -eq 1 ] || echo s) of its own in $KEYS"
+  [ ! -e "$PW_DIR/hyperprox-$CTID.txt" ] || say "  - $PW_DIR/hyperprox-$CTID.txt (the container's root password)"
+  for t in "${PLAN[@]}"; do say "  - $t"; done
+  [ -z "$other" ] || LEFT+=("what it shares with another HyperProx on this cluster ($other): monitoring and the maintenance gate on the nodes")
+  LEFT+=("backups of the container, and everything you made with HyperProx: guests, DNS records, proxy hosts, firewall rules")
+  LEFT+=("servers added under Clusters: remove HyperProx's keys there (lines with hyperprox-deck or hyperprox-xfer in root's authorized_keys)")
+  say ""; say "Left as it is:"
+  for t in "${LEFT[@]}"; do say "  - $t"; done
+  say ""
+  if [ "$DRY" -eq 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
+
+  # The container is the proof of what is whose: with a node out of reach it must stay, or that node could never be cleaned.
+  [ "${UNREACHED:-0}" -eq 0 ] || die "Not every node answers. Nothing was changed. Start the missing node (or remove it from the cluster) and run this again."
+  if [ "$YES" -ne 1 ]; then
+    local a=""
+    { exec 3< "${HPX_TTY:-/dev/tty}"; } 2>/dev/null || die "There is nobody to ask. Nothing was changed. Run it in a terminal, or add -y to go ahead without asking."
+    [ "$made" -eq 0 ] || say "This cannot be undone. The vault goes too: export what you still need first."
+    local word="$CTID"; [ "$word" != none ] || word="$ip"
+    printf 'Type %s to remove this HyperProx, or anything else to stop: ' "$word"
+    IFS= read -r a <&3 || a=""
+    [ "$a" = "$word" ] || { say ""; say "Stopped. Nothing was changed."; exit 1; }
+  fi
+
+  # ---- do it: HyperProx off first, the container last -------------------------
+  if [ "$CT_RUNS" -eq 1 ] && [ "$made" -eq 1 ]; then
+    if pct shutdown "$CTID" --forceStop 1 --timeout 60 >/dev/null 2>&1; then ok "Container $CTID is off"; else die "Could not switch container $CTID off (is it managed by HA? Remove it there first). Nothing else was changed."; fi
+  fi
+  while IFS=$'\t' read -r node st; do
+    [ -n "$node" ] || continue
+    out="$(node_do 0 "$node" </dev/null)"
+    grep -q HPX-NODE-DONE <<< "$out" || { bad "$node stopped answering part-way"; continue; }
+    if grep -q '^BAD' <<< "$out"; then bad "$node: could not remove $(sed -n 's/^BAD\t//p' <<< "$out" | tr '\n' ' ')"
+    elif grep -q '^DID' <<< "$out"; then ok "$node: cleaned"; fi
+  done <<< "$list"
+  if [ "$keys_n" -gt 0 ]; then
+    if drop_keys "\$NF == \"hyperprox-ct$CTID\" || $mine_sched"; then ok "Removed its SSH keys (the file as it was: $KEYS_COPY)"
+    else bad "Could not change $KEYS; it is as it was"; fi
+  fi
+  if [ "$sched" -eq 1 ]; then
+    while IFS=$'\t' read -r u n c; do [ "$u" = "$SCHED_USER" ] && remove_token "$u" "$n"; done <<< "$alltok"
+    pveum acl delete / --users "$SCHED_USER" --roles "$SCHED_ROLE" >/dev/null 2>&1
+    if pveum user delete "$SCHED_USER" >/dev/null 2>&1; then ok "Removed Proxmox user $SCHED_USER"; else bad "Could not remove Proxmox user $SCHED_USER"; fi
+    pveum role delete "$SCHED_ROLE" >/dev/null 2>&1 || true
+  fi
+  for t in "${tokens[@]}"; do
+    if remove_token "${t%%$'\t'*}" "${t#*$'\t'}"; then ok "Removed API token ${t%%$'\t'*}!${t#*$'\t'}"; else bad "Could not remove API token ${t%%$'\t'*}!${t#*$'\t'}"; fi
+  done
+  if [ "$FAILED" -ne 0 ]; then
+    say ""; die "Something could not be removed (above).$([ "$made" -eq 0 ] || echo " Container $CTID was kept, switched off,") Run this again to finish."
+  fi
+  if [ -n "$wg" ]; then
+    pct shutdown "$wg" --forceStop 1 --timeout 30 >/dev/null 2>&1
+    if pct destroy "$wg" --purge >/dev/null 2>&1; then ok "Removed container $wg"; else bad "Could not remove container $wg"; fi
+  fi
+  if [ "$made" -eq 1 ]; then
+    if pct destroy "$CTID" --purge >/dev/null 2>&1; then ok "Removed container $CTID"; rm -f -- "$PW_DIR/hyperprox-$CTID.txt"
+    else bad "Could not remove container $CTID (a snapshot, a lock or protection?): pct destroy $CTID --purge says why"; fi
+  fi
+  say ""
+  [ "$FAILED" -eq 0 ] || exit 1
+  [ "$made" -eq 1 ] || { say "What this HyperProx had on the nodes is removed."; exit 0; }
+  say "HyperProx is removed. To install it again: https://github.com/hyperprox/hyperprox#quick-install"
+}
+
+main "$@"
