@@ -813,6 +813,36 @@ _install_node_nodesource() {
 }
 
 # ── Clone Repo ────────────────────────────────────────────────────────────────
+# v0.9.0-beta was published from another repository, whose history does not lead to any later release: its Updates page can
+# only say "nothing to offer". Running this installer again is the way out of it. The clone is pointed at today's repository
+# and moved to its main, once, and only when there is nothing of the user's in the way: no changed files, no commits of
+# their own. The old commit stays as branch before-<commit>.
+leave_old_repository() {
+  local g=(git -C "${HYPERPROX_DIR}") origin head new="https://github.com/hyperprox/hyperprox.git"
+  origin="$("${g[@]}" remote get-url origin 2>/dev/null || true)"
+  head="$("${g[@]}" rev-parse HEAD 2>/dev/null)" || return 0
+  local ours='github\.com[:/]hyperprox/(alpha|hyperprox)(\.git)?/?$'
+  [[ "${origin}" =~ ${ours} ]] || return 0                                          # a mirror or fork is its owner's to move
+  [[ "${BASH_REMATCH[1]}" == alpha || "${head}" == 861b46f7* ]] || return 0
+  [[ -z "${HYPERPROX_REPO_URL:-}" ]] || new="${HYPERPROX_REPO_URL}"
+  if [[ -n "$("${g[@]}" status --porcelain --untracked-files=no)" ]]; then
+    die "This is an early HyperProx (${head:0:7}) whose code has moved to ${new}, and files in ${HYPERPROX_DIR} were changed, so it was not moved. See what changed: git -C ${HYPERPROX_DIR} status. Put it back (git -C ${HYPERPROX_DIR} stash) and run this again."; return 1
+  fi
+  if [[ "${head}" != 861b46f7* ]] && ! "${g[@]}" merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null; then
+    die "This is an early HyperProx whose code has moved to ${new}, and ${HYPERPROX_DIR} has commits of its own, so it was not moved."; return 1
+  fi
+  # Fetched first, switched after: a download that fails leaves everything as it was.
+  "${g[@]}" fetch --quiet --force --tags "${new}" "+refs/heads/main:refs/remotes/origin/main" >>"${LOG_FILE}" 2>&1 \
+    || { die "Could not fetch ${new}. Nothing was changed; run this again when the connection works."; return 1; }
+  "${g[@]}" branch --quiet --force "before-${head:0:7}" "${head}" >>"${LOG_FILE}" 2>&1 || true
+  "${g[@]}" remote set-url origin "${new}"
+  "${g[@]}" checkout --quiet -B main --track origin/main >>"${LOG_FILE}" 2>&1 || { die "Could not switch ${HYPERPROX_DIR} to the new code; see ${LOG_FILE}"; return 1; }
+  if [[ -f "${HYPERPROX_DIR}/.env" ]] && grep -qE '^HYPERPROX_UPDATE_REPO=.*hyperprox/alpha' "${HYPERPROX_DIR}/.env"; then
+    set_env_line "${HYPERPROX_DIR}/.env" HYPERPROX_UPDATE_REPO "${new}"
+  fi
+  ok "Moved this early HyperProx (${head:0:7}) to the current code; from now on the Updates page finds new versions"
+}
+
 clone_repo() {
   step "Cloning HyperProx repository"
 
@@ -823,6 +853,7 @@ clone_repo() {
     else
       ok "Found the HyperProx code at ${HYPERPROX_DIR}; bringing it up to date"
     fi
+    leave_old_repository || return 1
     # An existing clone keeps fetching from its own origin: HYPERPROX_REPO_URL is for a fresh clone only. Say so
     # when they differ, and name the origin in every message that follows (it is what is really fetched).
     local origin; origin="$(git -C "${HYPERPROX_DIR}" remote get-url origin 2>/dev/null || true)"
