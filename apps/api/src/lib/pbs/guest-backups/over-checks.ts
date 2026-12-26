@@ -16,7 +16,7 @@ import { sizeBytes } from '../../guest-disk'
 import { guestIdentity } from '../../remote/self'
 import { BackupRefusal, kindOf, NODE_OK, seg, sidOf, type Loaded } from './context'
 import { inBackups } from './plan'
-import { checkSource, nameOf, rootStorage, statusOf, type Env, type Source } from './restore'
+import { checkSource, nameOf, statusOf, type Env, type Source } from './restore'
 
 export type Conf = Record<string, unknown>
 /** A line of one of Proxmox's lists: nothing in it is taken for granted. */
@@ -25,7 +25,7 @@ export interface OverParams {
   source: Source; node: string; vmid: number
   /** The guest's name as typed; the cluster-wide page asks for the number instead. */
   confirmName?: string; confirmId?: string
-  /** Where the disks go; without it a container goes back to its own root storage and a VM to where its disks were. */
+  /** Where the disks go; without it, where they were. A container with disks on more than one storage needs it. */
   storage?: string
   /** Where the safety backup is written (default: the first storage of this backup server). */
   safetyStorage?: string
@@ -77,6 +77,12 @@ export function sameGuest(now: Conf, then: Conf): boolean {
   if (uid && uid2) return uid === uid2
   if ((ctime && ctime === ctime2) || (uuid && uuid === uuid2) || macs.some(m => macs2.includes(m))) return true
   return !((ctime && ctime2) || (uuid && uuid2) || (macs.length && macs2.length)) && nameOf(now, 0) === nameOf(then, 0)
+}
+
+/** The storages a container's disks are on: those it has now, and those the backup brings that it no longer has. */
+const storesOf = (now: Conf, b: BackupConf): string[] => {
+  const back = Object.fromEntries(Object.entries(disksIn('lxc', b.conf)).filter(([k]) => k === 'rootfs' || inBackups(b.conf[k])))
+  return [...new Set(Object.values({ ...back, ...disksIn('lxc', now) }).map(storeOf))].sort()
 }
 
 /** What is known without asking Proxmox again: said on the page at once, not as a failed job. */
@@ -151,7 +157,10 @@ export async function checkOver(env: Env, l: Loaded, p: OverParams): Promise<Ove
   const hidden = await must(missingDisks(env, p.node, p.vmid, Object.values(disksIn(type, conf))), `The disks of ${name}`)
   if (hidden.length) refuse('disks_unseen', `Proxmox does not list ${hidden.join(', ')} as a disk of ${name}. The disk is missing or belongs to another guest, or HyperProx's Proxmox token may not see it (it needs VM.Config.Disk). Without that, HyperProx could not tell whether the guest is whole if the restore failed.`)
 
-  const storage = p.storage ?? (type === 'lxc' ? rootStorage(conf) ?? undefined : undefined)
+  // A VM's disks go back to their own storages. Proxmox puts all disks of a container on one, so without a choice there must be only one.
+  const stores = type === 'lxc' ? storesOf(conf, b) : []
+  if (!p.storage && stores.length > 1) refuse('more_storages', `${name} has disks on more than one storage (${stores.join(', ')}), and Proxmox puts all disks of a restored container on one. Choose that storage on the Backups page, under "Put the disks on".`)
+  const storage = p.storage ?? stores[0]
   await checkRoom(env, l, p.node, type, conf, b, storage, Number(row?.size) || Infinity)
   const safetyStorage = p.safetyStorage ?? l.mine[0]?.storage ?? ''
   if (!safetyStorage) refuse('no_safety_storage', 'There is no storage to write the safety backup to.')

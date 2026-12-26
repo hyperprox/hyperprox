@@ -28,6 +28,8 @@ export class FakeProxmox implements Pve {
   calls: string[] = []
   keepLast = 0; restoreEnds: RestoreEnds = 'ok'; vzdumpEnds = 'OK'; avail = 1e12; nodeExcludes: string[] = []
   storageType = 'rbd'; polls = 1; allocate = false; identity = true; ms = 0
+  /** A restore that is asked for gets no answer, and starts only this many ms later. */
+  late = 0; private waiting: Array<{ at: number; start: () => void }> = []
   down = new Set<string>(); private picture: { at: number; rows: any[] } | null = null
   /** Called before each request: throw here to lose an answer (before the request does anything). */
   before: (call: string, n: number) => void = () => {}
@@ -106,12 +108,13 @@ export class FakeProxmox implements Pve {
       this.backups.push(b)
       if (this.keepLast && q.get('remove') !== '0') for (const x of mine().sort((a, c) => a.ctime - c.ctime).slice(0, -this.keepLast)) this.backups.splice(this.backups.indexOf(x), 1)
       return this.vzdumpEnds
-    }, { begin: () => { this.stamp(g.conf); g.conf.lock = 'backup'; if (off) { g.status = 'running'; g.qmpstatus = 'prelaunch' } } })
+    }, { log: /^WARN/.test(this.vzdumpEnds) ? "INFO: Starting Backup\nWARN: unable to add notes - denied\nINFO: done" : '', begin: () => { this.stamp(g.conf); g.conf.lock = 'backup'; if (off) { g.status = 'running'; g.qmpstatus = 'prelaunch' } } })
   }
   private tooMany = (storage: string, vmid: number) => !this.allocate && this.backups.filter(b => b.storage === storage && b.vmid === vmid && b.protected).length >= 5
 
   async fetchStrict<T>(path: string, method = 'GET', body?: string): Promise<T> {
     const call = `${method} ${path}${body ? ` ${body}` : ''}`
+    for (const w of this.waiting.filter(x => x.at <= this.ms)) { this.waiting.splice(this.waiting.indexOf(w), 1); w.start() }
     this.calls.push(call)
     this.before(call, this.calls.length)
     const r = this.answer(path, method, new URLSearchParams(body ?? ''))
@@ -122,13 +125,14 @@ export class FakeProxmox implements Pve {
   private answer(full: string, method: string, q: URLSearchParams): any {
     const [path, search] = full.split('?'), s = new URLSearchParams(search ?? ''), p = path.split('/').slice(1).map(decodeURIComponent)
     const gone = () => { throw new Error(`Proxmox ${method} ${path}: HTTP 500 — Configuration file 'nodes/${p[1]}/x.conf' does not exist`) }
+    if (path === '/cluster/resources' && s.get('type') === 'storage') return ['pbs-a', 'fast', 'slow'].map(storage => ({ storage, node: 'n1', status: 'available' }))
     if (path === '/cluster/resources') {
       if (!this.picture || this.ms - this.picture.at >= 10_000) this.picture = { at: this.ms, rows: [...this.guests].map(([vmid, g]) => ({ type: g.type, vmid, node: g.node, name: String(g.conf.hostname ?? g.conf.name ?? ''), status: g.status, template: 0 })) }
       return this.picture.rows
     }
     if (path === '/access/permissions') return { [s.get('path')!]: { 'Datastore.AllocateSpace': 1, ...(this.allocate ? { 'Datastore.Allocate': 1 } : {}) } }
     if (path === '/cluster/backup') return []
-    if (path === '/storage') return [{ storage: 'pbs-a', type: 'pbs', server: '192.0.2.50', port: 8007, datastore: 'ds', content: 'backup' }, { storage: 'fast', type: this.storageType, content: 'rootdir,images' }]
+    if (path === '/storage') return [{ storage: 'pbs-a', type: 'pbs', server: '192.0.2.50', port: 8007, datastore: 'ds', content: 'backup' }, { storage: 'fast', type: this.storageType, content: 'rootdir,images' }, { storage: 'slow', type: 'dir', content: 'rootdir,images' }]
     if (path === '/cluster/ha/resources') return [...this.ha].map(([sid, state]) => ({ sid, state }))
     if (p[0] !== 'nodes') throw new Error(`fake: unhandled ${method} ${full}`)
     const node = p[1]
@@ -137,7 +141,7 @@ export class FakeProxmox implements Pve {
     if (p[2] === 'tasks' && !p[3]) return this.tasks.filter(t => t.node === node && (!s.get('vmid') || t.id === s.get('vmid')) && (!s.get('typefilter') || t.type === s.get('typefilter')) && (s.get('source') !== 'active' || !t.endtime)).map(open).reverse()
     if (p[2] === 'tasks') {
       const t = this.tasks.find(x => x.upid === p[3]); if (!t) throw new Error('HTTP 500 — no such task')
-      if (p[4] === 'log') return [{ n: 1, t: t.log }]
+      if (p[4] === 'log') return t.log.split('\n').map((x, i) => ({ n: i + 1, t: x }))
       if (!t.endtime && !this.waits(t)) { t.begin?.(); t.begin = undefined }
       if (t.polls-- <= 0) this.finish(t)
       return t.endtime ? { status: 'stopped', exitstatus: t.status } : { status: 'running' }
@@ -155,7 +159,10 @@ export class FakeProxmox implements Pve {
       const vmid = Number(q.get('vmid')), b = this.backups.find(x => x.volid === (q.get('ostemplate') ?? q.get('archive')))!, g = this.guests.get(vmid)
       if (g?.conf.lock) throw new Error(`Proxmox POST ${path}: HTTP 500 — CT is locked (${g.conf.lock})`)
       if (g?.status === 'running') throw new Error(`Proxmox POST ${path}: HTTP 500 — unable to restore: running`)
-      return this.task(node, type === 'lxc' ? 'vzrestore' : 'qmrestore', vmid, () => this.restore(vmid, b), { log: `recovering backed-up configuration from '${b.volid}'` })
+      const start = () => this.task(node, type === 'lxc' ? 'vzrestore' : 'qmrestore', vmid, () => this.restore(vmid, b), { log: `recovering backed-up configuration from '${b.volid}'` })
+      if (!this.late) return start()
+      this.waiting.push({ at: this.ms + this.late, start })
+      throw new Error('Proxmox gave no answer within 15s')
     }
     const vmid = Number(p[3]), g = this.guests.get(vmid)
     if (!g || g.node !== node) return gone()

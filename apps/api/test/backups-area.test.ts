@@ -12,6 +12,7 @@ import {
 import { BackupsArea } from '../src/lib/backups/service'
 import { MemoryJobStore } from '../src/lib/pbs/guest-backups/jobstore'
 import type { Pve } from '../src/lib/pbs/guest-backups/context'
+import { FakeProxmox } from './fakes/pve-restore'
 import Fastify from 'fastify'
 import { setBackupsArea } from '../src/lib/backups'
 import { backupsRoutes } from '../src/routes/backups'
@@ -379,6 +380,17 @@ switchedOn('restore over the same number: the number typed, nothing touched when
   const done = await settle(area, rec.id)
   assert.match(String(done.error), /no new protected backup on share\. Nothing was restored/, 'this stand-in makes no backups; the whole way is in pbs-restore-over.test.ts')
   assert.ok(pve.calls.some(c => /^POST \/nodes\/n2\/vzdump vmid=202&storage=share&mode=stop&remove=0&protected=1/.test(c))); assert.ok(!pve.calls.some(c => /^POST \/nodes\/n2\/qemu /.test(c)))
+})
+
+switchedOn('the storage chosen on the page is where the disks go; "where they were", or a name that is no storage, sends the one they are on', async () => {
+  for (const [chosen, sent] of [['slow', 'slow'], ['', 'fast'], [undefined, 'fast'], ['../x', 'fast']] as const) {
+    const conf = { hostname: 'web', rootfs: 'fast:vm-101-disk-0,size=8G', net0: 'name=eth0,hwaddr=BC:24:11:00:01:01' }
+    const pve = new FakeProxmox().add(101, 'lxc', { ...conf }, 'stopped'), volid = pve.addBackup(101, 'lxc', conf)
+    const area = new BackupsArea({ pve, jobs: new MemoryJobStore(), audit: async () => {}, env: { pollMs: 0, sleep: async () => undefined } })
+    const rec = await area.restoreOverOriginal(actor(), { storage: 'pbs-a', volid, node: 'n1', confirmId: '101', targetStorage: chosen })
+    const done = await settle(area, rec.id); assert.equal(done.state, 'done', done.error)
+    assert.equal(new URLSearchParams(pve.calls.find(c => /^POST \/nodes\/n1\/lxc /.test(c))!.split(' ')[2]).get('storage'), sent)
+  }
 })
 
 switchedOn('restoring over the guest that hosts the backup server is refused', async () => {

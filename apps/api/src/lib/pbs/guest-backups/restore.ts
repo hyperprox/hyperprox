@@ -52,7 +52,6 @@ export function withContainerIp(net: string, cidr: string): string | null {
 }
 export const withTag = (tags: unknown, tag: string): string => [...new Set(String(tags ?? '').split(/[;,\s]+/).filter(Boolean).concat(tag))].join(';')
 export const hasTag = (tags: unknown, tag: string): boolean => String(tags ?? '').split(/[;,\s]+/).includes(tag)
-export const rootStorage = (config: Record<string, unknown>): string | null => /^([A-Za-z0-9][A-Za-z0-9_.-]*):/.exec(String(config.rootfs ?? ''))?.[1] ?? null
 export const nameOf = (config: Record<string, unknown> | null, vmid: number): string => String(config?.hostname ?? config?.name ?? vmid)
 
 // ── tasks ───────────────────────────────────────────────────────────────────

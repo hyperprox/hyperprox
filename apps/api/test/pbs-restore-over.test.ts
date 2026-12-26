@@ -89,10 +89,37 @@ test('a keep rule of one: neither the source backup nor the safety backup is pru
   assert.ok(r.ok, r.m); assert.equal(f.backups.length, 2); assert.equal(f.dataOf(101)!.rootfs, 'rootfs old')
 })
 
-test('a task that ends with warnings is a success', async () => {
-  const f = ct(); f.restoreEnds = 'warnings'; f.vzdumpEnds = 'WARNINGS: 2'
+test('a restore that ends with warnings is a success', async () => {
+  const f = ct(); f.restoreEnds = 'warnings'
   const r = await run(f, overCt)
   assert.ok(r.ok, r.m)
+})
+
+test('a safety backup that ends with warnings may lack something: it stops there, shows them, and says which backup is kept', async () => {
+  for (const [f, p, disk] of both()) {
+    f.vzdumpEnds = 'WARNINGS: 1'
+    const r = await run(f, p)
+    assert.match(r.m, /ended with warnings.*WARN: unable to add notes - denied.*Nothing was restored and \w+ was not changed/)
+    assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(!/INFO:/.test(r.m)); assert.equal(restores(f), 0); assert.equal(f.dataOf(p.vmid)![disk], `${disk} now`)
+  }
+})
+
+// ── where the disks go ───────────────────────────────────────────────────────
+
+test('the disks go where they were: a container is given its one storage, a VM none; a chosen storage is passed on', async () => {
+  const to = (f: FakeProxmox) => new URLSearchParams(f.calls.find(x => /^POST \/nodes\/n1\/(lxc|qemu) /.test(x))!.split(' ')[2]).get('storage')
+  for (const [f, p, , was] of [[ct(), overCt, '', 'fast'], [vm(), overVm, '', null]] as const) { assert.ok((await run(f, p)).ok); assert.equal(to(f), was) }
+  for (const [f, p] of both()) { assert.ok((await run(f, { ...p, storage: 'slow' })).ok); assert.equal(to(f), 'slow') }
+})
+
+test('a container with disks on more than one storage needs a choice, since Proxmox puts them all on one', async () => {
+  const mp = 'vm-101-disk-1,mp=/d,backup=1,size=8G'
+  await refused(ct({ mp0: `slow:${mp}` }, { mp0: `slow:${mp}` }), overCt, /disks on more than one storage \(fast, slow\).*Choose that storage on the Backups page/)
+  await refused(ct({}, { mp0: `slow:${mp}` }), overCt, /more than one storage/)   // the backup brings one back from another storage
+  const f = ct({ mp0: `slow:${mp}` }, { mp0: `slow:${mp}` }); assert.ok((await run(f, { ...overCt, storage: 'fast' })).ok, 'with a choice it works')
+  assert.ok((await run(ct({ mp0: `fast:${mp}` }, { mp0: `slow:${mp}` }), overCt)).ok, 'what counts is where a disk is now')
+  assert.ok((await run(ct({}, { mp1: '/srv/x,mp=/x' }), overCt)).m.includes('mounted into'), 'a folder of the node is not a storage')
+  assert.ok((await run(vm({ scsi1: 'slow:vm-202-disk-1,size=8G' }, { scsi1: 'slow:vm-202-disk-1,size=8G' }), overVm)).ok, "a VM's disks each go back to their own")
 })
 
 // ── what would be deleted ────────────────────────────────────────────────────
@@ -217,6 +244,14 @@ test('refused or failed before anything was deleted: said so, and nobody is told
   }
 })
 
+test('started by someone in the last moment: Proxmox refuses the restore, and it is not called off', async () => {
+  for (const [f, p, disk] of both()) {
+    f.before = c => { if (/^POST \/nodes\/n1\/(lxc|qemu) /.test(c)) f.guests.get(p.vmid)!.status = 'running' }
+    const r = await run(f, p)
+    assert.match(r.m, /is as it was before, and running now/); assert.equal(f.dataOf(p.vmid)![disk], `${disk} now`)
+  }
+})
+
 test('a safety backup that fails: nothing is restored', async () => {
   const f = ct(); f.vzdumpEnds = 'job errors'
   const r = await run(f, overCt)
@@ -286,6 +321,41 @@ test('lost polls, empty answers and the lost answer of the restore itself: no fa
   }
 })
 
+test('the answer of the restore is lost and it starts late, after 20 seconds or 40 minutes: it is found, and nobody was told it is over', async () => {
+  for (const late of [20_000, 90_000, 40 * MIN]) for (const [f, p, disk] of both()) {
+    f.late = late
+    const r = await run(f, p)
+    assert.ok(r.ok, `${late}: ${r.m}`); assert.equal(f.dataOf(p.vmid)![disk], `${disk} old`); assert.equal(restores(f), 1)
+    assert.equal(alerts.length, late < MIN ? 0 : 1)
+    if (late > MIN) assert.match(alerts[0], /got no answer.*does not know whether it will begin.*Do not start or change/)
+  }
+})
+
+test('the answer is lost and no restore is seen: unknown, for an hour, and never "as it was", "never started" or a command', async () => {
+  for (const lock of [false, true]) for (const [f, p] of both()) {
+    f.late = 400 * 60 * MIN; const from = f.ms
+    if (lock) f.after = c => { if (/\/tasks\?/.test(c) && restores(f)) f.guests.get(p.vmid)!.conf.lock = 'create' }
+    const r = await run(f, p)
+    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Do not start or change (web|db).*deletes the disks/)
+    assert.doesNotMatch(r.m, /as it was|never started|unlock|pct |qm |qmrestore/); assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(f.ms - from >= 60 * MIN)
+    assert.doesNotMatch(alerts.join(), /failed|unlock/)
+  }
+})
+
+test('a guest that moved to another node is not called deleted, also when the list of the cluster is a moment old', async () => {
+  for (const [f, p] of both()) {
+    f.before = c => { if (/^POST \/nodes\/n1\/(lxc|qemu) /.test(c)) { void f.fetchStrict('/cluster/resources?type=vm'); f.guests.get(p.vmid)!.node = 'n2'; throw new Error('Proxmox POST: HTTP 500 — unable to restore: no such guest here') } }
+    const r = await run(f, p)
+    assert.match(r.m, /is on n2 now, not on n1: someone moved it/); assert.doesNotMatch(r.m, /deleted it|no longer there|restore 101|qmrestore|unlock/)
+  }
+})
+
+test('while a task works on the guest no command is given', async () => {
+  const f = ct(); f.before = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) { f.task('n1', 'vzsnapshot', 101, () => 'OK', { user: 'root@pam' }); throw new Error('Proxmox POST: HTTP 500 — CT is locked') } }
+  const r = await run(f, overCt)
+  assert.match(r.m, /a task is working on it\. Do not start or change it/); assert.doesNotMatch(r.m, /unlock|pct /)
+})
+
 // ── a node that goes down ────────────────────────────────────────────────────
 
 test('a node that goes down in the middle of the restore: told within minutes, and still watched until it is back', async () => {
@@ -302,7 +372,7 @@ test('a node that never comes back: after a day it is given up, and no word that
   const f = ct()
   f.after = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) f.down.add('n1') }
   const r = await run(f, overCt)
-  assert.match(r.m, /may be damaged.*could not see how the restore ended/); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
+  assert.match(r.m, /does not know how the restore ended.*Do not start or change web/); assert.doesNotMatch(r.m, /as it was|unlock|pct /); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
 })
 
 // ── HyperProx killed at every step ───────────────────────────────────────────
@@ -331,7 +401,8 @@ test('HyperProx killed at every single request, then started again: the data is 
       f.settle()
       const asked = f.tasks.filter(t => /restore/.test(t.type)).length, data = f.dataOf(p.vmid)?.[disk]
       if (!job.over) { assert.equal(asked, 0, at); assert.match(words, /Nothing was restored and the guest was not changed/) }
-      else if (!asked || ends === 'refused') assert.match(words, /is as it was before/, at)
+      else if (!asked) { assert.match(words, /does not know how the restore ended, or whether it began/, at); assert.doesNotMatch(words, /as it was|unlock/) }
+      else if (ends === 'refused') assert.match(words, /is as it was before/, at)
       else if (ends === 'ok') { assert.equal(words, 'done', at); assert.equal(data, `${disk} old`, at) }
       else assert.match(words, /cut off half-way/, at)
       if (asked && ends !== 'refused') assert.equal(f.backups[1].data[disk], `${disk} now`, `${at}: the state from before is in the safety backup`); else assert.equal(data, `${disk} now`, at)
@@ -346,11 +417,11 @@ const state = (f: FakeProxmox, o: Partial<OverState> = {}): OverState => ({ clus
 test('after a restart only its own restore counts: not one from before, of another person, or of another backup', async () => {
   const own = (f: FakeProxmox) => `recovering backed-up configuration from '${f.backups[0].volid}'`
   const resume = (f: FakeProxmox, o: Partial<OverState> = {}) => { const rec = newRec({ over: state(f, o) }); return outcome(resumeOverJob(envOf(f), new JobCtx(rec, new MemoryJobStore()), rec)) }
-  const none = /never started the restore.*as it was before/
+  const none = /saw no such restore for an hour.*does not know how/
   let f = ct(); f.task('n1', 'vzrestore', 101, () => 'OK', { user: 'root@pam', log: own(f) }); f.settle(); assert.match((await resume(f)).m, none)
   f = ct(); f.task('n1', 'vzrestore', 101, () => 'OK', { log: "recovering backed-up configuration from 'pbs-a:backup/ct/101/other'" }); f.settle(); assert.match((await resume(f)).m, none)
   f = ct(); const old = f.task('n1', 'vzrestore', 101, () => 'OK', { log: own(f) }); f.settle(); assert.match((await resume(f, { seen: [old] })).m, none)
-  f = ct(); f.task('n1', 'vzrestore', 101, () => 'OK', { user: 'root@pam', log: own(f) }); assert.match((await resume(f)).m, /a task is working on it/)
+  f = ct(); f.task('n1', 'vzrestore', 101, () => 'OK', { user: 'root@pam', log: own(f) }); assert.match((await resume(f)).m, none)
   f = ct(); f.task('n1', 'vzrestore', 101, () => 'OK', { log: own(f) }); assert.ok((await resume(f)).ok)
   const release = lockGuest(101, 'a disk change', 'home')
   try { assert.ok((await resume(f)).ok, 'it only looks, so another change does not stop it') } finally { release() }

@@ -37,7 +37,8 @@ export interface OverState {
 export const confKey = (c: Conf): string => JSON.stringify(Object.entries(c).filter(([k]) => !['digest', 'lock', 'meta'].includes(k)).sort((a, b) => a[0].localeCompare(b[0])))
 const DAY = 24 * 3600_000
 const answered = (e: unknown) => saysGone(e) || /HTTP (4\d\d|500)\b/.test(String((e as Error)?.message))
-const short = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 300)
+const short = (e: unknown, max = 300) => String((e as Error)?.message ?? e).slice(0, max)
+const dot = (t: string) => t.replace(/\.?$/, '.')
 const userOf = (upid: string) => upid.split(':')[7] ?? ''
 
 /** A read that is asked again for a day, until Proxmox answers: an answer with an error in it is an answer. */
@@ -61,7 +62,7 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
     const { name, type, volid, conf, fate, storage, safetyStorage } = await checkOver(env, l, p)
     await c.done(OVER_STEPS[0], `${volid} is listed. The restore will delete ${fate.deleted.join(', ')} of ${name}${fate.kept.length ? ` and keep ${fate.kept.join(', ')}, which that backup does not have` : ''}.`)
     const base = `/nodes/${seg(p.node)}/${type}/${p.vmid}`
-    const { safety, user } = await keep(env, c, l, p, safetyStorage).catch(e => { throw new Error(`${short(e)} Nothing was restored and ${name} was not changed.`) })
+    const { safety, user } = await keep(env, c, l, p, safetyStorage).catch(e => { throw new Error(`${short(e, 800)} Nothing was restored and ${name} was not changed.`) })
 
     // That took a while: is everything still as it was checked?
     try {
@@ -77,21 +78,29 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
     const s = c.rec.over
     try {
       s.upid = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/${type}`, 'POST',
-        form({ vmid: p.vmid, ...(type === 'lxc' ? { ostemplate: volid, restore: true } : { archive: volid }), force: true, start: false, storage }))
+        form({ vmid: p.vmid, ...(type === 'lxc' ? { ostemplate: volid, restore: true } : { archive: volid }), force: true, start: false, storage }), 120_000)
       await c.flush()
     } catch (e) { return await conclude(env, c, s, answered(e) ? e : null) }   // no answer is not a no: the task may be running
     return await conclude(env, c, s, null)
   } finally { release() }
 }
 
-/** A protected backup of the guest as it is now, seen on its storage. */
+/** What a task warned about, from its whole log. */
+async function warningsOf(env: Env, node: string, upid: string): Promise<string> {
+  const log = await env.pve.fetchStrict<Row[]>(`/nodes/${seg(node)}/tasks/${seg(upid)}/log?start=0&limit=5000`).catch(() => [])
+  const lines = (Array.isArray(log) ? log : []).map(x => String(x?.t ?? '')).filter(t => /^\s*WARN(ING)?S?:/i.test(t)).map(t => t.trim().slice(0, 160))
+  return lines.length ? `${lines.slice(0, 3).join('; ')}${lines.length > 3 ? `; and ${lines.length - 3} more` : ''}` : 'see the lines of that backup'
+}
+
+/** A protected backup of the guest as it is now, seen on its storage, and made without a warning: it may lack something. */
 async function keep(env: Env, c: JobCtx, l: Loaded, p: OverParams, storage: string): Promise<{ safety: string; user: string }> {
   await c.step(OVER_STEPS[1])
   const old = (await backupsOf(env, p.node, storage, p.vmid)).map(r => r.volid)
   // Protected and remove=0: no keep rule deletes an old backup to make room for it, and none deletes it. stdexcludes=0: /tmp and /var/tmp too.
   const upid = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/vzdump`, 'POST', form({ vmid: p.vmid, storage, mode: 'stop', remove: false, protected: true, stdexcludes: false, 'notes-template': `${SAFETY_NOTE} ({{guestname}})` }))
-  await waitTask(env, c, p.node, upid, { what: 'The safety backup' })
+  const warned = await waitTask(env, c, p.node, upid, { what: 'The safety backup' })
   const made = (await backupsOf(env, p.node, storage, p.vmid)).filter(r => !old.includes(r.volid))
+  if (warned) throw new Error(`The safety backup ended with warnings, so it may not have everything: ${await warningsOf(env, p.node, upid)}. Solve that first, then try again.${made.length ? ` That backup is kept: ${made.map(r => String(r.volid)).join(', ')}.` : ''}`)
   if (made.length !== 1 || Number(made[0].protected) !== 1) throw new Error(`Proxmox says the safety backup is done, but there is no new protected backup on ${storage}.`)
   await c.done(OVER_STEPS[1], `${String(made[0].volid)} (protected)`)
   return { safety: String(made[0].volid), user: userOf(upid) }
@@ -104,19 +113,31 @@ async function restoresOf(env: Env, node: string, vmid: number): Promise<Row[]> 
   return rows.filter(t => ['vzrestore', 'qmrestore'].includes(String(t?.type)))
 }
 
-/** Our restore, when Proxmox has it but HyperProx never heard its name: new, asked for by HyperProx, and of this very backup. Never someone else's. */
+const MINUTE = 60_000
+/** How long a restore without a name is looked for. Proxmox can take the request long before it starts the task, for example while a storage hangs. */
+const LOOK_MS = 60 * MINUTE
+/** Without an answer nothing is sure, so nothing is promised and no command is given: a restore may still begin. */
+const unsure = (s: OverState) => `Do not start or change ${s.name}: a restore may still be running or begin, and it deletes the disks. Look at ${s.vmid} and at the tasks of ${s.node} in Proxmox.`
+
+/** Our restore, when Proxmox may have it but HyperProx never heard its name: new, asked for by HyperProx, and of this very backup. Never someone else's. */
 async function findRestore(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
-  const archive = s.source.volid.replace(/^[^:]*:(?:backup\/)?/, '')
-  for (let i = 0; i < 15; i++) {
+  const archive = s.source.volid.replace(/^[^:]*:(?:backup\/)?/, ''), start = nowOf(env)
+  for (let told = false; ;) {
     for (const t of await patient(env, c, s, () => restoresOf(env, s.node, s.vmid))) {
       const upid = String(t.upid)
       if (s.seen.includes(upid) || userOf(upid) !== s.user) continue
       const log = await patient(env, c, s, () => env.pve.fetchStrict<Row[]>(`/nodes/${seg(s.node)}/tasks/${seg(upid)}/log?limit=50`))
       if (Array.isArray(log) && log.some(x => String(x?.t).includes(archive))) return upid
     }
-    await sleepOf(env)(env.pollMs ?? 2000)
+    const ms = nowOf(env) - start
+    if (ms >= LOOK_MS) return null
+    if (!told && ms >= MINUTE) {
+      told = true
+      const words = `HyperProx got no answer to its request for the restore, so it does not know whether it will begin. It keeps looking for an hour. ${unsure(s)}`
+      c.log(words); await c.flush(); await raise(env, s, words)
+    }
+    await sleepOf(env)(ms < MINUTE ? env.pollMs ?? 2000 : 15_000)
   }
-  return null
 }
 
 /** Waits for the restore, also after a restart, and says how it ended. Changes nothing. */
@@ -126,35 +147,60 @@ async function conclude(env: Env, c: JobCtx, s: OverState, refused: unknown): Pr
   try {
     if (refused) throw new TaskFailed(`Proxmox did not start the restore: ${short(refused)}`)
     s.upid ??= await findRestore(env, c, s)
-    if (!s.upid) throw new TaskFailed('Proxmox never started the restore.')
+    if (!s.upid) throw new Error('HyperProx got no answer to its request for the restore, and saw no such restore for an hour.')
     await c.flush()
     await waitTask(env, c, s.node, s.upid, { what: 'The restore', blindMs: DAY, onSilent: m => raise(env, s, m) })
     const now = await patient(env, c, s, () => env.pve.fetchStrict<Conf>(`/nodes/${seg(s.node)}/${s.type}/${s.vmid}/config`)).catch(() => ({}) as Conf)
     const many = s.kept.length > 1, was = nameOf(now, s.vmid)
     await c.done(OVER_STEPS[2], `${s.name} was restored from ${iso(s.source.time)} and is off. Look at it, then start it.${Object.keys(now).length && was !== s.name ? ` In that backup it was called ${was}, and it is again.` : ''}${s.kept.length ? ` That backup has no ${s.kept.join(', ')}, so Proxmox kept ${many ? 'those disks' : 'that disk'} but no longer uses ${many ? 'them' : 'it'}: attach ${many ? 'them' : 'it'} again in Proxmox (an unused disk).` : ''}`)
     return { vmid: s.vmid, node: s.node, type: s.type, running: false, kept: `the state before the restore is in ${s.safety}. It is protected: delete it in Backups when you no longer need it` }
-  } catch (e) { why = short(e); known = e instanceof TaskFailed }
-  const doubt = known ? await untouched(env, c, s).catch(e => `Proxmox does not answer (${short(e)})`) : 'HyperProx could not see how the restore ended'
-  if (doubt === null) throw new Error(`${why} ${s.name} is as it was before, and still off. The backup made just now is kept: ${s.safety}.`)
-  const there = doubt !== GONE, tool = s.type === 'lxc' ? 'pct' : 'qm'
-  const byHand = `${there ? `${tool} unlock ${s.vmid}; ` : ''}${s.type === 'lxc' ? `pct restore ${s.vmid} ${s.safety}` : `qmrestore ${s.safety} ${s.vmid}`}${there ? ' --force 1' : ''}${s.storage ? ` --storage ${s.storage}` : ''}`
-  const m = `${why} ${s.name} may be damaged, and HyperProx changed nothing more: ${doubt}. Look at ${s.vmid} in Proxmox first. Only if its disks are gone, put the state from before back, on ${s.node} as root: ${byHand}. ${both}`
-  await env.alert?.(s.vmid, `${s.name} may be damaged after a restore that failed`, [m]).catch(() => undefined)
+  } catch (e) { why = dot(short(e)); known = e instanceof TaskFailed }
+  const doubt = known ? await untouched(env, c, s).catch(e => `${s.name} may be damaged: Proxmox does not answer (${short(e)})`) : `HyperProx does not know how the restore ended, or whether it began. ${unsure(s)}`
+  if (doubt === null) {
+    const state = await statusOf(env, s.node, s.type, s.vmid).then(r => r?.status, () => null)
+    throw new Error(`${why} ${s.name} is as it was before${state === 'stopped' ? ', and still off' : state ? `, and ${state} now` : ''}. The backup made just now is kept: ${s.safety}.`)
+  }
+  const m = `${why} ${dot(doubt)} HyperProx changed nothing more. ${both}`
+  await env.alert?.(s.vmid, `${s.name} needs a look after a restore${known ? ' that failed' : ''}`, [m]).catch(() => undefined)
   throw new Error(m)
 }
 
-const GONE = 'it is no longer there: Proxmox deleted it and did not finish restoring it'
-/** Proof that the guest is as it was (null), or why there is none. */
+/** The way back, for a person who has looked: given only when it is known that no task works on the guest. */
+function wayBack(s: OverState, there: boolean): string {
+  const tool = s.type === 'lxc' ? 'pct' : 'qm'
+  const cmd = `${there ? `${tool} unlock ${s.vmid}; ` : ''}${s.type === 'lxc' ? `pct restore ${s.vmid} ${s.safety}` : `qmrestore ${s.safety} ${s.vmid}`}${there ? ' --force 1' : ''}${s.storage ? ` --storage ${s.storage}` : ''}`
+  return `Look at ${s.vmid} in Proxmox first. Only if its disks are gone, put the state from before back, on ${s.node} as root: ${cmd}`
+}
+
+/** Proof that the guest is as it was (null), or what is wrong and what to do. */
 async function untouched(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
   const ask = <T>(read: () => Promise<T>) => patient(env, c, s, read)
+  const harmed = (what: string, there = true) => `${s.name} may be damaged: ${what}. ${wayBack(s, there)}`
+  if ((await ask(() => runningOn(env, s.node, `vmid=${s.vmid}`))).length) return `${s.name} may be damaged: a task is working on it. Do not start or change it before that task has ended`
   let conf: Conf
-  try { conf = await ask(() => env.pve.fetchStrict<Conf>(`/nodes/${seg(s.node)}/${s.type}/${s.vmid}/config`)) } catch (e) { return /does not exist/.test(short(e)) ? GONE : 'its configuration cannot be read' }
-  if ((await ask(() => runningOn(env, s.node, `vmid=${s.vmid}`))).length) return 'a task is working on it'
+  try { conf = await ask(() => env.pve.fetchStrict<Conf>(`/nodes/${seg(s.node)}/${s.type}/${s.vmid}/config`)) } catch (e) {
+    if (!/does not exist/.test(short(e))) return harmed('its configuration cannot be read')
+    const at = await nodeOf(env, c, s)
+    if (at === null) return harmed('it is no longer there: Proxmox deleted it and did not finish restoring it', false)
+    return `${s.name} is on ${at} now, not on ${s.node}: someone moved it, and HyperProx did not look at it there. Look at it before you start or change it`
+  }
   const same = confKey(conf) === s.before
-  if (conf.lock) return same ? unlockWords(s.type, s.vmid, s.node, String(conf.lock)).replace(/\.$/, '') : `the restore was cut off half-way (lock "${conf.lock}")`
-  if (!same) return 'its configuration is not what it was before'
+  if (conf.lock) return harmed(same ? unlockWords(s.type, s.vmid, s.node, String(conf.lock)).replace(/\.$/, '') : `the restore was cut off half-way (lock "${conf.lock}")`)
+  if (!same) return harmed('its configuration is not what it was before')
   const gone = await ask(() => missingDisks(env, s.node, s.vmid, s.disks))
-  return gone.length ? `its disk ${gone.join(', ')} is gone` : null
+  return gone.length ? harmed(`its disk ${gone.join(', ')} is gone`) : null
+}
+
+/** The other node a guest is on now, or null when it is on none. The cluster's list can be ten seconds old, so one that still has it here is read again. */
+async function nodeOf(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
+  for (let i = 0; ; i++) {
+    const rows = await patient(env, c, s, () => env.pve.fetchStrict<Row[]>('/cluster/resources?type=vm'))
+    if (!Array.isArray(rows)) throw new Error('the guests of the cluster cannot be listed')
+    const at = rows.find(r => Number(r?.vmid) === s.vmid)?.node
+    if (at === undefined || (at === s.node && i >= 6)) return null
+    if (at !== s.node) return String(at)
+    await sleepOf(env)(2500)
+  }
 }
 
 /** After a restart of HyperProx: wait for the restore that was asked for. */
