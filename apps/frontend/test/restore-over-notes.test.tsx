@@ -7,6 +7,7 @@ import path from 'node:path'
 import './css-stub'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { OverNotes } from '../components/backups/OverNotes'
+import { StopLooking } from '../components/backups/StopLooking'
 
 test('snapshots are not in the backup made first; for a container, nor in either backup are the files .pxarexclude lists', () => {
   const ct = renderToStaticMarkup(<OverNotes container />), vm = renderToStaticMarkup(<OverNotes container={false} />)
@@ -19,4 +20,10 @@ test('both pages say it before the confirmation', () => {
     const s = readFileSync(path.join(__dirname, '..', 'components', file), 'utf8'), at = s.indexOf('<OverNotes container={')
     assert.ok(at > 0 && at < s.indexOf(confirm), file)
   }
+})
+
+test('a restore Proxmox never answered: both pages offer to stop looking only then, and say what that does not do', () => {
+  const h = renderToStaticMarkup(<StopLooking path="/x" />)
+  assert.match(h, /It stops nothing there: the restore may still begin, and it deletes the guest(’|&#x27;|')s disks/); assert.match(h, /<button[^>]*>Stop looking<\/button>/)
+  for (const file of ['backups/Runs.tsx', 'plugins/pbs/PbsBackups.tsx']) assert.match(readFileSync(path.join(__dirname, '..', 'components', file), 'utf8'), /r\.state === 'running' && r\.looking && <StopLooking path=/, file)
 })

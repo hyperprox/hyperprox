@@ -89,7 +89,7 @@ export class JobCtx {
   /** Writes the job, and throws when it cannot: for what must be on record before the next step may start. */
   async record(): Promise<void> { this.last = Date.now(); await this.store.save(this.rec) }
   log(line: string): void {
-    this.rec.log.push(String(line).replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').slice(0, 300))
+    this.rec.log.push(String(line).replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').slice(0, 1200))
     if (this.rec.log.length > MAX_LOG) this.rec.log.splice(0, this.rec.log.length - MAX_LOG)
   }
   async step(name: string, detail?: string): Promise<void> {

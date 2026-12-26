@@ -23,7 +23,7 @@ beforeEach(() => { store = new MemoryJobStore(); useJobStore(store) })
 
 async function updates(targets?: string[], id = 'home') {
   const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [], kernelPkgs: ['proxmox-kernel-7.0.1-1-pve-signed', 'proxmox-kernel-7.0.2-1-pve-signed'] }), node('node-c', { pending: [] })], guests: [guest(101, 'node-a')] })
-  for (const j of await store.running()) await store.save({ ...j, startedAt: new Date(fake.t - 30 * MIN).toISOString() })
+  for (const j of store.rows.values()) await store.save({ ...j, startedAt: new Date(fake.t - 30 * MIN).toISOString() })
   const s = new MemoryStore(), runner = new UpdatesRunner({ store: s, exec: fake, loadPolicy: policyLoad('nodes:\n  default: { upgrade: upgrade, reboot: auto }\nguests:\n  default: { reboot: auto }\nself: { vmid: 150 }\n'), timing: FAST, hostname: 'not-a-guest', ...(id === 'home' ? {} : { cluster: { id, name: id, kind: 'remote' as const } }) })
   const job = targets ? await runner.start('run', 'schedule') : await runner.startRebootRun({ kind: 'window', windowEnd: fake.t + 60 * MIN, quiet: true, nodes: ['node-b'], guests: [] })
   await runner.idle(); await runner.idle()
@@ -34,7 +34,7 @@ test("a restore HyperProx still looks for holds a node's restart, by name; one t
   await store.save(row({ looking: true }))
   const held = await updates()
   assert.equal(held.fake.ran(/systemctl reboot/), false)
-  assert.match(held.steps.find(s => /reboot/.test(s.action))!.reason!, /a restore by HyperProx is running \(on node-c, guest 101, for 30 minutes\)/)
+  assert.match(held.steps.find(s => /reboot/.test(s.action))!.reason!, /a restore by HyperProx is running \(on node-c, guest 101, for 90 minutes\)/)
   await store.save(row({ state: 'failed' })); assert.equal((await updates()).fake.ran(/systemctl reboot/), true)
   await store.save(row({}, 'other')); assert.equal((await updates()).fake.ran(/systemctl reboot/), true)
   assert.equal((await updates(undefined, 'other')).fake.ran(/systemctl reboot/), false, 'and it holds that cluster')
