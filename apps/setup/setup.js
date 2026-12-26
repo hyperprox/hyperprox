@@ -1346,6 +1346,7 @@ async function finishSetup(answers, svc = { applied: [] }) {
     for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' ? 'waiting' : c.status === 'elsewhere' ? 'partly' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
   }
 
+  for (const r of onboard.openSteps(onboard.bootstrapAnswers(HPX_DIR))) add(r.label, r.status, r.reason)
   const rs = await runCmd('systemctl restart hyperprox-api hyperprox-frontend')
   if (!rs.ok) add('Restart', 'failed', rs.out.trim().split('\n').pop())
   let back = false

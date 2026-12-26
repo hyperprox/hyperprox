@@ -187,6 +187,13 @@ async function applyAnswers(answers, ctx, rawRun = sshRun, dir = null) {
   return { ok: true }
 }
 
+/** The node steps that are still open: what failed, and what was passed over (no working login). The last page lists them. */
+function openSteps(boot, j = job) {
+  const rs = j.status === 'idle' ? ((boot || {}).results || []).filter(r => r.status === 'failed') : j.results
+  return rs.filter(r => r.status === 'failed' || r.status === 'skipped')
+    .map(r => ({ label: `${r.label}${r.node ? ` on ${r.node}` : ''}`, status: r.status === 'failed' ? 'failed' : 'waiting', reason: r.reason || 'it did not say why' }))
+}
+
 async function raplJoules(addr) {
   const m = await getText(`http://${addr}:9100/metrics`)
   if (!m) return null
@@ -294,6 +301,7 @@ function bootstrapAnswers(dir) {
 }
 
 module.exports = {
+  openSteps,
   pins, checkPin, fingerprintOf, HostKeyChanged,
   hw, held, heldSummary, holdGodaddy, holdNodeLoginKey, forget, sshRun, testNodeLogin, applyAnswers, job, checkFromHere,
   detectFromProxmox, writeTargets, promQuery, handOff, testGodaddy, bootstrapAnswers, getText,

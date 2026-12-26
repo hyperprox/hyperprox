@@ -20,6 +20,7 @@ process.env.ENV_FILE_PATH = envFile
 process.env.HYPERPROX_DIR = dir
 const setup = require('../setup.js')
 const exporter = require('../pve-exporter.js')
+const onboard = require('../onboarding.js')
 
 const connected = { PROXMOX_HOST: '192.0.2.5', PROXMOX_USER: 'root@pam', PROXMOX_TOKEN_ID: 'hyperprox-node-a', PROXMOX_TOKEN_SECRET: 's' }
 
@@ -247,6 +248,7 @@ test('finishing: health already running is a yes, so its nodes go on the metrics
 test('finishing: no node could be read, and HyperProx does not come back: both are said, never a tick', { skip: !opensslOk }, async () => {
   const d = join(dir, 'fin'); mkdirSync(d); const stub = join(d, 'run.sh')
   writeFileSync(stub, '#!/bin/bash\nexit 0\n', { mode: 0o755 })
+  mkdirSync(join(d, 'data/setup'), { recursive: true }); writeFileSync(join(d, 'data/setup/bootstrap.json'), JSON.stringify({ answers: {}, results: [{ node: 'n1', label: 'Power monitoring', status: 'failed', reason: 'no sensor' }, { node: 'n2', label: 'Power monitoring', status: 'done' }] }))
   writeFileSync(join(d, '.env'), `SETUP_SECRET=${KEY}\nPROXMOX_HOST=127.0.0.1\nPROXMOX_PORT=1\nPROXMOX_USER=root@pam\nPROXMOX_TOKEN_ID=t\nPROXMOX_TOKEN_SECRET=s\n`)
   const s = await startSetup({ ENV_FILE_PATH: join(d, '.env'), HYPERPROX_DIR: d, API_PORT: '1', HPX_SETUP_RUN: stub, HPX_SETUP_VERIFY_MS: '0', HPX_SETUP_BACK_MS: '10', NODE_ENV: 'test' })
   try {
@@ -255,8 +257,14 @@ test('finishing: no node could be read, and HyperProx does not come back: both a
     let f; for (let i = 0; i < 200 && f?.status !== 'done-with-problems'; i++) { f = (await at('GET', 'finish-status')).finish; await new Promise(r => setTimeout(r, 50)) }
     const row = l => f.checklist.find(r => r.label === l)
     assert.equal(row('Metrics list').status, 'failed'); assert.match(row('Metrics list').reason, /no node could be read/)
+    assert.equal(row('Power monitoring on n1').status, 'failed', 'a node step of the installer that failed'); assert.equal(row('Power monitoring on n2'), undefined)
     assert.equal(row('HyperProx').status, 'failed'); assert.match(row('HyperProx').reason, /did not answer again.*systemctl status hyperprox-api/)
   } finally { s.proc.kill() }
+})
+
+test('a node step that failed, or was passed over for want of a login, is open on the last page', () => {
+  const j = { status: 'done', results: [{ node: 'a', label: 'Health monitoring', status: 'skipped', reason: 'no working node login for this node' }, { node: 'b', label: 'Health monitoring', status: 'failed', reason: 'x' }, { node: 'c', label: 'Health monitoring', status: 'done' }, { node: 'd', label: 'Health monitoring', status: 'already' }] }
+  assert.deepEqual(onboard.openSteps(null, j).map(r => `${r.label}:${r.status}`), ['Health monitoring on a:waiting', 'Health monitoring on b:failed'])
 })
 
 test('the last page: a tick only when everything is done; else what goes on, what failed, or that nothing is known', () => {
