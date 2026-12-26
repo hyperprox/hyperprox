@@ -1055,7 +1055,8 @@ vpn_words() {   # the plan's VPN line
 FINISHED=0; INTERRUPTED=0
 TMP_PATHS=()
 CT_TRY=0
-# This run's mark, put in the container's description: the rollback removes a container only if it carries it.
+# This run's mark, in the container's description and its tokens' comments: the rollback removes a container only if it
+# carries it, and uninstall.sh knows by it which tokens are an unfinished install's.
 RUN_MARK="hyperprox-install-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
 TPL_TRY=0
 TOKEN_TRY=0; TOKEN_EXISTED=0; XTOKEN_TRY=0; XTOKEN_EXISTED=0
@@ -2216,7 +2217,7 @@ main() {
     warn "A token named '${TOKEN_NAME}' already exists; its secret is only shown once, so it is left alone."
     note "The setup page will ask for its secret. Or re-run with --token-name to make a new one."
   else
-    TOKEN_SECRET="$(pveum user token add root@pam "$TOKEN_NAME" --privsep=0 --comment "HyperProx [container ${CTID}]" --output-format json 2>/dev/null \
+    TOKEN_SECRET="$(pveum user token add root@pam "$TOKEN_NAME" --privsep=0 --comment "HyperProx [container ${CTID}] [${RUN_MARK}]" --output-format json 2>/dev/null \
       | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')" || TOKEN_SECRET=""
     # Ours only once it has handed back its secret: a token that failed to be made, or was made by someone
     # else meanwhile ("already exists"), is never removed by the undo.
@@ -2238,7 +2239,7 @@ main() {
     note "After signing in to HyperProx, run in the container: hyperprox pve-exporter"
   else
     EXPORTER_SECRET="$(pveum user token add root@pam "${EXPORTER_TOKEN}" --privsep 1 \
-      --comment "HyperProx metrics exporter, read-only (PVEAuditor) [exporter for root@pam!${TOKEN_NAME}]" --output-format json 2>/dev/null \
+      --comment "HyperProx metrics exporter, read-only (PVEAuditor) [exporter for root@pam!${TOKEN_NAME}] [${RUN_MARK}]" --output-format json 2>/dev/null \
       | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
     [ -n "$EXPORTER_SECRET" ] && XTOKEN_TRY=1
     if [ -n "$EXPORTER_SECRET" ] && pveum acl modify / --token "root@pam!${EXPORTER_TOKEN}" --role PVEAuditor >/dev/null 2>&1; then

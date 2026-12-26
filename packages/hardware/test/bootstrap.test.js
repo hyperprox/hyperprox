@@ -841,7 +841,7 @@ test('token name: a taken one is asked about at a terminal (Enter makes a free o
   try {
     const r = f.run(['-y', '--no-pve-metrics'])
     assert.equal(r.status, 0, r.stderr)
-    assert.match(f.calls(), /pveum user token add root@pam hyperprox-3 .*HyperProx \[container 900\]/)
+    assert.match(f.calls(), /pveum user token add root@pam hyperprox-3 .*HyperProx \[container 900\] \[hyperprox-install-[0-9a-f]{16}\]/)
     assert.match(plain(r.stdout).replace(/\s+/g, ' '), /named hyperprox exists already and is left alone; this HyperProx gets its own, hyperprox-3/)
   } finally { f.cleanup() }
 })
