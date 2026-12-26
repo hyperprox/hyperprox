@@ -490,6 +490,18 @@ run_with_spinner() {
   [[ "${UI_RC}" -eq 0 ]] || die "${msg} failed. See ${LOG_FILE} for full output."
 }
 
+# net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
+# install that is minutes in. Every command it is used for can safely run again.
+net_retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [[ "${n}" -lt 3 ]] || return 1
+    echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
+  done
+}
+
 # ── Environment Detection ─────────────────────────────────────────────────────
 detect_environment() {
   step "Detecting environment"
@@ -723,6 +735,14 @@ disable_apparmor() {
   fi
 }
 
+# Docker's signing key. --yes: a run that stopped between this and Docker itself left the file, and gpg would ask
+# before replacing it.
+docker_key() {
+  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" -o /tmp/hyperprox-docker.asc || return 1
+  gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/hyperprox-docker.asc || return 1
+  rm -f /tmp/hyperprox-docker.asc
+}
+
 # ── Docker CE ─────────────────────────────────────────────────────────────────
 install_docker() {
   step "Installing Docker CE"
@@ -733,10 +753,8 @@ install_docker() {
     return
   fi
 
-  info "Adding Docker GPG key..."
   install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" \
-    | gpg --dearmor -o /etc/apt/keyrings/docker.gpg 2>>"${LOG_FILE}"
+  run_with_spinner "Adding Docker's signing key" net_retry docker_key
   chmod a+r /etc/apt/keyrings/docker.gpg
 
   info "Adding Docker apt repository..."
@@ -799,18 +817,28 @@ install_node() {
     ok "pnpm already installed: $(pnpm --version)"
   else
     run_with_spinner "Installing pnpm" \
-      npm install -g "pnpm@${PNPM_EXACT}"
+      net_retry npm install -g "pnpm@${PNPM_EXACT}"
     ok "pnpm $(pnpm --version) installed"
   fi
 }
 
+# Downloaded whole, then run: with `curl | bash` a failed download counts as success, and the distribution's own,
+# older Node.js would be installed instead.
+node_repo() {
+  curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o /tmp/hyperprox-nodesource.sh || return 1
+  bash /tmp/hyperprox-nodesource.sh || return 1
+  rm -f /tmp/hyperprox-nodesource.sh
+}
+
 _install_node_nodesource() {
-  run_with_spinner "Configuring NodeSource repo" \
-    bash -c "curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash -"
+  run_with_spinner "Configuring NodeSource repo" net_retry node_repo
 
   run_with_spinner "Installing Node.js" \
     apt-get install -y -qq nodejs
 
+  local major; major="$(node --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)"
+  [[ "${major:-0}" -ge "${NODE_VERSION}" ]] \
+    || { die "HyperProx needs Node.js ${NODE_VERSION}, but version ${major:-(none)} was installed: deb.nodesource.com did not offer it for this system. Check that this machine can reach https://deb.nodesource.com, then run this again."; return 1; }
   ok "Node.js $(node --version) installed"
 }
 
@@ -843,6 +871,18 @@ leave_old_repository() {
     set_env_line "${HYPERPROX_DIR}/.env" HYPERPROX_UPDATE_REPO "${new}"
   fi
   ok "Moved this early HyperProx (${head:0:7}) to the current code; from now on the Updates page finds new versions"
+}
+
+# Cloned beside the final place and moved there whole, so a run cut off in the middle (a power cut) never leaves
+# half a clone that the next run would take for the real thing.
+clone_whole() {
+  local part="${HYPERPROX_DIR}.cloning"
+  rm -rf "${part}"
+  git clone --quiet "${REPO_URL}" "${part}" || return 1
+  if [[ ! -d "${HYPERPROX_DIR}" ]] || rmdir "${HYPERPROX_DIR}" 2>/dev/null; then mv "${part}" "${HYPERPROX_DIR}"; return; fi
+  # A mounted folder cannot be replaced: git clones straight into it.
+  rm -rf "${part}"
+  git clone --quiet "${REPO_URL}" "${HYPERPROX_DIR}"
 }
 
 clone_repo() {
@@ -890,7 +930,7 @@ clone_repo() {
   fi
 
   run_with_spinner "Cloning repository" \
-    git clone --quiet "${REPO_URL}" "${HYPERPROX_DIR}"
+    net_retry clone_whole
 
   ok "Cloned to ${HYPERPROX_DIR}"
   checkout_ref
@@ -930,7 +970,7 @@ build_app() {
   cd "${HYPERPROX_DIR}"
   info "The first run downloads every package; it can take a few minutes."
   run_with_spinner "Installing npm packages" \
-    pnpm install --frozen-lockfile
+    net_retry pnpm install --frozen-lockfile
   ok "Dependencies installed"
 
   step "Building API"
@@ -1555,7 +1595,7 @@ start_services() {
   step "Starting the vault"
   cd "${HYPERPROX_DIR}"
   run_with_spinner "Starting the vault" \
-    docker compose up -d --quiet-pull vault
+    net_retry docker compose up -d --quiet-pull vault
   VAULT_URL=https://127.0.0.1:8222 VAULT_CA_CERT="${HYPERPROX_DIR}/config/vault-tls/cert.pem" VAULT_WAIT_SECONDS=90 \
     ui_try ui_run "Waiting for the vault to answer" "${HYPERPROX_DIR}/bin/wait-for-vault"
   [[ "${UI_RC}" -eq 0 ]] || die "The vault did not start. HyperProx cannot run without it. See: docker logs hyperprox-vault"
@@ -1563,7 +1603,7 @@ start_services() {
 
   step "Starting Docker stack"
   # Pulled first, with a bar: how many of the stack's images are here already. Then started.
-  UI_PROGRESS=compose_progress run_with_spinner "Pulling images" docker compose pull --quiet
+  UI_PROGRESS=compose_progress run_with_spinner "Pulling images" net_retry docker compose pull --quiet
   run_with_spinner "Starting containers (postgres, redis, nginx and the COMPOSE_PROFILES in .env)" \
     docker compose up -d --quiet-pull
   ok "Docker stack started"

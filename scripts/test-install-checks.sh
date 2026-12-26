@@ -11,7 +11,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
@@ -40,6 +40,27 @@ out="$(bk '' 'x')"; check "a fresh database: no copy" '[[ -z "$out" && ! -e "${t
 out="$(bk _prisma_migrations 'dump')"; check "a database in use is copied first" '[[ "$out" == OK* && "$(cat "${tmp}"/bk/*.sql)" == dump ]]'
 rc=0; out="$(bk _prisma_migrations '')" || rc=$?; check "a copy that fails stops the install and leaves no half file" '[[ $rc -ne 0 && "$out" == DIE* && -z "$(ls "${tmp}"/bk/*.partial 2>/dev/null)" ]]'
 printf '%s\n' "$saved" > "${tmp}/bin/docker"
+
+# Downloads: tried again after a dropped connection, and a failure is never taken for success.
+export HPX_RETRY_PAUSE=0
+tries() { echo x >> "${tmp}/tries"; [[ "$(wc -l < "${tmp}/tries")" -ge "$1" ]]; }
+check "a download that works the third time is fine" 'net_retry tries 3 >/dev/null'
+rm "${tmp}/tries"; check "one that never works fails, after three tries" '! net_retry tries 9 >/dev/null && [[ "$(wc -l < "${tmp}/tries")" == 3 ]]'
+printf '#!/bin/bash\nexit 22\n' > "${tmp}/bin/curl"; chmod +x "${tmp}/bin/curl"
+check "NodeSource unreachable: the step fails" '! (PATH="${tmp}/bin:$PATH"; NODE_VERSION=22; node_repo)'
+check "Docker key unreachable: the step fails" '! (PATH="${tmp}/bin:$PATH"; OS_ID=debian; docker_key)'
+check "Docker key: a file left by a stopped run is replaced without asking" 'declare -f docker_key | grep -q -- "--batch --yes"'
+rm "${tmp}/bin/curl"
+printf '#!/bin/bash\necho v20.19.2\n' > "${tmp}/bin/node"; chmod +x "${tmp}/bin/node"
+out="$( (PATH="${tmp}/bin:$PATH"; NODE_VERSION=22; run_with_spinner() { :; }; ok() { echo "OK $*"; }; die() { echo "DIE $*"; }; _install_node_nodesource) || true)"
+check "the distribution's older Node.js is not accepted" '[[ "$out" == "DIE HyperProx needs Node.js 22, but version 20 "* ]]'
+rm "${tmp}/bin/node"
+git init -q "${tmp}/up"; git -C "${tmp}/up" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+mkdir -p "${tmp}/c/hp.cloning/.git" "${tmp}/c/hp"
+(REPO_URL="${tmp}/up" HYPERPROX_DIR="${tmp}/c/hp"; clone_whole)
+check "a clone cut off halfway is thrown away and done again" 'git -C "${tmp}/c/hp" rev-parse -q --verify HEAD >/dev/null && [[ ! -e "${tmp}/c/hp.cloning" ]]'
+mkdir "${tmp}/c/e"; (REPO_URL="${tmp}/none" HYPERPROX_DIR="${tmp}/c/e"; clone_whole 2>/dev/null) || true
+check "a clone that fails leaves the folder empty" '[[ -d "${tmp}/c/e" && -z "$(ls -A "${tmp}/c/e")" ]]'
 ps_with() { FAKE_PS="$1" HYPERPROX_DIR="${tmp}" PATH="${tmp}/bin:$PATH" bash -c "$(declare -f compose_rows container_problems); container_problems"; }
 
 out="$(ps_with 'api hyperprox-api running Up 2 minutes|prometheus hyperprox-prometheus restarting Restarting (1) 3 seconds ago|grafana hyperprox-grafana running Up 1 minute (unhealthy)|redis hyperprox-redis running Up 1 minute (healthy)|old hyperprox-old exited Exited (1) 5 minutes ago')"
