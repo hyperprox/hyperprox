@@ -200,7 +200,7 @@ async function checkFromHere(answers, nodes, addrs, sleep = ms => new Promise(r 
     if (answers['node-health']) {
       const m = await getText(`http://${a}:9100/metrics`)
       out.push(m && /^node_exporter_build_info/m.test(m) ? { id: 'node-health', node: n.node, status: 'ok', reason: 'answers on port 9100' }
-        : { id: 'node-health', node: n.node, status: 'failed', reason: 'port 9100 does not answer from here' })
+        : { id: 'node-health', node: n.node, status: 'failed', reason: 'port 9100 does not answer from here (a firewall, or node_exporter is set to answer another address only)' })
     }
     if (answers.power && n.rapl !== 'none') {
       const j1 = await raplJoules(a); await sleep(2000); const j2 = await raplJoules(a)

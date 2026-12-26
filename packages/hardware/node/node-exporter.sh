@@ -1,4 +1,5 @@
 # node_exporter: CPU, memory, disk and network figures for this node, on port 9100.
+if on="$(hp_only_on 9100)"; then hp_result skipped "node_exporter runs here already but answers only on $on: another HyperProx watches this node over a private link, or someone set it that way. It was left as it is"; fi
 if hp_answers 9100 '^node_exporter_build_info' 2>/dev/null; then hp_result already "node_exporter already answers on port 9100"; fi
 hp_has curl || hp_safe_apt_install curl >/dev/null || hp_result failed "curl is missing and could not be added"
 if ! why="$(hp_safe_apt_install prometheus-node-exporter)"; then hp_result failed "$why"; fi

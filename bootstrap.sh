@@ -2104,6 +2104,7 @@ main() {
     if [ "$st" = done ]; then
       if [ -f "$NODE_DIR/$step-undo.sh" ]; then NODE_UNDO+=("$node"$'\t'"$step-undo"); else NODE_LEFT+=("$node"$'\t'"$step"); fi
     fi
+    [ "$step" != node-exporter ] || [ "$st" != skipped ] || HW_NX[$node]=elsewhere
     check "$st" "$label" "$node" "$why"
     case "$st" in done|already) ok "$node — $label: $why";; skipped) note "$node — $label: $why";; *) warn "$node — $label: $why";; esac
   done
@@ -2115,7 +2116,7 @@ main() {
     for node in "${NODES[@]}"; do
       [ "${HW_OK[$node]}" -eq 1 ] || { check failed "Node checks" "$node" "could not be reached"; continue; }
       ip="$(node_ip "$node")"; ip="${ip:-$node}"
-      if [ "$A_NODE_HEALTH" = yes ]; then
+      if [ "$A_NODE_HEALTH" = yes ] && [ "${HW_NX[$node]}" != elsewhere ]; then
         if metrics_has "$ip" 9100 '^node_exporter_build_info'; then check ok "Health answers" "$node" "port 9100 answers from here"
         else check failed "Health answers" "$node" "port 9100 does not answer from here (a firewall?)"; fi
       fi

@@ -46,6 +46,15 @@ hp_write_file() {
   echo written
 }
 
+# hp_only_on PORT: something listens on PORT, but only on particular addresses (not all, not this machine's own): prints them.
+# A HyperProx elsewhere that watches this node over a private link sets node_exporter up like that, on purpose.
+hp_only_on() {
+  ss -ltnH 2>/dev/null | awk -v p=":$1" '
+    substr($4, length($4) - length(p) + 1) == p { a = substr($4, 1, length($4) - length(p)); sub(/%.*/, "", a)
+      if (a == "*" || a == "0.0.0.0" || a == "[::]" || a ~ /^127\./ || a == "[::1]") wide = 1; else out = out (out ? ", " : "") a }
+    END { if (wide || !out) exit 1; print out }'
+}
+
 # hp_answers PORT PATTERN: the exporter on PORT serves metrics matching PATTERN, now (waits up to ~10 s).
 hp_answers() {
   local i

@@ -2,6 +2,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const hw = require('..')
+const fs = require('node:fs')
+const path = require('node:path')
 const { fakeNode, loadFixtures } = require('./harness')
 
 for (const fx of loadFixtures()) {
@@ -282,4 +284,22 @@ test('targetsFor: no node-exporter target when node health is not wanted', () =>
   const nodes = [{ node: 'a', gpus: [] }]
   assert.equal(hw.targetsFor(nodes, n => n, { nodeHealth: false })['nodes.json'].length, 0)
   assert.equal(hw.targetsFor(nodes, n => n)['nodes.json'].length, 1)
+})
+
+test('a node another HyperProx watches over a private link: node_exporter is left as it is, and the reason says so', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [listens, step, status] of [
+    ['100.64.0.7:9100', 'node-exporter.sh', 'skipped'], ['[fd7a::7]:9100', 'amd-gpu-metrics.sh', 'skipped'],
+    ['*:9100', 'node-exporter.sh', 'already'], ['0.0.0.0:9100', 'node-exporter.sh', 'already'], ['192.0.2.1:19100', 'node-exporter.sh', 'already'],
+  ]) {
+    const n = fakeNode({ drm_vendors: ['0x1002'], answering: status === 'already' ? { 9100: 'node_exporter_build_info 1' } : {} })
+    try {
+      fs.writeFileSync(path.join(n.bin, 'ss'), `#!/bin/bash\necho 'LISTEN 0 4096 ${listens} *:*'\n`, { mode: 0o755 })
+      const calls = path.join(n.root, 'calls')
+      for (const c of ['apt-get', 'systemctl']) fs.writeFileSync(path.join(n.bin, c), `#!/bin/bash\necho x >> ${calls}\n`, { mode: 0o755 })
+      const r = n.run(read('common.sh') + read(step))
+      assert.match(r.stdout, new RegExp(`^HPX-RESULT\\t${status}\\t`, 'm'), `${listens} ${step}: ${r.stdout}${r.stderr}`)
+      if (status === 'skipped') { assert.match(r.stdout, /answers only on .*another HyperProx/); assert.ok(!fs.existsSync(calls), 'nothing was installed or restarted') }
+    } finally { n.cleanup() }
+  }
 })
