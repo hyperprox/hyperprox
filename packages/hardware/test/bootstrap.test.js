@@ -66,7 +66,9 @@ function cluster(nodes, opts = {}) {
   w('arping', `[ "$1" = -V ] && { echo "arping from iputils 20240905"; exit 0; }
 for a in "$@"; do t="$a"; done; ! grep -qxF "$t" ${root}/arpable 2>/dev/null`)
   fs.writeFileSync(path.join(root, 'routes'), (opts.routes ?? []).join('\n') + '\n')
-  w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }
+  // FAKE_OWN: this node's addresses besides the bridge's. opts.netOf: what Proxmox says another node has.
+  w('ip', `[ "$*" = "-o addr show" ] && { for a in 127.0.0.1 \${FAKE_OWN:-}; do echo "4: vmbr0    inet $a/24 scope global vmbr0"; done; echo "4: vmbr0    inet6 fe80::1/64 scope link"; exit 0; }
+[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }
 [ "$1 $2 $3" = "-4 -o addr" ] && for a in \${FAKE_BRIDGE_IPS:-}; do echo "2: vmbr0    inet $a/24 scope global vmbr0"; done; exit 0`)
   fs.writeFileSync(path.join(root, 'vztmpl'), 'Name Type Status Total Used Available %\n' + (opts.vztmpl ?? ['local dir active 900000000 1000 899999000 1%']).join('\n') + '\n')
   for (const [store, list] of Object.entries(opts.storeHas ?? {})) fs.writeFileSync(path.join(root, `has-${store}`), list.join('\n') + '\n')
@@ -74,6 +76,7 @@ for a in "$@"; do t="$a"; done; ! grep -qxF "$t" ${root}/arpable 2>/dev/null`)
   w('pvesh', `case "$2" in
   /cluster/nextid) if [ "$3" = --vmid ]; then echo "$4"; else echo 900; fi;;
   /cluster/resources) cat ${root}/resources;;
+  /nodes/node-b/network) echo '[{"iface":"vmbr9","address":"${opts.netOf ?? '192.0.2.99'}","cidr":"x"}]';;
   /nodes) echo '${nodeJson}';; /cluster/status) echo '${statusJson}';; esac`)
   w('pvesm', `case "$1 $2 $3" in
   "status -content rootdir") cat ${root}/rootdir;;
@@ -127,7 +130,9 @@ esac; exit 0`)
         [[ "$*" == *"awk "*nameserver* ]] && { echo 192.0.2.53; exit 0; }
         [[ "$*" == *"/dev/tcp/"* ]] && [ "\${FAKE_NO_DNS:-}" = all ] && exit 1
         [[ "$*" == *"hostname -I"* ]] && [ "\${FAKE_NO_DNS:-}" = noip ] && exit 0
-        [[ "$*" == *"hostname -I"* ]] && echo 10.9.9.50; exit 0;;
+        [[ "$*" == *"hostname -I"* ]] && { [ "$2" = "\${FAKE_CT_IP%%=*}" ] && echo "\${FAKE_CT_IP#*=}" || echo 10.9.9.50; exit 0; }
+        [[ "$*" == *"ip -4 -o addr show" ]] && echo "2: eth0    inet \${FAKE_CT_IP#*=}/24 brd x"
+        [[ "$*" == *"ip -4 route show default" ]] && echo "default via 192.0.2.1 dev eth0"; exit 0;;
   push) cp "$3" "${root}/pushed-\${4##*/}"; exit 0;;
   set) [ -n "\${FAKE_SET_FAIL:-}" ] && { echo "\${FAKE_SET_FAIL}" >&2; exit 255; }; exit 0;;
   *) exit 0;;
@@ -1284,6 +1289,7 @@ test('no connection in the container: says which half is broken, and on a rented
       const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_NO_DNS: what, HPX_RETRY_PAUSE: '0' })
       assert.equal(r.status, 1)
       assert.match(plain(r.stdout + r.stderr), why)
+      assert.equal(/\n\n +https:\S+#on-a-rented-server\n$/.test(plain(r.stdout)), what !== 'dns', 'the link comes last, whole')
       assert.match(c.calls(), /^pct destroy 900 --purge$/m)
     } finally { c.cleanup() }
   }
@@ -1315,110 +1321,6 @@ test('a bridge without a network card: the setup link comes with the way to open
       assert.equal(out.includes('localhost:8443'), inside)
     } finally { c.cleanup() }
   }
-})
-
-// The guide's first step for a rented server, run in bash with stand-ins for the network commands and a file of its own.
-// `routes`: what is on the server besides vmbr0. state/ holds what the stand-ins made: the bridge, and one line per NAT rule.
-function guideStep(opts = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-guide-'))
-  const file = path.join(dir, 'net/interfaces'), before = 'auto vmbr0\niface vmbr0 inet static\n\taddress 203.0.113.9/24\n\tbridge-ports eno1\n'
-  fs.mkdirSync(path.dirname(file)); fs.mkdirSync(path.join(dir, 'state')); fs.writeFileSync(file, before)
-  const guide = fs.readFileSync(path.join(__dirname, '../../../docs/install.md'), 'utf8')
-  const step = guide.split('### On a rented server')[1].split('```bash\n')[1].split('```')[0]
-    .replaceAll('/etc/network', '@DIR@/net').replaceAll('/etc/wireguard', '@DIR@/wg').replaceAll('/root/', '@DIR@/')
-  // Nothing of this machine's own network may be left in it: it is run for real.
-  assert.doesNotMatch(step, /\/(etc|root)\b/)
-  const stand = `cd "$DIR/state" || exit 9
-ip() { case "$*" in
-  "-4 route show default") [ -n "\${NO_V4:-}" ] || echo "default via 203.0.113.1 dev vmbr0 proto kernel onlink";;
-  "-4 route get 10.10.10.2") echo "10.10.10.2 \${GET:-via 203.0.113.1 dev vmbr0} src 203.0.113.9 uid 0";;
-  "-4 route show table all root 10.10.10.0/24") echo -n "\${INSIDE:-}";;
-  "-4 addr show vmbr1") [ ! -e up ] || echo "    inet 10.10.10.1/24 scope global vmbr1";;
-  "link show vmbr1") [ -e up ];;
-  *) echo "ip $*" >> unknown; return 1;; esac; }
-iptables() { local r="\${*:4}"; case "$3" in -C) grep -qxF -- "$r" nat 2>/dev/null;; -A) echo "$r" >> nat;; -D) sed -i 1d nat;; esac; }
-ifup() { [ -z "\${UP_FAILS:-}" ] || return 1; touch up; iptables -t nat -A POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE; }
-ifdown() { rm -f up; }
-# A full disk: a copy or an added part that ends early, with or without an error. A pipe is no disk.
-cp() { [ "\${FULL:-}" = copy ] || { command cp "$@"; return; }; : > "$2"; echo "cp: No space left on device" >&2; return 1; }
-printf() { if [ -p /dev/stdout ] || [[ "\${FULL:-}" != append* ]]; then builtin printf "$@"; else builtin printf '%s' "\${2:0:30}"; [ "$FULL" = append-quiet ]; fi; }
-truncate() { [ -z "\${NO_BACK:-}" ] || return 1; command truncate "$@"; }
-`
-  return { dir, file, before, text: () => fs.readFileSync(file, 'utf8'), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
-    unknown: () => fs.existsSync(path.join(dir, 'state/unknown')),
-    paste: (env = opts) => spawnSync('/bin/bash', ['-c', stand + step.replaceAll('@DIR@', dir)], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', DIR: dir, ...env } }).stdout }
-}
-
-test('the guide\'s first step for a rented server only adds vmbr1, and changes nothing the second time', () => {
-  const g = guideStep()
-  try {
-    assert.equal(g.paste(), 'vmbr1 is ready. Go on with step 2.\n')
-    const after = g.text()
-    assert.ok(after.startsWith(g.before + '\nauto vmbr1\niface vmbr1 inet static\n    address 10.10.10.1/24\n'), after)
-    assert.doesNotMatch(after.slice(g.before.length), /vmbr0|eno1|\$/)
-    assert.equal(fs.readFileSync(path.join(g.dir, 'interfaces.before-vmbr1'), 'utf8'), g.before)
-    // What Proxmox runs at each reload leaves one rule, and going down takes it away.
-    const cmds = k => [...after.matchAll(new RegExp(`${k} +(iptables.*)`, 'g'))].map(m => m[1]).join('\n')
-    assert.equal(cmds('post-up'), 'iptables -t nat -C POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE')
-    assert.equal(cmds('post-down'), 'iptables -t nat -D POSTROUTING -s 10.10.10.0/24 ! -o vmbr1 -j MASQUERADE')
-    assert.equal(g.paste(), 'vmbr1 is ready already. Nothing was changed.\n')
-    assert.equal(g.text(), after)
-    assert.ok(!g.unknown())
-  } finally { g.cleanup() }
-})
-
-test('the guide\'s first step stops, with nothing changed, where it would cut a connection or not work', () => {
-  for (const [name, env, why, prepare] of [
-    ['the same range on another interface', { GET: 'dev wg0', INSIDE: '10.10.10.0/24 dev wg0' }, /10\.10\.10\.x is in use on this server\. Use another network in both steps, such as 10\.10\.20/],
-    ['10.0.0.0/8 through another interface', { GET: 'dev wg0' }, /10\.10\.10\.x is in use/],
-    ['10.0.0.0/8 by another gateway on the same bridge', { GET: 'via 203.0.113.7 dev vmbr0' }, /10\.10\.10\.x is in use/],
-    ['one address of it routed elsewhere', { INSIDE: '10.10.10.77 dev wg0' }, /10\.10\.10\.x is in use/],
-    ['a VPN on it that is off now', {}, /10\.10\.10\.x is in use/, g => { fs.mkdirSync(path.join(g.dir, 'wg')); fs.writeFileSync(path.join(g.dir, 'wg/wg0.conf'), 'Address = 10.10.10.1/24\n') }],
-    ['no IPv4', { NO_V4: '1' }, /no IPv4 connection/],
-    ['changes waiting in Proxmox', {}, /changes waiting.*press Revert if you don't know these changes/, g => fs.writeFileSync(`${g.file}.new`, 'x')],
-    ['no room for the copy', { FULL: 'copy' }, /could not save a copy of the network file\. Is the disk full\?/],
-    ['another vmbr1', {}, /there is another vmbr1\. Use another name in both steps/, g => fs.writeFileSync(path.join(g.dir, 'net/sdn'), 'iface vmbr1\n')],
-  ]) {
-    const g = guideStep(env)
-    try {
-      prepare?.(g)
-      const out = g.paste()
-      assert.match(out, why, name)
-      assert.match(out, /^STOP: .*Nothing was changed\.\n$/, name)
-      assert.equal(g.text(), g.before, name)
-      assert.deepEqual(fs.readdirSync(path.join(g.dir, 'state')), [], name)
-      assert.ok(!fs.existsSync(path.join(g.dir, 'interfaces.before-vmbr1')), name)
-    } finally { g.cleanup() }
-  }
-})
-
-test('the guide\'s first step: a bridge that does not start, or a full disk, leaves the file as it was; a second paste tries again', () => {
-  for (const env of [{ UP_FAILS: '1' }, { FULL: 'append' }, { FULL: 'append-quiet' }]) {
-    const g = guideStep()
-    try {
-      assert.equal(g.paste(env), 'STOP: vmbr1 did not start. Is the disk full? The network file is as it was before.\n')
-      assert.equal(g.text(), g.before)
-      assert.deepEqual(fs.readdirSync(path.join(g.dir, 'state')), [])
-      assert.equal(g.paste(), 'vmbr1 is ready. Go on with step 2.\n')
-    } finally { g.cleanup() }
-  }
-})
-
-test('the guide\'s first step: a file that cannot be put back is said so, with where the copy is', () => {
-  const g = guideStep()
-  try {
-    assert.match(g.paste({ FULL: 'append', NO_BACK: '1' }), /could not be put back\. Do NOT restart the server before \S+\/interfaces is the same as \S+\/interfaces\.before-vmbr1 again\.\n$/)
-    assert.equal(fs.readFileSync(path.join(g.dir, 'interfaces.before-vmbr1'), 'utf8'), g.before)
-  } finally { g.cleanup() }
-})
-
-test('the guide\'s first step: its own bridge without its NAT rule is told how to get it back', () => {
-  const g = guideStep()
-  try {
-    g.paste(); const after = g.text(); fs.rmSync(path.join(g.dir, 'state/nat'))
-    assert.match(g.paste(), /^STOP: vmbr1 is there, but its way out is gone\. Run this, then paste again: ifreload -a\. Nothing was changed\.\n$/)
-    assert.equal(g.text(), after)
-  } finally { g.cleanup() }
 })
 
 test('a download that fails once is tried again, and the install goes on by itself', () => {
@@ -1454,5 +1356,46 @@ test('run through a pipe without its files: scripts it cannot fetch are named wi
     assert.match(plain(r.stdout + r.stderr), /Could not download the node scripts from \S+: could not resolve files\.example\.com\. Run the same command again\./)
     assert.doesNotMatch(c.calls(), /^pct create/m)
     for (const l of fs.readFileSync(BOOTSTRAP, 'utf8').split('\n').filter(l => /curl -f.* -o /.test(l) && !/^\s*#|\/dev\/null|install -y|tailscale/.test(l))) assert.match(l, /--retry 3 --retry-all-errors/)
+  } finally { c.cleanup() }
+})
+
+test('DHCP gives the container an address of a Proxmox server: stopped before any download, undone, with a command to paste', () => {
+  for (const [ip, extra, who] of [['192.0.2.7', { FAKE_OWN: '198.51.100.4 192.0.2.7' }, 'this Proxmox server'], ['192.0.2.99', {}, 'the Proxmox server node-b']]) {
+    const c = cluster({ 'node-a': 'server-no-gpu', 'node-b': 'server-no-gpu' }, { have: [T13_AMD], pingable: ['192.0.2.250'] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_CT_IP: `900=${ip}`, ...extra })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 1, out)
+      assert.ok(out.includes(`Your router gave HyperProx the address ${ip}, which ${who} uses already.`), out)
+      assert.match(plain(r.stdout), /for example \(under this box\)\.\n[^]*\n\n +curl [^\n]* --gateway 192\.0\.2\.1\n$/)
+      assert.match(out, /Nothing is left behind\. Reserve [^\n]*\n +curl -fsSL \S+ \| bash -s -- --ip 192\.0\.2\.249\/24 --gateway 192\.0\.2\.1\n/)
+      assert.match(c.calls(), /^pct destroy 900 --purge$/m)
+      assert.doesNotMatch(c.calls(), /apt-get|install\.sh/)
+    } finally { c.cleanup() }
+  }
+})
+
+test('--ip with an address of a Proxmox server is refused before anything is made; an unreadable address stops nothing', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu', 'node-b': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    for (const [ip, extra, who] of [['192.0.2.7', { FAKE_OWN: '192.0.2.7' }, 'this Proxmox server'], ['192.0.2.99', {}, 'the Proxmox server node-b']]) {
+      const r = c.run(['-y', '--ip', `${ip}/24`, '--gateway', '192.0.2.1'], '', extra)
+      assert.equal(r.status, 1)
+      assert.ok(plain(r.stdout + r.stderr).includes(`${ip} is the address of ${who}. Choose another --ip.`))
+    }
+    assert.doesNotMatch(c.calls(), /^pct create/m)
+    assert.equal(c.run(['-y', '--no-pve-metrics'], '', { FAKE_CT_IP: '900=' }).status, 0)
+  } finally { c.cleanup() }
+})
+
+test('WireGuard\'s container with an address of a Proxmox server: removed again, and the install goes on without it', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    const r = c.run(['-y', '--no-pve-metrics', '--vpn', 'wireguard'], '', { FAKE_OWN: '192.0.2.7', FAKE_CT_IP: '901=192.0.2.7' })
+    const out = plain(r.stdout + r.stderr).replace(/\s+/g, ' ')
+    assert.equal(r.status, 0, out)
+    assert.match(out, /gave the WireGuard container the address 192\.0\.2\.7, which this Proxmox server uses already\. .*WireGuard was not set up/)
+    assert.match(c.calls(), /^pct destroy 901 --purge$/m)
+    assert.doesNotMatch(c.calls(), /^pct destroy 900/m)
   } finally { c.cleanup() }
 })

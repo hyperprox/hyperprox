@@ -626,6 +626,7 @@ check_net() {
   [[ "${1%%/*}" =~ $IPV4_RE ]] && [[ "$1" =~ /([1-9]|[12][0-9]|3[0-2])$ ]] \
     || { echo "$1 is not dhcp or an address with its prefix, e.g. 192.0.2.50/24."; return 1; }
   [ "$1" = "${CONV_IP:-}" ] && return 0      # checked already, when it was offered
+  local who; who="$(own_addr "${1%%/*}")" && { echo "${1%%/*} is the address of $who. Choose another."; return 1; }
   addr_in_configs "${1%%/*}" && { echo "Another guest's config already uses ${1%%/*}. Choose another."; return 1; }
   addr_answers "${1%%/*}" && { echo "Something already answers on ${1%%/*}. Choose another."; return 1; }
   return 0
@@ -961,6 +962,7 @@ tunnel_link() {   # the setup link for your own browser, when only the node reac
 }
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
   for _ in $(seq 1 60); do
+    ct_own_addr "$1" >/dev/null && return 0      # looked at next; waiting longer helps nobody
     pct exec "$1" -- getent hosts deb.debian.org >/dev/null 2>&1 && return 0
     sleep "${HPX_RETRY_PAUSE:-2}"
   done
@@ -1228,7 +1230,7 @@ made_anything() {
     || [ "${#NODE_UNDO[@]}" -gt 0 ] || [ "${#NODE_LEFT[@]}" -gt 0 ]
 }
 on_exit() {
-  local rc=$? p log
+  local rc=$? p log copy
   trap '' INT TERM HUP     # a second Ctrl+C must not stop the clean-up half-way
   set +eu
   ui_abort                 # a command still running under a spinner, and the spinner itself
@@ -1254,7 +1256,10 @@ on_exit() {
         log="${TMPDIR:-/tmp}/hyperprox-bootstrap-$(date +%Y%m%d-%H%M%S).log"
         (umask 077; sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' "$UI_LOG" > "$log") 2>/dev/null || log=""
       fi
+      # A command or link in the message is on its own line: the box would break or lose it, so it comes last, under the box.
+      copy=""; [[ "$DIE_MSG" != *$'\n'* ]] || { copy="${DIE_MSG#*$'\n'}"; DIE_MSG="${DIE_MSG%%$'\n'*}"; DIE_MSG="${DIE_MSG%:} (under this box)."; }
       ui_failure_card "${DIE_MSG:-$([ "$INTERRUPTED" -eq 1 ] && echo 'Interrupted' || echo "Stopped (exit $rc)")}" "$outcome" "$log"
+      [ -z "$copy" ] || printf '\n%s\n' "$copy"
     fi
   fi
   for p in "${TMP_PATHS[@]}"; do [ -n "$p" ] && rm -rf -- "$p"; done
@@ -1496,9 +1501,46 @@ conf_ip() {
 node_digit_from_name() { [[ "$1" =~ [^0-9]([1-9])$ ]] && echo "${BASH_REMATCH[1]}"; return 0; }
 majority() { sort | uniq -c | sort -k1,1nr | awk 'NR==1 {print $2}'; }
 
+# own_addr ADDR: which Proxmox server ADDR belongs to (this one or another of the cluster), or fail. A router can hand a
+# server's own fixed address to a new container; then neither of them works properly.
+NODE_ADDRS=""
+load_node_addrs() {   # lines "ADDRESS NAME": every address of this node, and of the others as far as Proxmox tells
+  local n
+  [ -z "$NODE_ADDRS" ] || return 0
+  NODE_ADDRS="$(ip -o addr show 2>/dev/null | awk '$3 ~ /^inet/ {sub("/.*", "", $4); print $4, "this Proxmox server"}')" || true
+  for n in $(pvesh get /nodes --output-format json 2>/dev/null | grep -oE '"node"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/.*"\([^"]*\)"$/\1/'); do
+    [ "$n" != "$THIS_NODE" ] || continue
+    NODE_ADDRS+=$'\n'"$({ node_ip "$n"; timeout 10 pvesh get "/nodes/$n/network" --output-format json 2>/dev/null | grep -oE '"address6?"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/.*"\([^"]*\)"$/\1/'; } | sed "s|/.*||; s|\$| the Proxmox server $n|")" || true
+  done
+  NODE_ADDRS+=$'\n'
+}
+own_addr() { load_node_addrs; [ -n "$1" ] && awk -v a="$1" '$1 == a {$1 = ""; print substr($0, 2); f = 1; exit} END {exit !f}' <<< "$NODE_ADDRS"; }
+# ct_own_addr CTID: "ADDRESS SERVER" when the container has an address of a Proxmox server. One that cannot be read is no finding.
+ct_own_addr() {
+  local a who
+  for a in $(pct exec "$1" -- hostname -I 2>/dev/null); do
+    if who="$(own_addr "$a")"; then echo "$a $who"; return 0; fi
+  done
+  return 1
+}
+# own_addr_advice ADDRESS SERVER: what happened and the two ways out, with a command to paste (a free address where one is found).
+own_addr_advice() {
+  local net gw x ip
+  net="$(pct exec "$CTID" -- ip -4 -o addr show 2>/dev/null | awk -v a="$1" 'index($4, a "/") == 1 {print $4; exit}')" || true
+  gw="$(pct exec "$CTID" -- ip -4 route show default 2>/dev/null | awk '{print $3; exit}')" || true
+  ip="ADDRESS/24"; is_ipv4 "$gw" || gw=GATEWAY
+  if [[ "$gw" != GATEWAY && "$net" =~ /(1[6-9]|2[0-4])$ ]]; then
+    for x in 250 249 248 247 246 245; do
+      [ "${1%.*}.$x" != "$gw" ] && ! addr_in_configs "${1%.*}.$x" && ! addr_answers "${1%.*}.$x" && { ip="${1%.*}.$x/${net#*/}"; break; }
+    done
+  fi
+  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " Nothing is left behind.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out, for example:"
+  echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --ip $ip --gateway $gw"
+}
 # addr_answers ADDR: something on the network answers on ADDR (a ping, or an ARP reply where iputils arping is
 # installed: hosts that drop pings still answer ARP).
 addr_answers() {
+  own_addr "$1" >/dev/null && return 0
   ping -c 1 -W 1 "$1" >/dev/null 2>&1 && return 0
   if command -v arping >/dev/null 2>&1 && arping -V 2>&1 | grep -q iputils; then
     # -D: duplicate address detection, which exits non-zero when anything replies.
@@ -1671,6 +1713,7 @@ main() {
   THIS_NODE=""
   [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
   [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s 2>/dev/null || hostname)"
+  load_node_addrs
   NODES=($(cluster_nodes))
   [ "${#NODES[@]}" -gt 0 ] || NODES=("$THIS_NODE")
 
@@ -1838,6 +1881,7 @@ main() {
   if [ "$NET" = dhcp ]; then ui_kv "Network" "DHCP on $BRIDGE"
   else
     if [ "$NET" != "${CONV_IP:-}" ]; then
+      _own="$(own_addr "${NET%%/*}")" && die "${NET%%/*} is the address of $_own. Choose another --ip."
       addr_in_configs "${NET%%/*}" && die "Another guest's config already uses ${NET%%/*}. Choose another --ip."
       addr_answers "${NET%%/*}" && die "Something already answers on ${NET%%/*}. Choose another --ip."
     fi
@@ -2065,6 +2109,7 @@ main() {
   printf 'root:%s\n' "$PASSWORD" | pct exec "$CTID" -- chpasswd \
     || warn "Could not set the root password; set it with: pct exec $CTID -- passwd"
   ui_try ui_run "Waiting for the container's network" wait_dns_in "$CTID"
+  _own="$(ct_own_addr "$CTID")" && die "$(own_addr_advice "${_own%% *}" "${_own#* }")"
   pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 \
     || die "$(no_dns_advice "$CTID")"
   CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
@@ -2093,7 +2138,9 @@ main() {
         warn "The WireGuard container failed to start."; wg_give_up
       else
         ui_try ui_run "Waiting for the WireGuard container's network" wait_dns_in "$WG_CTID"
-        [ "$UI_RC" -eq 0 ] || { warn "The WireGuard container has no working DNS."; wg_give_up; }
+        if _own="$(ct_own_addr "$WG_CTID")"; then
+          warn "Your router gave the WireGuard container the address ${_own%% *}, which ${_own#* } uses already. Reserve it for the Proxmox server in your router's DHCP settings."; wg_give_up
+        elif [ "$UI_RC" -ne 0 ]; then warn "The WireGuard container has no working DNS."; wg_give_up; fi
       fi
     fi
   fi

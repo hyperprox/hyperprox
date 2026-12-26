@@ -40,6 +40,8 @@ know or do before they install. Newest entry at the top.
   - Technical: needs lxc-pve 6.0.5-2 on Proxmox 9, 6.0.0-2 on Proxmox 8.
 - **A short network hiccup no longer ends the install.** Each download is tried a few times. If it still fails, the installer says what it could not reach, removes what it made, and asks you to run the same command again.
   - Technical: `net_retry` and `net_why` in `bootstrap.sh` and `install.sh`. A clone that stopped part-way starts again from nothing.
+- **The installer notices when your router gives HyperProx the address of the Proxmox server itself.** Before, the install went on and failed later with an unclear network error. Now it stops, removes what it made, and says how to solve it.
+  - Technical: checked against every address of this node and the other nodes, for DHCP, `--ip` and the WireGuard container.
 - **Installing on a rented server is explained.** There a container usually gets no connection on the server's own network, and the install ended with advice that did not help. The installer now says so before it starts, and points to two steps that solve it. At the end it shows how to open HyperProx from your own computer.
   - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
