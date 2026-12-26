@@ -108,6 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 20 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
 | `--storage NAME` | block storage with room | Storage for the root disk |
 | `--bridge NAME` | `vmbr0` | Network bridge |
+| `--vlan N` | the node's own, if any | VLAN tag on that bridge. When the node itself is on a VLAN of the bridge (`vmbr0.10`), the container goes on the same one |
 | `--ip CIDR` | asked; fits your numbering, or `dhcp` | Static address, for example `192.0.2.50/24` |
 | `--gateway IP` | | Gateway, required with `--ip` |
 | `--dns IP[,IP]` | the node's own | The container's DNS servers (IPv4 or IPv6, up to three). When the node's resolver is one a container cannot reach (Tailscale's 100.100.100.100 or anything in 100.64.0.0/10, a local 127.x or `::1` stub), the container gets 1.1.1.1 and the summary says so. With `HPX_API_URL` (https only) and `HPX_API_TOKEN` (a read-only viewer token) pointing at an existing HyperProx, the DNS saved in its Naming & addresses is used instead; its certificate is checked, or pinned with `HPX_API_PINNEDPUBKEY=sha256//...` for a self-signed one |

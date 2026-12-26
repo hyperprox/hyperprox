@@ -65,7 +65,9 @@ function cluster(nodes, opts = {}) {
   w('arping', `[ "$1" = -V ] && { echo "arping from iputils 20240905"; exit 0; }
 for a in "$@"; do t="$a"; done; ! grep -qxF "$t" ${root}/arpable 2>/dev/null`)
   fs.writeFileSync(path.join(root, 'routes'), (opts.routes ?? []).join('\n') + '\n')
-  w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }; exit 0`)
+  w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }
+[ "$*" = "route show default" ] && { grep ^default ${root}/routes; exit 0; }
+[ "$1 $2" = "link show" ] && [ "$3" = "\${FAKE_NO_LINK:-}" ] && exit 1; exit 0`)
   fs.writeFileSync(path.join(root, 'vztmpl'), 'Name Type Status Total Used Available %\n' + (opts.vztmpl ?? ['local dir active 900000000 1000 899999000 1%']).join('\n') + '\n')
   for (const [store, list] of Object.entries(opts.storeHas ?? {})) fs.writeFileSync(path.join(root, `has-${store}`), list.join('\n') + '\n')
   fs.writeFileSync(path.join(root, 'resources'), JSON.stringify((opts.resources ?? []).map(id => ({ id: `lxc/${id}`, type: 'lxc', vmid: id }))))
@@ -114,7 +116,11 @@ esac; exit 0`)
         [[ "$*" == *"tailscale status --json"* ]] && { echo '{"Self":{"DNSName":"hyperprox.example-tailnet.ts.net.","TailscaleIPs":["100.101.102.103"]}}'; exit 0; }
         [[ "$*" == *"WIREGUARD_SERVER_RECIPE"* ]] && { echo 'echo recipe'; exit 0; }
         [[ "$*" == *"WG_ADDRESS="*"bash -s"* ]] && { echo "HP_WG_PUB=\${FAKE_WG_PUB:-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=}"; exit 0; }
-        [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1
+        [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit "$FAKE_INSTALL_FAIL"
+        [[ "$*" == *"getent hosts"* ]] && [ -n "\${FAKE_NO_DNS:-}" ] && exit 2
+        [[ "$*" == *"awk "*nameserver* ]] && { echo 192.0.2.53; exit 0; }
+        [[ "$*" == *"/dev/tcp/"* ]] && [ "\${FAKE_NO_DNS:-}" = all ] && exit 1
+        [[ "$*" == *"hostname -I"* ]] && [ "\${FAKE_NO_DNS:-}" = noip ] && exit 0
         [[ "$*" == *"hostname -I"* ]] && echo 10.9.9.50; exit 0;;
   push) cp "$3" "${root}/pushed-\${4##*/}"; exit 0;;
   set) [ -n "\${FAKE_SET_FAIL:-}" ] && { echo "\${FAKE_SET_FAIL}" >&2; exit 255; }; exit 0;;
@@ -929,6 +935,51 @@ test('Ctrl+C at a question: nothing is created and nothing is left behind', asyn
     assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)
     assert.deepEqual(c.leftovers(), [], 'temporary files removed')
   } finally { fs.closeSync(hold); c.cleanup() }
+})
+
+test('the installer in the container: Ctrl+C is an interruption, a failed download names the address, both clean up', () => {
+  for (const [code, status, why] of [['130', 130, /Interrupted — undoing/], ['97', 1, /could not download the HyperProx installer from https/], ['1', 1, /failed inside the container; the lines above say at what/]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_INSTALL_FAIL: code })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, status, out)
+      assert.match(out, why)
+      assert.match(out, /stopped at step 6 to 10\/10 · Installing HyperProx in the container/)
+      assert.match(c.calls(), /^pct destroy 900 --purge$/m)
+    } finally { c.cleanup() }
+  }
+})
+
+test('no name lookups in the container: says which half is broken and the option that gets past it', () => {
+  for (const [what, why] of [['dns', /its DNS server \(192\.0\.2\.53\) does not answer it\. Re-run with another one, for example: --dns 1\.1\.1\.1/],
+                             ['all', /has an address but does not reach the internet\. Check its gateway and bridge \(vmbr0\)/],
+                             ['noip', /got no address on bridge vmbr0[^]*--ip ADDRESS\/24 --gateway GATEWAY/]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_NO_DNS: what, HPX_RETRY_PAUSE: '0' })
+      assert.equal(r.status, 1)
+      assert.match(plain(r.stdout + r.stderr), why)
+      assert.match(c.calls(), /^pct destroy 900 --purge$/m)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a VLAN on the bridge: given with --vlan, or the one the node itself is on; a missing bridge says what to pass', () => {
+  for (const [args, routes, tag] of [[['--vlan', '30'], [], ',tag=30'], [[], ['default via 192.0.2.1 dev vmbr0.10 proto kernel'], ',tag=10'], [[], ['default via 192.0.2.1 dev vmbr0 proto kernel'], '']]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], routes })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics', ...args], '')
+      assert.equal(r.status, 0, plain(r.stdout + r.stderr))
+      assert.ok(createLine(c).includes(`--net0 name=eth0,bridge=vmbr0,ip=dhcp${tag} `), createLine(c))
+    } finally { c.cleanup() }
+  }
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    for (const bad of ['0', '4095', 'x']) assert.match(plain(c.run(['-y', '--vlan', bad], '').stderr), /VLAN number from 1 to 4094/)
+    fs.mkdirSync(path.join(c.root, 'sys/class/net/vmbr7/bridge'), { recursive: true })
+    assert.match(plain(c.run(['-y'], '', { FAKE_NO_LINK: 'vmbr0' }).stderr), /no network bridge 'vmbr0' on this node\. It has: vmbr7\. Pass the one your guests use/)
+  } finally { c.cleanup() }
 })
 
 test('Ctrl+C while the container is being made: the container and the downloaded template are removed', () => {

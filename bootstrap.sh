@@ -36,7 +36,7 @@ export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 
 CTID=""            ; HOSTNAME="hyperprox"; HOSTNAME_GIVEN=0
 CORES=""           ; MEMORY=""          ; DISK=""          # empty: 4 cores, 8192 MB and 100 GB, or what fits (size_container)
-BRIDGE="vmbr0"     ; NET="dhcp"         ; GATEWAY=""
+BRIDGE="vmbr0"     ; VLAN=""; VLAN_GIVEN=0 ; NET="dhcp"         ; GATEWAY=""
 STORAGE=""         ; TEMPLATE_STORAGE=""
 PASSWORD=""        ; ASSUME_YES=0       ; DRY_RUN=0       ; KEEP_ON_FAILURE=0
 REF=""             # a tag, branch or commit to install instead of main (--ref)
@@ -445,6 +445,7 @@ Usage: bootstrap.sh [options]
   --disk GB           Disk in GB             (default: 100, or less when no storage has that much; at least 20)
   --storage NAME      Storage for the rootfs (default: block storage with room, most free first)
   --bridge NAME       Network bridge         (default: vmbr0)
+  --vlan N            VLAN tag on that bridge (default: the node's own, when it is on a VLAN of the bridge; else none)
   --ip CIDR           Static address, e.g. 10.0.0.50/24 (default: asked at a terminal, offering one that
                       fits your numbering, or dhcp; with -y or no terminal, that one)
   --gateway IP        Gateway, required with --ip
@@ -868,7 +869,7 @@ create_wg_ct() {
   pct create "$WG_CTID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
     --arch "$ARCH" --ostype debian --description "$RUN_MARK" --hostname "$WG_HOSTNAME" \
     --cores 1 --memory 256 --swap 256 --rootfs "${STORAGE}:2" \
-    --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" ${DNS:+--nameserver "${DNS//,/ }"} \
+    --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp${VLAN:+,tag=$VLAN}" ${DNS:+--nameserver "${DNS//,/ }"} \
     --unprivileged 1 --features nesting=1 --onboot 1 --start 0
 }
 pick_wg_ctid() {   # the next free ID after HyperProx's own
@@ -883,10 +884,21 @@ pick_wg_ctid() {   # the next free ID after HyperProx's own
   done
   return 1
 }
+# The container looks names up nowhere: which half is broken, and the option that gets past it.
+no_dns_advice() {   # CTID
+  local ns; ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
+  if [ -z "$(pct exec "$1" -- hostname -I 2>/dev/null | tr -d '[:space:]')" ]; then
+    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. If nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY. If the bridge needs a VLAN, add --vlan N."
+  elif pct exec "$1" -- timeout 5 bash -c ': < /dev/tcp/1.1.1.1/443' 2>/dev/null; then
+    echo "The container reaches the internet, but its DNS server (${ns:-none}) does not answer it. Re-run with another one, for example: --dns 1.1.1.1"
+  else
+    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE${VLAN:+, VLAN $VLAN}), then re-run."
+  fi
+}
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
   for _ in $(seq 1 60); do
     pct exec "$1" -- getent hosts deb.debian.org >/dev/null 2>&1 && return 0
-    sleep 2
+    sleep "${HPX_RETRY_PAUSE:-2}"
   done
   return 1
 }
@@ -1240,7 +1252,7 @@ node_scripts_dir() {   # sets NODE_DIR
   if [ -n "$here" ] && [ -f "$here/packages/hardware/node/probe.sh" ]; then NODE_DIR="$here/packages/hardware/node"; return; fi
   NODE_DIR="$(mktemp -d)"; TMP_PATHS+=("$NODE_DIR")
   for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
-    curl -fsSL "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || die "Could not download the node scripts from $RAW_BASE"
+    curl -fsSL --retry 3 --retry-all-errors "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || die "Could not download the node scripts from $RAW_BASE"
   done
 }
 
@@ -1395,6 +1407,15 @@ node_memory_free_mb() {
 # A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
 refuse() { NO_CARD=1; die "$*"; }
 SIZE_NOTES=()
+# Proxmox checks the template against its checksum and keeps no half file, so trying again is safe.
+get_template() {
+  local n
+  for n in 1 2 3; do
+    pveam download "$TEMPLATE_STORAGE" "$TEMPLATE" && return 0
+    [ "$n" -eq 3 ] || { echo "The download stopped (try $n of 3); trying again."; sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"; }
+  done
+  return 1
+}
 # A power cut or a killed run cannot clean up after itself: its container still carries a run's mark. It is named, with the
 # way to remove it, and never touched here: another install may be running this moment.
 tell_unfinished() {
@@ -1477,10 +1498,12 @@ majority() { sort | uniq -c | sort -k1,1nr | awk 'NR==1 {print $2}'; }
 # addr_answers ADDR: something on the network answers on ADDR (a ping, or an ARP reply where iputils arping is
 # installed: hosts that drop pings still answer ARP).
 addr_answers() {
+  local dev="$BRIDGE"
+  [ -n "$VLAN" ] && ip link show "$BRIDGE.$VLAN" >/dev/null 2>&1 && dev="$BRIDGE.$VLAN"
   ping -c 1 -W 1 "$1" >/dev/null 2>&1 && return 0
   if command -v arping >/dev/null 2>&1 && arping -V 2>&1 | grep -q iputils; then
     # -D: duplicate address detection, which exits non-zero when anything replies.
-    arping -q -D -c 2 -w 3 -I "$BRIDGE" "$1" >/dev/null 2>&1 || return 0
+    arping -q -D -c 2 -w 3 -I "$dev" "$1" >/dev/null 2>&1 || return 0
   fi
   return 1
 }
@@ -1489,6 +1512,7 @@ addr_in_configs() { grep -qsE "ip=${1//./\\.}/" "$PVE_ETC"/nodes/*/lxc/*.conf "$
 
 CONV_ID=""; CONV_IP=""; CONV_GW=""; CONV_MATCH=0; CONV_TOTAL=0
 detect_numbering() {
+  [ "$VLAN_GIVEN" -eq 0 ] || return 0      # another network: the other guests' addresses say nothing about it
   local f node id ipc ip gw o lead d subnet cidr x cand_id cand_ip pings=0 used_ips
   local -A digit votes
   local rows=()
@@ -1556,6 +1580,7 @@ main() {
       --disk) DISK="$2"; shift 2;;
       --storage) STORAGE="$2"; shift 2;;
       --bridge) BRIDGE="$2"; shift 2;;
+      --vlan) VLAN="${2:-}"; [[ "$VLAN" =~ ^[1-9][0-9]{0,3}$ && "$VLAN" -le 4094 ]] || die "--vlan must be a VLAN number from 1 to 4094."; VLAN_GIVEN=1; shift 2;;
       --ip) NET="$2"; shift 2;;
       --gateway) GATEWAY="$2"; shift 2;;
       --password) PASSWORD="$2"; shift 2;;
@@ -1644,7 +1669,16 @@ main() {
   command -v pveversion >/dev/null 2>&1 || die "This must run on a Proxmox VE host — pveversion was not found."
   [ "$(id -u)" -eq 0 ] || die "This must run as root."
   ui_kv "Proxmox VE" "$(pveversion | cut -d/ -f2)"
-  ip link show "$BRIDGE" >/dev/null 2>&1 || die "There is no network bridge '$BRIDGE' on this node. Pass --bridge."
+  if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
+    _brs="$(for b in "${HPX_SYSFS:-/sys}"/class/net/*/bridge; do [ -e "$b" ] && basename "$(dirname "$b")"; done | grep -vE '^(fwbr|docker|br-)' | paste -sd' ' -)" || true
+    die "There is no network bridge '$BRIDGE' on this node. ${_brs:+It has: $_brs. }Pass the one your guests use: --bridge NAME"
+  fi
+  # A node that is itself on a VLAN of the bridge (its default route leaves by vmbr0.10): without the same tag the
+  # container would sit on another network, usually one with no addresses to give.
+  if [ -z "$VLAN" ]; then
+    VLAN="$(ip route show default 2>/dev/null | grep -oE "dev ${BRIDGE//./\\.}\.[1-9][0-9]*( |\$)" | grep -oE '[0-9]+ ?$' | tr -d ' ' | head -1 || true)"
+    [ -z "$VLAN" ] || note "This node is on VLAN $VLAN of $BRIDGE, so the container goes there too (change with --vlan)."
+  fi
   ARCH="$(host_arch)" || die "This host's CPU ($(uname -m)) has no Proxmox container template; HyperProx needs amd64 or arm64."
   ui_kv "CPU architecture" "$ARCH"
   # This node's name in the cluster (which is not always what `hostname` says).
@@ -1794,13 +1828,13 @@ main() {
   fi
   if [ "$ASK_PLACEMENT" -eq 1 ] && [ "$NET_GIVEN" -eq 0 ]; then ask_network; fi
   ok "Container ID $CTID"
-  if [ "$NET" = dhcp ]; then ui_kv "Network" "DHCP on $BRIDGE"
+  if [ "$NET" = dhcp ]; then ui_kv "Network" "DHCP on $BRIDGE${VLAN:+, VLAN $VLAN}"
   else
     if [ "$NET" != "${CONV_IP:-}" ]; then
       addr_in_configs "${NET%%/*}" && die "Another guest's config already uses ${NET%%/*}. Choose another --ip."
       addr_answers "${NET%%/*}" && die "Something already answers on ${NET%%/*}. Choose another --ip."
     fi
-    ui_kv "Network" "$NET, gateway $GATEWAY, on $BRIDGE"
+    ui_kv "Network" "$NET, gateway $GATEWAY, on $BRIDGE${VLAN:+, VLAN $VLAN}"
   fi
 
   # -------------------------------------------------------------------------
@@ -1899,7 +1933,7 @@ main() {
   # -------------------------------------------------------------------------
   #  4. One summary of everything, then one question. Nothing exists yet.
   # -------------------------------------------------------------------------
-  NETCONF="name=eth0,bridge=${BRIDGE},ip=${NET}"
+  NETCONF="name=eth0,bridge=${BRIDGE},ip=${NET}${VLAN:+,tag=$VLAN}"
   [ -n "$GATEWAY" ] && NETCONF="${NETCONF},gw=${GATEWAY}"
   [ -n "$PASSWORD" ] || PASSWORD="$(openssl rand -base64 18 2>/dev/null | tr -d '/+=' | head -c 20 || true)"
   [ -n "$PASSWORD" ] || die "Could not generate a root password; pass --password."
@@ -1920,8 +1954,8 @@ main() {
   echo "  Ready to create:"
   echo "    Container  $CTID ($HOSTNAME): privileged, with nesting, keyctl and tun; starts on boot"
   echo "    Resources  ${CORES} cores · ${MEMORY} MB · ${DISK} GB on ${STORAGE}"
-  if [ "$NET" = dhcp ]; then echo "    Network    DHCP on ${BRIDGE}"
-  else echo "    Network    ${NET}, gateway ${GATEWAY}, on ${BRIDGE}"; fi
+  if [ "$NET" = dhcp ]; then echo "    Network    DHCP on ${BRIDGE}${VLAN:+, VLAN $VLAN}"
+  else echo "    Network    ${NET}, gateway ${GATEWAY}, on ${BRIDGE}${VLAN:+, VLAN $VLAN}"; fi
   if [ -n "$DNS" ]; then echo "    DNS        ${DNS//,/, }$([ "$DNS_FROM" = auto ] || echo " (from ${DNS_FROM})")"
   else echo "    DNS        the node's own"; fi
   [ -z "$DNS_NOTE" ] || echo "               ${DNS_NOTE}"
@@ -1975,8 +2009,8 @@ main() {
   if [ "$NEED_DOWNLOAD" -eq 1 ]; then
     note "This is the slow part, usually a minute or two."
     TPL_TRY=1
-    ui_try ui_run "Downloading $TEMPLATE" pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
-    [ "$UI_RC" -eq 0 ] || die "Template download failed."
+    ui_try ui_run "Downloading $TEMPLATE" get_template
+    [ "$UI_RC" -eq 0 ] || die "Proxmox could not download the container template (its last lines are above). Check that this node can reach http://download.proxmox.com, then re-run."
   fi
   TEMPLATE_PATH="$(template_path)"
   [ -n "$TEMPLATE_PATH" ] && [ -r "$TEMPLATE_PATH" ] && [ -s "$TEMPLATE_PATH" ] \
@@ -2024,7 +2058,7 @@ main() {
     || warn "Could not set the root password; set it with: pct exec $CTID -- passwd"
   ui_try ui_run "Waiting for the container's network" wait_dns_in "$CTID"
   pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 \
-    || die "The container has no working DNS. Check the bridge and gateway, then re-run."
+    || die "$(no_dns_advice "$CTID")"
   CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
   ok "Container is up at ${CT_IP:-unknown}"
   ui_try ui_run "Preparing the container (apt: curl, certificates)" \
@@ -2173,8 +2207,16 @@ main() {
   else
     ui_env+=" NO_COLOR=1"
   fi
-  pct exec "$CTID" -- bash -c "curl -fsSL '$RAW_BASE/install.sh' -o /tmp/install.sh && $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /tmp/install.sh < /dev/null" \
-    || die "The HyperProx installer failed inside the container. To keep the container and look inside, re-run with --keep-on-failure."
+  local install_rc=0
+  UI_STEP="6 to ${UI_STEPS}"; UI_STEP_TITLE="Installing HyperProx in the container"
+  pct exec "$CTID" -- bash -c "curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o /tmp/install.sh || exit 97; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /tmp/install.sh < /dev/null" \
+    || install_rc=$?
+  case "$install_rc" in
+    0) ;;
+    130) INTERRUPTED=1; exit 130 ;;      # Ctrl+C goes to the installer in the container, which says so this way
+    97) die "The container could not download the HyperProx installer from $RAW_BASE. Check that it can reach the internet, then re-run." ;;
+    *) die "The HyperProx installer failed inside the container; the lines above say at what. Re-running starts afresh. To keep the container and look inside, add --keep-on-failure." ;;
+  esac
   # install.sh drew steps 6 to 10 itself; from here a failure belongs to the last step, not to step 5.
   UI_STEP="$UI_STEPS"; UI_STEP_TITLE="Finishing the setup"
 
@@ -2399,8 +2441,8 @@ summary_box() {
   echo
   ui_table_top "Ready to install"
   ui_table_row "Container" "$CTID  $HOSTNAME  on $THIS_NODE"
-  if [ "$NET" = dhcp ]; then ui_table_row "Address" "DHCP on ${BRIDGE}"
-  else ui_table_row "Address" "${NET}  gw ${GATEWAY}  on ${BRIDGE}"; fi
+  if [ "$NET" = dhcp ]; then ui_table_row "Address" "DHCP on ${BRIDGE}${VLAN:+, VLAN $VLAN}"
+  else ui_table_row "Address" "${NET}  gw ${GATEWAY}  on ${BRIDGE}${VLAN:+, VLAN $VLAN}"; fi
   if [ -n "$DNS" ]; then ui_table_row "DNS" "${DNS//,/, }$([ "$DNS_FROM" = auto ] || echo " (from ${DNS_FROM})")"
   else ui_table_row "DNS" "the node's own"; fi
   ui_table_row "Size" "${CORES} cores · ${MEMORY} MB RAM · ${DISK} GB on ${STORAGE}"
