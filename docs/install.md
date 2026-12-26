@@ -69,7 +69,8 @@ Then it does the work:
   if you want Proxmox's own metrics, a read-only `root@pam!hyperprox-exporter` (`PVEAuditor` on `/`). The
   exporter token is always named after the main one (`--token-name hp2` makes `hp2` and `hp2-exporter`), the
   same name the setup wizard and `hyperprox pve-exporter` use, so there is never a second one.
-  A token named `hyperprox` that already exists is left alone, and the setup wizard makes its own.
+  A token named `hyperprox` that already exists (another HyperProx, or one you removed) is left alone and this
+  one gets the next free name, `hyperprox-2` and so on.
 - It carries out your answers on each node, one node at a time, over the cluster's own SSH trust, then
   checks them over the network from the node you ran it on: each exporter answers, and power reads above
   zero.
@@ -110,7 +111,7 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--ip CIDR` | asked; fits your numbering, or `dhcp` | Static address, for example `192.0.2.50/24` |
 | `--gateway IP` | | Gateway, required with `--ip` |
 | `--dns IP[,IP]` | the node's own | The container's DNS servers (IPv4 or IPv6, up to three). When the node's resolver is one a container cannot reach (Tailscale's 100.100.100.100 or anything in 100.64.0.0/10, a local 127.x or `::1` stub), the container gets 1.1.1.1 and the summary says so. With `HPX_API_URL` (https only) and `HPX_API_TOKEN` (a read-only viewer token) pointing at an existing HyperProx, the DNS saved in its Naming & addresses is used instead; its certificate is checked, or pinned with `HPX_API_PINNEDPUBKEY=sha256//...` for a self-signed one |
-| `--token-name NAME` | `hyperprox` | Name of the Proxmox API token made for HyperProx (the exporter token is `NAME-exporter`); asked at a terminal when that name is taken |
+| `--token-name NAME` | `hyperprox`, or the next free `hyperprox-2`, … | Name of the Proxmox API token made for HyperProx (the exporter token is `NAME-exporter`); asked at a terminal when `hyperprox` is taken. A name you give here that exists already is kept, and the setup page asks for its secret |
 | `--template-storage NAME` | a storage that already holds a Debian 13 template | Where the container template is kept or downloaded; else a file share that is not CephFS with the most free space |
 | `--ref REF` | `main` | Install a release tag, branch or commit |
 | `--password PASS` | generated | Container root password |

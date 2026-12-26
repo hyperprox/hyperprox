@@ -402,6 +402,10 @@ test('size: a small server gets what fits, and is told so', () => {
   assert.match(r.out.replace(/\s+/g, ' '), /54 GB instead of the usual 100, because 'local-lvm' has 60 GB free/)
 })
 
+test('size: a node with just over 4 GB free still gets an install, at the smallest size', () => {
+  assert.match(sized({ memFree: 4237 }).create, /--memory 4096 /)
+})
+
 test('size: ZFS cache counts as free memory', () => {
   assert.match(sized({ memFree: 3000, arc: { size: 9e9, min: 1e9 } }).create, /--memory 8192 /)
 })
@@ -789,12 +793,20 @@ test('token name: a taken one is asked about at a terminal (Enter makes a free o
   } finally { d.cleanup() }
   const e = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], tokens: ['hyperprox'] })
   try {
-    const out = plain(e.run(['-y', '--no-pve-metrics']).stdout)
+    const out = plain(e.run(['-y', '--no-pve-metrics', '--token-name', 'hyperprox']).stdout)
     assert.doesNotMatch(e.calls(), /pveum user token add root@pam hyperprox /)
     assert.match(e.calls(), /pct exec 900 -- env HPX_HOST=\S+ HPX_TOKEN_ID=hyperprox bash -c/, 'the address and the kept token\'s name are written')
     assert.match(out, /Proxmox address and token name configured/)
     assert.equal(e.run(['-y', '--dry-run', '--token-name', 'a']).status, 1, 'a one-letter name is refused')
   } finally { e.cleanup() }
+  // A second HyperProx with nobody to ask: a token of its own, so its setup never needs a secret nobody has.
+  const f = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], tokens: ['hyperprox', 'hyperprox-2'] })
+  try {
+    const r = f.run(['-y', '--no-pve-metrics'])
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(f.calls(), /pveum user token add root@pam hyperprox-3 .*HyperProx \[container 900\]/)
+    assert.match(plain(r.stdout).replace(/\s+/g, ' '), /named hyperprox exists already and is left alone; this HyperProx gets its own, hyperprox-3/)
+  } finally { f.cleanup() }
 })
 
 test('the end: one card with the setup link and its key, no yes pipe, the run mark replaced, checks summarised', () => {
@@ -913,11 +925,11 @@ test('a failed install undoes what it made, and never touches what was there bef
     assert.equal(r.status, 1, out)
     assert.match(out, /Stopped — undoing what this run created/)
     assert.match(c.calls(), /^pct destroy 900 --purge$/m)
-    assert.match(c.calls(), /^pveum user token remove root@pam hyperprox-exporter$/m)
+    assert.match(c.calls(), /^pveum user token remove root@pam hyperprox-2-exporter$/m)
     // Its ACL line goes first: Proxmox keeps a removed token's lines ("ignore invalid acl token").
     const calls = c.calls()
-    const aclDel = calls.search(/^pveum acl delete \/ --tokens root@pam!hyperprox-exporter --roles PVEAuditor$/m)
-    assert.ok(aclDel >= 0 && aclDel < calls.search(/^pveum user token remove root@pam hyperprox-exporter$/m), calls)
+    const aclDel = calls.search(/^pveum acl delete \/ --tokens root@pam!hyperprox-2-exporter --roles PVEAuditor$/m)
+    assert.ok(aclDel >= 0 && aclDel < calls.search(/^pveum user token remove root@pam hyperprox-2-exporter$/m), calls)
     assert.doesNotMatch(calls, /^pveum acl delete \S+ --tokens root@pam!hyperprox /m, 'the kept token\'s lines are not touched')
     assert.doesNotMatch(c.calls(), /^pveum user token remove root@pam hyperprox$/m, 'the token that was there before stays')
     assert.doesNotMatch(c.calls(), /^pveum acl modify \/ --token root@pam!hyperprox --role/m, 'and its permissions are not changed')

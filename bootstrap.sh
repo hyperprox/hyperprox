@@ -466,8 +466,8 @@ Usage: bootstrap.sh [options]
                       the environment. A key typed on the command line is refused. It is never printed.
   --wg-subnet CIDR    WireGuard tunnel network (default: a free one, e.g. 10.99.0.1/24)
   --wg-endpoint HOST  Public address or DNS name phones connect to (default: the VPN container's LAN address)
-  --token-name NAME   The Proxmox API token to make for HyperProx (default: hyperprox; asked at a terminal when
-                      that name is taken, since a token's secret is shown only once)
+  --token-name NAME   The Proxmox API token to make for HyperProx (default: hyperprox, or hyperprox-2 and so on
+                      when that name is taken; at a terminal it asks)
   --template-storage NAME  Where the container template is kept or downloaded (default: a storage that already
                       holds a Debian 13 template, else a file share that is not CephFS, most free space first)
   --ref REF           Install this release tag, branch or commit instead of main (e.g. v0.3.0);
@@ -962,9 +962,14 @@ TOKEN_TAKEN=""
 ask_token_name() {
   token_exists "$TOKEN_NAME" || return 0
   TOKEN_TAKEN="$TOKEN_NAME"
-  [ "$ASK_PLACEMENT" -eq 1 ] && [ "$TOKEN_NAME_GIVEN" -eq 0 ] || return 0
+  [ "$TOKEN_NAME_GIVEN" -eq 0 ] || return 0    # named on the command line: that one is kept, and the setup page asks for its secret
   local n free="${TOKEN_NAME}-2"
   for n in $(seq 2 20); do token_exists "${TOKEN_NAME}-$n" || { free="${TOKEN_NAME}-$n"; break; }; done
+  if [ "$ASK_PLACEMENT" -ne 1 ]; then           # nobody to ask (a second HyperProx, or a token an earlier one left): make its own
+    TOKEN_NAME="$free"
+    note "A Proxmox API token named ${TOKEN_TAKEN} exists already and is left alone; this HyperProx gets its own, ${free}."
+    return 0
+  fi
   ask_value TOKEN_NAME "$free" "Proxmox API token" "A token named ${TOKEN_TAKEN} exists already; its secret was shown only once, so HyperProx cannot use it. Which name should the new one get?" \
     "Enter makes ${free}. Type ${TOKEN_TAKEN} to leave it as it is; the setup page then asks for its secret." check_token_name Name "$TOKEN_TAKEN"
 }
@@ -1396,11 +1401,11 @@ size_container() {
   elif [ -n "$MEMORY" ]; then
     [ "$free" -ge "$MEMORY" ] || SIZE_NOTES+=("This node has ${free} MB of memory free, less than the ${MEMORY} MB you asked for. If it runs out, guests slow down or are stopped.")
   elif [ "$free" -ge 9216 ]; then MEMORY=8192
-  elif [ "$free" -ge 4608 ]; then
-    MEMORY="$(( (free - 512) / 1024 * 1024 ))"
+  elif [ "$free" -ge 4096 ]; then
+    MEMORY="$(( (free - 512) / 1024 * 1024 ))"; [ "$MEMORY" -ge 4096 ] || MEMORY=4096
     SIZE_NOTES+=("Memory: ${MEMORY} MB instead of the usual 8192, because this node has ${free} MB free. You can raise it later in Proxmox.")
   else
-    die "Not enough free memory on this node: HyperProx needs 4 GB (4096 MB) with a little left for the node, and ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead anyway, add --memory 4096."
+    die "Not enough free memory on this node: HyperProx needs 4 GB (4096 MB) and ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead anyway, add --memory 4096."
   fi
 
   if [ -n "$STORAGE" ]; then
@@ -2036,7 +2041,7 @@ main() {
     warn "A token named '${TOKEN_NAME}' already exists; its secret is only shown once, so it is left alone."
     note "The setup page will ask for its secret. Or re-run with --token-name to make a new one."
   else
-    TOKEN_SECRET="$(pveum user token add root@pam "$TOKEN_NAME" --privsep=0 --output-format json 2>/dev/null \
+    TOKEN_SECRET="$(pveum user token add root@pam "$TOKEN_NAME" --privsep=0 --comment "HyperProx [container ${CTID}]" --output-format json 2>/dev/null \
       | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')" || TOKEN_SECRET=""
     # Ours only once it has handed back its secret: a token that failed to be made, or was made by someone
     # else meanwhile ("already exists"), is never removed by the undo.
