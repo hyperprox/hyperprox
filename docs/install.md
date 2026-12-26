@@ -344,7 +344,7 @@ the cluster, add `--vmid N`. `-y` skips the question.
   only by the keys it has here, so with one of those, read the dry run before you go on.
 - **An install that never finished**, beside anything that is or may be another HyperProx, loses only its container. Its tokens
   and keys stay, and are named with their commands.
-- **The WireGuard container** goes if HyperProx wrote down its number. Older versions did not, so there it is named instead.
+- **The WireGuard container** goes if HyperProx wrote down its number and it is on this node; on another node it is named. Older versions did not, so there it is named instead.
 - **An older version that moved to another address, or is off and gets one by DHCP,** kept no record of its
   scheduled-maintenance key. The uninstaller stops and says what to do: start it, or update it and sign in once. If you know
   that the key is another HyperProx's, add `--leave-maintenance-key`: that key, its Proxmox user and the login key then stay,

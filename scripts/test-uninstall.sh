@@ -31,13 +31,12 @@ case "$1" in
       *docker-compose.yml*) [ -s "$W/ct$2/opt/hyperprox/.env" ] || [ -s "$W/ct$2/opt/hyperprox/docker-compose.yml" ] && echo HPX || echo NONE;;
       *HPX-ABSENT*) [ -s "$W/ct$2${@: -1}" ] && echo HPX-THERE || echo HPX-ABSENT;;
       *cat*) [ "$2${@: -1}" != "${FAKE_NOREAD:-}" ] || exit 1; cat "$W/ct$2${@: -1}";; esac;;
-  mount) [ ! -e "$W/mounted-$2" ] && ! grep -qx "$2" "$W/running" || exit 1; touch "$W/mounted-$2"; mkdir -p "$W/ct$2" "$W/lxc/$2"; ln -sfn "$W/ct$2" "$W/lxc/$2/rootfs";;
+  mount) [ ! -e "$W/mounted-$2" ] && ! grep -qx "$2" "$W/running" || exit 1; touch "$W/mounted-$2"; [ -z "${FAKE_SLOW:-}" ] || sleep "$FAKE_SLOW"; mkdir -p "$W/ct$2" "$W/lxc/$2"; ln -sfn "$W/ct$2" "$W/lxc/$2/rootfs";;
   unmount) rm "$W/mounted-$2"; rm -rf "$W/lxc/$2";;
   shutdown) [ -z "${FAKE_STUCK:-}" ] && grep -qx "$2" "$W/running" || exit 1; sed -i "/^$2\$/d" "$W/running";;
   destroy) [ ! -e "$W/mounted-$2" ] && ! grep -qx "$2" "$W/running" || exit 1; rm -f "$me/$2.conf";;
 esac
 S
-stand_in chroot <<< 'id="$(basename "$(dirname "$1")")"; [ -e "$W/mounted-$id" ] || exit 1; case "$*" in *HPX-ABSENT*) [ -s "$W/ct$id${@: -1}" ] && echo HPX-THERE || echo HPX-ABSENT;; *) cat "$W/ct$id$3";; esac'
 stand_in pvesh <<'S'
 case "${FAKE_READ:-}" in "$2 fails") exit 1;; "$2 empty") exit 0;; "$2 odd") echo "{}"; exit 0;; "$2 short") echo "[]"; exit 0;; esac
 case "$2" in
@@ -179,11 +178,29 @@ check "a copy without the mark and with another name is found: tokens, keys and 
 cluster look2; plainct; sed -i /101/d "$W/running"; out="$(run -y)"
 check "  another HyperProx like that, switched off: what the two share stays" '[[ -s "$W/sched" && -e "$W/sys-pve1$GATE" && ! -e "$W/mounted-101" ]] && grep -q "another HyperProx on this cluster (container 101)" <<< "$out"'
 cluster look3; plainct; sed -i /101/d "$W/running"; mkdir -p "$W/outside/hyperprox"; echo PROXMOX_TOKEN_ID=hyperprox > "$W/outside/hyperprox/.env"; rm -r "$W/ct101/opt"; ln -s "$W/outside" "$W/ct101/opt"; mkdir "$W/ct101/bin"; printf '#!/bin/bash\ntouch "$W/ran"\n' > "$W/ct101/bin/sh"; chmod +x "$W/ct101/bin/sh"; out="$(run -y)"
-check "  nothing in a container that is off is run, and a link leading out of it is not followed: named as not seen" '[[ ! -e "$W/ran" ]] && ! grep -q "^chroot .*/101/" "$W/calls" && grep -q "container 101 could not be looked into" <<< "$out"'
+check "  nothing in a container that is off is run, and a link leading out of it is not followed: named as not seen" '[[ ! -e "$W/ran" ]] && grep -q "container 101 could not be looked into" <<< "$out"'
+
+# The same goes for the container that is to be removed, and nothing may stay open (mounted and locked) after an interruption.
+check "nothing in the script runs a container's own programs from outside it" '! grep -qwE "chroot|nsenter|unshare" "${here}/uninstall.sh"'
+cluster own; echo 105 > "$W/running"; mkdir -p "$W/ct100/bin"; printf '#!/bin/bash\ntouch "$W/ran"\nexec /bin/cat "$@"\n' | tee "$W/ct100/bin/cat" > "$W/ct100/bin/sh"; chmod +x "$W"/ct100/bin/*; out="$(run --dry-run)"; rc=$?
+check "  the chosen one, off: read, and nothing of it is run"  '[[ $rc -eq 0 && ! -e "$W/ran" && ! -e "$W/mounted-100" ]] && grep -q "root@pam!hyperprox and" <<< "$out"'
+cluster ownlink; echo 105 > "$W/running"; echo PROXMOX_TOKEN_ID=hyperprox > "$W/secret"; ln -sf "$W/secret" "$W/ct100/opt/hyperprox/.env"; before="$(state)"; out="$(run -y)"; rc=$?
+check "  its .env is a link out of it: not followed, nothing is removed" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "could not be read" <<< "$out"'
+for sig in INT TERM HUP; do for who in 100 101; do
+  cluster "sig$sig$who"; second; echo "$([ $who = 100 ] && echo 101 || echo 100)" > "$W/running"; before="$(state)"
+  FAKE_SLOW=2 PATH="$B:$PATH" TMPDIR="$W/tmp" HPX_SYSROOT="$W/sys-pve1" HPX_PVE_ETC="$W/pve" HPX_SSH_DIR="$W/ssh" HPX_PW_DIR="$W/pw" HPX_LXC_DIR="$W/lxc" setsid perl -e '$SIG{$_} = "DEFAULT" for qw(INT TERM HUP); exec @ARGV' bash "${here}/uninstall.sh" -y --vmid 100 > /dev/null 2>&1 & p=$!
+  for _ in $(seq 1 100); do [ ! -e "$W/mounted-$who" ] || break; sleep 0.1; done; seen=0; [ ! -e "$W/mounted-$who" ] || seen=1
+  kill -"$sig" -- "-$p"; wait "$p"; rc=$?; for _ in $(seq 1 60); do [ -e "$W/mounted-$who" ] || break; sleep 0.1; done
+  check "$sig while container $who is being opened: it is closed again, and nothing is removed" '[[ $seen -eq 1 && $rc -ne 0 && ! -e "$W/mounted-$who" && "$(state)" == "$before" ]]'
+done; done
+cluster hang; second; echo 100 > "$W/running"; before="$(state)"; t=$SECONDS; out="$(FAKE_SLOW=20 HPX_WAIT=1 run -y --vmid 100)"; rc=$?
+check "opening a container that never ends: given up after a while, closed, nothing is removed" '[[ $rc -ne 0 && $((SECONDS - t)) -lt 15 && ! -e "$W/mounted-101" && "$(state)" == "$before" ]]'
 
 # A command it prints may be typed as it is, so it must never take somebody else's key.
 cluster cmd1; printf 'ssh-ed25519 AAAAown owner@pcssh-ed25519 AAAAx hyperprox-ct88\nssh-ed25519 AAAAy hyperprox-ct89\nssh-ed25519 AAAAy owner@same\nrestrict,command="%s" ssh-ed25519 AAAAz ssh-ed25519 AAAAown2 me\n' "$GATE" > "$W/ssh/authorized_keys"; cp "$W/ssh/authorized_keys" "$W/k"; out="$(run -y --leave-maintenance-key)"
 check "a line with two keys, or a key that is on two lines: no command is given" 'cmp -s "$W/k" "$W/ssh/authorized_keys" && ! grep -q "sed -i" <<< "$out" && [[ "$(grep -c "not alone or not as HyperProx wrote it" <<< "$out")" -ge 2 ]] && grep -q "hyperprox-ct89 .*by hand" <<< "$out"'
+cluster cmd2; printf 'ssh-rsa  AAAAown1 hyperprox-ct85\nssh-rsa\tAAAAown2 hyperprox-ct85\nssh-ed25519 AAAAown3 bobhyperprox-ct85\nssh-ed25519 AAAAown4 my laptop hyperprox-ct85\nfrom="192.0.2.0/24" ssh-ed25519 AAAAown5 hyperprox-ct85\ncommand="%s" ssh-ed25519 AAAAown6 me\nssh-ed25519 AAAAours hyperprox-ct85\n' "$GATE" > "$W/ssh/authorized_keys"; out="$(run -y --leave-maintenance-key)"
+check "a line not exactly as HyperProx writes it: by hand, no command; one that is: with its command" '[[ "$(grep -o "sed -i .*" <<< "${out%%Still there*}")" == "sed -i --follow-symlinks "*"|AAAAours|d"* && "$(grep -c "by hand, after a look" <<< "${out%%Still there*}")" -eq 6 ]] && ! grep -q "Remove only the part" <<< "$out"'
 
 cluster theirtok; sed -i 's/^root@pam\thyperprox\t$/root@pam\thyperprox\tmine, for backups/' "$W/tokens"; run -y > /dev/null
 check "a token of the name on record with somebody else's comment stays" 'grep -q "mine, for backups" "$W/tokens"'
@@ -304,14 +321,26 @@ wgrec() { sed -i "s/{\"results\"/{\"wireguardCt\":\"$1\",\"results\"/" "$W/ct100
 cluster wg; wgrec 110; wgct 110 hyperprox-wg; wgct 111 hyperprox-2-wg; printf 'hostname: hyperprox-wg\n' > "$W/pve/nodes/pve1/lxc/112.conf"; out="$(run -y)"; rc=$?
 check "its WireGuard container goes, by the number on record; another HyperProx's, and one you made, stay" '[[ $rc -eq 0 && "$(left)" == "105.conf 111.conf 112.conf " ]]'
 cluster wg2; wgct 110 hyperprox-wg; wgct 111 hyperprox-wg; out="$(run -y)"
-check "  without a record: it stays, and is named with its command" '[[ "$(left)" == "105.conf 110.conf 111.conf " ]] && grep -q "container 110 (hyperprox-wg).*pct destroy 110 --purge" <<< "$out" && grep -q "container 111 (hyperprox-wg)" <<< "$out"'
+check "  without a record: it stays, and is named with its command" '[[ "$(left)" == "105.conf 110.conf 111.conf " ]] && grep -q "container 110 on node pve1, a WireGuard server.*pct destroy 110 --purge" <<< "$out" && grep -q "container 111 on node pve1, a Wire" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
 cluster wg5; wgrec 110; wgct 111 hyperprox-wg; printf 'hostname: files\n' > "$W/pve/nodes/pve1/lxc/110.conf"; run -y > /dev/null
 check "  the number on record belongs to another container now: that one stays" '[[ "$(left)" == "105.conf 110.conf 111.conf " ]]'
 cluster wg4; wgrec 110; wgct 110 hyperprox-wg; second; mkdir -p "$W/ct101/opt/hyperprox/data/setup"; echo '{"wireguardCt":"110"}' > "$W/ct101/opt/hyperprox/data/setup/bootstrap.json"; out="$(run -y --vmid 100)"
-check "  another HyperProx has it on record too: it stays, and is named" '[[ "$(left)" == "105.conf 110.conf " ]] && grep -q "container 110 (hyperprox-wg)" <<< "$out"'
+check "  another HyperProx has it on record too: it stays, and is named" '[[ "$(left)" == "105.conf 110.conf " ]] && grep -q "container 110 on node pve1, a Wire" <<< "$out"'
+cluster wg8; wgrec 110; wgct 110 hyperprox-wg; sed -i 's/^hostname: hyperprox$/hostname: hyperprox.lan/' "$W/pve/nodes/pve1/lxc/100.conf"; out="$(run -y)"
+check "  HyperProx has a full host name: its WireGuard container goes all the same" '[[ "$(left)" == "105.conf " ]] && grep -q "ok . Removed container 110" <<< "$out"'
+cluster wg9; wgrec 110; wgct 110 vpn; run -y > /dev/null
+check "  and when somebody gave that container another name"   '[[ "$(left)" == "105.conf " ]]'
+cluster wg10; wgrec 110; wgct 110 hyperprox-wg; cat "$W/pve/nodes/pve1/lxc/110.conf" > "$W/pve/nodes/pve2/lxc/110.conf"; rm "$W/pve/nodes/pve1/lxc/110.conf"; out="$(run -y)"
+check "  it is on another node: it stays, and is named with its node" '[[ -e "$W/pve/nodes/pve2/lxc/110.conf" ]] && grep -q "container 110 on node pve2, its WireGuard server. Remove it there: pct shutdown 110" <<< "${out#*Still there}" && ! grep -q "HyperProx is removed" <<< "$out"'
 wgun() { cluster "$1"; rm -r "$W/ct100/opt"; sed -i '1s/.*/#hyperprox-install-00112233aabbccdd/' "$W/pve/nodes/pve1/lxc/100.conf"; printf '#hyperprox-install-%s\nhostname: hyperprox-wg\n' "$2" > "$W/pve/nodes/pve1/lxc/110.conf"; }
 wgun wg6 00112233aabbccdd; out="$(run -y)"; rc=$?
 check "  of an unfinished install: it is not taken for another HyperProx, and goes with it" '[[ $rc -eq 0 && "$(left)" == "105.conf " ]]'
+wgun wg11 00112233aabbccdd; sed -i 's/^hostname: hyperprox$/hostname: hyperprox.lan/' "$W/pve/nodes/pve1/lxc/100.conf"; run -y > /dev/null; rc=$?
+check "  also with a full host name"                          '[[ $rc -eq 0 && "$(left)" == "105.conf " ]]'
+wgun wg12 00112233aabbccdd; sed -i /105/d "$W/running"; touch "$W/mounted-105"; out="$(run -y)"; rc=$?
+check "  beside a container that could not be looked into: it stays, and so does what the nodes have" '[[ $rc -eq 0 && "$(left)" == "105.conf 110.conf " && -e "$W/sys-pve1$GATE" && -s "$W/sched" ]] && grep -q "container 105 could be another HyperProx" <<< "$out"'
+cluster wg13; wgrec 110; wgct 110 hyperprox-wg; sed -i '1s/.*/#hyperprox-install-00112233aabbccdd/' "$W/pve/nodes/pve1/lxc/100.conf"; sed -i /105/d "$W/running"; touch "$W/mounted-105"; run -y > /dev/null; rc=$?
+check "  also with everything on record: monitoring, WireGuard, tokens and keys stay" '[[ $rc -eq 0 && "$(left)" == "105.conf 110.conf " && -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -e "$W/sys-pve2/etc/udev/rules.d/99-hyperprox-rapl.rules" ]] && grep -qP "\thyperprox\t" "$W/tokens" && grep -q AAAAtwo "$W/ssh/authorized_keys"'
 wgun wg7 ffffffffffffffff; run -y --vmid 100 > /dev/null
 check "  with another run's mark: it stays"                   '[[ "$(left)" == "105.conf 110.conf " ]]'
 cluster wg3; wgrec 110; wgct 110 hyperprox-wg; cp -r "$W/ct100" "$W/ct101"; sed 's/hostname: hyperprox$/hostname: restored/' "$W/pve/nodes/pve1/lxc/100.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; echo 101 >> "$W/running"; run -y --vmid 100 >/dev/null

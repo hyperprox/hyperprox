@@ -63,10 +63,11 @@ conf_get()  { awk -v k="$2:" '/^\[/ {exit} $1 == k {sub(/^[^:]*: */, ""); print;
 conf_ip()   { awk '/^\[/ {exit} /^net[0-9]+:/ && match($0, /ip=[0-9.]+\//) {print substr($0, RSTART + 3, RLENGTH - 4); exit}' "$1"; }
 is_ours()   { conf_desc "$1" | grep -qE "^(${MARK}|hyperprox-install-[0-9a-f]+$)"; }
 run_mark()   { conf_desc "$1" | grep -m1 -oE '^hyperprox-install-[0-9a-f]+$'; }   # there until an install is finished
+wg_name() { local h; h="$(conf_get "$1" hostname)"; h="${h%%.*}"; h="${h:0:60}"; echo "${h%-}-wg"; }   # as bootstrap.sh names it
 # The WireGuard container of an unfinished install carries the same mark as its HyperProx, and is not one itself.
 wg_of_run() {
   local m f h; m="$(run_mark "$1")" || return 1; h="$(conf_get "$1" hostname)"; [[ "$h" == *-wg ]] || return 1
-  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do [ "$f" != "$1" ] && [ "$(run_mark "$f")" = "$m" ] && [ "$(conf_get "$f" hostname)" = "${h%-wg}" ] && return 0; done
+  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do [ "$f" != "$1" ] && [ "$(run_mark "$f")" = "$m" ] && [ "$(wg_name "$f")" = "$h" ] && return 0; done
   return 1
 }
 hyperprox_cts() { local f; for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do [ -f "$f" ] && is_ours "$f" && ! wg_of_run "$f" && basename "$f" .conf; done | sort -n; }
@@ -85,28 +86,47 @@ on_node() {
   ssh "${opts[@]}" "$1" 'bash -s'
 }
 
-# A file from inside the container, running or not. A stopped one is mounted first, here and not in ct_file: that runs in a
-# subshell, which could not remember that there is something to unmount.
-MOUNTED=0
-mount_ct() {
-  [ "$CT_RUNS" -eq 0 ] || return 0
-  pct mount "$CTID" >/dev/null 2>&1 || return 1
-  MOUNTED=1
+# ---- looking into a container -------------------------------------------------
+# Sent to a node ahead of what looks into a container there, the chosen one included. Three rules:
+# - Nothing in a container that is off is run: that would be as root of the node. Its files are read from the node. `inside` gives a
+#   file's place there, and fails when a link in the container leads out of it.
+# - One that is off is opened (pct mount, which locks it) and always closed again: signals and a closed terminal are ignored, so
+#   nothing can end this between the two.
+# - So that it cannot hang for ever instead, every step has a time limit. One somebody else holds open is never closed.
+LOOK='
+trap "" INT TERM HUP PIPE
+lim() { timeout -s KILL "${HPX_WAIT:-60}" "$@" </dev/null 2>/dev/null; }
+held=""; up=0
+open_ct() {
+  held=""; up=0; case "$(lim pct status "$1")" in *running*) up=1; return 0;; esac
+  lim pct mount "$1" >/dev/null; case $? in 0) held="$1";; 137) held="$1"; return 1;; *) return 1;; esac
 }
-ct_file() {
-  if [ "$CT_RUNS" -eq 1 ]; then pct exec "$CTID" -- cat "$1" 2>/dev/null </dev/null
-  else chroot "${HPX_LXC_DIR:-/var/lib/lxc}/$CTID/rootfs" /bin/cat "$1" 2>/dev/null </dev/null; fi   # chroot: a link in there cannot lead out
-  return 0
+close_ct() { [ -z "$held" ] || lim pct unmount "$held" >/dev/null; held=""; }
+inside() { local b f; b="$(realpath -e "$lxc/$1/rootfs")" && f="$(realpath -m "$b$2")" && [ "${f#"$b"/}" != "$f" ] && printf "%s\n" "$f"; }
+'
+look() { printf 'export HPX_WAIT=%q; lxc=%q\n%s\n' "${HPX_WAIT:-60}" "${HPX_LXC_DIR:-/var/lib/lxc}" "$LOOK"; }
+# read_ct NODE CTID FILE...: each file whole (nothing when it is not there or empty; for ?FILE only whether it is), each followed
+# by HPX-END, and HPX-READ last. Without that last line it failed, and the last line says at what: HPX-SHUT, HPX-BLIND, HPX-UNREAD.
+read_ct() {
+  local node="$1"; shift
+  { look; printf 'n=%s; files=(' "$1"; shift; printf '%q ' "$@"; echo ')'; cat <<'S'
+end() { close_ct; echo "$1"; exit 0; }
+p='[ -s "$0" ] && echo HPX-THERE || echo HPX-ABSENT'
+r() { local f; if [ "$up" = 1 ]; then lim pct exec "$n" -- cat "$1"; else f="$(inside "$n" "$1")" && [ -f "$f" ] && lim cat "$f"; fi; }
+q() { local f; if [ "$up" = 1 ]; then lim pct exec "$n" -- sh -c "$p" "$1"; elif f="$(inside "$n" "$1")"; then sh -c "$p" "$f"; fi; }
+open_ct "$n" || end HPX-SHUT
+[ -n "$(r /etc/hostname)" ] || end HPX-BLIND
+for f in "${files[@]}"; do
+  if [ "${f#\?}" != "$f" ]; then [ "$(q "${f#\?}")" != HPX-THERE ] || echo yes
+  elif o="$(r "$f")" && [ -n "$o" ]; then printf '%s\n' "$o"
+  elif [ "$(q "$f")" != HPX-ABSENT ]; then end HPX-UNREAD; fi
+  echo HPX-END
+done
+end HPX-READ
+S
+  } | on_node "$node" 2>/dev/null
 }
-# The same, but "could not be read" (fails) is not "not there" (nothing).
-ct_read() {
-  local out p='[ -s "$0" ] && echo HPX-THERE || echo HPX-ABSENT'
-  out="$(ct_file "$1")"; [ -z "$out" ] || { printf '%s\n' "$out"; return 0; }
-  if [ "$CT_RUNS" -eq 1 ]; then out="$(pct exec "$CTID" -- sh -c "$p" "$1" 2>/dev/null </dev/null)"
-  else out="$(chroot "${HPX_LXC_DIR:-/var/lib/lxc}/$CTID/rootfs" /bin/sh -c "$p" "$1" 2>/dev/null </dev/null)"; fi
-  [ "$out" = HPX-ABSENT ]
-}
-unmount_ct() { [ "$MOUNTED" -eq 0 ] || pct unmount "$CTID" >/dev/null 2>&1; MOUNTED=0; }
+part() { awk -v want="$1" '$0 == "HPX-END" {n++; next} n == want && !/^HPX-READ$/'; }   # the file number N (from 0) in what read_ct gave
 
 # One rule decides about everything that gives access or that two HyperProx could share (a token, a key, the maintenance user, a
 # WireGuard container): it goes only if this install's own record proves that it is its own, and no other HyperProx has it on
@@ -127,35 +147,18 @@ login_key_in() { json 'print $1 if ($d->{nodeLoginKey} // "") =~ m{^ssh-ed25519 
 wg_ct_in() { json 'print $1 if ($d->{wireguardCt} // "") =~ /^([1-9][0-9]{2,8})$/'; }
 sched_key_in() { awk '$1 == "ssh-ed25519" && $2 ~ /^AAAA[A-Za-z0-9+\/=]+$/ {print $2; exit}'; }
 
-# Sent ahead of what reads in another container that is off. Nothing in there is run: that would be as root of this node. `inside`
-# gives the file's place on the node, and fails when a link in the container leads out of it.
-INSIDE='lxc="${HPX_LXC_DIR:-/var/lib/lxc}"; inside() { local b f; b="$(realpath -e "$lxc/$1/rootfs")" && f="$(realpath -m "$b$2")" && [ "${f#"$b"/}" != "$f" ] && printf "%s\n" "$f"; }'
 # A copy of this HyperProx (a clone, or a backup restored beside it) logs in with the same tokens and keys. It is known by what
 # is made once per install and copied with it: any of these lines of .env the same. (The install id is not in every .env.)
 whose() { tr -d '\r' | grep -E '^(HYPERPROX_INSTALL_ID|GRAFANA_SECRET_KEY|POSTGRES_PASSWORD|PROXMOX_TOKEN_SECRET)=.' | sort -u; }
 is_copy() {   # is_copy CTID CONF: 0 yes, 1 no, 2 it could not be read. Notes what that one has on record as claimed.
   local out mine theirs e k; mine="$(whose <<< "$env")"
-  # A file that is there but cannot be read ends it: only "read whole" counts.
-  out="$({ printf 'n=%s; HPX_LXC_DIR=%q\n%s\n' "$1" "${HPX_LXC_DIR:-/var/lib/lxc}" "$INSIDE"; cat <<'S'
-if pct status "$n" | grep -q running; then
-  p='[ -s "$0" ] && echo HPX-THERE || echo HPX-ABSENT'
-  r() { pct exec "$n" -- cat "$1" </dev/null; }; q() { pct exec "$n" -- sh -c "$p" "$1" </dev/null; }
-else
-  pct mount "$n" >/dev/null 2>&1 || exit 1; trap 'pct unmount "$n" >/dev/null 2>&1' EXIT
-  r() { local f; f="$(inside "$n" "$1")" && [ -f "$f" ] && cat "$f"; }; q() { local f; f="$(inside "$n" "$1")" && [ ! -s "$f" ] && echo HPX-ABSENT; }
-fi
-rd() { local o; if o="$(r "$1")" && [ -n "$o" ]; then printf '%s\n' "$o"; elif [ "$(q "$1")" != HPX-ABSENT ]; then exit 1; fi; echo "HPX-END"; }
-rd /opt/hyperprox/.env; rd /opt/hyperprox/data/setup/bootstrap.json; rd /opt/hyperprox/data/scheduler-key.pub
-[ -n "$(r /etc/hostname)" ] && echo HPX-READ
-S
-  } | on_node "$(conf_node "$2")" 2>/dev/null)" || out=""
-  grep -qx HPX-READ <<< "$out" || return 2
-  part() { awk -v want="$1" '$0 == "HPX-END" {n++; next} n == want' <<< "$out"; }
-  e="$(part 0)"
+  out="$(read_ct "$(conf_node "$2")" "$1" /opt/hyperprox/.env /opt/hyperprox/data/setup/bootstrap.json /opt/hyperprox/data/scheduler-key.pub)"
+  [ "$(tail -1 <<< "$out")" = HPX-READ ] || return 2
+  e="$(part 0 <<< "$out")"
   k="$(token_in <<< "$e")"; [ -z "$k" ] || claim "token $k"
-  k="$(part 1 | login_key_in)"; [ -z "$k" ] || claim "key $k"
-  k="$(part 2 | sched_key_in)"; [ -z "$k" ] || claim "key $k"
-  k="$(part 1 | wg_ct_in)"; [ -z "$k" ] || claim "wg $k"
+  k="$(part 1 <<< "$out" | login_key_in)"; [ -z "$k" ] || claim "key $k"
+  k="$(part 2 <<< "$out" | sched_key_in)"; [ -z "$k" ] || claim "key $k"
+  k="$(part 1 <<< "$out" | wg_ct_in)"; [ -z "$k" ] || claim "wg $k"
   theirs="$(whose <<< "$e")"
   [ -n "$mine" ] && [ -n "$theirs" ] && grep -qxF -f <(printf '%s\n' "$mine") <<< "$theirs"
 }
@@ -163,17 +166,16 @@ S
 # Looks into every container of a node, by HyperProx's own files and not by its name or notes: "HPX n" or "DARK n" (it could not
 # be looked into). One that is off is opened for it and closed again. Virtual machines cannot be looked into.
 scan_node() {   # scan_node NODE, with the containers to pass over on standard input
-  { printf 'skip=" %s "; HPX_LXC_DIR=%q\n%s\n' "$(tr '\n' ' ')" "${HPX_LXC_DIR:-/var/lib/lxc}" "$INSIDE"; cat <<'S'
+  { look; printf 'skip=" %s "\n' "$(tr '\n' ' ')"; cat <<'S'
 t='if [ -s /opt/hyperprox/.env ] || [ -s /opt/hyperprox/docker-compose.yml ]; then echo HPX; else echo NONE; fi'
-m=""; trap '[ -z "$m" ] || pct unmount "$m" >/dev/null 2>&1' EXIT
-for n in $(pct list | awk 'NR > 1 {print $1}'); do
+for n in $(lim pct list | awk 'NR > 1 {print $1}'); do
   case "$skip" in *" $n "*) continue;; esac
   a=""
-  if pct status "$n" | grep -q running; then a="$(timeout 20 pct exec "$n" -- sh -c "$t" 2>/dev/null </dev/null)"
-  elif pct mount "$n" >/dev/null 2>&1; then
-    m="$n"; if e="$(inside "$n" /opt/hyperprox/.env)" && c="$(inside "$n" /opt/hyperprox/docker-compose.yml)"; then a=NONE; if [ -s "$e" ] || [ -s "$c" ]; then a=HPX; fi; fi
-    pct unmount "$n" >/dev/null 2>&1; m=""
+  if open_ct "$n"; then
+    if [ "$up" = 1 ]; then a="$(lim pct exec "$n" -- sh -c "$t")"
+    elif e="$(inside "$n" /opt/hyperprox/.env)" && c="$(inside "$n" /opt/hyperprox/docker-compose.yml)"; then a=NONE; if [ -s "$e" ] || [ -s "$c" ]; then a=HPX; fi; fi
   fi
+  close_ct
   case "$a" in HPX) echo "HPX $n";; NONE) ;; *) echo "DARK $n";; esac
 done
 echo HPX-SCANNED
@@ -214,15 +216,16 @@ remove_token() {   # user name
 NL_KEY=""; SCHED_KEY=""; BY_NUMBER=1; BY_ADDRESS=1
 keys_awk() {   # keys_awk ACTION: what to do with each line; `kind` holds the above
   awk -v ct="$CTID" -v ip="$ip" -v nk="$NL_KEY" -v sk="$SCHED_KEY" -v bn="$BY_NUMBER" -v ba="$BY_ADDRESS" -v gate="command=\"$GATE\"" -v claims=" $(sed -n 's/^key //p' <<< "$CLAIMS" | tr '\n' ' ')" '
-    { body = match($0, /(ssh-[a-z0-9]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA[A-Za-z0-9+\/=]+/) ? substr($0, RSTART, RLENGTH) : ""; sub(/^[^ ]+ /, "", body); kind = ""; one = $0; keys = gsub(/(ssh-[a-z0-9]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA/, "", one)
+    { body = match($0, /(ssh-[a-z0-9]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA[A-Za-z0-9+\/=]+/) ? substr($0, RSTART, RLENGTH) : ""; sub(/^[^ ]+ /, "", body); kind = ""; exact = 0; one = $0; keys = gsub(/(ssh-[a-z0-9]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA/, "", one)
+      if (keys == 1) exact = /^ssh-ed25519 [A-Za-z0-9+\/=]+ hyperprox-ct[0-9]+$/ || (index($0, gate) > 0 && /^restrict,[^ ]* ssh-ed25519 [A-Za-z0-9+\/=]+ hyperprox-scheduler$/)
       login = (nk != "") ? (index($0, " " nk " ") > 0) : (bn == 1 && $NF == "hyperprox-ct" ct)
       isgate = index($0, gate) > 0
       sched = (sk != "") ? (index($0, " " sk " ") > 0) : (isgate && ba == 1 && ip != "" && index($0, "from=\"" ip "\"") > 0)
       if (/^[ \t]*#/) kind = ""
-      else if (login) kind = (keys == 1 && /^ssh-ed25519 [A-Za-z0-9+\/=]+ hyperprox-ct[0-9]+$/) ? "mine" : "odd"
-      else if (sched) kind = (keys == 1 && isgate && /^restrict,[^ ]* ssh-ed25519 [A-Za-z0-9+\/=]+ hyperprox-scheduler$/) ? "mine" : "odd"
-      else if (isgate) kind = (keys == 1) ? "gate" : "odd"
-      else if ($NF ~ /hyperprox-ct[0-9]+$/ && keys != 1) kind = "odd"
+      else if (login) kind = (exact && !isgate) ? "mine" : "odd"
+      else if (sched) kind = (exact && isgate) ? "mine" : "odd"
+      else if (isgate) kind = (keys > 1) ? "odd" : "gate"
+      else if ($NF ~ /hyperprox-ct[0-9]+$/ && keys > 1) kind = "odd"
       else if ($NF ~ /hyperprox-ct[0-9]+$/) { kind = "old"; num = $NF; sub(/^.*hyperprox-ct/, "", num) }
       if (kind != "" && kind != "odd" && index(claims, " " body " ") > 0) kind = "theirs" }
     '"$1" "$KEYS" 2>/dev/null
@@ -400,7 +403,7 @@ main() {
 
   # ---- which HyperProx ------------------------------------------------------
   node_on() { grep -qx "$1"$'\t'online <<< "$list"; }
-  local all conf="" host ip made=0 other wg="" f env="" rec="" work="" id steps="" what
+  local all conf="" host ip made=0 other wg="" f env="" rec="" work="" id steps="" what out
   all="$(hyperprox_cts)"; CT_RUNS=0
   if [ -n "$ADDR" ]; then
     [ -z "$CTID" ] || die "Use --vmid or --address, not both."
@@ -419,23 +422,26 @@ main() {
   [ "$f" = "$THIS_NODE" ] || die "Container $CTID is on node $f. Run this there."
   host="$(conf_get "$conf" hostname)"; is_ours "$conf" && made=1
   pct status "$CTID" 2>/dev/null | grep -q running && CT_RUNS=1
-  trap 'unmount_ct' EXIT; trap 'exit 130' INT TERM HUP
+  trap 'exit 130' INT TERM HUP
   ip="$(conf_ip "$conf")"; [ -n "$ip" ] || [ "$CT_RUNS" -eq 0 ] || ip="$(pct exec "$CTID" -- hostname -I 2>/dev/null </dev/null | awk '{print $1}')"
   # What is in it says which tokens and node files are its own. Without that nothing may go, the container least of all.
-  mount_ct || die "Container $CTID is off and could not be opened to read what HyperProx did. Nothing was changed. If Proxmox shows it as locked (mounted), run: pct unmount $CTID   Otherwise start it, and run this again."
-  [ -n "$(ct_file /etc/hostname)" ] || die "Container $CTID could not be read, so there is no telling what is HyperProx's. Nothing was changed. Start it (or restart it) and run this again."
-  { env="$(ct_read /opt/hyperprox/.env)" && rec="$(ct_read /opt/hyperprox/data/setup/bootstrap.json)" && work="$(ct_read /opt/hyperprox/data/setup/node-work.txt)" \
-    && SCHED_KEY="$(ct_read /opt/hyperprox/data/scheduler-key.pub)"; } || die "What HyperProx wrote down in container $CTID could not be read. Nothing was changed. Restart the container and run this again."
-  [ -z "$(ct_file /var/lib/tailscale/tailscaled.state | head -c 1)" ] || LEFT+=("its machine in your Tailscale network: remove it at https://login.tailscale.com/admin/machines")
+  out="$(read_ct "$THIS_NODE" "$CTID" /opt/hyperprox/{.env,data/setup/bootstrap.json,data/setup/node-work.txt,data/scheduler-key.pub} '?/var/lib/tailscale/tailscaled.state')"
+  case "$(tail -1 <<< "$out")" in
+    HPX-READ) ;;
+    HPX-SHUT) die "Container $CTID is off and could not be opened to read what HyperProx did. Nothing was changed. If Proxmox shows it as locked (mounted), run: pct unmount $CTID   Otherwise start it, and run this again.";;
+    HPX-UNREAD) die "What HyperProx wrote down in container $CTID could not be read. Nothing was changed. Restart the container and run this again.";;
+    *) die "Container $CTID could not be read, so there is no telling what is HyperProx's. Nothing was changed. Start it (or restart it) and run this again.";;
+  esac
+  env="$(part 0 <<< "$out")"; rec="$(part 1 <<< "$out")"; work="$(part 2 <<< "$out")"; SCHED_KEY="$(part 3 <<< "$out")"
+  [ -z "$(part 4 <<< "$out")" ] || LEFT+=("its machine in your Tailscale network: remove it at https://login.tailscale.com/admin/machines")
   SCHED_KEY="$(sched_key_in <<< "$SCHED_KEY")"; NL_KEY="$(login_key_in <<< "$rec")"
-  unmount_ct
   [ "$made" -eq 1 ] || [ -n "$env" ] || die "Container $CTID ($host) does not hold a HyperProx, so nothing was removed."
   id="$(sed -n 's/^HYPERPROX_INSTALL_ID=//p' <<< "$env" | tr -cd 'a-f0-9' | head -c 8)"; what="HyperProx in container $CTID ($host${ip:+, $ip}) on $THIS_NODE"
   fi
 
   # ---- another HyperProx on this cluster ------------------------------------
   # A copy lives on the same tokens and keys, so they stay. Looked for among HyperProx's containers and any of the same name.
-  local copies="" c mytok mark="" dark="" unfinished=0
+  local copies="" c mytok mark="" dark="" unfinished=0 bare=0
   mytok="$(token_in <<< "$env")"
   [ -z "$conf" ] || mark="$(run_mark "$conf")"
   [ -z "$mark" ] && [ -n "$env$ADDR" ] || unfinished=1
@@ -476,7 +482,7 @@ main() {
   # An install that never finished had no maintenance key yet, and its number may have been another one's.
   [ "$unfinished" -eq 0 ] || { BY_NUMBER=0; BY_ADDRESS=0; }
   # An unfinished install beside anything that is, or may be, another HyperProx loses its container and nothing else.
-  if [ "$unfinished" -eq 1 ] && [ -n "$other$dark" ]; then mark=""; id=""; mytok=""; NL_KEY=""; SCHED_KEY=""; BY_NUMBER=0; BY_ADDRESS=0; fi
+  if [ "$unfinished" -eq 1 ] && [ -n "$other$dark" ]; then bare=1; mark=""; id=""; mytok=""; NL_KEY=""; SCHED_KEY=""; BY_NUMBER=0; BY_ADDRESS=0; fi
   [ -z "$dark" ] || BY_NUMBER=0
   if [ -n "$other" ]; then BY_NUMBER=0; [ -n "$ADDR" ] || BY_ADDRESS=0; claim "user $SCHED_USER"; fi
 
@@ -527,17 +533,21 @@ main() {
   if [ "$made" -eq 1 ] && [ -z "$rec$work" ]; then
     LEFT+=("monitoring on the nodes: this install has no record of what it added there (it did not finish?), so nothing was assumed")
   fi
-  # Its WireGuard container: the number on record, or this run's mark while the install is unfinished. Any other is named.
+  # Its WireGuard container: the number on record and the WireGuard mark, or this run's mark while the install is unfinished.
+  # Its name proves nothing. Any other one that no HyperProx has on record is named, and so is its own on another node.
   if [ "$made" -eq 1 ]; then
-    t="$(wg_ct_in <<< "$rec")"
-    for f in "$PVE_ETC/nodes/$THIS_NODE"/lxc/*.conf; do
-      c="$(basename "$f" .conf)"; [ -f "$f" ] && [ "$(conf_get "$f" hostname)" = "${host}-wg" ] || continue
-      proved=0
+    t="$(wg_ct_in <<< "$rec")"; [ "$bare" -eq 0 ] || t=""
+    for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
+      c="$(basename "$f" .conf)"; [ -f "$f" ] && [ "$c" != "$CTID" ] || continue
+      proved=0; n="$(conf_node "$f")"
       if conf_desc "$f" | grep -q "^${WG_MARK}"; then [ "$c" = "$t" ] && proved=1
-      elif u="$(run_mark "$f")"; then [ "$u" = "$mark" ] && proved=1
+      elif u="$(run_mark "$f")" && [[ "$(conf_get "$f" hostname)" == *-wg ]]; then [ "$u" = "$mark" ] && proved=1
       else continue; fi
-      if ours "$proved" "wg $c"; then wg="$c"
-      else LEFT+=("container $c (${host}-wg), a WireGuard server: nothing says it is this one's. If no other HyperProx uses it: pct shutdown $c; pct destroy $c --purge"); fi
+      if ours "$proved" "wg $c"; then
+        if [ "$n" = "$THIS_NODE" ]; then wg="$c"; else stays "container $c on node $n, its WireGuard server. Remove it there: pct shutdown $c; pct destroy $c --purge"; fi
+      elif [ "$proved" -eq 1 ] || ! claimed "wg $c"; then
+        stays "container $c on node $n, a WireGuard server: nothing says it is this one's alone. If no other HyperProx uses it, remove it there: pct shutdown $c; pct destroy $c --purge"
+      fi
     done
   fi
 
@@ -546,24 +556,28 @@ main() {
   [ -e "$lock" ] || lock=""
   if [ -n "$lock" ] && ! ours "$maint" "user $SCHED_USER"; then LEFT+=("$lock: the mark that a node is being restarted, maybe by another HyperProx. If none is, it blocks the next restart: rm -r $lock"); lock=""; fi
 
-  local keys_n=0 k v
+  local keys_n=0 k v e
   if [ -r "$KEYS" ]; then
     [ -n "$copies" ] || keys_n="$(keys_awk 'kind == "mine" {n++} END {print n + 0}')"
-    while IFS= read -r f; do LEFT+=("line $f of $KEYS: HyperProx's key is on it, but not alone or not as HyperProx wrote it. Remove only the part from its last 'ssh-ed25519' on; anything before that is another key"); done < <(keys_awk 'kind == "odd" {print NR}')
+    while read -r f n; do
+      text="Look at it, and remove it by hand"; [ "$n" -le 1 ] || text="Remove only the part from its last 'ssh-ed25519' on; anything before that is another key"
+      LEFT+=("line $f of $KEYS: HyperProx's key is on it, but not alone or not as HyperProx wrote it. $text")
+    done < <(keys_awk 'kind == "odd" {print NR, keys}')
     # (With another HyperProx here, the login key of a container that is there is that one's.)
-    while read -r k f v; do
+    while read -r k f e v; do
       [ -z "$copies" ] || continue
-      # The command takes out every line with that key on it, so it is given only when that is this one line.
-      if [ -n "$v" ] && [ "$(grep -cF -- "$v" "$KEYS")" -eq 1 ]; then text="with: sed -i --follow-symlinks '\\|$v|d' $KEYS"; else text="by hand (that key is on more than one line)"; fi
+      # The command takes out every line with that key on it, so it is given only when that is this one line, and that line is
+      # exactly as HyperProx writes it.
+      if [ "$e" = 1 ] && [ "$(grep -cF -- "$v" "$KEYS")" -eq 1 ]; then text="with: sed -i --follow-symlinks '\\|$v|d' $KEYS"; else text="by hand, after a look at that line: it is not exactly as HyperProx writes it, or its key is on another line too"; fi
       if [ "$k" = theirs ]; then LEFT+=("an SSH key in $KEYS that another HyperProx here has on record and uses")
       elif [ "$k" = gate ]; then stays "a scheduled-maintenance key in $KEYS (hyperprox-scheduler): nothing says it is this one's. $gone_if $text"
       elif [ "$f" != "$CTID" ] && conf_of "$f" >/dev/null; then LEFT+=("the SSH key hyperprox-ct$f in $KEYS: that is container $f's")
       else stays "the SSH key hyperprox-ct$f in $KEYS, a full root login: nothing says it is this one's$([ "$f" = "$CTID" ] || echo ", and there is no container $f"). $gone_if $text"; fi
-    done < <(keys_awk 'kind == "gate" || kind == "old" || kind == "theirs" {print kind, (kind == "old" ? num : "-"), body}')
+    done < <(keys_awk 'kind == "gate" || kind == "old" || kind == "theirs" {print kind, (kind == "old" ? num : "-"), exact, body}')
   fi
 
   # ---- each node: look first ------------------------------------------------
-  local node st out shared=0; [ -n "$other" ] && shared=1
+  local node st shared=0; [ -z "$other" ] && [ "$bare" -eq 0 ] || shared=1
   node_do() { { printf 'DRY=%s; SHARED=%s; MAINT=%s; STEPS=%q\n' "$1" "$shared" "$maint" "$(awk -F'\t' -v n="$2" '$1 == n {printf "%s ", $2}' <<< "$steps")"; node_script; } | on_node "$2" 2>/dev/null; }
   while IFS=$'\t' read -r node st; do
     [ -n "$node" ] || continue
@@ -587,7 +601,7 @@ main() {
   say "$([ "$DRY" -eq 1 ] && echo 'Would be removed:' || echo 'Will be removed:')"
   if [ "$made" -eq 1 ]; then say "  - container $CTID with everything in it: settings, history and the password vault"
   elif [ "$CTID" != none ]; then LEFT+=("container $CTID: you made it, not bootstrap.sh. Delete it in Proxmox when you no longer need what is in it"); fi
-  [ -z "$wg" ] || say "  - container $wg ($host-wg), its WireGuard server"
+  [ -z "$wg" ] || say "  - container $wg, its WireGuard server"
   for t in "${tokens[@]}"; do say "  - API token ${t%%$'\t'*}!${t#*$'\t'} and its permissions"; done
   [ "$sched" -eq 0 ] || say "  - Proxmox user $SCHED_USER and role $SCHED_ROLE (scheduled maintenance)"
   [ "$keys_n" -eq 0 ] || say "  - $keys_n SSH key line$([ "$keys_n" -eq 1 ] || echo s) of its own in $KEYS"
@@ -597,6 +611,7 @@ main() {
   f=0; [ ! -r "$KEYS" ] || f="$(awk '$NF ~ /^hyperprox-(deck|xfer):/ {n++} END {print n + 0}' "$KEYS")"
   [ "$f" -eq 0 ] || LEFT+=("$f SSH key line(s) of a HyperProx elsewhere that manages this server (hyperprox-deck, hyperprox-xfer)")
   [ -z "$other" ] || LEFT+=("what it shares with another HyperProx on this cluster ($other): monitoring and the maintenance gate on the nodes. Removing the last HyperProx here names what is left of them, with the commands")
+  [ -n "$other" ] || [ "$bare" -eq 0 ] || LEFT+=("monitoring and the maintenance gate on the nodes: container $dark could be another HyperProx that uses them")
   [ "$made" -eq 0 ] || LEFT+=("the Debian template the container was made from (it can serve other containers; it is under CT Templates on your storage)")
   LEFT+=("backups of the container, and everything you made with HyperProx: guests, DNS records, proxy hosts, firewall rules")
   LEFT+=("servers added under Clusters: remove HyperProx's keys there (lines with hyperprox-deck or hyperprox-xfer in root's authorized_keys)")
