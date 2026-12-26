@@ -52,7 +52,7 @@ function cluster(nodes, opts = {}) {
   const w = (n, body) => fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${log}\n${body}\n`, { mode: 0o755 })
   const nodeJson = JSON.stringify(Object.keys(nodes).map(n => ({ node: n, status: 'online' })))
   const statusJson = JSON.stringify(Object.keys(nodes).map((n, i) => ({ type: 'node', name: n, ip: `127.0.0.${i + 2}` })))
-  w('pveversion', 'echo "pve-manager/9.1.0/abc (running kernel: 7.0.0-1-pve)"')
+  w('pveversion', 'echo "pve-manager/${FAKE_PVE:-9.1.0}/abc (running kernel: 7.0.0-1-pve)"')
   w('hostname', 'case "$1" in -I) echo 10.9.9.9;; *) echo installer;; esac')
   w('dpkg', '[ "$1" = --print-architecture ] && [ -n "${FAKE_ARCH-amd64}" ] && echo "${FAKE_ARCH-amd64}" && exit 0; exit 1')
   w('dpkg-query', 'case "$*" in *lxc-pve*) echo "${FAKE_LXC-7.0.0-2}";; *) echo "${FAKE_PVE_CONTAINER-6.1.30}";; esac')
@@ -1091,13 +1091,14 @@ test('a key file that cannot be written: said so, the install goes on, and the f
 })
 
 test('Proxmox too old for Debian 13.1 and later, or for Docker in a container: said before anything is made, with the command', () => {
-  for (const [v, ok, l] of [['6.1.30', false, '6.0.4-2'], ['6.1.30', true, '6.0.5-2'], ['5.2.6', false, '6.0.0-1'], ['5.3.6', true, '6.0.0-2'], ['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
+  for (const [v, ok, l, pve] of [['4.4-7', false, '5.0.2-2', '7.4-17'], ['5.0.4', false, '5.0.2-4', '8.0.3'], ['6.1.30', false, '6.0.4-2'], ['6.1.30', true, '6.0.5-2'], ['5.2.6', false, '6.0.0-1'], ['5.3.6', true, '6.0.0-2'], ['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
     const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], available: [T13_AMD] })
     try {
-      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v, FAKE_LXC: l ?? '7.0.0-2' })
+      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v, FAKE_LXC: l ?? '7.0.0-2', FAKE_PVE: pve ?? '' })
       const out = plain(r.stdout + r.stderr)
       assert.equal(r.status, ok ? 0 : 1, `${v} ${l}: ${out}`)
       if (ok) continue
+      if (pve?.startsWith('7')) { assert.match(out, /Proxmox 7\.4-17\. HyperProx needs Proxmox 8 or newer/); assert.doesNotMatch(out, /apt-get/); assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m); continue }
       assert.match(out, /Repositories[^]*Disable each line from enterprise[^]*No-Subscription[^]*apt-get update && apt-get install lxc-pve pve-container/)
       assert.ok(out.includes(l ?? v), out)
       assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)

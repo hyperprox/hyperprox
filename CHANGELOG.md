@@ -37,6 +37,7 @@ know or do before they install. Newest entry at the top.
   - Technical: `ak_add` and `ak_remove` in `bootstrap.sh`; the file is compared after each write and put back if it differs.
 - **An older Proxmox that cannot make a Debian 13 container is told so at the start,** with the command that updates it. Before, the install stopped halfway and cleaned up.
   - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8. Where a Debian 12 template is to be had, that one is used instead.
+- **On Proxmox 7 the installer says at the start that it needs Proxmox 8 or newer.** Nothing is changed on the node.
 - **The installer leaves room for what already runs on your server.** It keeps 1 GB of memory free and stops, with nothing changed, when less than 5 GB is free. You can still go ahead yourself with `--memory`.
 - **More is found out before anything is made:** a cluster without a majority of its servers, a server with IPv6 only or behind a proxy, another HyperProx that is there already (with how to update it instead), and monitoring that would be readable from the internet.
 - **The last page of the setup shows what really happened.** Each line appears when it is done. If something failed or still runs, it says so by name instead of showing a green tick.

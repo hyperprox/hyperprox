@@ -1759,7 +1759,10 @@ main() {
   ui_step "Looking around"
   command -v pveversion >/dev/null 2>&1 || die "This must run on a Proxmox VE host — pveversion was not found."
   [ "$(id -u)" -eq 0 ] || refuse "This must run as root. Put sudo before bash: curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | sudo bash"
-  ui_kv "Proxmox VE" "$(pveversion | cut -d/ -f2)"
+  _pve="$(pveversion | cut -d/ -f2)"
+  ui_kv "Proxmox VE" "$_pve"
+  # By Proxmox's own number: the first Proxmox 8 still had an lxc-pve 5, and an update helps it.
+  case "$_pve" in [1-7].*) refuse "This is Proxmox $_pve. HyperProx needs Proxmox 8 or newer, so this node has to be upgraded first: https://pve.proxmox.com/wiki/Category:Upgrade. Nothing was changed.";; esac
   # Without a majority of its nodes a cluster takes no change: no container, no token, no key.
   node_ip "$(hostname -s 2>/dev/null)" >/dev/null
   if grep -qE '"quorate"[[:space:]]*:[[:space:]]*"?0' <<< "$CLUSTER_STATUS"; then
