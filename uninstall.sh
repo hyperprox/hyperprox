@@ -416,7 +416,8 @@ main() {
     for t in "${tokens[@]}"; do [ "$t" = "$u"$'\t'"$n" ] && continue 2; done
     if [ "$u" = hyperprox@pve ]; then LEFT+=("API token ${u}!${n}: a HyperProx elsewhere may manage this server with it")
     elif [ -n "$copies" ]; then :   # said above
-    elif [ -n "$other" ]; then LEFT+=("API token ${u}!${n}: not this one's; the other HyperProx may be using it")
+    elif [ -z "$envtok" ] && [[ "$c" == *"[container $CTID]"* ]]; then LEFT+=("API token ${u}!${n}: made for a container $CTID, by this install or by another HyperProx that had the number before. There is no proof which, so it stays")
+    elif [ -n "$other" ]; then LEFT+=("API token ${u}!${n}: nothing says it is this one's; another HyperProx may be using it")
     else LEFT+=("API token ${u}!${n}: nothing says this HyperProx made it. If nothing uses it: Datacenter > Permissions > API Tokens"); fi
   done <<< "$alltok"
 

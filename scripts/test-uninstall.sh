@@ -103,7 +103,7 @@ check "run again: nothing to remove, and it says so"          '[[ $rc -ne 0 ]] &
 cluster two; second; out="$(run -y)"; rc=$?
 check "two HyperProx: the number is asked for"                '[[ $rc -ne 0 ]] && grep -q "more than one HyperProx here: containers 100 101" <<< "$out" && [[ -e "$W/pve/nodes/pve1/lxc/100.conf" ]]'
 out="$(run -y --vmid 100)"; rc=$?
-check "  the other one's token is not called unused"          'grep -q "hyperprox-old: not this one" <<< "$out"'
+check "  the other one's token is not called unused"          'grep -q "hyperprox-old: nothing says it is this one" <<< "$out"'
 check "  only 100 goes; gate, monitoring and maintenance user stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/pve/nodes/pve2/lxc/101.conf" && -e "$W/sys-pve1$GATE" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -s "$W/sched" ]]'
 
 # Container numbers and addresses are given out again. 100 was HyperProx once; its backup runs on as 101, with its token, metrics
@@ -122,7 +122,7 @@ check "  without a key on record both keys stay, and are named" '[[ $rc -eq 0 ]]
 freed fr3; rm "$W/pve/nodes/pve2/lxc/101.conf"; rec AAAAnew; out="$(run -y)"
 check "  the restored one is not a container here: its login key is noticed, and what they share stays" 'others && grep -q "one whose login key also has the number 100" <<< "$out"'
 freed fr4; rm "$W/ct100/opt/hyperprox/.env"; out="$(run -y --vmid 100)"; rc=$?
-check "an install that never finished goes, beside a working HyperProx that keeps everything" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && others && grep -q "hyperprox-2: not this one" <<< "$out"'
+check "an install that never finished goes, beside a working HyperProx that keeps everything" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && others && grep -q "hyperprox-2: made for a container 100" <<< "$out"'
 freed fr5; rm "$W/ct100/opt/hyperprox/.env"; sed -i /101/d "$W/running"; touch "$W/mounted-101"; out="$(run -y --vmid 100)"; rc=$?
 check "  also when the working one cannot be read"             '[[ $rc -eq 0 ]] && others'
 check "  no message anywhere advises deleting another HyperProx" '! grep -qiE "or delete it|need that one|Delete the one" "${here}/uninstall.sh"'
@@ -138,7 +138,7 @@ kept() { grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox-ct100$" "$W/
 cluster copy; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; out="$(run -y --vmid 101)"; rc=$?
 check "a restored copy is removed: the original keeps every token, key and gate" '[[ $rc -ne 0 ]] && grep -q "Run this there" <<< "$out" && kept'
 cat "$W/pve/nodes/pve2/lxc/101.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; rm "$W/pve/nodes/pve2/lxc/101.conf"; mkdir -p "$W/ct101/etc"; echo x > "$W/ct101/etc/hostname"; out="$(run -y --vmid 101)"; rc=$?
-check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 is a copy of it" <<< "$out" && ! grep -q "HyperProx is removed\|not this one" <<< "$out"'
+check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 is a copy of it" <<< "$out" && ! grep -q "HyperProx is removed\|this one.s; another" <<< "$out"'
 cluster copyoff; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; sed -i /101/d "$W/running"; run -y --vmid 100 > /dev/null; rc=$?
 check "a copy that is off is read too: tokens and keys stay"  '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && ! -e "$W/mounted-101" ]] && kept'
 cluster copyshut; second; sed -i /101/d "$W/running"; touch "$W/mounted-101"; before="$(state)"; out="$(run -y --vmid 100)"; rc=$?
