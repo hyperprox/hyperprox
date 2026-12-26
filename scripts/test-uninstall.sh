@@ -111,7 +111,7 @@ kept() { grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox-ct100$" "$W/
 cluster copy; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; out="$(run -y --vmid 101)"; rc=$?
 check "a restored copy is removed: the original keeps every token, key and gate" '[[ $rc -ne 0 ]] && grep -q "Run this there" <<< "$out" && kept'
 cat "$W/pve/nodes/pve2/lxc/101.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; rm "$W/pve/nodes/pve2/lxc/101.conf"; mkdir -p "$W/ct101/etc"; echo x > "$W/ct101/etc/hostname"; out="$(run -y --vmid 101)"; rc=$?
-check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 may be a copy of it" <<< "$out"'
+check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 may be a copy of it" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
 cluster copyoff; second; sed -i /101/d "$W/running"; out="$(run -y --vmid 100)"; rc=$?
 check "another HyperProx that is off could be a copy: tokens and keys stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "If it is not a copy, start it" <<< "$out"'
 cluster samename; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null
@@ -193,6 +193,9 @@ check "  without proof both stay, named with their command"   '[[ ! -e "$W/rmd" 
 
 cluster rest; mkdir -p "$W/pve/priv/hyperprox-reboot.lock" "$W/ct100/var/lib/tailscale"; echo '{}' > "$W/ct100/var/lib/tailscale/tailscaled.state"; out="$(run -y)"
 check "the restart lock goes; the Tailscale machine is named" '[[ ! -e "$W/pve/priv/hyperprox-reboot.lock" ]] && grep -q "login.tailscale.com/admin/machines" <<< "$out"'
+
+cluster noport; before="$(state)"; cp "$B/ssh" "$tmp/ssh"; printf '#!/bin/bash\nexit 255\n' > "$B/ssh"; out="$(run -y)"; rc=$?; cat "$tmp/ssh" > "$B/ssh"
+check "a node that is on but refuses the login: never told to remove it from the cluster" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "another port" <<< "$out" && ! grep -q "remove it from the cluster" <<< "$out"'
 
 cluster shared; touch "$W/sys-pve1/needs-prometheus-node-exporter" "$W/sys-pve2/etc/hyperprox/node-exporter-prior"; out="$(run -y)"
 check "a package others use stays, and is listed"             '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && grep -q "other packages use it" <<< "$out"'

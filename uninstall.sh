@@ -291,7 +291,7 @@ main() {
     esac
   done
   command -v pveversion >/dev/null 2>&1 || die "This runs on a Proxmox node, not inside HyperProx's container. In Proxmox open the node, then Shell, and run it there."
-  [ "$(id -u)" -eq 0 ] || die "This must run as root."
+  [ "$(id -u)" -eq 0 ] || die "This must run as root. Put sudo before bash: ... | sudo bash"
   THIS_NODE=""; [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
   [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s)"
 
@@ -418,8 +418,14 @@ main() {
   while IFS=$'\t' read -r node st; do
     [ -n "$node" ] || continue
     if [ "$st" != online ] || ! out="$(node_do 1 "$node" </dev/null)" || ! grep -q HPX-NODE-DONE <<< "$out"; then
-      LEFT+=("node $node could not be reached, so nothing on it was looked at. Run this again when it is back, before the container is deleted")
-      UNREACHED=1; continue
+      if [ "$st" = online ]; then
+        LEFT+=("node $node is on, but root cannot log in to it from here over SSH, so nothing on it was looked at")
+        UNREACHED="Node $node is on, but root cannot log in to it from here. Nothing was changed. Make this work first: ssh $node   (if its SSH is on another port, put that in /root/.ssh/config: Host $node $(node_ip "$node"), then Port N), and run this again."
+      else
+        LEFT+=("node $node could not be reached, so nothing on it was looked at. Run this again when it is back, before the container is deleted")
+        UNREACHED="Not every node answers: $node is off or out of reach. Nothing was changed. Start it, and run this again. (Only if that machine is gone for good: remove it from the cluster first.)"
+      fi
+      continue
     fi
     while IFS=$'\t' read -r k v; do case "$k" in DID) PLAN+=("on $node: $v");; KEPT) LEFT+=("on $node: $v");; BAD) LEFT+=("on $node, needs a look: $v");; esac; done <<< "$out"
   done <<< "$list"
@@ -450,7 +456,7 @@ main() {
   if [ "$DRY" -eq 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
 
   # The container is the proof of what is whose: with a node out of reach it must stay, or that node could never be cleaned.
-  [ "${UNREACHED:-0}" -eq 0 ] || die "Not every node answers. Nothing was changed. Start the missing node (or remove it from the cluster) and run this again."
+  [ -z "${UNREACHED:-}" ] || die "$UNREACHED"
   if [ "$YES" -ne 1 ]; then
     local a=""
     { exec 3< "${HPX_TTY:-/dev/tty}"; } 2>/dev/null || die "There is nobody to ask. Nothing was changed. Run it in a terminal, or add -y to go ahead without asking."
@@ -499,7 +505,8 @@ main() {
   fi
   say ""
   [ "$FAILED" -eq 0 ] || exit 1
-  [ "$made" -eq 1 ] || { say "What this HyperProx had on the nodes is removed."; exit 0; }
+  [ "$made" -eq 1 ] || { if [ "$CTID" = none ]; then say "What this HyperProx had on the nodes is removed."; else say "What this HyperProx had on the nodes is removed. Container $CTID itself is still there and running or stopped as it was: you made it, so deleting it is up to you."; fi; exit 0; }
+  [ -z "$copies" ] || { say "Container $CTID is removed. Its tokens, keys and maintenance gate are still in use by container $copies, so they stay."; exit 0; }
   say "HyperProx is removed. To install it again: https://github.com/hyperprox/hyperprox#quick-install"
 }
 
