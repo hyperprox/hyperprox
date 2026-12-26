@@ -87,7 +87,10 @@ test('1: the exact exploit strings are refused before anything reaches Proxmox',
   assert.ok([400, 404].includes((await call('POST', '/api/infra/vms/../100/lxc/stop')).statusCode))
   assert.deepEqual(seen, [], 'Proxmox received nothing')
   // A plain request still works and arrives as one path.
-  const ok = await call('POST', '/api/infra/vms/pve/100/lxc/stop')
+  const ask = await call('POST', '/api/infra/vms/pve/100/lxc/stop')
+  assert.equal(ask.json().code, 'confirm_required', ask.body)
+  assert.deepEqual(seen.filter(s => !s.startsWith('GET ')), [], 'a stop is confirmed first')
+  const ok = await app.inject({ method: 'POST', url: '/api/infra/vms/pve/100/lxc/stop', headers: { cookie, 'x-hyperprox-confirm': ask.json().confirm.token } })
   assert.equal(ok.statusCode, 200, ok.body)
   // Read-only lookups (node list, status) may come with it; only the one write must arrive, as one clean path.
   assert.deepEqual(seen.filter(s => !s.startsWith('GET ')), ['POST /api2/json/nodes/pve/lxc/100/status/stop'])
