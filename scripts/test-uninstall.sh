@@ -194,7 +194,16 @@ for sig in INT TERM HUP; do for who in 100 101; do
   check "$sig while container $who is being opened: it is closed again, and nothing is removed" '[[ $seen -eq 1 && $rc -ne 0 && ! -e "$W/mounted-$who" && "$(state)" == "$before" ]]'
 done; done
 cluster hang; second; echo 100 > "$W/running"; before="$(state)"; t=$SECONDS; out="$(FAKE_SLOW=20 HPX_WAIT=1 run -y --vmid 100)"; rc=$?
+check "it says that it is looking into the containers, before it does" 'grep -q "^Looking into the containers on each node; this can take a minute" <<< "$out"'
 check "opening a container that never ends: given up after a while, closed, nothing is removed" '[[ $rc -ne 0 && $((SECONDS - t)) -lt 15 && ! -e "$W/mounted-101" && "$(state)" == "$before" ]]'
+# A file system that stops answering once the container is open: every look at a file is given up as well.
+stand_in realpath <<< 'case "${FAKE_HANG:-}" in "$1") sleep 30;; esac; exec /usr/bin/realpath "$@"'
+stand_in test <<< '[ -z "${FAKE_HANG_TEST:-}" ] || sleep 30; exec /usr/bin/test "$@"'
+for h in "FAKE_HANG=-e" "FAKE_HANG=-m" "FAKE_HANG_TEST=1"; do for off in 100 101; do
+  [ "$h$off" != FAKE_HANG_TEST=1101 ] || continue
+  cluster "stall$off${h//[^A-Zme]/}"; second; echo "$([ $off = 100 ] && echo 101 || echo 100)" > "$W/running"; before="$(state)"; t=$SECONDS; out="$(export "$h"; HPX_WAIT=1 run -y --vmid 100)"; rc=$?
+  check "container $off no longer answers after it is opened (${h#FAKE_}): given up, closed, nothing is removed" '[[ $rc -ne 0 && $((SECONDS - t)) -lt 20 && ! -e "$W/mounted-$off" && "$(state)" == "$before" ]]'
+done; done
 
 # A command it prints may be typed as it is, so it must never take somebody else's key.
 cluster cmd1; printf 'ssh-ed25519 AAAAown owner@pcssh-ed25519 AAAAx hyperprox-ct88\nssh-ed25519 AAAAy hyperprox-ct89\nssh-ed25519 AAAAy owner@same\nrestrict,command="%s" ssh-ed25519 AAAAz ssh-ed25519 AAAAown2 me\n' "$GATE" > "$W/ssh/authorized_keys"; cp "$W/ssh/authorized_keys" "$W/k"; out="$(run -y --leave-maintenance-key)"

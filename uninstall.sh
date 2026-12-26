@@ -102,7 +102,7 @@ open_ct() {
   lim pct mount "$1" >/dev/null; case $? in 0) held="$1";; 137) held="$1"; return 1;; *) return 1;; esac
 }
 close_ct() { [ -z "$held" ] || lim pct unmount "$held" >/dev/null; held=""; }
-inside() { local b f; b="$(realpath -e "$lxc/$1/rootfs")" && f="$(realpath -m "$b$2")" && [ "${f#"$b"/}" != "$f" ] && printf "%s\n" "$f"; }
+inside() { local b f; b="$(lim realpath -e "$lxc/$1/rootfs")" && f="$(lim realpath -m "$b$2")" && [ "${f#"$b"/}" != "$f" ] && printf "%s\n" "$f"; }
 '
 look() { printf 'export HPX_WAIT=%q; lxc=%q\n%s\n' "${HPX_WAIT:-60}" "${HPX_LXC_DIR:-/var/lib/lxc}" "$LOOK"; }
 # read_ct NODE CTID FILE...: each file whole (nothing when it is not there or empty; for ?FILE only whether it is), each followed
@@ -112,8 +112,8 @@ read_ct() {
   { look; printf 'n=%s; files=(' "$1"; shift; printf '%q ' "$@"; echo ')'; cat <<'S'
 end() { close_ct; echo "$1"; exit 0; }
 p='[ -s "$0" ] && echo HPX-THERE || echo HPX-ABSENT'
-r() { local f; if [ "$up" = 1 ]; then lim pct exec "$n" -- cat "$1"; else f="$(inside "$n" "$1")" && [ -f "$f" ] && lim cat "$f"; fi; }
-q() { local f; if [ "$up" = 1 ]; then lim pct exec "$n" -- sh -c "$p" "$1"; elif f="$(inside "$n" "$1")"; then sh -c "$p" "$f"; fi; }
+r() { local f; if [ "$up" = 1 ]; then lim pct exec "$n" -- cat "$1"; else f="$(inside "$n" "$1")" && lim test -f "$f" && lim cat "$f"; fi; }
+q() { local f; if [ "$up" = 1 ]; then lim pct exec "$n" -- sh -c "$p" "$1"; elif f="$(inside "$n" "$1")"; then lim sh -c "$p" "$f"; fi; }
 open_ct "$n" || end HPX-SHUT
 [ -n "$(r /etc/hostname)" ] || end HPX-BLIND
 for f in "${files[@]}"; do
@@ -167,13 +167,13 @@ is_copy() {   # is_copy CTID CONF: 0 yes, 1 no, 2 it could not be read. Notes wh
 # be looked into). One that is off is opened for it and closed again. Virtual machines cannot be looked into.
 scan_node() {   # scan_node NODE, with the containers to pass over on standard input
   { look; printf 'skip=" %s "\n' "$(tr '\n' ' ')"; cat <<'S'
-t='if [ -s /opt/hyperprox/.env ] || [ -s /opt/hyperprox/docker-compose.yml ]; then echo HPX; else echo NONE; fi'
+t='if [ -s "$0" ] || [ -s "$1" ]; then echo HPX; else echo NONE; fi'; e=/opt/hyperprox/.env; c=/opt/hyperprox/docker-compose.yml
 for n in $(lim pct list | awk 'NR > 1 {print $1}'); do
   case "$skip" in *" $n "*) continue;; esac
   a=""
   if open_ct "$n"; then
-    if [ "$up" = 1 ]; then a="$(lim pct exec "$n" -- sh -c "$t")"
-    elif e="$(inside "$n" /opt/hyperprox/.env)" && c="$(inside "$n" /opt/hyperprox/docker-compose.yml)"; then a=NONE; if [ -s "$e" ] || [ -s "$c" ]; then a=HPX; fi; fi
+    if [ "$up" = 1 ]; then a="$(lim pct exec "$n" -- sh -c "$t" "$e" "$c")"
+    elif fe="$(inside "$n" "$e")" && fc="$(inside "$n" "$c")"; then a="$(lim sh -c "$t" "$fe" "$fc")"; fi
   fi
   close_ct
   case "$a" in HPX) echo "HPX $n";; NONE) ;; *) echo "DARK $n";; esac
@@ -402,12 +402,14 @@ main() {
   if { [ -e "$KEYS" ] || [ -L "$KEYS" ]; } && ! cat -- "$KEYS" >/dev/null 2>&1; then die "$KEYS could not be read. Nothing was changed."; fi
 
   # ---- which HyperProx ------------------------------------------------------
+  local looking="Looking into the containers on each node; this can take a minute."
   node_on() { grep -qx "$1"$'\t'online <<< "$list"; }
   local all conf="" host ip made=0 other wg="" f env="" rec="" work="" id steps="" what out
   all="$(hyperprox_cts)"; CT_RUNS=0
   if [ -n "$ADDR" ]; then
     [ -z "$CTID" ] || die "Use --vmid or --address, not both."
     for f in $all; do [ "$(conf_ip "$(conf_of "$f")")" != "$ADDR" ] || die "$ADDR is container $f here. To remove that one, use --vmid $f. Nothing was changed."; done
+    say "$looking"
     ip="$ADDR"; id="$ID_ARG"; host=""; CTID=none; what="the HyperProx at $ip"; env="${ID_ARG:+HYPERPROX_INSTALL_ID=$ID_ARG}"
   else
   [ -z "$ID_ARG$ADDED" ] || die "--install-id and --added go with --address."
@@ -424,6 +426,7 @@ main() {
   pct status "$CTID" 2>/dev/null | grep -q running && CT_RUNS=1
   trap 'exit 130' INT TERM HUP
   ip="$(conf_ip "$conf")"; [ -n "$ip" ] || [ "$CT_RUNS" -eq 0 ] || ip="$(pct exec "$CTID" -- hostname -I 2>/dev/null </dev/null | awk '{print $1}')"
+  say "$looking"
   # What is in it says which tokens and node files are its own. Without that nothing may go, the container least of all.
   out="$(read_ct "$THIS_NODE" "$CTID" /opt/hyperprox/{.env,data/setup/bootstrap.json,data/setup/node-work.txt,data/scheduler-key.pub} '?/var/lib/tailscale/tailscaled.state')"
   case "$(tail -1 <<< "$out")" in
