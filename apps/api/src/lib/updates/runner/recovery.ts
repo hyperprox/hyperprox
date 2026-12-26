@@ -304,7 +304,7 @@ export abstract class RunnerRecovery extends RunnerPlanning {
     if (late && !handoff) {
       // What it waited for last, when that was Proxmox (below), not a sign-in.
       const said = job.pauseReason ?? ''
-      const task = said.includes(WHEN_FINISHED) ? sentence(taskNamedIn(said.charAt(0).toLowerCase() + said.slice(1)) ?? 'what Proxmox was doing could not be read') : null
+      const task = said.includes(WHEN_FINISHED) ? sentence(taskNamedIn(said.charAt(0).toLowerCase() + said.slice(1)) ?? 'what was running could not be read') : null
       const why = `${task ?? (hold.kind === 'restart' ? 'It could not carry on after HyperProx restarted' : hold.kind === 'lock-soon' ? 'There was never enough time before the idle lock' : 'HyperProx stayed locked')} until ${torontoClock(Date.parse(hold.until))}, so the run stopped. What was left is listed as not done; start a new run for it`
       return (await this.finish(job.id, 'failed', why, undefined, ['paused'])) ? job.id : null
     }
