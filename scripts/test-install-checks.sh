@@ -11,7 +11,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
@@ -48,4 +48,23 @@ check "install.sh writes no /etc/network/interfaces any more" '! grep -q "> /etc
 # A re-run after an interrupted install: dpkg is finished before the first apt-get.
 check "install.sh runs dpkg --configure -a before its first apt-get" '[[ "$(sed -n "/^install_prerequisites() {/,/^}/p" "${here}/install.sh" | grep -v "^ *#" | grep -n -m1 -E "finish_interrupted_dpkg|apt-get" | cut -d: -f2)" == *finish_interrupted_dpkg* ]] && grep -q "dpkg --configure -a" "${here}/install.sh"'
 check "AppArmor's own output goes to the log, not the styled screen" '[[ "$(sed -n "/^disable_apparmor() {/,/^}/p" "${here}/install.sh" | grep -E "^ *(systemctl (stop|disable) apparmor|aa-teardown )" | grep -vc LOG_FILE)" == 0 ]]'
+
+# Memory and disk are checked before anything is installed. The machine here: MEM MB of memory, and free GB on the
+# filesystems of HyperProx's folder and of Docker's (one filesystem unless DOCKER_GB is set).
+room() {  # room <MEM> <GB> [DOCKER_GB]; EXISTING=1: HyperProx is already there; LXC=1: in a container
+  local dir="${tmp}/new"; [[ -z "${EXISTING:-}" ]] || { dir="${tmp}/old"; mkdir -p "${dir}/.git"; }
+  printf 'MemTotal: %s kB\nMemFree: 1 kB\nSwapTotal: 0 kB\n' "$(( $1 * 1024 ))" > "${tmp}/meminfo"
+  ( export HPX_MEMINFO="${tmp}/meminfo"; HYPERPROX_DIR="$dir"; VIRT_TYPE="${LXC:+lxc}"; gb="$2"; dgb="${3:-}"
+    df() { case "$dgb:$2" in :*) echo H; echo "d 1 1 $(( gb * 1048576 )) 1% /";; *:/var*) echo H; echo "d 1 1 $(( dgb * 1048576 )) 1% /var";; *) echo H; echo "d 1 1 $(( gb * 1048576 )) 1% /";; esac; }
+    ok() { echo "OK $*"; }; die() { echo "DIE $*"; exit 1; }
+    check_machine ) || true
+}
+check "room: 4 GB (as such a machine reports it) and 20 GB free is enough" '[[ "$(room 3900 20)" == OK* ]]'
+check "  2 GB of memory is refused, and says nothing was installed"  '[[ "$(room 2048 50)" == "DIE Not enough memory"*"2048 MB"*"Nothing was installed"* ]]'
+check "  in a container it says where in Proxmox to raise it"        '[[ "$(LXC=1 room 2048 50)" == *"Resources > Memory"* ]]'
+check "  8 GB free is refused"                                       '[[ "$(room 8192 8)" == "DIE Not enough free disk"*"12 GB"*"8 GB"* ]]'
+check "  but is enough to run it again over an existing install"     '[[ "$(EXISTING=1 room 8192 8)" == OK* ]]'
+check "  Docker on a small disk of its own is refused"               '[[ "$(room 8192 50 3)" == "DIE Not enough free disk: Docker"*"/var"* ]]'
+check "  HYPERPROX_SKIP_SIZE_CHECK=1 goes on, and says so"           '[[ "$(HYPERPROX_SKIP_SIZE_CHECK=1 room 1024 1)" == "WARN "*"not checked"* ]]'
+check "the check comes before anything is installed or changed"      '[[ "$(sed -n "/^main() {/,/^}/p" "${here}/install.sh" | grep -A1 "^  detect_environment" | tail -1)" == "  check_machine" ]]'
 exit "${fail}"

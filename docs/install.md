@@ -135,7 +135,8 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 
 Use this for your own container, a VM or bare metal. Supported systems are Debian 11, 12 or 13 and
 Ubuntu 22.04 or 24.04. It needs at least 2 cores, 4 GB of memory (8 GB with charts and a local AI) and
-32 GB of disk (100 GB is comfortable: charts keep up to a quarter of the free disk, at most 40 GB).
+32 GB of disk (100 GB is comfortable: charts keep up to a quarter of the free disk, at most 40 GB). The installer
+checks first and stops, with nothing installed, when there is less than 4 GB of memory or 12 GB of free disk.
 
 In a Proxmox container:
 

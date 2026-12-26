@@ -582,6 +582,40 @@ detect_environment() {
   fi
 }
 
+# ── Enough memory and disk ─────────────────────────────────────────────────────
+# Memory and swap this machine has, in MB.
+machine_memory_mb() { awk '$1 == "MemTotal:" || $1 == "SwapTotal:" { t += $2 } END { printf "%d\n", t / 1024 }' "${HPX_MEMINFO:-/proc/meminfo}" 2>/dev/null; }
+# disk_free PATH: "<filesystem> <GB free>" for the folder, or for the nearest one above it that exists.
+disk_free() {
+  local d="$1"
+  while [[ ! -d "$d" && "$d" != / ]]; do d="$(dirname "$d")"; done
+  df -Pk "$d" 2>/dev/null | awk 'NR == 2 { printf "%s %d\n", $6, $4 / 1048576 }'
+}
+# Measured: a fresh install peaks at 3.5 GB of memory while it builds, and leaves 6 GB on the disk (12 with room for
+# updates and logs). A machine sold as "4 GB" reports a little less, hence 3600. An existing install needs less.
+check_machine() {
+  if [[ "${HYPERPROX_SKIP_SIZE_CHECK:-}" == 1 ]]; then warn "Memory and disk were not checked (HYPERPROX_SKIP_SIZE_CHECK=1)"; return 0; fi
+  local mem need_mem=3600 fix home docker home_gb docker_gb need need_docker=0
+  mem="$(machine_memory_mb)"
+  fix="Give this machine more memory and run the installer again"
+  [[ "${VIRT_TYPE:-}" != lxc ]] || fix="In Proxmox, open this container, then Resources > Memory, set at least 4096 MB (8192 is better), and run the installer again"
+  if [[ -n "$mem" && "$mem" -gt 0 && "$mem" -lt "$need_mem" ]]; then
+    die "Not enough memory: HyperProx needs 4 GB and this machine has ${mem} MB. Nothing was installed. ${fix}."
+  fi
+  read -r home home_gb <<< "$(disk_free "${HYPERPROX_DIR}")"
+  read -r docker docker_gb <<< "$(disk_free /var/lib/docker)"
+  if [[ -d "${HYPERPROX_DIR}/.git" ]]; then need=4; else need=12; fi
+  # Docker's images can sit on a disk of their own: then each needs its share.
+  if [[ "$home" != "$docker" ]]; then need_docker=$(( need / 2 )); need=$(( need / 2 )); fi
+  fix="Free some space or make the disk bigger, and run the installer again"
+  [[ "${VIRT_TYPE:-}" != lxc ]] || fix="In Proxmox, open this container, then Resources > Root Disk > Volume Action > Resize, and run the installer again"
+  [[ -z "$home_gb" || "$home_gb" -ge "$need" ]] \
+    || die "Not enough free disk: HyperProx needs ${need} GB free on ${home} and there is ${home_gb} GB. Nothing was installed. ${fix}."
+  [[ "$need_docker" -eq 0 || -z "$docker_gb" || "$docker_gb" -ge "$need_docker" ]] \
+    || die "Not enough free disk: Docker needs ${need_docker} GB free on ${docker} and there is ${docker_gb} GB. Nothing was installed. ${fix}."
+  ok "Room to install: ${mem:-?} MB memory, ${home_gb:-?} GB free disk"
+}
+
 # ── Network Configuration ─────────────────────────────────────────────────────
 # True when $1 (a resolv.conf) sends lookups to Tailscale's MagicDNS resolver, 100.100.100.100 or its IPv6
 # twin. Only nameserver lines count. The old test grepped the whole file for "ts.net", so a container
@@ -1651,6 +1685,7 @@ main() {
   ui_step "Docker"
   ui_plan "Updating apt" "Installing packages" "Installing Docker CE"
   detect_environment
+  check_machine
   configure_network
   disable_apparmor
   install_prerequisites
