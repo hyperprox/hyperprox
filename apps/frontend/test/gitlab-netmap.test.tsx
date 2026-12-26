@@ -5,9 +5,9 @@ import "./css-stub"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { TOP_CLEAR, ZONE_PAD, nodeReach, boundLabel, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
+import { ROW_FONT, TOP_CLEAR, ZONE_PAD, nodeReach, route, wrapJob, boundLabel, linkSegs, segHitsBox, crossings, abbrevJob, labelWidth, placeLabels, portLabelCands, assignPorts, diffRuns, fitName, nodeRadius, nodeStats, portSpot, labelMismatch, labelWords, layout, placeNodes, queueView, recentFinished, snapshotOf } from '../components/plugins/gitlab/netmap'
 import type { GuestFacts, Overview, Runner, RunnerJob, NodeTile, Group, Job } from '../components/plugins/gitlab/logic'
-import { NetMap, NodePanel, nodeLine } from '../components/plugins/gitlab/NetMap'
+import { NetMap, NodePanel, RowJobs, nodeLine } from '../components/plugins/gitlab/NetMap'
 
 const rj = (id: number, o: Partial<RunnerJob> = {}): RunnerJob => ({ id, name: `job-${id}`, project: { id: 3, name: 'demo-app' }, pipeline: 40 + id, ref: 'main', elapsedSec: 30, typicalSec: 90, ...o })
 const runner = (id: number, o: Partial<Runner> = {}): Runner => ({ id, name: `runner-${id}`, state: 'online', tags: ['cpu', 'slots-2'], running: 0, slots: 2, jobs: [], machines: 1, offlineMin: null, pausedNote: null, where: null, remote: null, cpu: null, ...o })
@@ -197,7 +197,7 @@ test('labels flip to the left near the right edge, and are hidden when there is 
 test('no link to the core passes over a node it does not belong to, wide or narrow, with one or two remotes', () => {
   const names = ['node-a', 'node-b', 'node-c', 'node-d', 'node-e', 'node-f', 'node-g']
   for (const homes of [1, 2, 3, 4, 5, 6, 7]) for (const remotes of [0, 1, 2]) for (const narrow of [false, true]) {
-    if (!remotes || (narrow && homes > 5)) continue // (a narrow map holds up to 5 home nodes clear of the remote link) // without a remote the links fan out evenly from the core; the corridor is only needed for the remote link
+    if (!remotes && !narrow) continue // without a remote the links fan out evenly from the core; the corridor is only needed for the remote link
     const hs = names.slice(0, homes).map((n, i) => tile(n, [runner(i + 1)]))
     const rs = ['Cabin Lab', 'Annex Server'].slice(0, remotes).map((n, i) => ({ ...cabin([tile(`r${i}`, [runner(50 + i)], { cluster: `c${i}`, remote: true })]), id: `c${i}`, name: n }))
     const nodes = placeNodes(mk([home(hs), ...rs])), l = layout(nodes, narrow)
@@ -228,7 +228,7 @@ const ownerMap = (): Overview => {
     cabin([tile('lab-1', [runner(9, { guest: g(201, 4), remote: { id: 'cabin', name: 'Remote Lab' } })], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' })])], [], { hero: { running: 1, slots: 10, queueByProject: [], runners: 4, queue: 4, waitingForTag: 0, medianWaitSec: null, failures24h: 0, jobs24h: 0, stuck: 0, busiest: null } })
 }
 
-test('every node, with its halo, ports and leader lines, sits inside its zone box with ZONE_PAD to spare; the highest box keeps TOP_CLEAR below the legend', () => {
+test('wide: every node, with its halo, ports and leader lines, sits inside its zone box with ZONE_PAD to spare; the highest box keeps TOP_CLEAR below the legend', () => {
   const g = (c: number): GuestFacts => ({ vmid: 1, name: 'g', kind: 'lxc', cores: c, memMb: 1, gpu: false })
   const many = runner(7, { guest: g(12), slots: 12, running: 0 }) // more than 8 ports: the "more slots" note counts too
   const cases: Array<[string, Overview]> = [
@@ -237,8 +237,8 @@ test('every node, with its halo, ports and leader lines, sits inside its zone bo
     ['one big', mk([home([tile('node-a', [runner(1, { guest: g(32) })])])])],
     ['two remotes + elsewhere + many ports', mk([home([tile('node-a', [many]), tile('node-b', [runner(2, { guest: g(16) })])]), cabin([tile('lab-1', [runner(9, { guest: g(12) })], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' }), tile('lab-2', [runner(10)], { cluster: 'cabin', remote: true, clusterName: 'Remote Lab' })])], [runner(5)])],
   ]
-  for (const [name, o] of cases) for (const narrow of [false, true]) {
-    const nodes = placeNodes(o), L = layout(nodes, narrow), tag = `${name} ${narrow ? 'narrow' : 'wide'}`
+  for (const [name, o] of cases) { // the narrow map has no ports round a circle; its own rule is tested below
+    const nodes = placeNodes(o), L = layout(nodes, false), tag = `${name} wide`
     for (const n of nodes) {
       const P = L.pos.get(n.key)!, z = n.zone === 'remote' ? L.remote! : L.home, R = nodeReach(n) * P.k, e = 0.5
       assert.ok(P.x - R - z[0] >= ZONE_PAD - e && P.y - R - z[1] >= ZONE_PAD - e && z[0] + z[2] - (P.x + R) >= ZONE_PAD - e && z[1] + z[3] - (P.y + R) >= ZONE_PAD - e, `${tag}: ${n.key} is not ${ZONE_PAD} clear of its box`)
@@ -275,4 +275,105 @@ test('the queue count appears once, inside the core, and the map carries no GITL
   assert.equal([...svg.matchAll(/<text[^>]*class="hc"[^>]*>4<\/text>/g)].length, 1, 'the count of 4 is drawn once, in the core')
   assert.doesNotMatch(svg, /GITLAB|data-caption|4 waiting|waiting<\/text>/)
   assert.match(svg, /aria-label="GitLab queue: 4 jobs waiting/, 'the core keeps its accessible name')
+})
+
+// ── The narrow map: one node per row. ──
+type Round = { what: string; x: number; y: number; r: number; w?: undefined }
+type Flat = { what: string; x: number; y: number; w: number; h: number; r?: undefined }
+const gap = (a: Round | Flat, b: Round | Flat): number => {
+  if (a.r === undefined && b.r === undefined) return Math.max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h)
+  if (a.r !== undefined && b.r !== undefined) return Math.hypot(a.x - b.x, a.y - b.y) - a.r - b.r
+  const [c, q] = (a.r !== undefined ? [a, b] : [b, a]) as [Round, Flat]
+  return Math.hypot(Math.max(q.x - c.x, 0, c.x - q.x - q.w), Math.max(q.y - c.y, 0, c.y - q.y - q.h)) - c.r
+}
+const boxOf = (s: Round | Flat): Flat => (s.r === undefined ? s : { what: s.what, x: s.x - s.r, y: s.y - s.r, w: 2 * s.r, h: 2 * s.r })
+/** Everything the narrow map draws, with the outer edge of its stroke, by zone. */
+function narrowShapes(nodes: ReturnType<typeof placeNodes>, L: ReturnType<typeof layout>) {
+  const out: Array<{ s: Round | Flat; key: string; zone: 'home' | 'remote' }> = [
+    { key: '', zone: 'home', s: { what: 'core', x: L.hub.x, y: L.hub.y, r: (L.orbit + 5) * L.hub.k } },
+    { key: '', zone: 'home', s: { what: 'HOME CLUSTER', x: L.home[0] + 28, y: L.home[1] + 16, w: 112, h: 14 } }]
+  if (L.remote) out.push({ key: '', zone: 'remote', s: { what: 'REMOTE', x: L.remote[0] + 28, y: L.remote[1] + 16, w: 60, h: 14 } })
+  for (const n of nodes) {
+    const P = L.pos.get(n.key)!, row = L.rows!.get(n.key)!, zone = n.zone === 'remote' ? 'remote' as const : 'home' as const
+    const add = (s: Round | Flat) => out.push({ s: { ...s, what: `${n.key} ${s.what}` }, key: n.key, zone })
+    add({ what: 'circle', x: P.x, y: P.y, r: (nodeRadius(n.cores, n.label) + 9.5) * P.k })
+    if (n.runners.length && n.runners.every(r => r.state === 'paused')) add({ what: 'PAUSED', x: P.x - 22, y: P.y - nodeRadius(n.cores, n.label) - 39, w: 44, h: 11 })
+    for (const j of row.jobs) { add({ what: `ring ${j.job.id}`, x: j.x, y: j.y, r: 11 }); add({ what: `name ${j.job.id}`, ...j.box }) }
+    row.free.forEach((f, i) => add({ what: `free ${i}`, ...f, r: 6.6 }))
+    if (row.more) add({ what: 'more', x: row.more.x, y: row.more.y - 6, w: 90, h: 12 })
+  }
+  return out
+}
+const LONG = ['typecheck-frontend-strict-and-everything 12/14', 'averyveryverylongsinglewordjobnamethatneverbreaks', 'lint', 'test-api-integration 1/4', 'build: [linux, arm64]']
+/** `busy` jobs on each node with `slots` slots; node names and sizes vary, one node is paused. */
+const mapOf = (homes: number, remotes: number, elsewhere: boolean, slots: number, busy: number): Overview => {
+  let id = 100
+  const run = (rid: number, cores: number, o: Partial<Runner> = {}) => runner(rid, { slots, running: busy, jobs: Array.from({ length: busy }, () => rj(++id, { name: LONG[id % LONG.length] })), guest: { vmid: rid, name: 'g', kind: 'lxc', cores, memMb: 1, gpu: false }, ...o })
+  const names = ['node-a', 'a-rather-long-node-name', 'node-c', 'node-d', 'Workshop Annex Server', 'node-f', 'node-g']
+  return mk([home(Array.from({ length: homes }, (_, i) => tile(names[i], [run(i + 1, [4, 12, 32, 2][i % 4], i === 3 ? { state: 'paused' } : {})]))),
+    ...Array.from({ length: remotes }, (_, i) => ({ ...cabin([tile(`r${i}`, [run(50 + i, 8)], { cluster: `c${i}`, remote: true })]), id: `c${i}`, name: ['Remote Lab', 'Annex Server'][i] }))], elsewhere ? [run(90, 4)] : [])
+}
+const everyNarrowMap = function* () {
+  for (const homes of [0, 1, 2, 3, 5, 7]) for (const remotes of [0, 1, 2]) for (const elsewhere of [false, true]) for (const [slots, busy] of [[1, 0], [1, 1], [2, 2], [5, 3], [12, 0], [12, 12], [2, 4], [40, 1]]) {
+    if (!homes && !remotes && !elsewhere) continue
+    const nodes = placeNodes(mapOf(homes, remotes, elsewhere, slots, busy))
+    yield { nodes, L: layout(nodes, true), where: `${homes} home, ${remotes} remote${elsewhere ? ', elsewhere' : ''}, ${busy}/${slots} busy` }
+  }
+}
+
+test('narrow: every running job shows its name, whole up to three lines, and every slot is accounted for', () => {
+  for (const { nodes, L, where } of everyNarrowMap()) for (const n of nodes) {
+    const jobs = n.runners.flatMap(r => r.jobs), row = L.rows?.get(n.key)
+    assert.deepEqual(row?.jobs.map(j => j.job.id), jobs.map(j => j.id), `${where}: ${n.key}`)
+    for (const j of row!.jobs) { if (j.job.name.length < 28) assert.equal(j.lines.join('').replace(/ /g, ''), j.job.name.replace(/ /g, ''), `${where}: cut`); assert.ok(j.lines.length > 0 && j.lines.length < 4 && j.lines.every(Boolean), where); for (const l of j.lines) assert.ok(labelWidth(l, ROW_FONT) <= j.box.w, where) }
+    assert.equal(row!.jobs.length + row!.free.length + (row!.more?.n ?? 0), Math.max(n.ports, jobs.length), where)
+  }
+  assert.deepEqual(wrapJob('test-hardware', 16), ['test-hardware'])
+  assert.deepEqual(wrapJob('typecheck-frontend-strict', 16), ['typecheck-', 'frontend-strict'])
+  assert.deepEqual(wrapJob('typecheck-frontend-strict 1/4', 18), ['typecheck-', 'frontend-strict', '1/4'])
+  assert.deepEqual(wrapJob('averyveryverylongsingleword', 16), ['averyveryverylon', 'gsingleword'])
+  assert.ok(wrapJob('test-api-integration-with-a-tail-that-goes-on-and-on-and-on 2/4', 16)[2].endsWith(' 2/4'), 'shards stay distinguishable')
+})
+
+test('narrow: no circle, ring or name touches another one, and each stays inside its own zone', () => {
+  for (const { nodes, L, where } of everyNarrowMap()) {
+    const all = narrowShapes(nodes, L)
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) assert.ok(gap(all[i].s, all[j].s) >= 1, `${where}: ${all[i].s.what} touches ${all[j].s.what}`)
+    for (const { s, zone } of all) {
+      const b = boxOf(s), z = zone === 'remote' ? L.remote! : L.home
+      assert.ok(b.x >= z[0] + 8 && b.y >= z[1] + 8 && b.x + b.w <= z[0] + z[2] - 8 && b.y + b.h <= z[1] + z[3] - 8, `${where}: ${s.what} leaves its zone`)
+    }
+    for (const z of [L.home, L.remote]) if (z) assert.ok(z[0] >= 0 && z[1] >= TOP_CLEAR && z[0] + z[2] <= L.vb[0] && z[1] + z[3] <= L.vb[1], where)
+    if (L.remote) assert.ok(L.bound && !L.bound.vert && L.bound.y > L.home[1] + L.home[3] && L.bound.y < L.remote[1], `${where}: the divider lies between the boxes`)
+  }
+})
+
+test('narrow: no link passes over a ring, a name or a circle, and a link ends at the edge of its own node', () => {
+  for (const { nodes, L, where } of everyNarrowMap()) {
+    const all = narrowShapes(nodes, L).filter(a => a.s.what !== 'core')
+    for (const n of nodes) {
+      const P = L.pos.get(n.key)!, segs = linkSegs([n], L)
+      for (const { s, key } of all) for (const g of segs) {
+        if (key === n.key && s.what.endsWith('circle')) continue
+        assert.equal(segHitsBox(g, boxOf(s), 1.5), false, `${where}: the link to ${n.key} runs over ${s.what}`)
+      }
+      const end = segs[segs.length - 1]
+      assert.deepEqual([end.x2, end.y2], [P.x - nodeRadius(n.cores, n.label) * P.k, P.y], where)
+    }
+  }
+})
+
+test('narrow: a packet follows the links, out and back', () => {
+  const nodes = placeNodes(mapOf(2, 0, false, 1, 1)), L = layout(nodes, true), [a, b] = nodes.map(n => L.pos.get(n.key)!)
+  const end = b.x - nodeRadius(nodes[1].cores, nodes[1].label)
+  assert.equal(route(nodes[1].key, L), `M${L.hub.x} ${L.hub.y} L30 ${L.hub.y} L30 ${a.y} L30 ${b.y} L${end} ${b.y}`)
+  assert.equal(route(nodes[1].key, L, true), `M${end} ${b.y} L30 ${b.y} L30 ${a.y} L30 ${L.hub.y} L${L.hub.x} ${L.hub.y}`)
+})
+
+test('narrow: the row draws each name as text, and a job whose packet is still on its way holds its dot back', () => {
+  const nodes = placeNodes(mapOf(1, 0, false, 3, 2)), row = layout(nodes, true).rows!.get(nodes[0].key)!
+  const html = renderToStaticMarkup(<svg><RowJobs row={row} from={{ x: 0, y: 0 }} col="#fff" runOf={() => null} landing={new Set([row.jobs[1].job.id])} /></svg>)
+  for (const j of row.jobs) for (const l of j.lines) assert.ok(html.includes(`>${l}</text>`), l)
+  assert.deepEqual([...html.matchAll(/<circle[^>]*data-dot[^>]*>/g)].map(m => m[0].includes('class="landing"')), [false, true])
+  assert.equal((html.match(/data-port=""/g) ?? []).length, 1)
 })

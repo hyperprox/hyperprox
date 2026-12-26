@@ -25,6 +25,7 @@ know or do before they install. Newest entry at the top.
 ### Fixed
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
+- **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.
 - **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.
   - Technical: `haGateRetrying` waits out passing service states, an LRM waiting for its lock or restarting, and a master election (`HaStatus.settling`), in every gate of a run, remote clusters included.
 - **The checks before a server is updated or restarted are fresher and stricter.** After any wait, all of them are read together once more. A state of Proxmox's high-availability service that HyperProx does not know no longer counts as fine, and no restart begins once the restart window has closed.

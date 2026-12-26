@@ -10,7 +10,7 @@
 .add:hover{background:rgba(47,214,232,.12)}
 .none{padding:30px 16px;color:#7d93a6;margin:0}
 .map{display:block;width:100%;height:auto;max-width:100%;max-height:70vh;margin:0 auto}
-.narrow .map{max-height:none}
+.narrow .map{max-height:none;max-width:560px}
 .map text{font-family:var(--font-mono,'IBM Plex Mono',monospace)}
 .zone{fill:rgba(47,214,232,.025);stroke:rgba(47,214,232,.22);stroke-width:1.2}
 .zl{font:600 13px var(--font-display,'Barlow Condensed',sans-serif)!important;letter-spacing:.24em;fill:rgba(47,214,232,.6)}
@@ -18,7 +18,7 @@
 .bound{stroke:rgba(255,178,62,.45);stroke-width:1.4;stroke-dasharray:7 7}
 .link{stroke:#2fd6e8;stroke-width:1.8;opacity:.4;fill:none}
 .busyLink{stroke-width:3;opacity:.75}
-.flow{stroke:#c8f7ff;stroke-width:1.6;opacity:.28;stroke-linecap:round;stroke-dasharray:2 12}
+.flow{fill:none;stroke:#c8f7ff;stroke-width:1.6;opacity:.28;stroke-linecap:round;stroke-dasharray:2 12}
 .busyFlow{opacity:.95;animation:flow 1s linear infinite}
 .tun{stroke-dasharray:2 16}
 .hub{cursor:pointer;outline:none}
@@ -36,6 +36,8 @@
 .counter{animation:counter 60s linear infinite}
 .pip{fill:#2fd6e8;opacity:.9}.pipAmber{fill:#ffb23e}
 .pl{font:400 10px var(--font-mono,monospace)!important;fill:#d6f6fb;paint-order:stroke;stroke:#0a111c;stroke-width:2.4px;stroke-linejoin:round}
+/* geometricPrecision: a browser that rounds each letter's width would push a name out of its pill at phone sizes. */
+.narrow .pl{font-size:12px!important;text-rendering:geometricPrecision}
 .lbp{fill:rgba(10,17,28,.94);stroke:rgba(47,214,232,.3);stroke-width:.8}
 .more{font:600 11px var(--font-mono,monospace)!important;fill:#ffb23e;text-anchor:middle}
 .warn{list-style:none;margin:0;padding:8px 16px 10px;display:grid;gap:5px;border-top:1px solid rgba(255,178,62,.25)}
@@ -61,12 +63,16 @@
 .nc{font:500 10px var(--font-mono,monospace)!important;text-anchor:middle}
 .sec{fill:#7d93a6}
 .paused{font:500 12px var(--font-mono,monospace)!important;fill:#ffb23e;text-anchor:middle}
-.stub{stroke:rgba(47,214,232,.35);stroke-width:1.2}
+.stub{fill:none;stroke:rgba(47,214,232,.35);stroke-width:1.2}
 .slot{fill:rgba(8,17,29,.6);stroke:rgba(47,214,232,.45);stroke-width:1.1;stroke-dasharray:2.6 2.6}
 .slotN{font:500 10px var(--font-mono,monospace)!important;fill:rgba(125,147,166,.9);text-anchor:middle}
+.slotMore{font:500 10px var(--font-mono,monospace)!important;fill:rgba(125,147,166,.9)}
 .port{fill:#08111d;stroke:rgba(47,214,232,.35);stroke-width:1.2}
 .parc{fill:none;stroke-width:3;transform:rotate(-90deg);filter:url(#nm-bloom);transition:stroke-dasharray 1s linear}
 .packet{offset-rotate:0deg;animation-name:travel;animation-timing-function:cubic-bezier(.4,0,.2,1);animation-fill-mode:both}
+/* A new job's dot appears as its packet fades out (the last 15% of `travel`). */
+.landing{animation-name:land;animation-timing-function:linear;animation-fill-mode:both}
+@keyframes land{from,85%{opacity:0}to{opacity:1}}
 .glyph{fill:none;stroke:#0a111c;stroke-width:1.8}
 @keyframes travel{from{offset-distance:0%;opacity:1}85%{opacity:1}to{offset-distance:100%;opacity:0}}
 @keyframes flow{to{stroke-dashoffset:-14}}
