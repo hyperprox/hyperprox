@@ -39,6 +39,7 @@ import { auditCredentialUse } from '../audit'
 import { publish, type NotifyEventInput } from '../notify'
 import { stripAddresses } from '../redact-addresses'
 import { auditBy } from '../http/request-actor'
+import { newSshKeyPair } from '../ssh-keypair'
 
 // ---------------------------------------------------------------------------
 //  Paths
@@ -98,6 +99,8 @@ export interface NodeRunner {
   sshAddress(clusterId: string, node: string): Promise<string | null>
   /** The address OTHER nodes reach that node on (the private link): saved per cluster. */
   linkAddress(clusterId: string, node: string): string | null
+  /** Does this key sign in as root on that node? Whatever its forced command then answers does not matter. */
+  signsIn(clusterId: string, node: string, privateKey: string): Promise<boolean>
 }
 
 export const liveNodeRunner: NodeRunner = {
@@ -121,6 +124,11 @@ export const liveNodeRunner: NodeRunner = {
       const r = await execOnNode({ host, cred, command: 'bash -s', input: script, requirePin: true, timeoutMs })
       return { code: r.code, output: r.output }
     })
+  },
+  async signsIn(clusterId, node, privateKey) {
+    const host = await liveNodeRunner.sshAddress(clusterId, node)
+    if (!host) return false
+    return runInCluster(clusterId, () => execOnNode({ host, cred: { username: 'root', port: 22, privateKey }, command: 'true', requirePin: true, timeoutMs: 30_000 })).then(() => true, () => false)
   },
 }
 
@@ -178,9 +186,8 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
   const [pin, pinSrc] = await runInCluster(o.dst, () => Promise.all([pinnedKey(sshAddr, 22), pinSource(sshAddr, 22)]))
   if (!pin || !isConfirmedSource(pinSrc)) throw new ClusterRefusal(`${o.dstNode}'s host key is not confirmed yet. Confirm it first.`)
 
-  const { utils } = require('ssh2') as typeof import('ssh2')
   const tag = `${o.src}:${sha8(root)}`
-  const kp = utils.generateKeyPairSync('ed25519', { comment: `${MARK}:${tag}` })
+  const kp = newSshKeyPair(`${MARK}:${tag}`)
   const facts = await runner.run(o.dst, o.dstNode, [
     'command -v rsync >/dev/null 2>&1 || { echo "NO-RSYNC"; exit 0; }',
     'RR="$(command -v rrsync)" || { echo "NO-RRSYNC"; exit 0; }',
@@ -199,7 +206,7 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
   // Only the confirmed key: the others the node printed are its own say-so, and rsync must accept nothing else.
   const knownHosts = keys.filter(k => k.fingerprint === pin).map(k => `${dstAddress} ${k.type} ${k.key}`).join('\n') + '\n'
 
-  const line = authorizedLine(rrsync, root, kp.public, tag)
+  const line = authorizedLine(rrsync, root, kp.publicKey, tag)
   const install = await runner.run(o.dst, o.dstNode, [
     'set -e', 'umask 077', 'mkdir -p /root/.ssh', 'touch /root/.ssh/authorized_keys',
     // Drop an older line for the same source and folder, keep every other line exactly.
@@ -209,7 +216,12 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
     `grep -c -F ${q(`${MARK}:${tag}`)} /root/.ssh/authorized_keys`,
   ].join('\n'))
   if (install.code !== 0 || !/^1\s*$/m.test(install.output)) throw new ClusterRefusal(`Installing the key on ${o.dstNode} did not work.`)
-  const key: SendKey = { private: kp.private, public: kp.public, knownHosts, dstAddress }
+  // Prove it: sign in with the new key itself, and take it out again when it does not.
+  if (!await runner.signsIn(o.dst, o.dstNode, kp.privateKey)) {
+    const dropped = await runner.run(o.dst, o.dstNode, dropLineScript(tag)).then(r => /DROPPED/.test(r.output), () => false)
+    throw new ClusterRefusal(`The new key was added on ${o.dstNode} but did not sign in, so sending is not set up. ${dropped ? 'The key was taken out again.' : `The key could not be taken out again. Run this there: ${manualDropCommand(tag)}`}`)
+  }
+  const key: SendKey = { private: kp.privateKey, public: kp.publicKey, knownHosts, dstAddress }
   await setCredential(KEY_CATEGORY, pairProvider(o.src, o.dst), pairField(o.dstNode, root), JSON.stringify(key), true)
   await auditCredentialUse('cluster.files.key', `cluster:${o.dst}`, { ...auditBy(o.by), from: o.src, node: o.dstNode, folder: root })
   return { words: `${srcRow.name} can now send files to ${root} on ${o.dstNode} (${dstRow.name}). The key there can only write into that folder and cannot delete anything (it could overwrite a file there; HyperProx's copy never does).` }

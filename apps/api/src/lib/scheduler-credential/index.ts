@@ -20,7 +20,8 @@ import path from 'node:path'
 import { dataDir } from '../vault/config'
 import { ProxmoxClient } from '../proxmox-client'
 import type { TerminalCredential } from '../ssh-broker'
-import { opensshPrivateKey, sshKeyProblem, toOpensshPrivateKey } from './openssh-key'
+import { newSshKeyPair } from '../ssh-keypair'
+import { SCHEDULER_KEY, sshKeyProblem, toOpensshPrivateKey } from './openssh-key'
 
 export const SCHEDULER_ROLE = 'HyperProxScheduler'
 export const SCHEDULER_USER = 'hyperprox-scheduler@pve'
@@ -199,18 +200,8 @@ export function schedulerPlex(): { url: string; token: string } | null | undefin
 
 // ---- making it ---------------------------------------------------------------
 
-/** An OpenSSH public key line for an ed25519 KeyObject. */
-export function opensshPublicKey(pub: KeyObject, comment = 'hyperprox-scheduler'): string {
-  const raw = Buffer.from((pub.export({ format: 'jwk' }) as { x: string }).x, 'base64url')
-  const s = (b: Buffer) => { const l = Buffer.alloc(4); l.writeUInt32BE(b.length); return Buffer.concat([l, b]) }
-  return `ssh-ed25519 ${Buffer.concat([s(Buffer.from('ssh-ed25519')), s(raw)]).toString('base64')} ${comment}`
-}
-
-/** A new key pair: the private half in OpenSSH's format, the only one ssh2 reads for ed25519 (openssh-key.ts). */
-export function newSshKey(): { privateKey: string; publicKey: string } {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-  return { privateKey: opensshPrivateKey(privateKey), publicKey: opensshPublicKey(publicKey) }
-}
+/** A new key pair for the scheduler, in the one format ssh2 reads. */
+export const newSshKey = () => newSshKeyPair(SCHEDULER_KEY)
 
 export interface ProvisionDeps {
   /** A client that may create roles, users and tokens: the signed-in admin's own Proxmox access. */

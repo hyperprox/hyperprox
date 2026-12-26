@@ -8,7 +8,8 @@ import {
   ctTiles, searchTiles, parseVolid, guestsUsing, linkedClonesOf, validateUrlDownload, progressOf, checksumFromSums, rewriteVmNet,
   ctNet0, isPublicKey, forbiddenHost,
 } from '../src/lib/templates/model'
-import { generateSshKey, generatePassword } from '../src/lib/templates/keys'
+import { generatePassword } from '../src/lib/templates/keys'
+import { newSshKeyPair } from '../src/lib/ssh-keypair'
 import * as wiz from '../src/lib/templates/wizard'
 import * as svc from '../src/lib/templates/service'
 import { requiredRole, needsConfirm, needsPassword } from '../src/lib/roles'
@@ -82,7 +83,7 @@ test('progress, sums, network strings', () => {
 })
 
 test('generated keys are real OpenSSH keys', () => {
-  const k = generateSshKey('hyperprox-test')
+  const k = newSshKeyPair('hyperprox-test')
   assert.ok(isPublicKey(k.publicKey))
   assert.equal(generatePassword().length, 24)
   const dir = mkdtempSync(path.join(tmpdir(), 'tplkey-'))

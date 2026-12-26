@@ -10,13 +10,14 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, exis
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import Fastify from "fastify"
-import { StaticGit, generateDeployKey, secretMatches, cleanDir, cleanWebRoot, repoCloneUrl, GitSiteRefusal } from "../src/lib/static-git"
+import { StaticGit, secretMatches, cleanDir, cleanWebRoot, repoCloneUrl, GitSiteRefusal } from "../src/lib/static-git"
 import { TOKEN, release, world } from "./fakes/static-site-world"
+import { newSshKeyPair } from "../src/lib/ssh-keypair"
 import { buildSiteRoutes } from "../src/routes/sites"
 import { requiredRole, needsConfirm } from "../src/lib/roles"
 
 test("the deploy key is a real OpenSSH ed25519 key", () => {
-  const k = generateDeployKey("hyperprox-site-x")
+  const k = newSshKeyPair("hyperprox-site-x")
   const d = mkdtempSync(join(tmpdir(), "hpx-key-")); writeFileSync(join(d, "k"), k.privateKey, { mode: 0o600 })
   const out = spawnSync("ssh-keygen", ["-y", "-f", join(d, "k")], { encoding: "utf8" })
   if (out.error) return // no ssh-keygen here

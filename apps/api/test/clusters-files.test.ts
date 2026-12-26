@@ -19,9 +19,12 @@ import { MemoryClusterStore } from '../src/lib/clusters/store'
 import { fingerprintOf } from '../src/lib/ssh-broker'
 import { assertSafeScript } from '../src/lib/clusters/monitoring'
 import { confirmAfterReconfirm } from './fakes/confirm'
+import { recordPin } from '../src/lib/hostkey-pins'
+import { runInCluster } from '../src/lib/clusters/context'
+import { newSshKeyPair } from '../src/lib/ssh-keypair'
 import {
   rootFor, containmentScript, parseContainment, authorizedLine, hostKeyLines, parseStats, parsePoll, launchScript, runScript,
-  browse, previewCopy, startCopy, CopyRunner, setJobStore, MemoryJobStore, jobStore, POLL_SCRIPT, type NodeRunner, type JobRow,
+  browse, previewCopy, startCopy, setupSending, sendKey, CopyRunner, setJobStore, MemoryJobStore, jobStore, POLL_SCRIPT, type NodeRunner, type JobRow,
 } from '../src/lib/clusters/files'
 
 setAuditSink({ write: async () => {} })
@@ -120,6 +123,7 @@ function fakeRunner(log: string[]): NodeRunner {
       if (cluster !== 'home') return { code: 0, output: 'OK /srv/media/Movies\n' }
       return { code: 0, output: bash(script) }
     },
+    async signsIn() { return true },
     async sshAddress(_c, n) { return n === 'pve' ? '10.0.0.9' : '10.0.0.1' },
     linkAddress(c, n) { return c === 'home' ? (n === 'node1' ? '10.0.0.1' : null) : '10.0.0.9' },
   }
@@ -185,4 +189,25 @@ test('8: a source that became a link out of its folder is refused at launch, at 
   const status = readFileSync(join(D, 'status'), 'utf8')
   assert.match(status, /error the source now leads outside its allowed folder/)
   assert.match(status, /end failed/)
+}))
+
+test('sending is set up only when the new key signs in; one that does not is taken out again and never kept', () => asOwner(async () => {
+  const host = newSshKeyPair('host').publicKey, dir = mkdtempSync(join(tmpdir(), 'hpx-ak-'))
+  writeFileSync(join(dir, 'authorized_keys'), 'ssh-ed25519 AAAAother someone@else\n')
+  const lines = () => readFileSync(join(dir, 'authorized_keys'), 'utf8').trim().split('\n')
+  await runInCluster('c0123456789', () => recordPin('10.0.0.9', 22, fingerprintOf(Buffer.from(host.split(' ')[1], 'base64')), 'confirmed'))
+  const tried: string[] = []
+  const runner = (works: boolean): NodeRunner => ({ ...fakeRunner([]),
+    async run(_c, _n, script) { return script.includes('ssh_host_') ? { code: 0, output: `RRSYNC /usr/bin/rrsync\n${host}\nOK /srv/media\n` } : { code: 0, output: bash(script.replaceAll('/root/.ssh', dir)) } },
+    async signsIn(c, n, key) { tried.push(`${c}/${n}`); assert.match(key, /BEGIN OPENSSH PRIVATE KEY/); assert.equal(lines().length, 2, 'the key is on the server when it is tried'); return works },
+  })
+  const o = { src: 'home', dst: 'c0123456789', dstNode: 'pve', root: '/srv/media', by: 'owner@example.com', dstAddress: '10.0.0.9' }
+  await assert.rejects(setupSending(o, runner(false)), /did not sign in, so sending is not set up\. The key was taken out again/)
+  assert.deepEqual(lines(), ['ssh-ed25519 AAAAother someone@else'])
+  assert.equal(await sendKey('home', 'c0123456789', 'pve', '/srv/media'), null)
+  assert.match((await setupSending(o, runner(true))).words, /can now send files/)
+  assert.equal(lines().length, 2)
+  assert.match((await sendKey('home', 'c0123456789', 'pve', '/srv/media'))!.private, /BEGIN OPENSSH/)
+  assert.deepEqual(tried, ['c0123456789/pve', 'c0123456789/pve'])
+  rmSync(dir, { recursive: true, force: true })
 }))

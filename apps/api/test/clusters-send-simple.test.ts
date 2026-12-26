@@ -91,6 +91,7 @@ const fakeRunner: NodeRunner = {
     if (script.includes('PLEX-HTTP')) return { code: 0, output: `noise ${TOKEN}\nPLEX-HTTP 200\n` }
     return { code: 0, output: bash(script) }
   },
+  async signsIn() { return true },
   async sshAddress(_c, n) { return n === 'pve' ? '10.0.0.9' : '10.0.0.1' },
   linkAddress() { return null },
 }

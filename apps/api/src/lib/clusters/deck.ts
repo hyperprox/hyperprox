@@ -24,10 +24,9 @@ import { pveFromEnv } from '../pve-env'
 import { execOnNode, nodeCredential } from '../node-exec'
 import { pinnedKey, pinSource, isConfirmedSource } from '../hostkey-pins'
 import { HostKeyRefusedError, type TerminalCredential } from '../ssh-broker'
+import { newSshKeyPair } from '../ssh-keypair'
 import { runInCluster } from './context'
 import { ClusterRefusal, SSH_CATEGORY, clusterRow, listClusters } from './registry'
-
-const { utils } = require('ssh2') as typeof import('ssh2')
 
 export const DECK_MARK = 'hyperprox-deck'
 const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/
@@ -198,15 +197,15 @@ export async function setupDeckAccess(o: { cluster: string; node: string; by: st
   if (cred.username !== 'root') throw new ClusterRefusal('The key goes into root\'s authorized_keys, so the login used to add it has to be root.')
 
   const tag = deckTag(o.cluster, o.node)
-  const kp = utils.generateKeyPairSync('ed25519', { comment: tag })
-  const script = installScript(tag, kp.public)
+  const kp = newSshKeyPair(tag)
+  const script = installScript(tag, kp.publicKey)
 
   const undo = () => deps.run(o.cluster, o.node, cred, removeScript(tag)).catch(() => undefined)
   try {
     const r = await deps.run(o.cluster, o.node, cred, script)
     if (r.code !== 0 || !/^DECK-COUNT 1\s*$/m.test(r.output)) throw new ClusterRefusal(`Adding the key on ${o.node} did not work. Nothing was kept.`)
     // Prove it: sign in with the new key itself.
-    const key: DeckKey = { username: 'root', port: 22, privateKey: kp.private, createdAt: new Date().toISOString(), createdBy: o.by }
+    const key: DeckKey = { username: 'root', port: 22, privateKey: kp.privateKey, createdAt: new Date().toISOString(), createdBy: o.by }
     const t = await deps.run(o.cluster, o.node, key, 'hostname\n')
     if (t.code !== 0) throw new ClusterRefusal(`The new key was added on ${o.node} but did not sign in. It has been taken out again.`)
     await deps.saveKey(o.cluster, o.node, key)

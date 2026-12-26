@@ -13,7 +13,8 @@ import type { ClusterView, LiveRead } from '../catalogue-installer'
 import { checkIdentity } from '../catalogue-installer'
 import { namingPolicy, type NamingSettings } from '../naming'
 import type { VmidRule } from '../wizard-placement'
-import { generatePassword, generateSshKey } from './keys'
+import { generatePassword } from './keys'
+import { newSshKeyPair } from '../ssh-keypair'
 import { CI_USER, checksumFromSums, CLOUD_IMAGES, ctNet0, ipConfig0, isPublicKey, parseVolid, rewriteVmNet } from './model'
 import { availableCt, downloadCt, downloadUrl, formBody as form, guestRows, TemplateRefusal, targets, waitTask, type Pve } from './service'
 import { NOT_FOR_TEMPLATES } from './storage-pick'
@@ -325,7 +326,7 @@ async function run(d: TplDeps, p: Plan, job: JobState): Promise<void> {
       if (i.turnkey) { secrets.app_password = generatePassword(); secrets.db_password = generatePassword(); secrets.app_user = 'admin'; secrets.app_email = i.turnkey.appEmail }
       if (wantsKey(i.access)) {
         if (i.publicKey) secrets.ssh_public_key = i.publicKey
-        else { const k = generateSshKey(`hyperprox-${i.name}`); secrets.ssh_public_key = k.publicKey; secrets.ssh_private_key = k.privateKey }
+        else { const k = newSshKeyPair(`hyperprox-${i.name}`); secrets.ssh_public_key = k.publicKey; secrets.ssh_private_key = k.privateKey }
       }
       secrets.user = i.kind === 'ct' ? 'root' : i.ciUser || 'user'
       secrets.guest = `${sid} ${i.name}`
@@ -641,7 +642,7 @@ export async function applyCloud(d: TplDeps, id: string, owner: string, now = Da
       })
       const secrets: Record<string, string> = { user: i.ciUser, guest: `vm:${i.vmid} ${i.name}` }
       if (i.access !== 'ssh-key') secrets.root_password = generatePassword()
-      if (i.access !== 'password') { if (i.publicKey) secrets.ssh_public_key = i.publicKey; else { const k = generateSshKey(`hyperprox-${i.name}`); secrets.ssh_public_key = k.publicKey; secrets.ssh_private_key = k.privateKey } }
+      if (i.access !== 'password') { if (i.publicKey) secrets.ssh_public_key = i.publicKey; else { const k = newSshKeyPair(`hyperprox-${i.name}`); secrets.ssh_public_key = k.publicKey; secrets.ssh_private_key = k.privateKey } }
       await d.saveSecrets('apps', provider, secrets); vaultMade = true
       say(job, `Saved apps/${provider} in the vault.`)
       await step('create', async () => {

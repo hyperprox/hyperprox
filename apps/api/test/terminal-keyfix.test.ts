@@ -12,17 +12,17 @@ import {
 import { createFromPlan, type InstallPlan } from "../src/lib/catalogue-installer"
 import { findRecipe } from "../src/lib/catalogue"
 import { requiredRole } from "../src/lib/roles"
+import { newSshKeyPair } from "../src/lib/ssh-keypair"
 
-const { utils } = require("ssh2") as typeof import("ssh2")
-const KP = utils.generateKeyPairSync("ed25519", { comment: "anything" })
-const BODY = KP.public.trim().split(/\s+/)[1]
+const KP = newSshKeyPair("anything")
+const BODY = KP.publicKey.trim().split(/\s+/)[1]
 const LINE = `ssh-ed25519 ${BODY} ${TERMINAL_KEY_COMMENT}`
 
 test("the public line is worked out from the saved private key and labelled hyperprox-terminal", () => {
-  assert.equal(publicKeyLine({ privateKey: KP.private }), LINE)
+  assert.equal(publicKeyLine({ privateKey: KP.privateKey }), LINE)
   assert.equal(publicKeyLine({ password: "x" } as any), null)
   assert.equal(publicKeyLine({ privateKey: "not a key" }), null)
-  assert.ok(!publicKeyLine({ privateKey: KP.private })!.includes("PRIVATE"))
+  assert.ok(!publicKeyLine({ privateKey: KP.privateKey })!.includes("PRIVATE"))
 })
 
 test("public, demo and untrusted tags are honoured however they are written", () => {
@@ -63,7 +63,7 @@ function deps(over: Partial<KeyFixDeps> & { tags?: string; user?: string; noKey?
   ]
   const remote = [{ type: "lxc", vmid: 210, node: "far1", name: "remote-ct", status: "running", tags: "" }]
   const d: KeyFixDeps = {
-    logins: async () => over.noKey ? [{ username: "root", port: 22, password: "pw" }] : [{ username: over.user ?? "root", port: 22, privateKey: KP.private }],
+    logins: async () => over.noKey ? [{ username: "root", port: 22, password: "pw" }] : [{ username: over.user ?? "root", port: 22, privateKey: KP.privateKey }],
     manualAddress: async id => id === "ssh-far" ? "10.9.0.10" : id === "ssh-nas" ? "10.0.0.99" : null,
     clusters: () => [{ id: "home", name: "Home cluster" }, { id: "c0123456789", name: "Far" }],
     resources: async id => id === "home" ? home : remote,
@@ -147,7 +147,7 @@ test("the routes need an operator", () => {
 
 test("a new container gets the Deck's shared key, audited; never when tagged untrusted, unaudited or when there is none", async () => {
   const G = { node: "pve1", vmid: 120, hostname: "npm" }
-  const shared = async () => ({ username: "root", port: 22, privateKey: KP.private })
+  const shared = async () => ({ username: "root", port: 22, privateKey: KP.privateKey })
   const rows: any[] = []
   const audit = async (...a: any[]) => { rows.push(a) }
   assert.equal(await terminalKeyForNewContainer(G, shared, audit), LINE)
@@ -183,7 +183,7 @@ test("the Catalogue (and New website) create sends the key as ssh-public-keys", 
   await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-3", pve, () => {}, async g => { asked.push(g); return LINE })
   assert.deepEqual(asked, [{ node: "pve1", vmid: 120, hostname: "npm", tags: undefined }])
   assert.equal(body!.get("ssh-public-keys"), LINE)
-  await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-4", pve, () => {}, async g => terminalKeyForNewContainer({ ...g, tags: "demo" }, async () => ({ username: "root", port: 22, privateKey: KP.private }), async () => {}))
+  await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-4", pve, () => {}, async g => terminalKeyForNewContainer({ ...g, tags: "demo" }, async () => ({ username: "root", port: 22, privateKey: KP.privateKey }), async () => {}))
   assert.equal(body!.has("ssh-public-keys"), false, "a demo-tagged container is refused the key")
   await createFromPlan(plan, findRecipe("nginx-proxy-manager")!, "job-5", pve, () => {}, async () => { throw new Error("vault locked") })
   assert.equal(body!.has("ssh-public-keys"), false, "a failed key lookup is no key, not a failed create")

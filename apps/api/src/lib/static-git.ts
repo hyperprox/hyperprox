@@ -81,26 +81,7 @@ export function repoCloneUrl(base: string, path: string): string {
 }
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
-// ── keys ─────────────────────────────────────────────────────────────────────
-const sshString = (b: Buffer) => { const l = Buffer.alloc(4); l.writeUInt32BE(b.length); return Buffer.concat([l, b]) }
-const u32 = (n: number) => { const l = Buffer.alloc(4); l.writeUInt32BE(n); return l }
-
-/** An ed25519 key pair in the OpenSSH formats `git` reads: the private key armoured, the public key one line. */
-export function generateDeployKey(comment: string): { privateKey: string; publicKey: string } {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
-  const pub = Buffer.from(publicKey.export({ format: 'jwk' }).x as string, 'base64url')
-  const seed = Buffer.from(privateKey.export({ format: 'jwk' }).d as string, 'base64url')
-  const type = Buffer.from('ssh-ed25519')
-  const pubBlob = Buffer.concat([sshString(type), sshString(pub)])
-  const check = randomBytes(4)
-  let priv = Buffer.concat([check, check, sshString(type), sshString(pub), sshString(Buffer.concat([seed, pub])), sshString(Buffer.from(comment))])
-  const pad = (8 - (priv.length % 8)) % 8
-  priv = Buffer.concat([priv, Buffer.from(Array.from({ length: pad }, (_, i) => i + 1))])
-  const body = Buffer.concat([Buffer.from('openssh-key-v1\0'), sshString(Buffer.from('none')), sshString(Buffer.from('none')), sshString(Buffer.alloc(0)), u32(1), sshString(pubBlob), sshString(priv)])
-  const b64 = body.toString('base64').replace(/(.{70})/g, '$1\n').trimEnd()
-  return { privateKey: `-----BEGIN OPENSSH PRIVATE KEY-----\n${b64}\n-----END OPENSSH PRIVATE KEY-----\n`, publicKey: `ssh-ed25519 ${pubBlob.toString('base64')} ${comment}` }
-}
-
+// ── secrets ─────────────────────────────────────────────────────────────────────
 /** The webhook's secret check: both sides hashed, then compared in constant time. */
 export function secretMatches(given: unknown, expected: string | undefined): boolean {
   if (typeof given !== 'string' || !expected) return false
