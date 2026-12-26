@@ -22,7 +22,7 @@ const API = '/api/plugins/pbs'
 
 interface JobRow { id: string; enabled: boolean; schedule: string; storage: string; mode: string; compress: string; comment: string; vmid: string; all: boolean; pool: string | null; exclude: string; byNumber: boolean; nextRun: number | null; keep: string | null; targetsThisServer: boolean; guests: number }
 interface GuestRow { type: 'vm' | 'ct'; vmid: number; name: string; node: string; running: boolean; template: boolean; ha: boolean; bindMounts: boolean; isPbsServer: boolean; jobs: Array<{ id: string; how: string; storage: string }>; skipped: Array<{ id: string; why: string }>; backedUp: boolean; why: string | null; last: { time: number; verify: string; count: number; size: number | null } | null; lastTask: { ok: boolean; at: number | null; status: string } | null }
-interface ClusterView { clusterId: string; cluster: string; storages: Array<{ storage: string; datastore: string; ns: string }>; backupStorages: Array<{ storage: string; type: string; pbs: boolean; mine: boolean }>; jobs: JobRow[]; guests: GuestRow[]; dead: Array<{ jobId: string; vmid: number }>; problems: Array<{ code: string; words: string; fix?: string }>; nodes: Array<{ node: string; online: boolean }> }
+interface ClusterView { overPaused?: string | null; clusterId: string; cluster: string; storages: Array<{ storage: string; datastore: string; ns: string }>; backupStorages: Array<{ storage: string; type: string; pbs: boolean; mine: boolean }>; jobs: JobRow[]; guests: GuestRow[]; dead: Array<{ jobId: string; vmid: number }>; problems: Array<{ code: string; words: string; fix?: string }>; nodes: Array<{ node: string; online: boolean }> }
 interface Orphan { store: string; ns: string; type: 'vm' | 'ct'; id: string; count: number; size: number | null; newest: number | null }
 interface View { clusters: ClusterView[]; orphans: Orphan[]; orphanNote: string | null }
 interface Run { id: string; title: string; state: 'running' | 'done' | 'failed'; steps: Array<{ name: string; state: string; detail?: string }>; log: string[]; result?: Record<string, any>; error?: string; startedAt: string; action: string }
@@ -155,9 +155,6 @@ export function RestoreSheet({ serverId, cluster, g, store, ns, onClose }: { ser
   const [start, setStart] = useState(false)
   const [clash, setClash] = useState(false)
   const [typed, setTyped] = useState('')
-  const [safety, setSafety] = useState<'backup' | 'none'>('backup')
-  const [ackNone, setAckNone] = useState(false)
-  const [startAfter, setStartAfter] = useState(true)
   const storage = cluster.storages.find(s => s.datastore === store && s.ns === ns)?.storage ?? cluster.storages[0]?.storage ?? ''
   useEffect(() => { void apiJson<{ data: Snap[] }>(`${API}/instances/${serverId}/snapshots?${new URLSearchParams({ store, ns, type: g.type, id: String(g.vmid) })}`).then(r => (r.ok ? setSnaps(r.body!.data) : setErr(r.error ?? 'Could not read the backups.'))) }, [serverId, store, ns, g.type, g.vmid])
   const snap = snaps?.find(s => s.time === pick) ?? null
@@ -194,12 +191,13 @@ export function RestoreSheet({ serverId, cluster, g, store, ns, onClose }: { ser
           {snap && (
             <div className="flex flex-wrap gap-2">
               <button type="button" className={vs.btn} onClick={() => setMode('new')}>Restore as a new guest</button>
-              <button type="button" className={vs.btn} onClick={() => setMode('over')}>Restore over the original…</button>
+              {!cluster.overPaused && <button type="button" className={vs.btn} onClick={() => setMode('over')}>Restore over the original…</button>}
               <button type="button" className={vs.btn} onClick={() => setMode('files')}>Browse files (beta)</button>
               <button type="button" className={vs.btn} onClick={() => setMode('test')}>Test this backup</button>
               <button type="button" className={vs.btn} onClick={() => void unprotect(snap)}>{snap.protected ? 'Unprotect…' : 'Protect'}</button>
             </div>
           )}
+          {snap && cluster.overPaused && <small style={{ color: 'var(--text-soft)' }}>{cluster.overPaused}</small>}
           {snap && mode === 'new' && (
             <Fields serverId={serverId} clusterId={cluster.clusterId} g={g}
               children={() => (
@@ -214,16 +212,9 @@ export function RestoreSheet({ serverId, cluster, g, store, ns, onClose }: { ser
           {snap && mode === 'over' && (
             <div className="flex flex-col gap-2 rounded-md border p-3" style={{ borderColor: 'var(--crit)' }}>
               <b style={{ color: 'var(--crit)' }}>This replaces {g.name} with its state at {at(snap.time)}.</b>
-              <small style={{ color: 'var(--text-soft)' }}>Everything written to it since is gone from the guest, and its snapshots are deleted. If a disk would be lost, you are told and nothing is changed. It is off until this is done. It is stopped first{g.ha ? ' (it is HA-managed, so HyperProx tells HA to stop it and puts HA back after)' : ''}, restored, and brought back as it was. {g.isPbsServer ? 'It is the backup server itself, so this is refused.' : ''}</small>
-              <div className="flex flex-col gap-1 text-sm" style={{ color: 'var(--text)' }}>
-                <span>Keep the current state first:</span>
-                <label className="flex gap-2"><input type="radio" checked={safety === 'backup'} onChange={() => setSafety('backup')} />Back it up first (a new backup on this server)</label>
-                <label className="flex gap-2"><input type="radio" checked={safety === 'none'} onChange={() => setSafety('none')} />Keep nothing</label>
-                {safety === 'none' && <label className="flex gap-2" style={{ color: 'var(--crit-soft)' }}><input type="checkbox" checked={ackNone} onChange={e => setAckNone(e.target.checked)} />I understand nothing of the current state is kept.</label>}
-                <label className="flex gap-2"><input type="checkbox" checked={startAfter} onChange={e => setStartAfter(e.target.checked)} />Start it again afterwards</label>
-              </div>
+              <small style={{ color: 'var(--text-soft)' }}>Shut it down first. It is backed up as it is now, on this server. Then its disks and snapshots are deleted and it is restored. It stays off: look at it, then start it. If a disk would be lost, you are told and nothing is changed. {g.isPbsServer ? 'It is the backup server itself, so this is refused.' : ''}</small>
               <label><span style={LABEL}>Type its name ({g.name}) to confirm</span><input style={INPUT} autoCapitalize="none" value={typed} onChange={e => setTyped(e.target.value)} /></label>
-              <div><PrimaryButton type="button" style={{ background: 'var(--crit)' }} disabled={busy || typed !== g.name || g.isPbsServer || (safety === 'none' && !ackNone)} onClick={() => void go('restore/over', { node: g.node, confirmName: typed, safety, ackNoSafety: ackNone, startAfter })}>{busy ? 'Starting…' : `Restore over ${g.name}`}</PrimaryButton></div>
+              <div><PrimaryButton type="button" style={{ background: 'var(--crit)' }} disabled={busy || typed !== g.name || g.isPbsServer} onClick={() => void go('restore/over', { node: g.node, confirmName: typed })}>{busy ? 'Starting…' : `Restore over ${g.name}`}</PrimaryButton></div>
             </div>
           )}
           {snap && mode === 'files' && <FileBrowser serverId={serverId} clusterId={cluster.clusterId} base={{ ...base, node: g.node }} onRestoreNew={() => setMode('new')} />}

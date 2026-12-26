@@ -16,8 +16,8 @@ import { BackupRefusal, permissionRefusal, loadCluster, kindOf, type Loaded, typ
 import { addGuest, createJob, fixDeadIds, previewAdd, previewCreate, removeGuest } from './jobs'
 import { startJob, type JobRec, type JobStore } from './jobstore'
 import { restoreNew, listFiles, type Env, type NewParams, type Source, volidOf } from './restore'
-import { overSafety, validateOver, type OverParams } from './over-checks'
-import { OVER_STEPS, restoreOver } from './over'
+import { validateOver, type OverParams } from './over-checks'
+import { OVER_STEPS, overPaused, restoreOver } from './over'
 import { runRestoreTest } from './test'
 
 export interface Actor { sid: string; email: string; role: Role; token: string | null }
@@ -50,6 +50,8 @@ export interface GuestRow {
 
 export interface ClusterBackups {
   clusterId: string; cluster: string
+  /** Why restoring over a guest is switched off, or null. */
+  overPaused: string | null
   storages: Array<{ storage: string; datastore: string; ns: string }>
   backupStorages: Loaded['backupStorages']
   jobs: Array<{ id: string; enabled: boolean; schedule: string; storage: string; mode: string; compress: string; comment: string; vmid: string; all: boolean; pool: string | null; exclude: string; byNumber: boolean; nextRun: number | null; keep: string | null; targetsThisServer: boolean; guests: number }>
@@ -135,7 +137,7 @@ export class BackupsService {
       const missing = guests.filter(g => !g.backedUp && !g.template)
       if (missing.length) problems.push({ code: 'not_backed_up', words: `${missing.length} guest${missing.length === 1 ? ' is' : 's are'} in no enabled backup job.` })
       out.push({
-        clusterId: c.id, cluster: c.name,
+        clusterId: c.id, cluster: c.name, overPaused: overPaused()?.message ?? null,
         storages: l.mine.map(m => ({ storage: m.storage, datastore: m.datastore!, ns: m.namespace ?? '' })),
         backupStorages: l.backupStorages,
         jobs: l.jobs.map(j => ({
@@ -243,15 +245,14 @@ export class BackupsService {
     try { this.guard(actor) } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', result: `refused:${e.code}` }); throw e }
     this.limit(actor, 'restore', 4)
     const clusterId = String(b.clusterId ?? '')
-    const { l, pve } = await this.load(iid, clusterId)
-    const source = this.source(l, b)
-    let p: OverParams
     try {
-      p = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? ''), safety: overSafety(b.safety), startAfter: b.startAfter !== false }
+      const paused = overPaused()
+      if (paused) throw paused
+      const { l, pve } = await this.load(iid, clusterId)
+      const source = this.source(l, b), p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? '') }
       validateOver(l, p)
-      if (p.safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
-    } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: source.id, result: `refused:${e.code ?? 'error'}` }); throw e }
-    return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}`, safety: p.safety }, c => restoreOver({ ...this.d.overEnv?.(clusterId), ...this.d.env, pve }, c, l, p))
+      return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}` }, c => restoreOver({ ...this.d.overEnv?.(clusterId), ...this.d.env, pve }, c, l, p))
+    } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: Number(b.id) || null, result: `refused:${e.code}` }); throw e }
   }
 
   async files(iid: string, clusterId: string, o: { storage?: unknown; type?: unknown; id?: unknown; time?: unknown; node?: unknown; path?: unknown }) {

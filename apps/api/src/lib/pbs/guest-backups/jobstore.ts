@@ -17,7 +17,7 @@ export interface JobRec {
   id: string; instanceId: string; action: string; title: string; state: 'running' | 'done' | 'failed'
   startedAt: string; endedAt: string | null; by: string; steps: JobStep[]; log: string[]
   result?: Record<string, unknown>; error?: string
-  /** A restore over a guest: how far it got, so a restart can go on from there (over.ts). */
+  /** A restore over a guest that Proxmox was asked for: a restart goes on waiting for it (over.ts). */
   over?: OverState
 }
 
@@ -111,7 +111,7 @@ async function runTracked(store: JobStore, rec: JobRec, run: (c: JobCtx) => Prom
 export async function failOrphans(store: JobStore): Promise<number> {
   const rows = (await store.running()).filter(j => !j.over && !live.has(j.id))
   for (const j of rows) {
-    j.state = 'failed'; j.endedAt = new Date().toISOString(); j.error = 'HyperProx restarted while this was running. Check the task on Proxmox for how far it got.'
+    j.state = 'failed'; j.endedAt = new Date().toISOString(); j.error = `HyperProx restarted while this was running. ${j.action === 'restore.over' ? 'Nothing was restored and the guest was not changed. A protected backup with the note "Before a restore by HyperProx" may have been made: delete it in Backups when you do not need it.' : 'Check the task on Proxmox for how far it got.'}`
     for (const s of j.steps) if (s.state === 'running') s.state = 'failed'
     await store.save(j)
   }

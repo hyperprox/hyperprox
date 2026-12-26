@@ -3,7 +3,7 @@
 // =============================================================================
 
 import dns from 'node:dns/promises'
-import { HOME_ID, listClusters } from '../../clusters/registry'
+import { listClusters } from '../../clusters/registry'
 import { runInCluster } from '../../clusters/context'
 import { pveFromEnv } from '../../pve-env'
 import { auditCredentialUse } from '../../audit'
@@ -17,14 +17,13 @@ import { cleanSchedule, due, EMPTY_SCHEDULE, nextToTest, testedMap, type TestSch
 import type { Pve } from './context'
 import type { Env } from './restore'
 import { resumeOverJob } from './over'
-import { homeOwnGuest } from '../../guest-resolve'
 import { publish } from '../../notify'
 
 export const clusterPve = (clusterId: string): Pve => ({ fetchStrict: (path, method, body, timeoutMs) => runInCluster(clusterId, () => pveFromEnv().fetchStrict(path, method, body, timeoutMs)) as any })
 
-/** What a restore over a guest needs on one cluster: which guest HyperProx runs in, and how to raise the alarm. */
+/** What a restore over a guest needs on one cluster, also to raise the alarm. */
 export const overEnv = (cluster: string): Env => ({
-  pve: clusterPve(cluster), cluster, own: cluster === HOME_ID ? homeOwnGuest : 'elsewhere',
+  pve: clusterPve(cluster), cluster,
   alert: (vmid, title, lines) => publish({ type: 'jobs.restore.guest-down', severity: 'critical', title, lines, link: '/backups', where: 'Backups page', subject: { kind: 'guest', name: String(vmid) }, fingerprint: `restore-over:${cluster}:${vmid}` }),
 })
 

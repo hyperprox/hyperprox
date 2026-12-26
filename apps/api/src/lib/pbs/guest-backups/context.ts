@@ -107,7 +107,7 @@ export async function loadCluster(pve: Pve, id: PbsIdentity | null): Promise<Loa
 }
 
 /** The privileges HyperProx's own Proxmox token needs for these features (never granted by HyperProx itself). */
-export const NEEDED_PRIVS = ['Sys.Modify', 'VM.Allocate', 'VM.Backup', 'VM.PowerMgmt', 'VM.Snapshot', 'VM.Config.Network', 'VM.Config.Options', 'Datastore.AllocateSpace', 'Datastore.Audit', 'Datastore.Backup'] as const
+export const NEEDED_PRIVS = ['Sys.Audit', 'Sys.Modify', 'SDN.Use', 'VM.Allocate', 'VM.Backup', 'VM.PowerMgmt', 'VM.Snapshot', 'VM.Config.Disk', 'VM.Config.Network', 'VM.Config.Options', 'Datastore.AllocateSpace', 'Datastore.Audit', 'Datastore.Backup'] as const
 
 /** When Proxmox says "Permission check failed", say which privilege and the exact command an admin can run. */
 export function permissionRefusal(e: unknown): BackupRefusal | null {

@@ -16,8 +16,8 @@ import { hasRole } from '../roles'
 import { auditBy } from '../http/request-actor'
 import { BackupRefusal, findPbsGuest, form, kindOf, loadCluster, NODE_OK, permissionRefusal, seg, type Loaded, type Pve } from '../pbs/guest-backups/context'
 import { addGuest, fixDeadIds, removeGuest } from '../pbs/guest-backups/jobs'
-import { overSafety, validateOver, type OverParams } from '../pbs/guest-backups/over-checks'
-import { OVER_STEPS, restoreOver } from '../pbs/guest-backups/over'
+import { validateOver, type OverParams } from '../pbs/guest-backups/over-checks'
+import { OVER_STEPS, overPaused, restoreOver } from '../pbs/guest-backups/over'
 import { startJob, type JobRec, type JobStore } from '../pbs/guest-backups/jobstore'
 import { cleanFilePath, downloadPath, listFiles, restoreNew, validateNew, waitTask, type Env, type NewParams, type Source } from '../pbs/guest-backups/restore'
 import { coverageOf, deadIds, type CoverGuest } from '../pbs/guest-backups/plan'
@@ -447,7 +447,7 @@ export class BackupsArea {
     }
     const targets: Array<{ storage: string; content: string }> = []
     if (n) for (const s of await pve.fetchStrict<any[]>(`/nodes/${seg(n)}/storage?enabled=1`).catch(() => [])) if (s?.active !== 0 && /images|rootdir/.test(String(s.content ?? ''))) targets.push({ storage: String(s.storage), content: String(s.content) })
-    return { nodes: on, node: n ?? null, suggestion, targets, backupStorages: storages.map(s => s.storage) }
+    return { nodes: on, node: n ?? null, suggestion, targets, backupStorages: storages.map(s => s.storage), overPaused: overPaused()?.message ?? null }
   }
 
   private sourceOf(row: BackupRow): Source {
@@ -476,16 +476,14 @@ export class BackupsArea {
     try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 'restore.over', ...what, result: `refused:${e.code}` }); throw e }
     this.limit(actor, 'restore', 4)
     try {
+      const paused = overPaused()
+      if (paused) throw paused
       const { row, ctx } = await this.rowOf(String(b.storage ?? ''), b.volid)
       const source = this.sourceOf(row)
-      const safety = overSafety(b.safety)
-      const safetyStorage = typeof b.safetyStorage === 'string' && ctx.storages.some(s => s.storage === b.safetyStorage) ? b.safetyStorage : undefined
-      const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: '', confirmId: String(b.confirmId ?? ''), safety, startAfter: b.startAfter !== false, storage: typeof b.targetStorage === 'string' && STORAGE_RE.test(b.targetStorage) ? b.targetStorage : undefined, safetyStorage }
+      const safetyStorage = ctx.storages.find(s => s.storage === b.safetyStorage) ?? ctx.storages.find(s => s.serverVmid !== source.id) ?? ctx.storages[0]
+      const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmId: String(b.confirmId ?? ''), storage: typeof b.targetStorage === 'string' && STORAGE_RE.test(b.targetStorage) ? b.targetStorage : undefined, safetyStorage: safetyStorage?.storage }
       validateOver(ctx.mineFor, p)
-      if (safety === 'none' && b.ackNoSafety !== true) throw new BackupRefusal('no_safety_unacknowledged', 'Nothing of the current state would be kept. Tick the box to say you understand that, or choose to back it up first.', 409)
-      if (safety === 'backup' && !safetyStorage && !ctx.storages.length) throw new BackupRefusal('no_safety_storage', 'There is no storage to write the safety backup to.', 409)
-      const withSafety: OverParams = safety === 'backup' && !safetyStorage ? { ...p, safetyStorage: ctx.storages.find(s => s.serverVmid !== source.id)?.storage ?? ctx.storages[0].storage } : p
-      return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { ...what, vmid: source.id, safety }, c => restoreOver(this.env(), c, ctx.mineFor, withSafety))
+      return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { ...what, vmid: source.id }, c => restoreOver(this.env(), c, ctx.mineFor, p))
     } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(actor, { action: 'restore.over', ...what, result: `refused:${e.code}` }); throw e }
   }
 

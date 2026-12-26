@@ -22,9 +22,7 @@ export interface Env {
   pve: Pve; sleep?: (ms: number) => Promise<void>; pollMs?: number; now?: () => number
   /** The cluster this is about (lib/guest-lock.ts). */
   cluster?: string
-  /** The guest HyperProx runs in, or null when it cannot be told. 'elsewhere' on a cluster HyperProx does not run on. */
-  own?: 'elsewhere' | (() => Promise<number | null>)
-  /** A critical notice, for a guest that may be down. */
+  /** A critical notice, for a guest that may be damaged. */
   alert?: (vmid: number, title: string, lines: string[]) => Promise<void>
 }
 export const nowOf = (e: Env): number => (e.now ? e.now() : Date.now())
@@ -62,21 +60,38 @@ export const nameOf = (config: Record<string, unknown> | null, vmid: number): st
 /** Proxmox says this task ended, and that it failed (as opposed to not knowing how it ended). */
 export class TaskFailed extends Error {}
 
-/** Waits for one task, its log copied into the job. Without `timeoutMs`: as long as Proxmox says it runs. */
-export async function waitTask(env: Env, c: JobCtx, node: string, upid: unknown, o: { timeoutMs?: number; blindPolls?: number; what: string }): Promise<void> {
+/** Says it once when Proxmox has given no answer for three minutes: in the job, and to `tell`. */
+export function silence(c: JobCtx, node: string, what: string, tell?: (words: string) => Promise<unknown> | undefined): (ms: number) => Promise<void> {
+  let said = false
+  return async ms => {
+    if (said || ms < 180_000) return
+    said = true
+    const words = `${node} has not answered for ${Math.round(ms / 60_000)} minutes, so HyperProx cannot see how ${what} is doing. The node may be down: look at it. HyperProx keeps asking.`
+    c.log(words); await c.flush(); await tell?.(words)
+  }
+}
+/**
+ * Waits for one task, its log copied into the job. Without `timeoutMs`: as long as Proxmox says it runs. Returns what Proxmox
+ * warned about, or null. When Proxmox stops answering, the job says so within minutes and goes on asking for `blindMs`.
+ */
+export async function waitTask(env: Env, c: JobCtx, node: string, upid: unknown, o: { timeoutMs?: number; blindMs?: number; onSilent?: (words: string) => Promise<unknown> | undefined; what: string }): Promise<string | null> {
   if (typeof upid !== 'string' || !upid.startsWith('UPID:') || !NODE_OK.test(node)) throw new Error(`Proxmox did not start the task for ${o.what}.`)
-  let from = 0
+  let from = 0, blind = 0
+  const quiet = silence(c, node, `${o.what[0].toLowerCase()}${o.what.slice(1)}`, o.onSilent)
   const warned = await waitPveTask(() => env.pve.fetchStrict<TaskState>(`/nodes/${seg(node)}/tasks/${seg(upid)}/status`), {
-    timeoutMs: o.timeoutMs, blindPolls: o.blindPolls, sleep: sleepOf(env), pollMs: env.pollMs ?? 2000,
+    timeoutMs: o.timeoutMs, blindMs: o.blindMs, now: env.now, sleep: sleepOf(env), pollMs: env.pollMs ?? 2000,
     async onPoll() {
+      if (blind) { blind = 0; return }   // the log can wait until the node answers
       const log = await env.pve.fetchStrict<Array<{ n: number; t: string }>>(`/nodes/${seg(node)}/tasks/${seg(upid)}/log?start=${from}&limit=200`).catch(() => [])
       for (const l of Array.isArray(log) ? log : []) { c.log(l.t); from = Math.max(from, l.n) }
       await c.flush(false)
     },
+    onBlind(ms) { blind = ms; return quiet(ms) },
     failed: exit => new TaskFailed(`${o.what} failed: ${exit.slice(0, 200)}`),
     late: () => new Error(`${o.what} did not finish in time (the task is still on Proxmox: ${upid}).`),
   })
   if (warned) c.log(`${o.what} is done; Proxmox noted ${warned.toLowerCase()} in the lines above.`)
+  return warned
 }
 
 export async function statusOf(env: Env, node: string, type: string, vmid: number): Promise<any> {
