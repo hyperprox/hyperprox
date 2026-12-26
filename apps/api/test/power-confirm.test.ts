@@ -8,26 +8,29 @@ import { infrastructureRoutes } from '../src/routes/infrastructure'
 import { proxmoxRoutes } from '../src/routes/proxmox'
 import { clusterRoutes } from '../src/routes/clusters'
 import { ProxmoxClient } from '../src/lib/proxmox-client'
+import { localIdentity } from '../src/lib/remote/self'
 import { setAuditSink } from '../src/lib/audit'
 import { setClusterStore, loadClusters, HOME_ID } from '../src/lib/clusters/registry'
 import { MemoryClusterStore } from '../src/lib/clusters/store'
 
 const proto = ProxmoxClient.prototype as any
-const saved = { fetchStrict: proto.fetchStrict, host: process.env.PROXMOX_HOST, secret: process.env.PROXMOX_TOKEN_SECRET }
+const saved = { fetchStrict: proto.fetchStrict, getVMConfig: proto.getVMConfig, host: process.env.PROXMOX_HOST, secret: process.env.PROXMOX_TOKEN_SECRET }
 const did: string[] = []
 const states: Record<string, string> = {}
 let token = false
 let app: FastifyInstance
-const OWN = 150   // the container called like this machine: the one HyperProx runs in
+const OWN = 150   // the container with this machine's address: the one HyperProx runs in
 
 before(async () => {
   process.env.PROXMOX_HOST = '192.0.2.1'; process.env.PROXMOX_TOKEN_SECRET = 'x'
   proto.fetchStrict = async (path: string, method = 'GET', body?: string) => {
     if (method !== 'GET') { did.push(`${method} ${path}${body ? ` ${body}` : ''}`); const m = /\/(\d+)\/status\/(\w+)$/.exec(path); if (m) states[m[1]] = m[2] === 'start' || m[2] === 'reboot' ? 'running' : 'stopped'; return null }
-    if (path.startsWith('/cluster/resources')) return [{ type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'running' }, { type: 'qemu', vmid: 102, node: 'n1', name: 'db', status: 'running' }, { type: 'lxc', vmid: OWN, node: 'n1', name: os.hostname(), status: 'running' }]
+    if (path.startsWith('/cluster/resources')) return [{ type: 'lxc', vmid: 101, node: 'n1', name: 'web', status: 'running' }, { type: 'qemu', vmid: 102, node: 'n1', name: 'db', status: 'running' }, { type: 'lxc', vmid: OWN, node: 'n1', name: 'hyperprox', status: 'running' }, { type: 'lxc', vmid: 160, node: 'n1', name: os.hostname(), status: 'running' }]
+    if (path.endsWith(`/${OWN}/config`)) return { net0: `name=eth0,hwaddr=${localIdentity().macs[0]?.toUpperCase()},ip=${localIdentity().ips[0]}/24` }
     const m = /\/(\d+)\/status\/current$/.exec(path)
     return m ? { status: states[m[1]] ?? 'running', name: 'web' } : []
   }
+  proto.getVMConfig = async (node: string, vmid: number, type: string) => proto.fetchStrict(`/nodes/${node}/${type}/${vmid}/config`)
   setAuditSink({ async write() {} })
   setClusterStore(new MemoryClusterStore()); await loadClusters()
   app = Fastify()
@@ -38,7 +41,7 @@ before(async () => {
   await app.ready()
 })
 after(async () => {
-  await app.close(); proto.fetchStrict = saved.fetchStrict; setAuditSink(null)
+  await app.close(); proto.fetchStrict = saved.fetchStrict; proto.getVMConfig = saved.getVMConfig; setAuditSink(null)
   for (const [k, v] of [['PROXMOX_HOST', saved.host], ['PROXMOX_TOKEN_SECRET', saved.secret]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v
 })
 beforeEach(() => { did.length = 0; token = false; for (const k of Object.keys(states)) delete states[k] })

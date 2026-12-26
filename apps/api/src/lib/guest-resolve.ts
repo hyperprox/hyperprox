@@ -16,12 +16,12 @@
 //  Everything here is read-only. The remembered pick is the only thing written (by `rememberGuest`).
 // =============================================================================
 
-import os from 'node:os'
 import { lookup } from 'node:dns/promises'
-import { homePve, remotePve } from './pve-env'
+import { homePve, pveFromEnv, remotePve } from './pve-env'
+import { currentClusterId } from './clusters/context'
 import { listGuests, type ClusterGuest } from './pve/guests'
 import { configAddresses, liveAddresses } from './wizard-placement'
-import { guestIdentity, localIdentity } from './remote/self'
+import { findSelf, localIdentity } from './remote/self'
 import { wizardStore } from './catalogue-store'
 import { getCluster, listClusters, HOME_ID } from './clusters/registry'
 
@@ -81,25 +81,20 @@ function productionClusters(): ClusterAccess[] {
   return out
 }
 
-/** This guest: the one running container named like this machine, else the one whose MAC or fixed address is this machine's. */
-export async function ownGuest(c: ClusterAccess, hostname = os.hostname(), local = localIdentity()): Promise<number | null> {
-  const guests = (await c.guests()).filter(g => g.running && !g.template)
-  const named = guests.filter(g => g.type === 'lxc' && g.name === hostname)
-  if (named.length === 1) return named[0].vmid
-  const ids = await Promise.all(guests.map(async g => ({ g, id: guestIdentity((await c.config(g)) ?? {}) })))
-  const macs = new Set(local.macs.map(m => m.toLowerCase()))
-  const byMac = ids.filter(x => x.id.macs.some(m => macs.has(m)))
-  if (byMac.length) return byMac.length === 1 ? byMac[0].g.vmid : null
-  const ips = new Set(local.ips)
-  const byIp = ids.filter(x => x.id.ips.some(i => ips.has(i)))
-  return byIp.length === 1 ? byIp[0].g.vmid : null
+/** This guest: the one running guest whose MAC, or else fixed address, is this machine's. Never its name: any guest can have that. */
+export async function ownGuest(c: ClusterAccess, local = localIdentity()): Promise<number | null> {
+  const guests = (await c.guests()).filter(g => g.running && !g.template).map(g => ({ ...g, id: String(g.vmid), kind: g.type }))
+  const id = await findSelf(guests, async g => (await c.config(g)) ?? {}, local)
+  return id === null ? null : Number(id)
 }
 
-let ownSeen: { at: number; vmid: number | null } | null = null
-/** The guest HyperProx itself runs in on the home cluster, or null when it cannot be told. Kept for 10 minutes. */
-export async function homeOwnGuest(): Promise<number | null> {
-  if (!ownSeen || Date.now() - ownSeen.at > 600_000) ownSeen = { at: Date.now(), vmid: await ownGuest(access(HOME_ID, homePve())) }
-  return ownSeen.vmid
+const ownSeen = new Map<string, { at: number; vmid: number | null }>()
+/** The guest HyperProx itself runs in, looked for in the cluster of this request (HyperProx can run in one that was added as a remote cluster); null when it is not there or cannot be told. Kept for 10 minutes. */
+export async function ownGuestHere(): Promise<number | null> {
+  const id = currentClusterId()
+  let seen = ownSeen.get(id)
+  if (!seen || Date.now() - seen.at > 600_000) ownSeen.set(id, seen = { at: Date.now(), vmid: await ownGuest(access(id, pveFromEnv())) })
+  return seen.vmid
 }
 
 const productionDeps: ResolveDeps = {

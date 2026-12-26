@@ -8,9 +8,8 @@
 // =============================================================================
 
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import { isRemoteContext } from './clusters/context'
 import { requireConfirm } from './confirm'
-import { homeOwnGuest } from './guest-resolve'
+import { ownGuestHere } from './guest-resolve'
 import type { GuestKind } from './guest-id'
 import { pveFromEnv } from './pve-env'
 import { listGuests } from './pve/guests'
@@ -34,9 +33,9 @@ export function powerSentence(verb: PowerVerb, who: string, self: boolean): stri
   return `${ASK[verb](who)}${self ? ` ${verb === 'reboot' || verb === 'move' ? SELF_RESTART : SELF_OFF}` : ''}`
 }
 
-/** Is this the guest HyperProx itself runs in? False when it cannot be told, and always on another cluster. */
+/** Is this the guest HyperProx itself runs in? False when it cannot be told. */
 export async function isOwnGuest(vmid: number): Promise<boolean> {
-  return !isRemoteContext() && await homeOwnGuest().catch(() => null) === vmid
+  return await ownGuestHere().catch(() => null) === vmid
 }
 
 /** True when the action may go ahead; otherwise the reply is sent and the caller stops. Call it in the target cluster's context. */
