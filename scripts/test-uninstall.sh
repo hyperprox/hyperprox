@@ -194,6 +194,26 @@ check "  without proof both stay, named with their command"   '[[ ! -e "$W/rmd" 
 cluster rest; mkdir -p "$W/pve/priv/hyperprox-reboot.lock" "$W/ct100/var/lib/tailscale"; echo '{}' > "$W/ct100/var/lib/tailscale/tailscaled.state"; out="$(run -y)"
 check "the restart lock goes; the Tailscale machine is named" '[[ ! -e "$W/pve/priv/hyperprox-reboot.lock" ]] && grep -q "login.tailscale.com/admin/machines" <<< "$out"'
 
+wgct() { printf '#HyperProx WireGuard server, installed by bootstrap.sh on 2026-01-02\nhostname: %s\n' "$2" > "$W/pve/nodes/pve1/lxc/$1.conf"; }
+left() { (cd "$W/pve/nodes/pve1/lxc" && ls | tr '\n' ' '); }
+cluster wg; wgct 110 hyperprox-wg; wgct 111 hyperprox-2-wg; printf 'hostname: hyperprox-wg\n' > "$W/pve/nodes/pve1/lxc/112.conf"; run -y >/dev/null
+check "its WireGuard container goes; another HyperProx's, and one you made, stay" '[[ "$(left)" == "105.conf 111.conf 112.conf " ]]'
+cluster wg2; wgct 110 hyperprox-wg; wgct 111 hyperprox-wg; out="$(run -y)"
+check "  two of that name: both stay, and are named"           '[[ "$(left)" == "105.conf 110.conf 111.conf " ]] && grep -q "containers 110 111" <<< "$out"'
+cluster wg3; wgct 110 hyperprox-wg; cp -r "$W/ct100" "$W/ct101"; sed 's/hostname: hyperprox$/hostname: restored/' "$W/pve/nodes/pve1/lxc/100.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; echo 101 >> "$W/running"; run -y --vmid 100 >/dev/null
+check "  a copy of this HyperProx is there: it stays"          '[[ "$(left)" == "101.conf 105.conf 110.conf " ]]'
+
+# The first look goes well and then the node is gone: said, the container stays as the record, and a second run finishes.
+cluster dies; cp "$B/ssh" "$tmp/ssh"; printf '#!/bin/bash\n[ ! -e "$W/tmp/seen" ] || exit 255\ntouch "$W/tmp/seen"\n' > "$B/ssh"; tail -n +2 "$tmp/ssh" >> "$B/ssh"
+out="$(run -y)"; rc=$?; cat "$tmp/ssh" > "$B/ssh"
+check "a node that stops answering part-way: said, and the container is kept" '[[ $rc -ne 0 && -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/sys-pve2$GATE" ]] && grep -q "pve2 stopped answering part-way" <<< "$out" && grep -q "Run this again to finish" <<< "$out"'
+out="$(run -y)"; rc=$?
+check "  run again when it is back: everything goes"           '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && ! -e "$W/sys-pve2$GATE" ]]'
+
+# Another HyperProx's own login key and token, here on the cluster.
+cluster theirs; second; printf 'ssh-ed25519 AAAAninth hyperprox-ct101\n' >> "$W/ssh/authorized_keys"; printf 'root@pam\thyperprox-2\tHyperProx on hyperprox-2 [install 99999999]\n' >> "$W/tokens"; run -y --vmid 100 >/dev/null
+check "another HyperProx's login key and token stay"           'grep -q "AAAAninth hyperprox-ct101" "$W/ssh/authorized_keys" && ! grep -q AAAAtwo "$W/ssh/authorized_keys" && grep -q "hyperprox-2" "$W/tokens"'
+
 cluster noport; before="$(state)"; cp "$B/ssh" "$tmp/ssh"; printf '#!/bin/bash\nexit 255\n' > "$B/ssh"; out="$(run -y)"; rc=$?; cat "$tmp/ssh" > "$B/ssh"
 check "a node that is on but refuses the login: never told to remove it from the cluster" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "another port" <<< "$out" && ! grep -q "remove it from the cluster" <<< "$out"'
 

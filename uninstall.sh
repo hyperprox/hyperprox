@@ -397,8 +397,11 @@ main() {
   fi
   if [ "$made" -eq 1 ]; then
     for f in "$PVE_ETC/nodes/$THIS_NODE"/lxc/*.conf; do
-      [ -f "$f" ] && conf_desc "$f" | grep -q "^${WG_MARK}" && [ "$(conf_get "$f" hostname)" = "${host}-wg" ] && wg="$(basename "$f" .conf)"
+      [ -f "$f" ] && conf_desc "$f" | grep -q "^${WG_MARK}" && [ "$(conf_get "$f" hostname)" = "${host}-wg" ] && wg="${wg:+$wg }$(basename "$f" .conf)"
     done
+    # Nothing but its name ties it to this HyperProx: with a copy about, or two of that name, it stays.
+    if [ -n "$wg" ] && [ -n "$copies" ]; then LEFT+=("container $wg, the WireGuard server: a copy of this HyperProx may use it"); wg=""
+    elif [[ "$wg" == *" "* ]]; then LEFT+=("containers $wg: both are called ${host}-wg, and nothing says which is this HyperProx's WireGuard server. Delete the one you do not use"); wg=""; fi
   fi
 
   # Held while HyperProx restarts a node, so that two never go at once. One left behind would block the next HyperProx.
