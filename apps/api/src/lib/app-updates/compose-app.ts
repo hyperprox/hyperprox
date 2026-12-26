@@ -246,7 +246,7 @@ export function planUpgrade(facts: ComposeFacts, version: string, dependents: bo
 
 // --- The scripts -----------------------------------------------------------------------------------------------------
 
-export const RECORD_DIR = '/var/lib/hyperprox/app-updates'
+export const RECORD_DIR = process.env.HYPERPROX_APP_RECORD_DIR || '/var/lib/hyperprox/app-updates'
 
 const SWAP_AWK = String.raw`{ line=$0; i=index(line,old)
   if (i>0 && line ~ lead) { r=substr(line,i+length(old),1); if (r=="" || r ~ /[^A-Za-z0-9._-]/) { line=substr(line,1,i-1) neu substr(line,i+length(old)); n++ } }

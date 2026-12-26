@@ -10,7 +10,8 @@ const SCRIPT = path.resolve(__dirname, '..', '..', '..', 'scripts', 'ci-test-tmp
 const run = (command: string, env: Record<string, string> = {}) => spawnSync('bash', [SCRIPT, 'bash', '-c', command], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...env } })
 /** Every setting that says where HyperProx keeps something it changes by itself, and whose default is a fixed place. */
 const PLACES = ['HYPERPROX_BUSY_DIR', 'HYPERPROX_DATA_DIR', 'HYPERPROX_SEAL_DIR', 'HYPERPROX_DEPLOY_LOCK', 'HYPERPROX_DEPLOY_FLAG', 'UPDATES_CHECK_STATE_PATH', 'UPDATES_AUTO_PATH',
-  'UPDATES_AUTO_LAST_PATH', 'UPDATES_REBOOTS_PATH', 'UPDATES_INVENTORY_DIR', 'ALERTS_FORWARD_STATE_PATH', 'QNAP_ALERTS_STATE_PATH', 'PLEX_NEW_STATE_PATH', 'PLEX_IDENTITY_STATE_PATH']
+  'UPDATES_AUTO_LAST_PATH', 'UPDATES_REBOOTS_PATH', 'UPDATES_INVENTORY_DIR', 'ALERTS_FORWARD_STATE_PATH', 'QNAP_ALERTS_STATE_PATH', 'PLEX_NEW_STATE_PATH', 'PLEX_IDENTITY_STATE_PATH',
+  'HYPERPROX_APP_RECORD_DIR', 'HYPERPROX_UPDATE_BACKUP_DIR', 'HYPERPROX_DIR', 'ENV_FILE_PATH', 'UPDATES_POLICY_PATH', 'CERTS_POLICY_PATH']
 
 test('every run has its own places for what HyperProx keeps, inside its temporary folder, and they go with it', () => {
   const live = Object.fromEntries(PLACES.map(k => [k, '/opt/hyperprox/live']))      // also when the shell had the live ones set

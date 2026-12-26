@@ -7,7 +7,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { applyScript, installsFrom, parseDetect, planUpgrade, restoreScript, parseRecord, recordCheckScript, tagSource, composeProvider, type ComposeFacts } from '../src/lib/app-updates/compose-app'
+import { RECORD_DIR, applyScript, installsFrom, parseDetect, planUpgrade, restoreScript, parseRecord, recordCheckScript, tagSource, composeProvider, type ComposeFacts } from '../src/lib/app-updates/compose-app'
 import { OLLAMA_DOCKER, ollamaProvider, parsePublished } from '../src/lib/app-updates/ollama-app'
 import { runAppStep, restoreApp, appStepDetail, type AppEnv } from '../src/lib/updates/apps'
 import type { AppContext, AppInstall } from '../src/lib/plugin-host'
@@ -41,7 +41,7 @@ esac
 `)
   chmodSync(join(bin, 'docker'), 0o755)
   const run = (script: string, env2: Record<string, string> = {}) => {
-    const r = spawnSync('bash', ['-c', script.replaceAll('/var/lib/hyperprox/app-updates', rec)], { env: { PATH: `${bin}:/usr/bin:/bin`, ...env2 }, encoding: 'utf8' })
+    const r = spawnSync('bash', ['-c', script.replaceAll(RECORD_DIR, rec)], { env: { PATH: `${bin}:/usr/bin:/bin`, ...env2 }, encoding: 'utf8' })
     return { code: r.status, out: r.stdout + r.stderr, calls: existsSync(log) ? readFileSync(log, 'utf8') : '' }
   }
   return { dir, proj, rec, run, read: (f: string) => readFileSync(join(proj, f), 'utf8') }

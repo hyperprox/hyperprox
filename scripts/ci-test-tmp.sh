@@ -18,6 +18,8 @@ export UPDATES_CHECK_STATE_PATH="$state/data/updates-check.json" UPDATES_REBOOTS
 export UPDATES_AUTO_PATH="$state/data/updates-auto.json" UPDATES_AUTO_LAST_PATH="$state/data/updates-auto-last.json"
 export ALERTS_FORWARD_STATE_PATH="$state/data/alerts-forward.json" QNAP_ALERTS_STATE_PATH="$state/data/qnap-alerts.json"
 export PLEX_NEW_STATE_PATH="$state/data/plex-new.json" PLEX_IDENTITY_STATE_PATH="$state/data/plex-identity.json"
+export HYPERPROX_APP_RECORD_DIR="$state/app-updates" HYPERPROX_UPDATE_BACKUP_DIR="$state/backups" HYPERPROX_DIR="$state/install"
+export ENV_FILE_PATH="$state/install/.env" UPDATES_POLICY_PATH="$state/install/config/updates.yaml" CERTS_POLICY_PATH="$state/install/config/certs.yaml"
 live="${HPX_LIVE_BUSY_DIR:-/run/hyperprox-busy}"
 busy_before="$(ls -A "$live" 2>/dev/null)"
 # test-tmp-cleanup.cjs goes in through NODE_OPTIONS so that every node process a test starts removes its own temp folders too.
