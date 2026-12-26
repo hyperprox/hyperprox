@@ -96,6 +96,7 @@ check "run again: nothing to remove, and it says so"          '[[ $rc -ne 0 ]] &
 cluster two; second; out="$(run -y)"; rc=$?
 check "two HyperProx: the number is asked for"                '[[ $rc -ne 0 ]] && grep -q "more than one HyperProx here: containers 100 101" <<< "$out" && [[ -e "$W/pve/nodes/pve1/lxc/100.conf" ]]'
 out="$(run -y --vmid 100)"; rc=$?
+check "  the other one's token is not called unused"          'grep -q "hyperprox-old: not this one" <<< "$out"'
 check "  only 100 goes; gate, monitoring and maintenance user stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && -e "$W/pve/nodes/pve2/lxc/101.conf" && -e "$W/sys-pve1$GATE" && -e "$W/sys-pve1/pkg-prometheus-node-exporter" && -s "$W/sched" ]]'
 
 cluster away; before="$(state)"; out="$(FAKE_PVE2=offline run -y)"; rc=$?

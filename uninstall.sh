@@ -190,7 +190,7 @@ main() {
   [ -z "$ID_ARG" ] || die "--install-id goes with --address."
   if [ -z "$CTID" ]; then
     [ -n "$all" ] || die "No container here carries bootstrap.sh's mark, so nothing was removed. If you made HyperProx's container yourself, name it: --vmid N (that container itself is then left for you to delete)."
-    [ "$(wc -l <<< "$all")" -eq 1 ] || die "There is more than one HyperProx here: containers $(tr '\n' ' ' <<< "$all"). Say which with --vmid."
+    [ "$(wc -l <<< "$all")" -eq 1 ] || die "There is more than one HyperProx here: containers $(paste -sd' ' <<< "$all"). Say which with --vmid."
     CTID="$all"
   fi
   conf="$(conf_of "$CTID")" || die "There is no container $CTID in this cluster."
@@ -239,7 +239,8 @@ main() {
     [[ "$n" == hyperprox* || "$u" == hyperprox* ]] || continue
     [ "$u" != "$SCHED_USER" ] || continue
     for t in "${tokens[@]}"; do [ "$t" = "$u"$'\t'"$n" ] && continue 2; done
-    LEFT+=("API token ${u}!${n}: nothing says this HyperProx made it. If nothing uses it: Datacenter > Permissions > API Tokens")
+    if [ -n "$other" ]; then LEFT+=("API token ${u}!${n}: not this one's; the other HyperProx may be using it")
+    else LEFT+=("API token ${u}!${n}: nothing says this HyperProx made it. If nothing uses it: Datacenter > Permissions > API Tokens"); fi
   done <<< "$alltok"
 
   local sched=0
