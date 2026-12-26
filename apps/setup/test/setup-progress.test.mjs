@@ -244,13 +244,36 @@ test('finishing: health already running is a yes, so its nodes go on the metrics
   assert.equal(setup.settledNodeAnswers(page, null, [mk('node-a')])['node-health'], false, 'asked, and answered no')
 })
 
+test('finishing: no node could be read, and HyperProx does not come back: both are said, never a tick', { skip: !opensslOk }, async () => {
+  const d = join(dir, 'fin'); mkdirSync(d); const stub = join(d, 'run.sh')
+  writeFileSync(stub, '#!/bin/bash\nexit 0\n', { mode: 0o755 })
+  writeFileSync(join(d, '.env'), `SETUP_SECRET=${KEY}\nPROXMOX_HOST=127.0.0.1\nPROXMOX_PORT=1\nPROXMOX_USER=root@pam\nPROXMOX_TOKEN_ID=t\nPROXMOX_TOKEN_SECRET=s\n`)
+  const s = await startSetup({ ENV_FILE_PATH: join(d, '.env'), HYPERPROX_DIR: d, API_PORT: '1', HPX_SETUP_RUN: stub, HPX_SETUP_VERIFY_MS: '0', HPX_SETUP_BACK_MS: '10', NODE_ENV: 'test' })
+  try {
+    const at = (method, r, body) => fetch(`http://127.0.0.1:${s.port}/api/setup/${r}`, { method, headers: { 'x-setup-key': KEY, 'content-type': 'application/json' }, body }).then(x => x.json())
+    await at('POST', 'complete', '{"answers":{}}')
+    let f; for (let i = 0; i < 200 && f?.status !== 'done-with-problems'; i++) { f = (await at('GET', 'finish-status')).finish; await new Promise(r => setTimeout(r, 50)) }
+    const row = l => f.checklist.find(r => r.label === l)
+    assert.equal(row('Metrics list').status, 'failed'); assert.match(row('Metrics list').reason, /no node could be read/)
+    assert.equal(row('HyperProx').status, 'failed'); assert.match(row('HyperProx').reason, /did not answer again.*systemctl status hyperprox-api/)
+  } finally { s.proc.kill() }
+})
+
 test('the last page: a tick only when everything is done; else what goes on, what failed, or that nothing is known', () => {
   const at = setup.WIZARD_HTML.indexOf('function finishView('), end = setup.WIZARD_HTML.indexOf('\n}\n', at) + 2
   assert.ok(at > 0, 'the page decides it in one place')
   const view = new Function(`${setup.WIZARD_HTML.slice(at, end)}; return finishView`)()
   const row = (label, status) => ({ label, status, node: 'pve1' })
   const tick = v => v.mark.includes('✓')
-  assert.equal(tick(view({ status: 'done', checklist: [] }, false)), true)
+  assert.equal(tick(view({ status: 'done', checklist: [row('Charts', 'done'), row('NPM', 'skipped')] }, false)), true)
+  assert.equal(tick(view({ status: 'done', checklist: [] }, false)), false, 'nothing said is not everything done')
+  for (const st of ['partly', 'waiting', 'found', 'unknown', undefined]) {
+    const v = view({ status: 'done', checklist: [row('Metrics', 'done'), row('Charts', st)] }, false)
+    assert.equal(tick(v), false, String(st)); assert.match(v.note, /Still open: Charts on pve1\..*Setup checklist/); assert.equal(v.go, true)
+  }
+  const gone = view({ status: 'running', checklist: [row('Charts', 'done')] }, true, true)
+  assert.equal(tick(gone), false); assert.equal(gone.go, true); assert.doesNotMatch(gone.title + gone.note, /still working|you can wait/i); assert.match(gone.note, /Go on to HyperProx/)
+  assert.equal(tick(view({ status: 'done', checklist: [row('Charts', 'done')] }, true, true)), true, 'what was heard before it closed counts')
   const cases = [[null, false], [null, true], [{ status: 'running', checklist: [] }, false], [{ status: 'running', checklist: [row('Charts', 'done')] }, true],
     [{ status: 'failed', checklist: [] }, false], [{ status: 'done-with-problems', checklist: [row('Charts', 'done'), row('Metrics', 'failed')] }, true]].map(a => view(...a))
   for (const v of cases) { assert.equal(tick(v), false); assert.notEqual(v.title, 'Cluster connected') }

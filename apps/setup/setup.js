@@ -706,7 +706,7 @@ const S = {
   providers:{ godaddy:{ enabled:false, key:'', secret:'' }, npm:{ enabled:false, host:'', port:'81' } },
   scan: { status: 'idle', error: '' },   // idle | running | done | failed: whether the service scan really ran
   hwState: { status: 'idle', attempt: 0, error: '' },   // idle | loading | ok | failed
-  hw: null, answers: {}, login: { username:'root', password:'', privateKey:'' }, loginRows: null, apply: null, finish: null, finishLate: false
+  hw: null, answers: {}, login: { username:'root', password:'', privateKey:'' }, loginRows: null, apply: null, finish: null, finishLate: false, finishGone: false
 }
 
 function renderSteps(){
@@ -975,7 +975,7 @@ const APP = location.port === '3001' ? 'http://' + location.hostname + ':3000' :
 ${finishView}
 
 function stepDone(){
-  const v = finishView(S.finish, S.finishLate)
+  const v = finishView(S.finish, S.finishLate, S.finishGone)
   const ip  = location.hostname
   return \`<div class="card" style="text-align:center">
     \${v.mark}
@@ -1104,17 +1104,19 @@ function bind(){
       setErr('prov-err', (res.errors || [res.error]).join(' '))
       btnProv.disabled = false; btnProv.textContent = 'Finish setup →'; return
     }
-    S.finish = null; S.finishLate = false
+    S.finish = null; S.finishLate = false; S.finishGone = false; let missed = 0
     go(4)
     // Drawn as it arrives. After three minutes the page says so and goes on asking, less often.
     for(let i = 0; cur === 4; i++){
       await new Promise(r => setTimeout(r, S.finishLate ? 5000 : 1500))
-      const before = JSON.stringify([S.finish, S.finishLate])
+      const before = JSON.stringify([S.finish, S.finishLate, S.finishGone])
       let st = null
-      try { st = await api('GET','/api/setup/finish-status') } catch {}
+      try { st = await api('GET','/api/setup/finish-status', null, 8000) } catch {}
       if(st && st.ok && st.finish) S.finish = st.finish
+      missed = st && st.ok ? 0 : missed + 1
+      S.finishGone = missed >= 4   // asked on: a phone may only have lost its connection for a moment
       if(i >= 119) S.finishLate = true
-      if(cur === 4 && JSON.stringify([S.finish, S.finishLate]) !== before) render()
+      if(cur === 4 && JSON.stringify([S.finish, S.finishLate, S.finishGone]) !== before) render()
       if(S.finish && S.finish.status !== 'running') break
     }
   }
@@ -1305,7 +1307,8 @@ async function finishSetup(answers, svc = { applied: [] }) {
   try {
     onboard.writeTargets(path.join(HPX_DIR, 'config/prometheus/targets'), nodes, ctx ? ctx.addrs : {}, { nodeHealth: answers['node-health'] !== false })
     try { require('../../packages/hardware/dashboard').writeClusterDashboard(HPX_DIR, require('../../packages/hardware/dashboard').vendorsOf(nodes)) } catch {}
-    add('Metrics list', 'done', `${nodes.length} node(s), with their GPUs; kept up to date by HyperProx from now on`)
+    if (!nodes.length) add('Metrics list', 'failed', 'no node could be read, so nothing is watched yet. Settings → Setup checklist tries again')
+    else add('Metrics list', 'done', `${nodes.length} node(s), with their GPUs; kept up to date by HyperProx from now on`)
   } catch (e) { add('Metrics list', 'failed', e.message) }
 
   const up = await runCmd('docker compose up -d --remove-orphans')
@@ -1325,7 +1328,7 @@ async function finishSetup(answers, svc = { applied: [] }) {
     const pull = `bash -c 'for i in $(seq 1 30); do docker exec hyperprox-ollama ollama list >/dev/null 2>&1 && break; sleep 2; done; docker exec hyperprox-ollama ollama pull ${onboard.hw.AI_MODEL}'`
     const child = require('child_process').spawn('bash', ['-c', TESTING && process.env.HPX_SETUP_RUN ? `${process.env.HPX_SETUP_RUN} ${pull}` : pull], { detached: true, stdio: 'ignore' })
     child.unref()
-    add('Local AI', 'done', `Ollama started; ${onboard.hw.AI_MODEL} is downloading (about 2 GB)`)
+    add('Local AI', 'waiting', `Ollama started; ${onboard.hw.AI_MODEL} is downloading (about 2 GB)`)
   }
 
   // Check in Prometheus, not the scripts' word. It scrapes every 15 s; give it a minute.
@@ -1340,15 +1343,17 @@ async function finishSetup(answers, svc = { applied: [] }) {
       if (checks.every(c => c.status === 'ok' || c.status === 'elsewhere')) break
       await new Promise(r => setTimeout(r, 5000))
     } while (Date.now() < deadline)
-    for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' || c.status === 'elsewhere' ? 'skipped' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
+    for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' ? 'waiting' : c.status === 'elsewhere' ? 'partly' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
   }
 
   const rs = await runCmd('systemctl restart hyperprox-api hyperprox-frontend')
   if (!rs.ok) add('Restart', 'failed', rs.out.trim().split('\n').pop())
-  for (let i = 0; i < 60; i++) {
-    if (await onboard.getText(`http://127.0.0.1:${API_PORT}/health`, 2000)) break
-    await new Promise(r => setTimeout(r, 1000))
+  let back = false
+  for (const end = Date.now() + Number(process.env.HPX_SETUP_BACK_MS || 90_000); !back && Date.now() < end;) {
+    back = Boolean(await onboard.getText(`http://127.0.0.1:${API_PORT}/health`, 2000))
+    if (!back) await new Promise(r => setTimeout(r, 1000))
   }
+  add('HyperProx', back ? 'done' : 'failed', back ? 'restarted, and answers' : 'did not answer again after its restart. On its machine: systemctl status hyperprox-api, and hyperprox status')
   const held = onboard.heldSummary()
   const hostRecord = ((onboard.bootstrapAnswers(HPX_DIR) || {}).hostRecord) || null
   if (held.nodeLogin || held.godaddy || hostRecord) {
