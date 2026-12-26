@@ -360,7 +360,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
     async runningTasks() {
       const out: RunningTask[] = []
       for (const n of (await exec.clusterStatus()).nodes.filter(x => x.online)) {
-        const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/tasks?source=active&limit=1000`).catch(e => { throw new Error(`${n.name}: ${e?.message ?? e}`) })
+        const rows = await pve.fetchStrict<Array<Record<string, unknown>>>(`/nodes/${encodeURIComponent(n.name)}/tasks?source=active&limit=1000`).catch(e => { throw new Error(`${n.name}: ${e?.message ?? e}`) })
         for (const t of mustArray(rows, `task list for ${n.name}`)) {
           if (taskRunning(t) && !HARMLESS_TASKS.includes(t.type)) out.push({ node: n.name, type: String(t.type), vmid: taskVmid(t.id), since: Number(t.starttime) * 1000 })
         }
