@@ -1650,6 +1650,15 @@ main() {
     [ -n "$TEMPLATE" ] || die "No Debian container template for $ARCH is available from Proxmox or on this node's storage."
     warn "No Debian 13 template for $ARCH; using $TEMPLATE"
   fi
+  # Until pve-container 6.0.10 (Proxmox 9) and 5.3.1 (Proxmox 8), Proxmox refused Debian 13.1 and every later 13.x.
+  # A version that cannot be read stops nothing: pct create itself would say so, and what was made is undone.
+  _pc="$(dpkg-query -W -f '${Version}' pve-container 2>/dev/null || true)"
+  case "$_pc" in 6.*) _pc_need=6.0.10;; *) _pc_need=5.3.1;; esac
+  if [[ "$TEMPLATE" == debian-13-* && -n "$_pc" && "$(printf '%s\n' "$_pc" "$_pc_need" | newest)" != "$_pc" ]]; then
+    die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
+      apt-get update && apt-get install pve-container
+    If it stays at $_pc, the node gets no updates: see the node's Updates → Repositories page in Proxmox."
+  fi
   NEED_DOWNLOAD=1
   for s in "${TPL_STORES[@]}"; do
     if grep -qxF "$TEMPLATE" <<< "${HAVE[$s]}"; then TEMPLATE_STORAGE="$s"; NEED_DOWNLOAD=0; break; fi

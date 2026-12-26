@@ -52,6 +52,7 @@ function cluster(nodes, opts = {}) {
   w('pveversion', 'echo "pve-manager/9.1.0/abc (running kernel: 7.0.0-1-pve)"')
   w('hostname', 'case "$1" in -I) echo 10.9.9.9;; *) echo installer;; esac')
   w('dpkg', '[ "$1" = --print-architecture ] && [ -n "${FAKE_ARCH-amd64}" ] && echo "${FAKE_ARCH-amd64}" && exit 0; exit 1')
+  w('dpkg-query', 'echo "${FAKE_PVE_CONTAINER-6.1.30}"')
   w('uname', 'case "$1" in -m) echo "${FAKE_UNAME_M:-x86_64}";; *) /bin/uname "$@";; esac')
   // bootstrap.sh insists on root; CI runs as an ordinary user, so the stand-in answers for uid 0 (the same on a real node).
   w('id', 'case "$1" in -u) echo 0;; *) /usr/bin/id "$@";; esac')
@@ -939,6 +940,21 @@ test('a key file that cannot be written: said so, the install goes on, and the f
     assert.doesNotMatch(out, /to revoke it/, 'no key was added, so none to revoke')
     assert.deepEqual(fs.readdirSync(path.dirname(f)), ['authorized_keys'])
   } finally { c.cleanup() }
+})
+
+test('Proxmox too old for Debian 13.1 and later: said before anything is made, with the command', () => {
+  for (const [v, ok] of [['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, ok ? 0 : 1, `${v}: ${out}`)
+      if (ok) continue
+      assert.match(out, /apt-get update && apt-get install pve-container/)
+      assert.match(out, new RegExp(v.replaceAll('.', '\\.')))
+      assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)
+    } finally { c.cleanup() }
+  }
 })
 
 test('--keep-on-failure keeps the container for a look', () => {
