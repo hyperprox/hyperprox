@@ -8,6 +8,7 @@
 
 import { BackupRefusal, seg, type Loaded } from './context'
 import { type JobCtx } from './jobstore'
+import { waitPveTask, type TaskState } from '../../pve-task'
 import { hasTag, nowOf, restoreNew, TEST_TAG, type Env, type NewParams } from './restore'
 
 export interface TestResult { booted: boolean; checks: string[]; removed: boolean; vmid: number }
@@ -21,6 +22,10 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
   const type = p.source.type === 'ct' ? 'lxc' : 'qemu'
   const base = `/nodes/${seg(p.node)}/${type}/${p.vmid}`
   const sleep = env.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)))
+  /** One of this run's tasks, waited for. */
+  const task = (upid: string, timeoutMs: number, what: string) => waitPveTask(() => env.pve.fetchStrict<TaskState>(`/nodes/${seg(p.node)}/tasks/${seg(upid)}/status`), {
+    timeoutMs, sleep, pollMs: env.pollMs ?? 2000, failed: exit => new Error(`${what}: ${exit.slice(0, 200)}`), late: () => new Error(`${what}: it did not end in time.`),
+  })
   const checks: string[] = []
   let booted = false
   let made = false
@@ -37,13 +42,7 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
     await c.step('Boot it')
     const st = await env.pve.fetchStrict<string>(`${base}/status/start`, 'POST')
     // A start is a task for both kinds.
-    const until = nowOf(env) + 240_000
-    for (;;) {
-      const t = await env.pve.fetchStrict<any>(`/nodes/${seg(p.node)}/tasks/${seg(st)}/status`)
-      if (t?.status === 'stopped') { if (t.exitstatus !== 'OK') throw new Error(`The throwaway would not start: ${String(t.exitstatus).slice(0, 200)}`); break }
-      if (nowOf(env) > until) throw new Error('The throwaway did not start in time.')
-      await sleep(env.pollMs ?? 2000)
-    }
+    await task(st, 240_000, 'The throwaway would not start')
     checks.push('started')
     const settle = env.pollMs === undefined ? 25_000 : 0
     let cur: any = null
@@ -84,10 +83,10 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
         const cur = await env.pve.fetchStrict<any>(`${base}/status/current`).catch(() => null)
         if (cur?.status === 'running') {
           const sp = await env.pve.fetchStrict<string>(`${base}/status/stop`, 'POST')
-          for (let i = 0; i < 90; i++) { const t = await env.pve.fetchStrict<any>(`/nodes/${seg(p.node)}/tasks/${seg(sp)}/status`).catch(() => null); if (t?.status === 'stopped') break; await sleep(env.pollMs ?? 2000) }
+          await task(sp, 180_000, 'The stop ended')
         }
         const dp = await env.pve.fetchStrict<string>(`${base}?purge=1`, 'DELETE')
-        for (let i = 0; i < 180; i++) { const t = await env.pve.fetchStrict<any>(`/nodes/${seg(p.node)}/tasks/${seg(dp)}/status`).catch(() => null); if (t?.status === 'stopped') { if (t.exitstatus !== 'OK') throw new Error(`The delete ended with: ${t.exitstatus}`); break }; await sleep(env.pollMs ?? 2000) }
+        await task(dp, 360_000, 'The delete ended')
         const left = await env.pve.fetchStrict<any[]>('/cluster/resources?type=vm')
         removed = !left.some(r => Number(r?.vmid) === p.vmid)
         if (!removed) throw new Error(`${p.vmid} is still listed after the delete.`)

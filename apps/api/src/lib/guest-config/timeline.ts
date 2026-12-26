@@ -7,6 +7,8 @@
 //  Pure functions: the route fetches, this file turns rows into events.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
+
 export type TimelineCategory = 'power' | 'moves' | 'backups' | 'config' | 'hyperprox'
 export const TIMELINE_CATEGORIES: TimelineCategory[] = ['power', 'moves', 'backups', 'config', 'hyperprox']
 
@@ -84,7 +86,7 @@ export function whoWords(user: string | undefined): string | null {
 const isoOf = (sec: number) => new Date(sec * 1000).toISOString()
 const failedText = (t: PveTask): string | undefined => {
   const s = (t.status ?? '').trim()
-  return s && s !== 'OK' && !/^WARNINGS/.test(s) ? s : undefined
+  return s && !taskOk(s) ? s : undefined
 }
 
 export interface TimelineInputs {

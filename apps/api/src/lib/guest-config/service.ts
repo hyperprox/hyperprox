@@ -15,6 +15,7 @@
 //  container can see after a restart).
 // =============================================================================
 
+import { taskOk, waitPveTask, type TaskState } from '../pve-task'
 import { randomUUID } from 'node:crypto'
 import { inventory as keyInventory, rawLines, str, type GuestType, type PveConfig } from './keys'
 import {
@@ -580,7 +581,7 @@ export class GuestConfigService {
     const sid = `${g.type === 'lxc' ? 'ct' : 'vm'}:${g.vmid}`
     const ha = await this.d.pve.get<any[]>('/cluster/ha/resources').catch(() => [])
     const sizes: Record<string, string> = {}
-    const dumps = tasks.filter(t => t.type === 'vzdump' && t.endtime && (t.status ?? '') === 'OK').sort((a, b) => b.starttime - a.starttime).slice(0, 6)
+    const dumps = tasks.filter(t => t.type === 'vzdump' && t.endtime && taskOk(t.status)).sort((a, b) => b.starttime - a.starttime).slice(0, 6)
     await Promise.all(dumps.map(async t => {
       const log = await this.d.pve.get<any[]>(`/nodes/${enc(t.node)}/tasks/${enc(t.upid)}/log?start=0&limit=0`).catch(() => null)
       const size = backupSizeOf((log ?? []).map(l => String(l?.t ?? '')))
@@ -905,15 +906,11 @@ export class GuestConfigService {
   async waitTask(upid: string): Promise<void> {
     const node = upid.split(':')[1]
     const path = `/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`
-    for (let waited = 0; ; waited += this.d.timeouts.pollMs) {
-      const st = await this.d.pve.get<{ status: string; exitstatus?: string }>(path)
-      if (st?.status === 'stopped') {
-        if (st.exitstatus === 'OK' || /^WARNINGS: /.test(st.exitstatus ?? '')) return
-        throw new Error(`task ${upid} failed: ${st.exitstatus ?? 'unknown'}`)
-      }
-      if (waited >= this.d.timeouts.taskMs) throw new Error(`task ${upid} did not finish within ${Math.round(this.d.timeouts.taskMs / 1000)}s`)
-      await this.d.sleep(this.d.timeouts.pollMs)
-    }
+    await waitPveTask(() => this.d.pve.get<TaskState>(path), {
+      timeoutMs: this.d.timeouts.taskMs, pollMs: this.d.timeouts.pollMs, sleep: ms => this.d.sleep(ms),
+      failed: exit => new Error(`task ${upid} failed: ${exit}`),
+      late: () => new Error(`task ${upid} did not finish within ${Math.round(this.d.timeouts.taskMs / 1000)}s`),
+    })
   }
 
   private async waitStatus(g: GuestId, want: 'running' | 'stopped'): Promise<boolean> {

@@ -14,6 +14,8 @@
 //    /nodes/localhost/tasks?errors=1   upid, worker_type, worker_id, starttime, endtime, status
 // =============================================================================
 
+import { taskOk } from '../pve-task'
+
 export const DEFAULT_STALE_HOURS = 26
 /** A datastore at or above this share used needs attention. */
 export const FULL_AT = 0.85
@@ -232,7 +234,7 @@ export function parseFailedTasks(rows: unknown, since: number): PbsTask[] {
   return arr(rows)
     .filter(t => num(t?.starttime) !== null && t.starttime >= since)
     .map(t => ({ upid: txt(t.upid, 200) ?? '', type: txt(t.worker_type, 40) ?? 'task', target: targetOf(t), start: t.starttime, end: num(t.endtime), status: txt(t.status, 200) ?? 'unknown' }))
-    .filter(t => t.status !== 'OK' && !/^WARNINGS?:/i.test(t.status) && t.end !== null)
+    .filter(t => !taskOk(t.status) && t.end !== null)
     .sort((a, b) => b.start - a.start)
 }
 

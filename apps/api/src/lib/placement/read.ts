@@ -11,6 +11,7 @@
 //  range query per figure.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import { buildSnapshot, sidOf } from '../ha/parse'
 import { readRaw, type HaPve } from '../ha/read'
 import type { HaSnapshot, Sid } from '../ha/types'
@@ -93,7 +94,7 @@ export async function readCluster(pve: HaPve, opts: { suggestedBwlimit?: number;
 
   const lastMoveSec: Record<Sid, number> = {}
   for (const t of [...(tasks ?? [])].sort((a, b) => Number(a.starttime) - Number(b.starttime))) {
-    if (t.type !== 'vzmigrate' || t.status !== 'OK' || !t.endtime) continue
+    if (t.type !== 'vzmigrate' || !taskOk(t.status) || !t.endtime) continue
     lastMoveSec[`ct:${t.id}`] = Math.max(1, Number(t.endtime) - Number(t.starttime))
   }
 

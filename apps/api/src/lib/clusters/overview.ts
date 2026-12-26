@@ -5,6 +5,7 @@
 //  remote shows as "not answering" on its own panel and never holds up the others. Nothing here writes.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import { checkSummary } from '../updates/check-summary'
 import * as shared from '@hyperprox/hardware'
 import type { ProxmoxClient } from '../proxmox-client'
@@ -472,7 +473,7 @@ export async function readPanel(c: ClusterInfo, deps: PanelDeps): Promise<Cluste
     for (const t of tasks ?? []) {
       const at = Number(t.starttime) * 1000
       if (!Number.isFinite(at) || t.status === undefined) continue
-      if (!base.lastBackup || at > base.lastBackup.at) base.lastBackup = { at, ok: t.status === 'OK', node }
+      if (!base.lastBackup || at > base.lastBackup.at) base.lastBackup = { at, ok: taskOk(t.status), node }
     }
   }
   if (base.lastBackup && !base.lastBackup.ok) att('warn', 'The last backup did not finish cleanly', `On ${base.lastBackup.node}; see its task log.`)

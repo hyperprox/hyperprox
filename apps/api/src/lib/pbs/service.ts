@@ -17,6 +17,7 @@
 //  prune or forget.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import { hasRole, type Role } from '../roles'
 import { normaliseFingerprint } from '../clusters/tls-pin'
 import { PbsClient, UPID_RE, type PbsApi } from './client'
@@ -413,7 +414,7 @@ export class PbsService {
     try {
       const s = await client.taskStatus(upid)
       exit = s.exit
-      state = s.running ? 'running' : s.exit === 'OK' || /^WARNINGS?:/i.test(s.exit ?? '') ? 'ok' : 'failed'
+      state = s.running ? 'running' : taskOk(s.exit) ? 'ok' : 'failed'
     } catch (e) {
       await this.d.audit('pbs.action', `pbs:${m.id}`, { ...base, upid, result: 'unconfirmed' })
       throw new PbsRefusal('unconfirmed', `${ACTION_WORD[action]} was accepted, but its task could not be read back (${refusalWords(e)}). Check the server's task list.`, 502)

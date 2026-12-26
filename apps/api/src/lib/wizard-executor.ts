@@ -19,6 +19,7 @@
 //    request_ssl       → NPM: certificate, attached to the proxy host
 // =============================================================================
 
+import { taskOk } from './pve-task'
 import { randomBytes } from 'crypto'
 import { ProxmoxClient } from './proxmox-client'
 import { wizardCreateHost, wizardRequestCertificate, wizardUpdateHost } from './proxy'
@@ -327,7 +328,7 @@ export async function stepStartAndVerify(
     await wait(5000)
     const starts = await pve.fetchNode<any[]>(`/nodes/${enc(node)}/tasks?vmid=${vmid}&typefilter=vzstart&limit=5`).catch(() => []) ?? []
     const start = starts.find(t => Number(t.starttime) >= createdAt)
-    if (start?.status && start.status !== 'OK') throw new Error(`CT ${vmid} was created but would not start: ${start.status}`)
+    if (start?.status && !taskOk(start.status)) throw new Error(`CT ${vmid} was created but would not start: ${start.status}`)
     const status = await pve.fetchNode<any>(`/nodes/${enc(node)}/lxc/${vmid}/status/current`).catch(() => null)
     seen = status?.status === 'running' ? seen + 1 : 0
     running = seen >= 2

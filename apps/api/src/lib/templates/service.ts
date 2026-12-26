@@ -7,6 +7,7 @@
 //  against a fresh read first; the routes have already had them confirmed.
 // =============================================================================
 
+import { waitPveTask } from '../pve-task'
 import { NOT_FOR_TEMPLATES } from './storage-pick'
 import { CHECKSUM_LENGTH, ctTiles, guestsUsing, linkedClonesOf, parseVolid, progressOf, validateUrlDownload, type AplInfo, type CtTile, type TemplateKind, type UrlDownloadInput, type Volume } from './model'
 
@@ -183,16 +184,12 @@ export async function convertToTemplate(pve: Pve, vmid: number): Promise<string 
 }
 
 export async function waitTask(pve: Pve, node: string, upid: string, timeoutMs = 30 * 60_000, onTick?: (t: TaskView) => void, sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))): Promise<void> {
-  for (let waited = 0; ; waited += 2000) {
-    const t = await taskView(pve, node, upid)
-    onTick?.(t)
-    if (t.status === 'stopped') {
-      if (t.exitstatus === 'OK' || /^WARNINGS/.test(t.exitstatus ?? '')) return
-      throw new Error(`Proxmox task failed (${t.exitstatus ?? 'unknown'})${t.log.length ? `: ${t.log.slice(-4).join(' / ')}` : ''}`)
-    }
-    if (waited >= timeoutMs) throw new Error(`Proxmox task still running after ${Math.round(timeoutMs / 60000)} minutes.`)
-    await sleep(2000)
-  }
+  let last: TaskView | null = null
+  await waitPveTask(async () => { last = await taskView(pve, node, upid); onTick?.(last); return last }, {
+    timeoutMs, sleep,
+    failed: exit => new Error(`Proxmox task failed (${exit})${last?.log.length ? `: ${last.log.slice(-4).join(' / ')}` : ''}`),
+    late: () => new Error(`Proxmox task still running after ${Math.round(timeoutMs / 60000)} minutes.`),
+  })
 }
 
 export { CHECKSUM_LENGTH }

@@ -2,6 +2,7 @@
 
 // Pieces the Templates tabs share: a download's progress, a tracked job's live output, a template tile.
 
+import { taskOk } from '@/lib/pve-task'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { apiJson, failureText } from '@/lib/api'
 import { ProgressBar, Pill, styles } from '@/components/visual/kit'
@@ -20,7 +21,7 @@ export function TaskBar({ node, upid, label, onDone }: { node: string; upid: str
       if (stop) return
       if (r.ok) {
         setT(r.body.data)
-        if (r.body.data.status === 'stopped' && !done.current) { done.current = true; onDone(r.body.data.exitstatus === 'OK') ; return }
+        if (r.body.data.status === 'stopped' && !done.current) { done.current = true; onDone(taskOk(r.body.data.exitstatus)) ; return }
       }
       setTimeout(tick, 2000)
     }
@@ -28,7 +29,7 @@ export function TaskBar({ node, upid, label, onDone }: { node: string; upid: str
     return () => { stop = true }
   }, [node, upid]) // eslint-disable-line react-hooks/exhaustive-deps
   const fin = t?.status === 'stopped'
-  const ok = t?.exitstatus === 'OK'
+  const ok = taskOk(t?.exitstatus)
   return (
     <div className={s.row} role="status" aria-live="polite">
       <div className={s.grow}>

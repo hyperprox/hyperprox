@@ -7,6 +7,7 @@
 //  read-only token is only ever used to read, and is not widened.
 // =============================================================================
 
+import { taskOk } from '../../pve-task'
 import { hasRole, type Role } from '../../roles'
 import { auditBy } from '../../http/request-actor'
 import type { PbsReading } from '../parse'
@@ -118,7 +119,7 @@ export class BackupsService {
           jobs: cv.covered.map(x => ({ id: x.id, how: x.how, storage: x.storage })), skipped: cv.skipped, backedUp: covered,
           why: covered || g.template ? null : (cv.skipped[0]?.why ?? 'No backup job lists it.'),
           last: grp ? { time: grp.newest ?? 0, verify: grp.verify, count: grp.count, size: grp.size } : null,
-          lastTask: t ? { ok: t.status === 'OK', at: Number(t.endtime) || null, status: String(t.status ?? '').slice(0, 120) } : null,
+          lastTask: t ? { ok: taskOk(t.status), at: Number(t.endtime) || null, status: String(t.status ?? '').slice(0, 120) } : null,
         }
       })
       const dead = deadIds(l.jobs, l.guests.map(g => g.vmid))

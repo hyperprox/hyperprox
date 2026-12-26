@@ -3,6 +3,7 @@
 // One cluster, opened in full. A remote cluster is amber on every part of this page, with its name in the
 // banner, so it is never mistaken for home. Every API call from here carries the cluster (lib/api.ts).
 
+import { taskOk } from '@/lib/pve-task'
 import Link from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
@@ -97,7 +98,7 @@ function TasksTab({ clusterId }: { clusterId: string }) {
           <td className="py-2 pr-3" style={{ color: t.type === 'vzdump' ? 'var(--text-bright)' : 'var(--text)' }}>{taskWord(t.type)}{t.id ? ` ${t.id}` : ''}</td>
           <td className="py-2 pr-3" style={{ color: 'var(--text-dim)' }}>{t.node}</td>
           <td className="py-2 pr-3 text-xs" style={{ color: 'var(--text-dim)' }}>{t.user}</td>
-          <td className="py-2 text-xs font-semibold" style={{ color: !t.endtime ? 'var(--warn-2)' : t.status === 'OK' ? 'var(--good)' : 'var(--crit-soft)' }}>{!t.endtime ? 'running' : t.status}</td>
+          <td className="py-2 text-xs font-semibold" style={{ color: !t.endtime ? 'var(--warn-2)' : taskOk(t.status) ? 'var(--good)' : 'var(--crit-soft)' }}>{!t.endtime ? 'running' : t.status}</td>
         </tr>
       ))}</tbody>
     </table></div>

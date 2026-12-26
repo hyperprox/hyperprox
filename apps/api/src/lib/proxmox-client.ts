@@ -2,6 +2,7 @@
 //  HyperProx — Proxmox REST API Client
 // =============================================================================
 
+import { waitPveTask, type TaskState } from './pve-task'
 import https from 'https'
 import { homeTlsAgent } from './home-tls'
 import { connectionFailure, failureName, CERT_CHANGED_NAMES, CERT_CHANGED_MESSAGE } from './failure'
@@ -511,21 +512,13 @@ export class ProxmoxClient {
       return (Array.isArray(log) ? log : []).slice(-8).map(l => l.t).join('\n')
     }
 
-    for (let waited = 0; ; waited += intervalMs) {
-      const st = await this.fetchStrict<{ status: string; exitstatus?: string }>(`${base}/status`)
-      if (st?.status === 'stopped') {
-        if (st.exitstatus === 'OK') return
-        const log = await tail()
-        // Proxmox ends a task that succeeded but logged warnings with "WARNINGS: n": a success, with the warnings said.
-        if (st.exitstatus && /^WARNINGS: \d+$/.test(st.exitstatus)) { opts.onWarnings?.(st.exitstatus, log); return }
-        throw new Error(`Proxmox task failed (${st.exitstatus ?? 'unknown'})${log ? `:\n${log}` : ''}`)
-      }
-      if (waited >= timeoutMs) {
-        const log = await tail()
-        throw new Error(`Proxmox task still running after ${Math.round(timeoutMs / 1000)}s${log ? `:\n${log}` : ''}`)
-      }
-      await sleep(intervalMs)
-    }
+    const withLog = async (words: string) => { const log = await tail(); return new Error(`${words}${log ? `:\n${log}` : ''}`) }
+    const warned = await waitPveTask(() => this.fetchStrict<TaskState>(`${base}/status`), {
+      timeoutMs, pollMs: intervalMs, sleep,
+      failed: exit => withLog(`Proxmox task failed (${exit})`),
+      late: ms => withLog(`Proxmox task still running after ${Math.round(ms / 1000)}s`),
+    })
+    if (warned) opts.onWarnings?.(warned, await tail())
   }
 
   async createVM(node: string, params: {

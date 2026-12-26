@@ -11,6 +11,7 @@
 //  The safety rules are in model.ts and lib/pbs/guest-backups/plan.ts; the restore steps are lib/pbs/guest-backups/restore.ts.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import { hasRole } from '../roles'
 import { auditBy } from '../http/request-actor'
 import { BackupRefusal, findPbsGuest, form, kindOf, loadCluster, NODE_OK, permissionRefusal, seg, type Loaded, type Pve } from '../pbs/guest-backups/context'
@@ -127,7 +128,7 @@ export class BackupsArea {
       return {
         type: kindOf(g.type), vmid: g.vmid, name: g.name, node: g.node, running: g.running, template: g.template, ha: g.ha, bindMounts: g.bindMounts, isPbsServer: g.isPbsServer,
         jobs: cv.covered.map(c => ({ id: c.id, how: c.how, storage: c.storage })), skipped: cv.skipped, backedUp: cv.covered.length > 0,
-        lastTask: t ? { ok: t.status === 'OK', at: Number(t.endtime) || null, status: String(t.status ?? '').slice(0, 120) } : null,
+        lastTask: t ? { ok: taskOk(t.status), at: Number(t.endtime) || null, status: String(t.status ?? '').slice(0, 120) } : null,
       }
     })
     // Proxmox's own list is the source; when it will not say, the same answer is worked out from the jobs.

@@ -6,6 +6,7 @@
 //  what was hoped for. Delete needs the guest's name typed exactly and the guest stopped.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import type { ProxmoxClient } from '../proxmox-client'
 
 export type GuestType = 'lxc' | 'qemu'
@@ -127,7 +128,7 @@ export async function taskStatus(pve: ProxmoxClient, node: string, upid: string)
   const log = await pve.fetchNode<Array<{ n: number; t: string }>>(`${b}/log?limit=500`).catch(() => null)
   const done = st?.status === 'stopped'
   return {
-    running: !done, ok: done ? st?.exitstatus === 'OK' : null, exitstatus: st?.exitstatus ?? null, type: st?.type ?? null,
+    running: !done, ok: done ? taskOk(st?.exitstatus) : null, exitstatus: st?.exitstatus ?? null, type: st?.type ?? null,
     tail: (Array.isArray(log) ? log : []).slice(-12).map(l => l.t),
   }
 }

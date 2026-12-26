@@ -2,7 +2,8 @@
 //  HyperProx — Updates: the executor
 //
 //  Everything the Updates feature does to, or reads from, the cluster goes
-//  through this interface. The runner, gates and inventory never import an SSH
+//  through this interface. The runner, gates and inventory never import { taskOk, waitPveTask } from '../pve-task'
+import an SSH
 //  or HTTP client; production binds them to proxmox-client and node-exec here,
 //  and every test binds a fake. That is what lets a test fail an `apt` run on a
 //  node, or keep a node from coming back, without a cluster.
@@ -193,16 +194,11 @@ function mustObject(v: unknown, what: string): Record<string, any> {
 }
 
 async function waitForTask(pve: ProxmoxClient, node: string, upid: string, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const st = mustObject(await pve.fetchStrict<any>(`/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`), 'task status')
-    if (st.status === 'stopped') {
-      if (st.exitstatus !== 'OK') throw new Error(`task ${upid} ended: ${st.exitstatus}`)
-      return
-    }
-    await sleep(2000)
-  }
-  throw new Error(`task ${upid} did not finish within ${Math.round(timeoutMs / 1000)}s`)
+  await waitPveTask(async () => mustObject(await pve.fetchStrict<unknown>(`/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`), 'task status'), {
+    timeoutMs, sleep,
+    failed: exit => new Error(`task ${upid} ended: ${exit}`),
+    late: () => new Error(`task ${upid} did not finish within ${Math.round(timeoutMs / 1000)}s`),
+  })
 }
 
 export interface ExecutorOptions {
@@ -367,7 +363,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
         for (const t of Array.isArray(rows) ? rows : []) {
           const at = Number(t.starttime) * 1000
           if (!Number.isFinite(at)) continue
-          out.push({ node: n.name, at, ok: taskRunning(t) ? null : t.status === 'OK', vmid: taskVmid(t.id) })
+          out.push({ node: n.name, at, ok: taskRunning(t) ? null : taskOk(t.status), vmid: taskVmid(t.id) })
         }
       }
       return out.sort((a, b) => b.at - a.at)

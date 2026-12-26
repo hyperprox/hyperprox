@@ -36,6 +36,7 @@
 //      changed since the preview; what PBS then reports removed must match.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import crypto from 'node:crypto'
 import { hasRole } from '../roles'
 import type { PbsApi } from './client'
@@ -495,7 +496,7 @@ export class PbsManager {
     if (!UPID_RE.test(upid)) { await this.audit(id, actor, { action: 'gc', store: s, result: 'unconfirmed' }); throw new ManageRefusal('unconfirmed', 'The server did not return a task id for the clean-up.', 502) }
     await this.d.wait(1500)
     const st = await read.call('GET', `/nodes/localhost/tasks/${enc(upid)}/status`)
-    const state: 'running' | 'ok' | 'failed' = st?.status === 'running' ? 'running' : st?.exitstatus === 'OK' || /^WARNINGS?:/i.test(String(st?.exitstatus ?? '')) ? 'ok' : 'failed'
+    const state: 'running' | 'ok' | 'failed' = st?.status === 'running' ? 'running' : taskOk(st?.exitstatus) ? 'ok' : 'failed'
     await this.audit(id, actor, { action: 'gc', store: s, upid, result: state === 'failed' ? 'failed' : 'done' })
     return { upid, state, message: state === 'running' ? `Clean-up of ${s} is running. It frees the space of deleted snapshots; on a large datastore it takes a while.` : state === 'ok' ? `Clean-up of ${s} finished.` : `Clean-up of ${s} stopped with an error: ${String(st?.exitstatus ?? '').slice(0, 160)}` }
   }

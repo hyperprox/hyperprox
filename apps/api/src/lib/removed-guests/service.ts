@@ -13,6 +13,7 @@
 //  job no longer names it.
 // =============================================================================
 
+import { taskOk } from '../pve-task'
 import {
   EMPTY_STATE, FORGET_AFTER_MS, absentCandidates, forgetRemoved, markDestroyed, markReused, readCounts, step, unremove, vanished,
   type Candidate, type ClusterRead, type DetectorState, type Kind, type RemovedGuest,
@@ -134,7 +135,7 @@ export class RemovedGuestsService {
         const t = this.now()
         busy = new Set(tasks.filter(x => BUSY_TYPES.has(x.type) && (!x.endtime || t - x.endtime * 1000 < BUSY_WINDOW_MS)).map(x => Number(x.id)).filter(Number.isInteger))
         destroyedAt = v => {
-          const hit = tasks.filter(x => DESTROY_TYPES.has(x.type) && Number(x.id) === v && (!x.status || x.status === 'OK')).sort((a, b) => b.starttime - a.starttime)[0]
+          const hit = tasks.filter(x => DESTROY_TYPES.has(x.type) && Number(x.id) === v && (!x.status || taskOk(x.status))).sort((a, b) => b.starttime - a.starttime)[0]
           return hit ? hit.starttime * 1000 : null
         }
       } catch {

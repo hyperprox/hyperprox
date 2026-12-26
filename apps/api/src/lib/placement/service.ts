@@ -60,6 +60,7 @@
 //  turns applying off and stops any plan after the move under way.
 // =============================================================================
 
+import { taskOk, waitPveTask, type TaskState } from '../pve-task'
 import { parseSid, sidOf } from '../ha/parse'
 import type { HaPve } from '../ha/read'
 import type { Sid } from '../ha/types'
@@ -567,29 +568,29 @@ export class PlacementService {
     const watch = this.d.watchMs ?? 24 * 3600_000
     const base = `/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}`
     let stuck = false
-    for (let waited = 0; ; ) {
-      await this.beat(id)
-      // A busy node can be slow to answer during a migration: that is "still running", not a failure.
-      const st = await this.d.pve().fetchStrict<{ status: string; exitstatus?: string }>(`${base}/status`).catch(() => null)
-      if (st?.status === 'stopped') {
-        if (stuck) await this.own(id, { status: 'running', error: null })
-        if (st.exitstatus === 'OK') return
+    const running = async () => { if (stuck) await this.own(id, { status: 'running', error: null }) }
+    await waitPveTask(() => this.d.pve().fetchStrict<TaskState>(`${base}/status`).catch(() => null), {   // a busy node can be slow to answer during a migration
+      sleep: ms => this.sleep(ms), pollMs: () => (stuck ? Math.max(this.poll(), 30_000) : this.poll()),
+      onPoll: async waited => {
+        await this.beat(id)
+        if (!stuck && waited >= timeout) {
+          stuck = true
+          await this.markStuck(id, plan, `Proxmox's task is still running after ${Math.round(timeout / 60_000)} min.`)
+        }
+      },
+      timeoutMs: timeout + watch,
+      late: async () => {
+        await this.own(id, { status: 'stuck', error: `Proxmox's task was still running when HyperProx stopped watching (${Math.round((timeout + watch) / 3600_000)} h). Check it in Proxmox; this move stays stuck until you do.` })
+        return new StuckForGood()
+      },
+      failed: async exit => {
+        await running()
         const log = await this.d.pve().fetchStrict<Array<{ t: string }>>(`${base}/log?limit=500`).catch(() => null)
         const tail = (Array.isArray(log) ? log : []).slice(-6).map(l => l.t).join(' / ')
-        throw new Error(`The Proxmox task failed (${st.exitstatus ?? 'unknown'})${tail ? `: ${tail}` : ''}`)
-      }
-      if (!stuck && waited >= timeout) {
-        stuck = true
-        await this.markStuck(id, plan, `Proxmox's task is still running after ${Math.round(timeout / 60_000)} min.`)
-      }
-      if (waited >= timeout + watch) {
-        await this.own(id, { status: 'stuck', error: `Proxmox's task was still running when HyperProx stopped watching (${Math.round((timeout + watch) / 3600_000)} h). Check it in Proxmox; this move stays stuck until you do.` })
-        throw new StuckForGood()
-      }
-      const step = stuck ? Math.max(this.poll(), 30_000) : this.poll()
-      await this.sleep(step)
-      waited += step
-    }
+        return new Error(`The Proxmox task failed (${exit})${tail ? `: ${tail}` : ''}`)
+      },
+    })
+    await running()
   }
 
   /** True while HA reports the guest as moving. */
@@ -678,8 +679,8 @@ export class PlacementService {
       const g = r.input.snap.guests.find(x => x.sid === sid)
       await this.d.store.upsertSeen({
         upid: String(t.upid), sid, name: g?.name ?? '', fromNode: node, toNode: to, source: 'proxmox', method: null,
-        status: t.status === 'OK' ? 'done' : 'failed', by: String(t.user ?? ''), startedAt: Number(t.starttime) * 1000,
-        endedAt: Number(t.endtime) * 1000, error: t.status === 'OK' ? null : String(t.status ?? '').slice(0, 200),
+        status: taskOk(t.status) ? 'done' : 'failed', by: String(t.user ?? ''), startedAt: Number(t.starttime) * 1000,
+        endedAt: Number(t.endtime) * 1000, error: taskOk(t.status) ? null : String(t.status ?? '').slice(0, 200),
       })
     }
   }

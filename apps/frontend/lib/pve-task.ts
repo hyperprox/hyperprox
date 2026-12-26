@@ -6,6 +6,9 @@
 export interface TaskStatus { status: string; exitstatus?: string }
 export interface TaskOutcome { ok: boolean; exitstatus: string; timedOut?: boolean }
 
+/** Done: "OK", or "WARNINGS: n" (done, with something to say). The server's rule is lib/pve-task.ts. */
+export const taskOk = (exitstatus: unknown): boolean => /^(OK|WARNINGS?: ?\d+)$/i.test(String(exitstatus ?? ''))
+
 /** A Proxmox task id, as the API answers an action with one. */
 export function isUpid(v: unknown): v is string {
   return typeof v === 'string' && /^UPID:[^:/?#]+:/.test(v)
@@ -18,7 +21,7 @@ export function upidNode(upid: string): string | null {
 
 /**
  * Poll a task until it stops. `read` answers the task's status (null when it could not be read: tried again).
- * Resolves ok only on exit status OK; a timeout says so instead of claiming success.
+ * Resolves ok when it ended well (taskOk); a timeout says so instead of claiming success.
  */
 export async function waitForTask(read: () => Promise<TaskStatus | null>,
   opts: { intervalMs?: number; timeoutMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<TaskOutcome> {
@@ -27,7 +30,7 @@ export async function waitForTask(read: () => Promise<TaskStatus | null>,
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)))
   for (let waited = 0; waited <= timeout; waited += interval) {
     const st = await read().catch(() => null)
-    if (st && st.status === 'stopped') return { ok: st.exitstatus === 'OK', exitstatus: st.exitstatus ?? 'unknown' }
+    if (st && st.status === 'stopped') return { ok: taskOk(st.exitstatus), exitstatus: st.exitstatus ?? 'unknown' }
     await sleep(interval)
   }
   return { ok: false, exitstatus: 'still running', timedOut: true }
