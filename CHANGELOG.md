@@ -38,9 +38,9 @@ know or do before they install. Newest entry at the top.
   - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8.
 - **An older Proxmox on which Docker cannot start is told so at the start too.** Before, the install failed after about five minutes with advice that did not help. The steps it now gives also work on a Proxmox without a subscription.
   - Technical: needs lxc-pve 6.0.5-2 on Proxmox 9, 6.0.0-2 on Proxmox 8.
-- **A short network hiccup no longer ends the install.** Each download is tried a few times. If it still fails, the installer says what it could not reach, removes what it made, and asks you to run the same command again.
-  - Technical: `net_retry` and `net_why` in `bootstrap.sh` and `install.sh`. A clone that stopped part-way starts again from nothing.
-- **The installer notices when your router gives HyperProx the address of the Proxmox server itself.** Before, the install went on and failed later with an unclear network error. Now it stops, removes what it made, and says how to solve it.
+- **A short network hiccup no longer ends the install.** Each download is tried a few times. If it still fails, the installer says what it could not reach, removes what it made, and asks you to run the same command again. You see it when a try is repeated, and a connection that goes silent no longer keeps you waiting: after 30 seconds without any data the try ends.
+  - Technical: the hpx-net block in `bootstrap.sh` and `install.sh`; curl's `--speed-limit` and git's `http.lowSpeedLimit`, so a slow download that moves goes on. A clone that stopped part-way starts again from nothing.
+- **The installer notices when your router gives HyperProx the address of the Proxmox server itself.** Before, the install went on and failed later with an unclear network error. Now it stops, removes what it made, and says how to solve it, with a command to paste that keeps the options you gave (never a password or key).
   - Technical: checked against every address of this node and the other nodes, for DHCP, `--ip` and the WireGuard container.
 - **Installing on a rented server is explained.** There a container usually gets no connection on the server's own network, and the install ended with advice that did not help. The installer now says so before it starts, and points to two steps that solve it. At the end it shows how to open HyperProx from your own computer.
   - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.

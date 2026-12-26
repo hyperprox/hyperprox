@@ -17,7 +17,7 @@ if [ ! -x "$BIN" ]; then
   hp_has curl || hp_result failed "curl is needed to download the exporter"
   tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
   url="https://github.com/utkuozdemir/nvidia_gpu_exporter/releases/download/v$VERSION/nvidia_gpu_exporter_${VERSION}_linux_$ARCH.tar.gz"
-  curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "$tmp/x.tgz" "$url" || hp_result failed "could not download $url"
+  curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --speed-limit 1 --speed-time 30 -o "$tmp/x.tgz" "$url" || hp_result failed "could not download $url"
   echo "$SUM  $tmp/x.tgz" | sha256sum -c --status || hp_result failed "the download did not match its published checksum, so it was not installed"
   tar -xzf "$tmp/x.tgz" -C "$tmp" nvidia_gpu_exporter || hp_result failed "the download could not be unpacked"
   mkdir -p /usr/local/lib/hyperprox && install -m 0755 "$tmp/nvidia_gpu_exporter" "$BIN"

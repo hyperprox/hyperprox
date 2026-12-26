@@ -495,21 +495,31 @@ run_with_spinner() {
       [[ -z "${NESTED}" ]] || echo "${NET_WHY}" > "${HPX_WHY_FILE:-/run/hpx-install-why}"   # for bootstrap.sh's last message
       die "${msg} failed: ${NET_WHY}. Run the same command again."
     fi
+  elif [[ "$1" == apt_lists ]]; then ui_try net_screen ui_run "${msg}" "$@"      # it tries again inside
   else ui_try ui_run "${msg}" "$@"; fi
   [[ "${UI_RC}" -eq 0 ]] || die "${msg} failed. See ${LOG_FILE} for full output."
 }
 
+# ── hpx-net begin ── identical in install.sh and bootstrap.sh (scripts/test-install-checks.sh compares them): each arrives alone.
+# NET_CURL: curl for a download. No connection within 15 seconds, or 30 seconds in which nothing arrives, ends the try; a slow
+# download that still moves is never cut off.
+NET_CURL=(curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 30)
 # net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
 # install that is minutes in. Every command it is used for can safely run again.
 net_retry() {
   local n
   for n in 1 2 3; do
-    "$@" && return 0
+    "$@" 4>&- && return 0
     [[ "${n}" -lt 3 ]] || return 1
     echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    [[ -z "${NET_SCREEN:-}" ]] || net_say "That did not work. Trying again in $((n * 5)) seconds: try $((n + 1)) of 3." >&4
     sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
   done
 }
+# net_screen CMD...: CMD with the screen on descriptor 4, so net_retry can say there that it tries again while the command's own
+# output goes to the log. net_say clears the spinner's lines first; the spinner draws itself again below.
+net_screen() { local NET_SCREEN=1; "$@" 4>&1; }
+net_say() { [[ "${UI_FANCY}" -ne 1 ]] || printf '\r\e[J'; ui_warn "$1"; }
 # net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
 # nothing when that was not the network.
 net_why() {
@@ -521,7 +531,7 @@ net_why() {
     echo "could not resolve ${l:-a name on the internet}"
     return 0
   fi
-  l="$(grep -iE "failed to connect|connection (timed out|reset|refused)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  l="$(grep -iE "failed to connect|connection (timed out|timeout|reset|refused)|network is unreachable|no route to host|operation too slow|resolving timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
   [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
 }
 # net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
@@ -529,10 +539,11 @@ NET_WHY=""
 net_step() {
   local out="${UI_OUT:-$UI_LOG}" at
   at="$(wc -c < "${out}" 2>/dev/null)" || at=0
-  ui_try ui_run "$1" net_retry "${@:2}"
+  ui_try net_screen ui_run "$1" net_retry "${@:2}"
   NET_WHY=""
   [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
 }
+# ── hpx-net end ──
 # apt-get update calls a list it could not fetch a warning, so it is asked to be strict. A repository that stays broken
 # (not one of ours, say) does not end the install: what it lacks is said by the step that needs it.
 apt_lists() { net_retry apt-get update -qq -o APT::Update::Error-Mode=any || apt-get update -qq; }
@@ -747,7 +758,7 @@ disable_apparmor() {
 
 docker_key() {
   local f; f="$(mktemp)" || return 1
-  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" -o "$f" && gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg "$f" || { rm -f "$f"; return 1; }
+  "${NET_CURL[@]}" "https://download.docker.com/linux/${OS_ID}/gpg" -o "$f" && gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg "$f" || { rm -f "$f"; return 1; }
   rm -f "$f"
 }
 
@@ -835,7 +846,7 @@ install_node() {
 # older Node.js would be installed.
 node_repo() {
   local f; f="$(mktemp)" || return 1
-  curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o "$f" && bash "$f" || { rm -f "$f"; return 1; }
+  "${NET_CURL[@]}" "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o "$f" && bash "$f" || { rm -f "$f"; return 1; }
   rm -f "$f"
 }
 
@@ -852,13 +863,19 @@ _install_node_nodesource() {
 # Cloned beside its place and moved there when it is whole: a clone that stopped part-way starts again from nothing, and
 # never leaves half a clone that the next run would take for the real thing.
 clone_whole() {
-  local part="${HYPERPROX_DIR}.cloning"
+  local part="${HYPERPROX_DIR}.cloning" rc=0
+  # As NET_CURL, for git. It has no limit of its own on making the connection (over two minutes a try), so curl looks first.
+  local clone=(git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 clone --quiet "${REPO_URL}")
+  if [[ "${REPO_URL}" == http* ]]; then
+    "${NET_CURL[@]}" -o /dev/null "${REPO_URL}/info/refs?service=git-upload-pack" || rc=$?
+    [[ "${rc}" -ne 28 ]] || return 1      # 28: timed out. Whatever else it says, git decides.
+  fi
   rm -rf "${part}"
-  git clone --quiet "${REPO_URL}" "${part}" || return 1
+  "${clone[@]}" "${part}" || return 1
   if [[ ! -d "${HYPERPROX_DIR}" ]] || rmdir "${HYPERPROX_DIR}" 2>/dev/null; then mv "${part}" "${HYPERPROX_DIR}"; return; fi
   # A mounted folder cannot be replaced: git clones straight into it.
   rm -rf "${part}"
-  git clone --quiet "${REPO_URL}" "${HYPERPROX_DIR}"
+  "${clone[@]}" "${HYPERPROX_DIR}"
 }
 
 clone_repo() {

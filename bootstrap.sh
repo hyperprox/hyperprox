@@ -781,17 +781,26 @@ ask_vpn() {
   why="$(check_wg_subnet "$WG_SUBNET")" || die "$why"
   why="$(check_endpoint "${WG_ENDPOINT:-lan}")" || die "$why"
 }
+# ── hpx-net begin ── identical in install.sh and bootstrap.sh (scripts/test-install-checks.sh compares them): each arrives alone.
+# NET_CURL: curl for a download. No connection within 15 seconds, or 30 seconds in which nothing arrives, ends the try; a slow
+# download that still moves is never cut off.
+NET_CURL=(curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 30)
 # net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
 # install that is minutes in. Every command it is used for can safely run again.
 net_retry() {
   local n
   for n in 1 2 3; do
-    "$@" && return 0
+    "$@" 4>&- && return 0
     [[ "${n}" -lt 3 ]] || return 1
     echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    [[ -z "${NET_SCREEN:-}" ]] || net_say "That did not work. Trying again in $((n * 5)) seconds: try $((n + 1)) of 3." >&4
     sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
   done
 }
+# net_screen CMD...: CMD with the screen on descriptor 4, so net_retry can say there that it tries again while the command's own
+# output goes to the log. net_say clears the spinner's lines first; the spinner draws itself again below.
+net_screen() { local NET_SCREEN=1; "$@" 4>&1; }
+net_say() { [[ "${UI_FANCY}" -ne 1 ]] || printf '\r\e[J'; ui_warn "$1"; }
 # net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
 # nothing when that was not the network.
 net_why() {
@@ -803,7 +812,7 @@ net_why() {
     echo "could not resolve ${l:-a name on the internet}"
     return 0
   fi
-  l="$(grep -iE "failed to connect|connection (timed out|reset|refused)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  l="$(grep -iE "failed to connect|connection (timed out|timeout|reset|refused)|network is unreachable|no route to host|operation too slow|resolving timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
   [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
 }
 # net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
@@ -811,10 +820,11 @@ NET_WHY=""
 net_step() {
   local out="${UI_OUT:-$UI_LOG}" at
   at="$(wc -c < "${out}" 2>/dev/null)" || at=0
-  ui_try ui_run "$1" net_retry "${@:2}"
+  ui_try net_screen ui_run "$1" net_retry "${@:2}"
   NET_WHY=""
   [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
 }
+# ── hpx-net end ──
 # ── Tailscale, in HyperProx's own container. It has /dev/net/tun (the lxc lines written after pct create).
 #    --accept-dns=false: the container keeps its own resolver, so the MagicDNS checks (choose_dns here,
 #    resolv_uses_magicdns in install.sh) see what they saw before. An auth key goes in through a root-only
@@ -822,10 +832,10 @@ net_step() {
 ts_install() {   # Tailscale's own install script, downloaded first (a failed download is a failure, not an empty script)
   pct exec "$CTID" -- bash -c 'set -eo pipefail
     command -v tailscale >/dev/null 2>&1 && exit 0
-    curl -fsSL https://tailscale.com/install.sh -o /tmp/hpx-tailscale-install.sh
+    "$@" https://tailscale.com/install.sh -o /tmp/hpx-tailscale-install.sh
     sh /tmp/hpx-tailscale-install.sh
     rm -f /tmp/hpx-tailscale-install.sh
-    command -v tailscale >/dev/null 2>&1'
+    command -v tailscale >/dev/null 2>&1' _ "${NET_CURL[@]}"
 }
 ts_up_key() {
   printf '%s' "$TS_KEY" | pct exec "$CTID" -- bash -c 'umask 077; cat > /run/hpx-ts.key'
@@ -844,7 +854,7 @@ setup_tailscale() {
   local out url st t0
   TS_IP=""; TS_DNS=""; TS_URL=""
   # Nothing here may stop the install: every failure warns, says where to finish it, and returns.
-  ui_try ui_run "Installing Tailscale in container $CTID" net_retry ts_install
+  ui_try net_screen ui_run "Installing Tailscale in container $CTID" net_retry ts_install
   [ "$UI_RC" -eq 0 ] || { warn "Tailscale could not be installed; add it later on the VPN page."; return 0; }
   if [ -n "$TS_KEY" ]; then
     ui_try ui_run "Joining your tailnet with the auth key" ts_up_key
@@ -1343,15 +1353,19 @@ choose_dns() {   # sets DNS, DNS_FROM, DNS_NOTE
 # ---------------------------------------------------------------------------
 RAW_BASE="${HPX_RAW_BASE:-https://raw.githubusercontent.com/hyperprox/hyperprox/main}"
 NODE_DIR=""
+fetch_node_scripts() {
+  local f
+  for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
+    "${NET_CURL[@]}" "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || return 1
+  done
+}
 node_scripts_dir() {   # sets NODE_DIR
-  local here="" f why
+  local here=""
   [ -f "${BASH_SOURCE[0]:-}" ] && here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if [ -n "$here" ] && [ -f "$here/packages/hardware/node/probe.sh" ]; then NODE_DIR="$here/packages/hardware/node"; return; fi
   NODE_DIR="$(mktemp -d)"; TMP_PATHS+=("$NODE_DIR")
-  for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
-    why="$(curl -fsSL --retry 3 --retry-all-errors "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" 2>&1)" \
-      || { why="$(net_why <<< "$why")"; die "Could not download the node scripts from $RAW_BASE${why:+: $why}. Run the same command again."; }
-  done
+  net_step "Downloading the scripts that look at your nodes" fetch_node_scripts
+  [ "$UI_RC" -eq 0 ] || die "Could not download the node scripts from $RAW_BASE${NET_WHY:+: $NET_WHY}. Run the same command again."
 }
 
 # node_run NODE: run the script on stdin there. This node directly, the others over the cluster's SSH trust,
@@ -1524,7 +1538,7 @@ ct_own_addr() {
   return 1
 }
 # own_addr_advice ADDRESS SERVER: what happened and the two ways out, with a command to paste (a free address where one is found).
-own_addr_advice() {
+own_addr_advice() {   # the command repeats what this run was given (keep_options), but never a secret
   local net gw x ip
   net="$(pct exec "$CTID" -- ip -4 -o addr show 2>/dev/null | awk -v a="$1" 'index($4, a "/") == 1 {print $4; exit}')" || true
   gw="$(pct exec "$CTID" -- ip -4 route show default 2>/dev/null | awk '{print $3; exit}')" || true
@@ -1534,8 +1548,24 @@ own_addr_advice() {
       [ "${1%.*}.$x" != "$gw" ] && ! addr_in_configs "${1%.*}.$x" && ! addr_answers "${1%.*}.$x" && { ip="${1%.*}.$x/${net#*/}"; break; }
     done
   fi
-  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " Nothing is left behind.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out, for example:"
-  echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --ip $ip --gateway $gw"
+  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " What was made is removed again.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out${GIVEN_SECRETS:+ (add your$GIVEN_SECRETS again: secrets are not repeated)}, for example:"
+  echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s --$GIVEN --ip $ip --gateway $gw"
+}
+# keep_options ARGS...: GIVEN, the options of this run quoted for a shell, without the address (the advice gives a new one) and
+# without a password or key; GIVEN_SECRETS names those.
+GIVEN=""; GIVEN_SECRETS=""
+for_shell() { if [[ "$1" =~ ^[A-Za-z0-9._:/,@=+-]+$ ]]; then printf '%s' "$1"; else printf '%q' "$1"; fi; }
+keep_options() {
+  [ -z "$TS_KEY" ] || GIVEN_SECRETS=" TS_AUTHKEY"
+  while [ $# -gt 0 ]; do
+    case "$1 ${2:-}" in
+      "--ip "*|"--gateway "*) shift;;
+      "--tailscale-authkey file:"*) GIVEN+=" $1 $(for_shell "$2")"; shift;;
+      "--password "*|"--tailscale-authkey "*) GIVEN_SECRETS+=" $1"; shift;;
+      *) GIVEN+=" $(for_shell "$1")";;
+    esac
+    [ $# -eq 0 ] || shift
+  done
 }
 # addr_answers ADDR: something on the network answers on ADDR (a ping, or an ARP reply where iputils arping is
 # installed: hosts that drop pings still answer ARP).
@@ -1611,6 +1641,7 @@ detect_numbering() {
 # ===========================================================================
 main() {
   ui_init
+  keep_options "$@"
   while [ $# -gt 0 ]; do
     case "$1" in
       --vmid) CTID="$2"; shift 2;;
@@ -1740,7 +1771,7 @@ main() {
   #     another CPU is never used, even when it is the only one downloaded.
   # -------------------------------------------------------------------------
   if [ "$DRY_RUN" -ne 1 ]; then
-    ui_try ui_wait "Refreshing Proxmox's template list" net_retry pveam update
+    ui_try net_screen ui_wait "Refreshing Proxmox's template list" net_retry pveam update
     [ "$UI_RC" -eq 0 ] || warn "Could not refresh the template list; using what is cached."
   fi
   # Storages that take templates, most free space first, and the type of each.
@@ -2262,14 +2293,16 @@ main() {
     ui_env+=" NO_COLOR=1"
   fi
   local install_rc=0 why=""
-  pct exec "$CTID" -- bash -c "f=\$(mktemp) || exit 97; w=/run/hpx-install-why; rm -f \$w; curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o \"\$f\" 2> \$w || { cat \$w >&2; rm -f \"\$f\"; exit 97; }; rm -f \$w; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash \"\$f\" < /dev/null; rc=\$?; rm -f \"\$f\"; exit \$rc" \
+  net_step "Downloading the installer into the container" \
+    pct exec "$CTID" -- bash -c "rm -f /run/hpx-install-why; ${NET_CURL[*]} '$RAW_BASE/install.sh' -o /run/hpx-install.sh"
+  [ "$UI_RC" -eq 0 ] || die "The container could not download the HyperProx installer from $RAW_BASE${NET_WHY:+: $NET_WHY}. Check that it can reach the internet, then run the same command again."
+  pct exec "$CTID" -- bash -c "$ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /run/hpx-install.sh < /dev/null; rc=\$?; rm -f /run/hpx-install.sh; exit \$rc" \
     || install_rc=$?
   if [ "$install_rc" -ne 0 ]; then
     # What a download in there said when it gave up, if that was it.
     why="$(pct exec "$CTID" -- cat /run/hpx-install-why 2>/dev/null)" || true
     [ -z "$why" ] || why="$(net_why <<< "$why")"
     [ -z "$why" ] || die "The container lost its connection while downloading HyperProx: $why. It was tried several times. Run the same command again."
-    [ "$install_rc" -ne 97 ] || die "The container could not download the HyperProx installer from $RAW_BASE. Check that it can reach the internet, then run the same command again."
     die "The HyperProx installer failed inside the container. To keep the container and look inside, re-run with --keep-on-failure."
   fi
   # install.sh drew steps 6 to 10 itself; from here a failure belongs to the last step, not to step 5.

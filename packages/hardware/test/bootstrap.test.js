@@ -122,9 +122,9 @@ esac; exit 0`)
         # After the node login: what was found is handed to the setup page.
         [[ "$*" == *"mkdir -p /opt/hyperprox/data/setup"* ]] && [ -n "\${FAKE_HANDOVER_FAIL:-}" ] && exit 1
         [[ "$*" == *"install -y -qq curl"* ]] && flaky prepare "E: Failed to fetch http://files.example.com/curl.deb  Temporary failure resolving 'files.example.com'" && exit 100
-        [[ "$*" == *"cat /run/hpx-install-why"* ]] && { [ ! -e ${root}/why ] || cat ${root}/why; exit 0; }
-        # The command that fetches and runs install.sh is run for real, with the stand-in curl and a /run of its own.
-        [[ "$*" == *"hpx-install-why"* ]] && [[ "\${FAKE_FLAKY:-}" == in* ]] && { c="\${@: -1}"; /bin/bash -c "\${c//\\/run\\/hpx-install-why/${root}\\/why}"; exit $?; }
+        [[ "$*" == *"cat /run/hpx-install-why"* ]] && { cat ${root}/run-hpx-install-why 2>/dev/null; exit 0; }
+        # The commands that fetch and run install.sh are run for real, with the stand-in curl and a /run of its own.
+        [[ "$*" == *"/run/hpx-install.sh"* ]] && [[ "\${FAKE_FLAKY:-}" == in* ]] && { c="\${@: -1}"; /bin/bash -c "\${c//\\/run\\/hpx-/${root}\\/run-hpx-}"; exit $?; }
         [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1
         [[ "$*" == *"getent hosts"* ]] && [ -n "\${FAKE_NO_DNS:-}" ] && exit 2
         [[ "$*" == *"awk "*nameserver* ]] && { echo 192.0.2.53; exit 0; }
@@ -158,7 +158,7 @@ o=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && o="$a"; prev="$a"; done
 case "$u" in
   */install.sh) flaky installer && exit 6
     # inside: install.sh starts, and one of its own downloads gives up, saying why.
-    [ "\${FAKE_FLAKY:-}" = "inside always" ] && { echo "echo 'could not resolve files.example.com' > ${root}/why; exit 1" > "$o"; exit 0; }
+    [ "\${FAKE_FLAKY:-}" = "inside always" ] && { echo "echo 'could not resolve files.example.com' > ${root}/run-hpx-install-why; exit 1" > "$o"; exit 0; }
     echo 'exit 0' > "$o";;
   */packages/hardware/node/*.sh) flaky scripts && exit 6; cp "${NODE_SCRIPTS}/\${u##*/}" "$o";;
   *:9100/metrics) echo 'node_exporter_build_info{version="1.9.1"} 1'; echo "node_rapl_package_joules_total{index=\\"0\\"} $(date +%s).5"; echo 'node_drm_gpu_busy_percent{card="card1"} 3';;
@@ -789,7 +789,7 @@ test('the end: one card with the setup link and its key, no yes pipe, the run ma
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
     assert.match(out, /finish the wizard; it already has your answers from here/)
     assert.doesNotMatch(c.calls(), /yes \|/)
-    assert.match(c.calls(), /bash "\$f" < \/dev\/null/)
+    assert.match(c.calls(), /bash \/run\/hpx-install\.sh < \/dev\/null/)
     assert.match(c.calls(), /^pct set 900 --description HyperProx, installed by bootstrap\.sh on \d{4}-\d\d-\d\d$/m)
     assert.match(out, /checks? (answer|do not answer) from here/)
   } finally { c.cleanup() }
@@ -1324,12 +1324,14 @@ test('a bridge without a network card: the setup link comes with the way to open
 })
 
 test('a download that fails once is tried again, and the install goes on by itself', () => {
-  for (const [what, call] of [['download', /^pveam download /gm], ['prepare', /^pct exec 900 -- bash -c .*install -y -qq curl/gm]]) {
+  for (const [what, call] of [['download', /^pveam download /gm], ['prepare', /^pct exec 900 -- bash -c .*install -y -qq curl/gm],
+    ['installer', /^pct exec 900 -- bash -c .*-o \/run\/hpx-install\.sh/gm]]) {
     const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [] })
     try {
       const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_FLAKY: `${what} once` })
       assert.equal(r.status, 0, plain(r.stdout + r.stderr))
       assert.equal(c.calls().match(call).length, 2, what)
+      assert.match(plain(r.stdout), /\[warn\] That did not work\. Trying again in 5 seconds: try 2 of 3\./, 'said on screen')
     } finally { c.cleanup() }
   }
 })
@@ -1355,7 +1357,8 @@ test('run through a pipe without its files: scripts it cannot fetch are named wi
     assert.equal(r.status, 1)
     assert.match(plain(r.stdout + r.stderr), /Could not download the node scripts from \S+: could not resolve files\.example\.com\. Run the same command again\./)
     assert.doesNotMatch(c.calls(), /^pct create/m)
-    for (const l of fs.readFileSync(BOOTSTRAP, 'utf8').split('\n').filter(l => /curl -f.* -o /.test(l) && !/^\s*#|\/dev\/null|install -y|tailscale/.test(l))) assert.match(l, /--retry 3 --retry-all-errors/)
+    assert.match(plain(r.stdout), /try 2 of 3\.[^]*try 3 of 3\./)
+    for (const l of fs.readFileSync(BOOTSTRAP, 'utf8').split('\n').filter(l => /curl -f.* -o /.test(l))) assert.match(l, /^\s*#|\/dev\/null/, 'a download uses NET_CURL')
   } finally { c.cleanup() }
 })
 
@@ -1368,7 +1371,7 @@ test('DHCP gives the container an address of a Proxmox server: stopped before an
       assert.equal(r.status, 1, out)
       assert.ok(out.includes(`Your router gave HyperProx the address ${ip}, which ${who} uses already.`), out)
       assert.match(plain(r.stdout), /for example \(under this box\)\.\n[^]*\n\n +curl [^\n]* --gateway 192\.0\.2\.1\n$/)
-      assert.match(out, /Nothing is left behind\. Reserve [^\n]*\n +curl -fsSL \S+ \| bash -s -- --ip 192\.0\.2\.249\/24 --gateway 192\.0\.2\.1\n/)
+      assert.match(out, /What was made is removed again\. Reserve [^\n]*\n +curl -fsSL \S+ \| bash -s -- -y --no-pve-metrics --ip 192\.0\.2\.249\/24 --gateway 192\.0\.2\.1\n/)
       assert.match(c.calls(), /^pct destroy 900 --purge$/m)
       assert.doesNotMatch(c.calls(), /apt-get|install\.sh/)
     } finally { c.cleanup() }
@@ -1397,5 +1400,21 @@ test('WireGuard\'s container with an address of a Proxmox server: removed again,
     assert.match(out, /gave the WireGuard container the address 192\.0\.2\.7, which this Proxmox server uses already\. .*WireGuard was not set up/)
     assert.match(c.calls(), /^pct destroy 901 --purge$/m)
     assert.doesNotMatch(c.calls(), /^pct destroy 900/m)
+  } finally { c.cleanup() }
+})
+
+test('the ready-made command repeats every option given, quoted, without the address, a password or a key', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    const go = (args, env = {}) => plain(c.run(args, '', { FAKE_OWN: '192.0.2.7', FAKE_CT_IP: '900=192.0.2.7', ...env }).stdout)
+    const out = go(['-y', '--bridge', 'vmbr7', '--password', 'p w$1-long', '--hostname', 'hp.example', '--dns', '192.0.2.53,192.0.2.54', '--no-pve-metrics', '--keep-on-failure'])
+    assert.match(out, /\| bash -s -- -y --bridge vmbr7 --hostname hp\.example --dns 192\.0\.2\.53,192\.0\.2\.54 --no-pve-metrics --keep-on-failure --ip \S+ --gateway 192\.0\.2\.1\n$/)
+    assert.match(out.replace(/\s+/g, ' '), /\(add your --password again: secrets are not repeated\)/)
+    assert.doesNotMatch(out, /p w\$1|p\\ w|What was made is removed/)
+    // Whatever was typed comes back as the same words, and runs nothing.
+    const src = fs.readFileSync(BOOTSTRAP, 'utf8'), at = src.indexOf('for_shell() {'), odd = ['--storage', "a b'$(touch x);`id`", '--dns', '', '-y']
+    const lift = `TS_KEY=""; GIVEN=""; GIVEN_SECRETS=""\n${src.slice(at, src.indexOf('\n}\n', at) + 3)}\nkeep_options "$@"; eval "printf '%s\\n' $GIVEN"`
+    assert.equal(spawnSync('/bin/bash', ['-c', lift, '_', ...odd], { encoding: 'utf8' }).stdout, odd.join('\n') + '\n')
+    assert.doesNotMatch(go(['-y', '--no-pve-metrics', '--vpn', 'tailscale'], { TS_AUTHKEY: 'tskey-auth-abc' }), /tskey/)
   } finally { c.cleanup() }
 })
