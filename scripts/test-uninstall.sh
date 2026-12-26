@@ -18,7 +18,7 @@ stand_in ssh <<< 'n="${@: -2:1}"; HPX_SYSROOT="$W/sys-$n" bash -s'     # the oth
 stand_in systemctl <<< 'exit 0'
 stand_in udevadm <<< 'exit 0'
 stand_in dpkg-query <<< '[ -e "$HPX_SYSROOT/pkg-${@: -1}" ] && echo "install ok installed"'
-stand_in apt-get <<< 'p="${@: -1}"; case "$*" in *-s*) echo "Remv $p [1]"; [ ! -e "$HPX_SYSROOT/needs-$p" ] || echo "Remv other [1]";; *) rm -f "$HPX_SYSROOT/pkg-$p";; esac'
+stand_in apt-get <<< 'p="${@: -1}"; case "$*" in *-s*) echo "Purg $p [1]"; [ ! -e "$HPX_SYSROOT/needs-$p" ] || echo "Remv other [1]";; *) rm -f "$HPX_SYSROOT/pkg-$p";; esac'
 stand_in pct <<'S'
 case "$1" in
   status) if grep -qx "$2" "$W/running"; then echo "status: running"; else echo "status: stopped"; fi;;

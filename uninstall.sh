@@ -135,9 +135,9 @@ unit() {   # stop and delete a unit HyperProx wrote
 }
 pkg() {    # a package this install added: only if nothing else would go with it
   dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' || return 0
-  local sim; sim="$(apt-get -s -q remove "$1" 2>/dev/null)"
-  if [ "$(grep -c '^Remv ' <<< "$sim")" != 1 ] || grep -qE '^Inst ' <<< "$sim"; then kept "package $1 (other packages use it)"; return 0; fi
-  [ "$DRY" = 1 ] || DEBIAN_FRONTEND=noninteractive apt-get -q -y remove "$1" >/dev/null 2>&1 || { printf 'BAD\tpackage %s\n' "$1"; return 0; }
+  local sim; sim="$(apt-get -s -q purge "$1" 2>/dev/null)"
+  if [ "$(grep -cE '^(Remv|Purg) ' <<< "$sim")" != 1 ] || grep -qE '^Inst ' <<< "$sim"; then kept "package $1 (other packages use it)"; return 0; fi
+  [ "$DRY" = 1 ] || DEBIAN_FRONTEND=noninteractive apt-get -q -y purge "$1" >/dev/null 2>&1 || { printf 'BAD\tpackage %s\n' "$1"; return 0; }
   did "package $1"
 }
 step() { case " $STEPS " in *" $1 "*) return 0;; esac; return 1; }
@@ -296,6 +296,7 @@ main() {
   [ ! -e "$PW_DIR/hyperprox-$CTID.txt" ] || say "  - $PW_DIR/hyperprox-$CTID.txt (the container's root password)"
   for t in "${PLAN[@]}"; do say "  - $t"; done
   [ -z "$other" ] || LEFT+=("what it shares with another HyperProx on this cluster ($other): monitoring and the maintenance gate on the nodes")
+  [ "$made" -eq 0 ] || LEFT+=("the Debian template the container was made from (it can serve other containers; it is under CT Templates on your storage)")
   LEFT+=("backups of the container, and everything you made with HyperProx: guests, DNS records, proxy hosts, firewall rules")
   LEFT+=("servers added under Clusters: remove HyperProx's keys there (lines with hyperprox-deck or hyperprox-xfer in root's authorized_keys)")
   say ""; say "Left as it is:"
