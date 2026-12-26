@@ -36,7 +36,7 @@ know or do before they install. Newest entry at the top.
 - **The last page of the setup shows what really happened.** Each line appears when it is done. If something failed or still runs, it says so by name instead of showing a green tick.
 - **Running the installer again copies the password vault first,** as it already did with the database, and stops if it cannot.
   - Technical: `backup_vault` in `install.sh`, to `/root/hyperprox-backups`, the last three kept.
-- **Removing HyperProx is more careful.** Anything it cannot read or recognise for sure stops it before the first deletion. A restored copy keeps its tokens and keys, monitoring you had switched off is switched off again, and all that stays is named.
+- **Removing HyperProx is more careful.** Anything it cannot read or recognise for sure stops it before the first deletion. A restored copy keeps its tokens and keys, monitoring you had switched off is switched off again, and all that stays is named. It never takes what another HyperProx on the cluster uses, not even one that had the same container number before.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.
