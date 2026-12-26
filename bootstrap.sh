@@ -895,15 +895,19 @@ hold_dns_in() {   # CTID SERVERS
     for i in $(seq 30); do [ -z "$(hostname -I | tr -d "[:space:]")" ] || break; sleep 1; done; sleep 1
     { echo "# --- BEGIN PVE ---"; for n in ${HPX_DNS//,/ }; do echo "nameserver $n"; done; echo "# --- END PVE ---"; } > /etc/resolv.conf' </dev/null
 }
+# At a provider only the server's own address and network card may use the network, so a container on that bridge reaches nothing.
+RENTED="On a rented server the provider usually lets nothing but the server's own address onto its network. HyperProx then needs a network of its own on this node, in two steps: https://github.com/hyperprox/hyperprox/blob/main/docs/install.md#on-a-rented-server"
+# A bridge without a network card of the node: its containers can be reached from the node, not from your computer.
+inside_only() { local p; p="$(ls "${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" 2>/dev/null | grep -vE '^(veth|tap|fw(pr|ln|br))')" || true; [ -d "${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" ] && [ -z "$p" ]; }
 # The container looks names up nowhere: which half is broken, and the option that gets past it.
 no_dns_advice() {   # CTID
   local ns; ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
   if [ -z "$(pct exec "$1" -- hostname -I 2>/dev/null | tr -d '[:space:]')" ]; then
-    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. If nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY.$([ -n "$VLAN" ] || echo " If the bridge needs a VLAN, add --vlan N.")"
+    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. If nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY.$([ -n "$VLAN" ] || echo " If the bridge needs a VLAN, add --vlan N.") $RENTED"
   elif pct exec "$1" -- timeout 5 bash -c ': < /dev/tcp/1.1.1.1/443' 2>/dev/null; then
     echo "The container reaches the internet, but its DNS server (${ns:-none}) does not answer it. Re-run with another one, for example: --dns 1.1.1.1"
   else
-    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE${VLAN:+, VLAN $VLAN}), then re-run."
+    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE${VLAN:+, VLAN $VLAN}), then re-run. $RENTED"
   fi
 }
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
@@ -1774,6 +1778,8 @@ main() {
     _brs="$(for b in "${HPX_SYSFS:-/sys}"/class/net/*/bridge; do [ -e "$b" ] && basename "$(dirname "$b")"; done | grep -vE '^(fwbr|docker|br-)' | paste -sd' ' -)" || true
     die "There is no network bridge '$BRIDGE' on this node. ${_brs:+It has: $_brs. }Pass the one your guests use: --bridge NAME"
   fi
+  _own="$(ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | awk '{sub("/.*", "", $4); print $4; exit}')" || true
+  ! is_public_ip "$_own" || warn "$BRIDGE has a public address ($_own). $RENTED"
   # A node that is itself on a VLAN of the bridge (its default route leaves by vmbr0.10): without the same tag the
   # container would sit on another network, usually one with no addresses to give.
   if [ -z "$VLAN" ]; then
@@ -2562,6 +2568,7 @@ PVEYML
   note "Then: open Plug-ins and press Scan, and HyperProx will find the services"
   note "already running on your network and offer to configure them."
   echo
+  tunnel_link
 }
 
 # ---------------------------------------------------------------------------
@@ -2595,6 +2602,15 @@ summary_box() {
   ui_table_row "Extras" "GoDaddy ${A_DNS} · local AI ${A_AI}$([ "${#IGPU_ANY[@]}" -gt 0 ] && echo " · built-in graphics ${A_IGPU}")"
   ui_table_bottom
 }
+tunnel_link() {   # the setup link for a browser that is not on the node, when only the node reaches the container
+  local me; inside_only || return 0
+  me="$(node_ip "$THIS_NODE")"
+  echo "  $BRIDGE is a network inside this node, so your browser cannot open that link by itself."
+  echo "  On your own computer run this, and leave it open:"
+  echo "    ssh -N -L 8443:${CT_IP}:443 root@${me:-<address of this node>}"
+  ui_link "  Then open (private):" "${SETUP_URL/"$CT_IP"/localhost:8443}"
+  echo
+}
 success_card() {
   local row _s _l _n _w bad=0
   for row in "${CHECKLIST[@]}"; do case "${row%%$'\t'*}" in done|already|ok|skipped) ;; *) bad=$(( bad + 1 ));; esac; done
@@ -2623,6 +2639,7 @@ success_card() {
   echo
   ui_link "Setup link (private):" "$SETUP_URL"
   echo
+  tunnel_link
 }
 
 # GPU monitoring already covers every Intel, NVIDIA and AMD GPU on NODE.

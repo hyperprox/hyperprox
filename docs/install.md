@@ -142,6 +142,41 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--keep-on-failure` | | After a failure, keep what was made so you can look inside |
 | `-y`, `--yes` | | Take every default and do not ask (or set `HYPERPROX_YES=1`) |
 
+### On a rented server
+
+A provider such as Hetzner or OVH lets only the server's own address onto its network. A container on `vmbr0` then gets no
+address there, and one you make up for it does not reach the internet. Give HyperProx a network of its own on the node:
+
+1. In the node's Shell, make a second bridge whose traffic leaves with the server's own address. This is Proxmox's own
+   way (its manual calls it masquerading). `vmbr0` is not touched. Run it once; if you have a `vmbr1` already, use another name.
+
+   ```bash
+   cat >> /etc/network/interfaces <<'EOF'
+
+   auto vmbr1
+   iface vmbr1 inet static
+       address 10.10.10.1/24
+       bridge-ports none
+       bridge-stp off
+       bridge-fd 0
+       post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
+       post-up   iptables -t nat -A POSTROUTING -s 10.10.10.0/24 -o vmbr0 -j MASQUERADE
+       post-down iptables -t nat -D POSTROUTING -s 10.10.10.0/24 -o vmbr0 -j MASQUERADE
+   EOF
+   ifreload -a
+   ```
+
+2. Install HyperProx on it:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --bridge vmbr1 --ip 10.10.10.2/24 --gateway 10.10.10.1
+   ```
+
+HyperProx is then not on the internet, and your browser cannot open its address by itself. At the end the installer shows a
+command for your own computer, such as `ssh -N -L 8443:10.10.10.2:443 root@<server>`. Leave it open and use the link
+under it, which starts with `https://localhost:8443`. To reach HyperProx every day without that, choose Tailscale when the
+installer asks about remote access.
+
 ## Option 2: install.sh on a machine you already have
 
 Use this for your own container, a VM or bare metal. Supported systems are Debian 11, 12 or 13 and
