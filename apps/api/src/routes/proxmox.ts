@@ -2,6 +2,7 @@
 //  HyperProx — Proxmox Routes (with GPU + NPM + cluster totals)
 // =============================================================================
 
+import { confirmPower } from '../lib/power-confirm'
 import { guestCreateProblem } from '../lib/guest-create-guard'
 import { strictParams } from '../lib/route-params'
 import type { FastifyPluginAsync, FastifyReply } from 'fastify'
@@ -94,6 +95,7 @@ export const proxmoxRoutes: FastifyPluginAsync = async (fastify) => {
     const { node, vmid, type, action } = req.params
     // Only the four power actions: anything else would be sent on to Proxmox as /status/<whatever>.
     if (!['start', 'stop', 'reboot', 'shutdown'].includes(action)) return r.status(404).send({ success: false, error: `no such action: ${action}` })
+    if (action !== 'start' && !(await confirmPower(req, r, { type, vmid: Number(vmid) }, action))) return r
     return wrap(r, () => getClient().vmAction(node, Number(vmid), type, action))
   })
 

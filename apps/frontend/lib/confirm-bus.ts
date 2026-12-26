@@ -9,7 +9,8 @@
 //  the token. Pages see only the final answer; Cancel comes back as `confirm_cancelled`.
 //
 //  A page whose own dialog already said what will happen and was confirmed (a preview with an Apply button, a typed
-//  name) marks the request with IN_PAGE: the token is then exchanged without a second dialog.
+//  name) marks the request with IN_PAGE: the token is then exchanged without a second dialog, unless the API says
+//  `alwaysShow`: it knows something the page did not say (this guest is the one HyperProx runs in).
 // =============================================================================
 
 export const CONFIRM_HEADER = 'X-HyperProx-Confirm'
@@ -41,13 +42,13 @@ export function askConfirm(req: ConfirmRequest): Promise<boolean> {
 }
 
 /** The confirmation an API answer asks for, or null when it is anything else. */
-export function confirmAsked(status: number, body: unknown): { token: string; summary: string } | null {
+export function confirmAsked(status: number, body: unknown): { token: string; summary: string; alwaysShow?: true } | null {
   if (status !== 403 || !body || typeof body !== 'object') return null
   const b = body as any
   if (b.code !== 'confirm_required' || !b.confirm || typeof b.confirm.token !== 'string' || !b.confirm.token) return null
   const summary = typeof b.confirm.summary === 'string' && b.confirm.summary.trim() ? b.confirm.summary.trim()
     : typeof b.error === 'string' ? b.error : 'Do this now?'
-  return { token: b.confirm.token, summary: summary.slice(0, 400) }
+  return { token: b.confirm.token, summary: summary.slice(0, 400), ...(b.confirm.alwaysShow === true ? { alwaysShow: true as const } : {}) }
 }
 
 /** The answer a page gets when the person pressed Cancel: nothing was sent, nothing was done. */

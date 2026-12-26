@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFocusTrap } from '@/lib/focus-trap'
 import { useRouter } from 'next/navigation'
+import { CANCELLED_CODE } from '@/lib/confirm-bus'
 import { apiJson } from '@/lib/api'
 import { isUpid, taskWords, upidNode, waitForTask, type TaskStatus } from '@/lib/pve-task'
 import { formatBytes, formatUptime } from '@/lib/utils'
@@ -153,7 +154,7 @@ function OverviewTab({ row, view, nodes, canOperate, canAdmin, onRefresh, onClos
     setBusy(true); setMsg(null)
     const r = await apiJson<{ data?: unknown }>(path, method, body)
     if (r.status === 403 && r.code === 'reconfirm_required') { setBusy(false); setReconfirm(() => () => void call(label, path, method, body, after)); return }
-    if (!r.ok) { setBusy(false); setMsg({ kind: 'error', text: r.error ?? `${label} failed` }); return }
+    if (!r.ok) { setBusy(false); setMsg({ kind: r.code === CANCELLED_CODE ? 'info' : 'error', text: r.error ?? `${label} failed` }); return }
     // An action answers with its Proxmox task: "done" only once that task has stopped, then the list is read
     // again (a migration used to say done at 3 s of 10, with the old node still shown).
     const upid = r.body?.data

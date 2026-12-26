@@ -18,6 +18,7 @@
 //  A delete also needs the guest's name typed. The audit entry names who, what and which cluster; never a value.
 // =============================================================================
 
+import { SELF_OFF, SELF_RESTART } from '../power-confirm'
 import type { ProxmoxClient } from '../proxmox-client'
 import type { Role } from '../roles'
 import { requiredRole, needsConfirm, hasRole } from '../roles'
@@ -204,6 +205,8 @@ export interface PrepareDeps {
   unlocked(): boolean
   prepared: PreparedStore<ActionPlan>
   backupStorages(node: string): Promise<Array<{ storage: string }>>
+  /** Is this the guest HyperProx itself runs in? Asked inside the cluster's context. */
+  isOwnGuest?(vmid: number): Promise<boolean>
   monitoringPreview(clusterId: string, owner: string, kind: 'install' | 'remove'): Promise<{ planId: string; steps: string[] }>
   copyPreview(owner: string, input: { src: { cluster: string; node: string; path: string }; dst: { cluster: string; node: string; path: string }; speedKBps: number; plexScan: boolean }): Promise<{ previewId: string; words: string }>
   /** Online nodes of the cluster the caller runs in. */
@@ -353,7 +356,10 @@ export async function prepareAction(prompt: string, a: ParsedAction, who: Who, d
     backup: `A backup to ${extra.storage} starts now; it can take a while, and its task is followed.`,
     delete: 'The guest and its disks are deleted for good. Type its name to confirm; the answer checks it is gone.',
   }
-  return { kind: 'card', card: card(plan, planId, title, `${title}. ${what[verb]}`, [`${label} on ${where(c)}.`, what[verb]]) }
+  // The card is the confirmation, so it says what the page's own would: this one takes HyperProx offline.
+  const off = verb === 'stop' || verb === 'shutdown' || verb === 'reboot'
+  const own = off && await d.inCluster(c.id, async () => d.isOwnGuest?.(guest.vmid) ?? false) ? (verb === 'reboot' ? SELF_RESTART : SELF_OFF) : null
+  return { kind: 'card', card: card(plan, planId, title, `${title}. ${what[verb]}${own ? ` ${own}` : ''}`, [`${label} on ${where(c)}.`, what[verb], ...(own ? [own] : [])]) }
 }
 
 async function prepareCopy(prompt: string, a: ParsedAction, who: Who, d: PrepareDeps): Promise<PrepareResult> {

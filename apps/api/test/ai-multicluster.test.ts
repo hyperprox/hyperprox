@@ -193,6 +193,7 @@ let copyInput: any = null
 let conns: Record<string, string> = {}
 let stores = [{ storage: "local" }]
 let powerThrows = false
+let ownVmid: number | null = null
 let plans: PreparedStore<ActionPlan>
 let monitoringApplied: string | null = null
 
@@ -224,6 +225,7 @@ async function app(remotes: ClusterRef[] = [REMOTE]) {
       backupStorages: async () => stores,
       monitoringPreview: async (id) => ({ planId: `mon-${id}`, steps: ["node1: install node_exporter"] }),
       copyPreview: async (_o, input) => { copyInput = input; return { previewId: "pv1", words: "3 file(s), 1 GB." } },
+      isOwnGuest: async (vmid: number) => ownVmid === vmid,
       nodes: async () => ["node1"], now: () => new Date(Date.UTC(2026, 0, 2, 3, 4)),
     }),
     applyDeps: () => ({
@@ -249,7 +251,7 @@ async function app(remotes: ClusterRef[] = [REMOTE]) {
 
 beforeEach(() => {
   unlocked = true; role = "admin"; sid = "s1"; world = makeWorld()
-  calls.length = 0; audits.length = 0; copyInput = null; monitoringApplied = null; conns = {}; stores = [{ storage: "local" }]; powerThrows = false
+  calls.length = 0; audits.length = 0; copyInput = null; monitoringApplied = null; conns = {}; stores = [{ storage: "local" }]; powerThrows = false; ownVmid = null
 })
 afterEach(() => setClusterStore(new MemoryClusterStore()))
 
@@ -359,6 +361,17 @@ test("act: a plan made on home is refused with a remote header, and the reverse;
   assert.equal(back.statusCode, 409)
   assert.equal(back.json().code, "wrong_cluster")
   assert.deepEqual(calls, [], "nothing ran on either cluster")
+})
+
+test("act: the card for the guest HyperProx runs in says that it goes offline; any other card, and a start, does not", async () => {
+  const a = await app()
+  ownVmid = 201
+  const stop = (await a.plan("stop plex on the remote")).json().action
+  assert.match(stop.words, /HyperProx itself runs in this guest: it goes offline, and it can only be started again from Proxmox/)
+  assert.ok(stop.steps.some((x: string) => /only be started again from Proxmox/.test(x)))
+  assert.match((await a.plan("restart plex on the remote")).json().action.words, /goes offline until the guest is back/)
+  ownVmid = 999
+  assert.doesNotMatch((await a.plan("stop plex on the remote")).json().action.words, /HyperProx itself/)
 })
 
 test("act: the browser cannot name the target, and a changed guest or connection refuses", async () => {

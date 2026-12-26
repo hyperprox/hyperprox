@@ -27,6 +27,8 @@ know or do before they install. Newest entry at the top.
   - Technical: `guest-shrink.ts` runs check, stop, backup (`mode=stop`), restore, start; it verifies the container is still stopped before the restore, waits while the vault is locked, and marks itself busy so a deploy waits. A restart before the restore only starts the container.
 - **A disk shrink is refused when Proxmox would lose something.** That is a container with extra disks, with hand-written LXC settings, or the one HyperProx itself runs in. The page says which.
   - Technical: with an explicit `rootfs`, Proxmox does not recreate `mpN` volumes; raw `lxc.*` lines are dropped for anyone but root@pam.
+- **Stopping, shutting down or restarting a guest now asks first.** One click used to do it at once. A plain message says what will happen; there is no password. For the guest HyperProx itself runs in, it says HyperProx goes offline and can only be started again from Proxmox. Starting a guest is still one click.
+  - Technical: `confirmPower` in the infra, proxmox and clusters power routes and `PUT /api/infra/ha/:sid`; API tokens are not asked. `confirm.alwaysShow` shows the shared dialog even after a page's own.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **An update run no longer stops because of a pause its own update caused.** Updating a server restarts Proxmox's high-availability service there, and its guests show as "starting" for a few seconds. The run now waits for that, up to 10 minutes, and shows what it waits for. A real problem still stops it.

@@ -68,8 +68,9 @@ export function ActionDialog({ g, act, clusterId, clusterName, kind, onClose, on
       : act.kind === 'snapshot' ? [`${base}/snapshot`, { name: snapName }]
       : act.kind === 'backup' ? [`${base}/backup`, { storage }]
       : [`${base}/delete`, { confirmName: typed, removePublished }]
-    // A delete was confirmed here by typing the guest's name; the other actions show the shared confirmation if asked.
-    const r = await apiJson<{ data: any }>(path, 'POST', body, act.kind === 'delete' ? IN_PAGE : undefined)
+    // This dialog said what a power action does, and a delete was confirmed by typing the guest's name; the other actions
+    // show the shared confirmation if asked.
+    const r = await apiJson<{ data: any }>(path, 'POST', body, act.kind === 'delete' || act.kind === 'power' ? IN_PAGE : undefined)
     setBusy(false)
     if (act.kind === 'backup' && r.ok) { setTask({ node: r.body!.data.node, upid: r.body!.data.upid }); setResult({ ok: true, text: 'The backup has started. HyperProx is following it and will say when Proxmox reports it finished.' }); return }
     setResult({ ok: r.ok, text: r.ok ? r.body!.data.words : r.error ?? 'It did not work' })

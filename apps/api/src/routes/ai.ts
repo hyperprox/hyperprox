@@ -8,6 +8,7 @@
 //  the server's copy, derived and validated again against fresh facts first.
 // =============================================================================
 
+import { isOwnGuest } from '../lib/power-confirm'
 import { plainReason } from '../lib/failure'
 import { sendFailure } from '../lib/failure'
 import { detail as metricsDetail } from '../lib/site-metrics/view'
@@ -289,6 +290,7 @@ function defaultDeps(): AiRouteDeps {
       connection: connectionKey,
       unlocked: isUnlocked,
       backupStorages: node => backupStorages(pveFromEnv(), node),
+      isOwnGuest,
       // Every collector the scan finds available, as the Edit server step offers them by default.
       monitoringPreview: async (id, owner, kind) => {
         const p = await previewMonitoring(id, owner, kind, { 'server-metrics': true, 'amd-gpu': true, 'intel-gpu': true })

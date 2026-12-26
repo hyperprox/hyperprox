@@ -108,7 +108,7 @@ export function installAuthInterceptor(): void {
     if (res.status === 403 && path && path.startsWith('/api/') && !path.startsWith('/api/auth/') && !(input instanceof Request)) {
       const asked = confirmAsked(res.status, await res.clone().json().catch(() => null))
       if (asked) {
-        if (!inPage && !(await askConfirm({ summary: asked.summary }))) return cancelledResponse()
+        if ((!inPage || asked.alwaysShow) && !(await askConfirm({ summary: asked.summary }))) return cancelledResponse()
         const headers = new Headers(init?.headers)
         headers.set(CONFIRM_HEADER, asked.token)
         res = await original(input, { ...(init ?? {}), headers })

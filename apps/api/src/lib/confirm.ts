@@ -107,13 +107,17 @@ function routeOf(req: FastifyRequest): string {
 
 export const TOKEN_CANNOT_CONFIRM = 'An API token cannot confirm this action. Sign in and do it on its page.'
 
+/** What the page shows. `alwaysShow`: even when the page already confirmed it in a dialog of its own. */
+export interface ConfirmWords { summary?: string; alwaysShow?: boolean }
+
 /**
  * Require an in-page confirmation for this request. True when it carries a valid one (taken and audited here, or
  * already by the gate); otherwise the reply is sent (403 confirm_required with a fresh token, 403 token_forbidden for
  * an API token, 503 when the audit log cannot be written) and the caller must stop.
- * `summary` is the plain-English sentence of what will happen; without one it is worked out from the route.
+ * `summary` is the plain-English sentence of what will happen (or how to work it out, only asked when it is shown);
+ * without one it is worked out from the route. `alwaysShow`: the page shows it even after a dialog of its own.
  */
-export async function requireConfirm(req: FastifyRequest, reply: FastifyReply, summary?: string): Promise<boolean> {
+export async function requireConfirm(req: FastifyRequest, reply: FastifyReply, summary?: string | (() => Promise<ConfirmWords>)): Promise<boolean> {
   if (req.confirmedInPage) return true
   const s = req.session
   if (req.apiToken || !s || s.sid.startsWith('token:')) {
@@ -137,8 +141,9 @@ export async function requireConfirm(req: FastifyRequest, reply: FastifyReply, s
     if (ctx) ctx.confirmedInPage = true
     return true
   }
-  const text = summary ?? describeAction(req.method, routeOf(req), req.url, (req.params ?? {}) as Record<string, unknown>, req.body)
+  const { summary: text, alwaysShow } = typeof summary === 'function' ? await summary() : { summary, alwaysShow: false }
+  const words = text ?? describeAction(req.method, routeOf(req), req.url, (req.params ?? {}) as Record<string, unknown>, req.body)
   const { token, expiresAt } = mintConfirm(s.sid, binding)
-  reply.status(403).send({ ok: false, code: 'confirm_required', error: text, confirm: { token, summary: text, expiresAt } })
+  reply.status(403).send({ ok: false, code: 'confirm_required', error: words, confirm: { token, summary: words, expiresAt, ...(alwaysShow ? { alwaysShow } : {}) } })
   return false
 }

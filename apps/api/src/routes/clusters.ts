@@ -21,6 +21,7 @@ import {
   listClusters, clusterRow, createRemote, updateCluster, removeCluster, confirmFingerprint, replaceRemoteToken,
   hasRemoteToken, remoteTokenId, saveRemoteNodeLogin, removeRemoteNodeLogin, remoteNodeLogins, ClusterRefusal, validClusterId, validateToken,
 } from '../lib/clusters/registry'
+import { confirmPower } from '../lib/power-confirm'
 import { runInCluster } from '../lib/clusters/context'
 import { probeCertificate, normaliseFingerprint, PinnedAgent, isServerAddress, CertificateChangedError, allowedApiPort, GENERIC_CONNECT_ERROR } from '../lib/clusters/tls-pin'
 import { ProxmoxClient } from '../lib/proxmox-client'
@@ -667,7 +668,14 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
       } catch (e) { return fail(reply, e) }
     }
 
-  fastify.post<G & { Body: { action?: PowerAction } }>('/:id/guests/:node/:type/:vmid/power', guestRoute((g, b) => power({ pve: pveFromEnv() }, g, b.action), 'power'))
+  // Stop, shut down and restart are confirmed (lib/power-confirm.ts) before the action's own route code runs.
+  const confirmGuestPower = async (req: any, reply: FastifyReply) => {
+    const row = clusterRow(req.params.id), verb = req.body?.action
+    if (!row || (verb !== 'stop' && verb !== 'shutdown' && verb !== 'reboot')) return   // answered by the route itself
+    const { type, vmid } = req.params
+    if (!(await runInCluster(row.id, () => confirmPower(req, reply, { type, vmid: Number(vmid) }, verb)))) return reply
+  }
+  fastify.post<G & { Body: { action?: PowerAction } }>('/:id/guests/:node/:type/:vmid/power', { preHandler: confirmGuestPower }, guestRoute((g, b) => power({ pve: pveFromEnv() }, g, b.action), 'power'))
   fastify.post<G & { Body: { name?: string; description?: string } }>('/:id/guests/:node/:type/:vmid/snapshot', guestRoute((g, b) => snapshot({ pve: pveFromEnv() }, g, String(b.name ?? ''), String(b.description ?? '')), 'snapshot'))
   fastify.post<G & { Body: { storage?: string } }>('/:id/guests/:node/:type/:vmid/backup', guestRoute((g, b) => backupNow({ pve: pveFromEnv() }, g, String(b.storage ?? '')), 'backup'))
   // After the delete, what HyperProx held for the guest is cleaned up too (home cluster only); what its install published

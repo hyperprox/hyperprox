@@ -7,6 +7,7 @@ import { FastifyPluginAsync } from 'fastify'
 import { livePve }            from '../lib/pve-env'
 import { maskConfig }         from '../lib/guest-config/secrets'
 import { answerData } from '../lib/http/answer'
+import { confirmPower } from '../lib/power-confirm'
 import { hasIgnoreTag } from '../lib/guest-guard'
 
 
@@ -36,6 +37,7 @@ export const infrastructureRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post<ActionParams>('/vms/:node/:vmid/:type/:action', async (req, r) => {
     const { node, vmid, type, action } = req.params
     if (!POWER_ACTIONS.includes(action)) return r.status(404).send({ success: false, error: `no such action: ${action}` })
+    if (action !== 'start' && !(await confirmPower(req, r, { type, vmid: Number(vmid) }, action))) return r
     return answerData(r, () => pve.vmAction(node, Number(vmid), type, action))
   })
 
@@ -80,9 +82,12 @@ export const infrastructureRoutes: FastifyPluginAsync = async (fastify) => {
     return answerData(r, () => pve.migrateVM(node, Number(vmid), type, req.body.target, req.body.online ?? true))
   })
 
-  // HA management
+  // HA management. Every state but started stops the guest or may stop it, so it is confirmed like a power action.
   fastify.put<{ Params: { sid: string }; Body: { state: 'started' | 'stopped' | 'disabled' } }>('/ha/:sid', async (req, r) => {
-    return answerData(r, () => pve.setHAState(req.params.sid, req.body.state))
+    const { sid } = req.params, state = req.body?.state
+    const verb = state === 'stopped' ? 'ha-stopped' : state === 'disabled' ? 'ha-disabled' : 'ha-other'
+    if (state !== 'started' && !(await confirmPower(req, r, { type: sid.startsWith('vm') ? 'qemu' : 'lxc', vmid: Number(sid.split(':').pop()) }, verb))) return r
+    return answerData(r, () => pve.setHAState(sid, state))
   })
 
   // Cluster tasks

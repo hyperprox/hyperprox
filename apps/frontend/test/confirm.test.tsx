@@ -82,6 +82,13 @@ test('the fetch wrapper asks once, then sends the identical request with the tok
     assert.deepEqual(shown, [])
     assert.equal(calls[0].headers[IN_PAGE_HEADER.toLowerCase()], undefined)
     assert.equal(calls[1].headers['x-hyperprox-confirm'], 'tok-1')
+
+    // Unless the API knows something the page did not say (this guest is the one HyperProx runs in): then it is shown.
+    calls.length = 0; shown = []
+    answers.push(json({ ...asked, confirm: { ...asked.confirm, alwaysShow: true } }, 403), json({ ok: true }, 200))
+    await g.window.fetch('/api/clusters/home/guests/n1/lxc/150/power', { method: 'POST', headers: IN_PAGE })
+    assert.deepEqual(shown, ['Reboot n2? Its HA guests move first.'])
+    assert.equal(calls.length, 2)
     off()
 
     // Cancel: nothing more is sent.
