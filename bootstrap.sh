@@ -627,7 +627,7 @@ check_ctid() {
 check_net() {
   [ "$1" = dhcp ] && return 0
   [[ "${1%%/*}" =~ $IPV4_RE ]] && [[ "$1" =~ /([1-9]|[12][0-9]|3[0-2])$ ]] \
-    || { echo "$1 is not dhcp or an address with its prefix, e.g. 192.0.2.50/24."; return 1; }
+    || { echo "$1 is not an address the container can have. Type dhcp, or four numbers from 0 to 255 and the network size, e.g. 192.0.2.50/24."; return 1; }
   [ "$1" = "${CONV_IP:-}" ] && return 0      # checked already, when it was offered
   addr_in_configs "${1%%/*}" && { echo "Another guest's config already uses ${1%%/*}. Choose another."; return 1; }
   addr_answers "${1%%/*}" && { echo "Something already answers on ${1%%/*}. Choose another."; return 1; }
@@ -737,7 +737,7 @@ ask_vpn() {
   [ -n "$VPN" ] || [ -z "$TS_KEY" ] || VPN=tailscale
   # Checked before it is offered: the menu says why WireGuard cannot be had here, and how to fix it.
   if wg_module_loaded; then wg_row="WireGuard   own small VPN container, forward UDP ${WG_PORT}"
-  else wg_row="WireGuard   not available here: no wireguard module (see below)"; fi
+  else wg_row="WireGuard   not available here: no wireguard module (see above)"; fi
   if [ -z "$VPN" ]; then
     if [ "$ASK_PLACEMENT" -eq 1 ]; then
       if ! wg_module_loaded; then

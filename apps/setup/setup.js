@@ -526,6 +526,21 @@ function annotateQuestions(questions, nodes, hw = onboard.hw) {
   })
 }
 
+/**
+ * What finishing works from. A question whose work is already done is not asked, so the page sends "false" for
+ * it: that is "nothing to do", never "do not watch my nodes". What bootstrap.sh was told on the node wins, yes
+ * and no alike; without it, work already in place on every node counts as a yes.
+ */
+function settledNodeAnswers(answers, boot, nodes, hw = onboard.hw) {
+  const out = { ...answers }
+  const satisfied = new Set(annotateQuestions(hw.applicableQuestions(nodes || [], {}), nodes || [], hw).filter(q => q.satisfied).map(q => q.id))
+  for (const k of ['node-health', 'power', 'gpu']) {
+    if (typeof (boot || {})[k] === 'boolean') out[k] = boot[k]
+    else if (satisfied.has(k)) out[k] = true
+  }
+  return out
+}
+
 /** "answers a query (2 of 3 targets up)": the targets whose `up` is 1, not every series the query returned. */
 function upTargetsWords(result) {
   const rows = Array.isArray(result) ? result : []
@@ -1330,6 +1345,7 @@ async function finishSetup(answers, svc = { applied: [] }) {
 
   const ctx = await clusterCtx().catch(() => null)
   const nodes = onboard.job.nodes.length ? onboard.job.nodes : ctx ? await onboard.detectFromProxmox(ctx.pve, ctx.nodes, ctx.addrs) : []
+  answers = settledNodeAnswers(answers, (onboard.bootstrapAnswers(HPX_DIR) || {}).answers, nodes)
   try {
     onboard.writeTargets(path.join(HPX_DIR, 'config/prometheus/targets'), nodes, ctx ? ctx.addrs : {}, { nodeHealth: answers['node-health'] !== false })
     try { require('../../packages/hardware/dashboard').writeClusterDashboard(HPX_DIR, require('../../packages/hardware/dashboard').vendorsOf(nodes)) } catch {}
@@ -1730,8 +1746,6 @@ const server = http.createServer(async (req, res) => {
       if (finish && finish.status === 'running') return sendJson(res, 200, { ok: true })
       const boot = (onboard.bootstrapAnswers(HPX_DIR) || {}).answers || {}
       const answers = { ...boot, ...sanitizeAnswers(body.answers) }
-      // What bootstrap.sh was told not to do on the nodes stays not done: the wizard's own defaults must not turn it back on.
-      for (const k of ['node-health', 'power', 'gpu']) if (boot[k] === false) answers[k] = false
       const services = sanitizeServices(body.services)
       const serviceHosts = sanitizeServiceHosts(body.serviceHosts)
       const svc = applyServices(services, serviceHosts)
@@ -1755,7 +1769,7 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-module.exports = { upTargetsWords, sanitizeServiceHosts, verifyPrometheus, expectedJobs, watchedElsewhere, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
+module.exports = { settledNodeAnswers, upTargetsWords, sanitizeServiceHosts, verifyPrometheus, expectedJobs, watchedElsewhere, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
 
 if (require.main === module) {
   setupSecret()

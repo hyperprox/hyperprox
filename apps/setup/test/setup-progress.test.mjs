@@ -235,6 +235,15 @@ test('questions: yes only where the exporter is missing; a fully done question i
   assert.equal(done.satisfied, true); assert.equal(done.default, false)
 })
 
+test('finishing: health already running is a yes, so its nodes go on the metrics list at once', () => {
+  const running = [mk('node-a', { nodeExporter: 'running' })]
+  const page = { 'node-health': false, power: false }   // what the page sends for a question it did not ask
+  assert.equal(setup.settledNodeAnswers(page, { 'node-health': true }, running)['node-health'], true, 'the installer was told yes')
+  assert.equal(setup.settledNodeAnswers(page, null, running)['node-health'], true, 'nobody asked, it runs already')
+  assert.equal(setup.settledNodeAnswers(page, { 'node-health': false }, running)['node-health'], false, 'the installer was told no')
+  assert.equal(setup.settledNodeAnswers(page, null, [mk('node-a')])['node-health'], false, 'asked, and answered no')
+})
+
 test('questions: a node whose state could not be read is unknown, never "already in place"', () => {
   const igpu = { kind: 'integrated', vendor: 'intel', name: 'UHD 630' }
   const nodes = [mk('node-a', { gpus: [igpu], igpuAccess: null }), mk('node-b', { gpus: [igpu], igpuAccess: 'open' })]

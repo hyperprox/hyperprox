@@ -127,17 +127,23 @@ export async function syncTargets(deps?: TargetSyncDeps): Promise<SyncResult> {
 }
 
 /**
- * Keep the lists current without anyone asking: sync on unlock, then whenever the node list changes.
+ * Keep the lists current without anyone asking: sync on unlock, then whenever the node list changes. A read that
+ * fails is tried again soon (15 s, then twice as long each time, never longer than the usual wait): at the very
+ * first sign-in the Proxmox login is still on its way into the vault, and Monitoring would stay empty meanwhile.
  * Nothing runs while locked (there is no Proxmox token to read with).
  */
-export function watchTargets(opts: { everyMs?: number; log?: (m: string, level?: 'warn' | 'error') => void; deps?: () => Promise<TargetSyncDeps> } = {}): () => void {
+export function watchTargets(opts: { everyMs?: number; retryMs?: number; log?: (m: string, level?: 'warn' | 'error') => void; deps?: () => Promise<TargetSyncDeps> } = {}): () => void {
   const log = opts.log ?? (() => {})
   let seen = ''
   let busy = false
   let stopped = false
+  const everyMs = opts.everyMs ?? 5 * 60_000
+  let wait = opts.retryMs ?? 15_000
+  let again: ReturnType<typeof setTimeout> | null = null
   const tick = async () => {
     if (stopped || busy || !isUnlocked()) return
     busy = true
+    if (again) { clearTimeout(again); again = null }
     try {
       const d = await (opts.deps ?? productionTargetDeps)()
       const names = (await d.nodes()).join(',')
@@ -147,12 +153,18 @@ export function watchTargets(opts: { everyMs?: number; log?: (m: string, level?:
         const n = Object.values(r.added).reduce((a, x) => a + x.length, 0)
         if (n) log(`[targets] metrics list updated for ${r.nodes.length} node(s): ${n} target(s) added`)
       }
+      wait = opts.retryMs ?? 15_000
     } catch (e: any) {
       log(`[targets] could not sync: ${e?.message ?? e}`, 'warn')
+      if (!stopped && wait < everyMs) {
+        again = setTimeout(() => { again = null; void tick() }, wait)
+        again.unref?.()
+        wait *= 2
+      }
     } finally { busy = false }
   }
-  const timer = setInterval(() => { void tick() }, opts.everyMs ?? 5 * 60_000)
+  const timer = setInterval(() => { void tick() }, everyMs)
   timer.unref?.()
   onUnlock(() => { void tick() })   // also runs for a state the keyholder restored before this
-  return () => { stopped = true; clearInterval(timer) }
+  return () => { stopped = true; clearInterval(timer); if (again) clearTimeout(again) }
 }
