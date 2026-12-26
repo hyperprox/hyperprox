@@ -12,7 +12,7 @@ import { wizardStore } from '../../catalogue-store'
 import { isUnlocked } from '../../vault/state'
 import { pbsService } from '../index'
 import { BackupsService } from './service'
-import { backupJobStore, failOrphans, resumeOver, prismaJobStore, useJobStore } from './jobstore'
+import { backupJobStore, resumeOver, tidyJobs, prismaJobStore, useJobStore } from './jobstore'
 import { cleanSchedule, due, EMPTY_SCHEDULE, nextToTest, testedMap, type TestSchedule } from './schedule'
 import type { Pve } from './context'
 import type { Env } from './restore'
@@ -101,10 +101,12 @@ export async function scheduleTick(now = new Date()): Promise<number> {
 
 export function startBackupSchedule(prisma: unknown, log?: (m: string) => void): () => void {
   backupsService(prisma)
-  void failOrphans(backupJobStore()).then(n => { if (n) log?.(`[pbs] ${n} interrupted job(s) marked failed`) }).catch(() => undefined)
   // A restore over a guest that a restart cut off goes on as soon as Proxmox can be asked: its token is in the vault.
   const resume = async () => { if (isUnlocked()) await resumeOver(backupJobStore(), (rec, c) => resumeOverJob(overEnv(rec.over!.cluster), c, rec)) }
-  const r = setInterval(() => { void resume().catch(e => log?.(`[pbs] a restore could not go on: ${e?.message ?? e}`)) }, 20_000)
+  let said = ''
+  const tidy = () => tidyJobs(backupJobStore(), resume, log).then(() => { said = '' }, e => { const m = `[pbs] jobs a restart left could not be looked at: ${e?.message ?? e}`; if (m !== said) log?.(said = m) })
+  void tidy()
+  const r = setInterval(() => { void tidy() }, 20_000)
   r.unref?.()
   const t = setInterval(() => { void scheduleTick().catch(e => log?.(`[pbs] schedule: ${e?.message ?? e}`)) }, 15 * 60_000)
   t.unref?.()

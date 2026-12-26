@@ -105,8 +105,10 @@ export abstract class RunnerBase {
    * a backup server on it runs elsewhere. Otherwise: anything done to guest `vmid`, or a backup on `node`.
    */
   protected async taskBusy(node: string | null, vmid: number | null): Promise<string | null> {
+    let own: RunningTask[]
+    try { own = await this.restores() } catch (e: any) { return `HyperProx could not read its own list of restores (${e?.message ?? e})` }
     try {
-      const mine = [...await this.exec.runningTasks(), ...await this.restores()].filter(t => node === null || (vmid !== null && t.vmid === vmid) || (t.type === 'vzdump' && t.node === node))
+      const mine = [...await this.exec.runningTasks(), ...own].filter(t => node === null || (vmid !== null && t.vmid === vmid) || (t.type === 'vzdump' && t.node === node))
       // The oldest: the one that is most likely to hang.
       const t = mine.sort((a, b) => a.since - b.since)[0]
       return t ? taskInWords(t, this.exec.now()) : null

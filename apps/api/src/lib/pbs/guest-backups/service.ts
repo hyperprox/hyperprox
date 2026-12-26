@@ -14,10 +14,10 @@ import type { PbsReading } from '../parse'
 import { coverageOf, deadIds, jobEnabled, listsByNumber, orphanGroups, type CoverGuest, type Orphan } from './plan'
 import { BackupRefusal, permissionRefusal, loadCluster, kindOf, type Loaded, type Pve, type PbsIdentity } from './context'
 import { addGuest, createJob, fixDeadIds, previewAdd, previewCreate, removeGuest } from './jobs'
-import { startJob, stopLooking, type JobGuest, type JobRec, type JobStore } from './jobstore'
+import { overPaused, startJob, stopLooking, type JobGuest, type JobRec, type JobStore } from './jobstore'
 import { restoreNew, listFiles, type Env, type NewParams, type Source, volidOf } from './restore'
 import { validateOver, type OverParams } from './over-checks'
-import { OVER_STEPS, overPaused, restoreOver } from './over'
+import { OVER_STEPS, restoreOver } from './over'
 import { runRestoreTest } from './test'
 
 export interface Actor { sid: string; email: string; role: Role; token: string | null }

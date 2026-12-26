@@ -16,6 +16,7 @@ const PHRASES: [RegExp, string][] = [
   [/privateKey|authentication|key format/i, 'the scheduled login was not accepted'],
   [/refused \(another reboot|reboot lock/i, 'another restart was under way'],
   [/maint-gate|its gate/i, "the node's safety gate refused the command"],
+  [/its own list of restores/i, 'HyperProx could not read its own list of restores'],
   [/its task list could not be read/i, "Proxmox's task list could not be read"],
   [/backup/i, 'a backup was running'],
   [/paused and waits|waits for you|waiting for you|waiting for somebody|needs you/i, 'an earlier run waits for you to press Resume or Cancel'],

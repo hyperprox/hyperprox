@@ -19,10 +19,6 @@ import { checkSource, iso, nameOf, nowOf, silence, sleepOf, statusOf, TaskFailed
 
 export const OVER_STEPS = ['Check the backup and the guest', 'Keep the current state', 'Restore']
 
-/** Not proved on real servers yet, so it is switched off unless this is set. */
-export const overPaused = (): BackupRefusal | null => (process.env.HYPERPROX_RESTORE_OVER === '1' ? null
-  : new BackupRefusal('paused', 'Restoring over an existing guest is paused until it has been proved on real servers. Restoring a backup as a new guest works.', 409))
-
 /** The restore Proxmox was, or was about to be, asked for: all a restart needs. */
 export interface OverState {
   cluster: string; node: string; type: 'lxc' | 'qemu'; vmid: number; name: string
@@ -116,26 +112,41 @@ async function restoresOf(env: Env, node: string, vmid: number): Promise<Row[]> 
 const MINUTE = 60_000
 /** How long a restore without a name is looked for. Proxmox can take the request long before it starts the task, for example while a storage hangs. */
 const LOOK_MS = 60 * MINUTE
-/** Without an answer nothing is sure, so nothing is promised and no command is given: a restore may still begin. */
+/** Without an answer nothing is sure, so nothing is promised: a restore may still begin. */
 const unsure = (s: OverState) => `Do not start or change ${s.name}: a restore may still be running or begin, and it deletes the disks. Look at ${s.vmid} and at the tasks of ${s.node} in Proxmox.`
-/** The way out, for a person: once the guest runs, Proxmox itself refuses a restore over it. */
-const wayOut = (s: OverState) => `Look in Proxmox at the tasks of ${s.node} and at ${s.vmid}. While a restore runs, leave the guest alone. When no restore runs and ${s.vmid} has no lock, check that all its disks are there, then start it: Proxmox does not restore over a guest that runs. If it has a lock but no task runs, the restore was cut off, and disks may be gone.`
+/** The way out, for a person, when nobody knows how it ended. Once the guest runs, Proxmox itself refuses a restore over it. */
+const wayOut = (s: OverState) => `Look in Proxmox at the tasks of ${s.node} and at ${s.vmid}. While a restore runs, leave the guest alone. When no restore runs and ${s.vmid} has no lock, check that all its disks are there (${s.disks.join(', ')}), then start it: Proxmox does not restore over a guest that runs. If no restore runs, but it has a lock or a disk is gone, the restore was cut off: put the state from before back, on ${s.node} as root: ${backCmd(s, true)}. If no restore runs and ${s.vmid} is not there at all: ${backCmd(s, false)}`
 
 /** Our restore, when Proxmox may have it but HyperProx never heard its name: new, asked for by HyperProx, and of this very backup. Never someone else's. */
 async function findRestore(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
   c.rec.looking = true
   await c.flush()
-  try { return await look(env, c, s) } catch (e) { if (c.stopped) return null; throw e } finally { delete c.rec.looking }
+  // Stop looking does not wait for a server that is silent, nor for the pause between two looks: one last look, of a few seconds.
+  const last = c.whenStopped.then(() => Promise.race([seen(env, s, read => read()).catch(() => null), sleepOf(env)(LAST_LOOK_MS).then(() => null)]))
+  const all = look(env, c, s).then(u => u ?? (c.stopped ? last : null), e => { if (c.stopped) return last; throw e })
+  try {
+    const upid = await Promise.race([all, last])
+    if (upid) c.stopped = false   // found just then: it is watched to its end, like any other
+    return upid
+  } finally { delete c.rec.looking }
+}
+const LAST_LOOK_MS = 5000
+/** One look at the restores of this guest. */
+async function seen(env: Env, s: OverState, ask: <T>(read: () => Promise<T>) => Promise<T>): Promise<string | null> {
+  const archive = s.source.volid.replace(/^[^:]*:(?:backup\/)?/, '')
+  for (const t of await ask(() => restoresOf(env, s.node, s.vmid))) {
+    const upid = String(t.upid)
+    if (s.seen.includes(upid) || userOf(upid) !== s.user) continue
+    const log = await ask(() => env.pve.fetchStrict<Row[]>(`/nodes/${seg(s.node)}/tasks/${seg(upid)}/log?limit=50`))
+    if (Array.isArray(log) && log.some(x => String(x?.t).includes(archive))) return upid
+  }
+  return null
 }
 async function look(env: Env, c: JobCtx, s: OverState): Promise<string | null> {
-  const archive = s.source.volid.replace(/^[^:]*:(?:backup\/)?/, ''), start = nowOf(env)
+  const start = nowOf(env)
   for (let told = false; !c.stopped;) {
-    for (const t of await patient(env, c, s, () => restoresOf(env, s.node, s.vmid))) {
-      const upid = String(t.upid)
-      if (s.seen.includes(upid) || userOf(upid) !== s.user) continue
-      const log = await patient(env, c, s, () => env.pve.fetchStrict<Row[]>(`/nodes/${seg(s.node)}/tasks/${seg(upid)}/log?limit=50`))
-      if (Array.isArray(log) && log.some(x => String(x?.t).includes(archive))) return upid
-    }
+    const upid = await seen(env, s, read => patient(env, c, s, read))
+    if (upid) return upid
     const ms = nowOf(env) - start
     if (ms >= LOOK_MS) return null
     if (!told && ms >= MINUTE) {
@@ -181,10 +192,11 @@ function keptWords(s: OverState): string {
 }
 
 /** The way back, for a person who has looked: given only when it is known that no task works on the guest. */
-function wayBack(s: OverState, there: boolean): string {
+const wayBack = (s: OverState, there: boolean) => `Look at ${s.vmid} in Proxmox first. Only if its disks are gone, put the state from before back, on ${s.node} as root: ${backCmd(s, there)}`
+/** The command that puts the state from before back; `there`: Proxmox still has something under that number. */
+function backCmd(s: OverState, there: boolean): string {
   const tool = s.type === 'lxc' ? 'pct' : 'qm'
-  const cmd = `${there ? `${tool} unlock ${s.vmid}; ` : ''}${s.type === 'lxc' ? `pct restore ${s.vmid} ${s.safety}` : `qmrestore ${s.safety} ${s.vmid}`}${there ? ' --force 1' : ''}${s.storage ? ` --storage ${s.storage}` : ''}`
-  return `Look at ${s.vmid} in Proxmox first. Only if its disks are gone, put the state from before back, on ${s.node} as root: ${cmd}`
+  return `${there ? `${tool} unlock ${s.vmid}; ` : ''}${s.type === 'lxc' ? `pct restore ${s.vmid} ${s.safety}` : `qmrestore ${s.safety} ${s.vmid}`}${there ? ' --force 1' : ''}${s.storage ? ` --storage ${s.storage}` : ''}`
 }
 
 /** Proof that the guest is as it was (null), or what is wrong and what to do. */

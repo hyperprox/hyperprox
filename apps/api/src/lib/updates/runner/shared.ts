@@ -174,7 +174,7 @@ export const AFTER_ITEM_FAILURE = 'an earlier step of this item failed'
 export const notRun = (busy: string) => `not run: ${busy}`
 /** Words as the start of a sentence. */
 export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
-const TASK_BUSY = /^not run: .*( is running \(on |its task list could not be read)/
+const TASK_BUSY = /^not run: .*( is running \(on |its task list could not be read|HyperProx could not read its own list of restores)/
 /** A plug-in's long job was running in the guest (lib/updates/guards.ts words it): Resume tries the guest again. */
 export const PLUGIN_BUSY = /^not run: .*nothing in it is updated until that finishes$/
 export const retryable = (r: string | null | undefined) => !!r && (r === AFTER_GUEST_FAILURE || r === AFTER_ITEM_FAILURE || r.startsWith(DEPENDS_ON) || TASK_BUSY.test(r) || PLUGIN_BUSY.test(r))

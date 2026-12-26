@@ -187,10 +187,13 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
   - **When Proxmox does not answer the request for the restore**, HyperProx does not know whether it will begin. It says so
     after a minute and looks for that restore for an hour. Do not start or change the guest in that time. If nothing is
     seen, it tells you that it does not know. The way out: look in Proxmox at the node's tasks and at the guest. When no restore
-    runs and the guest has no lock, check that all its disks are there, then start it. Proxmox does not restore over a guest that
-    runs. **Stop looking** in the run ends this early (it can last a day when the server does not answer). It stops nothing in Proxmox: the restore may still begin.
+    runs and the guest has no lock, check that all its disks are there (the message names them), then start it. Proxmox does not
+    restore over a guest that runs. When no restore runs but the guest has a lock, misses a disk or is gone, put the state from
+    before back: the message has the backup and the command for both cases. **Stop looking** in the run ends this early (it can
+    last a day when the server does not answer): HyperProx looks one last time and stops within seconds. It stops nothing in
+    Proxmox: the restore may still begin.
   - **During the whole job, that hour too,** HyperProx does not start, change, move or update the guest, and restarts no node
-    of that cluster. It cannot stop you, HA or a script from doing so in Proxmox itself.
+    of that cluster, also not through a command that one of its features runs on a server. It cannot stop you, HA or a script from doing so in Proxmox itself.
   - **Not in a backup server's backup of a container:** files that a `.pxarexclude` file inside the container lists. HyperProx
     cannot see those files from outside. This goes for the new backup of the current state too.
 - **Browse files (beta):** lists a backup's files through Proxmox's file-restore. A download depends on Proxmox's

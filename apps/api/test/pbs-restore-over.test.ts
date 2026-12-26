@@ -3,8 +3,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadCluster, NEEDED_PRIVS } from '../src/lib/pbs/guest-backups/context'
-import { JobCtx, MemoryJobStore, failOrphans, resumeOver, startJob, type JobRec } from '../src/lib/pbs/guest-backups/jobstore'
-import { confKey, overPaused, restoreOver, resumeOverJob, OVER_STEPS, type OverState } from '../src/lib/pbs/guest-backups/over'
+import { JobCtx, MemoryJobStore, failOrphans, overPaused, resumeOver, startJob, tidyJobs, type JobRec } from '../src/lib/pbs/guest-backups/jobstore'
+import { confKey, restoreOver, resumeOverJob, OVER_STEPS, type OverState } from '../src/lib/pbs/guest-backups/over'
 import { parseBackupConf, sameGuest, validateOver, type OverParams } from '../src/lib/pbs/guest-backups/over-checks'
 import { lockGuest, withGuestLock } from '../src/lib/guest-lock'
 import type { Env } from '../src/lib/pbs/guest-backups/restore'
@@ -342,13 +342,13 @@ test('the answer of the restore is lost and it starts late, after 20 seconds or 
   }
 })
 
-test('the answer is lost and no restore is seen: unknown, for an hour, and never "as it was", "never started" or a command', async () => {
+test('the answer is lost and no restore is seen: unknown, for an hour, and never "as it was" or "never started"', async () => {
   for (const lock of [false, true]) for (const [f, p] of both()) {
     f.late = 400 * 60 * MIN; const from = f.ms
     if (lock) f.after = c => { if (/\/tasks\?/.test(c) && restores(f)) f.guests.get(p.vmid)!.conf.lock = 'create' }
     const r = await run(f, p)
-    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Look in Proxmox at the tasks of n1.*When no restore runs and (101|202) has no lock, check that all its disks are there, then start it: Proxmox does not restore over a guest that runs/)
-    assert.doesNotMatch(r.m, /as it was|never started|unlock|pct |qm |qmrestore/); assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(f.ms - from >= 60 * MIN)
+    assert.match(r.m, /got no answer.*does not know how the restore ended, or whether it began\. Look in Proxmox at the tasks of n1.*When no restore runs and (101|202) has no lock, check that all its disks are there \([^)]+\), then start it: Proxmox does not restore over a guest that runs/)
+    assert.doesNotMatch(r.m, /as it was|never started/); assert.ok(r.m.includes(f.backups[1].volid)); assert.ok(f.ms - from >= 60 * MIN)
     assert.doesNotMatch(alerts.join(), /failed|unlock/)
   }
 })
@@ -383,7 +383,7 @@ test('a node that never comes back: after a day it is given up, and no word that
   const f = ct()
   f.after = c => { if (/^POST \/nodes\/n1\/lxc /.test(c)) f.down.add('n1') }
   const r = await run(f, overCt)
-  assert.match(r.m, /does not know how the restore ended.*When no restore runs and 101 has no lock/); assert.doesNotMatch(r.m, /as it was|unlock|pct /); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
+  assert.match(r.m, /does not know how the restore ended.*When no restore runs and 101 has no lock/); assert.doesNotMatch(r.m, /as it was/); assert.ok(f.ms >= 24 * 60 * MIN && f.ms < 25 * 60 * MIN, String(f.ms / MIN))
 })
 
 // ── HyperProx killed at every step ───────────────────────────────────────────
@@ -412,7 +412,7 @@ test('HyperProx killed at every single request, then started again: the data is 
       f.settle()
       const asked = f.tasks.filter(t => /restore/.test(t.type)).length, data = f.dataOf(p.vmid)?.[disk]
       if (!job.over) { assert.equal(asked, 0, at); assert.match(words, /Nothing was restored and the guest was not changed/) }
-      else if (!asked) { assert.match(words, /does not know how the restore ended, or whether it began/, at); assert.doesNotMatch(words, /as it was|unlock/) }
+      else if (!asked) { assert.match(words, /does not know how the restore ended, or whether it began/, at); assert.doesNotMatch(words, /as it was/) }
       else if (ends === 'refused') assert.match(words, /is as it was before/, at)
       else if (ends === 'ok') { assert.equal(words, 'done', at); assert.equal(data, `${disk} old`, at) }
       else assert.match(words, /cut off half-way/, at)
@@ -436,6 +436,71 @@ test('after a restart only its own restore counts: not one from before, of anoth
   f = ct(); f.task('n1', 'vzrestore', 101, () => 'OK', { log: own(f) }); assert.ok((await resume(f)).ok)
   const release = lockGuest(101, 'a disk change', 'home')
   try { assert.ok((await resume(f)).ok, 'it only looks, so another change does not stop it') } finally { release() }
+})
+
+test('a job whose end could not be written is written later, as it ended; one left by a process that is gone is ended as soon as the database answers', async () => {
+  const store = new MemoryJobStore(), save = store.save.bind(store)
+  let down = false, end = () => {}
+  store.save = async j => { if (down) throw new Error('no database'); return save(j) }
+  const done = await startJob(store, { instanceId: 'i', action: 'restore.over', title: 't', by: 'x', steps: [], guest: { cluster: 'home', node: 'n1', kind: 'lxc', vmid: 101 } }, () => new Promise(r => { end = () => r({ ok: 1 }) }))
+  const works = await startJob(store, { instanceId: 'i', action: 'x', title: 't', by: 'x', steps: [] }, () => new Promise(() => {}))
+  await save(newRec({ id: 'left' }))
+  down = true; end(); await new Promise(r => setTimeout(r, 20))
+  assert.equal((await store.get(done.id))!.state, 'running')
+  await assert.rejects(tidyJobs(store, async () => {}), /no database/)
+  down = false
+  let resumed = 0; const said: string[] = []
+  await tidyJobs(store, async () => { resumed++ }, m => { said.push(m) })
+  assert.deepEqual([(await store.get(done.id))!.state, (await store.get(done.id))!.result], ['done', { ok: 1 }])
+  assert.equal((await store.get('left'))!.state, 'failed'); assert.deepEqual(said, ['[pbs] 1 interrupted job(s) marked failed'])
+  assert.equal((await store.get(works.id))!.state, 'running', 'a job that runs is left alone')
+  assert.equal(resumed, 1)
+})
+
+test('a job that ends while the rows are being read is not marked failed after that', async () => {
+  const store = new MemoryJobStore(), read = store.running.bind(store)
+  let end = () => {}
+  const j = await startJob(store, { instanceId: 'i', action: 'x', title: 't', by: 'x', steps: [] }, () => new Promise(r => { end = () => r({}) }))
+  store.running = async () => { const rows = JSON.parse(JSON.stringify(await read())); end(); await new Promise(r => setTimeout(r, 20)); return rows }
+  assert.equal(await failOrphans(store), 0); assert.equal((await store.get(j.id))!.state, 'done')
+})
+
+test('nobody knows how it ended: the message names the disks to look for and both ways to put the state from before back', async () => {
+  for (const [f, type, id, back, gone] of [
+    [ct(), 'lxc', 101, 'pct unlock 101; pct restore 101 SAFE --force 1 --storage fast', 'pct restore 101 SAFE --storage fast'],
+    [vm(), 'qemu', 202, 'qm unlock 202; qmrestore SAFE 202 --force 1 --storage fast', 'qmrestore SAFE 202 --storage fast'],
+  ] as const) {
+    const rec = newRec({ over: { cluster: 'home', node: 'n1', type, vmid: id, name: 'web', before: '', disks: ['fast:d-1', 'fast:d-2'], kept: [], source: { volid: f.backups[0].volid, time: TIME }, safety: 'SAFE', storage: 'fast', upid: null, user: 'hpx@pve!t', seen: [] } })
+    const m = (await outcome(resumeOverJob(envOf(f), new JobCtx(rec, new MemoryJobStore()), rec))).m
+    assert.ok(m.includes('check that all its disks are there (fast:d-1, fast:d-2), then start it'), m)
+    assert.ok(m.includes(`If no restore runs, but it has a lock or a disk is gone, the restore was cut off: put the state from before back, on n1 as root: ${back}. If no restore runs and ${id} is not there at all: ${gone}.`), m)
+    assert.ok(m.indexOf('While a restore runs, leave the guest alone') < m.indexOf(back))
+  }
+})
+
+test('Stop looking ends within seconds, in the pause between two looks and on a server that is silent; a restore seen just then is watched to its end', async () => {
+  for (const how of ['pause', 'silent', 'found'] as const) {
+    const f = ct(), rec = newRec({ over: state(f) }), c = new JobCtx(rec, new MemoryJobStore())
+    let stuck = () => {}, hang = false
+    const reached = new Promise<void>(r => { stuck = r }), never = new Promise<never>(() => {})
+    // The long pause never ends, or the server never answers: only Stop looking gets out of it.
+    const env = envOf({ fetchStrict: (...a: [string, string?, string?]) => (hang ? (stuck(), never) : f.fetchStrict(...a)) } as FakeProxmox, { sleep: async ms => {
+      f.ms += ms
+      if (ms !== 15_000) return new Promise(r => setTimeout(r, ms === 5000 ? 30 : 0))
+      if (how === 'silent') { hang = true; return }
+      stuck(); return never
+    } })
+    const end = outcome(resumeOverJob(env, c, rec))
+    await reached
+    assert.equal(rec.looking, true)
+    if (how === 'found') f.task('n1', 'vzrestore', 101, () => 'OK', { log: `recovering backed-up configuration from '${f.backups[0].volid}'` })
+    c.stop()
+    const r = await Promise.race([end, new Promise<null>(r => setTimeout(() => r(null), 3000))])
+    assert.ok(r, `${how}: it did not stop`)
+    if (how === 'found') { assert.ok(r.ok, r.m); assert.equal(c.stopped, false, 'it goes on like any other restore') }
+    else assert.match(r.m, /had not seen it when it was told to stop looking/)
+    assert.equal(rec.looking, undefined)
+  }
 })
 
 test('after a restart only a restore over that was asked for is taken up again, once; other jobs are marked failed', async () => {
