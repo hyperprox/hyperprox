@@ -412,7 +412,7 @@ test('size: a small server gets what fits, and is told so', () => {
 })
 
 test('size: a node with nearly 4 GB free still gets an install, at the smallest size', () => {
-  assert.match(sized({ memFree: 3988 }).create, /--memory 4096 /)
+  assert.match(sized({ memFree: 5200 }).create, /--memory 4096 /)
 })
 
 test('size: a node with 26 GB free gets a 23 GB disk', () => {
@@ -425,7 +425,7 @@ test('size: ZFS cache counts as free memory', () => {
 
 test('size: too little memory or disk is refused before anything is made, in plain words', () => {
   for (const [opts, args, why] of [
-    [{ memFree: 3000 }, [], /Not enough free memory on this node/],
+    [{ memFree: 5000 }, [], /1 GB more so that what already runs here is not stopped; 5000 MB is free.*Nothing was changed.*at that risk, add --memory 4096/s],
     [{ rootdir: stores(['local-lvm', 'lvmthin', 19]) }, [], /Not enough free disk on this node.*19 GB, on 'local-lvm'/],
     [{ rootdir: stores() }, [], /No storage on this node can hold a container/],
     [{ rootdir: stores(['a', 'lvmthin', 20], ['b', 'dir', 500]) }, ['--storage', 'a'], /Storage 'a' has 20 GB free/],
@@ -855,7 +855,7 @@ test('the end: one card with the setup link and its key, no yes pipe, the run ma
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
     assert.match(out, /finish the wizard; it already has your answers from here/)
     assert.doesNotMatch(c.calls(), /yes \|/)
-    assert.match(c.calls(), /bash \/tmp\/install\.sh < \/dev\/null/)
+    assert.match(c.calls(), /bash "\$f" < \/dev\/null/)
     assert.match(c.calls(), /^pct set 900 --description HyperProx, installed by bootstrap\.sh on \d{4}-\d\d-\d\d$/m)
     assert.match(out, /checks? (answer|do not answer) from here/)
   } finally { c.cleanup() }
@@ -1038,6 +1038,7 @@ test('a failed install undoes what it made, and never touches what was there bef
 const OWNER = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwnerOwnerOwnerOwnerOwnerOwnerOwnerOwner owner@laptop'
 const withKeys = text => {
   const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  fs.mkdirSync(path.join(c.root, 'pve/nodes/node-a'), { recursive: true })
   const f = path.join(c.root, '.ssh/authorized_keys')
   if (text !== null) fs.writeFileSync(f, text)
   return { c, f, keys: () => fs.readFileSync(f, 'utf8') }
@@ -1089,7 +1090,7 @@ test('a key file that cannot be written: said so, the install goes on, and the f
 
 test('Proxmox too old for Debian 13.1 and later: said before anything is made, with the command', () => {
   for (const [v, ok] of [['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
-    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], available: [T13_AMD] })
     try {
       const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v })
       const out = plain(r.stdout + r.stderr)
@@ -1100,6 +1101,94 @@ test('Proxmox too old for Debian 13.1 and later: said before anything is made, w
       assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)
     } finally { c.cleanup() }
   }
+})
+
+test('Proxmox too old for Debian 13: a Debian 12 template is used where there is one, and it says why', () => {
+  for (const [opts, args] of [[{ have: [T13_AMD, T12_AMD] }, []], [{ have: [T13_AMD] }, []]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, opts)
+    try {
+      const r = c.run(['-y', '--no-node-login', ...args], '', { FAKE_PVE_CONTAINER: '5.3.0' })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 0, out)
+      assert.match(createLine(c), /vztmpl\/debian-12-standard_/)
+      assert.match(out.replace(/\s+/g, ' '), /Debian 12 for the container: this Proxmox \(pve-container 5\.3\.0\) cannot make a Debian 13 one/)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a key that works on no node is taken out again', () => {
+  const { c, f, keys } = withKeys(`${OWNER}\n`)
+  try {
+    const ssh = path.join(c.root, 'bin/ssh')
+    fs.writeFileSync(ssh, fs.readFileSync(ssh, 'utf8').replace('\n', '\n[ "$1" = -i ] && exit 255\n'), { mode: 0o755 })
+    const r = c.run(['-y', '--node-login']), out = plain(r.stdout + r.stderr)
+    assert.equal(r.status, 0, out)
+    assert.match(out, /did not work on any node, so it was taken out again/)
+    assert.equal(keys(), `${OWNER}\n`, f)
+    assert.doesNotMatch(out, /to revoke it/)
+    assert.equal(JSON.parse(c.pushed('bootstrap.json')).nodeLoginKey, '')
+  } finally { c.cleanup() }
+})
+
+// ── Refused or said at the start, before anything is made ─────────────────────────────────────────────
+
+const looks = (opts, args, extra, prep) => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], ...opts })
+  try {
+    prep?.(c)
+    const r = c.run(['--no-node-login', ...args], '', extra)
+    return { status: r.status, out: plain(r.stdout + r.stderr).replace(/\s+/g, ' '), made: /^(pct create|pveam download|pveum user token add)/m.test(c.calls()) }
+  } finally { c.cleanup() }
+}
+const bin = (c, name, body) => fs.writeFileSync(path.join(c.root, 'bin', name), `#!/bin/bash\n${body}\n`, { mode: 0o755 })
+
+test('no quorum: refused at the start', () => {
+  const r = looks({}, ['-y'], {}, c => bin(c, 'pvesh', `echo '[{"type":"cluster","name":"x","quorate":0},{"type":"node","name":"node-a","ip":"127.0.0.2"}]'`))
+  assert.equal(r.status, 1); assert.match(r.out, /no quorum.*Nothing was changed/); assert.equal(r.made, false)
+})
+
+test('not root: the command with sudo in it', () => {
+  const r = looks({}, ['-y'], {}, c => bin(c, 'id', 'echo 1000'))
+  assert.equal(r.status, 1); assert.match(r.out, /\| sudo bash/)
+})
+
+test('IPv6 only: refused with a way on, and a given IPv4 address is that way', () => {
+  const v6 = c => bin(c, 'ip', `[ "$1" = -6 ] && echo 'default via fe80::1 dev vmbr0'; exit 0`)
+  const r = looks({}, ['-y'], {}, v6)
+  assert.equal(r.status, 1); assert.match(r.out, /IPv6 only.*--ip ADDRESS\/PREFIX --gateway/); assert.equal(r.made, false)
+  assert.equal(looks({}, ['-y', '--ip', '192.0.2.9/24', '--gateway', '192.0.2.1'], {}, v6).status, 0)
+})
+
+test('a proxy: refused only when there is no direct way out, without showing its password; --direct goes on', () => {
+  const env = { https_proxy: 'http://me:secret@proxy.example:3128' }
+  const noWay = c => { const f = path.join(c.root, 'bin/curl'); const real = fs.readFileSync(f, 'utf8'); fs.writeFileSync(f, real.replace('\n', '\ncase "$*" in *noproxy*) exit 7;; esac\n'), { mode: 0o755 }) }
+  const r = looks({}, ['-y'], env, noWay)
+  assert.equal(r.status, 1); assert.match(r.out, /only through a proxy \(proxy\.example:3128\).*--direct/); assert.doesNotMatch(r.out, /secret/); assert.equal(r.made, false)
+  assert.equal(looks({}, ['-y', '--direct'], env, noWay).status, 0)
+})
+
+test('--password: says where it can be seen', () => {
+  assert.match(looks({}, ['-y', '--password', 'x1y2z3a4'], {}).out, /--password is in this shell's history/)
+  assert.doesNotMatch(looks({}, ['-y'], {}).out, /shell's history/)
+})
+
+test('a HyperProx is here already: said that this makes a second one, how to update instead, and asked at a terminal', () => {
+  const opts = { guests: { 'node-a/lxc/300': '#HyperProx, installed by bootstrap.sh on 2026-01-02\nhostname: hyperprox\n' } }
+  const r = looks(opts, ['-y'], {})
+  assert.equal(r.status, 0, r.out)
+  assert.match(r.out, /already: container 300 on node-a\. This makes a SECOND one.*pct exec 300 -- bash \/opt\/hyperprox\/install\.sh/)
+  assert.doesNotMatch(looks({}, ['-y'], {}).out, /SECOND/)
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], ...opts })
+  try {
+    const t = c.run([], '', { HPX_TTY: c.tty('\n\n\n\n\n\n') }), out = plain(t.stdout + t.stderr)
+    assert.equal(t.status, 1, out); assert.match(out, /Make a second HyperProx\?/); assert.doesNotMatch(c.calls(), /^pct create/m)
+  } finally { c.cleanup() }
+})
+
+test('a node with a public address: warned that the figures would be public', () => {
+  const at = ip => c => { const f = path.join(c.root, 'bin/pvesh'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replaceAll('127.0.0.2', ip), { mode: 0o755 }) }
+  assert.match(looks({}, ['-y'], {}, at('203.0.113.7')).out, /node-a has a public address: anyone on the internet could read/)
+  for (const ip of ['10.1.2.3', '172.20.0.1', '192.168.9.9', '100.99.1.1']) assert.doesNotMatch(looks({}, ['-y'], {}, at(ip)).out, /public address/)
 })
 
 test('--keep-on-failure keeps the container for a look', () => {

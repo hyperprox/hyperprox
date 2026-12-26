@@ -38,6 +38,7 @@ CTID=""            ; HOSTNAME="hyperprox"; HOSTNAME_GIVEN=0
 CORES=""           ; MEMORY=""          ; DISK=""          # empty: 4 cores, 8192 MB and 100 GB, or what fits (size_container)
 BRIDGE="vmbr0"     ; VLAN=""; VLAN_GIVEN=0 ; NET="dhcp"         ; GATEWAY=""
 STORAGE=""         ; TEMPLATE_STORAGE=""
+PASSWORD_GIVEN=0; DIRECT_OK=0
 PASSWORD=""        ; ASSUME_YES=0       ; DRY_RUN=0       ; KEEP_ON_FAILURE=0
 REF=""             # a tag, branch or commit to install instead of main (--ref)
 DNS=""             ; DNS_FROM=""        ; DNS_NOTE=""      # the container's nameservers (--dns, or chosen below)
@@ -460,6 +461,7 @@ Usage: bootstrap.sh [options]
   --node-login | --no-node-login  Answer yes or no: let HyperProx log in to your nodes over SSH with a key of its own
   --dry-run           Look and ask, then show what would be done; change nothing
   --keep-on-failure   If the install fails, keep what was created so you can look inside
+  --direct            The node uses a proxy, but the container may go out directly: do not check that
   --dns IP[,IP]       The container's DNS servers, IPv4 or IPv6, at most three (default: the node's own,
                       unless the container cannot reach it, e.g. Tailscale's 100.100.100.100; then 1.1.1.1)
   --vpn KIND          Remote access: tailscale, wireguard or none (default: asked at a terminal; else none).
@@ -790,9 +792,10 @@ ask_vpn() {
 ts_install() {   # Tailscale's own install script, downloaded first (a failed download is a failure, not an empty script)
   pct exec "$CTID" -- bash -c 'set -eo pipefail
     command -v tailscale >/dev/null 2>&1 && exit 0
-    curl -fsSL https://tailscale.com/install.sh -o /tmp/hpx-tailscale-install.sh
-    sh /tmp/hpx-tailscale-install.sh
-    rm -f /tmp/hpx-tailscale-install.sh
+    f="$(mktemp -t hpx-tailscale-install.XXXXXX)"
+    curl -fsSL https://tailscale.com/install.sh -o "$f"
+    sh "$f"
+    rm -f "$f"
     command -v tailscale >/dev/null 2>&1'
 }
 ts_up_key() {
@@ -1442,6 +1445,12 @@ node_memory_free_mb() {
   awk -v arc="$arc" '$1 == "MemAvailable:" { printf "%d\n", $2 / 1024 + arc }' "${HPX_MEMINFO:-/proc/meminfo}" 2>/dev/null
 }
 
+# An IPv4 address the internet can reach: not private, shared (100.64/10, Tailscale), link-local or loopback.
+is_public_ip() {
+  is_ipv4 "$1" || return 1
+  [[ ! "$1" =~ ^(0|10|127)\. && ! "$1" =~ ^192\.168\. && ! "$1" =~ ^169\.254\. && ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. && ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]
+}
+
 # ---------------------------------------------------------------------------
 #  How big the container is, and where. The usual size is 4 cores, 8 GB and
 #  100 GB; a smaller machine gets what fits, down to 4 GB and 20 GB, and is told
@@ -1450,6 +1459,32 @@ node_memory_free_mb() {
 # A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
 refuse() { NO_CARD=1; die "$*"; }
 SIZE_NOTES=()
+# The container downloads directly, over IPv4: Docker's images, npm and GitHub. Found out here, not twenty minutes in.
+check_way_out() {
+  local p="${https_proxy:-${HTTPS_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}}"
+  if [ "$NET" = dhcp ] && [ -n "$(ip -6 route show default 2>/dev/null)" ] && [ -z "$(ip -4 route show default 2>/dev/null)" ]; then
+    refuse "This node has IPv6 only, and what HyperProx downloads (GitHub, for one) is on IPv4. If guests here do have an IPv4 network, give the container an address in it: --ip ADDRESS/PREFIX --gateway ADDRESS (and --bridge). Nothing was changed."
+  fi
+  [ -n "$p" ] || p="$(sed -n 's/^http_proxy:[[:space:]]*//p' "$PVE_ETC/datacenter.cfg" 2>/dev/null | head -1 || true)"
+  [ -n "$p" ] && [ "$DIRECT_OK" -eq 0 ] || return 0
+  if curl --noproxy '*' -fsS -o /dev/null --max-time 15 https://github.com 2>/dev/null; then note "This node uses a proxy; the container goes out directly, as this node can too."; return 0; fi
+  refuse "This node reaches the internet only through a proxy (${p##*@}), and HyperProx's installer cannot use one yet. Let the container's address go out directly to ports 80 and 443, then run this again with --direct. Nothing was changed."
+}
+# Another HyperProx in this cluster: running this again makes a second one, which is seldom what somebody wants.
+tell_second() {
+  local f id node here="" yes=""
+  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
+    [ -f "$f" ] && awk '!/^#/ {exit} {print}' "$f" | grep -q '^#HyperProx, installed by bootstrap.sh' || continue
+    id="$(basename "$f" .conf)"; node="${f%/lxc/*}"; node="${node##*/}"
+    here="${here:+$here, }$id on $node"
+  done
+  [ -n "$here" ] || return 0
+  warn "There is a HyperProx in this cluster already: container $here. This makes a SECOND one beside it, with nothing of the first in it."
+  note "To update the one you have: its Updates page, or on its node: pct exec ${id} -- bash /opt/hyperprox/install.sh"
+  [ "$ASK_PLACEMENT" -eq 1 ] || return 0
+  ask_yn yes no "Make a second HyperProx?" "Only one of them can look after scheduled maintenance on this cluster." "Second HyperProx"
+  [ "$yes" = yes ] || refuse "Stopped. Nothing was changed."
+}
 # Proxmox checks the template against its checksum and keeps no half file, so trying again is safe.
 get_template() {
   local n
@@ -1488,11 +1523,11 @@ size_container() {
   elif [ -n "$MEMORY" ]; then
     [ "$free" -ge "$MEMORY" ] || SIZE_NOTES+=("This node has ${free} MB of memory free, less than the ${MEMORY} MB you asked for. If it runs out, guests slow down or are stopped.")
   elif [ "$free" -ge 9216 ]; then MEMORY=8192
-  elif [ "$free" -ge 3600 ]; then                           # an install peaks at 3.5 GB, while it builds
-    MEMORY="$(( (free - 512) / 1024 * 1024 ))"; [ "$MEMORY" -ge 4096 ] || MEMORY=4096
+  elif [ "$free" -ge 5120 ]; then                           # 4 GB for the container and 1 GB left for what already runs here
+    MEMORY="$(( (free - 1024) / 1024 * 1024 ))"
     SIZE_NOTES+=("Memory: ${MEMORY} MB instead of the usual 8192, because this node has ${free} MB free. You can raise it later in Proxmox.")
   else
-    refuse "Not enough free memory on this node: HyperProx needs about 4 GB and ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead anyway, add --memory 4096."
+    refuse "Not enough free memory on this node: HyperProx needs 4 GB, and 1 GB more so that what already runs here is not stopped; ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead at that risk, add --memory 4096."
   fi
 
   if [ -n "$STORAGE" ]; then
@@ -1626,7 +1661,8 @@ main() {
       --vlan) VLAN="${2:-}"; [[ "$VLAN" =~ ^[1-9][0-9]{0,3}$ && "$VLAN" -le 4094 ]] || die "--vlan must be a VLAN number from 1 to 4094."; VLAN_GIVEN=1; shift 2;;
       --ip) NET="$2"; shift 2;;
       --gateway) GATEWAY="$2"; shift 2;;
-      --password) PASSWORD="$2"; shift 2;;
+      --password) PASSWORD="$2"; PASSWORD_GIVEN=1; shift 2;;
+      --direct) DIRECT_OK=1; shift;;
       --host-monitoring) HOST_MON_YES=1; shift;;
       --skip-exporter) A_NODE_HEALTH=no; shift;;
       --skip-rapl) A_POWER=no; shift;;
@@ -1710,8 +1746,15 @@ main() {
   # -------------------------------------------------------------------------
   ui_step "Looking around"
   command -v pveversion >/dev/null 2>&1 || die "This must run on a Proxmox VE host — pveversion was not found."
-  [ "$(id -u)" -eq 0 ] || die "This must run as root."
+  [ "$(id -u)" -eq 0 ] || refuse "This must run as root. Put sudo before bash: curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | sudo bash"
   ui_kv "Proxmox VE" "$(pveversion | cut -d/ -f2)"
+  # Without a majority of its nodes a cluster takes no change: no container, no token, no key.
+  node_ip "$(hostname -s 2>/dev/null)" >/dev/null
+  if grep -qE '"quorate"[[:space:]]*:[[:space:]]*"?0' <<< "$CLUSTER_STATUS"; then
+    refuse "This cluster has no quorum (too few of its nodes answer), so Proxmox accepts no change now. Start the missing nodes, then run this again. Nothing was changed."
+  fi
+  check_way_out
+  [ "$PASSWORD_GIVEN" -eq 0 ] || warn "The password given with --password is in this shell's history, and could be seen in the process list. Without it one is made and kept in a file only root can read. Change it later: pct exec <ID> -- passwd"
   if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
     _brs="$(for b in "${HPX_SYSFS:-/sys}"/class/net/*/bridge; do [ -e "$b" ] && basename "$(dirname "$b")"; done | grep -vE '^(fwbr|docker|br-)' | paste -sd' ' -)" || true
     die "There is no network bridge '$BRIDGE' on this node. ${_brs:+It has: $_brs. }Pass the one your guests use: --bridge NAME"
@@ -1788,9 +1831,13 @@ main() {
   _pc="$(dpkg-query -W -f '${Version}' pve-container 2>/dev/null || true)"
   case "$_pc" in 6.*) _pc_need=6.0.10;; *) _pc_need=5.3.1;; esac
   if [[ "$TEMPLATE" == debian-13-* && -n "$_pc" && "$(printf '%s\n' "$_pc" "$_pc_need" | newest)" != "$_pc" ]]; then
-    die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
+    _t12="$(grep '^debian-12-standard_' <<< "$ALL_HAVE" | newest || true)"
+    [ -n "$_t12" ] || _t12="$(grep '^debian-12-standard_' <<< "$CANDIDATES" | newest || true)"
+    [ -n "$_t12" ] || die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
       apt-get update && apt-get install pve-container
     If it stays at $_pc, the node gets no updates: see the node's Updates → Repositories page in Proxmox."
+    TEMPLATE="$_t12"
+    note "Debian 12 for the container: this Proxmox (pve-container $_pc) cannot make a Debian 13 one; that needs $_pc_need or newer. HyperProx works the same on both."
   fi
   NEED_DOWNLOAD=1
   for s in "${TPL_STORES[@]}"; do
@@ -1851,6 +1898,7 @@ main() {
   # -------------------------------------------------------------------------
   ui_step "Your container"
   tell_unfinished
+  tell_second
   free_hostname
   if [ -z "$CTID" ] && [ "$NET" = dhcp ]; then
     detect_numbering
@@ -1919,7 +1967,13 @@ main() {
     ok "Health monitoring already running on all $NS"; A_NODE_HEALTH=yes
   else
     partial NX_NEED REACHED
-    ask_yn A_NODE_HEALTH yes "$Q_NODE_HEALTH" "$W_NODE_HEALTH" "Node health (CPU, memory, disks)"
+    _pub=(); for node in "${NX_NEED[@]}"; do is_public_ip "$(node_ip "$node")" && _pub+=("$node"); done
+    _def=yes
+    if [ "${#_pub[@]}" -gt 0 ]; then
+      _def=no
+      warn "$(join_list "${_pub[@]}") $([ "${#_pub[@]}" -eq 1 ] && echo has || echo have) a public address: anyone on the internet could read these figures there (ports 9100, 8081, 9835), unless a firewall closes those ports to all but HyperProx."
+    fi
+    ask_yn A_NODE_HEALTH "$_def" "$Q_NODE_HEALTH" "$W_NODE_HEALTH" "Node health (CPU, memory, disks)"
   fi
   if [ "${#RAPL_ANY[@]}" -eq 0 ]; then A_POWER=no
   elif [ -z "$A_POWER" ] && [ "${#RAPL_NEED[@]}" -eq 0 ]; then
@@ -2264,7 +2318,7 @@ main() {
   fi
   local install_rc=0
   UI_STEP="6-${UI_STEPS}"; UI_STEP_TITLE="Installing HyperProx"
-  pct exec "$CTID" -- bash -c "curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o /tmp/install.sh || exit 97; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /tmp/install.sh < /dev/null" \
+  pct exec "$CTID" -- bash -c "f=\$(mktemp) || exit 97; curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o \"\$f\" || exit 97; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash \"\$f\" < /dev/null" \
     || install_rc=$?
   case "$install_rc" in
     0) ;;
@@ -2357,12 +2411,12 @@ PVEYML
       NL_TRY=0
       warn "Could not add HyperProx's key to $AK_FILE, which is as it was; add a node login in Settings → Setup checklist"
     else
-      for _d in /etc/pve/nodes/*/; do [ -d "$_d" ] && NL_NODES+=("$(basename "$_d")"); done
+      for _d in "$PVE_ETC"/nodes/*/; do [ -d "$_d" ] && NL_NODES+=("$(basename "$_d")"); done
       _nl_ok=0; _nl_bad=()
       for _n in "${NL_NODES[@]}"; do
-        _ip="$(grep -o "\"$_n\": *{[^}]*" /etc/pve/.members 2>/dev/null | grep -o '"ip": *"[^"]*"' | cut -d'"' -f4)" || true   # a standalone node has no entry in .members: pipefail + set -e would end the install here
+        _ip="$(grep -o "\"$_n\": *{[^}]*" "$PVE_ETC/.members" 2>/dev/null | grep -o '"ip": *"[^"]*"' | cut -d'"' -f4)" || true   # a standalone node has no entry in .members: pipefail + set -e would end the install here
         if timeout 20 ssh -i "$NL_DIR/k" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes \
-             -o "UserKnownHostsFile=/etc/pve/nodes/$_n/ssh_known_hosts /etc/pve/priv/known_hosts" -o "HostKeyAlias=$_n" \
+             -o "UserKnownHostsFile=$PVE_ETC/nodes/$_n/ssh_known_hosts $PVE_ETC/priv/known_hosts" -o "HostKeyAlias=$_n" \
              "root@${_ip:-$_n}" true </dev/null >/dev/null 2>&1; then _nl_ok=$((_nl_ok+1)); else _nl_bad+=("$_n"); fi
       done
       if [ "$_nl_ok" -gt 0 ]; then
@@ -2378,10 +2432,12 @@ PVEYML
           ok "Node login: key hyperprox-ct${CTID} works on ${_nl_ok} of ${#NL_NODES[@]} nodes; held in memory until you create the owner account, then kept in the vault"
           [ "${#_nl_bad[@]}" -eq 0 ] || warn "It did not work on: ${_nl_bad[*]} (add a login for them in Settings → Setup checklist)"
         else
-          warn "Could not hand the node login to the setup wizard; add one in Settings → Setup checklist"
+          if ak_remove; then NL_TRY=0; fi
+          warn "Could not hand the node login to the setup wizard$([ "$NL_TRY" -eq 0 ] && echo ', so its key was taken out again'); add one in Settings → Setup checklist"
         fi
       else
-        warn "The new key did not work on any node, so no node login was given; add one in Settings → Setup checklist"
+        if ak_remove; then NL_TRY=0; fi
+        warn "The new key did not work on any node, so $([ "$NL_TRY" -eq 0 ] && echo 'it was taken out again and ')no node login was given; add one in Settings → Setup checklist"
       fi
       _nl_json=""
     fi
