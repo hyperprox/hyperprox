@@ -9,7 +9,8 @@ import { runKind, type JobRecord, type StepRecord } from '../store'
 import type { NotifyEventInput } from '../../notify/types'
 import { parseLeft, leftSentence, isBehind, type LeftBehind } from '../behind'
 import { itemLines } from '../item-lines'
-import { alertReason } from '../alert-words'
+import { taskNamedIn } from '../../pve/tasks'
+import { alertName, alertReason } from '../alert-words'
 import { STALE_NOOUT, reportSeverity, safetySkips } from './shared'
 import { Items } from './items'
 import { RunnerBase } from './base'
@@ -97,6 +98,8 @@ export abstract class RunnerReporting extends RunnerBase {
         ...(rep.items?.length ? itemLines(rep.items) : [
           `${count('ok')} steps ok, ${count('skipped')} skipped, ${count('failed')} failed.`,
           ...(rep.changed.length ? [`Updated: ${rep.changed.map(c => `${c.target} (${c.packages})`).join(', ')}.`] : ['Nothing was updated.']),
+          // A task that hangs would otherwise put the same restart off night after night with nobody told why.
+          ...new Set(steps.filter(x => x.status === 'skipped' && (bare || !safety.includes(x))).flatMap(x => { const t = taskNamedIn(x.reason ?? ''); return t ? [`Not done on ${alertName(x.target) ?? x.target}: ${t}.`] : [] })),
         ]),
         ...(rep.leftBehind ?? []).map(l => isBehind(l) ? `Still behind: ${leftSentence(l)}.` : `Held by policy, not behind: ${l.target} (${l.heldByPolicy.join(', ')}).`),
         ...safety.map(x => `${x.target}: ${withoutSafetyNote(x.detail) || x.action} ${bare ? 'was not done, for safety.' : x.reason}`),

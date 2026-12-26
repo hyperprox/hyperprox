@@ -13,7 +13,7 @@ import { registerLongJob, endLongJob } from '../../long-jobs'
 import { CANCELLING_SELF_REASON, type StepRecord } from '../store'
 import { auditBy } from '../../http/request-actor'
 import { alertReason } from '../alert-words'
-import { JobStateError, torontoClock, DEFAULT_TIMING, type Outcome, BACKUP_RUNNING, WINDOW_CLOSED, reportSeverity } from './shared'
+import { JobStateError, torontoClock, DEFAULT_TIMING, type Outcome, notRun, WINDOW_CLOSED, reportSeverity } from './shared'
 import { RunnerReboots } from './node-reboot'
 
 /** The step that touches HyperProx's own machine: it runs on the node, outside the API, and is collected here. */
@@ -64,6 +64,8 @@ export abstract class RunnerHandoffs extends RunnerReboots {
     if (detailKey(step) === DETAIL.selfGuest) {
       const guest = (await this.guestMap()).get(Number(step.target))
       if (!guest) return { status: 'failed', reason: `guest ${step.target} not found` }
+      const busy = await this.taskBusy(guest.node, guest.vmid)
+      if (busy) return { status: 'skipped', reason: notRun(busy) }
       // Tag first: a restart between the two finds the handoff instead of starting a second one.
       await this.setStep(step, { detail: `${step.detail} · ${handoffTag(guest.node)}`, startedAt: new Date(this.exec.now()) })
       await startHandoff(this.exec, guest.node, jobId, step.id, selfGuestScript(jobId, step.id, guest))
@@ -79,7 +81,7 @@ export abstract class RunnerHandoffs extends RunnerReboots {
       const gate = await this.rebootGate(node, policy)
       if ('stop' in gate) return gate.stop
       if (!forced && !this.rebootNeeded(gate.facts)) return { status: 'skipped', reason: 'no reboot needed' }
-      const quiet = await this.waitUntilClear(jobId, step, policy, log, () => this.backupBusy(null, null))
+      const quiet = await this.waitUntilClear(jobId, step, policy, log, () => this.taskBusy(null, null))
       if (!quiet.ok) { this.rebootPending.add(node); return { status: 'skipped', reason: `${quiet.reason} — reboot pending` } }
       const again = await this.clusterGates(jobId, policy)
       if (this.cancelRequested.has(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: 'cancelled before the reboot started — reboot pending' } }
@@ -103,8 +105,7 @@ export abstract class RunnerHandoffs extends RunnerReboots {
         await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node) })
       }
       if (await this.viewersAgain(jobId, step, policy, log)) return this.selfStep(jobId, step, policy, log)
-      const busyNow = await this.backupBusy(null, null)
-      if (busyNow) { this.rebootPending.add(node); return { status: 'skipped', reason: `${BACKUP_RUNNING} (${busyNow}) — reboot pending` } }
+      if (await this.taskBusy(null, null)) return this.selfStep(jobId, step, policy, log)   // begun since that wait: wait again
       if (await this.rebootWindowOver(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: WINDOW_CLOSED } }
       // From here the script acts: how long the node is away, and how long the run may wait for it, count from now.
       await this.setStep(step, { detail: `${step.detail} · ${handoffTag(peer)}`, startedAt: new Date(this.exec.now()) })

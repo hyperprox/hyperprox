@@ -8,7 +8,7 @@ import { handoffNodeOf, readHandoff } from '../handoff'
 import { CANCELLING_REASON, CANCELLING_SELF_REASON, isCancelling, TERMINAL, type JobRecord, type StepRecord } from '../store'
 import { auditBy } from '../../http/request-actor'
 import { deployRunning, isUpdatingItself } from '../../maintenance'
-import { PolicyRequiredError, JobStateError, torontoClock, DEFAULT_TIMING, Held, SAFE_TO_REPEAT, GUEST_ACTIONS, AFTER_GUEST_FAILURE, retryable, STALE_NOOUT } from './shared'
+import { PolicyRequiredError, JobStateError, torontoClock, DEFAULT_TIMING, Held, SAFE_TO_REPEAT, GUEST_ACTIONS, AFTER_GUEST_FAILURE, retryable, sentence, STALE_NOOUT } from './shared'
 import { RunnerPlanning } from './planning'
 
 const INTERRUPTED = 'interrupted by a HyperProx restart'
@@ -268,13 +268,12 @@ export abstract class RunnerRecovery extends RunnerPlanning {
     return why ? `The run does not carry on by itself: ${by.email}, who started it, ${why}` : null
   }
 
-  /** A backup running on a machine the run still has to touch, in words, or null. */
-  private async backupInTheWay(job: JobRecord): Promise<string | null> {
-    if (!this.exec.backupTasks) return null
+  /** What Proxmox is doing with a machine the run still has to touch, in words, or null. */
+  private async taskInTheWay(job: JobRecord): Promise<string | null> {
     const guests = await this.guestMap()
     for (const t of new Set((await this.store.getSteps(job.id)).filter(s => s.status === 'pending').map(s => s.target))) {
       const g = guests.get(Number(t))
-      const busy = await this.backupBusy(g ? g.node : t, g ? g.vmid : null)
+      const busy = await this.taskBusy(g ? g.node : t, g ? g.vmid : null)
       if (busy) return busy
     }
     return null
@@ -328,9 +327,9 @@ export abstract class RunnerRecovery extends RunnerPlanning {
     }
     if (gone) for (const s of (await this.store.getSteps(job.id)).filter(x => x.status === 'pending')) await this.setStep(s, { status: 'skipped', reason: gone })
     if (!handoff) {
-      const busy = await this.backupInTheWay(job).catch((e: any) => `whether one is could not be read: ${e?.message ?? e}`)
+      const busy = await this.taskInTheWay(job).catch((e: any) => `the guest list could not be read (${e?.message ?? e})`)
       if (busy) {
-        const said = `A backup is running (${busy}). This run carries on by itself when it has finished, by ${torontoClock(Date.parse(hold.until))} at the latest`
+        const said = `${sentence(busy)}. This run carries on by itself when it has finished, by ${torontoClock(Date.parse(hold.until))} at the latest`
         if (job.pauseReason !== said) await this.transition(job.id, ['paused'], { pauseReason: said })
         return null
       }

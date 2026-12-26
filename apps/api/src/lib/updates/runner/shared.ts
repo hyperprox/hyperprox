@@ -27,6 +27,8 @@ export interface RunnerTiming {
   pollMs:          number
   streamRecheckMs: number
   haDrainMs:       number
+  /** After HA emptied the node: how long its last moves get to end before a task still running calls the restart off. */
+  taskSettleMs?:   number
   cephSettleMs:    number
   /** A Ceph gate that fails only on transient warnings re-checks this often, for this long, before it pauses. */
   transientPollMs?: number
@@ -59,6 +61,7 @@ export const DEFAULT_TIMING: RunnerTiming = {
   pollMs:          15_000,
   streamRecheckMs: 5 * 60_000,
   haDrainMs:       10 * 60_000,
+  taskSettleMs:    3 * 60_000,
   cephSettleMs:    10 * 60_000,
   guestBootMs:     5 * 60_000,
   handoffPollMs:   10_000,
@@ -167,11 +170,14 @@ export const WINDOW_CLOSED = 'the reboot window closed; it waits for the next wi
 export const AFTER_GUEST_FAILURE = 'an earlier step for this guest failed'
 /** A chosen item stopped at a failed step: the rest of that item is not run. */
 export const AFTER_ITEM_FAILURE = 'an earlier step of this item failed'
-/** A vzdump was running where the item would act: the item is left alone, and Resume tries it again. */
-export const BACKUP_RUNNING = 'not run: a backup is running'
+/** A Proxmox task was running where the item would act (`busy`, from taskBusy): the item is left alone, and Resume tries it again. */
+export const notRun = (busy: string) => `not run: ${busy}`
+/** Words as the start of a sentence. */
+export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+const TASK_BUSY = /^not run: .*( is running \(on |its task list could not be read)/
 /** A plug-in's long job was running in the guest (lib/updates/guards.ts words it): Resume tries the guest again. */
 export const PLUGIN_BUSY = /^not run: .*nothing in it is updated until that finishes$/
-export const retryable = (r: string | null | undefined) => !!r && (r === AFTER_GUEST_FAILURE || r === AFTER_ITEM_FAILURE || r.startsWith(DEPENDS_ON) || r.startsWith(BACKUP_RUNNING) || PLUGIN_BUSY.test(r))
+export const retryable = (r: string | null | undefined) => !!r && (r === AFTER_GUEST_FAILURE || r === AFTER_ITEM_FAILURE || r.startsWith(DEPENDS_ON) || TASK_BUSY.test(r) || PLUGIN_BUSY.test(r))
 export const STALE_NOOUT = 'Ceph noout is set — left by an earlier run that stopped (a failed OSD restart, a node that did not return, a HyperProx restart mid-step) or set by hand. Nothing restarts or reboots while it is set: bring every OSD back up, then clear it with `ceph osd unset noout`'
 /** A plan nobody confirmed within this long is cancelled; nothing was changed. */
 export const PLAN_EXPIRY_MS = 24 * 60 * 60_000

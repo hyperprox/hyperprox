@@ -5,6 +5,7 @@
 
 import type { UpdatesExecutor, ClusterStatus, HaStatus, CephHealth, GuestListing, GuestRef, ExecResult, LineSink, BackupTask } from '../src/lib/updates/executor'
 import type { UpdatesPkgChange } from '@hyperprox/types'
+import type { RunningTask } from '../src/lib/pve/tasks'
 import { NODE_FACTS_COMMAND, GUEST_PENDING_SCRIPT, GUEST_UPGRADE_SCRIPT, GUEST_REFRESH_SCRIPT, CEPH_LAYOUT_COMMAND, CEPH_STATE_COMMAND, CEPH_OSD_DUMP_COMMAND, COMPOSE_LS_SCRIPT, isKernelPackage } from '../src/lib/updates/commands'
 import { parsePolicy, type PolicyLoad } from '../src/lib/updates/policy'
 
@@ -126,6 +127,12 @@ export class FakeCluster implements UpdatesExecutor {
   async haShutdownPolicy(): Promise<string> { this.failIf('haShutdownPolicy'); return this.haShutdown }
   /** vzdump tasks (set by a test to have the executor report backups; absent, none are read). */
   declare backupTasks?: () => Promise<BackupTask[]>
+  /** What else Proxmox is doing now, by a test. */
+  tasks: () => RunningTask[] = () => []
+  async runningTasks(): Promise<RunningTask[]> {
+    this.failIf('runningTasks')
+    return [...((await this.backupTasks?.()) ?? []).filter(t => t.ok === null).map(t => ({ node: t.node, type: 'vzdump', vmid: t.vmid, since: t.at })), ...this.tasks()]
+  }
 
   constructor(init?: { nodes?: FakeNode[]; guests?: FakeGuest[] }) {
     this.nodes = init?.nodes ?? []

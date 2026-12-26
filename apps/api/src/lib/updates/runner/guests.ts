@@ -88,7 +88,7 @@ export abstract class RunnerGuests extends RunnerCeph {
     const r = await this.exec.guestExec(guest, GUEST_REBOOT_REQUIRED_SCRIPT, undefined, 30_000)
     if (r.code !== 0) return { status: 'failed', reason: `could not ask ${guest.vmid} whether it still needs a reboot` }
     if (!/HP_REBOOT_REQUIRED/.test(r.output)) return { status: 'skipped', reason: 'no reboot needed any more' }
-    const quiet = await this.waitUntilClear(jobId, step, policy, log, () => this.backupBusy(guest.node, guest.vmid))
+    const quiet = await this.waitUntilClear(jobId, step, policy, log, () => this.taskBusy(guest.node, guest.vmid))
     if (!quiet.ok) return { status: 'skipped', reason: `${quiet.reason} — it waits for the next window` }
     if (this.cancelRequested.has(jobId)) return { status: 'skipped', reason: 'cancelled before the restart started — it waits for the next window' }
     if (await this.viewersAgain(jobId, step, policy, log)) return this.guestRebootStep(jobId, step, policy, log)
@@ -289,8 +289,8 @@ export abstract class RunnerGuests extends RunnerCeph {
     }
     try { this.mustHaveTime({ action: 'guest-reboot', target: String(guest.vmid), detail: null }) }
     catch { return { status: 'ok', output: `${tail(r.output)}${leftNote}\nrestart needed, not done: HyperProx was locked, or about to lock itself. It is in the Restart plan.` } }
-    const backup = await this.backupBusy(guest.node, guest.vmid)
-    if (backup) return { status: 'ok', output: `${tail(r.output)}${leftNote}\nrestart needed, not done: a backup is running (${backup}). It is in the Restart plan.` }
+    const busy = await this.taskBusy(guest.node, guest.vmid)
+    if (busy) return { status: 'ok', output: `${tail(r.output)}${leftNote}\nrestart needed, not done: ${busy}. It is in the Restart plan.` }
     const reboot = await this.rebootGuest(guest, log)
     if (!reboot.ok) return { status: 'failed', reason: `upgraded, but the reboot failed: ${reboot.reason}`, output: tail(r.output) }
     return { status: 'ok', output: tail(r.output) + leftNote + '\nrebooted: ' + reboot.reason }
@@ -357,18 +357,18 @@ export abstract class RunnerGuests extends RunnerCeph {
     if (policy.guests[String(guest.vmid)]?.reboot === 'never') return skip('the policy says never restart this guest')
     // Stopping it and being locked before it is started again would leave it down.
     try { this.mustHaveTime({ action: 'guest-reboot', target: String(guest.vmid), detail: null }) } catch { return skip('HyperProx was locked, or about to lock itself') }
-    let backup: string | null = null
+    let busy: string | null = null
     const run = async (): Promise<GateResult> => {
       // Its turn on this node may have taken a while to come.
-      backup = await this.backupBusy(guest.node, guest.vmid)
-      if (backup) return { ok: false, reason: 'a backup is running' }
+      busy = await this.taskBusy(guest.node, guest.vmid)
+      if (busy) return { ok: false, reason: busy }
       log('restarting the guest now that its update is finished'); return this.rebootGuest(guest, log)
     }
     const prev = this.nodeRestarts.get(guest.node) ?? Promise.resolve()
     const mine = prev.catch(() => undefined).then(run)
     this.nodeRestarts.set(guest.node, mine.catch(() => undefined))
     const res = await mine
-    if (backup) return skip(`a backup is running (${backup})`)
+    if (busy) return skip(busy)
     if (!res.ok) return { status: 'failed', reason: `updated, but the restart failed: ${res.reason}`, output: base }
     return { status: 'ok', output: `${base}\nrestarted: ${res.reason}` }
   }

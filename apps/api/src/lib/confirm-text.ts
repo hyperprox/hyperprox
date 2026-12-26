@@ -260,7 +260,7 @@ const RULES: Rule[] = [
   ['POST', /^\/api\/updates\/jobs\/[^/]+\/confirm$/, () => 'Carry on with this update run? The next step starts as soon as you confirm.'],
   ['POST', /^\/api\/updates\/jobs\/[^/]+\/resume$/, () => 'Resume this update run from where it stopped?'],
   ['POST', /^\/api\/updates\/jobs\/[^/]+\/restart-anyway$/, (_m, _p, b) =>
-    `Restart ${String(b?.target ?? 'this machine').slice(0, 60)} now, while people are watching? What they are playing stops. Backups, quorum, Ceph and HA are still checked first.`],
+    `Restart ${String(b?.target ?? 'this machine').slice(0, 60)} now, while people are watching? What they are playing stops. Running Proxmox tasks, quorum, Ceph and HA are still checked first.`],
   ['POST', /^\/api\/updates\/jobs\/[^/]+\/rollback$/, (_m, _p, b) =>
     `Roll back guest ${str(b?.target, 12) || 'this guest'} to the snapshot taken before its update? Changes made since then are lost.`],
   ['PUT', /^\/api\/updates\/reboots\/settings$/, (_m, _p, b) =>

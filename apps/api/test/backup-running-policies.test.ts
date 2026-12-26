@@ -16,6 +16,8 @@ import { placementFixture, fakePve } from './fakes/placement-cluster'
 
 // ── Updates ──────────────────────────────────────────────────────────────────
 
+/** The pretend cluster's clock when it starts. */
+const AT = new FakeCluster().t
 const POLICY = `
 nodes:
   default: { upgrade: dist-upgrade, reboot: auto }
@@ -35,14 +37,14 @@ async function updatesStep(backupTasks: () => Promise<any[]>) {
 
 test('Updates: a backup read that fails counts as running, with the reason', async () => {
   const s = await updatesStep(async () => { throw new Error('boom') })
-  assert.match(s.reason!, /^not run: a backup is running \(whether one is could not be read: boom\)/)
+  assert.match(s.reason!, /^not run: Proxmox may be busy: its task list could not be read \(boom\)/)
 })
 
 test('Updates: a running backup of the guest or on its node waits; a finished one, or another node, does not', async () => {
-  assert.match((await updatesStep(async () => [{ node: 'node-a', at: 1, ok: null, vmid: null }])).reason!, /^not run: a backup is running \(on node-a\)/)
-  assert.match((await updatesStep(async () => [{ node: 'node-z', at: 1, ok: null, vmid: 101 }])).reason!, /^not run: a backup is running \(on node-z, guest 101\)/)
-  assert.doesNotMatch((await updatesStep(async () => [{ node: 'node-a', at: 1, ok: true, vmid: 101 }])).reason ?? '', /backup is running/)
-  assert.doesNotMatch((await updatesStep(async () => [{ node: 'node-z', at: 1, ok: null, vmid: 999 }])).reason ?? '', /backup is running/)
+  assert.match((await updatesStep(async () => [{ node: 'node-a', at: AT, ok: null, vmid: null }])).reason!, /^not run: a backup is running \(on node-a\)/)
+  assert.match((await updatesStep(async () => [{ node: 'node-z', at: AT, ok: null, vmid: 101 }])).reason!, /^not run: a backup is running \(on node-z, guest 101\)/)
+  assert.doesNotMatch((await updatesStep(async () => [{ node: 'node-a', at: AT, ok: true, vmid: 101 }])).reason ?? '', /backup is running/)
+  assert.doesNotMatch((await updatesStep(async () => [{ node: 'node-z', at: AT, ok: null, vmid: 999 }])).reason ?? '', /backup is running/)
 })
 
 test('Updates executor: backupTasks reads each online node, keeps the id only when it is a number, and tells running from finished', async () => {
@@ -52,7 +54,7 @@ test('Updates executor: backupTasks reads each online node, keeps the id only wh
     if (p === '/cluster/status') return [{ type: 'cluster', quorate: 1 }, { type: 'node', name: 'a', online: 1, ip: '10.0.0.1' }, { type: 'node', name: 'b', online: 0 }, { type: 'node', name: 'c', online: 1, ip: '10.0.0.3' }]
     if (p.startsWith('/nodes/a/tasks')) return [
       { starttime: 100, id: '105' },                      // no status yet: running, one guest
-      { starttime: 200, id: '', status: 'running' },      // running, no guest named
+      { starttime: 200, id: '', status: 'RUNNING' },      // running, no guest named
       { starttime: 300, id: '106', status: 'OK' },
       { starttime: 400, id: 'x', status: 'job errors' },
       { starttime: 'junk', id: '1' },                     // unreadable time: dropped

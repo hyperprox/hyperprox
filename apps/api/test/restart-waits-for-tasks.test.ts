@@ -1,0 +1,195 @@
+// A node's restart cuts off whatever Proxmox is doing on it or with it: a restore, a move, a clone, a disk copy. These pin
+// that every restart waits for it or is put off with the task named, on a pretend cluster. Nothing here touches a real one.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { UpdatesRunner } from '../src/lib/updates/runner'
+import { MemoryStore } from '../src/lib/updates/store'
+import { productionExecutor, clusterBound } from '../src/lib/updates/executor'
+import * as handoff from '../src/lib/updates/handoff'
+import * as tasks from '../src/lib/pve/tasks'
+import { alertReason } from '../src/lib/updates/alert-words'
+import type { NotifyEventInput } from '../src/lib/notify/types'
+import { FakeCluster, node, guest, policyLoad, FAST } from './updates-fake'
+import { standaloneServer } from './updates-remote-fake'
+
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
+const POLICY = `
+nodes:
+  default: { upgrade: upgrade, reboot: auto }
+guests:
+  default: { reboot: auto }
+self: { vmid: 150 }
+`
+const NEWER = ['proxmox-kernel-7.0.1-1-pve-signed', 'proxmox-kernel-7.0.2-1-pve-signed']
+const cluster = () => new FakeCluster({
+  nodes: [node('node-a', { pending: [] }), node('node-b', { pending: [], kernelPkgs: [...NEWER] }), node('node-c', { pending: [] })],
+  guests: [guest(101, 'node-a', { pending: [] })],
+})
+function setup(fake: FakeCluster, yaml = POLICY) {
+  const store = new MemoryStore(), events: NotifyEventInput[] = []
+  const runner = new UpdatesRunner({ store, exec: fake, loadPolicy: policyLoad(yaml), timing: FAST, hostname: 'not-a-guest', publish: async e => { events.push(e) } })
+  return { runner, store, events }
+}
+/** One automatic restart of node-b in a 3-hour window; its step, and when the node went down. */
+async function restart(fake: FakeCluster, o: { nodes?: string[]; guests?: number[] } = {}) {
+  const x = setup(fake)
+  const job = await x.runner.startRebootRun({ kind: 'window', windowEnd: fake.t + 3 * HOUR, quiet: true, nodes: ['node-b'], guests: [], ...o })
+  await x.runner.idle(); await x.runner.idle()
+  const step = (await x.store.getSteps(job.id)).find(s => /reboot/.test(s.action) || s.action === 'self')!
+  return { ...x, step, at: fake.calls.find(c => c.cmd === 'systemctl reboot')?.t }
+}
+
+for (const [type, where, words] of [
+  ['vzrestore', 'node-b', 'a restore'], ['qmrestore', 'node-a', 'a restore'], ['qmigrate', 'node-a', 'a move to another node'], ['vzmtunnel', 'node-b', 'a move from another cluster'],
+  ['qmclone', 'node-b', 'a clone'], ['qmcreate', 'node-b', 'the creation of a guest'], ['move_volume', 'node-b', 'a disk move'], ['resize', 'node-b', 'a disk resize'],
+  ['download', 'node-b', 'a download'], ['somethingnew', 'node-b', 'a Proxmox task (somethingnew)'],
+] as const) {
+  test(`a node's restart waits for a running ${type}, on ${where}`, async () => {
+    const fake = cluster(), end = fake.t + 40 * MIN
+    fake.tasks = () => (fake.t < end ? [{ node: where, type, vmid: 105, since: end - HOUR }] : [])
+    const r = await restart(fake)
+    assert.equal(r.step.status, 'ok'); assert.ok(r.at! >= end, 'only after it')
+    const never = cluster(); never.tasks = () => [{ node: where, type, vmid: 105, since: never.t - 30 * MIN }]
+    const n = await restart(never)
+    assert.equal(n.at, undefined); assert.equal(never.maintenance.size, 0); assert.equal(never.noout, false)
+    assert.equal(n.step.status, 'skipped')
+    assert.ok(n.step.reason!.includes(`${words} is running (on ${where}, guest 105, for 30 minutes)`), n.step.reason!)
+    assert.match(n.step.reason!, /reboot pending/)
+  })
+}
+
+test('a task that hangs is named with its age, in the reason and in the message', async () => {
+  const fake = cluster(); const since = fake.t - 3 * DAY
+  fake.tasks = () => [{ node: 'node-c', type: 'vzmigrate', vmid: 105, since }, { node: 'node-a', type: 'imgcopy', vmid: null, since: fake.t }]
+  const r = await restart(fake)
+  assert.match(r.step.reason!, /a move to another node is running \(on node-c, guest 105, for 3 days: it may hang\)/)
+  assert.ok(r.events.some(e => e.lines.some(l => /node-b: not rebooted — a move to another node was running \(on node-c, guest 105, for 3 days: it may hang\)/.test(l))), JSON.stringify(r.events))
+  // The scheduled update run says it too.
+  const f2 = cluster(); f2.tasks = () => [{ node: 'node-c', type: 'vzmigrate', vmid: 105, since }]
+  const b = setup(f2); await b.runner.start('run', 'schedule'); await b.runner.idle(); await b.runner.idle()
+  assert.equal(f2.ran(/systemctl reboot/), false)
+  assert.ok(b.events.some(e => e.lines.some(l => /^Not done on node-b: a move to another node was running \(on node-c, guest 105, for 3 days: it may hang\)\.$/.test(l))), JSON.stringify(b.events))
+})
+
+test('a task list that cannot be read counts as busy', async () => {
+  const fake = cluster(); fake.readFail.add('runningTasks')
+  const r = await restart(fake)
+  assert.equal(r.at, undefined)
+  assert.match(r.step.reason!, /its task list could not be read \(.+\).*reboot pending/)
+  assert.ok(r.events.some(e => e.lines.some(l => /Proxmox's task list could not be read/.test(l))))
+})
+
+test("HA's own moves during the drain do not call the restart off; another task that began then does, and the flags come off", async () => {
+  const fake = cluster(); let from = 0
+  fake.tasks = () => {
+    if (!fake.maintenance.has('node-b')) return []
+    from ||= fake.t
+    return fake.t < from + 2 * MIN ? [{ node: 'node-b', type: 'qmigrate', vmid: 130, since: from }] : []
+  }
+  const r = await restart(fake)
+  assert.equal(r.step.status, 'ok'); assert.ok(from > 0); assert.ok(r.at! >= from + 2 * MIN)
+  const late = cluster(); late.tasks = () => (late.maintenance.has('node-b') ? [{ node: 'node-a', type: 'vzrestore', vmid: 105, since: late.t }] : [])
+  const l = await restart(late)
+  assert.equal(l.at, undefined); assert.equal(late.maintenance.size, 0); assert.equal(late.noout, false)
+  assert.match(l.step.reason!, /a restore is running \(on node-a, guest 105\) \(.*cleared\) — reboot pending/)
+})
+
+test('a short task that begins during the checks makes the restart wait again, not give up', async () => {
+  const fake = cluster(); let reads = 0, until = 0
+  fake.tasks = () => { if (++reads === 3) until = fake.t + 4 * MIN; return fake.t < until ? [{ node: 'node-a', type: 'vzcreate', vmid: 105, since: fake.t }] : [] }
+  const r = await restart(fake)
+  assert.ok(until > 0); assert.equal(r.step.status, 'ok'); assert.ok(r.at! >= until)
+})
+
+test('a one-node server waits too', async () => {
+  const fake = standaloneServer(); const store = new MemoryStore()
+  fake.nodes[0].kernelPkgs = [...NEWER]
+  fake.tasks = () => [{ node: fake.nodes[0].name, type: 'vzrestore', vmid: 105, since: fake.t }]
+  const runner = new UpdatesRunner({ store, exec: fake, loadPolicy: policyLoad(POLICY), timing: FAST, remote: true, cluster: { id: 'r', name: 'R', kind: 'remote' } })
+  const job = await runner.start('run', 'manual', 'admin@example.com', 'all', [], [`node:${fake.nodes[0].name}:reboot`])
+  await runner.idle(); await runner.confirm(job.id, 'admin@example.com').catch(() => undefined); await runner.idle(); await runner.idle()
+  const step = (await store.getSteps(job.id)).find(s => s.action === 'node-reboot')!
+  assert.equal(step.status, 'skipped'); assert.match(step.reason!, /a restore is running/)
+  assert.equal(fake.ran(/systemctl reboot/), false)
+})
+
+test('a guest being restored, moved or cloned is not updated or restarted; one elsewhere does not hold it', async () => {
+  for (const [vmid, held] of [[101, true], [999, false]] as const) {
+    const fake = cluster(); fake.guests[0].pending = [{ name: 'curl', from: '1', to: '2', security: false } as any]
+    fake.tasks = () => [{ node: 'node-c', type: 'vzmigrate', vmid, since: fake.t }]
+    // A run of everything, and a run of this guest alone.
+    for (const only of [undefined, ['guest:101']]) {
+      const { runner, store } = setup(fake)
+      const job = await runner.start('run', only ? 'manual' : 'schedule', 'admin@example.com', 'all', [], only as any)
+      await runner.idle(); if (only) await runner.confirm(job.id, 'admin@example.com'); await runner.idle(); await runner.idle()
+      const s = (await store.getSteps(job.id)).find(x => x.target === '101' && x.action === 'apt')
+      if (held) { assert.equal(s!.status, 'skipped'); assert.match(s!.reason!, /^not run: a move to another node is running \(on node-c, guest 101\)/) }
+      else if (s) assert.notEqual(s.status, 'skipped')
+    }
+  }
+})
+
+// --- reading Proxmox ----------------------------------------------------------------------------
+
+const UP = [{ type: 'cluster', quorate: 1 }, { type: 'node', name: 'a', online: 1, ip: '10.0.0.1' }, { type: 'node', name: 'b', online: 0 }, { type: 'node', name: 'c', online: 1, ip: '10.0.0.3' }]
+const answers = (c: () => any): any => ({ fetchStrict: async (p: string) => {
+  if (p === '/cluster/status') return UP
+  // As Proxmox answers /nodes/<node>/tasks: a running task has the status RUNNING and no endtime.
+  if (p.startsWith('/nodes/a/tasks')) return [
+    { type: 'vzdump', id: '105', starttime: 100, status: 'RUNNING' }, { type: 'vncproxy', id: '105', starttime: 90, status: 'RUNNING' },
+    { type: 'vzrestore', id: '106', starttime: 80, status: 'RUNNING' }, { type: 'vzstart', id: '7', starttime: 70, endtime: 71, status: 'OK' },
+  ]
+  if (p.startsWith('/nodes/c/tasks')) return c()
+  throw new Error(`unexpected ${p}`)
+} })
+
+test('a backup Proxmox reports as RUNNING is seen as running', async () => {
+  assert.equal(tasks.taskRunning({ status: 'RUNNING' }), true)
+  const rows = await productionExecutor(answers(() => [])).backupTasks!()
+  assert.equal(rows.find(r => r.vmid === 105)!.ok, null)
+})
+
+test('the running tasks of every online node are read, consoles left out; one unreadable node fails the read', async () => {
+  const read = (c: () => any) => clusterBound('home', productionExecutor(answers(c))).runningTasks()
+  assert.deepEqual(await read(() => [{ type: 'qmigrate', id: '107', starttime: 60 }]), [
+    { node: 'a', type: 'vzdump', vmid: 105, since: 100_000 }, { node: 'a', type: 'vzrestore', vmid: 106, since: 80_000 }, { node: 'c', type: 'qmigrate', vmid: 107, since: 60_000 },
+  ])
+  await assert.rejects(read(() => { throw new Error('HTTP 500') }), /c: HTTP 500/)
+  await assert.rejects(read(() => null), /task list/)
+})
+
+test("a message passes on the task's name, and nothing else of the reason", () => {
+  assert.equal(alertReason('not run: a restore is running (on pve2, guest 105, for 3 hours) (root@10.0.0.9 secret) — reboot pending'), 'a restore was running (on pve2, guest 105, for 3 hours)')
+  assert.equal(alertReason('not run: a Proxmox task (x; rm) is running (on pve2)'), 'the reason is on the Updates page')
+})
+
+// --- HyperProx's own node: the script asks by itself --------------------------------------------
+
+test("the own node's restart script asks for every task, in the same words", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-tasks-'))
+  const now = Math.floor(Date.now() / 1000)
+  const ask = (out: string) => {
+    fs.writeFileSync(`${dir}/pvesh`, `#!/bin/sh\ncat <<'X'\n${out}\nX\n`, { mode: 0o755 })
+    const r = spawnSync('python3', ['-I', '-'], { input: handoff.TASKS_CHECK_PY, env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' })
+    return { code: r.status, said: r.stdout.trim() }
+  }
+  try {
+    assert.deepEqual(ask('[]'), { code: 0, said: '' })
+    assert.deepEqual(ask(JSON.stringify([{ type: 'vncshell', node: 'a', id: '', starttime: now }, { type: 'vzdump', node: 'a', id: '1', starttime: now, endtime: now, status: 'OK' }])), { code: 0, said: '' })
+    for (const t of [{ type: 'vzrestore', id: '105', ago: 3 * 3600 }, { type: 'newthing', id: 'x', ago: 5 }, { type: 'vzdump', id: '', ago: 3 * 86400 }, { type: 'qmigrate', id: '7', ago: 60 }]) {
+      const r = ask(JSON.stringify([{ type: 'vzstart', node: 'z', id: '9', starttime: now }, { type: t.type, node: 'pve2', id: t.id, starttime: now - t.ago - 1 }]))
+      assert.equal(r.code, 1)
+      assert.equal(r.said, tasks.taskInWords({ node: 'pve2', type: t.type, vmid: tasks.taskVmid(t.id), since: 0 }, (t.ago + 1) * 1000))
+    }
+    for (const bad of ['', 'null', '{"a":1}', 'x']) { const r = ask(bad); assert.equal(r.code, 1, bad); assert.match(r.said, /its task list could not be read/) }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  const s = handoff.selfNodeRebootScript('j', 's', 'node-a', { ceph: false })
+  const at = s.indexOf(Buffer.from(handoff.TASKS_CHECK_PY).toString('base64')), boot = s.indexOf('ssh_t systemctl reboot')
+  assert.ok(at > s.indexOf('node-maintenance enable') && at < boot)
+  assert.match(s.slice(at, boot), /clear_flags\s+result false "skipped for safety: \$busy\./)
+  assert.equal(spawnSync('bash', ['-n'], { input: s, encoding: 'utf8' }).status, 0)
+})

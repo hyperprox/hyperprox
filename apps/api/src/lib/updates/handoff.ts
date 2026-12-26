@@ -17,6 +17,7 @@
 import type { UpdatesExecutor, GuestRef } from './executor'
 import { GUEST_UPGRADE_SCRIPT } from './commands'
 import { shq } from '../shell'
+import { HARMLESS_TASKS, TASK_WORDS } from '../pve/tasks'
 
 export const HANDOFF_DIR = '/var/lib/hyperprox-updates'
 
@@ -154,6 +155,27 @@ elif len(nodes) - 1 < len(nodes) // 2 + 1:
 print('quorum kept')
 `
 
+const TASK_SETTLE_MINUTES = 3
+/** Exit 0 when Proxmox runs nothing a restart would cut off; else the oldest such task, in taskInWords' words. /cluster/tasks holds every node's. */
+export const TASKS_CHECK_PY = String.raw`import json, subprocess, sys, time
+HARMLESS, WORDS = json.loads(r'''${JSON.stringify([HARMLESS_TASKS, TASK_WORDS])}''')
+try:
+    r = subprocess.run(['pvesh', 'get', '/cluster/tasks', '--output-format', 'json'], capture_output=True, text=True, timeout=60)
+    rows = [t for t in json.loads(r.stdout) if not t.get('endtime') and str(t.get('status') or 'running').lower() == 'running' and t.get('type') not in HARMLESS]
+    rows.sort(key=lambda t: t.get('starttime') or 0)
+except Exception:
+    print('Proxmox may be busy: its task list could not be read'); sys.exit(1)
+if not rows:
+    sys.exit(0)
+t = rows[0]
+m = int(time.time() - (t.get('starttime') or time.time())) // 60
+n, unit = (m, 'minute') if m < 120 else (m // 60, 'hour') if m < 2880 else (m // 1440, 'day')
+print('%s is running (on %s%s%s)' % (WORDS.get(t.get('type')) or 'a Proxmox task (%s)' % t.get('type'), t.get('node'),
+    ', guest %s' % t['id'] if str(t.get('id') or '').isdigit() else '',
+    ', for %d %s%s%s' % (n, unit, '' if n == 1 else 's', ': it may hang' if unit == 'day' else '') if m >= 1 else ''))
+sys.exit(1)
+`
+
 /**
  * `maintenance: false` (Automatic reboots, a node with guests that cannot move): no HA maintenance and no drain; HA
  * restarts those guests in place when the node is back. noout still goes on around the reboot when Ceph runs.
@@ -212,12 +234,14 @@ if [ "$rc" != "0" ]; then
   else result false "the reboot was refused: $why; $target was not rebooted\${left:+; could not clear:$left (LEFT ON)}"; fi
   exit 1
 fi` : ''}
-# A backup that began meanwhile (the drain takes minutes) holds the reboot; not being able to tell does too.
-if ! pvesh get /cluster/tasks --output-format json 2>/dev/null | python3 -c 'import json,sys; sys.exit(1 if any(t.get("type")=="vzdump" and not t.get("endtime") and t.get("status") in (None,"","running") for t in json.load(sys.stdin)) else 0)' 2>/dev/null; then
+# What Proxmox still does, on any node, holds the reboot; not being able to tell does too. HA's own moves get ${TASK_SETTLE_MINUTES} minutes to end.
+settle_end=$(( $(date +%s) + ${TASK_SETTLE_MINUTES} * 60 ))
+while ! busy=$(echo ${Buffer.from(TASKS_CHECK_PY).toString('base64')} | base64 -d | python3 - 2>&1); do
+  [ "$(date +%s)" -lt "$settle_end" ] && { sleep 10; continue; }
   clear_flags
-  result false "skipped for safety: a backup is running, or whether one is could not be read. $target was not rebooted; the reboot is pending\${left:+; could not clear:$left (LEFT ON)}"
+  result false "skipped for safety: $busy. $target was not rebooted; the reboot is pending\${left:+; could not clear:$left (LEFT ON)}"
   exit 1
-fi
+done
 # Right before the reboot: still quorate, every node online, and quorate with the target gone. Else nothing reboots.
 qwhy=$(echo ${Buffer.from(QUORUM_CHECK_PY).toString('base64')} | base64 -d | python3 - "$target" ${opts.quorum ?? 'plain'} 2>&1); qrc=$?
 if [ "$qrc" != "0" ]; then

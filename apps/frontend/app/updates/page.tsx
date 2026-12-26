@@ -874,7 +874,7 @@ export default function UpdatesPage() {
         <ConfirmDialog title={`Restart ${anyway} now?`} onClose={() => setAnyway(null)}>
           <p className="text-sm" style={{ color: 'var(--text-soft)' }}>
             {bar?.viewers?.count ?? 'People'} may be cut off: what they are playing stops until {anyway} is back.
-            Backups, quorum, Ceph and HA are still checked first. Only this restart stops waiting; a later one waits again.
+            Running Proxmox tasks, quorum, Ceph and HA are still checked first. Only this restart stops waiting; a later one waits again.
           </p>
           <div className="flex justify-end gap-2">
             <Btn kind="danger" onClick={() => void restartAnyway()}>Restart now anyway</Btn>
