@@ -10,6 +10,7 @@ import { DangerButton, GhostButton, Modal, Notice, PrimaryButton } from '@/compo
 import { Pill } from '@/components/visual/kit'
 import { ago, canRestore, filterBackups, gib, groupBackups, typedId, when, type BackupRow, type Overview, type Run, type StorageView } from '@/lib/backups-view'
 import { API, Card, ErrorLine, Field, Row, SEL, Small, Warnings, useBusy, write } from './ui'
+import { OverNotes } from './OverNotes'
 
 interface Contents { storage: StorageView; node: string; rows: BackupRow[] }
 interface Options { overPaused?: string | null; nodes: string[]; node: string | null; suggestion: { vmid: number; ip: string | null; note: string } | null; targets: Array<{ storage: string; content: string }>; backupStorages: string[] }
@@ -158,7 +159,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
           </fieldset>
         )}
         <Field label="Node"><select style={SEL} value={n} disabled={over} onChange={e => setN(e.target.value)}>{(opts?.nodes ?? [n]).map(x => <option key={x}>{x}</option>)}</select></Field>
-        <Field label="Put the disks on" hint={over ? 'Leave as is to put them back where they were.' : undefined}><select style={SEL} value={over ? overTarget : target} onChange={e => (over ? setOverTarget : setTarget)(e.target.value)}>{over && <option value="">Where they were</option>}{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
+        <Field label="Put the disks on" hint={over ? 'Leave as is to put them back where they were. A container with disks on more than one storage needs a choice.' : undefined}><select style={SEL} value={over ? overTarget : target} onChange={e => (over ? setOverTarget : setTarget)(e.target.value)}>{over && <option value="">Where they were</option>}{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
         {!over && (
           <>
             <Field label="Number of the new guest" hint={opts?.suggestion?.note}><input style={SEL} inputMode="numeric" value={newId} onChange={e => setNewId(e.target.value.replace(/\D/g, '').slice(0, 9))} /></Field>
@@ -170,6 +171,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
         {over && (
           <>
             <Field label="Write the backup of its current state to"><select style={SEL} value={safetyStorage} onChange={e => setSafetyStorage(e.target.value)}><option value="">Automatic</option>{(opts?.backupStorages ?? []).map(s => <option key={s}>{s}</option>)}</select></Field>
+            <OverNotes container={row.type === 'ct'} />
             <Field label={`Type the guest's number (${id}) to replace it`}><input style={SEL} inputMode="numeric" value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" /></Field>
           </>
         )}

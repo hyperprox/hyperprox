@@ -17,6 +17,7 @@ import { Panel, styles as vs } from '@/components/visual/kit'
 import { Sheet } from '@/components/plugins/home-assistant/HomeVisual'
 import { BackupChip, BackupJobDialog, type GuestRef } from './BackupChip'
 import type { ManagePreview } from './PbsManage'
+import { OverNotes } from '@/components/backups/OverNotes'
 
 const API = '/api/plugins/pbs'
 
@@ -213,6 +214,7 @@ export function RestoreSheet({ serverId, cluster, g, store, ns, onClose }: { ser
             <div className="flex flex-col gap-2 rounded-md border p-3" style={{ borderColor: 'var(--crit)' }}>
               <b style={{ color: 'var(--crit)' }}>This replaces {g.name} with its state at {at(snap.time)}.</b>
               <small style={{ color: 'var(--text-soft)' }}>Shut it down first. It is backed up as it is now, on this server. Then its disks and snapshots are deleted and it is restored. It stays off: look at it, then start it. If a disk would be lost, you are told and nothing is changed. {g.isPbsServer ? 'It is the backup server itself, so this is refused.' : ''}</small>
+              <OverNotes container={g.type === 'ct'} />
               <label><span style={LABEL}>Type its name ({g.name}) to confirm</span><input style={INPUT} autoCapitalize="none" value={typed} onChange={e => setTyped(e.target.value)} /></label>
               <div><PrimaryButton type="button" style={{ background: 'var(--crit)' }} disabled={busy || typed !== g.name || g.isPbsServer} onClick={() => void go('restore/over', { node: g.node, confirmName: typed })}>{busy ? 'Starting…' : `Restore over ${g.name}`}</PrimaryButton></div>
             </div>
