@@ -45,11 +45,13 @@ check "the node check comes before anything is installed" '[[ "$(sed -n "/^main(
 check "--on-proxmox-node is a flag it knows" 'grep -qE "^ *--on-proxmox-node\) +ON_NODE=true" "${here}/install.sh"'
 
 # Downloads: tried again, with the reason when they never work. Nothing here goes on the network.
-for f in net_retry net_why net_step apt_lists clone_whole run_with_spinner; do
+for f in net_retry net_screen net_say net_why net_step apt_lists clone_whole run_with_spinner; do
   eval "$(sed -n "/^${f}() {/,/^}/p; /^${f}() {.*}$/q" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
-  [[ "$f" != net_* || "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")" == "$(sed -n "/^${f}() {/,/^}/p" "${here}/bootstrap.sh")" ]] || { echo "FAIL  ${f} is not the same in both installers"; fail=1; }
 done
+block() { sed -n '/^# ── hpx-net begin/,/^# ── hpx-net end/p' "${here}/$1"; }
+check "both installers carry the same hpx-net block" '[[ "$(block install.sh | wc -l)" -gt 40 && "$(block install.sh)" == "$(block bootstrap.sh)" ]]'
+eval "$(grep "^NET_CURL=" "${here}/install.sh")"
 export HPX_RETRY_PAUSE=0
 works_at() { echo x >> "${tmp}/tries"; [[ "$(wc -l < "${tmp}/tries")" -ge "$1" ]]; }
 tries() { wc -l < "${tmp}/tries"; }
@@ -57,6 +59,38 @@ tries() { wc -l < "${tmp}/tries"; }
 check "a download that works the third time is a success" '[[ $rc -eq 0 && "$(tries)" -eq 3 ]]'
 : > "${tmp}/tries"; rc=0; net_retry works_at 9 >/dev/null || rc=$?
 check "  and three failures are a failure" '[[ $rc -eq 1 && "$(tries)" -eq 3 ]]'
+# What a person sees while the command's own output goes to the log: plain, and on a terminal under a spinner.
+ui_warn() { echo "! $1"; }
+hidden() { "$@" > "${tmp}/hidden" 2>&1; }
+UI_FANCY=0; : > "${tmp}/tries"; seen="$(net_screen hidden net_retry works_at 3)"
+check "trying again is said on screen" '[[ "$seen" == "! That did not work. Trying again in 5 seconds: try 2 of 3."$'"'\\n'"'"! That did not work. Trying again in 10 seconds: try 3 of 3." ]]'
+UI_FANCY=1; : > "${tmp}/tries"; seen="$(net_screen hidden net_retry works_at 2)"
+check "  and over a spinner its lines are cleared first" '[[ "$seen" == $'"'\\r\\e[J! That did not work. Trying again in 5 seconds: try 2 of 3.'"' ]]'
+UI_FANCY=0
+
+# A real server on this machine that stops half-way, or sends slowly without stopping. The limit is 30 seconds; 2 here.
+python3 - "${tmp}/port" <<'PY' &
+import http.server, sys, time, socketserver
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header('Content-Length', '20'); self.end_headers()
+        for i in range(20):
+            if self.path == '/stalls' and i == 10: time.sleep(30)
+            try: self.wfile.write(b'x'); self.wfile.flush()
+            except OSError: return
+            time.sleep(.25)
+    def log_message(self, *a): pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_threads = True
+s = S(('127.0.0.1', 0), H); open(sys.argv[1], 'w').write(str(s.server_port)); s.serve_forever()
+PY
+server=$!; trap 'kill ${server} 2>/dev/null; rm -rf "${tmp}"' EXIT
+for _ in $(seq 1 50); do [[ -s "${tmp}/port" ]] && break; sleep .1; done
+quick=("${NET_CURL[@]/#30/2}"); url="http://127.0.0.1:$(cat "${tmp}/port")"
+rc=0; t0=$SECONDS; said="$("${quick[@]}" "${url}/stalls" -o "${tmp}/got" 2>&1)" || rc=$?
+check "a download that stalls half-way ends by itself, and is named as the connection" '[[ $rc -eq 28 && $((SECONDS - t0)) -lt 12 && "$(net_why <<< "$said")" == "the connection failed: "*"too slow"* ]]'
+rc=0; "${quick[@]}" "${url}/slow" -o "${tmp}/got" || rc=$?
+check "  a slow one that keeps moving is not cut off" '[[ $rc -eq 0 && "$(wc -c < "${tmp}/got")" -eq 20 ]]'
+check "every download has those limits" '[[ "${NET_CURL[*]}" == *"--connect-timeout 15 --speed-limit 1 --speed-time 30"* ]] && ! grep -hE "^[^#]*curl -f[^|]* -o " "${here}/install.sh" "${here}/packages/hardware/node/"*.sh | grep -vE "speed-time 30|/dev/null" && [[ "$(grep -c "http.lowSpeedLimit=1 -c http.lowSpeedTime=30 clone" "${here}/install.sh")" == 1 ]]'
 while IFS='|' read -r said why; do
   check "why: ${said:0:50}" '[[ "$(net_why <<< "$said")" == "$why" ]]'
 done <<'EOF'
@@ -67,6 +101,9 @@ npm error network request to https://registry.npmjs.org/pnpm failed, reason: get
 Error response from daemon: Get "https://registry-1.docker.io/v2/": dial tcp: lookup registry-1.docker.io on 192.0.2.53:53: no such host|could not resolve registry-1.docker.io
 curl: (7) Failed to connect to github.com port 443 after 9 ms: Could not connect to server|the connection failed: curl: (7) Failed to connect to github.com port 443 after 9 ms: Could not connect to server
 the connection failed: early EOF|the connection failed: early EOF
+connect to 192.0.2.7 port 443 failed: Network is unreachable|the connection failed: connect to 192.0.2.7 port 443 failed: Network is unreachable
+dial tcp 192.0.2.7:443: connect: no route to host|the connection failed: dial tcp 192.0.2.7:443: connect: no route to host
+curl: (28) SSL connection timeout|the connection failed: curl: (28) SSL connection timeout
 error TS2304: Cannot find name 'x'|
 EOF
 (
@@ -75,6 +112,12 @@ EOF
   git() { mkdir "${!#}" || return 1; echo x >> "${tmp}/clones"; [[ "$(wc -l < "${tmp}/clones")" -ge 3 ]] && { touch "${!#}/whole"; return 0; }; touch "${!#}/half"; return 1; }
   net_retry clone_whole >/dev/null
 )
+(
+  REPO_URL=https://git.example.com/x HYPERPROX_DIR="${tmp}/other"; NET_CURL=(false_curl); false_curl() { return 28; }
+  git() { echo x >> "${tmp}/other-clones"; }
+  clone_whole
+) && rc=0 || rc=$?
+check "a server that does not answer: the clone is not left waiting for minutes" '[[ $rc -eq 1 && ! -e "${tmp}/other-clones" ]]'
 check "a clone that stopped part-way starts clean and leaves nothing beside it" '[[ "$(ls "${tmp}/hyperprox")" == whole && ! -e "${tmp}/hyperprox.cloning" ]]'
 (
   apt-get() { echo "$*" >> "${tmp}/apt"; [[ "$*" != *Error-Mode=any* ]]; }

@@ -120,10 +120,10 @@ esac; exit 0`)
         [[ "$*" == *"WIREGUARD_SERVER_RECIPE"* ]] && { echo 'echo recipe'; exit 0; }
         [[ "$*" == *"WG_ADDRESS="*"bash -s"* ]] && { echo "HP_WG_PUB=\${FAKE_WG_PUB:-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=}"; exit 0; }
         [[ "$*" == *"install -y -qq curl"* ]] && flaky prepare "E: Failed to fetch http://files.example.com/curl.deb  Temporary failure resolving 'files.example.com'" && exit 100
-        [[ "$*" == *"cat /run/hpx-install-why"* ]] && { [ ! -e ${root}/why ] || cat ${root}/why; exit 0; }
-        # The command that fetches and runs install.sh is run for real, with the stand-in curl and a /run of its own.
-        [[ "$*" == *"hpx-install-why"* ]] && [[ "\${FAKE_FLAKY:-}" == in* ]] && { c="\${@: -1}"; /bin/bash -c "\${c//\\/run\\/hpx-install-why/${root}\\/why}"; exit $?; }
-        [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit "$FAKE_INSTALL_FAIL"
+        [[ "$*" == *"cat /run/hpx-install-why"* ]] && { cat ${root}/run-hpx-install-why 2>/dev/null; exit 0; }
+        # The commands that fetch and run install.sh are run for real, with the stand-in curl and a /run of its own.
+        [[ "$*" == *"/run/hpx-install.sh"* ]] && [[ "\${FAKE_FLAKY:-}" == in* ]] && { c="\${@: -1}"; /bin/bash -c "\${c//\\/run\\/hpx-/${root}\\/run-hpx-}"; exit $?; }
+        [[ "$*" == *"bash /run/hpx-install.sh"* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit "$FAKE_INSTALL_FAIL"
         [[ "$*" == *"getent hosts"* ]] && [ -n "\${FAKE_NO_DNS:-}" ] && exit 2
         [[ "$*" == *"awk "*nameserver* ]] && { echo 192.0.2.53; exit 0; }
         [[ "$*" == *"/dev/tcp/"* ]] && [ "\${FAKE_NO_DNS:-}" = all ] && exit 1
@@ -158,7 +158,7 @@ o=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && o="$a"; prev="$a"; done
 case "$u" in
   */install.sh) flaky installer && exit 6
     # inside: install.sh starts, and one of its own downloads gives up, saying why.
-    [ "\${FAKE_FLAKY:-}" = "inside always" ] && { echo "echo 'could not resolve files.example.com' > ${root}/why; exit 1" > "$o"; exit 0; }
+    [ "\${FAKE_FLAKY:-}" = "inside always" ] && { echo "echo 'could not resolve files.example.com' > ${root}/run-hpx-install-why; exit 1" > "$o"; exit 0; }
     echo 'exit 0' > "$o";;
   */packages/hardware/node/*.sh) flaky scripts && exit 6; cp "${NODE_SCRIPTS}/\${u##*/}" "$o";;
   *:9100/metrics) echo 'node_exporter_build_info{version="1.9.1"} 1'; echo "node_rapl_package_joules_total{index=\\"0\\"} $(date +%s).5"; echo 'node_drm_gpu_busy_percent{card="card1"} 3';;

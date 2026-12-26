@@ -22,6 +22,7 @@ for f in net_retry clone_whole env_lock env_unlock checkout_ref set_env_line con
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
 LOG_FILE="${tmp}/log"
+eval "$(grep "^NET_CURL=" "${here}/install.sh")"
 
 # An upstream with main, a feature branch and a tag.
 up="${tmp}/up.git"; git init -q --bare -b main "$up"

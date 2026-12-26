@@ -672,7 +672,7 @@ test('the end: one card with the setup link and its key, no yes pipe, the run ma
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
     assert.match(out, /finish the wizard; it already has your answers from here/)
     assert.doesNotMatch(c.calls(), /yes \|/)
-    assert.match(c.calls(), /bash "\$f" < \/dev\/null/)
+    assert.match(c.calls(), /bash \/run\/hpx-install\.sh < \/dev\/null/)
     assert.match(c.calls(), /^pct set 900 --description HyperProx, installed by bootstrap\.sh on \d{4}-\d\d-\d\d$/m)
     assert.match(out, /checks? (answer|do not answer) from here/)
   } finally { c.cleanup() }
@@ -757,8 +757,8 @@ test('Ctrl+C at a question: nothing is created and nothing is left behind', asyn
   } finally { fs.closeSync(hold); c.cleanup() }
 })
 
-test('the installer in the container: Ctrl+C is an interruption, a failed download names the address, both clean up', () => {
-  for (const [code, status, why] of [['130', 130, /Interrupted — undoing/], ['97', 1, /could not download the HyperProx installer from https/], ['1', 1, /failed inside the container; the lines above say at what/]]) {
+test('the installer in the container: Ctrl+C is an interruption, a failure points at its lines, both clean up', () => {
+  for (const [code, status, why] of [['130', 130, /Interrupted — undoing/], ['1', 1, /failed inside the container; the lines above say at what/]]) {
     const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
     try {
       const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_INSTALL_FAIL: code })
