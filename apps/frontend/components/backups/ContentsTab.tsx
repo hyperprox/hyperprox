@@ -116,6 +116,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
   const [mode, setMode] = useState<'new' | 'over'>('new')
   const [n, setN] = useState(node)
   const [target, setTarget] = useState('')
+  const [overTarget, setOverTarget] = useState('')   // empty: each disk goes back to the storage it was on
   const [newId, setNewId] = useState('')
   const [start, setStart] = useState(false)
   const [disconnected, setDisconnected] = useState(true)
@@ -139,7 +140,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
   const over = mode === 'over'
   useEffect(() => { if (over && guest) setN(guest.node) }, [over, guest])
   const id = row.vmid ?? 0
-  const body = { storage, volid: row.volid, node: n, targetStorage: target }
+  const body = { storage, volid: row.volid, node: n, targetStorage: over ? overTarget : target }
   const go = async () => {
     const r = over
       ? await b.run(() => write<Run>('/restore/over', 'POST', { ...body, confirmId: typed.trim(), safetyStorage: safetyStorage || undefined }))
@@ -157,7 +158,7 @@ function RestoreDialog({ storage, row, node, ov, onClose, onStarted }: { storage
           </fieldset>
         )}
         <Field label="Node"><select style={SEL} value={n} disabled={over} onChange={e => setN(e.target.value)}>{(opts?.nodes ?? [n]).map(x => <option key={x}>{x}</option>)}</select></Field>
-        <Field label="Put the disks on" hint={over ? 'Leave as is to put them back where they were.' : undefined}><select style={SEL} value={target} onChange={e => setTarget(e.target.value)}>{over && <option value="">Where they were</option>}{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
+        <Field label="Put the disks on" hint={over ? 'Leave as is to put them back where they were.' : undefined}><select style={SEL} value={over ? overTarget : target} onChange={e => (over ? setOverTarget : setTarget)(e.target.value)}>{over && <option value="">Where they were</option>}{(opts?.targets ?? []).map(t => <option key={t.storage} value={t.storage}>{t.storage}</option>)}</select></Field>
         {!over && (
           <>
             <Field label="Number of the new guest" hint={opts?.suggestion?.note}><input style={SEL} inputMode="numeric" value={newId} onChange={e => setNewId(e.target.value.replace(/\D/g, '').slice(0, 9))} /></Field>
