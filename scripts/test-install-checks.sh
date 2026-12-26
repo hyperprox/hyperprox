@@ -11,11 +11,27 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice refuse_on_node; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
 warn() { echo "WARN $*"; }; info() { echo "INFO $*"; }
+
+# On a Proxmox node the installer stops (it would put Docker on the node), with or without a terminal, unless the
+# flag says otherwise. In a guest it says nothing and goes on.
+on_node() { (ON_NODE="$1" HPX_PVE_ETC="$2" PATH="$3"; refuse_on_node) < /dev/null; }
+mkdir -p "${tmp}/node" "${tmp}/etc-pve"; printf '#!/bin/bash\necho pve-manager/9.1.0/abc\n' > "${tmp}/node/pveversion"; chmod +x "${tmp}/node/pveversion"
+none="${tmp}/no-such"
+rc=0; out="$(on_node false "$none" "${tmp}/node")" || rc=$?
+check "a Proxmox node: refused, naming the command to run instead" '[[ $rc -eq 1 && "$out" == *"Nothing was installed"*"/bootstrap.sh | bash"* ]]'
+rc=0; out="$(on_node false "${tmp}/etc-pve" "$none")" || rc=$?
+check "a node whose tools are not on the PATH: refused too" '[[ $rc -eq 1 ]]'
+rc=0; out="$(on_node true "$none" "${tmp}/node")" || rc=$?
+check "--on-proxmox-node goes on, and says so" '[[ $rc -eq 0 && "$out" == WARN*--on-proxmox-node* ]]'
+rc=0; out="$(on_node false "$none" "$none")" || rc=$?
+check "in a guest: nothing said, and it goes on" '[[ $rc -eq 0 && -z "$out" ]]'
+check "the node check comes before anything is installed" '[[ "$(sed -n "/^main() {/,/^}/p" "${here}/install.sh" | grep -nm1 refuse_on_node | cut -d: -f1)" -lt "$(sed -n "/^main() {/,/^}/p" "${here}/install.sh" | grep -nm1 detect_environment | cut -d: -f1)" ]]'
+check "--on-proxmox-node is a flag it knows" 'grep -qE "^ *--on-proxmox-node\) +ON_NODE=true" "${here}/install.sh"'
 
 mkdir -p "${tmp}/bin"
 cat > "${tmp}/bin/docker" <<'EOF'
