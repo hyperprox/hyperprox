@@ -781,7 +781,7 @@ async function api(method, path, body, timeoutMs){
     document.body.innerHTML = '<div style="max-width:560px;margin:12vh auto;font:15px/1.6 system-ui;color:#e6edf3;background:#0a111c;padding:28px;border:1px solid #2fd6e8;border-radius:10px">' +
       '<h2 style="margin-top:0;color:#2fd6e8">Open the setup link from the installer</h2>' +
       '<p>For safety, the setup wizard only accepts requests that carry the setup key. Use the link the installer printed &mdash; it ends in <code>#k=&hellip;</code>.</p>' +
-      '<p>Lost it? On the HyperProx host run:<br><code>grep SETUP_SECRET /opt/hyperprox/.env</code><br>and open <code>https://&lt;host&gt;/setup#k=&lt;that value&gt;</code>.</p></div>'
+      '<p>Lost it? On the machine HyperProx runs on, this prints it again:<br><code>hyperprox setup-link</code></p></div>'
     throw new Error('setup key required')
   }
   return r.json()

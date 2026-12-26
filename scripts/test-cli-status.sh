@@ -55,4 +55,11 @@ out="$(st FAKE_PS="hyperprox-prometheus" FAKE_hyperprox_prometheus="restarting 9
 check "no healthcheck: no \"health -\" in the line"            '[[ "$out" == *"CRASH-LOOPING (restarting, restarted 9 times;"* ]]'
 out="$(st FAKE_DOCKER_DOWN=1 FAKE_PS="")" && rc=0 || rc=$?
 check "docker down: said, and the status fails"            '[[ "$out" == *"docker: DOWN"* && "$rc" -ne 0 ]]'
+
+# `hyperprox setup-link`: the wizard while it is not finished (it connects Proxmox), then the owner's sign-up page.
+link() { printf '%s\n' "$@" > "${tmp}/.env"; env PATH="${tmp}/bin:$PATH" HYPERPROX_DIR="${tmp}" bash "${here}/bin/hyperprox" setup-link 2>&1 || true; }
+check "setup-link: the wizard while setup is not finished"  '[[ "$(link SETUP_COMPLETE=false SETUP_SECRET=abc HYPERPROX_PUBLIC_URL=https://192.0.2.10)" == "https://192.0.2.10/setup#k=abc" ]]'
+check "  the owner's page once the wizard is done"          '[[ "$(link SETUP_COMPLETE=true SETUP_SECRET=abc HYPERPROX_PUBLIC_URL=https://192.0.2.10)" == "https://192.0.2.10/login#k=abc" ]]'
+check "  no link once there is an owner"                    '[[ "$(link SETUP_COMPLETE=true)" == *"already exists"* ]]'
+check "  and the help names it"                             'grep -q "setup-link" <<< "$(bash "${here}/bin/hyperprox" help)"'
 exit "${fail}"

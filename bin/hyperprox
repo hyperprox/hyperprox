@@ -10,7 +10,8 @@
 #                      API tokens for automation; writes the database directly, works while locked.
 #                      create prints the token once on stdout (messages go to stderr)
 #   hyperprox setup-link
-#                      print the first-time setup link again (only until the owner account exists)
+#                      print the first-time setup link again (only until the owner account exists): the setup wizard,
+#                      or, once the wizard is finished, the page that creates the owner account
 #   hyperprox pve-exporter [status | setup | --fresh]
 #                      give the PVE exporter its own read-only Proxmox token (PVEAuditor) and restart it;
 #                      needs HyperProx unlocked, since it is made with the admin token held in memory
@@ -169,7 +170,7 @@ cmd_token() {
 # The PVE exporter's read-only token. The API makes it (only it holds the admin token, and only while
 # unlocked); apps/api/dist/cli/pve-exporter.js calls it with a one-off API token it revokes afterwards.
 cmd_setup_link() {
-  local secret base
+  local secret base page=setup
   secret="$(envval SETUP_SECRET)"
   if [[ -z "$secret" ]]; then
     echo "There is no setup key: the owner account already exists. Sign in at /login." >&2
@@ -177,7 +178,9 @@ cmd_setup_link() {
   fi
   base="$(envval HYPERPROX_PUBLIC_URL)"
   [[ -n "$base" ]] || base="https://$(hostname -I 2>/dev/null | awk '{print $1}')"
-  echo "${base%/}/login#k=${secret}"
+  # The wizard connects Proxmox, so it comes first; once it has finished only the owner account is left to make.
+  [[ "$(envval SETUP_COMPLETE)" == true ]] && page=login
+  echo "${base%/}/${page}#k=${secret}"
 }
 
 cmd_pve_exporter() {
@@ -195,7 +198,7 @@ cmd_pve_exporter() {
   DATABASE_URL="$db" HYPERPROX_API_URL="$API_URL" node "$js" "$@"
 }
 
-USAGE="usage: hyperprox {status|lock|token|pve-exporter}"
+USAGE="usage: hyperprox {status|lock|token|setup-link|pve-exporter}"
 case "${1:-}" in
   status) cmd_status ;;
   lock)   cmd_lock ;;
@@ -204,5 +207,5 @@ case "${1:-}" in
   pve-exporter) shift; cmd_pve_exporter "$@" ;;
   -h|--help|help) echo "$USAGE" ;;
   "")     echo "$USAGE" >&2; exit 2 ;;
-  *)      echo "hyperprox: unknown command '$1' (try: status, lock, token, pve-exporter)" >&2; exit 2 ;;
+  *)      echo "hyperprox: unknown command '$1' (try: status, lock, token, setup-link, pve-exporter)" >&2; exit 2 ;;
 esac
