@@ -83,7 +83,7 @@
 .meta{font:400 12px var(--font-mono,'IBM Plex Mono',monospace);color:var(--text-muted);overflow-wrap:anywhere}
 .meta b{color:var(--text-bright);font-weight:500}
 .strip{display:flex;gap:6px;align-items:stretch;overflow-x:auto;padding:2px;min-width:0}
-.stage{display:flex;flex-direction:column;gap:4px;min-width:84px;position:relative;padding-right:10px}
+.stage{display:flex;flex-direction:column;gap:4px;flex:none;min-width:84px;position:relative;padding-right:10px}
 .stage>em{font:400 9px var(--font-mono,'IBM Plex Mono',monospace);color:var(--text-muted);font-style:normal;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap}
 .chip{font:400 11px var(--font-mono,'IBM Plex Mono',monospace);border:1px solid;border-radius:5px;padding:4px 7px;cursor:pointer;background:var(--ground-inset);display:flex;align-items:center;gap:5px;color:inherit;text-align:left;min-height:26px;white-space:nowrap}
 .chip:hover{filter:brightness(1.4)}
@@ -138,6 +138,12 @@
  .qring{width:68px;height:68px}.qring b{font-size:24px}
  .nodes{padding-left:0;grid-template-columns:minmax(0,1fr)}.links{display:none}
  .pl{grid-template-columns:minmax(0,1fr)}.acts{justify-content:flex-start}
+ /* A phone has no room for stages side by side: they stack, and the jobs of a stage wrap onto as many lines as they need. */
+ .strip{flex-direction:column;gap:12px;overflow-x:visible;padding:0}
+ .stage{flex-direction:row;flex-wrap:wrap;gap:6px;min-width:0;padding-right:0}
+ .stage>em{flex:0 0 100%;font-size:10px}
+ .chip{max-width:100%;min-height:34px;padding:6px 10px;white-space:normal}
+ .cname{min-width:0}
  .panel{padding:14px}
  .thumbs{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
