@@ -26,6 +26,9 @@ know or do before they install. Newest entry at the top.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **The installer for inside a container no longer goes ahead on a Proxmox server itself.** Pasted there, it warned and then put Docker on the server without waiting for an answer. It now stops, changes nothing, and gives the command that makes a container for HyperProx.
   - Technical: `install.sh` refuses where `pveversion` or `/etc/pve` exists; `--on-proxmox-node` overrides, also to run it again for a HyperProx that already lives on a node.
+- **The key HyperProx adds to your Proxmox servers always gets a line of its own.** If the last key in the list had no line end, HyperProx's key landed on the same line. It then did not work, and deleting "its line" would have deleted your own key too. An install that fails now also takes its key out again in every case.
+  - If you installed an earlier version and want to remove its key, see "Node login" in the install guide first.
+  - Technical: `ak_add` and `ak_remove` in `bootstrap.sh`; the file is compared after each write and put back if it differs.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.

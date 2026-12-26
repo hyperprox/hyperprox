@@ -27,8 +27,11 @@ Then it asks, in this order:
    `hyperprox-ct<ID>`), adds its public half to root's `authorized_keys` (a Proxmox cluster shares that file, so
    one entry covers every node), proves it works on each node, and hands the private half to the setup wizard,
    which holds it in memory until you create the owner account and then keeps it in the vault. It is never
-   written in the container. To revoke it later, delete the line ending `hyperprox-ct<ID>` from
-   `/root/.ssh/authorized_keys` on any node. If the install fails, the installer removes the line again.
+   written in the container. If the install fails, the installer removes the key again. To revoke it later, open
+   `/root/.ssh/authorized_keys` on any node and remove **only the key that ends in `hyperprox-ct<ID>`**: from its
+   `ssh-ed25519` up to and including that name. That is normally a whole line. Look at how the line starts first:
+   version 0.12.1-beta and earlier could put it on the same line as another key. If something stands before that
+   last `ssh-ed25519`, it is your own key: keep it, and delete only the part after it.
    Say no and add a login later under Settings → Setup checklist.
 4. **Remote access.** How you want to reach HyperProx when you are away from home:
    - **Tailscale**: installed in HyperProx's own container. It shows a sign-in link and a QR code; you sign in
