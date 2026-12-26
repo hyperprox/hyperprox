@@ -11,7 +11,7 @@
 // =============================================================================
 
 import { pbsMountCleanup } from '../lib/pbs/setup-deps'
-import type { FastifyPluginAsync, FastifyReply } from 'fastify'
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { currentContext, requestContext } from '../lib/auth'
 import { strictParams } from '../lib/route-params'
 import { auditBy, contextActor, contextIsAdmin } from '../lib/http/request-actor'
@@ -669,11 +669,11 @@ export const clusterRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
   // Stop, shut down and restart are confirmed (lib/power-confirm.ts) before the action's own route code runs.
-  const confirmGuestPower = async (req: any, reply: FastifyReply) => {
+  const confirmGuestPower = async (req: FastifyRequest<G & { Body: { action?: PowerAction } }>, reply: FastifyReply) => {
     const row = clusterRow(req.params.id), verb = req.body?.action
     if (!row || (verb !== 'stop' && verb !== 'shutdown' && verb !== 'reboot')) return   // answered by the route itself
     const { type, vmid } = req.params
-    if (!(await runInCluster(row.id, () => confirmPower(req, reply, { type, vmid: Number(vmid) }, verb)))) return reply
+    if (!(await runInCluster(row.id, () => confirmPower(req, reply, { type: type === 'qemu' ? 'qemu' : 'lxc', vmid: Number(vmid) }, verb)))) return reply
   }
   fastify.post<G & { Body: { action?: PowerAction } }>('/:id/guests/:node/:type/:vmid/power', { preHandler: confirmGuestPower }, guestRoute((g, b) => power({ pve: pveFromEnv() }, g, b.action), 'power'))
   fastify.post<G & { Body: { name?: string; description?: string } }>('/:id/guests/:node/:type/:vmid/snapshot', guestRoute((g, b) => snapshot({ pve: pveFromEnv() }, g, String(b.name ?? ''), String(b.description ?? '')), 'snapshot'))

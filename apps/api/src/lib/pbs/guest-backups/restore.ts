@@ -248,7 +248,6 @@ export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams)
   await c.done('Stop it', `${name} is stopped (HA state was ${ha ?? 'not managed'}; it ${wasRunning ? 'was running' : 'was stopped'}).`)
 
   let kept = 'nothing of the current state'
-  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
   if (p.safety === 'backup') {
     await c.step('Keep the current state')
     const target = p.safetyStorage ?? l.mine[0]?.storage

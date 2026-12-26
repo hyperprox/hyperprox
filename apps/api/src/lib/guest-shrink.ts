@@ -133,7 +133,7 @@ export async function withGuestLock<T>(g: GuestRef, fn: () => Promise<T>): Promi
 export const minGiB = (used: number) => Math.max(1, Math.ceil(used * MARGIN / GIB))
 
 /** What a restore over this container would lose: a disk that no backup holds, or that does not come back as it was. */
-function refuseLostMounts(cfg: Record<string, any>): void {
+function refuseLostMounts(cfg: Record<string, unknown>): void {
   for (const k of Object.keys(cfg).filter(x => /^mp\d+$/.test(x))) {
     if (describeDisk(k, cfg[k]).blocked) throw new DiskRefusal(`This container has a mount point (${k}) that a backup cannot carry over, so it is not shrunk here.`)
     if (!inBackups(cfg[k])) throw new DiskRefusal(`Mount point ${k} is left out of backups, so a restore would lose it. It is not shrunk here.`)
@@ -142,12 +142,12 @@ function refuseLostMounts(cfg: Record<string, any>): void {
   }
 }
 /** Everything else that makes a restore over this container lose something, or fail. */
-async function refuseRestoreOver(pve: GuestPve, g: GuestRef, cfg: Record<string, any>): Promise<void> {
+async function refuseRestoreOver(pve: GuestPve, g: GuestRef, cfg: Record<string, unknown>): Promise<void> {
   if (Number(cfg.protection) === 1) throw new DiskRefusal('This container is protected against removal, and a restore replaces it. Turn protection off first.')
   if (cfg.lock) throw new DiskRefusal(`This container is locked (${String(cfg.lock).slice(0, 20)}): something else is working on it. Try again when that is done.`)
   if (Object.keys(cfg).some(k => /^unused\d+$/.test(k))) throw new DiskRefusal('This container has unused disks, which a backup does not carry over. Remove them first.')
   // Proxmox drops raw lxc.* lines on a restore unless root@pam itself asks, which an API token never is (LXC/Create.pm).
-  const raw = Array.isArray(cfg.lxc) ? cfg.lxc.map(l => String(l?.[0] ?? '')).filter(Boolean) : []
+  const raw = Array.isArray(cfg.lxc) ? cfg.lxc.map((l: unknown) => (Array.isArray(l) ? String(l[0] ?? '') : '')).filter(Boolean) : []
   if (raw.length) throw new DiskRefusal(`This container has settings that Proxmox drops when it restores a backup (${[...new Set(raw)].slice(0, 3).join(', ')}), so it is not shrunk here.`)
   refuseLostMounts(cfg)
   let snaps: any[]
@@ -498,7 +498,7 @@ export async function restoreOriginal(deps: ShrinkDeps, job: ShrinkJob): Promise
   try {
     const prev = job.state
     const st = await deps.pve.get<any>(`${base(job.guest)}/status/current`).catch(e => { if (goneWords(e)) return null; throw e })
-    if (st) refuseLostMounts(await deps.pve.get<Record<string, any>>(`${base(job.guest)}/config`).catch(() => ({})))
+    if (st) refuseLostMounts(await deps.pve.get<Record<string, unknown>>(`${base(job.guest)}/config`).catch(() => ({})))
     job.wasRunning = true; job.ha = await isHa(deps.pve, job.guest)
     job.state = 'running'; job.note = 'Restoring the original'; job.op = 'restore'; job.restoreStarted = false; job.stopRequested = true; job.expiresAt = null; persist(job)
     try {
@@ -558,10 +558,10 @@ async function recoverOne(d: ShrinkDeps, j: ShrinkJob): Promise<boolean> {
       const s = await d.pve.get<any>(`/nodes/${enc(g.node)}/tasks/${enc(last.upid)}/status`).catch(e => { if (goneWords(e)) return null; throw e })
       if (s?.status === 'running') { await waitTask(d, g.node, last.upid, last.what, 600).catch(() => {}); lastOk = null }
       else if (s?.status === 'stopped') lastOk = s.exitstatus === 'OK'
-      if (s?.status === 'running') { const again = await d.pve.get<any>(`/nodes/${enc(g.node)}/tasks/${enc(last.upid)}/status`); if (again?.status === 'running') return false; lastOk = again?.exitstatus === 'OK' }
+      if (s?.status === 'running') { const again = await d.pve.get<{ status?: string; exitstatus?: string } | null>(`/nodes/${enc(g.node)}/tasks/${enc(last.upid)}/status`); if (again?.status === 'running') return false; lastOk = again?.exitstatus === 'OK' }
     }
     // A stop, a backup or a restore can have been asked for in the moment before the restart, with no time to write its task down.
-    if (j.stopRequested && ((await d.pve.get<any[]>(`/nodes/${enc(g.node)}/tasks?source=active&vmid=${g.vmid}`)) ?? []).some(t => !t?.endtime && /^(running)?$/i.test(String(t?.status ?? '')))) return false
+    if (j.stopRequested && ((await d.pve.get<Array<{ endtime?: number; status?: string }> | null>(`/nodes/${enc(g.node)}/tasks?source=active&vmid=${g.vmid}`)) ?? []).some(t => !t?.endtime && /^(running)?$/i.test(String(t?.status ?? '')))) return false
     const bring = async () => { if (j.wasRunning) await power(d, j, 'started') }
     const again = j.wasRunning ? 'started again' : 'left stopped'
     let st: any
