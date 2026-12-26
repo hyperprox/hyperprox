@@ -404,6 +404,15 @@ class Keyholder:
 
     # ---- loop ----------------------------------------------------------------
 
+    def wake_on_signals(self):
+        """A signal that lands just before the loop goes to sleep does not end that sleep: Python would act on it only
+        at the next request. With this it also writes a byte that the loop waits for."""
+        self.wake, self.waker = socket.socketpair()   # kept: closing either would end this
+        self.wake.setblocking(False)
+        self.waker.setblocking(False)
+        self.sel.register(self.wake, selectors.EVENT_READ, Stop)
+        signal.set_wakeup_fd(self.waker.fileno(), warn_on_full_buffer=False)
+
     def run(self):
         self.listen()
         log(f'listening on {self.args.socket} (instance {self.instance}); locked; peer check: {self.peer.method}')
@@ -421,6 +430,8 @@ class Keyholder:
             if self.deadline is not None:
                 timeout = max(0.0, self.deadline - time.monotonic())
             for key, events in self.sel.select(timeout):
+                if key.data is Stop:
+                    raise Stop()
                 if key.data is None:
                     self.accept()
                     continue
@@ -457,6 +468,7 @@ def main():
     def stop(_sig, _frm):
         raise Stop()
 
+    kh.wake_on_signals()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:

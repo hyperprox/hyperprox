@@ -6,6 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 export const KEYHOLDER_BIN = path.resolve(__dirname, '..', '..', '..', '..', 'bin', 'hyperprox-keyholder')
+/** How long a stop may take before the test fails and the process is killed. */
+const STOP_MS = 5000
 
 export interface RunningKeyholder {
   proc: ChildProcess
@@ -23,10 +25,10 @@ export function keyholderDir(): string {
   return dir
 }
 
-export async function startKeyholder(opts: { dir?: string; args?: string[]; expectFail?: boolean } = {}): Promise<RunningKeyholder> {
+export async function startKeyholder(opts: { dir?: string; args?: string[]; expectFail?: boolean; program?: string[] } = {}): Promise<RunningKeyholder> {
   const dir = opts.dir ?? keyholderDir()
   const socket = path.join(dir, 'keyholder.sock')
-  const proc = spawn('python3', [KEYHOLDER_BIN, '--socket', socket, ...(opts.args ?? [])], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawn('python3', [...(opts.program ?? [KEYHOLDER_BIN]), '--socket', socket, ...(opts.args ?? [])], { stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''
   proc.stdout!.on('data', d => { out += d })
   proc.stderr!.on('data', d => { out += d })
@@ -44,7 +46,9 @@ export async function startKeyholder(opts: { dir?: string; args?: string[]; expe
     output: () => out,
     stop: async (signal: NodeJS.Signals = 'SIGTERM') => {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill(signal)
-      return exited
+      let timer: NodeJS.Timeout | undefined
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error(`the keyholder did not exit within ${STOP_MS} ms of ${signal}`)) }, STOP_MS) })
+      return Promise.race([exited, late]).finally(() => clearTimeout(timer))
     },
   }
 }
