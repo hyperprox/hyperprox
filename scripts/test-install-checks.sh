@@ -11,7 +11,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "${tmp}"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
-for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource refuse_on_node confirm backup_vault; do
+for f in compose_rows container_problems prometheus_size lxc_static_advice machine_memory_mb disk_free check_machine backup_database net_retry node_repo docker_key clone_whole _install_node_nodesource refuse_on_node docker_refused confirm backup_vault; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
@@ -141,5 +141,8 @@ check "  8 GB free is refused"                                       '[[ "$(room
 check "  but is enough to run it again over an existing install"     '[[ "$(EXISTING=1 room 8192 8)" == OK* ]]'
 check "  Docker on a small disk of its own is refused"               '[[ "$(room 8192 50 3)" == "DIE Not enough free disk: Docker"*"/var"* ]]'
 check "  HYPERPROX_SKIP_SIZE_CHECK=1 goes on, and says so"           '[[ "$(HYPERPROX_SKIP_SIZE_CHECK=1 room 1024 1)" == "WARN "*"not checked"* ]]'
+echo 'error during container init: open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied' > "${tmp}/said"
+check "Docker refused by an old Proxmox: says to update the node, and how" '[[ "$(docker_refused "${tmp}/said")" == *"On the Proxmox node"*"apt-get install lxc-pve"* ]]'
+check "  refused for another reason: not blamed on that"             '[[ "$(VIRT_TYPE=lxc docker_refused /dev/null)" == *"nesting and keyctl"* && "$(docker_refused)" == *"systemctl status docker"* ]]'
 check "the check comes before anything is installed or changed"      '[[ "$(sed -n "/^main() {/,/^}/p" "${here}/install.sh" | grep -A1 "^  detect_environment" | tail -1)" == "  check_machine" ]]'
 exit "${fail}"
