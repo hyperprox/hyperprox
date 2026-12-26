@@ -31,9 +31,10 @@ esac
 S
 stand_in chroot <<< 'id="$(basename "$(dirname "$1")")"; [ -e "$W/mounted-$id" ] && cat "$W/ct$id$3"'
 stand_in pvesh <<'S'
+case "${FAKE_READ:-}" in "$2 fails") exit 1;; "$2 empty") exit 0;; "$2 odd") echo "{}"; exit 0;; "$2 short") echo "[]"; exit 0;; esac
 case "$2" in
   /nodes) echo "[{\"node\":\"pve1\",\"status\":\"online\"},{\"node\":\"pve2\",\"status\":\"${FAKE_PVE2:-online}\"}]";;
-  /cluster/status) echo '[{"type":"node","name":"pve1","ip":"192.0.2.11"},{"type":"node","name":"pve2","ip":"192.0.2.12"}]';;
+  /cluster/status) echo '[{"type":"node","name":"pve1","ip":"192.0.2.11"},{"type":"node","name":"pve2","ip":"192.0.2.12"},{"type":"cluster","quorate":'"${FAKE_QUORATE:-1}"'}]';;
   /access/users) perl -MJSON::PP -e 'my %u; while (<STDIN>) { chomp; my ($u, $n, $c) = split /\t/; push @{ $u{$u} }, { tokenid => $n, comment => $c // "" } } print encode_json([ map { { userid => $_, tokens => $u{$_} } } sort keys %u ])' < "$W/tokens";;
 esac
 S
@@ -111,6 +112,46 @@ check "a container that cannot be read: nothing is removed"   '[[ $rc -ne 0 && "
 
 cluster away; before="$(state)"; out="$(FAKE_PVE2=offline run -y)"; rc=$?
 check "a node that is off: nothing is removed, and it says why" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Not every node answers" <<< "$out"'
+
+# "No answer" and "nothing there" are different things: every list Proxmox gives is either read whole or nothing goes.
+cluster unread; before="$(state)"
+for l in /nodes /cluster/status /access/users; do for how in fails empty odd short; do
+  out="$(FAKE_READ="$l $how" run -y)"; rc=$?
+  check "pvesh get $l, $how: nothing is removed, and it says what it could not read" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "pvesh get $l" <<< "$out" && ! grep -q "^pct shutdown" "$W/calls"'
+done; done
+out="$(FAKE_QUORATE=0 run -y)"; rc=$?
+check "no quorum: said at the start, nothing is removed"      '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "no quorum" <<< "$out"'
+
+# authorized_keys holds the owner's own keys.
+two='ssh-ed25519 AAAAtwo hyperprox-ct100'
+cluster glued; printf 'ssh-ed25519 AAAAown owner@pc%s\n' "$two" > "$W/ssh/authorized_keys"; before="$(cat "$W/ssh/authorized_keys")"; out="$(run -y)"; rc=$?
+check "its key glued to the owner's: the line stays, and it says how to part them" '[[ $rc -eq 0 && "$(cat "$W/ssh/authorized_keys")" == "$before" ]] && grep -q "line 1 of .*authorized_keys: .*not alone" <<< "$out"'
+cluster edited; printf 'from="192.0.2.0/24" %s\n# note %s\n' "$two" "$two" > "$W/ssh/authorized_keys"; before="$(cat "$W/ssh/authorized_keys")"; run -y >/dev/null
+check "a line somebody changed, and a comment: left"          '[[ "$(cat "$W/ssh/authorized_keys")" == "$before" ]]'
+cluster noeol; printf '# mine\nssh-ed25519 AAAAown owner@pc\n%s\n\nssh-rsa AAAAlast last@pc' "$two" > "$W/ssh/authorized_keys"; cp "$W/ssh/authorized_keys" "$W/k"; out="$(run -y)"
+check "only its line goes; comments, blank lines and order stay" '[[ "$(cat "$W/ssh/authorized_keys")" == "$(grep -v ct100 "$W/k")" ]]'
+bk="$(sed -n 's/^.*readable by root only: //p' <<< "$out")"
+check "  a copy is kept where a restart does not lose it, for root only, and named" '[[ "$bk" == "$W/pw/"* && "$(stat -c %a "$bk")" == 600 ]] && cmp -s "$bk" "$W/k"'
+cluster short; cat > "$B/cat" <<'S'
+#!/bin/bash
+# The first write into authorized_keys comes out empty, as on a full disk.
+if [ -n "${FAKE_SHORT:-}" ] && [ "$(readlink /proc/$$/fd/1)" = "$W/ssh/authorized_keys" ] && [ ! -e "$W/tmp/short" ]; then /bin/touch "$W/tmp/short"; exit 1; fi
+exec /bin/cat "$@"
+S
+chmod +x "$B/cat"; before="$(cat "$W/ssh/authorized_keys")"; out="$(FAKE_SHORT=1 run -y)"; rc=$?; rm "$B/cat"
+check "a write that fails is put back, and the container stays" '[[ $rc -ne 0 && -e "$W/tmp/short" && "$(cat "$W/ssh/authorized_keys")" == "$before" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && grep -q "Could not change" <<< "$out"'
+
+# Switched off, with an address from DHCP: known by its keys, not by where it was.
+cluster dhcp; sed -i 's|ip=192.0.2.50/24|ip=dhcp|' "$W/pve/nodes/pve1/lxc/100.conf"; echo 105 > "$W/running"; before="$(state)"; out="$(run -y)"; rc=$?
+check "off, DHCP, an older version's record: stops and says to start it" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Start the container and run this again" <<< "$out"'
+echo 'ssh-ed25519 AAAAfour hyperprox-scheduler' > "$W/ct100/opt/hyperprox/data/scheduler-key.pub"; out="$(run -y)"; rc=$?
+check "off, DHCP, its key on record: everything of its own goes" '[[ $rc -eq 0 && ! -s "$W/sched" && ! -e "$W/sys-pve2$GATE" ]] && ! grep -q AAAAfour "$W/ssh/authorized_keys"'
+cluster moved; echo 'ssh-ed25519 AAAAother hyperprox-scheduler' > "$W/ct100/opt/hyperprox/data/scheduler-key.pub"; out="$(run -y)"
+check "somebody else's maintenance key at the address it has now: left, with the gate" 'grep -q AAAAfour "$W/ssh/authorized_keys" && [[ -e "$W/sys-pve1$GATE" && -s "$W/sched" ]]'
+cluster renum; sed -i 's/hyperprox-ct100$/hyperprox-ct88/' "$W/ssh/authorized_keys"; out="$(run --dry-run)"
+check "a key under a number no container has: named"          'grep -q "hyperprox-ct88 .*no container 88" <<< "$out"'
+sed -i 's/{"results"/{"nodeLoginKey":"ssh-ed25519 AAAAtwo hyperprox-ct88","results"/' "$W/ct100/opt/hyperprox/data/setup/bootstrap.json"; run -y > /dev/null
+check "  and removed when its record says it is its own"      '! grep -q AAAAtwo "$W/ssh/authorized_keys" && grep -q hyperprox-ct1001 "$W/ssh/authorized_keys"'
 
 cluster shared; touch "$W/sys-pve1/needs-prometheus-node-exporter" "$W/sys-pve2/etc/hyperprox/node-exporter-prior"; out="$(run -y)"
 check "a package others use stays, and is listed"             '[[ -e "$W/sys-pve1/pkg-prometheus-node-exporter" ]] && grep -q "other packages use it" <<< "$out"'

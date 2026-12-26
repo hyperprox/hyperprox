@@ -50,7 +50,8 @@ bad()  { printf '[fail] %s\n' "$*"; FAILED=1; }
 die()  { printf '[fail] %s\n' "$*" >&2; exit 1; }
 
 # ---- reading the cluster ----------------------------------------------------
-json() { perl -MJSON::PP -e 'local $/; my $d = eval { decode_json(<STDIN>) }; exit 0 unless defined $d; '"$1"; }   # json 'perl using $d'
+# An answer that is no JSON is a failure (exit 3), never "nothing there".
+json() { perl -MJSON::PP -e 'local $/; my $d = eval { decode_json(<STDIN>) }; exit 3 unless ref $d; '"$1"; }   # json 'perl using $d'
 conf_of() { local f; for f in "$PVE_ETC"/nodes/*/lxc/"$1".conf; do [ -f "$f" ] && { echo "$f"; return 0; }; done; return 1; }
 conf_node() { local d="${1%/lxc/*}"; echo "${d##*/}"; }
 # Only the current config, not its snapshots; the description is its leading # lines.
@@ -60,7 +61,9 @@ conf_ip()   { awk '/^\[/ {exit} /^net[0-9]+:/ && match($0, /ip=[0-9.]+\//) {prin
 is_ours()   { conf_desc "$1" | grep -qE "^(${MARK}|hyperprox-install-[0-9a-f]+$)"; }
 hyperprox_cts() { local f; for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do [ -f "$f" ] && is_ours "$f" && basename "$f" .conf; done | sort -n; }
 
-nodes() { pvesh get /nodes --output-format json 2>/dev/null | json 'print "$_->{node}\t$_->{status}\n" for sort { $a->{node} cmp $b->{node} } @$d'; }
+nodes() { pvesh get /nodes --output-format json 2>/dev/null | json 'exit 3 if ref $d ne "ARRAY" || grep { !$_->{node} || !$_->{status} } @$d; print "$_->{node}\t$_->{status}\n" for sort { $a->{node} cmp $b->{node} } @$d'; }
+# Whether the cluster has a majority: without it nothing in /etc/pve can be written, tokens and keys included.
+quorate() { pvesh get /cluster/status --output-format json 2>/dev/null | json 'exit 3 if ref $d ne "ARRAY" || !@$d; exit 4 if grep { ($_->{type} // "") eq "cluster" && !$_->{quorate} } @$d'; }
 node_ip() { pvesh get /cluster/status --output-format json 2>/dev/null | json "for (@\$d) { print \$_->{ip} // '' if (\$_->{name} // '') eq '$1' }"; }
 # A script (stdin) on a node, over the cluster's own SSH trust; this node runs it directly.
 on_node() {
@@ -88,33 +91,54 @@ ct_file() {
 unmount_ct() { [ "$MOUNTED" -eq 0 ] || pct unmount "$CTID" >/dev/null 2>&1; MOUNTED=0; }
 
 # ---- tokens -----------------------------------------------------------------
-# Every API token as "user<TAB>name<TAB>comment".
+# Every API token as "user<TAB>name<TAB>comment", and every user as "user". root@pam is always there: a list without it is no list.
 all_tokens() {
   pvesh get /access/users --full 1 --output-format json 2>/dev/null | json '
+    exit 3 if ref $d ne "ARRAY" || !grep { ($_->{userid} // "") eq "root\@pam" } @$d;
+    print "$_->{userid}\n" for @$d;
     for my $u (@$d) { for my $t (@{ $u->{tokens} // [] }) { my $c = $t->{comment} // ""; $c =~ s/\s+/ /g; print "$u->{userid}\t$t->{tokenid}\t$c\n" } }'
 }
 acl_of() { pveum acl list --output-format json 2>/dev/null | json "for (@\$d) { print \"\$_->{path}\t\$_->{roleid}\n\" if \$_->{ugid} eq '$1' }"; }
 # Its permission lines first: Proxmox keeps a deleted token's lines, and a later token of that name would inherit them.
 remove_token() {   # user name
-  local p r
-  while IFS=$'\t' read -r p r; do [ -n "$p" ] && pveum acl delete "$p" --tokens "$1!$2" --roles "$r" >/dev/null 2>&1; done < <(acl_of "$1!$2")
+  local p r acl
+  acl="$(acl_of "$1!$2")" || return 1
+  while IFS=$'\t' read -r p r; do [ -z "$p" ] || pveum acl delete "$p" --tokens "$1!$2" --roles "$r" >/dev/null 2>&1; done <<< "$acl"
   pveum user token remove "$1" "$2" >/dev/null 2>&1
 }
 
 # ---- keys -------------------------------------------------------------------
-# Rewrite authorized_keys without the lines awk's condition matches. The file is shared by the cluster: a copy is kept, and
-# nothing is written unless exactly the expected lines go and others remain.
-drop_keys() {   # awk-condition
-  local old gone new bk
-  [ -r "$KEYS" ] || return 1
-  old="$(awk 'END {print NR}' "$KEYS")"; gone="$(awk "$1 {n++} END {print n + 0}" "$KEYS")"
-  [ "$gone" -gt 0 ] || return 0
-  new="$(awk "!($1)" "$KEYS")"
-  [ -n "$new" ] || [ "$old" -eq "$gone" ] || return 1
-  bk="$(mktemp "${TMPDIR:-/tmp}/authorized_keys.before-hyperprox-uninstall.XXXXXX")" && cat "$KEYS" > "$bk" || return 1
-  if [ -n "$new" ]; then printf '%s\n' "$new" > "$KEYS"; else : > "$KEYS"; fi || { cat "$bk" > "$KEYS"; return 1; }
-  [ "$(awk 'END {print NR}' "$KEYS")" -eq $((old - gone)) ] || { cat "$bk" > "$KEYS"; return 1; }
-  KEYS_COPY="$bk"
+# The lines of authorized_keys that are this install's, by its own record of its two keys, or by what older versions leave:
+# the container's number in the name, HyperProx's address on the maintenance key. A line goes only if it is exactly one key,
+# as HyperProx writes it. keys_awk prints: mine | odd LINE (ours is on it, but not alone or not as written) | gate (somebody
+# else's maintenance key) | old N (the login key of a container that is not this one).
+NL_KEY=""; SCHED_KEY=""
+keys_awk() {   # keys_awk ACTION: what to do with each line; `kind` holds the above
+  awk -v ct="$CTID" -v ip="$ip" -v nk="$NL_KEY" -v sk="$SCHED_KEY" -v gate="command=\"$GATE\"" '
+    { kind = ""; one = $0; keys = gsub(/(ssh-[a-z0-9]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) AAAA/, "", one)
+      login = $NF == "hyperprox-ct" ct || (nk != "" && index($0, " " nk " "))
+      isgate = index($0, gate) > 0
+      sched = (sk != "") ? (index($0, " " sk " ") > 0) : (isgate && ip != "" && index($0, "from=\"" ip "\"") > 0)
+      if (/^[ \t]*#/) kind = ""
+      else if (login) kind = (keys == 1 && /^ssh-ed25519 [A-Za-z0-9+\/=]+ hyperprox-ct[0-9]+$/) ? "mine" : "odd"
+      else if (sched) kind = (keys == 1 && isgate && /^restrict,[^ ]* ssh-ed25519 [A-Za-z0-9+\/=]+ hyperprox-scheduler$/) ? "mine" : "odd"
+      else if (isgate) kind = "gate"
+      else if ($NF ~ /hyperprox-ct[0-9]+$/) { kind = "old"; num = $NF; sub(/^.*hyperprox-ct/, "", num) } }
+    '"$1" "$KEYS" 2>/dev/null
+}
+# Take those lines out. The cluster shares the file: a copy only root can read is kept in root's folder, the result is
+# compared byte for byte, and put back if it is not exactly what it should be.
+drop_keys() {
+  local new
+  KEYS_COPY="$PW_DIR/authorized_keys.before-hyperprox-uninstall-$(date +%Y%m%d-%H%M%S)"
+  (umask 077; cat -- "$KEYS" > "$KEYS_COPY") 2>/dev/null && cmp -s -- "$KEYS" "$KEYS_COPY" || { rm -f -- "$KEYS_COPY"; KEYS_COPY=""; return 1; }
+  new="$(mktemp)" && keys_awk 'kind != "mine" { print }' > "$new" || return 1
+  cmp -s -- "$KEYS" "$KEYS_COPY" || { rm -f -- "$new"; return 1; }   # somebody changed it meanwhile
+  cat -- "$new" 2>/dev/null > "$KEYS"
+  if cmp -s -- "$new" "$KEYS"; then rm -f -- "$new"; return 0; fi
+  rm -f -- "$new"; cat -- "$KEYS_COPY" 2>/dev/null > "$KEYS"
+  cmp -s -- "$KEYS" "$KEYS_COPY" || say "  $KEYS could not be put back either. What was in it is in $KEYS_COPY: copy it back before you log out."
+  return 1
 }
 KEYS_COPY=""
 
@@ -237,6 +261,14 @@ main() {
   THIS_NODE=""; [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
   [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s)"
 
+  # ---- the cluster, read before anything else: no answer or an odd one stops here -------------
+  local list alltok
+  quorate || { [ $? -eq 4 ] && die "This cluster has no quorum (too few of its nodes answer), so nothing can be removed from it now. Nothing was changed. Start the missing nodes and run this again."
+    die "Proxmox did not say how this cluster is doing (pvesh get /cluster/status). Nothing was changed. Try again in a minute."; }
+  list="$(nodes)" && grep -q "^$THIS_NODE"$'\t' <<< "$list" || die "Proxmox did not give the list of this cluster's nodes (pvesh get /nodes). Nothing was changed. Try again in a minute."
+  alltok="$(all_tokens)" || die "Proxmox did not give the list of users and API tokens (pvesh get /access/users --full 1). Nothing was changed. Try again in a minute."
+  if { [ -e "$KEYS" ] || [ -L "$KEYS" ]; } && ! cat -- "$KEYS" >/dev/null 2>&1; then die "$KEYS could not be read. Nothing was changed."; fi
+
   # ---- which HyperProx ------------------------------------------------------
   local all conf="" host ip made=0 other wg="" f env="" rec="" work="" id steps="" what
   all="$(hyperprox_cts)"; CT_RUNS=0
@@ -260,6 +292,8 @@ main() {
   mount_ct || die "Container $CTID is off and could not be opened to read what HyperProx did. Nothing was changed. If Proxmox shows it as locked (mounted), run: pct unmount $CTID   Otherwise start it, and run this again."
   [ -n "$(ct_file /etc/hostname)" ] || die "Container $CTID could not be read, so there is no telling what is HyperProx's. Nothing was changed. Start it (or restart it) and run this again."
   env="$(ct_file /opt/hyperprox/.env)"; rec="$(ct_file /opt/hyperprox/data/setup/bootstrap.json)"; work="$(ct_file /opt/hyperprox/data/setup/node-work.txt)"
+  SCHED_KEY="$(ct_file /opt/hyperprox/data/scheduler-key.pub | awk '$1 == "ssh-ed25519" && $2 ~ /^AAAA[A-Za-z0-9+\/=]+$/ {print $2; exit}')"
+  NL_KEY="$(json 'print $1 if ($d->{nodeLoginKey} // "") =~ m{^ssh-ed25519 (AAAA[A-Za-z0-9+/=]+)}' <<< "$rec")"
   unmount_ct
   [ "$made" -eq 1 ] || [ -n "$env" ] || die "Container $CTID ($host) does not hold a HyperProx, so nothing was removed."
   id="$(sed -n 's/^HYPERPROX_INSTALL_ID=//p' <<< "$env" | tr -cd 'a-f0-9' | head -c 8)"; what="HyperProx in container $CTID ($host${ip:+, $ip}) on $THIS_NODE"
@@ -268,21 +302,20 @@ main() {
   # ---- another HyperProx on this cluster ------------------------------------
   # Another marked container, another one's maintenance key, or another container's node login.
   other="$(grep -vx "$CTID" <<< "$all" | tr '\n' ' ')"; other="${other% }"
-  local mine_sched='0'
-  # The scheduled-maintenance key names no container; it is bound to HyperProx's address.
-  [ -z "$ip" ] || mine_sched="(index(\$0, \"command=\\\"$GATE\\\"\") && index(\$0, \"from=\\\"$ip\\\"\"))"
   if [ -r "$KEYS" ]; then
-    f="$(awk "index(\$0, \"command=\\\"$GATE\\\"\") && !($mine_sched) {n++} END {print n + 0}" "$KEYS")"
-    [ "$f" -eq 0 ] || other="${other:+$other, }one that runs scheduled maintenance here"
+    # Older versions say nothing of their maintenance key but the address it works from. Not knowing that, it could be anyone's.
+    if [ -z "$SCHED_KEY$ip" ] && [ "$(keys_awk 'kind == "gate" {n++} END {print n + 0}')" -gt 0 ]; then
+      die "Container $CTID is off and gets its address by DHCP, so there is no telling whether the scheduled-maintenance key in $KEYS is its own. Nothing was changed. Start the container and run this again."
+    fi
+    [ "$(keys_awk 'kind == "gate" {n++} END {print n + 0}')" -eq 0 ] || other="${other:+$other, }one that runs scheduled maintenance here"
     while IFS= read -r f; do conf_of "$f" >/dev/null && other="${other:+$other, }container $f"; done \
-      < <(awk '{print $NF}' "$KEYS" | sed -n 's/^hyperprox-ct\([0-9]*\)$/\1/p' | grep -vx "$CTID" | sort -un | grep -vxF -f <(printf '%s\n' "$all"))
+      < <(keys_awk 'kind == "old" {print num}' | sort -un | grep -vxF -f <(printf '%s\n' "$all"))
   fi
 
   # ---- the plan -------------------------------------------------------------
   # Tokens: this install's by its record (.env), its install id, or the container number in the comment.
   local tokens=() u n c envtok
   envtok="$(sed -n 's/^PROXMOX_TOKEN_ID=//p' <<< "$env" | tr -d "\"' " | head -1)"; envtok="${envtok##*!}"
-  local alltok; alltok="$(all_tokens)"
   while IFS=$'\t' read -r u n c; do
     [ -n "$n" ] || continue
     if { [ -n "$id" ] && [[ "$c" == *"[install $id]"* ]]; } || [[ "$c" == *"HyperProx [container $CTID]"* ]] \
@@ -305,7 +338,7 @@ main() {
   done <<< "$alltok"
 
   local sched=0
-  pveum user list --output-format json 2>/dev/null | grep -qF "\"$SCHED_USER\"" && { [ -n "$other" ] || sched=1; }
+  if [ -z "$other" ] && grep -qxF "$SCHED_USER" <<< "$alltok"; then sched=1; fi
 
   # What bootstrap.sh recorded as done (not "already there") on each node, as "node<TAB>step"; then what the setup wizard and
   # the Setup checklist added later, by their own record.
@@ -324,10 +357,14 @@ main() {
   fi
 
   local keys_n=0
-  [ -r "$KEYS" ] && keys_n="$(awk "\$NF == \"hyperprox-ct$CTID\" || $mine_sched {n++} END {print n + 0}" "$KEYS")"
+  if [ -r "$KEYS" ]; then
+    keys_n="$(keys_awk 'kind == "mine" {n++} END {print n + 0}')"
+    while IFS= read -r f; do LEFT+=("line $f of $KEYS: HyperProx's key is on it, but not alone or not as HyperProx wrote it. Remove only the part from its last 'ssh-ed25519' on; anything before that is another key"); done < <(keys_awk 'kind == "odd" {print NR}')
+    while IFS= read -r f; do conf_of "$f" >/dev/null || LEFT+=("the SSH key hyperprox-ct$f in $KEYS: there is no container $f. If this HyperProx had that number earlier, or nothing uses it, delete that line"); done < <(keys_awk 'kind == "old" {print num}' | sort -un)
+  fi
 
   # ---- each node: look first ------------------------------------------------
-  local list node st out shared=0 k v; list="$(nodes)"; [ -n "$other" ] && shared=1
+  local node st out shared=0 k v; [ -n "$other" ] && shared=1
   node_do() { { printf 'DRY=%s; SHARED=%s; STEPS=%q\n' "$1" "$shared" "$(awk -F'\t' -v n="$2" '$1 == n {printf "%s ", $2}' <<< "$steps")"; node_script; } | on_node "$2" 2>/dev/null; }
   while IFS=$'\t' read -r node st; do
     [ -n "$node" ] || continue
@@ -386,7 +423,7 @@ main() {
     elif grep -q '^DID' <<< "$out"; then ok "$node: cleaned"; fi
   done <<< "$list"
   if [ "$keys_n" -gt 0 ]; then
-    if drop_keys "\$NF == \"hyperprox-ct$CTID\" || $mine_sched"; then ok "Removed its SSH keys (the file as it was: $KEYS_COPY)"
+    if drop_keys; then ok "Removed its SSH keys. The file as it was, readable by root only: $KEYS_COPY"
     else bad "Could not change $KEYS; it is as it was"; fi
   fi
   if [ "$sched" -eq 1 ]; then
