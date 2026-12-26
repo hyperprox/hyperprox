@@ -246,6 +246,16 @@ test('questions: a node whose state could not be read is unknown, never "already
   assert.deepEqual(hwlib.unknownNodes('igpu-access', nodes), ['node-a'])
 })
 
+test('a node another HyperProx watches is not waited for, and does not count as down', async () => {
+  const elsewhere = setup.watchedElsewhere({ results: [
+    { label: 'Health monitoring', node: 'a', status: 'skipped', reason: 'node_exporter runs here already but answers only on 100.64.0.7: ...' },
+    { label: 'Health monitoring', node: 'b', status: 'skipped', reason: 'you said no' }, { label: 'Power monitoring', node: 'c', status: 'skipped', reason: 'answers only on x' }] })
+  assert.deepEqual([...elsewhere], ['a']); assert.equal(setup.watchedElsewhere(null).size, 0)
+  const get = async () => JSON.stringify({ status: 'success', data: { result: [{ metric: { job: 'node', node: 'a' }, value: [0, '0'] }, { metric: { job: 'prometheus' }, value: [0, '1'] }] } })
+  assert.equal((await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {}, elsewhere })).ok, true)
+  assert.equal((await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {} })).partial, true)
+})
+
 test('Prometheus: the up count is the targets whose up is 1, of all of them', () => {
   assert.equal(setup.upTargetsWords([{ value: [0, '1'] }, { value: [0, '0'] }, { value: [0, '1'] }]), 'answers a query (2 of 3 targets up)')
   assert.equal(setup.upTargetsWords([]), 'answers a query (0 of 0 targets up)')

@@ -533,13 +533,22 @@ function upTargetsWords(result) {
   return `answers a query (${up} of ${rows.length} target${rows.length === 1 ? '' : 's'} up)`
 }
 
+/**
+ * Nodes whose node_exporter was left alone because it answers on another address only (another HyperProx watches them over a
+ * private link): bootstrap.sh recorded it. No figures from them will come, so nothing waits for any.
+ */
+function watchedElsewhere(boot) {
+  const rows = Array.isArray(boot && boot.results) ? boot.results : []
+  return new Set(rows.filter(r => r && r.label === 'Health monitoring' && r.status === 'skipped' && /answers only on/.test(String(r.reason))).map(r => r.node))
+}
+
 /** Ask Prometheus a real query; success means it answers. { ok, reason }. */
 /**
  * Ask Prometheus a real query until every target it has is up. Done only then: a snapshot taken before the file_sd
  * targets loaded said "1 of 2 targets up" and was shown as done. Once it answers, it gets `settleMs` more for the
  * rest to come up; then the real state is reported, `partial` when it answers with some targets still down.
  */
-async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new Promise(r => setTimeout(r, ms)), timeoutMs = 75_000, every = 3000, settleMs = 30_000 } = {}) {
+async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new Promise(r => setTimeout(r, ms)), timeoutMs = 75_000, every = 3000, settleMs = 40_000, elsewhere = new Set() } = {}) {   // 40 s: HyperProx's own target is read every 30
   let deadline = Date.now() + timeoutMs
   let reason = 'Prometheus is not answering on this machine'
   let answered = null
@@ -549,7 +558,7 @@ async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new
       try {
         const d = JSON.parse(t)
         if (d.status === 'success') {
-          const rows = Array.isArray(d.data && d.data.result) ? d.data.result : []
+          const rows = (Array.isArray(d.data && d.data.result) ? d.data.result : []).filter(r => !(r && r.metric && r.metric.job === 'node' && elsewhere.has(r.metric.node)))
           const up = rows.filter(r => r && Array.isArray(r.value) && String(r.value[1]) === '1').length
           if (rows.length && up === rows.length) return { ok: true, reason: upTargetsWords(rows) }
           if (!answered) { answered = Date.now(); deadline = Math.min(deadline, answered + settleMs) }
@@ -1319,9 +1328,10 @@ async function finishSetup(answers, svc = { applied: [] }) {
   const up = await runCmd('docker compose up -d --remove-orphans')
   add('Services', up.ok ? 'done' : 'failed', up.ok ? (profiles.length ? `started: ${profiles.join(', ')}` : 'started') : up.out.trim().split('\n').pop())
 
+  const elsewhere = watchedElsewhere(onboard.bootstrapAnswers(HPX_DIR))
   // "Started" is the compose command's word. For charts, ask Prometheus itself.
   if (up.ok && profiles.includes('monitoring')) {
-    const v = await verifyPrometheus('http://127.0.0.1:9090', { timeoutMs: Number(process.env.HPX_SETUP_VERIFY_MS || 75_000), get: onboard.getText })
+    const v = await verifyPrometheus('http://127.0.0.1:9090', { timeoutMs: Number(process.env.HPX_SETUP_VERIFY_MS || 75_000), get: onboard.getText, elsewhere })
     add('Charts and dashboards', v.ok ? 'done' : v.partial ? 'partly' : 'failed',
       v.ok ? `Prometheus ${v.reason}` : v.partial ? `Prometheus ${v.reason}: the rest are not answering yet; Settings → Setup checklist shows them` : `Prometheus is not working: ${v.reason}. Check it with: docker compose logs prometheus`)
   }
@@ -1341,11 +1351,12 @@ async function finishSetup(answers, svc = { applied: [] }) {
     let checks = []
     const deadline = Date.now() + Number(process.env.HPX_SETUP_VERIFY_MS || 75_000)
     do {
-      checks = await onboard.hw.verifyOutcome(answers, nodes, onboard.promQuery())
-      if (checks.every(c => c.status === 'ok')) break
+      checks = (await onboard.hw.verifyOutcome(answers, nodes, onboard.promQuery())).map(c => c.id === 'node-health' && c.status !== 'ok' && elsewhere.has(c.node)
+        ? { ...c, status: 'elsewhere', reason: 'another HyperProx, or someone, set its node_exporter to answer another address only, so it has no figures here' } : c)
+      if (checks.every(c => c.status === 'ok' || c.status === 'elsewhere')) break
       await new Promise(r => setTimeout(r, 5000))
     } while (Date.now() < deadline)
-    for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' ? 'skipped' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
+    for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' || c.status === 'elsewhere' ? 'skipped' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
   }
 
   const rs = await runCmd('systemctl restart hyperprox-api hyperprox-frontend')
@@ -1732,7 +1743,7 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-module.exports = { upTargetsWords, sanitizeServiceHosts, verifyPrometheus, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
+module.exports = { upTargetsWords, sanitizeServiceHosts, verifyPrometheus, watchedElsewhere, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
 
 if (require.main === module) {
   setupSecret()
