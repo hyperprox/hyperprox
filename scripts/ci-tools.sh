@@ -1,6 +1,7 @@
 # Sourced by checks that need jq or fakeroot: `. scripts/ci-tools.sh jq fakeroot` puts each one on PATH. The machine's own
-# copy is used when there is one. Otherwise the Debian packages are downloaded at a pinned, checksummed version and
-# unpacked into .ci-tools/ (cached in CI). Nothing is installed on the machine and nothing runs as root.
+# copy is used when there is one. Otherwise a pinned, checksummed copy is downloaded into .ci-tools/ (cached in CI): jq's
+# own standalone build, which runs on any distribution, and Debian's packages for fakeroot. Nothing is installed on the
+# machine and nothing runs as root.
 # Fails, rather than letting a test skip itself, when a tool cannot be had.
 _ci_tools_dir="${CI_TOOLS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.ci-tools}"
 _ci_snapshot="https://snapshot.debian.org/archive"
@@ -20,19 +21,19 @@ _ci_deb() {  # _ci_deb <unpack dir> <pool path> <sha256>
 _ci_tool() {
   command -v "$1" >/dev/null 2>&1 && return 0
   [ "$(uname -m)" = x86_64 ] || { echo "$1 is not installed, and the pinned copy is for x86_64 only" >&2; return 1; }
-  local lib=usr/lib/x86_64-linux-gnu dir
+  local dir
   case "$1" in
     jq)
-      dir="$_ci_tools_dir/jq-1.7.1-6+deb13u4"
+      dir="$_ci_tools_dir/jq-1.8.2"
       if [ ! -e "$dir/ready" ]; then
-        _ci_deb "$dir" pool/main/j/jq/jq_1.7.1-6+deb13u4_amd64.deb 7350392f700e20e46b7ae174a57f54e4ea106dd559753646d629b4e618bf2bff &&
-        _ci_deb "$dir" pool/main/j/jq/libjq1_1.7.1-6+deb13u4_amd64.deb 70bb2cbd66d5ada4349067ae9f61d0560b3b359d4203f2c051ca5773153ae0ba &&
-        _ci_deb "$dir" pool/main/libo/libonig/libonig5_6.9.9-1+b1_amd64.deb 3abee130696244050500bcc7870e3b4cb82ddd87149ece3fd55010c3d4e1d18c &&
-        touch "$dir/ready" || return 1
+        mkdir -p "$dir" &&
+        curl -fsSL --retry 2 -o "$dir/jq" https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64 &&
+        echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  $dir/jq" | sha256sum -c - >/dev/null &&
+        chmod +x "$dir/jq" && touch "$dir/ready" || return 1
       fi
-      # A function, so that only jq sees these libraries; exported, so that the scripts a test starts have it too.
-      export _CI_JQ="$dir/usr/bin/jq" _CI_JQ_LIB="$dir/$lib"
-      jq() { LD_LIBRARY_PATH="$_CI_JQ_LIB" "$_CI_JQ" "$@"; }
+      # A function, exported, so that the scripts a test starts have it too, whatever they do to PATH.
+      export _CI_JQ="$dir/jq"
+      jq() { "$_CI_JQ" "$@"; }
       export -f jq ;;
     fakeroot)
       dir="$_ci_tools_dir/fakeroot-1.37.1.1-1"
