@@ -71,7 +71,7 @@ cluster() {
 }
 on2() { cp "$W/sys-pve1/etc/hyperprox/node-exporter-was" "$W/sys-pve2/etc/hyperprox/"; }   # and pve2 likewise
 second() {   # another HyperProx, in 101 on pve2, with an install id of its own
-  mkdir -p "$W/ct101/opt/hyperprox"; echo HYPERPROX_INSTALL_ID=99999999 > "$W/ct101/opt/hyperprox/.env"; echo 101 >> "$W/running"
+  mkdir -p "$W/ct101/opt/hyperprox"; mkdir -p "$W/ct101/etc"; echo x > "$W/ct101/etc/hostname"; echo HYPERPROX_INSTALL_ID=99999999 > "$W/ct101/opt/hyperprox/.env"; echo 101 >> "$W/running"
   printf '#HyperProx, installed by bootstrap.sh on 2026-02-02\nhostname: hyperprox-2\nnet0: name=eth0,ip=192.0.2.51/24\n' > "$W/pve/nodes/pve2/lxc/101.conf"
 }
 state() { (cd "$W" && find . -type f ! -name calls ! -path './tmp/*' | sort | xargs cat; find . ! -path './tmp/*' ! -name calls | sort) | cksum; }
@@ -111,9 +111,15 @@ kept() { grep -qP "\thyperprox\t" "$W/tokens" && grep -q "hyperprox-ct100$" "$W/
 cluster copy; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; out="$(run -y --vmid 101)"; rc=$?
 check "a restored copy is removed: the original keeps every token, key and gate" '[[ $rc -ne 0 ]] && grep -q "Run this there" <<< "$out" && kept'
 cat "$W/pve/nodes/pve2/lxc/101.conf" > "$W/pve/nodes/pve1/lxc/101.conf"; rm "$W/pve/nodes/pve2/lxc/101.conf"; mkdir -p "$W/ct101/etc"; echo x > "$W/ct101/etc/hostname"; out="$(run -y --vmid 101)"; rc=$?
-check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 may be a copy of it" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
-cluster copyoff; second; sed -i /101/d "$W/running"; out="$(run -y --vmid 100)"; rc=$?
-check "another HyperProx that is off could be a copy: tokens and keys stay" '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "If it is not a copy, start it" <<< "$out"'
+check "  also on the same node, and it says why"              '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/101.conf" && -e "$W/pve/nodes/pve1/lxc/100.conf" ]] && kept && grep -q "container 100 is a copy of it" <<< "$out" && ! grep -q "HyperProx is removed" <<< "$out"'
+cluster copyoff; second; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; sed -i /101/d "$W/running"; run -y --vmid 100 > /dev/null; rc=$?
+check "a copy that is off is read too: tokens and keys stay"  '[[ $rc -eq 0 && ! -e "$W/pve/nodes/pve1/lxc/100.conf" && ! -e "$W/mounted-101" ]] && kept'
+cluster copyshut; second; sed -i /101/d "$W/running"; touch "$W/mounted-101"; before="$(state)"; out="$(run -y --vmid 100)"; rc=$?
+check "another HyperProx that cannot be read could be a copy: stops, nothing is removed" '[[ $rc -ne 0 && "$(state)" == "$before" ]] && grep -q "Container 101 on pve2 may be a copy" <<< "$out"'
+cluster noid; second; for c in 100 101; do printf 'PROXMOX_TOKEN_ID=hp%s\nPOSTGRES_PASSWORD=pw%s\nHYPERPROX_INSTALL_ID=\n' "$c" "$c" > "$W/ct$c/opt/hyperprox/.env"; done; out="$(run -y --vmid 100)"
+check "two installs without an install id are not copies of each other" '! grep -q "copy" <<< "$out" && ! grep -q AAAAtwo "$W/ssh/authorized_keys"'
+cluster noid2; second; for c in 100 101; do printf 'PROXMOX_TOKEN_ID=hyperprox\nPOSTGRES_PASSWORD=pw\n' > "$W/ct$c/opt/hyperprox/.env"; done; run -y --vmid 100 > /dev/null
+check "  and a copy without one is still known"                'kept'
 cluster samename; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; cp "$W/ct100/opt/hyperprox/.env" "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null
 check "a copy without bootstrap.sh's mark is known by its name" 'kept'
 cluster namesake; second; sed -i 1d "$W/pve/nodes/pve2/lxc/101.conf"; sed -i 's/hyperprox-2/hyperprox/' "$W/pve/nodes/pve2/lxc/101.conf"; rm "$W/ct101/opt/hyperprox/.env"; run -y --vmid 100 > /dev/null

@@ -90,15 +90,22 @@ ct_file() {
 }
 unmount_ct() { [ "$MOUNTED" -eq 0 ] || pct unmount "$CTID" >/dev/null 2>&1; MOUNTED=0; }
 
-# A copy of this HyperProx (a clone, or a backup restored beside it) logs in with the same tokens and keys, and has the same
-# install id. Its .env says so; a container that cannot be asked, or gives no clear answer, counts as one.
-is_copy() {   # is_copy CTID CONF MARKED
-  local out node; node="$(conf_node "$2")"
-  out="$(on_node "$node" 2>/dev/null <<< "pct status $1 | grep -q running && pct exec $1 -- sh -c 'if [ -e /opt/hyperprox/.env ]; then cat /opt/hyperprox/.env && echo HPX-READ; else echo HPX-NONE; fi' </dev/null")" || out=""
-  if grep -qx HPX-NONE <<< "$out"; then return 1; fi
-  grep -qx HPX-READ <<< "$out" || return 0
-  out="$(sed -n 's/^HYPERPROX_INSTALL_ID=//p' <<< "$out" | tr -cd 'a-f0-9' | head -c 8)"
-  [ "$out" = "$id" ]
+# A copy of this HyperProx (a clone, or a backup restored beside it) logs in with the same tokens and keys. It is known by what
+# is made once per install and copied with it: any of these lines of .env the same. (The install id is not in every .env.)
+whose() { tr -d '\r' | grep -E '^(HYPERPROX_INSTALL_ID|GRAFANA_SECRET_KEY|POSTGRES_PASSWORD|PROXMOX_TOKEN_SECRET)=.' | sort -u; }
+is_copy() {   # is_copy CTID CONF: 0 yes, 1 no, 2 it could not be read
+  local out mine theirs
+  out="$({ printf 'n=%s; root=%q\n' "$1" "${HPX_LXC_DIR:-/var/lib/lxc}/$1/rootfs"; cat <<'S'
+if pct status "$n" | grep -q running; then r() { pct exec "$n" -- cat "$1" </dev/null; }
+else pct mount "$n" >/dev/null 2>&1 || exit 1; trap 'pct unmount "$n" >/dev/null 2>&1' EXIT; r() { chroot "$root" /bin/cat "$1" </dev/null; }; fi
+r /opt/hyperprox/.env; [ -n "$(r /etc/hostname)" ] && echo HPX-READ
+S
+  } | on_node "$(conf_node "$2")" 2>/dev/null)" || out=""
+  grep -qx HPX-READ <<< "$out" || return 2
+  [ "$(grep -vcx HPX-READ <<< "$out")" -gt 0 ] || return 1   # no HyperProx in it
+  mine="$(whose <<< "$env")"; theirs="$(whose <<< "$out")"
+  [ -n "$mine" ] && [ -n "$theirs" ] || return 2
+  grep -qxF -f <(printf '%s\n' "$mine") <<< "$theirs"
 }
 
 # ---- tokens -----------------------------------------------------------------
@@ -352,7 +359,8 @@ main() {
   for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
     c="$(basename "$f" .conf)"
     [ -f "$f" ] && [ "$c" != "$CTID" ] && { is_ours "$f" || { [ -n "$host" ] && [ "$(conf_get "$f" hostname)" = "$host" ]; }; } || continue
-    is_copy "$c" "$f" && copies="${copies:+$copies, }$c"
+    is_copy "$c" "$f"; case $? in 0) copies="${copies:+$copies, }$c";; 1) ;;
+      *) die "Container $c on $(conf_node "$f") may be a copy of this HyperProx, using the same tokens and keys, and it could not be read. Nothing was changed. Start it, or delete it if you do not need it, and run this again.";; esac
   done
   [ -z "$copies" ] || other="${other:+$other, }container $copies with this one's tokens and keys"
 
@@ -360,7 +368,7 @@ main() {
   # Tokens: this install's by its record (.env), its install id, or the container number in the comment.
   local tokens=() u n envtok
   envtok="$(sed -n 's/^PROXMOX_TOKEN_ID=//p' <<< "$env" | tr -d "\"' " | head -1)"; envtok="${envtok##*!}"
-  [ -z "$copies" ] || LEFT+=("this HyperProx's API tokens, SSH keys and maintenance key: container $copies may be a copy of it and would stop working without them. If it is not a copy, start it and run this again; when the copy is no longer needed, remove it with this too")
+  [ -z "$copies" ] || LEFT+=("this HyperProx's API tokens, SSH keys and maintenance key: container $copies is a copy of it and would stop working without them. When you no longer need that one, remove it with this too")
   [ -n "$copies" ] || while IFS=$'\t' read -r u n c; do
     [ -n "$n" ] || continue
     if { [ -n "$id" ] && [[ "$c" == *"[install $id]"* ]]; } || [[ "$c" == *"HyperProx [container $CTID]"* ]] \
@@ -374,7 +382,7 @@ main() {
     while IFS=$'\t' read -r u n c; do [[ "$c" == *"[exporter for ${t%%$'\t'*}!${t#*$'\t'}]"* ]] && tokens+=("$u"$'\t'"$n"); done <<< "$alltok"
   done
   while IFS=$'\t' read -r u n c; do
-    [[ "$n" == hyperprox* || "$u" == hyperprox* ]] || continue
+    [ -n "$n" ] && [[ "$n" == hyperprox* || "$u" == hyperprox* ]] || continue
     [ "$u" != "$SCHED_USER" ] || continue
     for t in "${tokens[@]}"; do [ "$t" = "$u"$'\t'"$n" ] && continue 2; done
     if [ "$u" = hyperprox@pve ]; then LEFT+=("API token ${u}!${n}: a HyperProx elsewhere may manage this server with it")
@@ -400,7 +408,7 @@ main() {
       [ -f "$f" ] && conf_desc "$f" | grep -q "^${WG_MARK}" && [ "$(conf_get "$f" hostname)" = "${host}-wg" ] && wg="${wg:+$wg }$(basename "$f" .conf)"
     done
     # Nothing but its name ties it to this HyperProx: with a copy about, or two of that name, it stays.
-    if [ -n "$wg" ] && [ -n "$copies" ]; then LEFT+=("container $wg, the WireGuard server: a copy of this HyperProx may use it"); wg=""
+    if [ -n "$wg" ] && [ -n "$copies" ]; then LEFT+=("container $wg, the WireGuard server: the copy of this HyperProx may use it"); wg=""
     elif [[ "$wg" == *" "* ]]; then LEFT+=("containers $wg: both are called ${host}-wg, and nothing says which is this HyperProx's WireGuard server. Delete the one you do not use"); wg=""; fi
   fi
 
