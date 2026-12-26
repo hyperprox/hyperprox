@@ -1,18 +1,17 @@
 // =============================================================================
 //  HyperProx — Proxmox Backup Server: restoring a guest
 //
-//  Three ways, all through the cluster's own Proxmox API with HyperProx's own credentials (the backup server's
+//  Two ways, both through the cluster's own Proxmox API with HyperProx's own credentials (the backup server's
 //  read-only token is never widened for this):
 //    restoreNew   a new guest: new ID (and, for a container, address) from the naming rule, a node and storage chosen
 //                 by the person, and by default its network disconnected (link_down) before it ever starts;
-//    restoreOver  over the original: its name typed, HA stopped through the HA API, the current state kept first;
+//    (restoring over the original is paused: overPaused)
 //    files        browse the backup and download chosen files (Proxmox's file-restore).
 //  Each restore is a tracked job (jobstore.ts) with live output, and every step is read back.
 // =============================================================================
 
-import { BackupRefusal, form, kindOf, NODE_OK, seg, sidOf, type Loaded, type Pve } from './context'
+import { BackupRefusal, form, NODE_OK, seg, type Loaded, type Pve } from './context'
 import { type JobCtx } from './jobstore'
-import { hasBindMounts } from './plan'
 import { containerNameserver, dnsList, dnsProblem, ipv6Only, isLoopback } from '../../guest-dns'
 
 export const TEST_TAG = 'hpx-restore-test'
@@ -46,8 +45,6 @@ export function withContainerIp(net: string, cidr: string): string | null {
 }
 export const withTag = (tags: unknown, tag: string): string => [...new Set(String(tags ?? '').split(/[;,\s]+/).filter(Boolean).concat(tag))].join(';')
 export const hasTag = (tags: unknown, tag: string): boolean => String(tags ?? '').split(/[;,\s]+/).includes(tag)
-export const rootStorage = (config: Record<string, unknown>): string | null => /^([A-Za-z0-9][A-Za-z0-9_.-]*):/.exec(String(config.rootfs ?? ''))?.[1] ?? null
-export const nameOf = (config: Record<string, unknown> | null, vmid: number): string => String(config?.hostname ?? config?.name ?? vmid)
 
 // ── tasks ───────────────────────────────────────────────────────────────────
 
@@ -172,105 +169,10 @@ export async function restoreNew(env: Env, c: JobCtx, l: Loaded, p: NewParams): 
   return { vmid: p.vmid, node: p.node, type, running, disconnected: p.disconnected, ip: p.ip ?? null }
 }
 
-// ── restore over the original ───────────────────────────────────────────────
+// ── restore over the original: paused ───────────────────────────────────────
 
-export interface OverParams {
-  source: Source; node: string; vmid: number; confirmName: string
-  /** What to keep of the current state: a Proxmox snapshot, a backup to this server, or nothing (acknowledged). */
-  safety: 'snapshot' | 'backup' | 'none'
-  startAfter: boolean
-  /** The cluster-wide page asks for the number typed, not the name. */
-  confirmId?: string
-  /** Where the disks go; without it a container goes back to its own root storage and a VM to where its disks were. */
-  storage?: string
-  /** Where the safety backup is written (default: the first storage of this backup server). */
-  safetyStorage?: string
-}
-
-export function validateOver(l: Loaded, p: OverParams): { name: string; type: 'lxc' | 'qemu' } {
-  const g = l.guests.find(x => x.vmid === p.vmid)
-  if (!g) throw new BackupRefusal('no_guest', `No guest ${p.vmid} in this cluster. Restore it as a new guest instead.`, 404)
-  if (g.template) throw new BackupRefusal('template', 'That guest is a template.')
-  if (kindOf(g.type) !== p.source.type || p.source.id !== p.vmid) throw new BackupRefusal('mismatch', `That backup is of ${p.source.type}/${p.source.id}, not of ${kindOf(g.type)}/${p.vmid}.`)
-  if (g.isPbsServer) throw new BackupRefusal('self_restore', `${g.name} is the backup server itself: restoring over it would delete the very server the backup is being read from. Restore it as a new guest, or from the backup server's own console.`, 409)
-  const name = nameOf(l.configs.get(p.vmid) ?? null, p.vmid)
-  if (p.confirmId !== undefined) {
-    if (String(p.confirmId).trim() !== String(p.vmid)) throw new BackupRefusal('confirm', `Type the guest's number exactly (${p.vmid}) to restore over it.`, 428)
-  } else if (String(p.confirmName ?? '') !== name) throw new BackupRefusal('confirm', `Type the guest's name exactly (${name}) to restore over it.`, 428)
-  if (p.node !== g.node) throw new BackupRefusal('bad_node', `${name} is on ${g.node}, not ${p.node}.`)
-  return { name, type: g.type }
-}
-
-export async function restoreOver(env: Env, c: JobCtx, l: Loaded, p: OverParams): Promise<Record<string, unknown>> {
-  const { name, type } = validateOver(l, p)
-  const sid = sidOf({ type, vmid: p.vmid })
-  const conf0 = (await env.pve.fetchStrict<Record<string, unknown>>(`/nodes/${seg(p.node)}/${type}/${p.vmid}/config`)) ?? {}
-  const base = `/nodes/${seg(p.node)}/${type}/${p.vmid}`
-  await c.step('Check the backup and the guest')
-  if (conf0.lock) throw new Error(`${name} is locked (${String(conf0.lock)}): something else is working on it. Try again when that finishes.`)
-  const tasks = await env.pve.fetchStrict<any[]>('/cluster/tasks').catch(() => null)
-  if (!Array.isArray(tasks)) throw new Error('The cluster task list could not be read, so HyperProx cannot tell whether a backup of this guest is running. Nothing was changed.')
-  if (tasks.some(t => t?.type === 'vzdump' && !t?.endtime && (String(t?.id ?? '') === '' || String(t?.id) === String(p.vmid)))) throw new Error('A backup is running. Nothing is restored over a guest while a backup might be reading it; try again when it ends.')
-  const volid = await checkSource(env, l, p.source, p.node)
-  const bind = type === 'lxc' && hasBindMounts(conf0)
-  if (p.safety === 'snapshot' && bind) throw new BackupRefusal('no_snapshot_possible', `${name} has a bind mount, so Proxmox cannot snapshot it. Choose "back it up first" or acknowledge that nothing of the current state is kept.`, 409)
-  await c.done('Check the backup and the guest', `${volid} is listed; ${name} is not locked and no backup is running.`)
-
-  const ha = l.ha.get(sid) ?? null
-  const wasRunning = (await statusOf(env, p.node, type, p.vmid)).status === 'running'
-  await c.step('Stop it', ha ? `${sid} is HA-managed: HA is told to stop it.` : undefined)
-  if (ha) {
-    await env.pve.fetchStrict(`/cluster/ha/resources/${seg(sid)}`, 'PUT', form({ state: 'stopped' }))
-    if (!(await waitStatus(env, p.node, type, p.vmid, 'stopped', 180_000))) throw new Error(`HA did not stop ${name} in time. Nothing was changed; HA is set to stopped: set it back to started if you do not go on.`)
-  } else if (wasRunning) {
-    const up = await env.pve.fetchStrict<string>(`${base}/status/shutdown`, 'POST', form({ timeout: 60, forceStop: true }))
-    await waitTask(env, c, p.node, up, { what: 'The shutdown', timeoutMs: 240_000 })
-  }
-  await c.done('Stop it', `${name} is stopped (HA state was ${ha ?? 'not managed'}; it ${wasRunning ? 'was running' : 'was stopped'}).`)
-
-  let kept = 'nothing of the current state'
-  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
-  if (p.safety === 'snapshot') {
-    await c.step('Keep the current state')
-    const sn = `pre-restore-${stamp}`
-    const up = await env.pve.fetchStrict<string>(`${base}/snapshot`, 'POST', form({ snapname: sn, description: 'before a restore by HyperProx' }))
-    await waitTask(env, c, p.node, up, { what: 'The snapshot' })
-    const list = await env.pve.fetchStrict<any[]>(`${base}/snapshot`)
-    if (!list.some(s => s?.name === sn)) throw new Error('The safety snapshot is not listed after it was made, so nothing was restored.')
-    kept = `snapshot ${sn} (read back; a restore over the guest may remove it, so it is a quick undo only until then)`
-    await c.done('Keep the current state', kept)
-  } else if (p.safety === 'backup') {
-    await c.step('Keep the current state')
-    const target = p.safetyStorage ?? l.mine[0]?.storage
-    if (!target) throw new Error('No storage of this backup server to write the safety backup to.')
-    const up = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/vzdump`, 'POST', form({ vmid: p.vmid, storage: target, mode: 'stop', 'notes-template': 'Before a restore by HyperProx ({{guestname}})' }))
-    await waitTask(env, c, p.node, up, { what: 'The safety backup' })
-    kept = `a new backup of the current state on ${target}`
-    await c.done('Keep the current state', kept)
-  } else await c.done('Keep the current state', 'Nothing of the current state is kept (acknowledged).', 'skipped')
-
-  await c.step('Restore')
-  const storage = p.storage ?? (type === 'lxc' ? rootStorage(conf0) ?? l.mine[0]?.storage : undefined)
-  const upid = await env.pve.fetchStrict<string>(`/nodes/${seg(p.node)}/${type}`, 'POST',
-    type === 'lxc' ? form({ vmid: p.vmid, ostemplate: volid, restore: true, force: true, storage, start: false }) : form({ vmid: p.vmid, archive: volid, force: true, start: false, storage }))
-  await waitTask(env, c, p.node, upid, { what: 'The restore' })
-  await c.done('Restore', `${name} was restored from ${iso(p.source.time)}.`)
-
-  await c.step('Bring it back')
-  const after = await env.pve.fetchStrict<Record<string, unknown>>(`${base}/config`)
-  if (nameOf(after, p.vmid) !== name) throw new Error(`The restored guest is called ${nameOf(after, p.vmid)}, not ${name}. Check it.`)
-  let up = false
-  if (ha) {
-    await env.pve.fetchStrict(`/cluster/ha/resources/${seg(sid)}`, 'PUT', form({ state: ha === 'stopped' || !p.startAfter ? 'stopped' : 'started' }))
-    if (ha !== 'stopped' && p.startAfter) up = await waitStatus(env, p.node, type, p.vmid, 'running', 180_000)
-  } else if (wasRunning && p.startAfter) {
-    const st = await env.pve.fetchStrict<string>(`${base}/status/start`, 'POST')
-    await waitTask(env, c, p.node, st, { what: 'The start', timeoutMs: 300_000 })
-    up = await waitStatus(env, p.node, type, p.vmid, 'running', 60_000)
-  }
-  await c.done('Bring it back', up ? `${name} is running again${ha ? ' (HA started it)' : ''}.` : `${name} is stopped${ha ? ` (HA state ${ha === 'stopped' || !p.startAfter ? 'stopped' : 'started'}; it is not running yet)` : ''}.`)
-  return { vmid: p.vmid, node: p.node, type, running: up, kept }
-}
+/** Said by every route that could restore over a guest. There is no code left behind it: nothing here can delete a guest. */
+export const overPaused = () => new BackupRefusal('paused', 'Restoring over an existing guest is paused until it has been proved on real servers. Restoring a backup as a new guest works.', 409)
 
 // ── single files ────────────────────────────────────────────────────────────
 

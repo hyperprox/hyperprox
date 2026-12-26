@@ -23,10 +23,22 @@ know or do before they install. Newest entry at the top.
 
 ## Unreleased — Automatic updates and restarts work while HyperProx is locked
 ### Fixed
+- **Restoring a backup over an existing guest is paused** until it has been proved on real servers. Some ways it could go wrong would delete a disk or leave the guest switched off. Restoring a backup as a new guest works as before.
+  - Technical: `POST …/restore/over` answers 409 `paused` in both backup services, and the code behind it is removed.
+- **Making a disk smaller is taken out.** Proxmox can only do it by deleting the container and restoring a backup, and HyperProx cannot prove first that the backup has everything. Making a disk bigger works as before.
+  - A backup that an earlier version kept from this is never deleted by HyperProx any more: its name is on the container's page. If one was cut off half-way, HyperProx does nothing more to the container and tells you to check it.
+  - Technical: `guest-shrink.ts` and its routes are gone; `shrink-leftovers.ts` only reads the old job file.
 - **Restarting a server from Updates no longer cuts off a restore, a move or another task in Proxmox.** HyperProx only looked for backups, and even a running backup was not recognised. Now any task on any node, consoles apart, makes the restart wait, also an automatic one. If the task does not end in time, the restart is put off and the message names the task, its guest and how long it has been running.
   - Technical: `/nodes/<node>/tasks` gives a running task the status `RUNNING`, which was read as finished; `runningTasks` replaces the vzdump-only check in every restart path, and the script that restarts HyperProx's own node asks the same.
 - **A guest that is being restored, moved, cloned or backed up is no longer updated at the same time.** Its update is skipped with the reason.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
+- **The installer for inside a container no longer goes ahead on a Proxmox server itself.** Pasted there, it warned and then put Docker on the server without waiting for an answer. It now stops, changes nothing, and gives the command that makes a container for HyperProx.
+  - Technical: `install.sh` refuses where `pveversion` or `/etc/pve` exists; `--on-proxmox-node` overrides, also to run it again for a HyperProx that already lives on a node.
+- **The key HyperProx adds to your Proxmox servers always gets a line of its own.** If the last key in the list had no line end, HyperProx's key landed on the same line. It then did not work, and deleting "its line" would have deleted your own key too. An install that fails now also takes its key out again in every case.
+  - If you installed an earlier version and want to remove its key, see "Node login" in the install guide first.
+  - Technical: `ak_add` and `ak_remove` in `bootstrap.sh`; the file is compared after each write and put back if it differs.
+- **An older Proxmox that cannot make a Debian 13 container is told so at the start,** with the command that updates it. Before, the install stopped halfway and cleaned up.
+  - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.

@@ -158,10 +158,8 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
 - **As a new guest:** a new number and, for a container, a new address from your Naming settings (or the next free
   number if none are saved), the node and storage you choose, new MAC addresses, and by default every network link down
   until you reconnect it. A VM keeps its address inside the guest.
-- **Over the original:** type the guest's name; HA is stopped through HA (and set back afterwards), the guest is stopped,
-  the current state is kept first (a new backup to this server is the default; a Proxmox snapshot is offered where
-  possible, and may be removed by the restore itself), then restored and brought back. It is refused for the backup server
-  itself, while a backup of the guest runs, or while it is locked.
+- **Over the original is paused** until it has been proved on real servers. HyperProx refuses it. Restore the backup as a new
+  guest, check it, and then remove the old guest yourself.
 - **Browse files (beta):** lists a backup's files through Proxmox's file-restore. A download depends on Proxmox's
   file-restore helper and may time out on some systems; the page then offers to restore the whole guest as new instead.
 
@@ -181,5 +179,5 @@ collection.
 **Guest lists.** Infrastructure and each cluster's Guests tab show a Backup chip per guest and the same add and remove
 action, with the same safety rules.
 
-*Status:* the restore over the original, the restore test and the HA stop and start are covered by automated tests but have
+*Status:* the restore test and the HA stop and start are covered by automated tests but have
 not yet been run against a live cluster; browsing and restoring as a new guest were checked on one.
