@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { nextReachability } from '../lib/session'
+import { REQUIRED_CONNECTIONS } from '../lib/required-connections'
 import { isBareAddress, showsCertificateCard } from '../lib/certificate-card'
 
 test('a poll that gets no answer marks HyperProx down; the first answer after that is a reconnection, once', () => {
@@ -25,4 +26,8 @@ test('the certificate card shows only to an owner or admin on https at a bare ad
   assert.equal(showsCertificateCard(ip, 'admin', true), false)
   assert.equal(showsCertificateCard({ protocol: 'http:', hostname: '192.0.2.10' }, 'admin', false), false)
   assert.equal(showsCertificateCard({ protocol: 'https:', hostname: 'hyperprox.example.com' }, 'admin', false), false)
+})
+
+test('a new install with Proxmox connected is complete: no other connection is required', () => {
+  assert.deepEqual([...REQUIRED_CONNECTIONS], ['proxmox'])
 })
