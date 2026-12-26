@@ -1091,7 +1091,7 @@ test('a key file that cannot be written: said so, the install goes on, and the f
 })
 
 test('Proxmox too old for Debian 13.1 and later, or for Docker in a container: said before anything is made, with the command', () => {
-  for (const [v, ok, l, pve] of [['4.4-7', false, '5.0.2-2', '7.4-17'], ['5.0.4', false, '5.0.2-4', '8.0.3'], ['6.1.30', false, '6.0.4-2'], ['6.1.30', true, '6.0.5-2'], ['5.2.6', false, '6.0.0-1'], ['5.3.6', true, '6.0.0-2'], ['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
+  for (const [v, ok, l, pve] of [['4.4-7', false, '5.0.2-2', '7.4-17'], ['5.0.4', false, '5.0.2-4', '8.0.3'], ['6.1.30', false, '6.0.4-2'], ['6.1.30', true, '6.0.5-2'], ['6.1.30', false, '6.0.5-1'], ['6.1.30', true, '6.0.5-10'], ['5.2.6', false, '6.0.0-1'], ['5.3.6', true, '6.0.0-2'], ['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
     const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], available: [T13_AMD] })
     try {
       const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v, FAKE_LXC: l ?? '7.0.0-2', FAKE_PVE: pve ?? '' })
