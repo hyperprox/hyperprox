@@ -2076,7 +2076,8 @@ main() {
   # NO_COLOR when this run's output is plain (a log), so the two look alike; HPX_UI_NESTED drops its banner.
   ui_env="HPX_UI_NESTED=1 HPX_UI_STEP_BASE=${UI_STEP} HPX_UI_STEPS=${UI_STEPS}"
   if [ "$UI_FANCY" -eq 1 ]; then
-    ui_env+=" TERM='${TERM//[^A-Za-z0-9._+-]/}' COLORTERM='${COLORTERM//[^A-Za-z0-9]/}' COLUMNS='$(( UI_W + 2 ))'"
+    _ct="${COLORTERM:-}"      # most terminals do not set it: an SSH session, Proxmox's own Shell
+    ui_env+=" TERM='${TERM//[^A-Za-z0-9._+-]/}' COLORTERM='${_ct//[^A-Za-z0-9]/}' COLUMNS='$(( UI_W + 2 ))'"
   else
     ui_env+=" NO_COLOR=1"
   fi

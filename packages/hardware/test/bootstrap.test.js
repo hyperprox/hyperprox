@@ -374,6 +374,19 @@ test('rootfs storage: block storage with room, not the biggest network share or 
   } finally { c.cleanup() }
 })
 
+// A colour terminal that does not say COLORTERM is the usual one: an SSH session, Proxmox's own Shell page.
+test('a full -y run on a real terminal without COLORTERM set finishes', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' })
+  try {
+    const { COLORTERM: _, ...env } = c.env({ TERM: 'xterm-256color', LANG: 'C.UTF-8', COLUMNS: '90' })
+    const r = spawnSync('/usr/bin/script', ['-qec', `/bin/bash ${BOOTSTRAP} -y`, '/dev/null'], { input: '', encoding: 'utf8', timeout: 60_000, env })
+    assert.doesNotMatch(r.stdout, /unbound variable/)
+    assert.match(r.stdout, /\u2713/, 'the terminal look is on')
+    assert.equal(r.status, 0, r.stdout.slice(-1500))
+    assert.match(c.calls(), /TERM='xterm-256color' COLORTERM=''/)
+  } finally { c.cleanup() }
+})
+
 // ── Numbering ──────────────────────────────────────────────────────────────────────────────────────────
 
 const lxc = (ip, gw = '192.0.2.1') => `arch: amd64\nhostname: g\nnet0: name=eth0,bridge=vmbr0,gw=${gw},hwaddr=BC:24:11:00:00:01,ip=${ip},type=veth\n`
