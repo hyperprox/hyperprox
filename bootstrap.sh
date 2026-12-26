@@ -32,7 +32,7 @@
 
 set -euo pipefail
 
-CTID=""            ; HOSTNAME="hyperprox"
+CTID=""            ; HOSTNAME="hyperprox"; HOSTNAME_GIVEN=0
 CORES=""           ; MEMORY=""          ; DISK=""          # empty: 4 cores, 8192 MB and 100 GB, or what fits (size_container)
 BRIDGE="vmbr0"     ; NET="dhcp"         ; GATEWAY=""
 STORAGE=""         ; TEMPLATE_STORAGE=""
@@ -437,7 +437,7 @@ Usage: bootstrap.sh [options]
 
   --vmid N            Container ID           (default: asked at a terminal, offering one that fits your
                                              numbering or the next free; with -y or no terminal, that one)
-  --hostname NAME     Container hostname     (default: hyperprox)
+  --hostname NAME     Container hostname     (default: hyperprox, or hyperprox-2 and so on when a guest has that name)
   --cores N           CPU cores              (default: 4, or all of them on a smaller node)
   --memory MB         Memory in MB           (default: 8192, or less when the node has less free; at least 4096)
   --disk GB           Disk in GB             (default: 100, or less when no storage has that much; at least 20)
@@ -1393,6 +1393,14 @@ node_memory_free_mb() {
 # A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
 refuse() { NO_CARD=1; die "$*"; }
 SIZE_NOTES=()
+# Two guests with one name are hard to tell apart in Proxmox and in DNS, so a default name that is taken gets a number.
+guest_named() { grep -qsxiE "(hostname|name): ${1//./\\.}" "$PVE_ETC"/nodes/*/lxc/*.conf "$PVE_ETC"/nodes/*/qemu-server/*.conf; }
+free_hostname() {
+  [ "$HOSTNAME_GIVEN" -eq 0 ] && guest_named "$HOSTNAME" || return 0
+  local n
+  for n in $(seq 2 99); do guest_named "${HOSTNAME}-$n" || { HOSTNAME="${HOSTNAME}-$n"; break; }; done
+  note "A guest named hyperprox exists already, so this one is called ${HOSTNAME} (--hostname to choose)."
+}
 size_container() {
   local cpus free gb best
   cpus="${HPX_CPUS:-$(nproc 2>/dev/null || echo 4)}"
@@ -1529,7 +1537,7 @@ main() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --vmid) CTID="$2"; shift 2;;
-      --hostname) HOSTNAME="$2"; shift 2;;
+      --hostname) HOSTNAME="$2"; HOSTNAME_GIVEN=1; shift 2;;
       --cores) CORES="$2"; shift 2;;
       --memory) MEMORY="$2"; shift 2;;
       --disk) DISK="$2"; shift 2;;
@@ -1743,6 +1751,7 @@ main() {
   #     address that fit the cluster's numbering offered first; -y, a flag or no terminal: no question.
   # -------------------------------------------------------------------------
   ui_step "Your container"
+  free_hostname
   if [ -z "$CTID" ] && [ "$NET" = dhcp ]; then
     detect_numbering
     if [ -n "$CONV_ID" ] && [ "$ASK_PLACEMENT" -ne 1 ]; then
@@ -1784,7 +1793,7 @@ main() {
   #  3c. The questions — only those that apply, and never about what is there
   # -------------------------------------------------------------------------
   ui_step "What to switch on"
-  [ "$NO_TERMINAL" -eq 1 ] && note "No terminal to ask on, so the defaults are shown. Re-run with -y to go ahead with them."
+  [ "$NO_TERMINAL" -eq 1 ] && [ "$ASSUME_YES" -ne 1 ] && note "No terminal to ask on, so the defaults are shown. Re-run with -y to go ahead with them."
   N=${#REACHED[@]}; NS="$N node$([ "$N" -eq 1 ] || echo s)"
   NX_NEED=(); RAPL_ANY=(); RAPL_NEED=(); GPU_ANY=(); GPU_NEED=(); IGPU_ANY=(); IGPU_NEED=(); AMD_ANY=0
   for node in "${REACHED[@]}"; do

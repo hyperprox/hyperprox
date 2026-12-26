@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | Option | Default | Meaning |
 |---|---|---|
 | `--vmid N` | asked; fits your numbering, or next free | Container ID |
-| `--hostname NAME` | `hyperprox` | Container hostname |
+| `--hostname NAME` | `hyperprox`, or `hyperprox-2`, … when a guest has that name | Container hostname |
 | `--cores N` | `4`, or all of them on a smaller node | CPU cores |
 | `--memory MB` | `8192`, or less when the node has less free | Memory; at least `4096` |
 | `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 20 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
@@ -299,7 +299,34 @@ downloads from (GitHub, Docker Hub, npm, NodeSource, Debian), whether HTTPS is b
 proxy or firewall, proxy settings, Proxmox reachability, the firewall, and the install log. The report is saved
 to `/tmp/hyperprox-diagnose-<time>.txt`; read it before you share it.
 
-## Removing HyperProx's Proxmox tokens
+## Removing HyperProx
+
+On the Proxmox node HyperProx's container is on, open **Shell**. First see what would go; this changes nothing:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh | bash -s -- --dry-run
+```
+
+Then the same without `--dry-run`. It shows the list again and asks you to type the container's number.
+
+| Removed | Left as it is |
+| --- | --- |
+| HyperProx's container, with its settings, history and **the password vault** | Guests you made with HyperProx, and every other guest |
+| The WireGuard container `bootstrap.sh` made beside it | Backups of the container, your storage and network settings |
+| Its API tokens with their permissions, its maintenance user and role | API tokens nothing ties to this install: they are listed |
+| Its SSH keys in root's `authorized_keys` (a copy of the file is kept) | HyperProx's keys on servers you added under **Clusters** |
+| Its maintenance gate, on every node | Everything a second HyperProx on the cluster also uses |
+| Monitoring on the nodes, where this install added it | Monitoring that was there before; the graphics-access setting |
+
+Export what you still need from the vault first: this cannot be undone. Every node has to be on, or nothing is
+removed. The container goes last, so after an interruption you can run it again. With more than one HyperProx on
+the cluster, add `--vmid N`. `-y` skips the question.
+
+**HyperProx on a machine you made yourself** (Option 2): run `hyperprox uninstall --dry-run` there, then
+`hyperprox uninstall`. It removes the services, the Docker containers with their data, and `/opt/hyperprox`; Docker
+and Node.js stay. It also prints the command that removes its tokens and keys from your Proxmox nodes.
+
+## Removing HyperProx's Proxmox tokens by hand
 
 Proxmox does not delete a token's permissions when the token is deleted: the ACL lines stay behind, and the
 node logs `ignore invalid acl token` from then on. HyperProx's installers and the setup wizard remove the ACL

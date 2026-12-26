@@ -437,6 +437,16 @@ test('size: what was asked for is kept, with a warning when the node has less', 
   assert.match(r.out.replace(/\s+/g, ' '), /5000 MB of memory free, less than the 6144 MB.*40 GB free, less than the 64 GB/)
 })
 
+test('a guest with the default name: the container gets the next one, and -y is not told to use -y', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { guests: { 'node-a/lxc/300': 'hostname: hyperprox\n', 'node-a/qemu-server/301': 'name: hyperprox-2\n' } })
+  try {
+    const r = c.run(['-y'])
+    assert.match(createLine(c), /--hostname hyperprox-3 /)
+    assert.match(plain(r.stdout).replace(/\s+/g, ' '), /named hyperprox exists already, so this one is called hyperprox-3/)
+    assert.doesNotMatch(plain(r.stdout), /Re-run with -y/)
+  } finally { c.cleanup() }
+})
+
 // ── Numbering ──────────────────────────────────────────────────────────────────────────────────────────
 
 const lxc = (ip, gw = '192.0.2.1') => `arch: amd64\nhostname: g\nnet0: name=eth0,bridge=vmbr0,gw=${gw},hwaddr=BC:24:11:00:00:01,ip=${ip},type=veth\n`
