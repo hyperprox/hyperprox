@@ -28,6 +28,7 @@ know or do before they install. Newest entry at the top.
 - **Making a disk smaller is taken out.** Proxmox can only do it by deleting the container and restoring a backup, and HyperProx cannot prove first that the backup has everything. Making a disk bigger works as before.
   - A backup that an earlier version kept from this is never deleted by HyperProx any more: its name is on the container's page. If one was cut off half-way, HyperProx does nothing more to the container and tells you to check it.
   - Technical: `guest-shrink.ts` and its routes are gone; `shrink-leftovers.ts` only reads the old job file.
+- **Right after an install the dashboard no longer shows a problem while Grafana is still starting.** Its first start takes a few minutes; the page now says "starting". If it has not answered after five minutes, that is shown as a problem as before.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **The installer for inside a container no longer goes ahead on a Proxmox server itself.** Pasted there, it warned and then put Docker on the server without waiting for an answer. It now stops, changes nothing, and gives the command that makes a container for HyperProx.
   - Technical: `install.sh` refuses where `pveversion` or `/etc/pve` exists; `--on-proxmox-node` overrides, also to run it again for a HyperProx that already lives on a node.
