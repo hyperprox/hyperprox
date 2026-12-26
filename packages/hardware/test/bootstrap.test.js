@@ -1053,6 +1053,7 @@ test('the node-login key gets a line of its own when the last key in the file ha
       assert.ok(keys().startsWith(kept), JSON.stringify(keys()))
       assert.match(keys().slice(kept.length), /^ssh-ed25519 \S+ hyperprox-ct900\n$/, JSON.stringify(before))
       assert.deepEqual(fs.readdirSync(path.join(c.root, '.ssh')), ['authorized_keys'], 'no copy is left beside it')
+      assert.equal(JSON.parse(c.pushed('bootstrap.json')).nodeLoginKey, keys().trimEnd().split('\n').pop(), 'and the install keeps which key is its own')
     } finally { c.cleanup() }
   }
 })

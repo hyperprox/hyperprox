@@ -2389,7 +2389,8 @@ PVEYML
 
   _answers="$(mktemp)"; TMP_PATHS+=("$_answers"); chmod 600 "$_answers"
   {
-    printf '{"source":"bootstrap","hostRecord":"%s","answers":{' "$_hostrec"
+    # The public half of the node login tells uninstall.sh which key is this install's, whatever number its container has by then.
+    printf '{"source":"bootstrap","hostRecord":"%s","nodeLoginKey":"%s","answers":{' "$_hostrec" "$([ "$NL_TRY" -eq 1 ] && printf '%s' "$NL_LINE")"
     printf '"node-health":%s,"power":%s,"gpu":%s,"charts":%s,"proxmox-metrics":%s,"dns":%s,"ai":%s,"igpu-access":%s,"vpn":"%s"},"results":[' \
       "$([ "$A_NODE_HEALTH" = yes ] && echo true || echo false)" "$([ "$A_POWER" = yes ] && echo true || echo false)" \
       "$([ "$A_GPU" = yes ] && echo true || echo false)" "$([ "$A_CHARTS" = yes ] && echo true || echo false)" \

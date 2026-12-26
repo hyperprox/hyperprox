@@ -24,7 +24,7 @@ import { onUnlock } from '../vault/state'
 import { whenProxmoxEnvReady } from '../credentials'
 import { heldLoginStored } from '../setup-handoff'
 import {
-  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealed, runAsScheduler, saveProof, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
+  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, notePublicKey, openBundle, provisionSchedulerCredential, refreshSealed, runAsScheduler, saveProof, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
 } from './index'
 
 const plexCopy = async () => {
@@ -104,6 +104,7 @@ export async function refreshNodePolicies(log: (m: string) => void = () => undef
   }
   // An existing key line with an older option string is replaced in place (the same safe rewrite as everywhere else).
   const b = openBundle()
+  if (b) notePublicKey(b)   // sealed by a version that did not write it
   if (b && online.length) {
     const seen = await exec.nodeExec(online[0].name, 'echo "${SSH_CONNECTION%% *}"', undefined, 30_000)
     const line = authorizedKeyLine(b.ssh.publicKey, seen.output.trim().split(/\s+/).pop() ?? '')
