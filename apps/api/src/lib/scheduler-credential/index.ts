@@ -142,7 +142,7 @@ export interface SchedulerStatus { runsWhileLocked: boolean; ready: boolean; tex
 export function schedulerStatus(): SchedulerStatus {
   const on = runsWhileLockedSetting(), ready = openBundle() !== null
   const text = !on ? 'Runs while locked: off. A scheduled run that falls while HyperProx is locked is skipped and alerted.'
-    : ready ? (lastProof()?.problem ? `Runs while locked: on, but it did not work when it was last tried: ${lastProof()!.problem}` : 'Runs while locked: on') : 'Runs while locked: on, set up the next time an admin unlocks HyperProx'
+    : ready ? (lastProof()?.problem ? `Runs while locked: on, but it did not work when it was last tried: ${lastProof()!.problem}` : 'Runs while locked: on') : lastProof()?.problem ? `Runs while locked: not set up. ${lastProof()!.problem![0].toUpperCase()}${lastProof()!.problem!.slice(1)}` : 'Runs while locked: on, set up the next time an admin unlocks HyperProx'
   return { runsWhileLocked: on, ready, text }
 }
 
