@@ -16,7 +16,8 @@ Then it asks, in this order:
 
 1. **Your container.** Which ID it should have (Enter takes the one offered: the next free ID, or one that fits
    your numbering), and how it gets its address: DHCP, or a static address and its gateway. A taken ID, or an
-   address another guest uses or that answers a ping, is refused and asked again.
+   address another guest or a Proxmox server uses or that answers a ping, is refused and asked again. If DHCP gives the
+   container an address of a Proxmox server, the installer stops, removes what it made and says what to do.
 2. **What to switch on.** A few yes/no questions, only the ones that apply to your hardware (see
    [Monitoring, power, GPUs and more](features/monitoring.md#monitoring-power-gpus-and-more)). It never asks about something that is
    already there: if health monitoring already runs on every node, it says so and moves on, and if it runs on

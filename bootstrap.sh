@@ -631,6 +631,7 @@ check_net() {
   [[ "${1%%/*}" =~ $IPV4_RE ]] && [[ "$1" =~ /([1-9]|[12][0-9]|3[0-2])$ ]] \
     || { echo "$1 is not an address the container can have. Type dhcp, or four numbers from 0 to 255 and the network size, e.g. 192.0.2.50/24."; return 1; }
   [ "$1" = "${CONV_IP:-}" ] && return 0      # checked already, when it was offered
+  local who; who="$(own_addr "${1%%/*}")" && { echo "${1%%/*} is the address of $who. Choose another."; return 1; }
   addr_in_configs "${1%%/*}" && { echo "Another guest's config already uses ${1%%/*}. Choose another."; return 1; }
   addr_answers "${1%%/*}" && { echo "Something already answers on ${1%%/*}. Choose another."; return 1; }
   return 0
@@ -785,6 +786,40 @@ ask_vpn() {
   why="$(check_wg_subnet "$WG_SUBNET")" || die "$why"
   why="$(check_endpoint "${WG_ENDPOINT:-lan}")" || die "$why"
 }
+# net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
+# install that is minutes in. Every command it is used for can safely run again.
+net_retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [[ "${n}" -lt 3 ]] || return 1
+    echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
+  done
+}
+# net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
+# nothing when that was not the network.
+net_why() {
+  local all l
+  all="$(sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' | tail -n 60)"
+  l="$(grep -iE "(could not|unable to) resolve|failure (in name resolution|resolving)|ENOTFOUND|EAI_AGAIN|no such host|lookup [^ ]+ .*(timeout|misbehaving|refused)" <<< "${all}" | tail -n 1)" || true
+  if [[ -n "${l}" ]]; then
+    l="$(grep -oE '([A-Za-z0-9-]+\.)+[A-Za-z]{2,}' <<< "${l}" | tail -n 1)" || true
+    echo "could not resolve ${l:-a name on the internet}"
+    return 0
+  fi
+  l="$(grep -iE "failed to connect|connection (timed out|reset|refused)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
+}
+# net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
+NET_WHY=""
+net_step() {
+  local out="${UI_OUT:-$UI_LOG}" at
+  at="$(wc -c < "${out}" 2>/dev/null)" || at=0
+  ui_try ui_run "$1" net_retry "${@:2}"
+  NET_WHY=""
+  [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
+}
 # ── Tailscale, in HyperProx's own container. It has /dev/net/tun (the lxc lines written after pct create).
 #    --accept-dns=false: the container keeps its own resolver, so the MagicDNS checks (choose_dns here,
 #    resolv_uses_magicdns in install.sh) see what they saw before. An auth key goes in through a root-only
@@ -815,7 +850,7 @@ setup_tailscale() {
   local out url st t0
   TS_IP=""; TS_DNS=""; TS_URL=""
   # Nothing here may stop the install: every failure warns, says where to finish it, and returns.
-  ui_try ui_run "Installing Tailscale in container $CTID" ts_install
+  ui_try ui_run "Installing Tailscale in container $CTID" net_retry ts_install
   [ "$UI_RC" -eq 0 ] || { warn "Tailscale could not be installed; add it later on the VPN page."; return 0; }
   if [ -n "$TS_KEY" ]; then
     ui_try ui_run "Joining your tailnet with the auth key" ts_up_key
@@ -943,6 +978,7 @@ wait_dns_in() {   # CTID: until the container can resolve names, at most two min
   local end=$((SECONDS + 120))      # by the clock: one lookup at a dead server takes seconds itself
   for _ in $(seq 1 60); do
     [ "$SECONDS" -lt "$end" ] || return 1
+    ct_own_addr "$1" >/dev/null && return 0      # looked at next; waiting longer helps nobody
     pct exec "$1" -- getent hosts deb.debian.org >/dev/null 2>&1 && return 0
     sleep "${HPX_RETRY_PAUSE:-2}"
   done
@@ -1216,7 +1252,7 @@ made_anything() {
     || [ "${#NODE_UNDO[@]}" -gt 0 ] || [ "${#NODE_LEFT[@]}" -gt 0 ]
 }
 on_exit() {
-  local rc=$? p log
+  local rc=$? p log copy
   trap '' INT TERM HUP     # a second Ctrl+C must not stop the clean-up half-way
   set +eu
   ui_abort                 # a command still running under a spinner, and the spinner itself
@@ -1242,7 +1278,10 @@ on_exit() {
         log="${TMPDIR:-/tmp}/hyperprox-bootstrap-$(date +%Y%m%d-%H%M%S).log"
         (umask 077; sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' "$UI_LOG" > "$log") 2>/dev/null || log=""
       fi
+      # A command or link in the message is on its own line: the box would break or lose it, so it comes last, under the box.
+      copy=""; [[ "$DIE_MSG" != *$'\n'* ]] || { copy="${DIE_MSG#*$'\n'}"; DIE_MSG="${DIE_MSG%%$'\n'*}"; DIE_MSG="${DIE_MSG%:} (under this box)."; }
       ui_failure_card "${DIE_MSG:-$([ "$INTERRUPTED" -eq 1 ] && echo 'Interrupted' || echo "Stopped (exit $rc)")}" "$outcome" "$log"
+      [ -z "$copy" ] || printf '\n%s\n' "$copy"
     fi
   fi
   for p in "${TMP_PATHS[@]}"; do [ -n "$p" ] && rm -rf -- "$p"; done
@@ -1327,12 +1366,13 @@ choose_dns() {   # sets DNS, DNS_FROM, DNS_NOTE
 RAW_BASE="${HPX_RAW_BASE:-https://raw.githubusercontent.com/hyperprox/hyperprox/main}"
 NODE_DIR=""
 node_scripts_dir() {   # sets NODE_DIR
-  local here="" f
+  local here="" f why
   [ -f "${BASH_SOURCE[0]:-}" ] && here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if [ -n "$here" ] && [ -f "$here/packages/hardware/node/probe.sh" ]; then NODE_DIR="$here/packages/hardware/node"; return; fi
   NODE_DIR="$(mktemp -d)"; TMP_PATHS+=("$NODE_DIR")
   for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
-    curl -fsSL --retry 3 --retry-all-errors "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || die "Could not download the node scripts from $RAW_BASE"
+    why="$(curl -fsSL --retry 3 --retry-all-errors "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" 2>&1)" \
+      || { why="$(net_why <<< "$why")"; die "Could not download the node scripts from $RAW_BASE${why:+: $why}. Run the same command again."; }
   done
 }
 
@@ -1524,15 +1564,6 @@ tell_second() {
   ask_yn yes no "Make a second HyperProx?" "Only one of them can look after scheduled maintenance on this cluster." "Second HyperProx"
   [ "$yes" = yes ] || refuse "Stopped. Nothing was changed."
 }
-# Proxmox checks the template against its checksum and keeps no half file, so trying again is safe.
-get_template() {
-  local n
-  for n in 1 2 3; do
-    pveam download "$TEMPLATE_STORAGE" "$TEMPLATE" && return 0
-    [ "$n" -eq 3 ] || { echo "The download stopped (try $n of 3); trying again."; sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"; }
-  done
-  return 1
-}
 # A power cut or a killed run cannot clean up after itself: its container still carries a run's mark. It is named, with the
 # way to remove it, and never touched here: another install may be running this moment.
 tell_unfinished() {
@@ -1612,11 +1643,48 @@ conf_ip() {
 node_digit_from_name() { [[ "$1" =~ [^0-9]([1-9])$ ]] && echo "${BASH_REMATCH[1]}"; return 0; }
 majority() { sort | uniq -c | sort -k1,1nr | awk 'NR==1 {print $2}'; }
 
+# own_addr ADDR: which Proxmox server ADDR belongs to (this one or another of the cluster), or fail. A router can hand a
+# server's own fixed address to a new container; then neither of them works properly.
+NODE_ADDRS=""
+load_node_addrs() {   # lines "ADDRESS NAME": every address of this node, and of the others as far as Proxmox tells
+  local n
+  [ -z "$NODE_ADDRS" ] || return 0
+  NODE_ADDRS="$(ip -o addr show 2>/dev/null | awk '$3 ~ /^inet/ {sub("/.*", "", $4); print $4, "this Proxmox server"}')" || true
+  for n in $(pvesh get /nodes --output-format json 2>/dev/null | grep -oE '"node"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/.*"\([^"]*\)"$/\1/'); do
+    [ "$n" != "$THIS_NODE" ] || continue
+    NODE_ADDRS+=$'\n'"$({ node_ip "$n"; timeout 10 pvesh get "/nodes/$n/network" --output-format json 2>/dev/null | grep -oE '"address6?"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/.*"\([^"]*\)"$/\1/'; } | sed "s|/.*||; s|\$| the Proxmox server $n|")" || true
+  done
+  NODE_ADDRS+=$'\n'
+}
+own_addr() { load_node_addrs; [ -n "$1" ] && awk -v a="$1" '$1 == a {$1 = ""; print substr($0, 2); f = 1; exit} END {exit !f}' <<< "$NODE_ADDRS"; }
+# ct_own_addr CTID: "ADDRESS SERVER" when the container has an address of a Proxmox server. One that cannot be read is no finding.
+ct_own_addr() {
+  local a who
+  for a in $(pct exec "$1" -- hostname -I 2>/dev/null); do
+    if who="$(own_addr "$a")"; then echo "$a $who"; return 0; fi
+  done
+  return 1
+}
+# own_addr_advice ADDRESS SERVER: what happened and the two ways out, with a command to paste (a free address where one is found).
+own_addr_advice() {
+  local net gw x ip
+  net="$(pct exec "$CTID" -- ip -4 -o addr show 2>/dev/null | awk -v a="$1" 'index($4, a "/") == 1 {print $4; exit}')" || true
+  gw="$(pct exec "$CTID" -- ip -4 route show default 2>/dev/null | awk '{print $3; exit}')" || true
+  ip="ADDRESS/24"; is_ipv4 "$gw" || gw=GATEWAY
+  if [[ "$gw" != GATEWAY && "$net" =~ /(1[6-9]|2[0-4])$ ]]; then
+    for x in 250 249 248 247 246 245; do
+      [ "${1%.*}.$x" != "$gw" ] && ! addr_in_configs "${1%.*}.$x" && ! addr_answers "${1%.*}.$x" && { ip="${1%.*}.$x/${net#*/}"; break; }
+    done
+  fi
+  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " Nothing is left behind.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out, for example:"
+  echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --ip $ip --gateway $gw"
+}
 # addr_answers ADDR: something on the network answers on ADDR (a ping, or an ARP reply where iputils arping is
 # installed: hosts that drop pings still answer ARP).
 addr_answers() {
   local dev="$BRIDGE"
   [ -n "$VLAN" ] && ip link show "$BRIDGE.$VLAN" >/dev/null 2>&1 && dev="$BRIDGE.$VLAN"
+  own_addr "$1" >/dev/null && return 0
   ping -c 1 -W 1 "$1" >/dev/null 2>&1 && return 0
   if command -v arping >/dev/null 2>&1 && arping -V 2>&1 | grep -q iputils; then
     # -D: duplicate address detection, which exits non-zero when anything replies.
@@ -1814,6 +1882,7 @@ main() {
   THIS_NODE=""
   [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
   [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s 2>/dev/null || hostname)"
+  load_node_addrs
   NODES=($(cluster_nodes))
   [ "${#NODES[@]}" -gt 0 ] || NODES=("$THIS_NODE")
 
@@ -1836,7 +1905,7 @@ main() {
   #     another CPU is never used, even when it is the only one downloaded.
   # -------------------------------------------------------------------------
   if [ "$DRY_RUN" -ne 1 ]; then
-    ui_try ui_wait "Refreshing Proxmox's template list" pveam update
+    ui_try ui_wait "Refreshing Proxmox's template list" net_retry pveam update
     [ "$UI_RC" -eq 0 ] || warn "Could not refresh the template list; using what is cached."
   fi
   # Storages that take templates, most free space first, and the type of each.
@@ -1984,6 +2053,7 @@ main() {
   if [ "$NET" = dhcp ]; then ui_kv "Network" "DHCP on $BRIDGE${VLAN:+, VLAN $VLAN}"
   else
     if [ "$NET" != "${CONV_IP:-}" ]; then
+      _own="$(own_addr "${NET%%/*}")" && die "${NET%%/*} is the address of $_own. Choose another --ip."
       addr_in_configs "${NET%%/*}" && die "Another guest's config already uses ${NET%%/*}. Choose another --ip."
       addr_answers "${NET%%/*}" && refuse "Something already answers on ${NET%%/*}. Choose another --ip. Nothing was changed."
     fi
@@ -2164,8 +2234,9 @@ main() {
   if [ "$NEED_DOWNLOAD" -eq 1 ]; then
     note "This is the slow part, usually a minute or two."
     TPL_TRY=1
-    ui_try ui_run "Downloading $TEMPLATE" get_template
-    [ "$UI_RC" -eq 0 ] || die "Proxmox could not download the container template (its last lines are above). Check that this node can reach http://download.proxmox.com, then re-run."
+    # Proxmox checks the template against its checksum and keeps no half file, so trying again is safe.
+    net_step "Downloading $TEMPLATE" pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
+    [ "$UI_RC" -eq 0 ] || die "Proxmox could not download the container template${NET_WHY:+: $NET_WHY}. Check that this node can reach http://download.proxmox.com, then run the same command again."
   fi
   TEMPLATE_PATH="$(template_path)"
   [ -n "$TEMPLATE_PATH" ] && [ -r "$TEMPLATE_PATH" ] && [ -s "$TEMPLATE_PATH" ] \
@@ -2215,13 +2286,14 @@ main() {
     hold_dns_in "$CTID" "$DNS" || warn "Could not make the container keep DNS server ${DNS//,/, }; it uses the one DHCP gives it."
   fi
   ui_try ui_run "Waiting for the container's network" wait_dns_in "$CTID"
+  _own="$(ct_own_addr "$CTID")" && die "$(own_addr_advice "${_own%% *}" "${_own#* }")"
   pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 \
     || die "$(no_dns_advice "$CTID")"
   CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
   ok "Container is up at ${CT_IP:-unknown}"
-  ui_try ui_run "Preparing the container (apt: curl, certificates)" \
+  net_step "Preparing the container (apt: curl, certificates)" \
     pct exec "$CTID" -- bash -c "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates"
-  [ "$UI_RC" -eq 0 ] || die "Could not install curl inside the container."
+  [ "$UI_RC" -eq 0 ] || die "Could not install curl inside the container${NET_WHY:+: $NET_WHY}. Run the same command again."
 
   # Remote access: Tailscale now, while you are here to sign in; WireGuard's container now (the undo covers it),
   # its server once HyperProx is installed (the recipe comes from the installed copy).
@@ -2243,7 +2315,9 @@ main() {
         warn "The WireGuard container failed to start."; wg_give_up
       else
         ui_try ui_run "Waiting for the WireGuard container's network" wait_dns_in "$WG_CTID"
-        [ "$UI_RC" -eq 0 ] || { warn "The WireGuard container has no working DNS."; wg_give_up; }
+        if _own="$(ct_own_addr "$WG_CTID")"; then
+          warn "Your router gave the WireGuard container the address ${_own%% *}, which ${_own#* } uses already. Reserve it for the Proxmox server in your router's DHCP settings."; wg_give_up
+        elif [ "$UI_RC" -ne 0 ]; then warn "The WireGuard container has no working DNS."; wg_give_up; fi
       fi
     fi
   fi
@@ -2365,16 +2439,19 @@ main() {
   else
     ui_env+=" NO_COLOR=1"
   fi
-  local install_rc=0
+  local install_rc=0 why=""
   UI_STEP="6-${UI_STEPS}"; UI_STEP_TITLE="Installing HyperProx"
-  pct exec "$CTID" -- bash -c "f=\$(mktemp) || exit 97; curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o \"\$f\" || exit 97; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash \"\$f\" < /dev/null" \
+  pct exec "$CTID" -- bash -c "f=\$(mktemp) || exit 97; w=/run/hpx-install-why; rm -f \$w; curl -fsSL --retry 3 --retry-all-errors '$RAW_BASE/install.sh' -o \"\$f\" 2> \$w || { cat \$w >&2; rm -f \"\$f\"; exit 97; }; rm -f \$w; $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash \"\$f\" < /dev/null; rc=\$?; rm -f \"\$f\"; exit \$rc" \
     || install_rc=$?
-  case "$install_rc" in
-    0) ;;
-    130) INTERRUPTED=1; exit 130 ;;      # Ctrl+C goes to the installer in the container, which says so this way
-    97) die "The container could not download the HyperProx installer from $RAW_BASE. Check that it can reach the internet, then re-run." ;;
-    *) die "The HyperProx installer failed inside the container; the lines above say at what. Re-running starts afresh. To keep the container and look inside, add --keep-on-failure." ;;
-  esac
+  [ "$install_rc" -ne 130 ] || { INTERRUPTED=1; exit 130; }      # Ctrl+C goes to the installer in the container, which says so this way
+  if [ "$install_rc" -ne 0 ]; then
+    # What a download in there said when it gave up, if that was it.
+    why="$(pct exec "$CTID" -- cat /run/hpx-install-why 2>/dev/null)" || true
+    [ -z "$why" ] || why="$(net_why <<< "$why")"
+    [ -z "$why" ] || die "The container lost its connection while downloading HyperProx: $why. It was tried several times. Run the same command again."
+    [ "$install_rc" -ne 97 ] || die "The container could not download the HyperProx installer from $RAW_BASE. Check that it can reach the internet, then run the same command again."
+    die "The HyperProx installer failed inside the container; the lines above say at what. Re-running starts afresh. To keep the container and look inside, add --keep-on-failure."
+  fi
   # install.sh drew steps 6 to 10 itself; from here a failure belongs to the last step, not to step 5.
   UI_STEP="$UI_STEPS"; UI_STEP_TITLE="Finishing the setup"
 
