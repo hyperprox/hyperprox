@@ -367,6 +367,10 @@ test('the service refuses an API token and a non-admin by name, and audits the r
   assert.equal(audits.length, 3)
   assert.equal(pve.calls.filter(c => c.startsWith('PUT') || c.startsWith('POST') || c.startsWith('DELETE')).length, 0, 'nothing was changed')
   const admin = { sid: 's', email: 'admin@example.com', role: 'admin' as const, token: null }
+  const seen = pve.calls.length
+  for (const safety of ['backup', 'snapshot', 'none']) await assert.rejects(svc.restoreOverOriginal('i1', admin, { clusterId: 'c1', storage: 'pbs-a', type: 'ct', id: 101, time: 1_800_000_000, node: 'n1', confirmName: 'web', safety, ackNoSafety: true }), (e: any) => e.code === 'paused' && e.status === 409 && /paused until it has been proved on real servers.*as a new guest works/.test(e.message))
+  assert.equal(pve.calls.length, seen, 'a restore over a guest asks Proxmox nothing, on any cluster')
+  assert.equal(audits.at(-1).d.result, 'refused:paused')
   const r = await svc.addToJob('i1', admin, 'c1', 'daily', 202, ['stopped'])
   assert.equal(r.ok, true)
   assert.equal(audits.at(-1).d.result, 'done')

@@ -34,6 +34,10 @@ test('tasks map to plain words, a category, an actor, a node and an outcome; con
 test('a running task is running, not ok', () => {
   const ev = taskEvents({ haManaged: false, tasks: [task('vzdump', 'node-a', 0, { endtime: undefined, status: undefined })] })
   assert.equal(ev[0].outcome, 'running'); assert.equal(ev[0].words, 'Backup running')
+  // As Proxmox's node list says it: the status RUNNING is not an error.
+  const live = taskEvents({ haManaged: false, tasks: [task('vzdump', 'node-a', 0, { endtime: undefined, status: 'RUNNING' }), task('vzstop', 'node-a', 9, { endtime: undefined, status: 'RUNNING' })] })
+  assert.deepEqual(live.map(e => [e.outcome, e.words, e.problem]), [['running', 'Backup running', undefined], ['running', live[1].words, undefined]])
+  assert.doesNotMatch(live[1].words, /fail/i)
 })
 
 test('backups: result and size, and a failed backup says so', () => {

@@ -559,13 +559,14 @@ test('a held run whose own-container update is out is not ended by its time limi
 })
 
 test('a 30 minute idle lock: no node restart begins with 15 minutes left; a lock shorter than a restart is refused, saying so', async () => {
-  for (const [idle, left] of [[30, 15], [15, 15]]) {
+  // 28 minutes left: enough for the drain and the reboot, not for the wait for HA's own moves between them.
+  for (const [idle, left] of [[30, 15], [30, 28], [15, 15]]) {
     const fake = cluster(); fake.plex = [0]
     const { runner, store } = setup(fake, undefined, { isUnlocked: () => true, lockOutlook: () => ({ at: fake.t + left * MIN, idleMs: idle * MIN }) })
     const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
     const j = await status(store, job.id)
     if (idle === 30) assert.equal(j.plan.hold?.kind, 'lock-soon')
-    else { assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /locks itself after 15 minutes without use, and restarting node-a may take 27/) }
+    else { assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /locks itself after 15 minutes without use, and restarting node-a may take 30/) }
     assert.equal(fake.ran(/noout|node-maintenance enable|systemctl reboot/), false)
   }
 })
@@ -604,6 +605,20 @@ test('a scheduled run held past its window does nothing more: it ends, and lists
   assert.equal(j.status, 'failed')
   assert.deepEqual(fake.calls.filter(c => c.cmd === 'guest:apt').map(c => c.where), ['101'])
   assert.deepEqual(j.report!.targets!.map(t => `${t.target}:${t.outcome}`), ['101:updated', '160:skipped', '170:skipped', '150:skipped'])
+})
+
+test('a held run that waited for a restore until its limit says so, not that HyperProx stayed locked', async () => {
+  for (const [type, words] of [['vzrestore', 'A restore'], ['vzdump', 'A backup']]) {
+    const { fake, store, job, runner, unlock } = await scheduledHeld()
+    fake.tasks = () => [{ node: 'node-c', type, vmid: 160, since: fake.t }]
+    unlock()
+    assert.equal(await runner.continueHeld(), null)
+    fake.t += 5 * 60 * MIN
+    await runner.continueHeld(); await settle(runner)
+    const j = await status(store, job.id)
+    assert.equal(j.status, 'failed')
+    assert.match(j.pauseReason!, new RegExp(`^${words} was running \\(on node-c, guest 160\\) until .+, so the run stopped`))
+  }
 })
 
 test('before a held run carries on: a running backup makes it wait, and a check that fails stops it', async () => {

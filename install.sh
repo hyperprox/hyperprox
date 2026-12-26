@@ -5,10 +5,13 @@
 #  Targets:  Proxmox LXC (privileged), bare metal, VM
 #  Usage:    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
 #            — or —
-#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force]
+#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force] [--on-proxmox-node]
 #
 #  --ref=REF (or HYPERPROX_REF) installs a release tag, branch or commit instead of main; the in-app updater
 #  (Updates page) takes it from there. HYPERPROX_REPO_URL clones a mirror or fork instead of GitHub.
+#
+#  On a Proxmox node itself it stops: bootstrap.sh is for a node, and makes a container for HyperProx.
+#  --on-proxmox-node installs Docker and HyperProx on the node all the same.
 # =============================================================================
 
 set -euo pipefail
@@ -24,11 +27,13 @@ export DEBIAN_FRONTEND=noninteractive
 SKIP_BUILD=false
 DEV_MODE=false
 FORCE_REPLACE=false
+ON_NODE=false
 for arg in "$@"; do
   case $arg in
     --no-build) SKIP_BUILD=true ;;
     --dev)      DEV_MODE=true ;;
     --force)    FORCE_REPLACE=true ;;
+    --on-proxmox-node) ON_NODE=true ;;
     --ref=*)    HYPERPROX_REF="${arg#--ref=}" ;;
   esac
 done
@@ -488,6 +493,25 @@ run_with_spinner() {
   [[ "${UI_RC}" -eq 0 ]] || die "${msg} failed. See ${LOG_FILE} for full output."
 }
 
+# ── Proxmox node check ────────────────────────────────────────────────────────
+# On a node this would put Docker on the hypervisor, and `curl | bash` has nobody to ask. Its command or its cluster
+# folder is enough to know one: a node with half-installed packages is still a node.
+refuse_on_node() {
+  command -v pveversion &>/dev/null || [[ -e "${HPX_PVE_ETC:-/etc/pve}" ]] || return 0
+  if [[ "${ON_NODE}" == true ]]; then warn "Installing on this Proxmox node itself, because of --on-proxmox-node"; return 0; fi
+  echo
+  echo "  Stopped: this is a Proxmox node, and this installer would put Docker on it. Nothing was installed."
+  echo
+  echo "  HyperProx belongs in a container of its own. This command makes one; run it here:"
+  echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash"
+  echo
+  echo "  If you have made a container already, run this installer inside it."
+  echo "  If HyperProx already runs on this node itself, or you want it to, add --on-proxmox-node."
+  echo
+  trap - EXIT   # nothing was started, so no "picks up where it stopped"
+  exit 1
+}
+
 # ── Environment Detection ─────────────────────────────────────────────────────
 detect_environment() {
   step "Detecting environment"
@@ -541,16 +565,6 @@ detect_environment() {
         ENV_NOTE="Virtualisation: ${VIRT_RAW}"
         ;;
     esac
-  fi
-
-  # Is this machine a Proxmox node itself?
-  IS_PROXMOX_NODE=false
-  if command -v pveversion &>/dev/null 2>&1; then
-    IS_PROXMOX_NODE=true
-    PVE_VERSION="$(pveversion | grep -oP 'pve-manager/\K[^/]+')"
-    warn "This machine IS a Proxmox node (PVE ${PVE_VERSION}). Installing HyperProx here is supported but unusual."
-    warn "Recommended: install HyperProx in a dedicated LXC on this node instead."
-    confirm "Continue installing on the Proxmox node itself?" || die "Aborted. Create a dedicated LXC and run the installer there."
   fi
 
   ui_kv "Environment" "${ENV_NOTE}"
@@ -1648,6 +1662,7 @@ print_summary() {
 # Five steps, each a group of the jobs below (bootstrap.sh counts them as its steps 6 to 10).
 main() {
   banner
+  refuse_on_node
   ui_step "Docker"
   ui_plan "Updating apt" "Installing packages" "Installing Docker CE"
   detect_environment

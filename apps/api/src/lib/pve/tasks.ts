@@ -67,7 +67,7 @@ export function taskInWords(t: RunningTask, now: number): string {
   return `${TASK_WORDS[t.type] ?? `a Proxmox task (${t.type})`} is running (on ${t.node}${t.vmid === null ? '' : `, guest ${t.vmid}`}${howLong(now - t.since)})`
 }
 
-const IN_WORDS = new RegExp(`(${[...new Set(Object.values(TASK_WORDS))].join('|')}|a Proxmox task \\([\\w-]{1,40}\\)) is running \\((on [A-Za-z0-9-]{1,63}(?:, guest \\d{1,9})?(?:, for \\d+ [a-z]+(?:: it may hang)?)?)`)
+const IN_WORDS = new RegExp(`(${[...new Set(Object.values(TASK_WORDS))].join('|')}|a Proxmox task \\([\\w-]{1,40}\\)) (?:is|was) running \\((on [A-Za-z0-9-]{1,63}(?:, guest \\d{1,9})?(?:, for \\d+ [a-z]+(?:: it may hang)?)?)`)
 /** The running task a longer reason names, and nothing else of that reason; null when it names none. */
 export function taskNamedIn(reason: string): string | null {
   const m = IN_WORDS.exec(reason)

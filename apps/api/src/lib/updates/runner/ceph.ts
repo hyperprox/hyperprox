@@ -212,7 +212,7 @@ export abstract class RunnerCeph extends RunnerWaits {
 
   /**
    * noout, then HA maintenance, each written down only once it is on. One that somebody else turned on since the gates is
-   * theirs: nothing is set then. If maintenance cannot be turned on, noout comes back off before failing.
+   * theirs: nothing is set then. When it throws, what is on is written down: the caller turns it off (clearFlags).
    */
   protected async setFlags(jobId: string, peer: string, node: string, ceph: boolean, log: LineSink, maintenance = true): Promise<void> {
     if (ceph && await this.nooutSet()) throw new Error(`Ceph noout was turned on by somebody else just now; ${node} was not rebooted`)
@@ -228,12 +228,8 @@ export abstract class RunnerCeph extends RunnerWaits {
     this.ownMaintenance.add(node)
     // The gate lets a node put only itself in maintenance (any node may take one out), so a locked run asks the node itself.
     try { await this.mustExec(this.gated ? node : peer, haMaintenance(node, true), log); on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) }
-    catch (e: any) {
-      if (!ceph) throw e
-      const undo = await this.exec.nodeExec(peer, CEPH_NOOUT_UNSET, log, 120_000).catch(() => ({ code: -1 }))
-      if (undo.code === 0) await this.noteFlags(jobId, node, { ...on, noout: false })
-      throw new Error(`${e.message}; ${undo.code === 0 ? 'noout cleared again' : 'noout is LEFT ON — clear it by hand'}`)
-    }
+    // As above: on now, although the command failed.
+    catch (e) { if (!on.maintenance && await this.exec.haStatus().then(h => h.maintenanceNodes.includes(node), () => false)) { on.maintenance = true; await this.noteFlags(jobId, node, { ...on }) } throw e }
   }
 
   /** The flags this run set, off again: each tried even if the other fails; any left on is named in the error. */
@@ -242,7 +238,8 @@ export abstract class RunnerCeph extends RunnerWaits {
     const left: string[] = []
     if (on.maintenance) { try { await this.mustExec(peer, haMaintenance(node, false), log); on.maintenance = false } catch { left.push(`HA maintenance on ${node}`) } }
     if (on.noout) { try { await this.mustExec(peer, CEPH_NOOUT_UNSET, log); on.noout = false } catch { left.push('Ceph noout') } }
-    await this.noteFlags(jobId, node, on)
+    // They are off (or named below) whether or not that can be written down.
+    await this.noteFlags(jobId, node, on).catch((e: any) => log(`the flags on ${node} could not be written down: ${e?.message ?? e}`))
     if (left.length) throw new Error(`could not clear ${left.join(' and ')} — LEFT ON, clear by hand`)
   }
 

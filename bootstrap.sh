@@ -1057,6 +1057,40 @@ remove_token() {  # remove_token <name>
 # The path of a template on its storage, or nothing if the storage cannot say.
 template_path() { pvesm path "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" 2>/dev/null || true; }
 
+# Root's authorized_keys holds the owner's own keys, and a cluster shares it. So a change to it is checked, and put
+# back if it did not come out as meant. It is written into, never replaced: on a node it is a link into the cluster.
+AK_FILE="${HPX_SSH_DIR:-/root/.ssh}/authorized_keys"
+ak_keep() {  # ak_keep: a copy to put back, beside the file
+  AK_OLD="${AK_FILE}.before-hyperprox-ct${CTID}"
+  if [ -e "$AK_FILE" ]; then (umask 077; cat -- "$AK_FILE" > "$AK_OLD") 2>/dev/null && cmp -s -- "$AK_FILE" "$AK_OLD"
+  else (umask 077; : > "$AK_OLD") 2>/dev/null; fi || { rm -f -- "$AK_OLD"; return 1; }
+}
+ak_check() {  # ak_check WANTED: 0 if the file is exactly that, else what was there is put back
+  if cmp -s -- "$1" "$AK_FILE"; then rm -f -- "$AK_OLD"; return 0; fi
+  cat -- "$AK_OLD" 2>/dev/null > "$AK_FILE" || true
+  if cmp -s -- "$AK_OLD" "$AK_FILE"; then rm -f -- "$AK_OLD"
+  else warn "$AK_FILE did not take the change and could not be put back. Its earlier content is in $AK_OLD: copy it back before you log out."; fi
+  return 1
+}
+# The last key in the file may have no line end. Ours would then land on the same line: it would not work, and
+# removing "our line" later would remove the owner's key with it.
+ak_add() {
+  local nl=""
+  ak_keep || return 1
+  [ -z "$(tail -c1 -- "$AK_OLD")" ] || nl=$'\n'
+  { cat -- "$AK_OLD"; printf '%s%s\n' "$nl" "$NL_LINE"; } > "$NL_DIR/wanted"
+  printf '%s%s\n' "$nl" "$NL_LINE" | tee -a -- "$AK_FILE" >/dev/null 2>&1 || true
+  ak_check "$NL_DIR/wanted"
+}
+ak_remove() {
+  local rc=0
+  ak_keep || return 1
+  grep -vxF -- "$NL_LINE" "$AK_OLD" > "$NL_DIR/wanted" || rc=$?   # 1: ours was the only line
+  if [ "$rc" -gt 1 ]; then rm -f -- "$AK_OLD"; return 1; fi
+  cat -- "$NL_DIR/wanted" 2>/dev/null > "$AK_FILE" || true
+  ak_check "$NL_DIR/wanted"
+}
+
 rollback() {
   local p node step f out tp
   # Node steps first, newest first; then the container, tokens and template.
@@ -1094,9 +1128,8 @@ rollback() {
     if remove_token "$TOKEN_NAME"; then ok "Removed token root@pam!$TOKEN_NAME"; else warn "Could not remove token root@pam!$TOKEN_NAME"; fi
   fi
   if [ "$NL_TRY" -eq 1 ] && [ -n "$NL_LINE" ]; then
-    _ak=${HPX_SSH_DIR:-/root/.ssh}/authorized_keys
-    if _akn="$(grep -vxF -- "$NL_LINE" "$_ak" 2>/dev/null)" && printf '%s\n' "$_akn" > "$_ak"; then ok "Removed the node-login key (hyperprox-ct${CTID}) from authorized_keys"
-    else warn "Could not remove the node-login key; delete the line ending hyperprox-ct${CTID} from ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys"; fi
+    if ak_remove; then ok "Removed the node-login key (hyperprox-ct${CTID}) from authorized_keys"
+    else warn "Could not remove the node-login key; delete the line ending hyperprox-ct${CTID} from $AK_FILE"; fi
   fi
   tp=""; [ "$TPL_TRY" -eq 1 ] && tp="$(template_path)"
   if [ -n "$tp" ] && [ -e "$tp" ]; then
@@ -1616,6 +1649,15 @@ main() {
     [ -n "$TEMPLATE" ] || TEMPLATE="$(grep -E '^debian-(1[2-9]|[2-9][0-9])-standard_' <<< "$CANDIDATES" | newest || true)"
     [ -n "$TEMPLATE" ] || die "No Debian container template for $ARCH is available from Proxmox or on this node's storage."
     warn "No Debian 13 template for $ARCH; using $TEMPLATE"
+  fi
+  # Until pve-container 6.0.10 (Proxmox 9) and 5.3.1 (Proxmox 8), Proxmox refused Debian 13.1 and every later 13.x.
+  # A version that cannot be read stops nothing: pct create itself would say so, and what was made is undone.
+  _pc="$(dpkg-query -W -f '${Version}' pve-container 2>/dev/null || true)"
+  case "$_pc" in 6.*) _pc_need=6.0.10;; *) _pc_need=5.3.1;; esac
+  if [[ "$TEMPLATE" == debian-13-* && -n "$_pc" && "$(printf '%s\n' "$_pc" "$_pc_need" | newest)" != "$_pc" ]]; then
+    die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
+      apt-get update && apt-get install pve-container
+    If it stays at $_pc, the node gets no updates: see the node's Updates → Repositories page in Proxmox."
   fi
   NEED_DOWNLOAD=1
   for s in "${TPL_STORES[@]}"; do
@@ -2162,10 +2204,12 @@ PVEYML
   if [ "$A_NODE_LOGIN" = yes ]; then
     say "Giving HyperProx a node login"
     NL_DIR="$(mktemp -d)"; TMP_PATHS+=("$NL_DIR")
-    if ssh-keygen -q -t ed25519 -N '' -C "hyperprox-ct${CTID}" -f "$NL_DIR/k" >/dev/null 2>&1 && [ -s "$NL_DIR/k.pub" ]; then
-      NL_LINE="$(cat "$NL_DIR/k.pub")"
-      NL_TRY=1
-      grep -qxF -- "$NL_LINE" ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys 2>/dev/null || printf '%s\n' "$NL_LINE" >> ${HPX_SSH_DIR:-/root/.ssh}/authorized_keys
+    if ! ssh-keygen -q -t ed25519 -N '' -C "hyperprox-ct${CTID}" -f "$NL_DIR/k" >/dev/null 2>&1 || ! [ -s "$NL_DIR/k.pub" ]; then
+      warn "Could not make an SSH key; add a node login in Settings → Setup checklist"
+    elif NL_LINE="$(cat "$NL_DIR/k.pub")"; NL_TRY=1; ! ak_add; then
+      NL_TRY=0
+      warn "Could not add HyperProx's key to $AK_FILE, which is as it was; add a node login in Settings → Setup checklist"
+    else
       for _d in /etc/pve/nodes/*/; do [ -d "$_d" ] && NL_NODES+=("$(basename "$_d")"); done
       _nl_ok=0; _nl_bad=()
       for _n in "${NL_NODES[@]}"; do
@@ -2193,8 +2237,6 @@ PVEYML
         warn "The new key did not work on any node, so no node login was given; add one in Settings → Setup checklist"
       fi
       _nl_json=""
-    else
-      warn "Could not make an SSH key; add a node login in Settings → Setup checklist"
     fi
   fi
 
