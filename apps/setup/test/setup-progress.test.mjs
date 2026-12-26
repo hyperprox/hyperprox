@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -323,4 +323,22 @@ test('HyperProx\'s own figures, refused until there is an owner, do not make set
   const get = async () => JSON.stringify({ status: 'success', data: { result: rows('0') } })
   const v = await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {} })
   assert.equal(v.ok, true); assert.match(v.reason, /2 of 2 targets up/)
+})
+
+test('targets Prometheus has not loaded yet are waited for: "1 of 1 up" is not the whole install', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hpx-targets-'))
+  writeFileSync(join(dir, 'nodes.json'), JSON.stringify([{ targets: ['192.0.2.1:9100'], labels: { node: 'a' } }]))
+  writeFileSync(join(dir, 'pve.json'), JSON.stringify([{ targets: ['192.0.2.1'], labels: { node: 'a' } }]))
+  writeFileSync(join(dir, 'nvidia.json'), '[]')
+  try {
+    const expect = setup.expectedJobs(dir, ['monitoring', 'pve-metrics'])
+    assert.deepEqual(expect, ['node', 'pve']); assert.deepEqual(setup.expectedJobs(dir, ['monitoring'], new Set(['a'])), [])
+    const row = job => ({ metric: { job }, value: [0, '1'] }); let n = 0
+    const get = async () => JSON.stringify({ status: 'success', data: { result: ++n < 3 ? [row('prometheus')] : [row('prometheus'), row('node'), row('pve')] } })
+    const v = await setup.verifyPrometheus('http://x', { get, timeoutMs: 1000, every: 1, sleep: async () => {}, expect })
+    assert.equal(v.ok, true); assert.match(v.reason, /3 of 3 targets up/)
+    n = -1e9
+    const late = await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {}, expect })
+    assert.equal(late.partial, true); assert.match(late.reason, /1 of 3 targets up/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

@@ -550,7 +550,14 @@ const LOCKED_UNTIL_OWNER = new Set(['hyperprox-plugins'])
  * targets loaded said "1 of 2 targets up" and was shown as done. Once it answers, it gets `settleMs` more for the
  * rest to come up; then the real state is reported, `partial` when it answers with some targets still down.
  */
-async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new Promise(r => setTimeout(r, ms)), timeoutMs = 75_000, every = 3000, settleMs = 40_000, elsewhere = new Set() } = {}) {   // 40 s: HyperProx's own target is read every 30
+/** The scrape jobs that have something to read, from the target lists just written: Prometheus must know them all. */
+function expectedJobs(dir, profiles, elsewhere = new Set()) {
+  const has = (f, ok = () => true) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).some(t => (t.targets || []).length && ok(t)) } catch { return false } }
+  return [has('nodes.json', t => !elsewhere.has((t.labels || {}).node)) && 'node', profiles.includes('pve-metrics') && has('pve.json') && 'pve',
+    has('intel-gpu.json') && 'intel-gpu', has('nvidia.json') && 'nvidia', has('ceph.json') && 'ceph'].filter(Boolean)
+}
+
+async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new Promise(r => setTimeout(r, ms)), timeoutMs = 75_000, every = 3000, settleMs = 40_000, elsewhere = new Set(), expect = [] } = {}) {   // 40 s: HyperProx's own target is read every 30
   let deadline = Date.now() + timeoutMs
   let reason = 'Prometheus is not answering on this machine'
   let answered = null
@@ -562,9 +569,11 @@ async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new
         if (d.status === 'success') {
           const rows = (Array.isArray(d.data && d.data.result) ? d.data.result : []).filter(r => !(r && r.metric && (LOCKED_UNTIL_OWNER.has(r.metric.job) || (r.metric.job === 'node' && elsewhere.has(r.metric.node)))))
           const up = rows.filter(r => r && Array.isArray(r.value) && String(r.value[1]) === '1').length
-          if (rows.length && up === rows.length) return { ok: true, reason: upTargetsWords(rows) }
+          // A target that has not loaded yet is not in the answer at all, so "all of them are up" is not enough.
+          const missing = expect.filter(job => !rows.some(r => r && r.metric && r.metric.job === job))
+          if (rows.length && up === rows.length && !missing.length) return { ok: true, reason: upTargetsWords(rows) }
           if (!answered) { answered = Date.now(); deadline = Math.min(deadline, answered + settleMs) }
-          reason = upTargetsWords(rows)
+          reason = upTargetsWords([...rows, ...missing])
         } else reason = `Prometheus answered with an error: ${d.error || d.status}`
       } catch { reason = 'Prometheus gave an answer that is not a query result' }
     }
@@ -1333,7 +1342,8 @@ async function finishSetup(answers, svc = { applied: [] }) {
   const elsewhere = watchedElsewhere(onboard.bootstrapAnswers(HPX_DIR))
   // "Started" is the compose command's word. For charts, ask Prometheus itself.
   if (up.ok && profiles.includes('monitoring')) {
-    const v = await verifyPrometheus('http://127.0.0.1:9090', { timeoutMs: Number(process.env.HPX_SETUP_VERIFY_MS || 75_000), get: onboard.getText, elsewhere })
+    const v = await verifyPrometheus('http://127.0.0.1:9090', { timeoutMs: Number(process.env.HPX_SETUP_VERIFY_MS || 75_000), get: onboard.getText, elsewhere,
+      expect: expectedJobs(path.join(HPX_DIR, 'config/prometheus/targets'), profiles, elsewhere) })
     add('Charts and dashboards', v.ok ? 'done' : v.partial ? 'partly' : 'failed',
       v.ok ? `Prometheus ${v.reason}` : v.partial ? `Prometheus ${v.reason}: the rest are not answering yet; Settings → Setup checklist shows them` : `Prometheus is not working: ${v.reason}. Check it with: docker compose logs prometheus`)
   }
@@ -1745,7 +1755,7 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-module.exports = { upTargetsWords, sanitizeServiceHosts, verifyPrometheus, watchedElsewhere, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
+module.exports = { upTargetsWords, sanitizeServiceHosts, verifyPrometheus, expectedJobs, watchedElsewhere, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
 
 if (require.main === module) {
   setupSecret()
