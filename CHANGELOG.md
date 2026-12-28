@@ -41,7 +41,7 @@ know or do before they install. Newest entry at the top.
 - **A guest that is being restored, moved, cloned or backed up is no longer updated at the same time.** Its update is skipped with the reason.
 - **A server restart that is called off at the last moment turns HA maintenance and Ceph's noout off again.** Before, one read that failed could leave both on. If one of them cannot be turned off, the reason now says so. Cancel, and the end of the restart window, now also count during the last wait before the restart.
 - **A backup that is still running no longer shows as "Backup failed" in a guest's history.**
-- **Stopping or restarting the service that keeps HyperProx unlocked no longer hangs now and then.** It could miss the stop and keep the unlocked state in memory until something else happened or the system ended it. When you install this update, HyperProx locks once: everyone is signed out, and the first person to sign in unlocks it.
+- **Stopping or restarting the service that keeps HyperProx unlocked no longer hangs now and then.** It could miss the stop and keep the unlocked state in memory until something else happened or the system ended it.
   - Technical: `bin/hyperprox-keyholder` could sleep through a SIGTERM that landed just before its wait; `set_wakeup_fd` now ends that wait. The program changed, so `bin/install-keyholder` restarts it. Its unit now has `TimeoutStopSec=5`; a change to the unit alone never restarts it.
 - **After a start the dashboard shows Grafana as "starting" for up to five minutes, not as a problem.** The first start of Grafana takes a few minutes. If it has still not answered then, that is shown as a problem as before.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
@@ -121,6 +121,7 @@ know or do before they install. Newest entry at the top.
   - Technical: `pnpm quality` and the `quality` CI job (knip, jscpd and an own check for exact copies, ESLint, file size) against a recorded baseline that may only shrink. `test-ci-fresh-install.sh` and `test-install-config.sh` no longer skip themselves in CI.
 - An automatic run that starts while HyperProx is locked leaves out what it may not do (containers, apps, Ceph, HyperProx's own machine) and says so, instead of stopping there.
 ### Before you update
+- HyperProx locks once when this is installed: everyone is signed out, and the first person to sign in unlocks it.
 - Sign in once after installing this. That is when the nodes get the new safety rules and HyperProx copies their identities; until then automatic runs still fail, and say so.
 
 ## 2026-12-22 — HyperProx 0.12.1-beta

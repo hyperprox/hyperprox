@@ -242,6 +242,9 @@ test('one change per guest: a restore over refuses while another change runs, an
 test('paused unless it is switched on; the rights it needs are all named', () => {
   assert.match(overPaused()!.message, /paused until it has been proved on real servers\. Restoring a backup as a new guest works\./)
   process.env.HYPERPROX_RESTORE_OVER = '1'; try { assert.equal(overPaused(), null) } finally { delete process.env.HYPERPROX_RESTORE_OVER }
+  for (const odd of ['0', '', ' ', 'true', 'yes', 'on', 'false', '01', '11', '1 ']) {
+    process.env.HYPERPROX_RESTORE_OVER = odd; try { assert.ok(overPaused(), `"${odd}" must not switch it on`) } finally { delete process.env.HYPERPROX_RESTORE_OVER }
+  }
   for (const p of ['VM.Backup', 'VM.Config.Disk', 'VM.Allocate', 'Datastore.AllocateSpace', 'Datastore.Audit', 'Sys.Audit', 'SDN.Use'] as const) assert.ok(NEEDED_PRIVS.includes(p), p)
 })
 
@@ -472,7 +475,7 @@ test('nobody knows how it ended: first whether it worked, then the disks as the 
   ] as const) {
     const rec = newRec({ over: { cluster: 'home', node: 'n1', type, vmid: id, name: 'web', before: '', disks: ['fast:d-1', 'fast:d-2'], kept: [], source: { volid: f.backups[0].volid, time: TIME }, safety: 'SAFE', storage: 'fast', upid: null, user: 'hpx@pve!t', seen: [] } })
     const m = (await outcome(resumeOverJob(envOf(f), new JobCtx(rec, new MemoryJobStore()), rec))).m
-    const at = [`a restore of ${id} that began after the backup HyperProx made just before it`, 'If it ended with OK, it worked: put nothing back', `wait until no task at all runs for ${id}`, `open its ${page} page and check that every disk listed there is on its storage`, `put the state from before back, on n1 as root: ${back}. If ${id} is not there at all: ${gone}.`].map(w => { assert.ok(m.includes(w), `${w} | ${m}`); return m.indexOf(w) })
+    const at = [`a restore of ${id} that began after the backup HyperProx made just before it`, 'If it ended with OK or WARNINGS, it worked: put nothing back', `wait until no task at all runs for ${id}`, `open its ${page} page and check that every disk listed there is on its storage`, `put the state from before back, on n1 as root: ${back}. If ${id} is not there at all: ${gone}.`].map(w => { assert.ok(m.includes(w), `${w} | ${m}`); return m.indexOf(w) })
     assert.deepEqual(at, [...at].sort((a, b) => a - b), 'in this order')
     assert.doesNotMatch(m, /fast:d-1/, 'a restored guest has other disk names')
   }

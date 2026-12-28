@@ -187,7 +187,7 @@ can be changed this way; a job for all guests or a pool is changed in Proxmox. A
   - **When Proxmox does not answer the request for the restore**, HyperProx does not know whether it will begin. It says so
     after a minute and looks for that restore for an hour. Do not start or change the guest in that time. If nothing is
     seen, it tells you that it does not know. The way out: look in the node's task list for a restore of
-    this guest that began after the backup HyperProx made. If it ended with OK, it worked: put nothing back. If not, wait until no
+    this guest that began after the backup HyperProx made. If it ended with OK or WARNINGS, it worked: put nothing back. If not, wait until no
     task at all runs for the guest, and check on its Resources or Hardware page that every disk listed there is on its storage. Do not
     compare with the old names: a restored guest normally has new ones. If all is there and it has no lock, start it: Proxmox does not
     restore over a guest that runs. If a disk is missing, a lock is left or the guest is gone, put the state from before back: the

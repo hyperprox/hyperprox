@@ -16,6 +16,7 @@ test('OK and "WARNINGS: n" are successes, everything else is a failure', async (
   assert.equal(await waitPveTask(from([run, end('OK')]), fast), null)
   assert.equal(await waitPveTask(from([run, end('WARNINGS: 2')]), fast), 'WARNINGS: 2')
   await assert.rejects(waitPveTask(from([end('exit code 1')]), fast), /exit code 1/)
+  for (const st of [{ status: 'stopped' }, { status: 'stopped', exitstatus: '' }, { status: 'stopped', exitstatus: null }] as TaskState[]) await assert.rejects(waitPveTask(from([run, st]), fast), /task failed/, 'ended, but Proxmox does not say how')
 })
 
 test('a poll without an answer does not end the wait; "no such task" does', async () => {
