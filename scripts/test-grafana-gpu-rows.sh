@@ -80,13 +80,37 @@ in_tools "curl -fsS 'http://$id-prom:9090/api/v1/query?query=node_drm_gpu_busy_p
 in_tools "curl -fsS http://$id-grafana:3000/api/search?type=dash-db" | grep -q '"uid":"hyperprox-cluster"' \
   && ok "Grafana provisioned the dashboard drawn for this cluster" || bad "dashboard not provisioned"
 
-render() {  # render <uid> -> page text after Grafana has drawn it
-  in_tools "chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --window-size=1600,4000 \
+render() {  # render <uid> -> the page as it is when the browser stops, drawn or not
+  in_tools "timeout 60 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --window-size=1600,4000 \
     --virtual-time-budget=40000 --dump-dom 'http://$id-grafana:3000/d/$1?orgId=1&from=now-5m&to=now&kiosk' 2>/dev/null"
 }
-amd="$(render hyperprox-cluster)"
-ctl="$(render control)"
-printf '%s' "$amd" > "$work/amd.html"; printf '%s' "$ctl" > "$work/control.html"
+# The panels of a dashboard file that the page has no header for, one per line.
+undrawn() {  # undrawn <dashboard.json> <page.html>
+  node -e '
+    const [d, page] = process.argv.slice(1).map(f => require("fs").readFileSync(f, "utf8"))
+    const html = page.replace(/&quot;/g, "\"").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    const titles = JSON.parse(d).panels.filter(p => p.type !== "row").map(p => p.title)
+    if (!titles.length) titles.push("(the dashboard file has no panels)")
+    for (const t of titles) if (!html.includes(`Panel header ${t}"`)) console.log(t)
+  ' "$1" "$2"
+}
+# A Grafana that has just started draws the rows first and the panels a while later, so one look is not enough: the page is
+# read until every panel in its dashboard file is there. After 3 minutes it is a failure, and nothing is concluded from it.
+drawn() {  # drawn <uid> <dashboard.json> <page.html>
+  local end=$((SECONDS + 180)) missing
+  while :; do
+    render "$1" > "$3"
+    missing="$(undrawn "$2" "$3" 2>&1)" && [ -z "$missing" ] && return 0
+    [ "$SECONDS" -lt "$end" ] || break
+    sleep 1
+  done
+  bad "Grafana did not draw the dashboard '$1' within 3 minutes. The page has $(wc -c < "$3") bytes and lacks: $(paste -sd, <<< "$missing")"
+  return 1
+}
+drawn control "$work/dash/control.json" "$work/control.html" || exit 1
+drawn hyperprox-cluster "$work/dash/amd-only.json" "$work/amd.html" || exit 1
+ok "Grafana drew every panel of both dashboards"
+ctl="$(cat "$work/control.html")"; amd="$(cat "$work/amd.html")"
 
 grep -q 'Intel GPUs' <<< "$ctl" && grep -q 'AMD GPUs' <<< "$ctl" && grep -q 'NVIDIA GPUs' <<< "$ctl" \
   && ok "control: the page dump shows every row title when every vendor is present" || bad "control: row titles not in the rendered page"
