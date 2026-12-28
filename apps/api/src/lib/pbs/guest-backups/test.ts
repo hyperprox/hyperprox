@@ -8,7 +8,7 @@
 
 import { BackupRefusal, seg, type Loaded } from './context'
 import { type JobCtx } from './jobstore'
-import { waitPveTask, type TaskState } from '../../pve-task'
+import { saysGone, waitPveTask, type TaskState } from '../../pve-task'
 import { hasTag, nowOf, restoreNew, TEST_TAG, type Env, type NewParams } from './restore'
 
 export interface TestResult { booted: boolean; checks: string[]; removed: boolean; vmid: number }
@@ -24,7 +24,7 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
   const sleep = env.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)))
   /** One of this run's tasks, waited for. */
   const task = (upid: string, timeoutMs: number, what: string) => waitPveTask(() => env.pve.fetchStrict<TaskState>(`/nodes/${seg(p.node)}/tasks/${seg(upid)}/status`), {
-    timeoutMs, sleep, pollMs: env.pollMs ?? 2000, failed: exit => new Error(`${what}: ${exit.slice(0, 200)}`), late: () => new Error(`${what}: it did not end in time.`),
+    timeoutMs, sleep, pollMs: env.pollMs ?? 2000, failed: exit => new Error(`${what} failed: ${exit.slice(0, 200)}`), late: () => new Error(`${what} did not end in time.`),
   })
   const checks: string[] = []
   let booted = false
@@ -36,13 +36,13 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
       made = true
     } catch (e) {
       // The restore may have created the guest before failing: look, so a half-made throwaway is removed too.
-      made = await env.pve.fetchStrict<any>(`${base}/config`).then(() => true, () => false)
+      made = await env.pve.fetchStrict<unknown>(`${base}/config`).then(() => true, x => !saysGone(x))
       throw e
     }
     await c.step('Boot it')
     const st = await env.pve.fetchStrict<string>(`${base}/status/start`, 'POST')
     // A start is a task for both kinds.
-    await task(st, 240_000, 'The throwaway would not start')
+    await task(st, 240_000, 'Starting the throwaway')
     checks.push('started')
     const settle = env.pollMs === undefined ? 25_000 : 0
     let cur: any = null
@@ -76,17 +76,18 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
   if (made) {
     await c.step('Remove the throwaway')
     try {
-      const conf = await env.pve.fetchStrict<Record<string, unknown>>(`${base}/config`).catch(() => null)
+      const conf = await env.pve.fetchStrict<Record<string, unknown>>(`${base}/config`).catch(x => { if (saysGone(x)) return null; throw x })
       if (!conf) removed = true
       else if (!isOurThrowaway(conf, runId)) throw new Error(`${p.vmid} does not carry this test's tag and description, so it was NOT removed.`)
       else {
         const cur = await env.pve.fetchStrict<any>(`${base}/status/current`).catch(() => null)
         if (cur?.status === 'running') {
           const sp = await env.pve.fetchStrict<string>(`${base}/status/stop`, 'POST')
-          await task(sp, 180_000, 'The stop ended')
+          // The delete is asked for even if this fails: the guest is ours (checked above), and Proxmox does not delete one that runs.
+          await task(sp, 180_000, 'Stopping the throwaway').catch(e => c.log(String(e?.message ?? e)))
         }
         const dp = await env.pve.fetchStrict<string>(`${base}?purge=1`, 'DELETE')
-        await task(dp, 360_000, 'The delete ended')
+        await task(dp, 360_000, 'Deleting the throwaway')
         const left = await env.pve.fetchStrict<any[]>('/cluster/resources?type=vm')
         removed = !left.some(r => Number(r?.vmid) === p.vmid)
         if (!removed) throw new Error(`${p.vmid} is still listed after the delete.`)
@@ -99,7 +100,7 @@ export async function runRestoreTest(env: Env, c: JobCtx, l: Loaded, p: Omit<New
   }
   if (failure) {
     const w = String((failure as any)?.message ?? failure)
-    throw new BackupRefusal('test_failed', `${w}${removed ? '' : ` The throwaway ${p.vmid} is still there on ${p.node}: remove it by hand (it is tagged ${TEST_TAG}).`}`, 500, { checks, removed })
+    throw new BackupRefusal('test_failed', `${w}${removed ? '' : ` The throwaway ${p.vmid} may still be on ${p.node}: look there, and remove it by hand (it is tagged ${TEST_TAG}).`}`, 500, { checks, removed })
   }
   return { booted, checks, removed, vmid: p.vmid }
 }

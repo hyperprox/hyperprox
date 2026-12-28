@@ -283,6 +283,40 @@ test('restore test: a guest that stops by itself fails the test, and the throwaw
   assert.ok(!pve.guests.some(g => g.vmid === 402))
 })
 
+test('restore test: a stop that fails does not keep the throwaway: the delete is still asked for, and Proxmox decides', async () => {
+  for (const refuses of [false, true]) {
+    const pve = fakeCluster(), real = pve.fetchStrict
+    let stop = ''
+    pve.fetchStrict = async <T>(path: string, method = 'GET', body?: string): Promise<T> => {
+      if (stop && path.includes(encodeURIComponent(stop))) return { status: 'stopped', exitstatus: 'job errors' } as T
+      if (refuses && method === 'DELETE') { pve.calls.push(`DELETE ${path}`); throw new Error('HTTP 500 container is running') }
+      const r = await real<T>(path, method, body)
+      if (/401\/status\/stop$/.test(path)) stop = String(r)
+      return r
+    }
+    const l = await loadCluster(pve, identity), c = ctx()
+    const go = runRestoreTest(env(pve), c, l, { source: src, node: 'n1', storage: 'fast', vmid: 401, ip: null }, 'run3')
+    if (refuses) await assert.rejects(go, (e: any) => e.extra.removed === false && /container is running.*401 may still be on n1/.test(e.message))
+    else assert.equal((await go).removed, true)
+    assert.ok(pve.calls.some(x => /^DELETE .*401\?purge=1/.test(x)))
+    assert.ok(c.rec.log.some(x => /Stopping the throwaway failed: job errors/.test(JSON.stringify(x))), 'and the run says so')
+  }
+})
+
+test('restore test: a node that goes silent is not taken for "no throwaway left"', async () => {
+  const pve = fakeCluster(), real = pve.fetchStrict
+  const l = await loadCluster(pve, identity)
+  let silent = false
+  pve.fetchStrict = async <T>(path: string, method = 'GET', body?: string): Promise<T> => {
+    if (silent && path.startsWith('/nodes/n1/')) throw new Error('HTTP 595 no route to host')
+    const r = await real<T>(path, method, body)
+    if (method === 'POST' && path === '/nodes/n1/lxc') silent = true
+    return r
+  }
+  await assert.rejects(runRestoreTest(env(pve), ctx(), l, { source: src, node: 'n1', storage: 'fast', vmid: 403, ip: null }, 'run4'), (e: any) => e.extra.removed === false && /403 may still be on n1/.test(e.message))
+  assert.ok(pve.guests.some(g => g.vmid === 403))
+})
+
 test('restore test: only a guest carrying the test tag and this run\'s description is ever destroyed', async () => {
   assert.equal(isOurThrowaway({ tags: TEST_TAG, description: 'restore-test abc: x' }, 'abc'), true)
   assert.equal(isOurThrowaway({ tags: TEST_TAG, description: 'restore-test other' }, 'abc'), false)
