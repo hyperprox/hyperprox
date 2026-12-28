@@ -47,7 +47,7 @@ know or do before they install. Newest entry at the top.
   - Technical: checked against every address of this node and the other nodes, for DHCP, `--ip` and the WireGuard container.
 - **Installing on a rented server is explained.** There a container usually gets no connection on the server's own network, and the install ended with advice that did not help. The installer now says so before it starts, and points to two steps that solve it. At the end it shows how to open HyperProx from your own computer.
   - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.
-- **HyperProx keeps the address you opened it at when it sends you to the sign-in page.** Opened through an SSH tunnel, as `https://localhost:8443`, it used to lose the port and end on a page that does not exist.
+- **An old setup link, or Grafana opened while signed out, now leads to the sign-in page through an SSH tunnel too.** Opened as `https://localhost:8443`, it lost the port and ended on a page that does not exist.
   - Technical: `absolute_redirect off` in `config/nginx`. Existing installs get it with the update.
 - **Clicking quickly through pages no longer ends so soon in "too many requests".** HyperProx now takes 1000 requests a minute from one address instead of 200. The limits on wrong passwords stay as they were.
   - Technical: `API_LIMIT` in `lib/auth-limits.ts`.
