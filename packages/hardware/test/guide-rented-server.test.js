@@ -97,7 +97,7 @@ test('the guide\'s first step: a bridge that does not start, or a full disk, lea
 test('the guide\'s first step: a file that cannot be put back is said so, with where the copy is', () => {
   const g = guideStep()
   try {
-    assert.match(g.paste({ FULL: 'append', NO_BACK: '1' }), /could not be put back\. Do NOT restart the server before \S+\/interfaces is the same as \S+\/interfaces\.before-vmbr1 again\.\n$/)
+    assert.match(g.paste({ FULL: 'append', NO_BACK: '1' }), /could not be put back\. Do NOT restart the server yet: make room on its disk, then run this until it says nothing: cp (\S+\/interfaces\.before-vmbr1) (\S+\/interfaces) && cmp \1 \2\n$/)
     assert.equal(fs.readFileSync(path.join(g.dir, 'interfaces.before-vmbr1'), 'utf8'), g.before)
   } finally { g.cleanup() }
 })

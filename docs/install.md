@@ -189,7 +189,7 @@ else
 ip link show $br >/dev/null 2>&1 && ifdown $br
 truncate -s "$(stat -c %s $old)" $file
 if cmp -s $old $file; then echo "STOP: $br did not start. Is the disk full? The network file is as it was before."
-else echo "STOP: $br did not start, and the network file could not be put back. Do NOT restart the server before $file is the same as $old again."; fi
+else echo "STOP: $br did not start, and the network file could not be put back. Do NOT restart the server yet: make room on its disk, then run this until it says nothing: cp $old $file && cmp $old $file"; fi
 fi
 fi
 ```

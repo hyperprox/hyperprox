@@ -95,12 +95,21 @@ test('the ready-made command repeats every option given, quoted, without the add
     const go = (args, env = {}) => plain(c.run(args, '', { FAKE_OWN: '192.0.2.7', FAKE_CT_IP: '900=192.0.2.7', ...env }).stdout)
     const out = go(['-y', '--bridge', 'vmbr7', '--password', 'p w$1-long', '--hostname', 'hp.example', '--dns', '192.0.2.53,192.0.2.54', '--no-pve-metrics', '--keep-on-failure'])
     assert.match(out, /\| bash -s -- -y --bridge vmbr7 --hostname hp\.example --dns 192\.0\.2\.53,192\.0\.2\.54 --no-pve-metrics --keep-on-failure --ip \S+ --gateway 192\.0\.2\.1\n$/)
-    assert.match(out.replace(/\s+/g, ' '), /\(add your --password again: secrets are not repeated\)/)
+    assert.match(out.replace(/\s+/g, ' '), /\(give --password again as you did before: passwords, keys and variables are not repeated\)/)
     assert.doesNotMatch(out, /p w\$1|p\\ w|What was made is removed/)
     // Whatever was typed comes back as the same words, and runs nothing.
     const src = fs.readFileSync(BOOTSTRAP, 'utf8'), at = src.indexOf('for_shell() {'), odd = ['--storage', "a b'$(touch x);`id`", '--dns', '', '-y']
-    const lift = `TS_KEY=""; GIVEN=""; GIVEN_SECRETS=""\n${src.slice(at, src.indexOf('\n}\n', at) + 3)}\nkeep_options "$@"; eval "printf '%s\\n' $GIVEN"`
+    const lift = `TS_KEY=""; GIVEN=""; GIVEN_AGAIN=""\n${src.slice(at, src.indexOf('\n}\n', at) + 3)}\nkeep_options "$@"; eval "printf '%s\\n' $GIVEN"`
     assert.equal(spawnSync('/bin/bash', ['-c', lift, '_', ...odd], { encoding: 'utf8' }).stdout, odd.join('\n') + '\n')
-    assert.doesNotMatch(go(['-y', '--no-pve-metrics', '--vpn', 'tailscale'], { TS_AUTHKEY: 'tskey-auth-abc' }), /tskey/)
+  } finally { c.cleanup() }
+})
+
+test('the ready-made command names the variables to set again, and never shows a key', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    const out = plain(c.run(['-y', '--no-pve-metrics', '--vpn', 'tailscale'], '', { FAKE_OWN: '192.0.2.7', FAKE_CT_IP: '900=192.0.2.7',
+      TS_AUTHKEY: 'tskey-auth-abcdefgh', HPX_REPO_URL: 'https://git.example.com/me/hyperprox' }).stdout)
+    assert.match(out.replace(/[\s│]+/g, ' '), /\(give TS_AUTHKEY, HPX_REPO_URL again as you did before[^]*bash -s -- -y --no-pve-metrics --vpn tailscale --ip/)
+    assert.doesNotMatch(out, /tskey/)
   } finally { c.cleanup() }
 })

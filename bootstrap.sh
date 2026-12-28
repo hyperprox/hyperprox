@@ -1690,20 +1690,24 @@ own_addr_advice() {   # the command repeats what this run was given (keep_option
       [ "${1%.*}.$x" != "$gw" ] && ! addr_in_configs "${1%.*}.$x" && ! addr_answers "${1%.*}.$x" && { ip="${1%.*}.$x/${net#*/}"; break; }
     done
   fi
-  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " What was made is removed again.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out${GIVEN_SECRETS:+ (add your$GIVEN_SECRETS again: secrets are not repeated)}, for example:"
+  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " What was made is removed again.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out${GIVEN_AGAIN:+ (give$GIVEN_AGAIN again as you did before: passwords, keys and variables are not repeated)}, for example:"
   echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s --$GIVEN --ip $ip --gateway $gw"
 }
 # keep_options ARGS...: GIVEN, the options of this run quoted for a shell, without the address (the advice gives a new one) and
-# without a password or key; GIVEN_SECRETS names those.
-GIVEN=""; GIVEN_SECRETS=""
+# without a password or key; GIVEN_AGAIN names those, and the settings that came as variables, which a command cannot show.
+GIVEN=""; GIVEN_AGAIN=""
 for_shell() { if [[ "$1" =~ ^[A-Za-z0-9._:/,@=+-]+$ ]]; then printf '%s' "$1"; else printf '%q' "$1"; fi; }
 keep_options() {
-  [ -z "$TS_KEY" ] || GIVEN_SECRETS=" TS_AUTHKEY"
+  local v
+  [ -z "$TS_KEY" ] || GIVEN_AGAIN=" TS_AUTHKEY"
+  for v in HPX_REPO_URL HPX_RAW_BASE HPX_API_URL HPX_API_TOKEN HPX_API_PINNEDPUBKEY HYPERPROX_YES; do
+    [ -z "${!v:-}" ] || GIVEN_AGAIN+="${GIVEN_AGAIN:+,} $v"
+  done
   while [ $# -gt 0 ]; do
     case "$1 ${2:-}" in
       "--ip "*|"--gateway "*) shift;;
       "--tailscale-authkey file:"*) GIVEN+=" $1 $(for_shell "$2")"; shift;;
-      "--password "*|"--tailscale-authkey "*) GIVEN_SECRETS+=" $1"; shift;;
+      "--password "*|"--tailscale-authkey "*) GIVEN_AGAIN+="${GIVEN_AGAIN:+,} $1"; shift;;
       *) GIVEN+=" $(for_shell "$1")";;
     esac
     [ $# -eq 0 ] || shift
