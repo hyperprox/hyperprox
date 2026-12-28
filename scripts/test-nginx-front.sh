@@ -122,6 +122,7 @@ expect "https: the wizard page goes to the setup server"   "setup GET /setup?k=a
 expect "https: the wizard API goes to the setup server, not the API" "setup GET /api/setup/state"        "${S}/api/setup/state"
 expect "after setup, an old setup link is a redirect, not a 502" "302" -o /dev/null -w '%{http_code}' "${S}/setup-gone"
 expect "  to the sign-in page with a note"                        "/login?from=setup" -o /dev/null -w '%{redirect_url}' "${S}/setup-gone"
+expect "  at the address and port the browser used"               "${S}/login?from=setup" -o /dev/null -w '%{redirect_url}' "${S}/setup-gone"
 G='hyperprox_token=good'
 WS=(--http1.1 -D - -o /dev/null -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
 expect "grafana: no session is sent to sign in"            "/login?next=%2Fmonitoring"              --http1.1 -D - -o /dev/null "${S}/grafana/d/x"

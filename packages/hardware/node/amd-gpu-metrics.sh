@@ -5,6 +5,7 @@
 DROPIN_NAME=hyperprox-amd-gpu.conf
 
 grep -qi 0x1002 "$R"/sys/class/drm/card*/device/vendor 2>/dev/null || hp_result skipped "no AMD GPU on this node"
+if on="$(hp_only_on 9100)"; then hp_result skipped "node_exporter runs here already but answers only on $on: another HyperProx watches this node over a private link, or someone set it that way. It was left as it is"; fi
 if hp_answers 9100 '^node_drm_gpu_busy_percent' 2>/dev/null; then hp_result already "AMD GPU figures already answer on port 9100"; fi
 
 # The unit that runs node_exporter here: the distribution's, or one someone installed by hand.

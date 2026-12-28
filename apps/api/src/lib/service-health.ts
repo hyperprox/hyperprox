@@ -1,7 +1,7 @@
 // =============================================================================
 //  HyperProx — Service Health Checks
 //
-//  Every probe ends in one of three states within a few seconds, never in a
+//  Every probe ends in a definite state within a few seconds, never in a
 //  fourth "still working on it" one: the dashboard used to print "checking..."
 //  for any service that was not connected, so a refused connection and an
 //  unfinished one looked the same, forever.
@@ -14,7 +14,7 @@
 //  ordered list of candidates, all tried at once; the first that answers wins.
 // =============================================================================
 
-export type ServiceState = 'connected' | 'unreachable' | 'not-configured'
+export type ServiceState = 'connected' | 'starting' | 'unreachable' | 'not-configured'
 
 export interface ServiceHealth {
   state:     ServiceState
@@ -72,8 +72,16 @@ async function firstOk(bases: string[], path: string, timeoutMs: number): Promis
   })
 }
 
-export async function checkGrafana(bases = grafanaCandidates(), timeoutMs = PROBE_TIMEOUT_MS): Promise<ServiceHealth> {
+// Grafana makes its database on its first start, which takes a minute or two, and longer on a slow disk. It starts together
+// with HyperProx, so until it has answered once, silence in the first minutes is not a fault. After that it is.
+export const GRAFANA_START_MS = 5 * 60_000
+let grafanaSeen = false
+export function _resetGrafanaSeen(): void { grafanaSeen = false }
+
+export async function checkGrafana(bases = grafanaCandidates(), timeoutMs = PROBE_TIMEOUT_MS, upMs = process.uptime() * 1000): Promise<ServiceHealth> {
   const hit = await firstOk(bases, '/api/health', timeoutMs)
+  if (hit) grafanaSeen = true
+  else if (!grafanaSeen && upMs < GRAFANA_START_MS) return { state: 'starting', connected: false, message: 'Grafana is starting. The first time takes a few minutes.' }
   if (!hit) return { state: 'unreachable', connected: false, message: `no answer from ${bases.join(', ')}` }
   const json = await hit.res.json().catch(() => ({})) as any
   return { state: 'connected', connected: true, url: hit.url, version: json.version, message: json.database }

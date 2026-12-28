@@ -155,7 +155,7 @@ export function powerStatus(power: PowerLike | null | undefined): { show: boolea
 
 // ── Services ─────────────────────────────────────────────────────────────────
 
-export type ServiceState = 'connected' | 'unreachable' | 'not-configured'
+export type ServiceState = 'connected' | 'starting' | 'unreachable' | 'not-configured'
 
 /**
  * A pill state for any service payload, whichever channel it came from. The

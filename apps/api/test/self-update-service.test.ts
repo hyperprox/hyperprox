@@ -253,6 +253,61 @@ test('check: the next upstream answers when the first fails; a notification only
 
 const SIGNED = { config: { repoUrl: 'https://github.com/example/hyperprox.git', mirrorUrl: null, trustedKeys: '/keys/allowed_signers', allowInsecure: false } }
 
+test('an offer that already runs, or is older than what runs, is gone at once; a newer one stays', async () => {
+  const C = 'c'.repeat(40), D = 'd'.repeat(40)
+  const older = (dir: string, known: string[]): Shell => {   // git knows which commits the running one contains
+    const plain = fakeShell(world({ head: C }))
+    return { async run(cmd, args, o) { return cmd === 'git' && args[0] === 'merge-base' ? { code: known.includes(args[2]) && args[3] === 'ccccccc' ? 0 : args[2] === D ? 1 : 128, stdout: '', stderr: '' } : plain.run(cmd, args, o) } }
+  }
+  const r = rig()
+  assert.equal((await r.svc.check()).available?.sha, B)
+  assert.equal((await r.svc.currentCheck())?.available?.sha, B, 'before the update it is on offer')
+  // The update restarts HyperProx: a new service, no new check.
+  const same = rig({ runningSha: 'bbbbbbb' }, { head: B }, [], r.dir)
+  const now = await same.svc.currentCheck()
+  assert.equal(now?.available, null); assert.match(now!.note, /^main @|^v0\.3\.0 is installed/)
+  assert.equal((await same.svc.preview()).target, null)
+  await assert.rejects(same.svc.install('admin@example.com', B), (e: any) => e instanceof RefusedError && e.refusals.some(x => x.code === 'no_update'))
+  assert.equal(same.launched.length, 0)
+  // Something newer than the offer runs (installed by hand).
+  assert.equal((await rig({ runningSha: 'ccccccc', sh: older(r.dir, [A, B]) }, {}, [], r.dir).svc.currentCheck())?.available, null)
+  // Not contained, or a commit the repository does not know: still an offer.
+  assert.equal((await rig({ runningSha: 'ccccccc', sh: older(r.dir, [A]) }, {}, [], r.dir).svc.currentCheck())?.available?.sha, B)
+  // Built and checked out, but never switched in: what runs is still the old one.
+  assert.equal((await rig({ runningSha: 'aaaaaaa' }, { head: B }, [], r.dir).svc.currentCheck())?.available?.sha, B)
+  // Rolled back: it is on offer again, without a check.
+  assert.equal((await rig({}, {}, [], r.dir).svc.currentCheck())?.available?.sha, B)
+})
+
+test('a changed update address: the old offer is gone, and the new address is checked at the next tick', async () => {
+  const r = rig(); await r.svc.check()
+  const D = 'd'.repeat(40), config = { repoUrl: 'https://git.example.com/mine/hyperprox.git', mirrorUrl: null, trustedKeys: null, allowInsecure: false }
+  const moved = rig({ config }, {}, [upstreamWith(D)], r.dir)
+  const c = await moved.svc.currentCheck()
+  assert.equal(c?.available, null); assert.match(c!.note, /address updates come from was changed/)
+  await moved.svc.tick()
+  assert.equal((await moved.svc.currentCheck())?.available?.sha, D)
+  // A check from before this was kept has no address: it still counts.
+  const f = path.join(r.dir, 'data/self-update/check.json'), old = JSON.parse(fs.readFileSync(f, 'utf8')); delete old.from; fs.writeFileSync(f, JSON.stringify(old))
+  assert.equal((await rig({}, {}, [], r.dir).svc.currentCheck())?.available?.sha, D)
+})
+
+test('a check beside a running update: no scheduled one starts, and one that was under way does not announce that version', async () => {
+  let asked = 0, go: () => void = () => {}
+  const slow: Upstream = { ...upstreamWith(B), async releases() { asked++; await new Promise<void>(ok => { go = ok }); return upstreamWith(B).releases() } }
+  const r = rig(); await r.svc.saveSettings({ notify: true }, 'admin@example.com'); await r.svc.check(); r.published.length = 0
+  const f = path.join(r.dir, 'data/self-update/check.json'), kept = JSON.parse(fs.readFileSync(f, 'utf8')); delete kept.notifiedSha; fs.writeFileSync(f, JSON.stringify({ ...kept, checkedAt: '2026-01-01T00:00:00Z' }))
+  const late = rig({}, {}, [slow], r.dir), checking = late.svc.check()
+  while (!asked) await new Promise(ok => setTimeout(ok, 5))
+  await r.svc.install('admin@example.com', B)
+  go(); await checking
+  assert.deepEqual(late.published, [], 'the version being installed is not announced')
+  fs.writeFileSync(f, JSON.stringify({ ...kept, checkedAt: '2026-01-01T00:00:00Z' }))
+  await late.svc.tick()
+  assert.equal(asked, 1, 'a check that is due waits for the update to end')
+  assert.equal((await rig({ runningSha: 'bbbbbbb' }, { head: B }, [], r.dir).svc.currentCheck())?.available, null, 'what the late check wrote is not offered after the update')
+})
+
 test('automatic install: off by default; only with trusted keys; stable only, inside the window', async () => {
   const plain = rig()
   await assert.rejects(plain.svc.saveSettings({ autoInstall: true }, 'admin@example.com'), /HYPERPROX_UPDATE_TRUSTED_KEYS/)
@@ -434,4 +489,9 @@ test('routes: a viewer sees the summary only; an admin must re-enter the master 
   assert.equal(sum.json().updating, true)
   const settings = await app.inject({ method: 'PUT', url: '/api/self-update/settings', headers: { cookie: admin }, payload: { repoUrl: 'https://evil.example/x.git' } })
   assert.equal(settings.statusCode, 400, 'the upstream is not a setting a page can change')
+})
+
+test('an update address that is not https: the check says so instead of failing without a reason', async () => {
+  const r = rig({ config: { repoUrl: 'http://git.example.com/hyperprox.git', mirrorUrl: null, trustedKeys: null, allowInsecure: false } }, {}, [])
+  assert.match((await r.svc.check()).error ?? '', /http:\/\/git\.example\.com\/hyperprox\.git is not an https address.*HYPERPROX_UPDATE_REPO/)
 })

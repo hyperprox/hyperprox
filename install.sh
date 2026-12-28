@@ -5,13 +5,14 @@
 #  Targets:  Proxmox LXC (privileged), bare metal, VM
 #  Usage:    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
 #            — or —
-#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force] [--on-proxmox-node]
+#            bash install.sh [--no-build] [--dev] [--ref=REF] [--force] [--on-proxmox-node] [--without-overlay]
 #
 #  --ref=REF (or HYPERPROX_REF) installs a release tag, branch or commit instead of main; the in-app updater
 #  (Updates page) takes it from there. HYPERPROX_REPO_URL clones a mirror or fork instead of GitHub.
 #
 #  On a Proxmox node itself it stops: bootstrap.sh is for a node, and makes a container for HyperProx.
 #  --on-proxmox-node installs Docker and HyperProx on the node all the same.
+#  --without-overlay goes on in a container whose settings Docker cannot work with, without asking.
 # =============================================================================
 
 set -euo pipefail
@@ -21,6 +22,8 @@ set -euo pipefail
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 unset LANGUAGE
 
+# Started from a bare environment (env -i, some job runners) these are unset, or set in this shell only: what it starts needs them.
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" HOME="${HOME:-/root}"
 export DEBIAN_FRONTEND=noninteractive
 
 # ── Flags ────────────────────────────────────────────────────────────────────
@@ -28,12 +31,14 @@ SKIP_BUILD=false
 DEV_MODE=false
 FORCE_REPLACE=false
 ON_NODE=false
+NO_OVERLAY=false
 for arg in "$@"; do
   case $arg in
     --no-build) SKIP_BUILD=true ;;
     --dev)      DEV_MODE=true ;;
     --force)    FORCE_REPLACE=true ;;
     --on-proxmox-node) ON_NODE=true ;;
+    --without-overlay) NO_OVERLAY=true ;;
     --ref=*)    HYPERPROX_REF="${arg#--ref=}" ;;
   esac
 done
@@ -472,15 +477,17 @@ trap 'exit 130' INT TERM HUP
 
 # ── Root check ────────────────────────────────────────────────────────────────
 # After die() exists: before, a non-root run failed with "die: command not found" instead of the message.
-[[ $EUID -ne 0 ]] && die "Run as root: sudo bash install.sh"
+[[ $EUID -ne 0 ]] && die "This must run as root. Put sudo before bash: curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | sudo bash"
 
+# A yes that somebody typed at the terminal. `curl | bash` has the script on standard input; with nobody there it is a no.
 confirm() {
-  # Default to yes when running non-interactively (curl | bash)
-  if [[ ! -t 0 ]]; then return 0; fi
-  if [[ "${UI_FANCY}" -eq 1 ]]; then printf '  %s› %s%s %s[Y/n]%s ' "${C_KEY}" "$1" "${C_OFF}" "${C_DIM}" "${C_OFF}"
-  else printf '  %s [Y/n] ' "$1"; fi
-  read -r reply
-  [[ "${reply,,}" =~ ^(y|yes|)$ ]]
+  local reply="" tty
+  { exec {tty}< "${HPX_TTY:-/dev/tty}"; } 2>/dev/null || return 1
+  if [[ "${UI_FANCY}" -eq 1 ]]; then printf '  %s› %s%s %s[y/N]%s ' "${C_KEY}" "$1" "${C_OFF}" "${C_DIM}" "${C_OFF}" > /dev/tty
+  else printf '  %s [y/N] ' "$1" > /dev/tty; fi 2>/dev/null || true
+  IFS= read -r reply <&"${tty}" || true
+  exec {tty}>&-
+  [[ "${reply,,}" =~ ^(y|yes)$ ]]
 }
 
 # ── Spinner ───────────────────────────────────────────────────────────────────
@@ -489,9 +496,64 @@ confirm() {
 # failure the last 20 lines of that output, before this stops the install.
 run_with_spinner() {
   local msg="$1"; shift
-  ui_try ui_run "${msg}" "$@"
+  if [[ "$1" == net_retry ]]; then
+    net_step "${msg}" "${@:2}"
+    if [[ -n "${NET_WHY}" ]]; then
+      [[ -z "${NESTED}" ]] || echo "${NET_WHY}" > "${HPX_WHY_FILE:-/run/hpx-install-why}"   # for bootstrap.sh's last message
+      die "${msg} failed: ${NET_WHY}. Run the same command again."
+    fi
+  elif [[ "$1" == apt_lists ]]; then ui_try net_screen ui_run "${msg}" "$@"      # it tries again inside
+  else ui_try ui_run "${msg}" "$@"; fi
   [[ "${UI_RC}" -eq 0 ]] || die "${msg} failed. See ${LOG_FILE} for full output."
 }
+
+# ── hpx-net begin ── identical in install.sh and bootstrap.sh (scripts/test-install-checks.sh compares them): each arrives alone.
+# NET_CURL: curl for a download. No connection within 15 seconds, or 30 seconds in which nothing arrives, ends the try; a slow
+# download that still moves is never cut off.
+NET_CURL=(curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 30)
+# net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
+# install that is minutes in. Every command it is used for can safely run again.
+net_retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" 4>&- && return 0
+    [[ "${n}" -lt 3 ]] || return 1
+    echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    [[ -z "${NET_SCREEN:-}" ]] || net_say "That did not work. Trying again in $((n * 5)) seconds: try $((n + 1)) of 3." >&4
+    sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
+  done
+}
+# net_screen CMD...: CMD with the screen on descriptor 4, so net_retry can say there that it tries again while the command's own
+# output goes to the log. net_say clears the spinner's lines first; the spinner draws itself again below.
+net_screen() { local NET_SCREEN=1; "$@" 4>&1; }
+net_say() { [[ "${UI_FANCY}" -ne 1 ]] || printf '\r\e[J'; ui_warn "$1"; }
+# net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
+# nothing when that was not the network.
+net_why() {
+  local all l
+  all="$(sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' | tail -n 60)"
+  l="$(grep -iE "(could not|unable to) resolve|failure (in name resolution|resolving)|ENOTFOUND|EAI_AGAIN|no such host|lookup [^ ]+ .*(timeout|misbehaving|refused)" <<< "${all}" | tail -n 1)" || true
+  if [[ -n "${l}" ]]; then
+    l="$(grep -oE '([A-Za-z0-9-]+\.)+[A-Za-z]{2,}' <<< "${l}" | tail -n 1)" || true
+    echo "could not resolve ${l:-a name on the internet}"
+    return 0
+  fi
+  l="$(grep -iE "failed to connect|connection (timed out|timeout|reset|refused)|network is unreachable|no route to host|operation too slow|resolving timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
+}
+# net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
+NET_WHY=""
+net_step() {
+  local out="${UI_OUT:-$UI_LOG}" at
+  at="$(wc -c < "${out}" 2>/dev/null)" || at=0
+  ui_try net_screen ui_run "$1" net_retry "${@:2}"
+  NET_WHY=""
+  [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
+}
+# ── hpx-net end ──
+# apt-get update calls a list it could not fetch a warning, so it is asked to be strict. A repository that stays broken
+# (not one of ours, say) does not end the install: what it lacks is said by the step that needs it.
+apt_lists() { net_retry apt-get update -qq -o APT::Update::Error-Mode=any || apt-get update -qq; }
 
 # ── Proxmox node check ────────────────────────────────────────────────────────
 # On a node this would put Docker on the hypervisor, and `curl | bash` has nobody to ask. Its command or its cluster
@@ -591,9 +653,43 @@ detect_environment() {
       warn "Fix in Proxmox (run on your Proxmox node):"
       warn "  pct set <CTID> --features keyctl=1,nesting=1 && pct reboot <CTID>"
       warn "Also ensure the container is set to Unprivileged: No in Options."
-      confirm "Continue anyway?" || die "Aborted. Re-run after fixing LXC configuration."
+      [[ "${NO_OVERLAY}" == true ]] || confirm "Continue anyway?" || die "Stopped; nothing was installed. Run this again after that, or add --without-overlay to go on regardless."
     fi
   fi
+}
+
+# ── Enough memory and disk ─────────────────────────────────────────────────────
+# Memory and swap this machine has, in MB.
+machine_memory_mb() { awk '$1 == "MemTotal:" || $1 == "SwapTotal:" { t += $2 } END { printf "%d\n", t / 1024 }' "${HPX_MEMINFO:-/proc/meminfo}" 2>/dev/null; }
+# disk_free PATH: "<filesystem> <GB free>" for the folder, or for the nearest one above it that exists.
+disk_free() {
+  local d="$1"
+  while [[ ! -d "$d" && "$d" != / ]]; do d="$(dirname "$d")"; done
+  df -Pk "$d" 2>/dev/null | awk 'NR == 2 { printf "%s %d\n", $6, $4 / 1048576 }'
+}
+# Measured: a fresh install peaks at 3.5 GB of memory while it builds, and leaves 6 GB on the disk (12 with room for
+# updates and logs). A machine sold as "4 GB" reports a little less, hence 3600. An existing install needs less.
+check_machine() {
+  if [[ "${HYPERPROX_SKIP_SIZE_CHECK:-}" == 1 ]]; then warn "Memory and disk were not checked (HYPERPROX_SKIP_SIZE_CHECK=1)"; return 0; fi
+  local mem need_mem=3600 fix home docker home_gb docker_gb need need_docker=0
+  mem="$(machine_memory_mb)"
+  fix="Give this machine more memory and run the installer again"
+  [[ "${VIRT_TYPE:-}" != lxc ]] || fix="In Proxmox, open this container, then Resources > Memory, set at least 4096 MB (8192 is better), and run the installer again"
+  if [[ -n "$mem" && "$mem" -gt 0 && "$mem" -lt "$need_mem" ]]; then
+    die "Not enough memory: HyperProx needs 4 GB and this machine has ${mem} MB. Nothing was installed. ${fix}."
+  fi
+  read -r home home_gb <<< "$(disk_free "${HYPERPROX_DIR}")"
+  read -r docker docker_gb <<< "$(disk_free /var/lib/docker)"
+  if [[ -d "${HYPERPROX_DIR}/.git" ]]; then need=4; else need=12; fi
+  # Docker's images can sit on a disk of their own: then each needs its share.
+  if [[ "$home" != "$docker" ]]; then need_docker=$(( need / 2 )); need=$(( need / 2 )); fi
+  fix="Free some space or make the disk bigger, and run the installer again"
+  [[ "${VIRT_TYPE:-}" != lxc ]] || fix="In Proxmox, open this container, then Resources > Root Disk > Volume Action > Resize, and run the installer again"
+  [[ -z "$home_gb" || "$home_gb" -ge "$need" ]] \
+    || die "Not enough free disk: HyperProx needs ${need} GB free on ${home} and there is ${home_gb} GB. Nothing was installed. ${fix}."
+  [[ "$need_docker" -eq 0 || -z "$docker_gb" || "$docker_gb" -ge "$need_docker" ]] \
+    || die "Not enough free disk: Docker needs ${need_docker} GB free on ${docker} and there is ${docker_gb} GB. Nothing was installed. ${fix}."
+  ok "Room to install: ${mem:-?} MB memory, ${home_gb:-?} GB free disk"
 }
 
 # ── Network Configuration ─────────────────────────────────────────────────────
@@ -667,7 +763,7 @@ install_prerequisites() {
   # A run that was interrupted mid-install leaves dpkg half-configured, and every apt-get after it refuses
   # ("dpkg was interrupted, you must manually run 'dpkg --configure -a'"). Finish that first, so re-running is safe.
   finish_interrupted_dpkg
-  run_with_spinner "Updating apt" apt-get update -qq
+  run_with_spinner "Updating apt" apt_lists
 
   local pkgs=(curl wget git gnupg lsb-release ca-certificates
               apt-transport-https openssl jq unzip build-essential
@@ -678,7 +774,7 @@ install_prerequisites() {
   fi
 
   run_with_spinner "Installing packages" \
-    apt-get install -y -qq "${pkgs[@]}"
+    net_retry apt-get install -y -qq "${pkgs[@]}"
 
   ok "System packages installed"
 }
@@ -701,7 +797,23 @@ disable_apparmor() {
   fi
 }
 
+# Docker's signing key. --yes: a run that stopped between this and Docker itself left the file, and gpg would ask
+# before replacing it.
+docker_key() {
+  local f; f="$(mktemp)" || return 1
+  "${NET_CURL[@]}" "https://download.docker.com/linux/${OS_ID}/gpg" -o "$f" && gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg "$f" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+}
+
 # ── Docker CE ─────────────────────────────────────────────────────────────────
+# Why Docker could not start its test container: the known reasons, each with what to do.
+docker_refused() {   # docker_refused FILE: what it said
+  if grep -q 'ip_unprivileged_port_start.*permission denied' "${1:-/dev/null}" 2>/dev/null; then
+    echo "Docker is installed, but this Proxmox is too old for it to start anything in a container. On the Proxmox node (not in here): under Updates → Repositories, without a subscription, Disable each line from enterprise.proxmox.com and Add → No-Subscription. Then in the node's Shell: apt-get update && apt-get install lxc-pve   It needs lxc-pve 6.0.0-2 or newer on Proxmox 8, 6.0.5-2 on Proxmox 9. Then restart this container and run this again."
+  elif [[ "${VIRT_TYPE:-}" == lxc ]]; then echo "Docker is installed but could not start its test container; its own words are above. In Proxmox open this container, then Options > Features: nesting and keyctl must be on. Then restart the container and run this again."
+  else echo "Docker is installed but could not start its test container; its own words are above. Look at: systemctl status docker"; fi
+}
+
 install_docker() {
   step "Installing Docker CE"
 
@@ -711,10 +823,8 @@ install_docker() {
     return
   fi
 
-  info "Adding Docker GPG key..."
   install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" \
-    | gpg --dearmor -o /etc/apt/keyrings/docker.gpg 2>>"${LOG_FILE}"
+  run_with_spinner "Adding Docker's signing key" net_retry docker_key
   chmod a+r /etc/apt/keyrings/docker.gpg
 
   info "Adding Docker apt repository..."
@@ -722,10 +832,10 @@ install_docker() {
 https://download.docker.com/linux/${OS_ID} ${PKG_CODENAME} stable" \
     > /etc/apt/sources.list.d/docker.list
 
-  run_with_spinner "Updating apt (Docker repo)" apt-get update -qq
+  run_with_spinner "Updating apt (Docker repo)" apt_lists
 
   run_with_spinner "Installing Docker CE" \
-    apt-get install -y -qq \
+    net_retry apt-get install -y -qq \
       docker-ce docker-ce-cli containerd.io \
       docker-buildx-plugin docker-compose-plugin
 
@@ -752,8 +862,9 @@ EOF
   # lands in a store the daemon stops reading at the next reboot, and HyperProx comes back with no containers.
   systemctl restart docker
 
+  run_with_spinner "Downloading Docker's test container" net_retry docker pull --quiet hello-world
   ui_try ui_run "Docker smoke test (hello-world)" docker run --rm hello-world
-  [[ "${UI_RC}" -eq 0 ]] || die "Docker installed but test container failed. Check LXC nesting settings."
+  [[ "${UI_RC}" -eq 0 ]] || die "$(docker_refused "${UI_LAST_OUT}")"
   ok "Docker CE installed and working"
 }
 
@@ -777,22 +888,80 @@ install_node() {
     ok "pnpm already installed: $(pnpm --version)"
   else
     run_with_spinner "Installing pnpm" \
-      npm install -g "pnpm@${PNPM_EXACT}"
+      net_retry npm install -g "pnpm@${PNPM_EXACT}"
     ok "pnpm $(pnpm --version) installed"
   fi
 }
 
+# Downloaded whole, then run: with `curl | bash` a failed download counts as success, and the distribution's own,
+# older Node.js would be installed.
+node_repo() {
+  local f; f="$(mktemp)" || return 1
+  "${NET_CURL[@]}" "https://deb.nodesource.com/setup_${NODE_VERSION}.x" -o "$f" && bash "$f" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+}
+
 _install_node_nodesource() {
-  run_with_spinner "Configuring NodeSource repo" \
-    bash -c "curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash -"
+  run_with_spinner "Configuring NodeSource repo" net_retry node_repo
 
   run_with_spinner "Installing Node.js" \
-    apt-get install -y -qq nodejs
+    net_retry apt-get install -y -qq nodejs
 
+  local major; major="$(node --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)"
+  [[ "${major:-0}" -ge "${NODE_VERSION}" ]] \
+    || { die "HyperProx needs Node.js ${NODE_VERSION}, but version ${major:-(none)} was installed: deb.nodesource.com did not offer it for this system. Check that this machine can reach https://deb.nodesource.com, then run this again."; return 1; }
   ok "Node.js $(node --version) installed"
 }
 
 # ── Clone Repo ────────────────────────────────────────────────────────────────
+# v0.9.0-beta was published from another repository, whose history does not lead to any later release: its Updates page can
+# only say "nothing to offer". Running this installer again is the way out of it. The clone is pointed at today's repository
+# and moved to its main, once, and only when there is nothing of the user's in the way: no changed files, no commits of
+# their own. The old commit stays as branch before-<commit>.
+leave_old_repository() {
+  local g=(git -C "${HYPERPROX_DIR}") origin head new="https://github.com/hyperprox/hyperprox.git"
+  origin="$("${g[@]}" remote get-url origin 2>/dev/null || true)"
+  head="$("${g[@]}" rev-parse HEAD 2>/dev/null)" || return 0
+  local ours='github\.com[:/]hyperprox/(alpha|hyperprox)(\.git)?/?$'
+  [[ "${origin}" =~ ${ours} ]] || return 0                                          # a mirror or fork is its owner's to move
+  [[ "${BASH_REMATCH[1]}" == alpha || "${head}" == 861b46f7* ]] || return 0
+  [[ -z "${HYPERPROX_REPO_URL:-}" ]] || new="${HYPERPROX_REPO_URL}"
+  if [[ -n "$("${g[@]}" status --porcelain --untracked-files=no)" ]]; then
+    die "This is an early HyperProx (${head:0:7}) whose code has moved to ${new}, and files in ${HYPERPROX_DIR} were changed, so it was not moved. See what changed: git -C ${HYPERPROX_DIR} status. Put it back (git -C ${HYPERPROX_DIR} stash) and run this again."; return 1
+  fi
+  if [[ "${head}" != 861b46f7* ]] && ! "${g[@]}" merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null; then
+    die "This is an early HyperProx whose code has moved to ${new}, and ${HYPERPROX_DIR} has commits of its own, so it was not moved."; return 1
+  fi
+  # Fetched first, switched after: a download that fails leaves everything as it was.
+  "${g[@]}" fetch --quiet --force --tags "${new}" "+refs/heads/main:refs/remotes/origin/main" >>"${LOG_FILE}" 2>&1 \
+    || { die "Could not fetch ${new}. Nothing was changed; run this again when the connection works."; return 1; }
+  "${g[@]}" branch --quiet --force "before-${head:0:7}" "${head}" >>"${LOG_FILE}" 2>&1 || true
+  "${g[@]}" remote set-url origin "${new}"
+  "${g[@]}" checkout --quiet -B main --track origin/main >>"${LOG_FILE}" 2>&1 || { die "Could not switch ${HYPERPROX_DIR} to the new code; see ${LOG_FILE}"; return 1; }
+  if [[ -f "${HYPERPROX_DIR}/.env" ]] && grep -qE '^HYPERPROX_UPDATE_REPO=.*hyperprox/alpha' "${HYPERPROX_DIR}/.env"; then
+    set_env_line "${HYPERPROX_DIR}/.env" HYPERPROX_UPDATE_REPO "${new}"
+  fi
+  ok "Moved this early HyperProx (${head:0:7}) to the current code; from now on the Updates page finds new versions"
+}
+
+# Cloned beside its place and moved there when it is whole: a clone that stopped part-way starts again from nothing, and
+# never leaves half a clone that the next run would take for the real thing.
+clone_whole() {
+  local part="${HYPERPROX_DIR}.cloning" rc=0
+  # As NET_CURL, for git. It has no limit of its own on making the connection (over two minutes a try), so curl looks first.
+  local clone=(git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 clone --quiet "${REPO_URL}")
+  if [[ "${REPO_URL}" == http* ]]; then
+    "${NET_CURL[@]}" -o /dev/null "${REPO_URL}/info/refs?service=git-upload-pack" || rc=$?
+    [[ "${rc}" -ne 28 ]] || return 1      # 28: timed out. Whatever else it says, git decides.
+  fi
+  rm -rf "${part}"
+  "${clone[@]}" "${part}" || return 1
+  if [[ ! -d "${HYPERPROX_DIR}" ]] || rmdir "${HYPERPROX_DIR}" 2>/dev/null; then mv "${part}" "${HYPERPROX_DIR}"; return; fi
+  # A mounted folder cannot be replaced: git clones straight into it.
+  rm -rf "${part}"
+  "${clone[@]}" "${HYPERPROX_DIR}"
+}
+
 clone_repo() {
   step "Cloning HyperProx repository"
 
@@ -803,6 +972,7 @@ clone_repo() {
     else
       ok "Found the HyperProx code at ${HYPERPROX_DIR}; bringing it up to date"
     fi
+    leave_old_repository || return 1
     # An existing clone keeps fetching from its own origin: HYPERPROX_REPO_URL is for a fresh clone only. Say so
     # when they differ, and name the origin in every message that follows (it is what is really fetched).
     local origin; origin="$(git -C "${HYPERPROX_DIR}" remote get-url origin 2>/dev/null || true)"
@@ -837,7 +1007,7 @@ clone_repo() {
   fi
 
   run_with_spinner "Cloning repository" \
-    git clone --quiet "${REPO_URL}" "${HYPERPROX_DIR}"
+    net_retry clone_whole
 
   ok "Cloned to ${HYPERPROX_DIR}"
   checkout_ref
@@ -877,7 +1047,7 @@ build_app() {
   cd "${HYPERPROX_DIR}"
   info "The first run downloads every package; it can take a few minutes."
   run_with_spinner "Installing npm packages" \
-    pnpm install --frozen-lockfile
+    net_retry pnpm install --frozen-lockfile
   ok "Dependencies installed"
 
   step "Building API"
@@ -885,7 +1055,7 @@ build_app() {
   # The API's TypeScript needs the generated Prisma client (Prisma.DbNull, typed transactions).
   # Generating it reads only the schema file — no database needed — so it must happen before the build.
   run_with_spinner "Generating Prisma client" \
-    npx prisma generate --schema ./prisma/schema.prisma
+    net_retry npx prisma generate --schema ./prisma/schema.prisma
   run_with_spinner "Building API" pnpm build
   ok "API built"
 
@@ -1143,8 +1313,7 @@ configure_vault_env() {
   if ! env_has VAULT_ADMIN_TOKEN_HASH; then
     local token hash
     token="$(openssl rand -hex 24)"
-    ui_try ui_run "Pulling the pinned Vaultwarden image" docker pull --quiet "${VAULT_IMAGE}"
-    [[ "${UI_RC}" -eq 0 ]] || die "Could not pull ${VAULT_IMAGE}"
+    run_with_spinner "Pulling the pinned Vaultwarden image" net_retry docker pull --quiet "${VAULT_IMAGE}"
     hash="$(vault_token_hash "${token}")"
     [[ "${hash}" == \$argon2id\$* ]] || die "Could not generate the vault admin token hash (see ${LOG_FILE})"
     {
@@ -1456,6 +1625,42 @@ wait_postgres() {   # at most a minute
   return 1
 }
 
+# Run over an install that is in use, this brings newer code and may change the database, which only goes forward: keep a
+# copy first, where the in-app updater keeps its own. A fresh database has nothing to keep.
+backup_database() {
+  local dir="${HYPERPROX_BACKUP_DIR:-/root/hyperprox-backups}" f
+  [[ -n "$(docker exec hyperprox-postgres psql -At -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c "select to_regclass('_prisma_migrations')" 2>/dev/null)" ]] || return 0
+  mkdir -p "${dir}" && chmod 700 "${dir}"
+  f="${dir}/hyperprox-pre-install-$(date -u +%Y%m%d-%H%M%S).sql"
+  if (umask 077; docker exec hyperprox-postgres pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" --no-owner > "${f}.partial" 2>>"${LOG_FILE}") && [[ -s "${f}.partial" ]]; then
+    mv -f "${f}.partial" "${f}"; ok "Database copied to ${f}"
+    ls -1t "${dir}"/hyperprox-pre-install-*.sql 2>/dev/null | tail -n +4 | xargs -r rm -f --
+  else
+    rm -f "${f}.partial"; die "Could not copy the database before changing it; nothing was changed in it. See ${LOG_FILE}"; return 1
+  fi
+}
+
+# The vault's data, before a newer vault may change it: a tar of its folder, taken while it is stopped (it is a database).
+# Restoring it: docker cp - hyperprox-vault:/ < FILE, with the vault stopped.
+backup_vault() {
+  local dir="${HYPERPROX_BACKUP_DIR:-/root/hyperprox-backups}" f running=0
+  if ! docker inspect hyperprox-vault >/dev/null 2>&1; then
+    [[ -n "$(docker volume ls -q --filter label=com.docker.compose.volume=vault_data 2>/dev/null)" ]] || return 0   # a first install
+    docker compose up --no-start --quiet-pull vault >>"${LOG_FILE}" 2>&1 || { die "Could not open the vault's data to copy it; nothing was changed in it. See ${LOG_FILE}"; return 1; }
+  fi
+  [[ "$(docker inspect -f '{{.State.Running}}' hyperprox-vault 2>/dev/null)" != true ]] || running=1
+  mkdir -p "${dir}" && chmod 700 "${dir}"
+  f="${dir}/hyperprox-pre-install-$(date -u +%Y%m%d-%H%M%S).vault.tar"
+  if { [[ "${running}" -eq 0 ]] || docker stop hyperprox-vault >>"${LOG_FILE}" 2>&1; } \
+     && (umask 077; docker cp hyperprox-vault:/data - > "${f}.partial" 2>>"${LOG_FILE}") && tar -tf "${f}.partial" >/dev/null 2>&1; then
+    mv -f "${f}.partial" "${f}"; ok "Vault copied to ${f}"
+    ls -1t "${dir}"/hyperprox-pre-install-*.vault.tar 2>/dev/null | tail -n +4 | xargs -r rm -f --
+  else
+    rm -f "${f}.partial"; [[ "${running}" -eq 0 ]] || docker start hyperprox-vault >>"${LOG_FILE}" 2>&1 || true
+    die "Could not copy the vault before changing it; nothing was changed in it. See ${LOG_FILE}"; return 1
+  fi
+}
+
 # ── Database Migration ────────────────────────────────────────────────────────
 run_migrations() {
   step "Running database migrations"
@@ -1466,8 +1671,9 @@ run_migrations() {
   cd "${HYPERPROX_DIR}/apps/api"
   source "${HYPERPROX_DIR}/.env"
   export DATABASE_URL
+  backup_database
   run_with_spinner "Generating Prisma client" \
-    npx prisma generate --schema ./prisma/schema.prisma
+    net_retry npx prisma generate --schema ./prisma/schema.prisma
   run_with_spinner "Running Prisma migrations" \
     npx prisma migrate deploy --schema ./prisma/schema.prisma
   ok "Database migrations applied"
@@ -1485,8 +1691,9 @@ compose_progress() {
 start_services() {
   step "Starting the vault"
   cd "${HYPERPROX_DIR}"
+  backup_vault
   run_with_spinner "Starting the vault" \
-    docker compose up -d --quiet-pull vault
+    net_retry docker compose up -d --quiet-pull vault
   VAULT_URL=https://127.0.0.1:8222 VAULT_CA_CERT="${HYPERPROX_DIR}/config/vault-tls/cert.pem" VAULT_WAIT_SECONDS=90 \
     ui_try ui_run "Waiting for the vault to answer" "${HYPERPROX_DIR}/bin/wait-for-vault"
   [[ "${UI_RC}" -eq 0 ]] || die "The vault did not start. HyperProx cannot run without it. See: docker logs hyperprox-vault"
@@ -1494,7 +1701,7 @@ start_services() {
 
   step "Starting Docker stack"
   # Pulled first, with a bar: how many of the stack's images are here already. Then started.
-  UI_PROGRESS=compose_progress run_with_spinner "Pulling images" docker compose pull --quiet
+  UI_PROGRESS=compose_progress run_with_spinner "Pulling images" net_retry docker compose pull --quiet
   run_with_spinner "Starting containers (postgres, redis, nginx and the COMPOSE_PROFILES in .env)" \
     docker compose up -d --quiet-pull
   ok "Docker stack started"
@@ -1666,6 +1873,7 @@ main() {
   ui_step "Docker"
   ui_plan "Updating apt" "Installing packages" "Installing Docker CE"
   detect_environment
+  check_machine
   configure_network
   disable_apparmor
   install_prerequisites

@@ -3,6 +3,7 @@ import Fastify from 'fastify'
 import cors       from '@fastify/cors'
 import helmet     from '@fastify/helmet'
 import rateLimit  from '@fastify/rate-limit'
+import { API_LIMIT } from './lib/auth-limits'
 import websocket  from '@fastify/websocket'
 import { serverOptions } from './lib/server-options'
 
@@ -168,7 +169,7 @@ async function main() {
   // No cross-origin access at all: the app is served from the same origin as the API (nginx), so no
   // Access-Control-* header is ever sent and another site's page cannot read an answer.
   await server.register(cors,   { origin: false })
-  await server.register(rateLimit, { max: 200, timeWindow: '1 minute' })
+  await server.register(rateLimit, API_LIMIT)
   await server.register(websocket)
   await server.register(prismaPlugin)
 

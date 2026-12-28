@@ -150,7 +150,7 @@ const job = { status: 'idle', events: [], results: [], checks: [], nodes: [], su
  * Probe every node with the held login (falling back to Proxmox's view where it does not work), plan the
  * node work for these answers, run it one node at a time, then check from here.
  */
-async function applyAnswers(answers, ctx, rawRun = sshRun) {
+async function applyAnswers(answers, ctx, rawRun = sshRun, dir = null) {
   const run = pinned(rawRun)
   if (job.status === 'running') return { ok: false, error: 'Already running.' }
   Object.assign(job, { status: 'running', events: [], results: [], checks: [], answers })
@@ -177,6 +177,7 @@ async function applyAnswers(answers, ctx, rawRun = sshRun) {
     }
     const res = await hw.runNodeWork(runnable, (node, script) => run(ctx.addrs[node] || node, login, script), e => job.events.push(e))
     job.results.push(...res)
+    if (dir) hw.recordNodeWork(dir, res)   // so uninstalling takes it away again
     job.checks = await checkFromHere(answers, nodes, ctx.addrs)
     job.status = 'done'
   } catch (e) {
@@ -184,6 +185,13 @@ async function applyAnswers(answers, ctx, rawRun = sshRun) {
     job.results.push({ label: 'Setup', status: 'failed', reason: e && e.message ? e.message : String(e) })
   }
   return { ok: true }
+}
+
+/** The node steps that are still open: what failed, and what was passed over (no working login). The last page lists them. */
+function openSteps(boot, j = job) {
+  const rs = j.status === 'idle' ? ((boot || {}).results || []).filter(r => r.status === 'failed') : j.results
+  return rs.filter(r => r.status === 'failed' || r.status === 'skipped')
+    .map(r => ({ label: `${r.label}${r.node ? ` on ${r.node}` : ''}`, status: r.status === 'failed' ? 'failed' : 'waiting', reason: r.reason || 'it did not say why' }))
 }
 
 async function raplJoules(addr) {
@@ -200,7 +208,7 @@ async function checkFromHere(answers, nodes, addrs, sleep = ms => new Promise(r 
     if (answers['node-health']) {
       const m = await getText(`http://${a}:9100/metrics`)
       out.push(m && /^node_exporter_build_info/m.test(m) ? { id: 'node-health', node: n.node, status: 'ok', reason: 'answers on port 9100' }
-        : { id: 'node-health', node: n.node, status: 'failed', reason: 'port 9100 does not answer from here' })
+        : { id: 'node-health', node: n.node, status: 'failed', reason: 'port 9100 does not answer from here (a firewall, or node_exporter is set to answer another address only)' })
     }
     if (answers.power && n.rapl !== 'none') {
       const j1 = await raplJoules(a); await sleep(2000); const j2 = await raplJoules(a)
@@ -293,6 +301,7 @@ function bootstrapAnswers(dir) {
 }
 
 module.exports = {
+  openSteps,
   pins, checkPin, fingerprintOf, HostKeyChanged,
   hw, held, heldSummary, holdGodaddy, holdNodeLoginKey, forget, sshRun, testNodeLogin, applyAnswers, job, checkFromHere,
   detectFromProxmox, writeTargets, promQuery, handOff, testGodaddy, bootstrapAnswers, getText,

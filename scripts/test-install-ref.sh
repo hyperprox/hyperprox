@@ -17,11 +17,12 @@ die()  { echo "die: $*"; return 1; }
 pass() { echo "ok    $1"; }
 bad()  { echo "FAIL  $1${2:+ ($2)}"; fail=1; }
 check() { if eval "$2"; then pass "$1"; else bad "$1" "$2"; fi; }
-for f in env_lock env_unlock checkout_ref set_env_line configure_update_source clone_repo; do
+for f in net_retry clone_whole env_lock env_unlock checkout_ref set_env_line configure_update_source leave_old_repository clone_repo; do
   eval "$(sed -n "/^${f}() {/,/^}/p" "${here}/install.sh")"
   declare -F "$f" >/dev/null || { echo "FAIL  ${f} not found in install.sh"; exit 1; }
 done
 LOG_FILE="${tmp}/log"
+eval "$(grep "^NET_CURL=" "${here}/install.sh")"
 
 # An upstream with main, a feature branch and a tag.
 up="${tmp}/up.git"; git init -q --bare -b main "$up"
@@ -83,5 +84,24 @@ check "an empty folder is cloned into" '[[ -d "$HYPERPROX_DIR/.git" ]]'
 rm -rf "$HYPERPROX_DIR"; mkdir -p "$HYPERPROX_DIR"; echo precious > "$HYPERPROX_DIR/notes.txt"; FORCE_REPLACE=true
 clone_repo >/dev/null 2>&1 || true
 check "--force replaces it" '[[ -d "$HYPERPROX_DIR/.git" && ! -e "$HYPERPROX_DIR/notes.txt" ]]'
+
+# v0.9.0-beta came from another repository whose history leads nowhere: a re-run moves such a clone to today's, unless
+# something of the user's is in the way.
+early() {   # a clone as that release left it: its own history, origin naming the old repository
+  HYPERPROX_DIR="${tmp}/early.$RANDOM"; ENV_FILE="${HYPERPROX_DIR}/.env"; git init -q -b main "$HYPERPROX_DIR"
+  e commit -q --allow-empty -m old; e update-ref refs/remotes/origin/main HEAD; e remote add origin https://github.com/hyperprox/alpha.git
+  printf 'HOST_IP=192.0.2.10\nHYPERPROX_UPDATE_REPO=https://github.com/hyperprox/alpha.git\n' > "$ENV_FILE"
+  INSTALL_REF=""; HYPERPROX_REF=""; HYPERPROX_REPO_URL="$up"; REPO_URL="$up"; old_sha="$(e rev-parse HEAD)"
+}
+e() { git -C "$HYPERPROX_DIR" -c user.name=t -c user.email=t@example.com "$@"; }
+early; clone_repo >/dev/null 2>&1; configure_update_source
+check "v0.9.0-beta: a re-run moves it to today's main and update source" '[[ "$(e rev-parse HEAD)" == "$(git -C "$up" rev-parse main)" && "$(e remote get-url origin)" == "$up" && "$(envval HYPERPROX_UPDATE_REPO)" == "$up" ]]'
+check "  the old commit stays, on a branch"                       '[[ "$(e rev-parse "before-${old_sha:0:7}")" == "$old_sha" ]]'
+early; e commit -q --allow-empty -m mine; sha="$(e rev-parse HEAD)"; rc=0; out="$(clone_repo 2>&1)" || rc=$?
+check "  commits of the user's own: not moved, and it says so"    '[[ $rc -ne 0 && "$(e rev-parse HEAD)" == "$sha" && "$out" == *"commits of its own"* ]]'
+early; echo a > "$HYPERPROX_DIR/f"; e add f; rc=0; out="$(clone_repo 2>&1)" || rc=$?
+check "  changed files: not moved, and it says so"                '[[ $rc -ne 0 && "$(e rev-parse HEAD)" == "$old_sha" && "$out" == *"were changed"* ]]'
+early; HYPERPROX_REPO_URL="${tmp}/nowhere.git"; rc=0; out="$(clone_repo 2>&1)" || rc=$?
+check "  a download that fails: nothing changed"                  '[[ $rc -ne 0 && "$(e rev-parse HEAD)" == "$old_sha" && "$(e remote get-url origin)" == *hyperprox/alpha.git ]]'
 
 exit "$fail"

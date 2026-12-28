@@ -1,6 +1,6 @@
 // The Monitoring page's headline. "All clear" is a claim about Prometheus's alerts, so it can only be made when
 // Prometheus answered: an unreachable Prometheus is a critical state of its own.
-export interface MonitoringReading { loading: boolean; promDown: boolean; critical: number; warning: number; firing: number }
+export interface MonitoringReading { loading: boolean; promDown: boolean; critical: number; warning: number; firing: number; nodes?: number }
 
 export function monitoringTitle(r: MonitoringReading): string {
   const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
@@ -9,6 +9,7 @@ export function monitoringTitle(r: MonitoringReading): string {
   if (r.critical) return `${plural(r.critical, 'critical alert')} firing`
   if (r.warning) return `${plural(r.warning, 'warning')} firing`
   if (r.firing) return `${plural(r.firing, 'alert')} firing`
+  if (r.nodes === 0) return 'No node is being measured'   // nothing measured is not a clean bill of health
   return 'All clear'
 }
 

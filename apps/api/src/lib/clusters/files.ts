@@ -26,6 +26,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { PrismaClient } from '@prisma/client'
+import { generateSshKey } from '../templates/keys'
 import { clusterRow, cleanRoot, ClusterRefusal, HOME_ID } from './registry'
 import { runInCluster } from './context'
 import { nodeCredential, execOnNode } from '../node-exec'
@@ -135,10 +136,15 @@ export const pairField = (dstNode: string, root: string) => `${dstNode}~${sha8(r
 
 export interface SendKey { private: string; public: string; knownHosts: string; dstAddress: string }
 
+/** The saved key, or null: none, or one of the few earlier versions made that nothing can read (setting up again replaces it). */
 export async function sendKey(src: string, dst: string, dstNode: string, root: string): Promise<SendKey | null> {
   const raw = await getCredential(KEY_CATEGORY, pairProvider(src, dst), pairField(dstNode, root))
   if (!raw) return null
-  try { return JSON.parse(raw) as SendKey } catch { return null }
+  try {
+    const key = JSON.parse(raw) as SendKey
+    const { utils } = require('ssh2') as typeof import('ssh2')
+    return utils.parseKey(key.private) instanceof Error ? null : key
+  } catch { return null }
 }
 
 /** Fingerprints of the host keys a node printed (`cat /etc/ssh/ssh_host_*_key.pub`). */
@@ -178,9 +184,8 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
   const [pin, pinSrc] = await runInCluster(o.dst, () => Promise.all([pinnedKey(sshAddr, 22), pinSource(sshAddr, 22)]))
   if (!pin || !isConfirmedSource(pinSrc)) throw new ClusterRefusal(`${o.dstNode}'s host key is not confirmed yet. Confirm it first.`)
 
-  const { utils } = require('ssh2') as typeof import('ssh2')
   const tag = `${o.src}:${sha8(root)}`
-  const kp = utils.generateKeyPairSync('ed25519', { comment: `${MARK}:${tag}` })
+  const kp = generateSshKey(`${MARK}:${tag}`)
   const facts = await runner.run(o.dst, o.dstNode, [
     'command -v rsync >/dev/null 2>&1 || { echo "NO-RSYNC"; exit 0; }',
     'RR="$(command -v rrsync)" || { echo "NO-RRSYNC"; exit 0; }',
@@ -199,7 +204,7 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
   // Only the confirmed key: the others the node printed are its own say-so, and rsync must accept nothing else.
   const knownHosts = keys.filter(k => k.fingerprint === pin).map(k => `${dstAddress} ${k.type} ${k.key}`).join('\n') + '\n'
 
-  const line = authorizedLine(rrsync, root, kp.public, tag)
+  const line = authorizedLine(rrsync, root, kp.publicKey, tag)
   const install = await runner.run(o.dst, o.dstNode, [
     'set -e', 'umask 077', 'mkdir -p /root/.ssh', 'touch /root/.ssh/authorized_keys',
     // Drop an older line for the same source and folder, keep every other line exactly.
@@ -209,7 +214,7 @@ export async function setupSending(o: { src: string; dst: string; dstNode: strin
     `grep -c -F ${q(`${MARK}:${tag}`)} /root/.ssh/authorized_keys`,
   ].join('\n'))
   if (install.code !== 0 || !/^1\s*$/m.test(install.output)) throw new ClusterRefusal(`Installing the key on ${o.dstNode} did not work.`)
-  const key: SendKey = { private: kp.private, public: kp.public, knownHosts, dstAddress }
+  const key: SendKey = { private: kp.privateKey, public: kp.publicKey, knownHosts, dstAddress }
   await setCredential(KEY_CATEGORY, pairProvider(o.src, o.dst), pairField(o.dstNode, root), JSON.stringify(key), true)
   await auditCredentialUse('cluster.files.key', `cluster:${o.dst}`, { ...auditBy(o.by), from: o.src, node: o.dstNode, folder: root })
   return { words: `${srcRow.name} can now send files to ${root} on ${o.dstNode} (${dstRow.name}). The key there can only write into that folder and cannot delete anything (it could overwrite a file there; HyperProx's copy never does).` }

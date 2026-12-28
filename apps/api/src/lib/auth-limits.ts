@@ -10,6 +10,12 @@
 //  In memory: a restart clears both, as it ends every session anyway.
 // =============================================================================
 
+/**
+ * Every other API request, per client address. One page asks for ten to twenty things and then polls, so 200 a minute stopped
+ * someone who clicked through eight pages, or opened a second device behind the same address, with "too many requests".
+ */
+export const API_LIMIT = { max: 1000, timeWindow: '1 minute' }
+
 export class AttemptLimiter {
   private failures = new Map<string, number[]>()
   constructor(readonly max: number, readonly windowMs: number, private now: () => number = Date.now) {}

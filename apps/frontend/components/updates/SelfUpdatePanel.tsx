@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson, type ApiResult } from '@/lib/api'
+import { SELF_UPDATE_EVENT } from '@/lib/self-update-event'
 import { Badge, Btn, ConfirmDialog, Notice, Panel, fmtTime } from './ui'
 
 type Channel = 'stable' | 'beta' | 'alpha'
@@ -110,6 +111,7 @@ export function SelfUpdatePanel() {
     }, 2000)
     return () => { alive = false; clearInterval(t) }
   }, [running, load])
+  useEffect(() => { window.dispatchEvent(new Event(SELF_UPDATE_EVENT)) }, [running])
   useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight }) }, [job?.log.length])
 
   const askedAgain = (r: ApiResult, retry: () => void) => {
@@ -121,6 +123,7 @@ export function SelfUpdatePanel() {
     const r = await apiJson<{ check: Check }>('/api/self-update/check', 'POST')
     setBusy(false)
     if (!r.ok) setNotice({ tone: 'warn', text: r.error ?? 'Could not check.' })
+    window.dispatchEvent(new Event(SELF_UPDATE_EVENT))
     load()
   }
   const openPreview = async () => {

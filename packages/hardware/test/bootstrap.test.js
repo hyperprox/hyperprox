@@ -5,185 +5,11 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
-const os = require('os')
 const path = require('path')
 const { spawn, spawnSync } = require('child_process')
 const hw = require('..')
-const { fakeNode, loadFixtures } = require('./harness')
-
-const BOOTSTRAP = path.join(__dirname, '..', '..', '..', 'bootstrap.sh')
-const NODE_SCRIPTS = path.join(__dirname, '..', 'node')
-const fx = Object.fromEntries(loadFixtures().map(f => [f.file.replace(/\.json$/, ''), f]))
-
-const T13_AMD = 'debian-13-standard_13.6-1_amd64.tar.zst'
-const T13_ARM = 'debian-13-standard_13.6-1_arm64.tar.zst'
-const T13_OLD_AMD = 'debian-13-standard_13.1-2_amd64.tar.zst'
-const T12_AMD = 'debian-12-standard_12.12-1_amd64.tar.zst'
-
-// opts: { have: [templates already on 'local'], available: [templates offered], guests: { 'node/lxc/ID': conf },
-//         resources: [guest IDs only the cluster's resource list knows],
-//         pingable: [addresses], tokens: [existing token names], rootdir: 'pvesm status lines' }
-function cluster(nodes, opts = {}) {
-  const made = Object.entries(nodes).map(([name, f]) => [name, fakeNode(fx[f])])
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-boot-'))
-  const bin = path.join(root, 'bin')
-  const tpl = path.join(root, 'tpl')
-  const tmp = path.join(root, 'tmp')
-  for (const d of [bin, tpl, tmp, path.join(root, 'pve/lxc')]) fs.mkdirSync(d, { recursive: true })
-  for (const t of opts.have ?? [T13_OLD_AMD]) fs.writeFileSync(path.join(tpl, t), 'template')
-  fs.writeFileSync(path.join(root, 'available'),
-    (opts.available ?? [T12_AMD, T13_AMD, T13_ARM]).map(t => `system          ${t}   ${/_(\w+)\.tar/.exec(t)[1]}`).join('\n') + '\n')
-  for (const [where, conf] of Object.entries(opts.guests ?? {})) {
-    const [node, kind, id] = where.split('/')
-    const dir = path.join(root, 'pve/nodes', node, kind)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(path.join(dir, `${id}.conf`), conf)
-  }
-  fs.writeFileSync(path.join(root, 'pingable'), (opts.pingable ?? []).join('\n') + '\n')
-  // The node's resolver: a plain LAN one unless the test says otherwise (opts.resolv).
-  fs.writeFileSync(path.join(root, 'resolv.conf'), opts.resolv ?? 'search lan\nnameserver 192.0.2.53\n')
-  fs.writeFileSync(path.join(root, 'tokens'), (opts.tokens ?? []).join('\n') + (opts.tokens?.length ? '\n' : ''))
-  fs.writeFileSync(path.join(root, 'rootdir'), opts.rootdir ??
-    'Name Type Status Total Used Available %\nnas cifs active 9000000000 0 9000000000 0.00%\nlocal-lvm lvmthin active 300000000 0 300000000 0.00%\nsmall zfspool active 50000000 0 50000000 0.00%\n')
-  const log = path.join(root, 'calls.log')
-  const w = (n, body) => fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${log}\n${body}\n`, { mode: 0o755 })
-  const nodeJson = JSON.stringify(Object.keys(nodes).map(n => ({ node: n, status: 'online' })))
-  const statusJson = JSON.stringify(Object.keys(nodes).map((n, i) => ({ type: 'node', name: n, ip: `127.0.0.${i + 2}` })))
-  w('pveversion', 'echo "pve-manager/9.1.0/abc (running kernel: 7.0.0-1-pve)"')
-  w('hostname', 'case "$1" in -I) echo 10.9.9.9;; *) echo installer;; esac')
-  w('dpkg', '[ "$1" = --print-architecture ] && [ -n "${FAKE_ARCH-amd64}" ] && echo "${FAKE_ARCH-amd64}" && exit 0; exit 1')
-  w('dpkg-query', 'echo "${FAKE_PVE_CONTAINER-6.1.30}"')
-  w('uname', 'case "$1" in -m) echo "${FAKE_UNAME_M:-x86_64}";; *) /bin/uname "$@";; esac')
-  // bootstrap.sh insists on root; CI runs as an ordinary user, so the stand-in answers for uid 0 (the same on a real node).
-  w('id', 'case "$1" in -u) echo 0;; *) /usr/bin/id "$@";; esac')
-  // install -o root -g root would fail for the unprivileged CI user, so the stand-in drops the owner and group.
-  w('install', 'a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done; /usr/bin/install "${a[@]}"')
-  w('ping', `for a in "$@"; do t="$a"; done; grep -qxF "$t" \${FAKE_PINGABLE:-${root}/pingable}`)
-  // iputils arping -D: exits non-zero when something replies. Some hosts drop pings but answer ARP.
-  w('arping', `[ "$1" = -V ] && { echo "arping from iputils 20240905"; exit 0; }
-for a in "$@"; do t="$a"; done; ! grep -qxF "$t" ${root}/arpable 2>/dev/null`)
-  fs.writeFileSync(path.join(root, 'routes'), (opts.routes ?? []).join('\n') + '\n')
-  w('ip', `[ "$*" = "-4 route show" ] && { cat ${root}/routes; exit 0; }; exit 0`)
-  fs.writeFileSync(path.join(root, 'vztmpl'), 'Name Type Status Total Used Available %\n' + (opts.vztmpl ?? ['local dir active 900000000 1000 899999000 1%']).join('\n') + '\n')
-  for (const [store, list] of Object.entries(opts.storeHas ?? {})) fs.writeFileSync(path.join(root, `has-${store}`), list.join('\n') + '\n')
-  fs.writeFileSync(path.join(root, 'resources'), JSON.stringify((opts.resources ?? []).map(id => ({ id: `lxc/${id}`, type: 'lxc', vmid: id }))))
-  w('pvesh', `case "$2" in
-  /cluster/nextid) if [ "$3" = --vmid ]; then echo "$4"; else echo 900; fi;;
-  /cluster/resources) cat ${root}/resources;;
-  /nodes) echo '${nodeJson}';; /cluster/status) echo '${statusJson}';; esac`)
-  w('pvesm', `case "$1 $2 $3" in
-  "status -content rootdir") cat ${root}/rootdir;;
-  "status -content vztmpl") cat ${root}/vztmpl;;
-  path*) echo "${tpl}/\${2#*vztmpl/}";;
-  list*) echo "Volid Format Type Size VMID";;
-esac`)
-  w('pveam', `case "$1" in
-  available) cat ${root}/available;;
-  list) [ -n "\${FAKE_LIST_FAIL:-}" ] && exit 1; echo "NAME SIZE"
-        # A store with its own listing (opts.storeHas) lists that; any other lists what is downloaded.
-        if [ -f ${root}/has-$2 ]; then sed "s|^|$2:vztmpl/|" ${root}/has-$2; else for f in ${tpl}/*; do [ -e "$f" ] && echo "$2:vztmpl/$(basename "$f")   100MB"; done; fi;;
-  download) echo template > "${tpl}/$3";;
-  remove) rm -f "${tpl}/\${2#*vztmpl/}";;
-esac; exit 0`)
-  w('pct', `case "$1" in
-  status) exit 1;;
-  create) ctrl_c() { kill -INT $PPID; p=$PPID; while [ "$p" -gt 1 ]; do
-            if tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'bootstrap.sh'; then kill -INT $p; fi
-            p=$(awk '{print $4}' /proc/$p/stat); done; }
-          [ "$2" = "\${FAKE_CREATE_FAIL_ID:-}" ] && { echo "unable to create CT $2 - no space left" >&2; exit 1; }
-          h=""; d=""; prev=""; for a in "$@"; do [ "$prev" = --hostname ] && h="$a"; [ "$prev" = --description ] && d="$a"; prev="$a"; done
-          c="$HPX_PVE_ETC/lxc/$2.conf"
-          # Another run got there first: its container, with the same hostname but its own mark.
-          if [ -n "\${FAKE_RACE:-}" ]; then printf '#hyperprox-install-someoneelse\nhostname: %s\n' "$h" > "$c"; echo "CT $2 already exists on node 'other'" >&2; exit 255; fi
-          # Cut off right after Proxmox wrote its lock, before anything else.
-          if [ -n "\${FAKE_STUB:-}" ]; then echo 'lock: create' > "$c"; ctrl_c; exit 1; fi
-          printf '#%s\nhostname: %s\n' "$d" "$h" > "$c"
-          [ -n "\${FAKE_PENDING:-}" ] && printf '[pve:pending]\nmemory: 4096\n' >> "$c"
-          [ -n "\${FAKE_INT_ON_CREATE:-}" ] && ctrl_c; exit 0;;
-  start) [ -n "\${FAKE_START_FAIL:-}" ] && exit 1; exit 0;;
-  destroy) rm -f "$HPX_PVE_ETC/lxc/$2.conf"; exit 0;;
-  exec) [ -t 0 ] || cat > /dev/null   # a command that reads stdin, as pct exec does
-        # Tailscale in the container: joined at once, at a fixed address. WireGuard: the recipe prints the key.
-        [[ "$*" == *"hpx-tailscale-install"* ]] && [ -n "\${FAKE_TS_INSTALL_FAIL:-}" ] && { echo 'curl: (6) Could not resolve host' >&2; exit 6; }
-        [[ "$*" == *"tailscale up"* ]] && [ -n "\${FAKE_TS_NOLOGIN:-}" ] && { echo 'backend error: no route to the control server' >&2; exit 1; }
-        [[ "$*" == *"tailscale ip -4"* ]] && [ -n "\${FAKE_TS_NOLOGIN:-}" ] && exit 1
-        [[ "$*" == *"tailscale ip -4"* ]] && { echo 100.101.102.103; exit 0; }
-        [[ "$*" == *"s/^SETUP_SECRET=//p"* ]] && { echo 0123456789abcdef0123456789abcdef; exit 0; }
-        [[ "$*" == *"tailscale status --json"* ]] && { echo '{"Self":{"DNSName":"hyperprox.example-tailnet.ts.net.","TailscaleIPs":["100.101.102.103"]}}'; exit 0; }
-        [[ "$*" == *"WIREGUARD_SERVER_RECIPE"* ]] && { echo 'echo recipe'; exit 0; }
-        [[ "$*" == *"WG_ADDRESS="*"bash -s"* ]] && { echo "HP_WG_PUB=\${FAKE_WG_PUB:-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=}"; exit 0; }
-        # After the node login: what was found is handed to the setup page.
-        [[ "$*" == *"mkdir -p /opt/hyperprox/data/setup"* ]] && [ -n "\${FAKE_HANDOVER_FAIL:-}" ] && exit 1
-        [[ "$*" == *install.sh* ]] && [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1
-        [[ "$*" == *"hostname -I"* ]] && echo 10.9.9.50; exit 0;;
-  push) cp "$3" "${root}/pushed-\${4##*/}"; exit 0;;
-  set) [ -n "\${FAKE_SET_FAIL:-}" ] && { echo "\${FAKE_SET_FAIL}" >&2; exit 255; }; exit 0;;
-  *) exit 0;;
-esac`)
-  w('pveum', `t=${root}/tokens
-case "$*" in
-  *"token list"*) printf '['; sep=''; while read -r n; do [ -n "$n" ] && printf '%s{"tokenid":"%s"}' "$sep" "$n" && sep=,; done < $t; echo ']';;
-  *"token add"*) echo "$5" >> $t
-                 # Someone else made the same token meanwhile.
-                 [ -n "\${FAKE_TOKEN_RACE:-}" ] && [ "$5" = hyperprox ] && { echo "Token already exists." >&2; exit 255; }
-                 echo '{"value":"tok-secret"}';;
-  *"token remove"*) grep -vxF "$5" $t > $t.new; mv $t.new $t;;
-  # ACL lines, kept as Proxmox keeps them: a removed token's lines stay until deleted.
-  "acl modify "*) printf '{"path":"%s","roleid":"%s","type":"token","ugid":"%s"}\n' "$3" "$7" "$5" >> ${root}/acls;;
-  "acl delete "*) [ -f ${root}/acls ] && grep -vF "\"ugid\":\"$5\"" ${root}/acls > ${root}/acls.new; mv ${root}/acls.new ${root}/acls 2>/dev/null;;
-  "acl list"*) printf '['; paste -sd, ${root}/acls 2>/dev/null | tr -d '\n'; echo ']';;
-esac; exit 0`)
-  // Exporters "answer" from here when the fixture says they would after the step: the stand-in curl
-  // serves metrics for any node address on 9100, a rising RAPL counter, and the GPU ports. The node
-  // scripts download (when bootstrap.sh arrives through a pipe) is served from this repository.
-  w('curl', `for a in "$@"; do case "$a" in http://*|https://*) u="$a";; esac; done
-o=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && o="$a"; prev="$a"; done
-case "$u" in
-  */packages/hardware/node/*.sh) cp "${NODE_SCRIPTS}/\${u##*/}" "$o";;
-  *:9100/metrics) echo 'node_exporter_build_info{version="1.9.1"} 1'; echo "node_rapl_package_joules_total{index=\\"0\\"} $(date +%s).5"; echo 'node_drm_gpu_busy_percent{card="card1"} 3';;
-  *:8081/metrics) echo 'igpu_power_package 2.1';;
-  *:9835/metrics) echo 'nvidia_smi_memory_total_bytes 8.5e9';;
-  https://api.godaddy.com/*) h="$(cat)"; echo "$h" > ${root}/godaddy-header; [ "$h" = 'Authorization: sso-key good-key:good-secret' ] || exit 22; exit 0;;
-  *) exit 7;;
-esac`)
-  // ssh ... NODE 'bash -s': the probe runs against that node's fake sysroot; a step is recorded, not run.
-  const envs = path.join(root, 'nodes')
-  fs.mkdirSync(envs)
-  for (const [name, n] of made) {
-    fs.writeFileSync(path.join(envs, name), Object.entries(n.env).map(([k, v]) => `export ${k}='${v}'`).join('\n') + '\n')
-  }
-  w('ssh', `node="\${@: -2:1}"; s="$(cat)"
-if ! grep -q '^# HyperProx node-side helpers' <<< "$s" && grep -q '^# HyperProx hardware probe' <<< "$s"; then ( . ${envs}/$node; printf '%s' "$s" | /bin/bash -s ); exit $?; fi
-step="$(grep -m1 -oE '^# (Undo|node_exporter|Power|Intel GPU|NVIDIA GPU|AMD GPU|Let containers)' <<< "$s" | cut -c3-)"
-echo "$node $step" >> ${root}/steps.log
-printf 'HPX-RESULT\\tdone\\tset up (%s)\\n' "$step"`)
-  fs.mkdirSync(path.join(root, 'sys/module/wireguard'), { recursive: true })
-  // Proxmox's own config code, as bootstrap.sh's perl calls it: under the lock, the lxc lines go in before any section.
-  w('perl', `grep -q lock_config <<< "$*" || exit 2
-id="\${@: -1}"; c="$HPX_PVE_ETC/lxc/$id.conf"
-awk 'BEGIN { l = "lxc.cgroup2.devices.allow: c 10:200 rwm\\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" } /^\\[/ && !d { print l; d = 1 } { print } END { if (!d) print l }' "$c" > "$c.new" && mv "$c.new" "$c"`)
-  fs.mkdirSync(path.join(root, '.ssh'), { recursive: true })
-  const env = extra => ({ PATH: `${bin}:/usr/bin:/bin`, HPX_PW_DIR: root, HPX_SYSFS: path.join(root, 'sys'), HPX_PVE_ETC: path.join(root, 'pve'), HPX_RESOLV_CONF: path.join(root, 'resolv.conf'), HPX_SSH_DIR: path.join(root, '.ssh'), HOME: root, TMPDIR: tmp, LANG: 'C', TERM: 'dumb', ...extra })
-  // A file of answers standing in for the keyboard (HPX_TTY).
-  const tty = answers => { const f = path.join(root, `tty-${Math.random().toString(36).slice(2)}`); fs.writeFileSync(f, answers); return f }
-  const run = (args, input, extra = {}) => spawnSync('/bin/bash', [BOOTSTRAP, ...args], {
-    input: input ?? '', encoding: 'utf8', timeout: 60_000, env: env(extra),
-  })
-  // As `curl ... | bash` runs it: the script itself is bash's stdin.
-  const piped = (args, extra = {}) => spawnSync('/bin/bash', ['-s', '--', ...args], {
-    input: fs.readFileSync(BOOTSTRAP, 'utf8'), encoding: 'utf8', timeout: 60_000, env: env(extra),
-  })
-  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''
-  const steps = () => fs.existsSync(path.join(root, 'steps.log')) ? fs.readFileSync(path.join(root, 'steps.log'), 'utf8').trim().split('\n') : []
-  const templates = () => fs.readdirSync(tpl).sort()
-  const tokens = () => fs.readFileSync(path.join(root, 'tokens'), 'utf8').split('\n').filter(Boolean)
-  const leftovers = () => fs.readdirSync(tmp)
-  const pushed = name => { const f = path.join(root, `pushed-${name}`); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null }
-  return {
-    root, env, tty, run, piped, calls, steps, templates, tokens, leftovers, pushed,
-    cleanup: () => { made.forEach(([, n]) => n.cleanup()); fs.rmSync(root, { recursive: true, force: true }) },
-  }
-}
+const { fakeNode } = require('./harness')
+const { cluster, fx, BOOTSTRAP, T13_AMD, T13_ARM, T13_OLD_AMD, T12_AMD } = require('./bootstrap-cluster')
 
 const plain = s => s.replace(/\x1b\[[0-9;]*m/g, '')
 const askOf = id => hw.QUESTIONS.find(q => q.id === id).ask
@@ -374,6 +200,76 @@ test('rootfs storage: block storage with room, not the biggest network share or 
   try {
     const out = plain(c.run(['-y', '--dry-run']).stdout)
     assert.match(out, /Rootfs storage: local-lvm/)
+  } finally { c.cleanup() }
+})
+
+// ── Size: what fits, and a refusal before anything is made ────────────────────────────────────────────
+
+const GB = 1048576   // KiB, as pvesm prints them
+const stores = (...rows) => 'Name Type Status Total Used Available %\n' + rows.map(([n, t, gb]) => `${n} ${t} active ${999 * GB} 0 ${gb * GB} 0.00%`).join('\n') + '\n'
+const sized = (opts, args = [], extra = {}) => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, opts)
+  try {
+    const r = c.run(['-y', ...args], '', extra)
+    return { out: plain(r.stdout + r.stderr), status: r.status, create: createLine(c), calls: c.calls() }
+  } finally { c.cleanup() }
+}
+
+test('size: a roomy node gets the usual 4 cores, 8 GB and 100 GB, and no remark', () => {
+  const r = sized({})
+  assert.match(r.create, /--cores 4 --memory 8192 .*--rootfs local-lvm:100 /)
+  assert.doesNotMatch(r.out, /instead of the usual/)
+})
+
+test('size: a small server gets what fits, and is told so', () => {
+  const r = sized({ memFree: 6300, rootdir: stores(['local-lvm', 'lvmthin', 60], ['local', 'dir', 40]) }, [], { HPX_CPUS: '2' })
+  assert.match(r.create, /--cores 2 --memory 5120 .*--rootfs local-lvm:54 /)
+  assert.match(r.out, /5120 MB instead of the usual 8192/)
+  assert.match(r.out.replace(/\s+/g, ' '), /54 GB instead of the usual 100, because 'local-lvm' has 60 GB free/)
+})
+
+test('size: a node with nearly 4 GB free still gets an install, at the smallest size', () => {
+  assert.match(sized({ memFree: 5200 }).create, /--memory 4096 /)
+})
+
+test('size: a node with 26 GB free gets a 23 GB disk', () => {
+  assert.match(sized({ rootdir: stores(['local-lvm', 'lvmthin', 26]) }).create, /--rootfs local-lvm:23 /)
+})
+
+test('size: ZFS cache counts as free memory', () => {
+  assert.match(sized({ memFree: 3000, arc: { size: 9e9, min: 1e9 } }).create, /--memory 8192 /)
+})
+
+test('size: too little memory or disk is refused before anything is made, in plain words', () => {
+  for (const [opts, args, why] of [
+    [{ memFree: 5000 }, [], /1 GB more so that what already runs here is not stopped; 5000 MB is free.*Nothing was changed.*at that risk, add --memory 4096/s],
+    [{ rootdir: stores(['local-lvm', 'lvmthin', 19]) }, [], /Not enough free disk on this node.*19 GB, on 'local-lvm'/],
+    [{ rootdir: stores() }, [], /No storage on this node can hold a container/],
+    [{ rootdir: stores(['a', 'lvmthin', 20], ['b', 'dir', 500]) }, ['--storage', 'a'], /Storage 'a' has 20 GB free/],
+    [{}, ['--memory', '2048'], /--memory 2048 is too small/],
+    [{}, ['--disk', '8'], /--disk 8 is too small/],
+  ]) {
+    const r = sized(opts, args)
+    assert.notEqual(r.status, 0, String(why))
+    assert.match(r.out, why)
+    assert.equal(r.out.split(/\[fail\]/).length, 2, 'said once, without a failure card: ' + r.out)
+    assert.doesNotMatch(r.calls, /pct create|token add|pveam (update|download)/)
+  }
+})
+
+test('size: what was asked for is kept, with a warning when the node has less', () => {
+  const r = sized({ memFree: 5000, rootdir: stores(['a', 'lvmthin', 40]) }, ['--storage', 'a', '--disk', '64', '--memory', '6144'])
+  assert.match(r.create, /--memory 6144 .*--rootfs a:64 /)
+  assert.match(r.out.replace(/\s+/g, ' '), /5000 MB of memory free, less than the 6144 MB.*40 GB free, less than the 64 GB/)
+})
+
+test('a guest with the default name: the container gets the next one, and -y is not told to use -y', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { guests: { 'node-a/lxc/300': 'hostname: hyperprox\n', 'node-a/qemu-server/301': 'name: hyperprox-2\n' } })
+  try {
+    const r = c.run(['-y'])
+    assert.match(createLine(c), /--hostname hyperprox-3 /)
+    assert.match(plain(r.stdout).replace(/\s+/g, ' '), /named hyperprox exists already, so this one is called hyperprox-3/)
+    assert.doesNotMatch(plain(r.stdout), /Re-run with -y/)
   } finally { c.cleanup() }
 })
 
@@ -585,7 +481,7 @@ test('VPN: Tailscale with TS_AUTHKEY joins unattended; the key is on no command 
     const marker = JSON.parse(c.pushed('vpn-pending.json'))
     assert.deepEqual(marker.entries, [{ kind: 'tailscale', ctid: 900, machineId: 'lxc-900', hostname: 'hyperprox', ip: '100.101.102.103', dnsName: 'hyperprox.example-tailnet.ts.net' }])
     assert.ok(!c.pushed('vpn-pending.json').includes('tskey'))
-    assert.match(c.pushed('bootstrap.json'), /"vpn":"tailscale"/)
+    assert.match(c.pushed('bootstrap.json'), /"wireguardCt":"".*"vpn":"tailscale"/)
   } finally { c.cleanup() }
 })
 
@@ -601,7 +497,7 @@ test('VPN: WireGuard -y makes its own unprivileged container, runs the recipe th
     const marker = JSON.parse(c.pushed('vpn-pending.json'))
     assert.deepEqual(marker.entries, [{ kind: 'wireguard', ctid: 901, machineId: 'lxc-901', iface: 'hp-wg0', address: '10.99.0.1/24',
       listenPort: 51820, endpoint: 'vpn.example.com:51820', publicKey: 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU=' }])
-    assert.doesNotMatch(c.pushed('vpn-pending.json'), /private/i)
+    assert.doesNotMatch(c.pushed('vpn-pending.json'), /private/i); assert.equal(JSON.parse(c.pushed('bootstrap.json')).wireguardCt, '901', 'uninstall.sh goes by it')
     assert.match(out, /forward UDP 51820 to 10\.9\.9\.50/)
   } finally { c.cleanup() }
 })
@@ -751,12 +647,20 @@ test('token name: a taken one is asked about at a terminal (Enter makes a free o
   } finally { d.cleanup() }
   const e = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], tokens: ['hyperprox'] })
   try {
-    const out = plain(e.run(['-y', '--no-pve-metrics']).stdout)
+    const out = plain(e.run(['-y', '--no-pve-metrics', '--token-name', 'hyperprox']).stdout)
     assert.doesNotMatch(e.calls(), /pveum user token add root@pam hyperprox /)
     assert.match(e.calls(), /pct exec 900 -- env HPX_HOST=\S+ HPX_TOKEN_ID=hyperprox bash -c/, 'the address and the kept token\'s name are written')
     assert.match(out, /Proxmox address and token name configured/)
     assert.equal(e.run(['-y', '--dry-run', '--token-name', 'a']).status, 1, 'a one-letter name is refused')
   } finally { e.cleanup() }
+  // A second HyperProx with nobody to ask: a token of its own, so its setup never needs a secret nobody has.
+  const f = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], tokens: ['hyperprox', 'hyperprox-2'] })
+  try {
+    const r = f.run(['-y', '--no-pve-metrics'])
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(f.calls(), /pveum user token add root@pam hyperprox-3 .*HyperProx \[container 900\] \[hyperprox-install-[0-9a-f]{16}\]/)
+    assert.match(plain(r.stdout).replace(/\s+/g, ' '), /named hyperprox exists already and is left alone; this HyperProx gets its own, hyperprox-3/)
+  } finally { f.cleanup() }
 })
 
 test('the end: one card with the setup link and its key, no yes pipe, the run mark replaced, checks summarised', () => {
@@ -768,7 +672,7 @@ test('the end: one card with the setup link and its key, no yes pipe, the run ma
     assert.match(out, /Open\s+https:\/\/10\.9\.9\.50\/setup#k=0123456789abcdef0123456789abcdef/)
     assert.match(out, /finish the wizard; it already has your answers from here/)
     assert.doesNotMatch(c.calls(), /yes \|/)
-    assert.match(c.calls(), /bash \/tmp\/install\.sh < \/dev\/null/)
+    assert.match(c.calls(), /bash \/run\/hpx-install\.sh < \/dev\/null/)
     assert.match(c.calls(), /^pct set 900 --description HyperProx, installed by bootstrap\.sh on \d{4}-\d\d-\d\d$/m)
     assert.match(out, /checks? (answer|do not answer) from here/)
   } finally { c.cleanup() }
@@ -853,6 +757,50 @@ test('Ctrl+C at a question: nothing is created and nothing is left behind', asyn
   } finally { fs.closeSync(hold); c.cleanup() }
 })
 
+test('the installer in the container: Ctrl+C is an interruption, a failure points at its lines, both clean up', () => {
+  for (const [code, status, why] of [['130', 130, /Interrupted — undoing/], ['1', 1, /failed inside the container; the lines above say at what/]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics'], '', { FAKE_INSTALL_FAIL: code })
+      const out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, status, out)
+      assert.match(out, why)
+      assert.match(out, /stopped at step 6-10\/10 · Installing HyperProx/)
+      assert.match(c.calls(), /^pct destroy 900 --purge$/m)
+    } finally { c.cleanup() }
+  }
+})
+
+test('--dns holds on DHCP: the container\'s DHCP client is told to leave it; without --dns nothing is touched', () => {
+  for (const [args, held] of [[['--dns', '192.0.2.53,1.1.1.1'], true], [[], false], [['--dns', '1.1.1.1', '--ip', '192.0.2.70/24', '--gateway', '192.0.2.1', '--bridge', 'vmbr1'], false]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+    try {   // vmbr1 has containers on it and no network card
+      for (const p of ['vmbr0/brif/eno1', 'vmbr1/brif/veth7i0']) fs.mkdirSync(path.join(c.root, 'sys/class/net', p), { recursive: true })
+      const r = c.run(['-y', '--no-pve-metrics', ...args], '')
+      assert.equal(r.status, 0, plain(r.stdout + r.stderr))
+      assert.equal(/pct exec 900 -- env HPX_DNS=192\.0\.2\.53,1\.1\.1\.1 bash -c [^]*dhclient-enter-hooks/.test(c.calls()), held)
+      assert.equal(/ssh -N -L 8443:\S+:443 root@\S[^]*https:\/\/localhost:8443\/setup/.test(plain(r.stdout + r.stderr)), args.includes('vmbr1')); if (!held) assert.doesNotMatch(c.calls(), /dhclient-enter-hooks/)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a VLAN on the bridge: given with --vlan, or the one the node itself is on; a missing bridge says what to pass', () => {
+  for (const [args, routes, tag] of [[['--vlan', '30'], [], ',tag=30'], [[], ['default via 192.0.2.1 dev vmbr0.10 proto kernel'], ',tag=10'], [[], ['default via 192.0.2.1 dev vmbr0 proto kernel'], '']]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], routes })
+    try {
+      const r = c.run(['-y', '--no-pve-metrics', ...args], '')
+      assert.equal(r.status, 0, plain(r.stdout + r.stderr))
+      assert.ok(createLine(c).includes(`--net0 name=eth0,bridge=vmbr0,ip=dhcp${tag} `), createLine(c))
+    } finally { c.cleanup() }
+  }
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  try {
+    for (const bad of ['0', '4095', 'x']) assert.match(plain(c.run(['-y', '--vlan', bad], '').stderr), /VLAN number from 1 to 4094/)
+    fs.mkdirSync(path.join(c.root, 'sys/class/net/vmbr7/bridge'), { recursive: true })
+    assert.match(plain(c.run(['-y'], '', { FAKE_NO_LINK: 'vmbr0' }).stderr), /no network bridge 'vmbr0' on this node\. It has: vmbr7\. Pass the one your guests use/)
+  } finally { c.cleanup() }
+})
+
 test('Ctrl+C while the container is being made: the container and the downloaded template are removed', () => {
   const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_ARM] })
   try {
@@ -861,6 +809,7 @@ test('Ctrl+C while the container is being made: the container and the downloaded
     assert.equal(r.status, 130, out + r.stderr)
     assert.match(out, /Interrupted — undoing what this run created/)
     assert.match(c.calls(), /^pct destroy 900 --purge$/m)
+    assert.doesNotMatch(plain(r.stdout + r.stderr), /Could not remove/, 'what was removed is not called left behind')
     assert.match(c.calls(), new RegExp(`^pveam remove local:vztmpl/${T13_AMD}$`, 'm'))
     assert.deepEqual(c.templates(), [T13_ARM], 'the template that was already there is untouched')
     assert.doesNotMatch(c.calls(), /token add/, 'stopped before the tokens')
@@ -875,15 +824,16 @@ test('a failed install undoes what it made, and never touches what was there bef
     assert.equal(r.status, 1, out)
     assert.match(out, /Stopped — undoing what this run created/)
     assert.match(c.calls(), /^pct destroy 900 --purge$/m)
-    assert.match(c.calls(), /^pveum user token remove root@pam hyperprox-exporter$/m)
+    assert.match(c.calls(), /^pveum user token remove root@pam hyperprox-2-exporter$/m)
     // Its ACL line goes first: Proxmox keeps a removed token's lines ("ignore invalid acl token").
     const calls = c.calls()
-    const aclDel = calls.search(/^pveum acl delete \/ --tokens root@pam!hyperprox-exporter --roles PVEAuditor$/m)
-    assert.ok(aclDel >= 0 && aclDel < calls.search(/^pveum user token remove root@pam hyperprox-exporter$/m), calls)
+    const aclDel = calls.search(/^pveum acl delete \/ --tokens root@pam!hyperprox-2-exporter --roles PVEAuditor$/m)
+    assert.ok(aclDel >= 0 && aclDel < calls.search(/^pveum user token remove root@pam hyperprox-2-exporter$/m), calls)
     assert.doesNotMatch(calls, /^pveum acl delete \S+ --tokens root@pam!hyperprox /m, 'the kept token\'s lines are not touched')
     assert.doesNotMatch(c.calls(), /^pveum user token remove root@pam hyperprox$/m, 'the token that was there before stays')
     assert.doesNotMatch(c.calls(), /^pveum acl modify \/ --token root@pam!hyperprox --role/m, 'and its permissions are not changed')
     assert.deepEqual(c.tokens(), ['hyperprox'])
+    assert.doesNotMatch(out, /Could not/, 'what was undone is not called left behind')
     assert.ok(c.steps().includes('node-b Undo'), `built-in graphics undone: ${c.steps()}`)
     assert.match(out, /Left in place on node-b: Health monitoring/)
     assert.doesNotMatch(c.calls(), /^pveam remove/m, 'the template was already there')
@@ -894,6 +844,7 @@ test('a failed install undoes what it made, and never touches what was there bef
 const OWNER = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwnerOwnerOwnerOwnerOwnerOwnerOwnerOwner owner@laptop'
 const withKeys = text => {
   const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+  fs.mkdirSync(path.join(c.root, 'pve/nodes/node-a'), { recursive: true })
   const f = path.join(c.root, '.ssh/authorized_keys')
   if (text !== null) fs.writeFileSync(f, text)
   return { c, f, keys: () => fs.readFileSync(f, 'utf8') }
@@ -909,6 +860,7 @@ test('the node-login key gets a line of its own when the last key in the file ha
       assert.ok(keys().startsWith(kept), JSON.stringify(keys()))
       assert.match(keys().slice(kept.length), /^ssh-ed25519 \S+ hyperprox-ct900\n$/, JSON.stringify(before))
       assert.deepEqual(fs.readdirSync(path.join(c.root, '.ssh')), ['authorized_keys'], 'no copy is left beside it')
+      assert.equal(JSON.parse(c.pushed('bootstrap.json')).nodeLoginKey, keys().trimEnd().split('\n').pop(), 'and the install keeps which key is its own')
     } finally { c.cleanup() }
   }
 })
@@ -942,19 +894,102 @@ test('a key file that cannot be written: said so, the install goes on, and the f
   } finally { c.cleanup() }
 })
 
-test('Proxmox too old for Debian 13.1 and later: said before anything is made, with the command', () => {
-  for (const [v, ok] of [['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
-    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD] })
+test('Proxmox too old for Debian 13.1 and later, or for Docker in a container: said before anything is made, with the command', () => {
+  for (const [v, ok, l, pve] of [['4.4-7', false, '5.0.2-2', '7.4-17'], ['5.0.4', false, '5.0.2-4', '8.0.3'], ['6.1.30', false, '6.0.4-2'], ['6.1.30', true, '6.0.5-2'], ['6.1.30', false, '6.0.5-1'], ['6.1.30', true, '6.0.5-10'], ['5.2.6', false, '6.0.0-1'], ['5.3.6', true, '6.0.0-2'], ['5.3.0', false], ['5.2.6', false], ['5.3.1', true], ['5.3.6', true], ['6.0.9', false], ['6.0.10', true], ['6.1.30', true], ['', true]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], available: [T13_AMD] })
     try {
-      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v })
+      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: v, FAKE_LXC: l ?? '7.0.0-2', FAKE_PVE: pve ?? '' })
       const out = plain(r.stdout + r.stderr)
-      assert.equal(r.status, ok ? 0 : 1, `${v}: ${out}`)
+      assert.equal(r.status, ok ? 0 : 1, `${v} ${l}: ${out}`)
       if (ok) continue
-      assert.match(out, /apt-get update && apt-get install pve-container/)
-      assert.match(out, new RegExp(v.replaceAll('.', '\\.')))
+      if (pve?.startsWith('7')) { assert.match(out, /Proxmox 7\.4-17\. HyperProx needs Proxmox 8 or newer/); assert.doesNotMatch(out, /apt-get/); assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m); continue }
+      assert.match(out, /Repositories[^]*Disable each line from enterprise[^]*No-Subscription[^]*apt-get update && apt-get install lxc-pve pve-container/)
+      assert.ok(out.includes(l ?? v), out)
       assert.doesNotMatch(c.calls(), /^(pct create|pveam download|pveum user token add)/m)
     } finally { c.cleanup() }
   }
+})
+
+test('Proxmox too old for Debian 13: a Debian 12 template is used where there is one, and it says why', () => {
+  for (const have of [[T13_AMD, T12_AMD], [T13_AMD]]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' }, { have })
+    try {
+      const r = c.run(['-y', '--no-node-login'], '', { FAKE_PVE_CONTAINER: '5.3.0' }), out = plain(r.stdout + r.stderr)
+      assert.equal(r.status, 0, out)
+      assert.match(createLine(c), /vztmpl\/debian-12-standard_/)
+      assert.match(out.replace(/\s+/g, ' '), /Debian 12 for the container: this Proxmox \(pve-container 5\.3\.0\) cannot make a Debian 13 one/)
+    } finally { c.cleanup() }
+  }
+})
+
+test('a key that works on no node is taken out again', () => {
+  const { c, f, keys } = withKeys(`${OWNER}\n`)
+  try {
+    const ssh = path.join(c.root, 'bin/ssh'); fs.writeFileSync(ssh, fs.readFileSync(ssh, 'utf8').replace('\n', '\n[ "$1" = -i ] && exit 255\n'), { mode: 0o755 })
+    const r = c.run(['-y', '--node-login']), out = plain(r.stdout + r.stderr)
+    assert.equal(r.status, 0, out)
+    assert.match(out, /did not work on any node, so it was taken out again/)
+    assert.equal(keys(), `${OWNER}\n`, f); assert.doesNotMatch(out, /to revoke it/)
+    assert.equal(JSON.parse(c.pushed('bootstrap.json')).nodeLoginKey, '')
+  } finally { c.cleanup() }
+})
+
+// ── Refused or said at the start, before anything is made ──
+const looks = (opts, args, extra, prep) => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], ...opts })
+  try {
+    prep?.(c)
+    const r = c.run(['--no-node-login', ...args], '', extra)
+    return { status: r.status, out: plain(r.stdout + r.stderr).replace(/\s+/g, ' '), made: /^(pct create|pveam download|pveum user token add)/m.test(c.calls()) }
+  } finally { c.cleanup() }
+}
+const bin = (c, name, body) => fs.writeFileSync(path.join(c.root, 'bin', name), `#!/bin/bash\n${body}\n`, { mode: 0o755 })
+
+test('no quorum: refused at the start', () => {
+  const r = looks({}, ['-y'], {}, c => bin(c, 'pvesh', `echo '[{"type":"cluster","name":"x","quorate":0},{"type":"node","name":"node-a","ip":"127.0.0.2"}]'`))
+  assert.equal(r.status, 1); assert.match(r.out, /no quorum.*Nothing was changed/); assert.equal(r.made, false)
+})
+test('not root: the command with sudo in it', () => {
+  const r = looks({}, ['-y'], {}, c => bin(c, 'id', 'echo 1000'))
+  assert.equal(r.status, 1); assert.match(r.out, /\| sudo bash/)
+})
+
+test('IPv6 only: refused with a way on, and a given IPv4 address is that way', () => {
+  const v6 = c => bin(c, 'ip', `[ "$1" = -6 ] && echo 'default via fe80::1 dev vmbr0'; exit 0`)
+  const r = looks({}, ['-y'], {}, v6)
+  assert.equal(r.status, 1); assert.match(r.out, /IPv6 only.*--ip ADDRESS\/PREFIX --gateway/); assert.equal(r.made, false)
+  assert.equal(looks({}, ['-y', '--ip', '192.0.2.9/24', '--gateway', '192.0.2.1'], {}, v6).status, 0)
+})
+
+test('a proxy: refused only when there is no direct way out, without showing its password; --direct goes on', () => {
+  const env = { https_proxy: 'http://me:secret@proxy.example:3128' }
+  const noWay = c => { const f = path.join(c.root, 'bin/curl'); const real = fs.readFileSync(f, 'utf8'); fs.writeFileSync(f, real.replace('\n', '\ncase "$*" in *noproxy*) exit 7;; esac\n'), { mode: 0o755 }) }
+  const r = looks({}, ['-y'], env, noWay)
+  assert.equal(r.status, 1); assert.match(r.out, /only through a proxy \(proxy\.example:3128\).*--direct/); assert.doesNotMatch(r.out, /secret/); assert.equal(r.made, false)
+  assert.equal(looks({}, ['-y', '--direct'], env, noWay).status, 0)
+})
+test('--password: says where it can be seen', () => {
+  assert.match(looks({}, ['-y', '--password', 'x1y2z3a4'], {}).out, /--password is in this shell's history/)
+  assert.doesNotMatch(looks({}, ['-y'], {}).out, /shell's history/)
+})
+test('a HyperProx is here already: said that this makes a second one, how to update instead, and asked at a terminal', () => {
+  const opts = { guests: { 'node-a/lxc/300': '#HyperProx, installed by bootstrap.sh on 2026-01-02\nhostname: hyperprox\n' } }
+  const r = looks(opts, ['-y'], {})
+  assert.match(r.out, /already: container 300 on node-a\. This makes a SECOND one.*pct exec 300 -- bash \/opt\/hyperprox\/install\.sh/)
+  assert.doesNotMatch(looks({}, ['-y'], {}).out, /SECOND/)
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { have: [T13_AMD], ...opts })
+  try {
+    const t = c.run([], '', { HPX_TTY: c.tty('\n\n\n\n\n\n') }), out = plain(t.stdout + t.stderr)
+    assert.equal(t.status, 1, out); assert.match(out, /Make a second HyperProx\?/); assert.doesNotMatch(c.calls(), /^pct create/m)
+  } finally { c.cleanup() }
+})
+test('a node with a public address: warned that the figures would be public', () => {
+  const at = ip => c => { const f = path.join(c.root, 'bin/pvesh'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replaceAll('127.0.0.2', ip), { mode: 0o755 }) }
+  assert.match(looks({}, ['-y'], {}, at('203.0.113.7')).out, /node-a has a public address: anyone on the internet could read/)
+  for (const ip of ['10.1.2.3', '172.20.0.1', '192.168.9.9', '100.99.1.1']) assert.doesNotMatch(looks({}, ['-y'], {}, at(ip)).out, /public address/)
+  const c = cluster({ 'node-a': 'fresh-intel-node' }, { have: [T13_AMD] }); at('203.0.113.7')(c)
+  const out = plain(c.run(['--dry-run'], '', { HPX_TTY: c.tty('\n'.repeat(30)) }).stdout); c.cleanup()
+  assert.match(out, /monitor your GPUs[^[]*\[y\/N\]/); assert.match(out, /watch the health[^[]*\[y\/N\]/); assert.equal(out.match(/has a public address/g).length, 1)
 })
 
 test('--keep-on-failure keeps the container for a look', () => {
@@ -1238,5 +1273,32 @@ test('DNS: an existing HyperProx\'s Naming & addresses DNS is preferred; its tok
       assert.equal(r.status, 0, r.stdout + r.stderr)
       assert.ok(plain(r.stdout).includes(TAILSCALE_NOTE))
     } finally { d.cleanup() }
+  }
+})
+
+test('an install a power cut left behind is named, with how to remove it, and a new one is made beside it', () => {
+  const c = cluster({ 'node-a': 'server-no-gpu' }, { guests: { 'node-a/lxc/300': '#hyperprox-install-0123456789abcdef\nhostname: hyperprox\n', 'node-a/lxc/301': '#HyperProx, installed by bootstrap.sh on 2026-01-01\nhostname: x\n' } })
+  try {
+    const out = plain(c.run(['-y']).stdout).replace(/\s+/g, ' ')
+    assert.match(out, /Container 300 is an install of HyperProx that did not finish/)
+    assert.match(out, /uninstall\.sh \| bash -s -- --vmid 300/)
+    assert.doesNotMatch(out, /Container 301 is an install/)
+    assert.match(createLine(c), /--hostname hyperprox-2 /)
+    assert.doesNotMatch(c.calls(), /pct (stop|destroy) 300/)
+  } finally { c.cleanup() }
+})
+
+// Whatever the environment lacks, the installer must not trip over it: a login shell, cron and `env -i` all differ.
+test('a full -y run with TERM, LANG, HOME or all of them missing, with and without a terminal', () => {
+  for (const drop of [['TERM'], ['LANG'], ['HOME'], ['TERM', 'LANG', 'HOME', 'TMPDIR']]) for (const tty of [true, false]) {
+    const c = cluster({ 'node-a': 'server-no-gpu' })
+    try {
+      const env = c.env({ TERM: 'xterm-256color', LANG: 'C.UTF-8' })
+      for (const d of drop) delete env[d]
+      const cmd = `stty cols 100 2>/dev/null; cat ${BOOTSTRAP} | /bin/bash -s -- -y`
+      const r = tty ? spawnSync('/usr/bin/script', ['-qec', cmd, '/dev/null'], { input: '', encoding: 'utf8', timeout: 60_000, env })
+        : spawnSync('/bin/bash', ['-c', cmd], { input: '', encoding: 'utf8', timeout: 60_000, env })
+      assert.equal(r.status, 0, `${drop} terminal=${tty}: ${(r.stdout + r.stderr).slice(-1200)}`)
+    } finally { c.cleanup() }
   }
 })

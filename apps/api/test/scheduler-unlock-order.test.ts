@@ -17,6 +17,7 @@ import { FakeBroker } from './fakes/fake-broker'
 import { buildTestApp, resetLock, signIn } from './fakes/app'
 import { migrateOnUnlock } from '../src/lib/scheduler-credential/setup'
 import { whenProxmoxEnvReady } from '../src/lib/credentials'
+import { clearHeldSecrets, holdSetupSecrets } from '../src/lib/setup-handoff'
 import { lock } from '../src/lib/vault/state'
 
 const broker = new FakeBroker()
@@ -49,4 +50,17 @@ test('sign-in with Proxmox in the vault: setup starts only after the client is u
   assert.equal(logs.length, 1, logs.join('\n'))
   assert.doesNotMatch(logs[0], /not configured|is locked/)          // it reached the Proxmox client (and failed to connect: nothing listens there)
   assert.match(logs[0], /could not set up the scheduler credential/)
+})
+
+test('the first sign-in after setup: it waits until the node login has left the setup wizard\'s hands', async () => {
+  await lock('manual'); logs.length = 0
+  // A login the vault refuses to store stays held, which stands for "not stored yet".
+  broker.failUpsert = true
+  holdSetupSecrets({ nodeLogin: { username: 'root', password: 'example', nodes: ['n1'] } })
+  await signIn(await appP, 'owner@example.com', 'owner master password')
+  await new Promise(r => setTimeout(r, 1500))
+  assert.deepEqual(logs, [])
+  clearHeldSecrets(); broker.failUpsert = false
+  await waitFor(() => logs.length > 0)
+  assert.equal(logs.length, 1)
 })

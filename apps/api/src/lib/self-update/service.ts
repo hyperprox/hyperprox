@@ -177,6 +177,25 @@ export class SelfUpdateService {
     try { return JSON.parse(fs.readFileSync(this.p.check, 'utf8')) } catch { return null }
   }
 
+  /** Where updates come from; kept with a check, so an offer from another address is told apart. */
+  private source(): string { return `${this.d.config.repoUrl} ${this.d.config.branch || 'main'}` }
+
+  /**
+   * The last check as it stands now. It was made before the update it led to, so an offer that already runs, or that is
+   * older than what runs, is left out. Decided on every read and never written: after a roll back the offer is there again.
+   */
+  async currentCheck(): Promise<CheckResult | null> {
+    const c = this.lastCheck() as (CheckResult & { from?: string }) | null
+    const av = c?.available
+    if (!c || !av) return c
+    if (c.from && c.from !== this.source()) return { ...c, available: null, note: 'The address updates come from was changed after this check. The new one is checked within a few minutes.' }
+    const runs = this.d.runningSha || (await this.installed()).sha
+    if (!/^[0-9a-f]{7,40}$/.test(runs) || !/^[0-9a-f]{40}$/.test(av.sha)) return c
+    // Asked of the install's own repository, so it needs no upstream; a commit it does not know is not an older one.
+    const has = av.sha.startsWith(runs) || (await this.d.sh.run('git', ['merge-base', '--is-ancestor', av.sha, runs], { cwd: this.d.dir })).code === 0
+    return has ? { ...c, available: null, note: `${av.label} is installed; it was the newest at the last check.` } : c
+  }
+
   /** Ask upstream (one check at a time). Never throws: the result carries the error. */
   check(): Promise<CheckResult> {
     if (!this.checking) this.checking = this.doCheck().finally(() => { this.checking = null })
@@ -200,11 +219,12 @@ export class SelfUpdateService {
           errors.push(e instanceof RateLimitedError ? `${up.where}: rate limit reached until ${e.until.toISOString()}` : `${up.where}: ${e?.message ?? e}`)
         }
       }
-      if (!result) result = { checkedAt: this.now().toISOString(), source: null, available: null, note: '', error: `Could not check for updates. ${errors.join('; ')}` }
+      if (!result) result = { checkedAt: this.now().toISOString(), source: null, available: null, note: '', error: `Could not check for updates. ${errors.join('; ') || `${this.d.config.repoUrl} is not an https address, and HyperProx fetches updates over https only (HYPERPROX_UPDATE_REPO in .env).`}` }
     }
     const prev = this.lastCheck() as (CheckResult & { notifiedSha?: string }) | null
     let notifiedSha = prev?.notifiedSha
-    if (result.available && s.notify && result.available.sha !== notifiedSha) {
+    const run = readState(this.p.state)   // no word about a version that is being installed right now
+    if (result.available && s.notify && result.available.sha !== notifiedSha && !(run?.status === 'running' && run.target.sha === result.available.sha)) {
       try {
         await this.d.publish({
           type: 'updates.self.available', severity: result.available.flags.breaking.length ? 'warning' : 'info',
@@ -217,7 +237,7 @@ export class SelfUpdateService {
         notifiedSha = result.available.sha
       } catch (e: any) { this.d.log?.(`[self-update] could not send the notification: ${e?.message ?? e}`) }
     }
-    writeJsonAtomic(this.p.check, { ...result, channel: s.channel, notifiedSha })
+    writeJsonAtomic(this.p.check, { ...result, channel: s.channel, from: this.source(), notifiedSha })
     return result
   }
 
@@ -296,7 +316,7 @@ export class SelfUpdateService {
   }
 
   async preview() {
-    const check = this.lastCheck()
+    const check = await this.currentCheck()
     const available = check?.available ?? null
     const settings = await this.effectiveSettings()
     const { refusals, inst, untracked } = await this.refusals(available, settings)
@@ -338,7 +358,7 @@ export class SelfUpdateService {
 
   /** Start an update to `sha`, which must be the update the last check offered. */
   async install(by: string, sha: string, how: 'manual' | 'auto' = 'manual'): Promise<UpdateState> {
-    const check = this.lastCheck()
+    const check = await this.currentCheck()
     const available = check?.available ?? null
     const settings = await this.effectiveSettings()
     const { refusals, inst } = await this.refusals(available, settings)
@@ -559,9 +579,12 @@ export class SelfUpdateService {
   /** Every minute: a check when one is due, then an automatic install when everything allows it. */
   async tick(): Promise<void> {
     await this.reportFinished().catch(() => false)
+    // While an update runs the checkout is already the new version, so a check would call it installed; if it is then
+    // rolled back, nothing would be on offer until the next one.
+    if ((await this.job())?.status === 'running') return
     const s = await this.effectiveSettings()
-    const last = this.lastCheck() as (CheckResult & { channel?: string }) | null
-    const due = !last || last.channel !== s.channel || Date.parse(last.checkedAt) + s.checkEveryHours * 3_600_000 <= this.now().getTime()
+    const last = await this.currentCheck() as (CheckResult & { channel?: string; from?: string }) | null
+    const due = !last || last.channel !== s.channel || (!!last.from && last.from !== this.source()) || Date.parse(last.checkedAt) + s.checkEveryHours * 3_600_000 <= this.now().getTime()
     const result = due ? await this.check() : last!
     if (!s.autoInstall || s.channel === 'alpha' || !result.available || result.available.channel !== s.channel) return
     if (!inWindow(s.window, this.now()) || this.autoAttemptRefused(result.available.sha)) return

@@ -10,10 +10,15 @@
 #                      API tokens for automation; writes the database directly, works while locked.
 #                      create prints the token once on stdout (messages go to stderr)
 #   hyperprox setup-link
-#                      print the first-time setup link again (only until the owner account exists)
+#                      print the first-time setup link again (only until the owner account exists): the setup wizard,
+#                      or, once the wizard is finished, the page that creates the owner account
 #   hyperprox pve-exporter [status | setup | --fresh]
 #                      give the PVE exporter its own read-only Proxmox token (PVEAuditor) and restart it;
 #                      needs HyperProx unlocked, since it is made with the admin token held in memory
+#   hyperprox uninstall [--dry-run] [-y]
+#                      remove HyperProx. In a container made by bootstrap.sh it prints the command to run on your
+#                      Proxmox node, which removes the container and what was added to the nodes; on a machine of
+#                      your own it removes HyperProx here. --dry-run only lists
 # Talks only to localhost; run it as root on the HyperProx machine.
 set -u
 
@@ -169,7 +174,7 @@ cmd_token() {
 # The PVE exporter's read-only token. The API makes it (only it holds the admin token, and only while
 # unlocked); apps/api/dist/cli/pve-exporter.js calls it with a one-off API token it revokes afterwards.
 cmd_setup_link() {
-  local secret base
+  local secret base page=setup
   secret="$(envval SETUP_SECRET)"
   if [[ -z "$secret" ]]; then
     echo "There is no setup key: the owner account already exists. Sign in at /login." >&2
@@ -177,7 +182,9 @@ cmd_setup_link() {
   fi
   base="$(envval HYPERPROX_PUBLIC_URL)"
   [[ -n "$base" ]] || base="https://$(hostname -I 2>/dev/null | awk '{print $1}')"
-  echo "${base%/}/login#k=${secret}"
+  # The wizard connects Proxmox, so it comes first; once it has finished only the owner account is left to make.
+  [[ "$(envval SETUP_COMPLETE)" == true ]] && page=login
+  echo "${base%/}/${page}#k=${secret}"
 }
 
 cmd_pve_exporter() {
@@ -195,14 +202,63 @@ cmd_pve_exporter() {
   DATABASE_URL="$db" HYPERPROX_API_URL="$API_URL" node "$js" "$@"
 }
 
-USAGE="usage: hyperprox {status|lock|token|pve-exporter}"
+cmd_uninstall() {
+  local dry=0 yes=0 a u d id addr added url="https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh"
+  for a in "$@"; do case "$a" in --dry-run) dry=1 ;; -y|--yes) yes=1 ;; *) echo "usage: hyperprox uninstall [--dry-run] [-y]" >&2; return 2 ;; esac; done
+  if grep -qs '"source":"bootstrap"' "${HYPERPROX_DIR}/data/setup/bootstrap.json"; then
+    echo "HyperProx has this container to itself, and it added things to your Proxmox nodes, so it is removed from there."
+    echo "In Proxmox open the node this container is on, then Shell. First look at what would go (this changes nothing):"
+    echo; echo "  curl -fsSL ${url} | bash -s -- --dry-run"
+    echo; echo "and then the same without --dry-run. Nothing was changed here."
+    return 0
+  fi
+  if [[ "$(id -u)" -ne 0 ]]; then echo "uninstall: run it as root" >&2; return 1; fi
+  # Only a real HyperProx folder is ever deleted, whatever HYPERPROX_DIR says.
+  d="$(readlink -f "$HYPERPROX_DIR")"
+  if [[ ! -f "$d/docker-compose.yml" || ! -f "$d/bin/hyperprox" || ! -d "$d/apps/api" || "$d" == / || "$d" == "${HOME:-/root}" ]]; then
+    echo "uninstall: ${HYPERPROX_DIR} is not a HyperProx folder; nothing was changed" >&2; return 1
+  fi
+  local sysd="${SYSTEMD_DIR:-/etc/systemd/system}" link="${HYPERPROX_LINK:-/usr/local/bin/hyperprox}" seal="${HYPERPROX_SEAL_DIR:-/var/lib/hyperprox-scheduler}"
+  local units=(); for u in "$sysd"/hyperprox-*.service; do [[ -e "$u" ]] && units+=("$(basename "$u")"); done
+  id="$(envval HYPERPROX_INSTALL_ID)"; addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  added="$(tr ' ' ':' 2>/dev/null < "$d/data/setup/node-work.txt" | grep -E '^[A-Za-z0-9.-]+:[a-z-]+$' | paste -sd, -)" || added=""
+  [[ "$dry" == 1 ]] && echo "Would be removed from this machine:" || echo "Will be removed from this machine:"
+  echo "  - HyperProx's services: ${units[*]:-none}"
+  echo "  - its Docker containers and their data: settings, history and the password vault"
+  echo "  - ${d}, ${link}$([[ -e "$seal" ]] && echo ", ${seal}")"
+  echo "Left as it is:"
+  echo "  - Docker, Node.js and other packages the installer added: other programs may use them by now"
+  echo "  - backups in /root/hyperprox-backups, if there are any"
+  echo "  - what HyperProx has on your Proxmox nodes. On a node's Shell, this lists it (without --dry-run it removes it):"
+  echo "      curl -fsSL ${url} | bash -s -- --dry-run --address ${addr:-ADDRESS}${id:+ --install-id $id}${added:+ --added $added}"
+  [[ "$dry" == 1 ]] || echo "    Copy that line now: this machine's record of it goes too."
+  if [[ "$dry" == 1 ]]; then echo; echo "Dry run: nothing was changed."; return 0; fi
+  if [[ "$yes" != 1 ]]; then
+    if [[ ! -t 0 ]]; then echo "uninstall: nobody to ask; run it in a terminal, or add -y. Nothing was changed." >&2; return 1; fi
+    echo; echo "This cannot be undone. The vault goes too: export what you still need first."
+    read -r -p "Type uninstall to go ahead, or anything else to stop: " a
+    [[ "$a" == uninstall ]] || { echo "Stopped. Nothing was changed."; return 1; }
+  fi
+  for u in "${units[@]}"; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
+  if command -v docker >/dev/null 2>&1 && ! (cd "$d" && docker compose --profile '*' down -v --remove-orphans >/dev/null 2>&1); then
+    echo "uninstall: Docker did not remove the containers (is it running?). The services are off; ${d} was kept so this can be run again." >&2; return 1
+  fi
+  for u in "${units[@]}"; do rm -rf -- "${sysd:?}/$u" "${sysd:?}/$u.d"; done
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  [[ -L "$link" ]] && rm -f -- "$link"
+  rm -rf -- "$seal" "$d"
+  echo "HyperProx is removed from this machine."
+}
+
+USAGE="usage: hyperprox {status|lock|token|setup-link|pve-exporter|uninstall}"
 case "${1:-}" in
   status) cmd_status ;;
   lock)   cmd_lock ;;
   token)  shift; cmd_token "$@" ;;
   setup-link) cmd_setup_link ;;
   pve-exporter) shift; cmd_pve_exporter "$@" ;;
+  uninstall) shift; cmd_uninstall "$@"; exit $? ;;   # exit here: the script itself may be gone now
   -h|--help|help) echo "$USAGE" ;;
   "")     echo "$USAGE" >&2; exit 2 ;;
-  *)      echo "hyperprox: unknown command '$1' (try: status, lock, token, pve-exporter)" >&2; exit 2 ;;
+  *)      echo "hyperprox: unknown command '$1' (try: status, lock, token, setup-link, pve-exporter, uninstall)" >&2; exit 2 ;;
 esac

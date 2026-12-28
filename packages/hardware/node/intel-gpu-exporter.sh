@@ -13,7 +13,7 @@ if hp_has docker; then
   if docker ps -a --format '{{.Names}}' | grep -qx intel-gpu-exporter; then
     docker start intel-gpu-exporter >/dev/null 2>&1 || hp_result failed "a container named intel-gpu-exporter exists but will not start"
   else
-    docker run -d --name intel-gpu-exporter --restart unless-stopped \
+    docker run -d --name intel-gpu-exporter --label dev.hyperprox.added=1 --restart unless-stopped \
       --privileged --pid host -v /dev/dri:/dev/dri -p 8081:8080 "$IMAGE" >/dev/null 2>&1 \
       || hp_result failed "docker could not start $IMAGE"
   fi
@@ -22,7 +22,9 @@ if hp_has docker; then
 fi
 
 hp_has python3 || hp_result skipped "needs python3 or Docker on this node, and it has neither"
+tools=1; hp_installed intel-gpu-tools || tools=0
 if ! why="$(hp_safe_apt_install intel-gpu-tools)"; then hp_result failed "$why"; fi
+[ "$tools" = 1 ] || { mkdir -p "$R/etc/hyperprox" && : > "$R/etc/hyperprox/intel-gpu-tools-added"; } || true   # so the uninstall may take it away
 hp_write_file /usr/local/lib/hyperprox/intel-gpu-exporter.py 0755 "$(cat <<'PY'
 #!/usr/bin/env python3
 # HyperProx Intel GPU exporter: runs intel_gpu_top -J and serves its latest sample as Prometheus metrics,

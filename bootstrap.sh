@@ -31,11 +31,14 @@
 # its input.
 
 set -euo pipefail
+# Started from a bare environment (env -i, some job runners) these are unset, or set in this shell only: what it starts needs them.
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" HOME="${HOME:-/root}"
 
-CTID=""            ; HOSTNAME="hyperprox"
-CORES=4            ; MEMORY=8192        ; DISK=100
-BRIDGE="vmbr0"     ; NET="dhcp"         ; GATEWAY=""
+CTID=""            ; HOSTNAME="hyperprox"; HOSTNAME_GIVEN=0
+CORES=""           ; MEMORY=""          ; DISK=""          # empty: 4 cores, 8192 MB and 100 GB, or what fits (size_container)
+BRIDGE="vmbr0"     ; VLAN=""; VLAN_GIVEN=0 ; NET="dhcp"         ; GATEWAY=""
 STORAGE=""         ; TEMPLATE_STORAGE=""
+PASSWORD_GIVEN=0; DIRECT_OK=0
 PASSWORD=""        ; ASSUME_YES=0       ; DRY_RUN=0       ; KEEP_ON_FAILURE=0
 REF=""             # a tag, branch or commit to install instead of main (--ref)
 DNS=""             ; DNS_FROM=""        ; DNS_NOTE=""      # the container's nameservers (--dns, or chosen below)
@@ -420,7 +423,7 @@ ui_failure_card() {
 # ── hpx-ui end ────────────────────────────────────────────────────────────────
 
 say()  { ui_sub "$*"; }
-ok()   { ui_ok "$*"; }
+ok()   { ui_ok "$*"; return 0; }   # 0 said out loud: in a trap handler a bare return gives the status from before it
 warn() { ui_warn "$*"; }
 note() { ui_note "$*"; }
 # The message is kept for the failure card (on_exit). Coloured only when stderr is the terminal too.
@@ -437,12 +440,13 @@ Usage: bootstrap.sh [options]
 
   --vmid N            Container ID           (default: asked at a terminal, offering one that fits your
                                              numbering or the next free; with -y or no terminal, that one)
-  --hostname NAME     Container hostname     (default: hyperprox)
-  --cores N           CPU cores              (default: 4)
-  --memory MB         Memory in MB           (default: 8192)
-  --disk GB           Disk in GB             (default: 100)
+  --hostname NAME     Container hostname     (default: hyperprox, or hyperprox-2 and so on when a guest has that name)
+  --cores N           CPU cores              (default: 4, or all of them on a smaller node)
+  --memory MB         Memory in MB           (default: 8192, or less when the node has less free; at least 4096)
+  --disk GB           Disk in GB             (default: 100, or less when no storage has that much; at least 20)
   --storage NAME      Storage for the rootfs (default: block storage with room, most free first)
   --bridge NAME       Network bridge         (default: vmbr0)
+  --vlan N            VLAN tag on that bridge (default: the node's own, when it is on a VLAN of the bridge; else none)
   --ip CIDR           Static address, e.g. 10.0.0.50/24 (default: asked at a terminal, offering one that
                       fits your numbering, or dhcp; with -y or no terminal, that one)
   --gateway IP        Gateway, required with --ip
@@ -457,6 +461,7 @@ Usage: bootstrap.sh [options]
   --node-login | --no-node-login  Answer yes or no: let HyperProx log in to your nodes over SSH with a key of its own
   --dry-run           Look and ask, then show what would be done; change nothing
   --keep-on-failure   If the install fails, keep what was created so you can look inside
+  --direct            The node uses a proxy, but the container may go out directly: do not check that
   --dns IP[,IP]       The container's DNS servers, IPv4 or IPv6, at most three (default: the node's own,
                       unless the container cannot reach it, e.g. Tailscale's 100.100.100.100; then 1.1.1.1)
   --vpn KIND          Remote access: tailscale, wireguard or none (default: asked at a terminal; else none).
@@ -466,8 +471,8 @@ Usage: bootstrap.sh [options]
                       the environment. A key typed on the command line is refused. It is never printed.
   --wg-subnet CIDR    WireGuard tunnel network (default: a free one, e.g. 10.99.0.1/24)
   --wg-endpoint HOST  Public address or DNS name phones connect to (default: the VPN container's LAN address)
-  --token-name NAME   The Proxmox API token to make for HyperProx (default: hyperprox; asked at a terminal when
-                      that name is taken, since a token's secret is shown only once)
+  --token-name NAME   The Proxmox API token to make for HyperProx (default: hyperprox, or hyperprox-2 and so on
+                      when that name is taken; at a terminal it asks)
   --template-storage NAME  Where the container template is kept or downloaded (default: a storage that already
                       holds a Debian 13 template, else a file share that is not CephFS, most free space first)
   --ref REF           Install this release tag, branch or commit instead of main (e.g. v0.3.0);
@@ -624,8 +629,9 @@ check_ctid() {
 check_net() {
   [ "$1" = dhcp ] && return 0
   [[ "${1%%/*}" =~ $IPV4_RE ]] && [[ "$1" =~ /([1-9]|[12][0-9]|3[0-2])$ ]] \
-    || { echo "$1 is not dhcp or an address with its prefix, e.g. 192.0.2.50/24."; return 1; }
+    || { echo "$1 is not an address the container can have. Type dhcp, or four numbers from 0 to 255 and the network size, e.g. 192.0.2.50/24."; return 1; }
   [ "$1" = "${CONV_IP:-}" ] && return 0      # checked already, when it was offered
+  local who; who="$(own_addr "${1%%/*}")" && { echo "${1%%/*} is the address of $who. Choose another."; return 1; }
   addr_in_configs "${1%%/*}" && { echo "Another guest's config already uses ${1%%/*}. Choose another."; return 1; }
   addr_answers "${1%%/*}" && { echo "Something already answers on ${1%%/*}. Choose another."; return 1; }
   return 0
@@ -734,7 +740,7 @@ ask_vpn() {
   [ -n "$VPN" ] || [ -z "$TS_KEY" ] || VPN=tailscale
   # Checked before it is offered: the menu says why WireGuard cannot be had here, and how to fix it.
   if wg_module_loaded; then wg_row="WireGuard   own small VPN container, forward UDP ${WG_PORT}"
-  else wg_row="WireGuard   not available here: no wireguard module (see below)"; fi
+  else wg_row="WireGuard   not available here: no wireguard module (see above)"; fi
   if [ -z "$VPN" ]; then
     if [ "$ASK_PLACEMENT" -eq 1 ]; then
       if ! wg_module_loaded; then
@@ -780,6 +786,50 @@ ask_vpn() {
   why="$(check_wg_subnet "$WG_SUBNET")" || die "$why"
   why="$(check_endpoint "${WG_ENDPOINT:-lan}")" || die "$why"
 }
+# ── hpx-net begin ── identical in install.sh and bootstrap.sh (scripts/test-install-checks.sh compares them): each arrives alone.
+# NET_CURL: curl for a download. No connection within 15 seconds, or 30 seconds in which nothing arrives, ends the try; a slow
+# download that still moves is never cut off.
+NET_CURL=(curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 30)
+# net_retry CMD...: a download, tried three times with a pause between, so one dropped connection does not end an
+# install that is minutes in. Every command it is used for can safely run again.
+net_retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" 4>&- && return 0
+    [[ "${n}" -lt 3 ]] || return 1
+    echo "That did not work (try ${n} of 3); trying again in $((n * 5)) seconds."
+    [[ -z "${NET_SCREEN:-}" ]] || net_say "That did not work. Trying again in $((n * 5)) seconds: try $((n + 1)) of 3." >&4
+    sleep "${HPX_RETRY_PAUSE:-$((n * 5))}"
+  done
+}
+# net_screen CMD...: CMD with the screen on descriptor 4, so net_retry can say there that it tries again while the command's own
+# output goes to the log. net_say clears the spinner's lines first; the spinner draws itself again below.
+net_screen() { local NET_SCREEN=1; "$@" 4>&1; }
+net_say() { [[ "${UI_FANCY}" -ne 1 ]] || printf '\r\e[J'; ui_warn "$1"; }
+# net_why: reads what a download said (curl, apt, git, npm, docker or pveam) and prints in a few words why it failed;
+# nothing when that was not the network.
+net_why() {
+  local all l
+  all="$(sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' | tail -n 60)"
+  l="$(grep -iE "(could not|unable to) resolve|failure (in name resolution|resolving)|ENOTFOUND|EAI_AGAIN|no such host|lookup [^ ]+ .*(timeout|misbehaving|refused)" <<< "${all}" | tail -n 1)" || true
+  if [[ -n "${l}" ]]; then
+    l="$(grep -oE '([A-Za-z0-9-]+\.)+[A-Za-z]{2,}' <<< "${l}" | tail -n 1)" || true
+    echo "could not resolve ${l:-a name on the internet}"
+    return 0
+  fi
+  l="$(grep -iE "failed to connect|connection (timed out|timeout|reset|refused)|network is unreachable|no route to host|operation too slow|resolving timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|i/o timeout|operation timed out|handshake timeout|early EOF|returned error: 5[0-9][0-9]" <<< "${all}" | tail -n 1)" || true
+  [[ -z "${l}" ]] || echo "the connection failed: $(sed 's/^[[:space:]]*//; s/^the connection failed: //' <<< "${l:0:200}")"
+}
+# net_step MSG CMD...: ui_run with net_retry. The status lands in UI_RC, the reason (if it was the network) in NET_WHY.
+NET_WHY=""
+net_step() {
+  local out="${UI_OUT:-$UI_LOG}" at
+  at="$(wc -c < "${out}" 2>/dev/null)" || at=0
+  ui_try net_screen ui_run "$1" net_retry "${@:2}"
+  NET_WHY=""
+  [[ "${UI_RC}" -eq 0 ]] || NET_WHY="$(tail -c "+$((at + 1))" "${out}" | net_why)"
+}
+# ── hpx-net end ──
 # ── Tailscale, in HyperProx's own container. It has /dev/net/tun (the lxc lines written after pct create).
 #    --accept-dns=false: the container keeps its own resolver, so the MagicDNS checks (choose_dns here,
 #    resolv_uses_magicdns in install.sh) see what they saw before. An auth key goes in through a root-only
@@ -787,10 +837,11 @@ ask_vpn() {
 ts_install() {   # Tailscale's own install script, downloaded first (a failed download is a failure, not an empty script)
   pct exec "$CTID" -- bash -c 'set -eo pipefail
     command -v tailscale >/dev/null 2>&1 && exit 0
-    curl -fsSL https://tailscale.com/install.sh -o /tmp/hpx-tailscale-install.sh
-    sh /tmp/hpx-tailscale-install.sh
-    rm -f /tmp/hpx-tailscale-install.sh
-    command -v tailscale >/dev/null 2>&1'
+    f="$(mktemp -t hpx-tailscale-install.XXXXXX)"
+    "$@" https://tailscale.com/install.sh -o "$f"
+    sh "$f"
+    rm -f "$f"
+    command -v tailscale >/dev/null 2>&1' _ "${NET_CURL[@]}"
 }
 ts_up_key() {
   printf '%s' "$TS_KEY" | pct exec "$CTID" -- bash -c 'umask 077; cat > /run/hpx-ts.key'
@@ -809,7 +860,7 @@ setup_tailscale() {
   local out url st t0
   TS_IP=""; TS_DNS=""; TS_URL=""
   # Nothing here may stop the install: every failure warns, says where to finish it, and returns.
-  ui_try ui_run "Installing Tailscale in container $CTID" ts_install
+  ui_try net_screen ui_run "Installing Tailscale in container $CTID" net_retry ts_install
   [ "$UI_RC" -eq 0 ] || { warn "Tailscale could not be installed; add it later on the VPN page."; return 0; }
   if [ -n "$TS_KEY" ]; then
     ui_try ui_run "Joining your tailnet with the auth key" ts_up_key
@@ -866,7 +917,7 @@ create_wg_ct() {
   pct create "$WG_CTID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
     --arch "$ARCH" --ostype debian --description "$RUN_MARK" --hostname "$WG_HOSTNAME" \
     --cores 1 --memory 256 --swap 256 --rootfs "${STORAGE}:2" \
-    --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" ${DNS:+--nameserver "${DNS//,/ }"} \
+    --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp${VLAN:+,tag=$VLAN}" ${DNS:+--nameserver "${DNS//,/ }"} \
     --unprivileged 1 --features nesting=1 --onboot 1 --start 0
 }
 pick_wg_ctid() {   # the next free ID after HyperProx's own
@@ -881,10 +932,65 @@ pick_wg_ctid() {   # the next free ID after HyperProx's own
   done
   return 1
 }
+# DNS servers you named hold on DHCP too: the container's DHCP client would put the ones it is given in their place at
+# every renewal. With this hook it leaves /etc/resolv.conf to Proxmox, which writes the container's own setting there.
+hold_dns_in() {   # CTID SERVERS
+  pct exec "$1" -- env HPX_DNS="$2" bash -c 'd=/etc/dhcp/dhclient-enter-hooks.d; [ -d "$d" ] || exit 1
+    printf "%s\n" "# Written by HyperProx: this container uses the DNS servers set on it in Proxmox, not those DHCP offers." "make_resolv_conf() { :; }" > "$d/zz-hyperprox-dns" || exit 1
+    for i in $(seq 30); do [ -z "$(hostname -I | tr -d "[:space:]")" ] || break; sleep 1; done; sleep 1
+    { echo "# --- BEGIN PVE ---"; for n in ${HPX_DNS//,/ }; do echo "nameserver $n"; done; echo "# --- END PVE ---"; } > /etc/resolv.conf' </dev/null
+}
+# A rented server: most providers let nothing but the server's own address and network card onto their network, so a
+# container on that bridge reaches nothing, whatever address it has.
+RENTED_STEPS="https://github.com/hyperprox/hyperprox/blob/main/docs/install.md#on-a-rented-server"
+is_public_ip() {   # an IPv4 address the internet can reach: not private, shared (100.64/10), link-local or loopback
+  is_ipv4 "$1" || return 1
+  [[ ! "$1" =~ ^(0|10|127)\. && ! "$1" =~ ^192\.168\. && ! "$1" =~ ^169\.254\. && ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. && ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]
+}
+# Said before anything is made, and nothing more: with extra addresses from the provider the container works there.
+rented_note() {
+  local a
+  for a in $(ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'); do
+    is_public_ip "$a" || continue
+    note "$BRIDGE has a public address ($a), as on a rented server. If your provider gives you more addresses, or hands them out there, go on. With only this one, a container usually gets no connection there: first give HyperProx a network of its own, in two steps:"
+    echo "    $RENTED_STEPS"   # on a line of its own: a wrapped link cannot be opened
+    return 0
+  done
+}
+# The container looks names up nowhere: which half is broken, and what gets past it.
+no_dns_advice() {   # CTID
+  local ns rented="On a rented server this is usual: the provider lets only the server's own address onto its network. Give HyperProx a network of its own, in two steps:"$'\n'"    $RENTED_STEPS"
+  ns="$(pct exec "$1" -- awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null | paste -sd' ' -)" || true
+  if [ -z "$(pct exec "$1" -- hostname -I 2>/dev/null | tr -d '[:space:]')" ]; then
+    echo "The container got no address on bridge $BRIDGE${VLAN:+ (VLAN $VLAN)}, so it has no network. At home, if nothing hands out addresses there (DHCP), re-run with one: --ip ADDRESS/24 --gateway GATEWAY.$([ -n "$VLAN" ] || echo " If the bridge needs a VLAN, add --vlan N.") $rented"
+  elif pct exec "$1" -- timeout 5 bash -c ': < /dev/tcp/1.1.1.1/443' 2>/dev/null; then
+    echo "The container reaches the internet, but its DNS server (${ns:-none}) does not answer it. Re-run with another one, for example: --dns 1.1.1.1"
+  else
+    echo "The container has an address but does not reach the internet. Check its gateway${GATEWAY:+ ($GATEWAY)} and bridge ($BRIDGE${VLAN:+, VLAN $VLAN}), then re-run. $rented"
+  fi
+}
+# A bridge without a network card of the node: its containers can be reached from the node, not from your computer.
+inside_only() {
+  local d="${HPX_SYSFS:-/sys}/class/net/$BRIDGE/brif" p
+  [ -d "$d" ] || return 1
+  for p in "$d"/*; do case "${p##*/}" in '*'|veth*|tap*|fwpr*|fwln*|fwbr*) ;; *) return 1;; esac; done
+}
+tunnel_link() {   # the setup link for your own browser, when only the node reaches the container
+  local me; inside_only || return 0
+  me="$(node_ip "$THIS_NODE")"
+  echo "  $BRIDGE is a network inside this node, so your browser cannot open that link by itself."
+  echo "  On your own computer run this, and leave it open:"
+  echo "    ssh -N -L 8443:${CT_IP}:443 root@${me:-<address of this node>}"
+  ui_link "  Then open (private):" "${SETUP_URL/"$CT_IP"/localhost:8443}"
+  echo
+}
 wait_dns_in() {   # CTID: until the container can resolve names, at most two minutes
+  local end=$((SECONDS + 120))      # by the clock: one lookup at a dead server takes seconds itself
   for _ in $(seq 1 60); do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    ct_own_addr "$1" >/dev/null && return 0      # looked at next; waiting longer helps nobody
     pct exec "$1" -- getent hosts deb.debian.org >/dev/null 2>&1 && return 0
-    sleep 2
+    sleep "${HPX_RETRY_PAUSE:-2}"
   done
   return 1
 }
@@ -962,9 +1068,14 @@ TOKEN_TAKEN=""
 ask_token_name() {
   token_exists "$TOKEN_NAME" || return 0
   TOKEN_TAKEN="$TOKEN_NAME"
-  [ "$ASK_PLACEMENT" -eq 1 ] && [ "$TOKEN_NAME_GIVEN" -eq 0 ] || return 0
+  [ "$TOKEN_NAME_GIVEN" -eq 0 ] || return 0    # named on the command line: that one is kept, and the setup page asks for its secret
   local n free="${TOKEN_NAME}-2"
   for n in $(seq 2 20); do token_exists "${TOKEN_NAME}-$n" || { free="${TOKEN_NAME}-$n"; break; }; done
+  if [ "$ASK_PLACEMENT" -ne 1 ]; then           # nobody to ask (a second HyperProx, or a token an earlier one left): make its own
+    TOKEN_NAME="$free"
+    note "A Proxmox API token named ${TOKEN_TAKEN} exists already and is left alone; this HyperProx gets its own, ${free}."
+    return 0
+  fi
   ask_value TOKEN_NAME "$free" "Proxmox API token" "A token named ${TOKEN_TAKEN} exists already; its secret was shown only once, so HyperProx cannot use it. Which name should the new one get?" \
     "Enter makes ${free}. Type ${TOKEN_TAKEN} to leave it as it is; the setup page then asks for its secret." check_token_name Name "$TOKEN_TAKEN"
 }
@@ -1023,7 +1134,8 @@ vpn_words() {   # the plan's VPN line
 FINISHED=0; INTERRUPTED=0
 TMP_PATHS=()
 CT_TRY=0
-# This run's mark, put in the container's description: the rollback removes a container only if it carries it.
+# This run's mark, in the container's description and its tokens' comments: the rollback removes a container only if it
+# carries it, and uninstall.sh knows by it which tokens are an unfinished install's.
 RUN_MARK="hyperprox-install-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
 TPL_TRY=0
 TOKEN_TRY=0; TOKEN_EXISTED=0; XTOKEN_TRY=0; XTOKEN_EXISTED=0
@@ -1150,7 +1262,7 @@ made_anything() {
     || [ "${#NODE_UNDO[@]}" -gt 0 ] || [ "${#NODE_LEFT[@]}" -gt 0 ]
 }
 on_exit() {
-  local rc=$? p log
+  local rc=$? p log copy
   trap '' INT TERM HUP     # a second Ctrl+C must not stop the clean-up half-way
   set +eu
   ui_abort                 # a command still running under a spinner, and the spinner itself
@@ -1176,7 +1288,10 @@ on_exit() {
         log="${TMPDIR:-/tmp}/hyperprox-bootstrap-$(date +%Y%m%d-%H%M%S).log"
         (umask 077; sed $'s/\e\\[[0-9;?]*[A-Za-z]//g' "$UI_LOG" > "$log") 2>/dev/null || log=""
       fi
+      # A command or link in the message is on its own line: the box would break or lose it, so it comes last, under the box.
+      copy=""; [[ "$DIE_MSG" != *$'\n'* ]] || { copy="${DIE_MSG#*$'\n'}"; DIE_MSG="${DIE_MSG%%$'\n'*}"; DIE_MSG="${DIE_MSG%:} (under this box)."; }
       ui_failure_card "${DIE_MSG:-$([ "$INTERRUPTED" -eq 1 ] && echo 'Interrupted' || echo "Stopped (exit $rc)")}" "$outcome" "$log"
+      [ -z "$copy" ] || printf '\n%s\n' "$copy"
     fi
   fi
   for p in "${TMP_PATHS[@]}"; do [ -n "$p" ] && rm -rf -- "$p"; done
@@ -1260,21 +1375,26 @@ choose_dns() {   # sets DNS, DNS_FROM, DNS_NOTE
 # ---------------------------------------------------------------------------
 RAW_BASE="${HPX_RAW_BASE:-https://raw.githubusercontent.com/hyperprox/hyperprox/main}"
 NODE_DIR=""
+fetch_node_scripts() {
+  local f
+  for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
+    "${NET_CURL[@]}" "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || return 1
+  done
+}
 node_scripts_dir() {   # sets NODE_DIR
-  local here="" f
+  local here=""
   [ -f "${BASH_SOURCE[0]:-}" ] && here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if [ -n "$here" ] && [ -f "$here/packages/hardware/node/probe.sh" ]; then NODE_DIR="$here/packages/hardware/node"; return; fi
   NODE_DIR="$(mktemp -d)"; TMP_PATHS+=("$NODE_DIR")
-  for f in probe common node-exporter rapl intel-gpu-exporter nvidia-gpu-exporter amd-gpu-metrics amd-gpu-metrics-undo igpu-access igpu-access-undo; do
-    curl -fsSL "$RAW_BASE/packages/hardware/node/$f.sh" -o "$NODE_DIR/$f.sh" || die "Could not download the node scripts from $RAW_BASE"
-  done
+  net_step "Downloading the scripts that look at your nodes" fetch_node_scripts
+  [ "$UI_RC" -eq 0 ] || die "Could not download the node scripts from $RAW_BASE${NET_WHY:+: $NET_WHY}. Run the same command again."
 }
 
 # node_run NODE: run the script on stdin there. This node directly, the others over the cluster's SSH trust,
 # by the address the cluster has for them (node names do not always resolve) and checked against the key
 # the cluster recorded for that node name.
 node_run() {
-  if [ "$1" = "$THIS_NODE" ]; then bash -s; return; fi
+  if [ "$1" = "$THIS_NODE" ]; then bash -s; return $?; fi
   local ip f kh="" opts=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes -o "HostKeyAlias=$1")
   ip="$(node_ip "$1")"; [ -n "$ip" ] && opts+=(-o "HostName=$ip")
   # The keys the cluster itself recorded: the node's own file (PVE 8.1+) and the cluster-wide one.
@@ -1387,18 +1507,138 @@ pick_template_storage() {
 }
 
 # ---------------------------------------------------------------------------
-#  Storage for the container's disk: one that is active, can hold DISK GB, and
+#  Storage for the container's disk: one that is active, has $1 GB free, and
 #  is block storage if there is any (a container's root on a network file share
 #  is slow and fragile). Among equals, the most space free.
 # ---------------------------------------------------------------------------
 pick_rootfs_storage() {
-  pvesm status -content rootdir 2>/dev/null | awk -v need="$(( DISK * 1024 * 1024 ))" '
+  pvesm status -content rootdir 2>/dev/null | awk -v need="$(( $1 * 1024 * 1024 ))" '
     NR > 1 && $3 == "active" && $6 + 0 >= need {
       tier = 3
       if ($2 ~ /^(rbd|zfspool|lvmthin|lvm|iscsidirect)$/) tier = 1
       else if ($2 ~ /^(dir|btrfs|zfs)$/) tier = 2
       printf "%d %.0f %s\n", tier, $6, $1
     }' | sort -k1,1n -k2,2nr | head -1 | awk '{print $3}'
+}
+# GB free on a storage that is active and takes containers; nothing when it is not.
+storage_free_gb() {
+  pvesm status -content rootdir 2>/dev/null | awk -v s="$1" 'NR > 1 && $1 == s && $3 == "active" { printf "%d\n", $6 / 1048576 }'
+}
+
+# Memory this node can still give away, in MB: what the kernel calls available, plus what ZFS's cache hands back
+# when asked (the kernel does not count it).
+node_memory_free_mb() {
+  local arc=0 stats="${HPX_ARCSTATS:-/proc/spl/kstat/zfs/arcstats}"
+  [ -r "$stats" ] && arc="$(awk '$1 == "size" {s = $3} $1 == "c_min" {m = $3} END { d = (s - m) / 1048576; printf "%d", (d > 0 ? d : 0) }' "$stats")"
+  awk -v arc="$arc" '$1 == "MemAvailable:" { printf "%d\n", $2 / 1024 + arc }' "${HPX_MEMINFO:-/proc/meminfo}" 2>/dev/null
+}
+
+# Sets _def, the default answer to watching these nodes: no when one of them has a public address. Says why, once.
+PUBLIC_SAID=""
+public_default() {
+  local n pub=(); _def=yes
+  for n in "$@"; do is_public_ip "$(node_ip "$n")" && pub+=("$n"); done
+  [ "${#pub[@]}" -gt 0 ] || return 0
+  _def=no
+  [ "$PUBLIC_SAID" = "${pub[*]}" ] || warn "$(join_list "${pub[@]}") $([ "${#pub[@]}" -eq 1 ] && echo has || echo have) a public address: anyone on the internet could read these figures there (ports 9100, 8081, 9835), unless a firewall closes those ports to all but HyperProx."
+  PUBLIC_SAID="${pub[*]}"
+}
+
+# ---------------------------------------------------------------------------
+#  How big the container is, and where. The usual size is 4 cores, 8 GB and
+#  100 GB; a smaller machine gets what fits, down to 4 GB and 20 GB, and is told
+#  so. Less than that is refused here, while there is nothing to undo.
+# ---------------------------------------------------------------------------
+# A refusal that says what to do; the failure card would only repeat it and point at the diagnostics.
+refuse() { NO_CARD=1; die "$*"; }
+SIZE_NOTES=()
+# The container downloads directly, over IPv4: Docker's images, npm and GitHub. Found out here, not twenty minutes in.
+check_way_out() {
+  local p="${https_proxy:-${HTTPS_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}}"
+  if [ "$NET" = dhcp ] && [ -n "$(ip -6 route show default 2>/dev/null)" ] && [ -z "$(ip -4 route show default 2>/dev/null)" ]; then
+    refuse "This node has IPv6 only, and what HyperProx downloads (GitHub, for one) is on IPv4. If guests here do have an IPv4 network, give the container an address in it: --ip ADDRESS/PREFIX --gateway ADDRESS (and --bridge). Nothing was changed."
+  fi
+  [ -n "$p" ] || p="$(sed -n 's/^http_proxy:[[:space:]]*//p' "$PVE_ETC/datacenter.cfg" 2>/dev/null | head -1 || true)"
+  [ -n "$p" ] && [ "$DIRECT_OK" -eq 0 ] || return 0
+  if curl --noproxy '*' -fsS -o /dev/null --max-time 15 https://github.com 2>/dev/null; then note "This node uses a proxy; the container goes out directly, as this node can too."; return 0; fi
+  refuse "This node reaches the internet only through a proxy (${p##*@}), and HyperProx's installer cannot use one yet. Let the container's address go out directly to ports 80 and 443, then run this again with --direct. Nothing was changed."
+}
+# Another HyperProx in this cluster: running this again makes a second one, which is seldom what somebody wants.
+tell_second() {
+  local f id node here="" yes=""
+  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
+    [ -f "$f" ] && awk '!/^#/ {exit} {print}' "$f" | grep -q '^#HyperProx, installed by bootstrap.sh' || continue
+    id="$(basename "$f" .conf)"; node="${f%/lxc/*}"; node="${node##*/}"
+    here="${here:+$here, }$id on $node"
+  done
+  [ -n "$here" ] || return 0
+  warn "There is a HyperProx in this cluster already: container $here. This makes a SECOND one beside it, with nothing of the first in it."
+  note "To update the one you have: its Updates page, or on its node: pct exec ${id} -- bash /opt/hyperprox/install.sh"
+  [ "$ASK_PLACEMENT" -eq 1 ] || return 0
+  ask_yn yes no "Make a second HyperProx?" "Only one of them can look after scheduled maintenance on this cluster." "Second HyperProx"
+  [ "$yes" = yes ] || refuse "Stopped. Nothing was changed."
+}
+# A power cut or a killed run cannot clean up after itself: its container still carries a run's mark. It is named, with the
+# way to remove it, and never touched here: another install may be running this moment.
+tell_unfinished() {
+  local f id
+  for f in "$PVE_ETC"/nodes/*/lxc/*.conf; do
+    [ -f "$f" ] && awk '!/^#/ {exit} {print}' "$f" | grep -qE '^#hyperprox-install-[0-9a-f]+$' || continue
+    id="$(basename "$f" .conf)"
+    warn "Container $id is an install of HyperProx that did not finish (or one that is still running). This run makes its own."
+    note "If no install is running, remove the unfinished one: curl -fsSL ${HPX_RAW_BASE:-https://raw.githubusercontent.com/hyperprox/hyperprox/main}/uninstall.sh | bash -s -- --vmid $id"
+  done
+}
+# Two guests with one name are hard to tell apart in Proxmox and in DNS, so a default name that is taken gets a number.
+guest_named() { grep -qsxiE "(hostname|name): ${1//./\\.}" "$PVE_ETC"/nodes/*/lxc/*.conf "$PVE_ETC"/nodes/*/qemu-server/*.conf; }
+free_hostname() {
+  [ "$HOSTNAME_GIVEN" -eq 0 ] && guest_named "$HOSTNAME" || return 0
+  local n
+  for n in $(seq 2 99); do guest_named "${HOSTNAME}-$n" || { HOSTNAME="${HOSTNAME}-$n"; break; }; done
+  note "A guest named hyperprox exists already, so this one is called ${HOSTNAME} (--hostname to choose)."
+}
+size_container() {
+  local cpus free gb best
+  cpus="${HPX_CPUS:-$(nproc 2>/dev/null || echo 4)}"
+  if [ -z "$CORES" ]; then CORES=4; [ "$cpus" -ge 4 ] || CORES="$cpus"; fi
+
+  free="$(node_memory_free_mb || true)"
+  if [ -z "$free" ]; then MEMORY="${MEMORY:-8192}"          # nothing to go by: the usual size
+  elif [ -n "$MEMORY" ]; then
+    [ "$free" -ge "$MEMORY" ] || SIZE_NOTES+=("This node has ${free} MB of memory free, less than the ${MEMORY} MB you asked for. If it runs out, guests slow down or are stopped.")
+  elif [ "$free" -ge 9216 ]; then MEMORY=8192
+  elif [ "$free" -ge 5120 ]; then                           # 4 GB for the container and 1 GB left for what already runs here
+    MEMORY="$(( (free - 1024) / 1024 * 1024 ))"
+    SIZE_NOTES+=("Memory: ${MEMORY} MB instead of the usual 8192, because this node has ${free} MB free. You can raise it later in Proxmox.")
+  else
+    refuse "Not enough free memory on this node: HyperProx needs 4 GB, and 1 GB more so that what already runs here is not stopped; ${free} MB is free. Shut down a guest you do not need, or run this on another node. Nothing was changed. To go ahead at that risk, add --memory 4096."
+  fi
+
+  if [ -n "$STORAGE" ]; then
+    gb="$(storage_free_gb "$STORAGE")"
+    [ -n "$gb" ] || refuse "Storage '$STORAGE' is not active on this node, or cannot hold containers."
+  else
+    STORAGE="$(pick_rootfs_storage "${DISK:-100}")"
+    [ -n "$STORAGE" ] || [ -n "$DISK" ] || STORAGE="$(pick_rootfs_storage 23)"
+    if [ -z "$STORAGE" ]; then
+      best="$(pvesm status -content rootdir 2>/dev/null | awk 'NR > 1 && $3 == "active" { printf "%d %s\n", $6 / 1048576, $1 }' | sort -rn | head -1)"
+      [ -n "$best" ] || refuse "No storage on this node can hold a container. In Proxmox, open Datacenter > Storage, edit one and add 'Container' to its Content. Nothing was changed."
+      [ -z "$DISK" ] || refuse "No storage on this node has ${DISK} GB free for the container. The most is ${best%% *} GB, on '${best#* }'. Pass a smaller --disk. Nothing was changed."
+      refuse "Not enough free disk on this node: HyperProx needs at least 23 GB free, and the most is ${best%% *} GB, on '${best#* }'. Free some space there or add a disk to Proxmox. Nothing was changed."
+    fi
+    gb="$(storage_free_gb "$STORAGE")"
+  fi
+  if [ -n "$DISK" ]; then
+    if [ "$gb" -lt "$DISK" ]; then
+      [ "$gb" -ge 16 ] || refuse "Storage '$STORAGE' has ${gb} GB free; HyperProx needs at least 16. Nothing was changed."
+      SIZE_NOTES+=("Storage '$STORAGE' has ${gb} GB free, less than the ${DISK} GB you asked for. If it fills up, everything on it stops.")
+    fi
+  elif [ "$gb" -ge 100 ]; then DISK=100
+  else
+    DISK="$(( gb * 9 / 10 ))"                               # a tenth stays free: a full storage stops every guest on it
+    [ "$DISK" -ge 20 ] || refuse "Storage '${STORAGE}' has ${gb} GB free; HyperProx needs at least 23 GB free. Free some space there or name another with --storage. Nothing was changed."
+    SIZE_NOTES+=("Disk: ${DISK} GB instead of the usual 100, because '$STORAGE' has ${gb} GB free. You can make it bigger later in Proxmox.")
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1417,13 +1657,72 @@ conf_ip() {
 node_digit_from_name() { [[ "$1" =~ [^0-9]([1-9])$ ]] && echo "${BASH_REMATCH[1]}"; return 0; }
 majority() { sort | uniq -c | sort -k1,1nr | awk 'NR==1 {print $2}'; }
 
+# own_addr ADDR: which Proxmox server ADDR belongs to (this one or another of the cluster), or fail. A router can hand a
+# server's own fixed address to a new container; then neither of them works properly.
+NODE_ADDRS=""
+load_node_addrs() {   # lines "ADDRESS NAME": every address of this node, and of the others as far as Proxmox tells
+  local n
+  [ -z "$NODE_ADDRS" ] || return 0
+  NODE_ADDRS="$(ip -o addr show 2>/dev/null | awk '$3 ~ /^inet/ {sub("/.*", "", $4); print $4, "this Proxmox server"}')" || true
+  for n in $(pvesh get /nodes --output-format json 2>/dev/null | grep -oE '"node"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/.*"\([^"]*\)"$/\1/'); do
+    [ "$n" != "$THIS_NODE" ] || continue
+    NODE_ADDRS+=$'\n'"$({ node_ip "$n"; timeout 10 pvesh get "/nodes/$n/network" --output-format json 2>/dev/null | grep -oE '"address6?"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/.*"\([^"]*\)"$/\1/'; } | sed "s|/.*||; s|\$| the Proxmox server $n|")" || true
+  done
+  NODE_ADDRS+=$'\n'
+}
+own_addr() { load_node_addrs; [ -n "$1" ] && awk -v a="$1" '$1 == a {$1 = ""; print substr($0, 2); f = 1; exit} END {exit !f}' <<< "$NODE_ADDRS"; }
+# ct_own_addr CTID: "ADDRESS SERVER" when the container has an address of a Proxmox server. One that cannot be read is no finding.
+ct_own_addr() {
+  local a who
+  for a in $(pct exec "$1" -- hostname -I 2>/dev/null); do
+    if who="$(own_addr "$a")"; then echo "$a $who"; return 0; fi
+  done
+  return 1
+}
+# own_addr_advice ADDRESS SERVER: what happened and the two ways out, with a command to paste (a free address where one is found).
+own_addr_advice() {   # the command repeats what this run was given (keep_options), but never a secret
+  local net gw x ip
+  net="$(pct exec "$CTID" -- ip -4 -o addr show 2>/dev/null | awk -v a="$1" 'index($4, a "/") == 1 {print $4; exit}')" || true
+  gw="$(pct exec "$CTID" -- ip -4 route show default 2>/dev/null | awk '{print $3; exit}')" || true
+  ip="ADDRESS/24"; is_ipv4 "$gw" || gw=GATEWAY
+  if [[ "$gw" != GATEWAY && "$net" =~ /(1[6-9]|2[0-4])$ ]]; then
+    for x in 250 249 248 247 246 245; do
+      [ "${1%.*}.$x" != "$gw" ] && ! addr_in_configs "${1%.*}.$x" && ! addr_answers "${1%.*}.$x" && { ip="${1%.*}.$x/${net#*/}"; break; }
+    done
+  fi
+  echo "Your router gave HyperProx the address $1, which $2 uses already. Neither would work properly.$([ "$KEEP_ON_FAILURE" -eq 1 ] || echo " What was made is removed again.") Reserve $1 for the Proxmox server in your router's DHCP settings and run the same command again. Or give HyperProx a free address yourself, one your router does not hand out${GIVEN_AGAIN:+ (give$GIVEN_AGAIN again as you did before: passwords, keys and variables are not repeated)}, for example:"
+  echo "    curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s --$GIVEN --ip $ip --gateway $gw"
+}
+# keep_options ARGS...: GIVEN, the options of this run quoted for a shell, without the address (the advice gives a new one) and
+# without a password or key; GIVEN_AGAIN names those, and the settings that came as variables, which a command cannot show.
+GIVEN=""; GIVEN_AGAIN=""
+for_shell() { if [[ "$1" =~ ^[A-Za-z0-9._:/,@=+-]+$ ]]; then printf '%s' "$1"; else printf '%q' "$1"; fi; }
+keep_options() {
+  local v
+  [ -z "$TS_KEY" ] || GIVEN_AGAIN=" TS_AUTHKEY"
+  for v in HPX_REPO_URL HPX_RAW_BASE HPX_API_URL HPX_API_TOKEN HPX_API_PINNEDPUBKEY HYPERPROX_YES; do
+    [ -z "${!v:-}" ] || GIVEN_AGAIN+="${GIVEN_AGAIN:+,} $v"
+  done
+  while [ $# -gt 0 ]; do
+    case "$1 ${2:-}" in
+      "--ip "*|"--gateway "*) shift;;
+      "--tailscale-authkey file:"*) GIVEN+=" $1 $(for_shell "$2")"; shift;;
+      "--password "*|"--tailscale-authkey "*) GIVEN_AGAIN+="${GIVEN_AGAIN:+,} $1"; shift;;
+      *) GIVEN+=" $(for_shell "$1")";;
+    esac
+    [ $# -eq 0 ] || shift
+  done
+}
 # addr_answers ADDR: something on the network answers on ADDR (a ping, or an ARP reply where iputils arping is
 # installed: hosts that drop pings still answer ARP).
 addr_answers() {
+  local dev="$BRIDGE"
+  [ -n "$VLAN" ] && ip link show "$BRIDGE.$VLAN" >/dev/null 2>&1 && dev="$BRIDGE.$VLAN"
+  own_addr "$1" >/dev/null && return 0
   ping -c 1 -W 1 "$1" >/dev/null 2>&1 && return 0
   if command -v arping >/dev/null 2>&1 && arping -V 2>&1 | grep -q iputils; then
     # -D: duplicate address detection, which exits non-zero when anything replies.
-    arping -q -D -c 2 -w 3 -I "$BRIDGE" "$1" >/dev/null 2>&1 || return 0
+    arping -q -D -c 2 -w 3 -I "$dev" "$1" >/dev/null 2>&1 || return 0
   fi
   return 1
 }
@@ -1432,6 +1731,7 @@ addr_in_configs() { grep -qsE "ip=${1//./\\.}/" "$PVE_ETC"/nodes/*/lxc/*.conf "$
 
 CONV_ID=""; CONV_IP=""; CONV_GW=""; CONV_MATCH=0; CONV_TOTAL=0
 detect_numbering() {
+  [ "$VLAN_GIVEN" -eq 0 ] || return 0      # another network: the other guests' addresses say nothing about it
   local f node id ipc ip gw o lead d subnet cidr x cand_id cand_ip pings=0 used_ips
   local -A digit votes
   local rows=()
@@ -1490,18 +1790,21 @@ detect_numbering() {
 # ===========================================================================
 main() {
   ui_init
+  keep_options "$@"
   while [ $# -gt 0 ]; do
     case "$1" in
       --vmid) CTID="$2"; shift 2;;
-      --hostname) HOSTNAME="$2"; shift 2;;
+      --hostname) HOSTNAME="$2"; HOSTNAME_GIVEN=1; shift 2;;
       --cores) CORES="$2"; shift 2;;
       --memory) MEMORY="$2"; shift 2;;
       --disk) DISK="$2"; shift 2;;
       --storage) STORAGE="$2"; shift 2;;
       --bridge) BRIDGE="$2"; shift 2;;
+      --vlan) VLAN="${2:-}"; [[ "$VLAN" =~ ^[1-9][0-9]{0,3}$ && "$VLAN" -le 4094 ]] || die "--vlan must be a VLAN number from 1 to 4094."; VLAN_GIVEN=1; shift 2;;
       --ip) NET="$2"; shift 2;;
       --gateway) GATEWAY="$2"; shift 2;;
-      --password) PASSWORD="$2"; shift 2;;
+      --password) PASSWORD="$2"; PASSWORD_GIVEN=1; shift 2;;
+      --direct) DIRECT_OK=1; shift;;
       --host-monitoring) HOST_MON_YES=1; shift;;
       --skip-exporter) A_NODE_HEALTH=no; shift;;
       --skip-rapl) A_POWER=no; shift;;
@@ -1534,7 +1837,10 @@ main() {
     || die "--hostname must be a host name: letters, digits and hyphens, optionally dotted."
   [[ "$BRIDGE" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "--bridge must be a network interface name, e.g. vmbr0."
   [ -z "$GATEWAY" ] || [[ "$GATEWAY" =~ $ipv4 ]] || die "--gateway must be an IPv4 address."
-  for v in CORES MEMORY DISK; do [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || die "--${v,,} must be a whole number."; done
+  for v in CORES MEMORY DISK; do [ -z "${!v}" ] || [[ "${!v}" =~ ^[1-9][0-9]{0,8}$ ]] || die "--${v,,} must be a whole number."; done
+  # Below these the install runs out part-way, so they are refused here, while there is nothing to undo.
+  [ -z "$MEMORY" ] || [ "$MEMORY" -ge 4096 ] || die "--memory $MEMORY is too small: HyperProx needs at least 4096 (4 GB)."
+  [ -z "$DISK" ] || [ "$DISK" -ge 16 ] || die "--disk $DISK is too small: HyperProx needs at least 16 (GB); 32 or more leaves room for charts and updates."
   [ -z "$CTID" ] || [[ "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || die "--vmid must be a number of 100 or more."
   if [ -n "$REF" ]; then
     [[ "$REF" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$REF" != *..* && "$REF" != -* ]] || die "--ref must be a tag, branch or commit id."
@@ -1582,29 +1888,46 @@ main() {
   # -------------------------------------------------------------------------
   ui_step "Looking around"
   command -v pveversion >/dev/null 2>&1 || die "This must run on a Proxmox VE host — pveversion was not found."
-  [ "$(id -u)" -eq 0 ] || die "This must run as root."
-  ui_kv "Proxmox VE" "$(pveversion | cut -d/ -f2)"
-  ip link show "$BRIDGE" >/dev/null 2>&1 || die "There is no network bridge '$BRIDGE' on this node. Pass --bridge."
+  [ "$(id -u)" -eq 0 ] || refuse "This must run as root. Put sudo before bash: curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | sudo bash"
+  _pve="$(pveversion | cut -d/ -f2)"
+  ui_kv "Proxmox VE" "$_pve"
+  # By Proxmox's own number: the first Proxmox 8 still had an lxc-pve 5, and an update helps it.
+  case "$_pve" in [1-7].*) refuse "This is Proxmox $_pve. HyperProx needs Proxmox 8 or newer, so this node has to be upgraded first: https://pve.proxmox.com/wiki/Category:Upgrade. Nothing was changed.";; esac
+  # Without a majority of its nodes a cluster takes no change: no container, no token, no key.
+  node_ip "$(hostname -s 2>/dev/null)" >/dev/null
+  if grep -qE '"quorate"[[:space:]]*:[[:space:]]*"?0' <<< "$CLUSTER_STATUS"; then
+    refuse "This cluster has no quorum (too few of its nodes answer), so Proxmox accepts no change now. Start the missing nodes, then run this again. Nothing was changed."
+  fi
+  check_way_out
+  [ "$PASSWORD_GIVEN" -eq 0 ] || warn "The password given with --password is in this shell's history, and could be seen in the process list. Without it one is made and kept in a file only root can read. Change it later: pct exec <ID> -- passwd"
+  if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
+    _brs="$(for b in "${HPX_SYSFS:-/sys}"/class/net/*/bridge; do [ -e "$b" ] && basename "$(dirname "$b")"; done | grep -vE '^(fwbr|docker|br-)' | paste -sd' ' -)" || true
+    die "There is no network bridge '$BRIDGE' on this node. ${_brs:+It has: $_brs. }Pass the one your guests use: --bridge NAME"
+  fi
+  # A node that is itself on a VLAN of the bridge (its default route leaves by vmbr0.10): without the same tag the
+  # container would sit on another network, usually one with no addresses to give.
+  if [ -z "$VLAN" ]; then
+    VLAN="$(ip route show default 2>/dev/null | grep -oE "dev ${BRIDGE//./\\.}\.[1-9][0-9]*( |\$)" | grep -oE '[0-9]+ ?$' | tr -d ' ' | head -1 || true)"
+    [ -z "$VLAN" ] || note "This node is on VLAN $VLAN of $BRIDGE, so the container goes there too (change with --vlan)."
+  fi
   ARCH="$(host_arch)" || die "This host's CPU ($(uname -m)) has no Proxmox container template; HyperProx needs amd64 or arm64."
   ui_kv "CPU architecture" "$ARCH"
+  [ "$NET_GIVEN" -eq 1 ] || rented_note
   # This node's name in the cluster (which is not always what `hostname` says).
   THIS_NODE=""
   [ -L "$PVE_ETC/local" ] && THIS_NODE="$(basename "$(readlink -f "$PVE_ETC/local")")"
   [ -n "$THIS_NODE" ] || THIS_NODE="$(hostname -s 2>/dev/null || hostname)"
+  load_node_addrs
   NODES=($(cluster_nodes))
   [ "${#NODES[@]}" -gt 0 ] || NODES=("$THIS_NODE")
 
   # -------------------------------------------------------------------------
   #  2. Where to put it
   # -------------------------------------------------------------------------
-  if [ -z "$STORAGE" ]; then
-    STORAGE="$(pick_rootfs_storage)"
-    [ -n "$STORAGE" ] || die "No active storage on this node can hold a ${DISK} GB container disk. Pass --storage, or a smaller --disk."
-  else
-    pvesm status -content rootdir 2>/dev/null | awk -v s="$STORAGE" 'NR>1 && $1==s && $3=="active" {f=1} END {exit !f}' \
-      || die "Storage '$STORAGE' is not active on this node, or cannot hold containers."
-  fi
+  size_container
   ui_kv "Rootfs storage" "$STORAGE"
+  ui_kv "Container size" "${CORES} cores, ${MEMORY} MB memory, ${DISK} GB disk"
+  for v in "${SIZE_NOTES[@]}"; do note "$v"; done
   choose_dns
   case "$DNS_FROM" in
     "")   ui_kv "DNS" "the node's own" ;;
@@ -1617,7 +1940,7 @@ main() {
   #     another CPU is never used, even when it is the only one downloaded.
   # -------------------------------------------------------------------------
   if [ "$DRY_RUN" -ne 1 ]; then
-    ui_try ui_wait "Refreshing Proxmox's template list" pveam update
+    ui_try net_screen ui_wait "Refreshing Proxmox's template list" net_retry pveam update
     [ "$UI_RC" -eq 0 ] || warn "Could not refresh the template list; using what is cached."
   fi
   # Storages that take templates, most free space first, and the type of each.
@@ -1650,14 +1973,28 @@ main() {
     [ -n "$TEMPLATE" ] || die "No Debian container template for $ARCH is available from Proxmox or on this node's storage."
     warn "No Debian 13 template for $ARCH; using $TEMPLATE"
   fi
+  # Until lxc-pve 6.0.5-2 (Proxmox 9) and 6.0.0-2 (Proxmox 8), of November 2025, no current Docker can start anything in a
+  # container ("open sysctl net.ipv4.ip_unprivileged_port_start ... permission denied"). Said now, not after five minutes.
+  # Without a subscription the enterprise repositories make apt-get update fail, so they have to be switched off.
+  _update_first="1. In Proxmox open this node, then Updates → Repositories. Without a subscription: Disable each line from enterprise.proxmox.com (a new Proxmox has two), then Add → No-Subscription.
+    2. In the node's Shell: apt-get update && apt-get install lxc-pve pve-container
+    3. Run this installer again."
+  _lx="$(dpkg-query -W -f '${Version}' lxc-pve 2>/dev/null || true)"
+  case "$_lx" in [1-5].*|6.0.0-*) _lx_need=6.0.0-2;; *) _lx_need=6.0.5-2;; esac
+  [ -z "$_lx" ] || [ "$(printf '%s\n' "$_lx" "$_lx_need" | newest)" = "$_lx" ] \
+    || die "This Proxmox needs an update first: with its lxc-pve $_lx, Docker cannot start anything in a container. It needs $_lx_need or newer. Nothing was made.
+    $_update_first"
   # Until pve-container 6.0.10 (Proxmox 9) and 5.3.1 (Proxmox 8), Proxmox refused Debian 13.1 and every later 13.x.
   # A version that cannot be read stops nothing: pct create itself would say so, and what was made is undone.
   _pc="$(dpkg-query -W -f '${Version}' pve-container 2>/dev/null || true)"
   case "$_pc" in 6.*) _pc_need=6.0.10;; *) _pc_need=5.3.1;; esac
   if [[ "$TEMPLATE" == debian-13-* && -n "$_pc" && "$(printf '%s\n' "$_pc" "$_pc_need" | newest)" != "$_pc" ]]; then
-    die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made. Update it, then run this again:
-      apt-get update && apt-get install pve-container
-    If it stays at $_pc, the node gets no updates: see the node's Updates → Repositories page in Proxmox."
+    _t12="$(grep '^debian-12-standard_' <<< "$ALL_HAVE" | newest || true)"
+    [ -n "$_t12" ] || _t12="$(grep '^debian-12-standard_' <<< "$CANDIDATES" | newest || true)"
+    [ -n "$_t12" ] || die "This Proxmox cannot make a Debian 13 container yet: it has pve-container $_pc and needs $_pc_need or newer. Nothing was made.
+    $_update_first"
+    TEMPLATE="$_t12"
+    note "Debian 12 for the container: this Proxmox (pve-container $_pc) cannot make a Debian 13 one; that needs $_pc_need or newer. HyperProx works the same on both."
   fi
   NEED_DOWNLOAD=1
   for s in "${TPL_STORES[@]}"; do
@@ -1717,6 +2054,9 @@ main() {
   #     address that fit the cluster's numbering offered first; -y, a flag or no terminal: no question.
   # -------------------------------------------------------------------------
   ui_step "Your container"
+  tell_unfinished
+  tell_second
+  free_hostname
   if [ -z "$CTID" ] && [ "$NET" = dhcp ]; then
     detect_numbering
     if [ -n "$CONV_ID" ] && [ "$ASK_PLACEMENT" -ne 1 ]; then
@@ -1733,7 +2073,7 @@ main() {
   fi
   [ -n "$CTID" ] || CTID="$(pvesh get /cluster/nextid)"
   [[ "$CTID" =~ ^[0-9]+$ ]] || die "Could not get a free container ID from Proxmox."
-  if f="$(id_in_use "$CTID")"; then die "ID $CTID is already used ($f). Pass --vmid to choose another."; fi
+  if f="$(id_in_use "$CTID")"; then refuse "ID $CTID is already used ($f). Pass --vmid to choose another. Nothing was changed."; fi
   if [ "$ASK_PLACEMENT" -eq 1 ] && [ -z "$CTID_GIVEN" ]; then
     if [ -n "$CONV_ID" ]; then
       why="Your guests follow <node#><IP> numbering ($CONV_MATCH of $CONV_TOTAL do), so on $THIS_NODE the next free one is $CONV_ID, which goes with ${CONV_IP%%/*}."
@@ -1745,20 +2085,21 @@ main() {
   fi
   if [ "$ASK_PLACEMENT" -eq 1 ] && [ "$NET_GIVEN" -eq 0 ]; then ask_network; fi
   ok "Container ID $CTID"
-  if [ "$NET" = dhcp ]; then ui_kv "Network" "DHCP on $BRIDGE"
+  if [ "$NET" = dhcp ]; then ui_kv "Network" "DHCP on $BRIDGE${VLAN:+, VLAN $VLAN}"
   else
     if [ "$NET" != "${CONV_IP:-}" ]; then
+      _own="$(own_addr "${NET%%/*}")" && die "${NET%%/*} is the address of $_own. Choose another --ip."
       addr_in_configs "${NET%%/*}" && die "Another guest's config already uses ${NET%%/*}. Choose another --ip."
-      addr_answers "${NET%%/*}" && die "Something already answers on ${NET%%/*}. Choose another --ip."
+      addr_answers "${NET%%/*}" && refuse "Something already answers on ${NET%%/*}. Choose another --ip. Nothing was changed."
     fi
-    ui_kv "Network" "$NET, gateway $GATEWAY, on $BRIDGE"
+    ui_kv "Network" "$NET, gateway $GATEWAY, on $BRIDGE${VLAN:+, VLAN $VLAN}"
   fi
 
   # -------------------------------------------------------------------------
   #  3c. The questions — only those that apply, and never about what is there
   # -------------------------------------------------------------------------
   ui_step "What to switch on"
-  [ "$NO_TERMINAL" -eq 1 ] && note "No terminal to ask on, so the defaults are shown. Re-run with -y to go ahead with them."
+  [ "$NO_TERMINAL" -eq 1 ] && [ "$ASSUME_YES" -ne 1 ] && note "No terminal to ask on, so the defaults are shown. Re-run with -y to go ahead with them."
   N=${#REACHED[@]}; NS="$N node$([ "$N" -eq 1 ] || echo s)"
   NX_NEED=(); RAPL_ANY=(); RAPL_NEED=(); GPU_ANY=(); GPU_NEED=(); IGPU_ANY=(); IGPU_NEED=(); AMD_ANY=0
   for node in "${REACHED[@]}"; do
@@ -1784,7 +2125,8 @@ main() {
     ok "Health monitoring already running on all $NS"; A_NODE_HEALTH=yes
   else
     partial NX_NEED REACHED
-    ask_yn A_NODE_HEALTH yes "$Q_NODE_HEALTH" "$W_NODE_HEALTH" "Node health (CPU, memory, disks)"
+    public_default "${NX_NEED[@]}"
+    ask_yn A_NODE_HEALTH "$_def" "$Q_NODE_HEALTH" "$W_NODE_HEALTH" "Node health (CPU, memory, disks)"
   fi
   if [ "${#RAPL_ANY[@]}" -eq 0 ]; then A_POWER=no
   elif [ -z "$A_POWER" ] && [ "${#RAPL_NEED[@]}" -eq 0 ]; then
@@ -1799,7 +2141,8 @@ main() {
   else
     [ "$AMD_ANY" -eq 1 ] && note "AMD GPUs are read by node_exporter, so on those nodes this also needs node health monitoring."
     partial GPU_NEED GPU_ANY
-    ask_yn A_GPU yes "$Q_GPU" "$W_GPU" "GPU monitoring"
+    public_default "${GPU_NEED[@]}"
+    ask_yn A_GPU "$_def" "$Q_GPU" "$W_GPU" "GPU monitoring"
   fi
   # Offered on nodes with built-in Intel or AMD graphics, but the default is no, even with -y.
   if [ "${#IGPU_ANY[@]}" -eq 0 ]; then A_IGPU=no
@@ -1850,7 +2193,7 @@ main() {
   # -------------------------------------------------------------------------
   #  4. One summary of everything, then one question. Nothing exists yet.
   # -------------------------------------------------------------------------
-  NETCONF="name=eth0,bridge=${BRIDGE},ip=${NET}"
+  NETCONF="name=eth0,bridge=${BRIDGE},ip=${NET}${VLAN:+,tag=$VLAN}"
   [ -n "$GATEWAY" ] && NETCONF="${NETCONF},gw=${GATEWAY}"
   [ -n "$PASSWORD" ] || PASSWORD="$(openssl rand -base64 18 2>/dev/null | tr -d '/+=' | head -c 20 || true)"
   [ -n "$PASSWORD" ] || die "Could not generate a root password; pass --password."
@@ -1871,8 +2214,8 @@ main() {
   echo "  Ready to create:"
   echo "    Container  $CTID ($HOSTNAME): privileged, with nesting, keyctl and tun; starts on boot"
   echo "    Resources  ${CORES} cores · ${MEMORY} MB · ${DISK} GB on ${STORAGE}"
-  if [ "$NET" = dhcp ]; then echo "    Network    DHCP on ${BRIDGE}"
-  else echo "    Network    ${NET}, gateway ${GATEWAY}, on ${BRIDGE}"; fi
+  if [ "$NET" = dhcp ]; then echo "    Network    DHCP on ${BRIDGE}${VLAN:+, VLAN $VLAN}"
+  else echo "    Network    ${NET}, gateway ${GATEWAY}, on ${BRIDGE}${VLAN:+, VLAN $VLAN}"; fi
   if [ -n "$DNS" ]; then echo "    DNS        ${DNS//,/, }$([ "$DNS_FROM" = auto ] || echo " (from ${DNS_FROM})")"
   else echo "    DNS        the node's own"; fi
   [ -z "$DNS_NOTE" ] || echo "               ${DNS_NOTE}"
@@ -1926,8 +2269,9 @@ main() {
   if [ "$NEED_DOWNLOAD" -eq 1 ]; then
     note "This is the slow part, usually a minute or two."
     TPL_TRY=1
-    ui_try ui_run "Downloading $TEMPLATE" pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
-    [ "$UI_RC" -eq 0 ] || die "Template download failed."
+    # Proxmox checks the template against its checksum and keeps no half file, so trying again is safe.
+    net_step "Downloading $TEMPLATE" pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
+    [ "$UI_RC" -eq 0 ] || die "Proxmox could not download the container template${NET_WHY:+: $NET_WHY}. Check that this node can reach http://download.proxmox.com, then run the same command again."
   fi
   TEMPLATE_PATH="$(template_path)"
   [ -n "$TEMPLATE_PATH" ] && [ -r "$TEMPLATE_PATH" ] && [ -s "$TEMPLATE_PATH" ] \
@@ -1973,14 +2317,18 @@ main() {
   # The root password goes in on stdin, so it is on no command line (and in no process list).
   printf 'root:%s\n' "$PASSWORD" | pct exec "$CTID" -- chpasswd \
     || warn "Could not set the root password; set it with: pct exec $CTID -- passwd"
+  if [ "$NET" = dhcp ] && [ -n "$DNS" ] && [ "$DNS_FROM" != auto ]; then
+    hold_dns_in "$CTID" "$DNS" || warn "Could not make the container keep DNS server ${DNS//,/, }; it uses the one DHCP gives it."
+  fi
   ui_try ui_run "Waiting for the container's network" wait_dns_in "$CTID"
+  _own="$(ct_own_addr "$CTID")" && die "$(own_addr_advice "${_own%% *}" "${_own#* }")"
   pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 \
-    || die "The container has no working DNS. Check the bridge and gateway, then re-run."
+    || die "$(no_dns_advice "$CTID")"
   CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
   ok "Container is up at ${CT_IP:-unknown}"
-  ui_try ui_run "Preparing the container (apt: curl, certificates)" \
+  net_step "Preparing the container (apt: curl, certificates)" \
     pct exec "$CTID" -- bash -c "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates"
-  [ "$UI_RC" -eq 0 ] || die "Could not install curl inside the container."
+  [ "$UI_RC" -eq 0 ] || die "Could not install curl inside the container${NET_WHY:+: $NET_WHY}. Run the same command again."
 
   # Remote access: Tailscale now, while you are here to sign in; WireGuard's container now (the undo covers it),
   # its server once HyperProx is installed (the recipe comes from the installed copy).
@@ -2002,7 +2350,9 @@ main() {
         warn "The WireGuard container failed to start."; wg_give_up
       else
         ui_try ui_run "Waiting for the WireGuard container's network" wait_dns_in "$WG_CTID"
-        [ "$UI_RC" -eq 0 ] || { warn "The WireGuard container has no working DNS."; wg_give_up; }
+        if _own="$(ct_own_addr "$WG_CTID")"; then
+          warn "Your router gave the WireGuard container the address ${_own%% *}, which ${_own#* } uses already. Reserve it for the Proxmox server in your router's DHCP settings."; wg_give_up
+        elif [ "$UI_RC" -ne 0 ]; then warn "The WireGuard container has no working DNS."; wg_give_up; fi
       fi
     fi
   fi
@@ -2017,7 +2367,7 @@ main() {
     warn "A token named '${TOKEN_NAME}' already exists; its secret is only shown once, so it is left alone."
     note "The setup page will ask for its secret. Or re-run with --token-name to make a new one."
   else
-    TOKEN_SECRET="$(pveum user token add root@pam "$TOKEN_NAME" --privsep=0 --output-format json 2>/dev/null \
+    TOKEN_SECRET="$(pveum user token add root@pam "$TOKEN_NAME" --privsep=0 --comment "HyperProx [container ${CTID}] [${RUN_MARK}]" --output-format json 2>/dev/null \
       | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')" || TOKEN_SECRET=""
     # Ours only once it has handed back its secret: a token that failed to be made, or was made by someone
     # else meanwhile ("already exists"), is never removed by the undo.
@@ -2039,7 +2389,7 @@ main() {
     note "After signing in to HyperProx, run in the container: hyperprox pve-exporter"
   else
     EXPORTER_SECRET="$(pveum user token add root@pam "${EXPORTER_TOKEN}" --privsep 1 \
-      --comment "HyperProx metrics exporter, read-only (PVEAuditor) [exporter for root@pam!${TOKEN_NAME}]" --output-format json 2>/dev/null \
+      --comment "HyperProx metrics exporter, read-only (PVEAuditor) [exporter for root@pam!${TOKEN_NAME}] [${RUN_MARK}]" --output-format json 2>/dev/null \
       | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
     [ -n "$EXPORTER_SECRET" ] && XTOKEN_TRY=1
     if [ -n "$EXPORTER_SECRET" ] && pveum acl modify / --token "root@pam!${EXPORTER_TOKEN}" --role PVEAuditor >/dev/null 2>&1; then
@@ -2069,6 +2419,7 @@ main() {
     if [ "$st" = done ]; then
       if [ -f "$NODE_DIR/$step-undo.sh" ]; then NODE_UNDO+=("$node"$'\t'"$step-undo"); else NODE_LEFT+=("$node"$'\t'"$step"); fi
     fi
+    [ "$step" != node-exporter ] || [[ "$st" != skipped && "$st" != failed ]] || HW_NX[$node]=elsewhere    # said above; no check of an exporter that is not there
     check "$st" "$label" "$node" "$why"
     case "$st" in done|already) ok "$node — $label: $why";; skipped) note "$node — $label: $why";; *) warn "$node — $label: $why";; esac
   done
@@ -2080,7 +2431,7 @@ main() {
     for node in "${NODES[@]}"; do
       [ "${HW_OK[$node]}" -eq 1 ] || { check failed "Node checks" "$node" "could not be reached"; continue; }
       ip="$(node_ip "$node")"; ip="${ip:-$node}"
-      if [ "$A_NODE_HEALTH" = yes ]; then
+      if [ "$A_NODE_HEALTH" = yes ] && [ "${HW_NX[$node]}" != elsewhere ]; then
         if metrics_has "$ip" 9100 '^node_exporter_build_info'; then check ok "Health answers" "$node" "port 9100 answers from here"
         else check failed "Health answers" "$node" "port 9100 does not answer from here (a firewall?)"; fi
       fi
@@ -2123,8 +2474,21 @@ main() {
   else
     ui_env+=" NO_COLOR=1"
   fi
-  pct exec "$CTID" -- bash -c "curl -fsSL '$RAW_BASE/install.sh' -o /tmp/install.sh && $ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /tmp/install.sh < /dev/null" \
-    || die "The HyperProx installer failed inside the container. To keep the container and look inside, re-run with --keep-on-failure."
+  local install_rc=0 why=""
+  net_step "Downloading the installer into the container" \
+    pct exec "$CTID" -- bash -c "rm -f /run/hpx-install-why; ${NET_CURL[*]} '$RAW_BASE/install.sh' -o /run/hpx-install.sh"
+  [ "$UI_RC" -eq 0 ] || die "The container could not download the HyperProx installer from $RAW_BASE${NET_WHY:+: $NET_WHY}. Check that it can reach the internet, then run the same command again."
+  UI_STEP="6-${UI_STEPS}"; UI_STEP_TITLE="Installing HyperProx"
+  pct exec "$CTID" -- bash -c "$ui_env HYPERPROX_REF='$REF' HYPERPROX_REPO_URL='$REPO_URL_ARG' bash /run/hpx-install.sh < /dev/null; rc=\$?; rm -f /run/hpx-install.sh; exit \$rc" \
+    || install_rc=$?
+  [ "$install_rc" -ne 130 ] || { INTERRUPTED=1; exit 130; }      # Ctrl+C goes to the installer in the container, which says so this way
+  if [ "$install_rc" -ne 0 ]; then
+    # What a download in there said when it gave up, if that was it.
+    why="$(pct exec "$CTID" -- cat /run/hpx-install-why 2>/dev/null)" || true
+    [ -z "$why" ] || why="$(net_why <<< "$why")"
+    [ -z "$why" ] || die "The container lost its connection while downloading HyperProx: $why. It was tried several times. Run the same command again."
+    die "The HyperProx installer failed inside the container; the lines above say at what. Re-running starts afresh. To keep the container and look inside, add --keep-on-failure."
+  fi
   # install.sh drew steps 6 to 10 itself; from here a failure belongs to the last step, not to step 5.
   UI_STEP="$UI_STEPS"; UI_STEP_TITLE="Finishing the setup"
 
@@ -2210,12 +2574,12 @@ PVEYML
       NL_TRY=0
       warn "Could not add HyperProx's key to $AK_FILE, which is as it was; add a node login in Settings → Setup checklist"
     else
-      for _d in /etc/pve/nodes/*/; do [ -d "$_d" ] && NL_NODES+=("$(basename "$_d")"); done
+      for _d in "$PVE_ETC"/nodes/*/; do [ -d "$_d" ] && NL_NODES+=("$(basename "$_d")"); done
       _nl_ok=0; _nl_bad=()
       for _n in "${NL_NODES[@]}"; do
-        _ip="$(grep -o "\"$_n\": *{[^}]*" /etc/pve/.members 2>/dev/null | grep -o '"ip": *"[^"]*"' | cut -d'"' -f4)" || true   # a standalone node has no entry in .members: pipefail + set -e would end the install here
+        _ip="$(grep -o "\"$_n\": *{[^}]*" "$PVE_ETC/.members" 2>/dev/null | grep -o '"ip": *"[^"]*"' | cut -d'"' -f4)" || true   # a standalone node has no entry in .members: pipefail + set -e would end the install here
         if timeout 20 ssh -i "$NL_DIR/k" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes \
-             -o "UserKnownHostsFile=/etc/pve/nodes/$_n/ssh_known_hosts /etc/pve/priv/known_hosts" -o "HostKeyAlias=$_n" \
+             -o "UserKnownHostsFile=$PVE_ETC/nodes/$_n/ssh_known_hosts $PVE_ETC/priv/known_hosts" -o "HostKeyAlias=$_n" \
              "root@${_ip:-$_n}" true </dev/null >/dev/null 2>&1; then _nl_ok=$((_nl_ok+1)); else _nl_bad+=("$_n"); fi
       done
       if [ "$_nl_ok" -gt 0 ]; then
@@ -2231,10 +2595,12 @@ PVEYML
           ok "Node login: key hyperprox-ct${CTID} works on ${_nl_ok} of ${#NL_NODES[@]} nodes; held in memory until you create the owner account, then kept in the vault"
           [ "${#_nl_bad[@]}" -eq 0 ] || warn "It did not work on: ${_nl_bad[*]} (add a login for them in Settings → Setup checklist)"
         else
-          warn "Could not hand the node login to the setup wizard; add one in Settings → Setup checklist"
+          if ak_remove; then NL_TRY=0; fi
+          warn "Could not hand the node login to the setup wizard$([ "$NL_TRY" -eq 0 ] && echo ', so its key was taken out again'); add one in Settings → Setup checklist"
         fi
       else
-        warn "The new key did not work on any node, so no node login was given; add one in Settings → Setup checklist"
+        if ak_remove; then NL_TRY=0; fi
+        warn "The new key did not work on any node, so $([ "$NL_TRY" -eq 0 ] && echo 'it was taken out again and ')no node login was given; add one in Settings → Setup checklist"
       fi
       _nl_json=""
     fi
@@ -2242,7 +2608,8 @@ PVEYML
 
   _answers="$(mktemp)"; TMP_PATHS+=("$_answers"); chmod 600 "$_answers"
   {
-    printf '{"source":"bootstrap","hostRecord":"%s","answers":{' "$_hostrec"
+    # The public half of the node login, and the WireGuard container's number, tell uninstall.sh what is this install's.
+    printf '{"source":"bootstrap","hostRecord":"%s","nodeLoginKey":"%s","wireguardCt":"%s","answers":{' "$_hostrec" "$([ "$NL_TRY" -eq 1 ] && printf '%s' "$NL_LINE")" "$([ "$WG_CT_TRY" -eq 0 ] || printf '%s' "$WG_CTID")"
     printf '"node-health":%s,"power":%s,"gpu":%s,"charts":%s,"proxmox-metrics":%s,"dns":%s,"ai":%s,"igpu-access":%s,"vpn":"%s"},"results":[' \
       "$([ "$A_NODE_HEALTH" = yes ] && echo true || echo false)" "$([ "$A_POWER" = yes ] && echo true || echo false)" \
       "$([ "$A_GPU" = yes ] && echo true || echo false)" "$([ "$A_CHARTS" = yes ] && echo true || echo false)" \
@@ -2337,6 +2704,7 @@ PVEYML
   note "Then: open Plug-ins and press Scan, and HyperProx will find the services"
   note "already running on your network and offer to configure them."
   echo
+  tunnel_link
 }
 
 # ---------------------------------------------------------------------------
@@ -2349,8 +2717,8 @@ summary_box() {
   echo
   ui_table_top "Ready to install"
   ui_table_row "Container" "$CTID  $HOSTNAME  on $THIS_NODE"
-  if [ "$NET" = dhcp ]; then ui_table_row "Address" "DHCP on ${BRIDGE}"
-  else ui_table_row "Address" "${NET}  gw ${GATEWAY}  on ${BRIDGE}"; fi
+  if [ "$NET" = dhcp ]; then ui_table_row "Address" "DHCP on ${BRIDGE}${VLAN:+, VLAN $VLAN}"
+  else ui_table_row "Address" "${NET}  gw ${GATEWAY}  on ${BRIDGE}${VLAN:+, VLAN $VLAN}"; fi
   if [ -n "$DNS" ]; then ui_table_row "DNS" "${DNS//,/, }$([ "$DNS_FROM" = auto ] || echo " (from ${DNS_FROM})")"
   else ui_table_row "DNS" "the node's own"; fi
   ui_table_row "Size" "${CORES} cores · ${MEMORY} MB RAM · ${DISK} GB on ${STORAGE}"
@@ -2398,6 +2766,7 @@ success_card() {
   echo
   ui_link "Setup link (private):" "$SETUP_URL"
   echo
+  tunnel_link
 }
 
 # GPU monitoring already covers every Intel, NVIDIA and AMD GPU on NODE.

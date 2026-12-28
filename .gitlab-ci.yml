@@ -120,6 +120,11 @@ private-names:
     - bash scripts/test-ci-private-names.sh
     - bash scripts/ci-private-names.sh
 
+# A release tagged outside main's history can never update: caught here, on every pipeline after the tag exists.
+release-tags:
+  extends: .security
+  script: bash scripts/ci-release-tags.sh
+
 # Warms the pnpm store once per lockfile; every other job pulls it and installs from it in seconds.
 install:
   extends: .pnpm
@@ -184,9 +189,8 @@ test-setup:
   script:
     - bash scripts/ci-test-tmp.sh node --test apps/setup/test/*.test.mjs
 
-# The installer, nginx-front, env-lock and release-switch checks written as shell scripts. Only the ones that need no
-# Docker run here; the Docker-backed suites (test-grafana-*, test-monitoring-front, test-nginx-front) are run by hand
-# on a machine with Docker.
+# Every scripts/test-*.sh, found by name so a new one can't be forgotten. The ones that start containers (they call
+# docker) run in test-scripts-docker.
 test-scripts:
   extends: .pnpm
   stage: test
@@ -200,11 +204,20 @@ test-scripts:
         files: [scripts/ci-tools.sh]
       paths: [.ci-tools/]
   script:
-    - |
-      for t in bootstrap-node-login bootstrap-standalone ci-fresh-install ci-private-names cli-status env-lock install-checks install-config install-dns install-ref installer-ui release-switch; do
-        echo "== scripts/test-$t.sh"
-        bash "scripts/test-$t.sh"
-      done
+    - bash scripts/ci-script-tests.sh plain
+
+# On a runner without Docker this says so and ends as a warning (exit 77), never as a pass.
+test-scripts-docker:
+  extends: .pnpm
+  stage: test
+  needs: [install]
+  resource_group: script-tests-docker   # they use fixed test ports and names: one at a time
+  tags: ["$CI_HEAVY_TAG"]
+  allow_failure:
+    exit_codes: 77
+  script:
+    - pnpm --filter @hyperprox/api exec prisma generate
+    - bash scripts/ci-script-tests.sh docker
 
 test-hardware:
   extends: .pnpm

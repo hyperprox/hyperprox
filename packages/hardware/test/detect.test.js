@@ -2,6 +2,9 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const hw = require('..')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
 const { fakeNode, loadFixtures } = require('./harness')
 
 for (const fx of loadFixtures()) {
@@ -282,4 +285,125 @@ test('targetsFor: no node-exporter target when node health is not wanted', () =>
   const nodes = [{ node: 'a', gpus: [] }]
   assert.equal(hw.targetsFor(nodes, n => n, { nodeHealth: false })['nodes.json'].length, 0)
   assert.equal(hw.targetsFor(nodes, n => n)['nodes.json'].length, 1)
+})
+
+test('a node another HyperProx watches over a private link: node_exporter is left as it is, and the reason says so', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [listens, step, status] of [
+    ['100.64.0.7:9100', 'node-exporter.sh', 'skipped'], ['[fd7a::7]:9100', 'amd-gpu-metrics.sh', 'skipped'],
+    ['*:9100', 'node-exporter.sh', 'already'], ['0.0.0.0:9100', 'node-exporter.sh', 'already'], ['192.0.2.1:19100', 'node-exporter.sh', 'already'],
+  ]) {
+    const n = fakeNode({ drm_vendors: ['0x1002'], answering: status === 'already' ? { 9100: 'node_exporter_build_info 1' } : {} })
+    try {
+      fs.writeFileSync(path.join(n.bin, 'ss'), `#!/bin/bash\necho 'LISTEN 0 4096 ${listens} *:*'\n`, { mode: 0o755 })
+      const calls = path.join(n.root, 'calls')
+      for (const c of ['apt-get', 'systemctl']) fs.writeFileSync(path.join(n.bin, c), `#!/bin/bash\necho x >> ${calls}\n`, { mode: 0o755 })
+      const r = n.run(read('common.sh') + read(step))
+      assert.match(r.stdout, new RegExp(`^HPX-RESULT\\t${status}\\t`, 'm'), `${listens} ${step}: ${r.stdout}${r.stderr}`)
+      if (status === 'skipped') { assert.match(r.stdout, /answers only on .*another HyperProx/); assert.ok(!fs.existsSync(calls), 'nothing was installed or restarted') }
+    } finally { n.cleanup() }
+  }
+})
+
+test('node_exporter: another program on its port, or a start that fails, leaves no package behind', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [port, had, starts, result, purged] of [
+    [9100, false, true, /^HPX-RESULT\tskipped\tport 9100 is used by another program here \(python3\), so nothing was installed/m, false],
+    [22, false, false, /^HPX-RESULT\tfailed\tnode_exporter would not start: listen error: no/m, true],
+    [22, true, false, /^HPX-RESULT\tfailed\tnode_exporter would not start/m, false],
+  ]) {
+    const n = fakeNode({ drm_vendors: [], answering: {} })
+    try {
+      const calls = path.join(n.root, 'calls'), pkg = path.join(n.root, 'pkg')
+      if (had) fs.writeFileSync(pkg, '')
+      const w = (c, body) => fs.writeFileSync(path.join(n.bin, c), `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 })
+      w('ss', `echo 'LISTEN 0 5 0.0.0.0:${port} 0.0.0.0:* users:(("python3",pid=7,fd=3))'`)
+      w('apt-get', `case "$*" in *-s*) ;; *install*) : > ${pkg};; esac`)
+      w('dpkg-query', `[ -e ${pkg} ] && echo 'install ok installed'`)
+      w('systemctl', starts ? '' : 'exit 1'); w('journalctl', "echo 'listen error: no'")
+      const r = n.run(read('common.sh') + read('node-exporter.sh'))
+      assert.match(r.stdout, result, r.stdout + r.stderr)
+      const log = fs.readFileSync(calls, 'utf8')
+      assert.equal(/apt-get .*purge prometheus-node-exporter/.test(log), purged)
+      if (port === 9100) assert.doesNotMatch(log, /apt-get/)
+    } finally { n.cleanup() }
+  }
+})
+
+test('node_exporter that was installed but off: said so, the earlier state is kept, and a failure puts it back', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [had, answers, status] of [[true, true, 'done'], [false, true, 'done'], [true, false, 'failed'], [false, false, 'failed']]) {
+    const n = fakeNode({ drm_vendors: [], answering: {} })
+    try {
+      const calls = path.join(n.root, 'calls'), pkg = path.join(n.root, 'pkg'), was = path.join(n.sys, 'etc/hyperprox/node-exporter-was')
+      if (had) fs.writeFileSync(pkg, '')
+      // The harness links some names to the real programs: the link goes first, or this would write into the program itself.
+      const w = (c, body) => { const f = path.join(n.bin, c); fs.rmSync(f, { force: true }); fs.writeFileSync(f, `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 }) }
+      fs.symlinkSync('/bin/rmdir', path.join(n.bin, 'rmdir'))
+      w('ss', ''); w('journalctl', ''); w('sleep', '')
+      w('apt-get', `case "$*" in *-s*) ;; *install*) : > ${pkg};; esac`)
+      w('dpkg-query', `[ -e ${pkg} ] && echo 'install ok installed'`)
+      w('systemctl', `case "$1" in is-*) exit 1;; enable) ${answers ? `echo 'node_exporter_build_info 1' > ${n.root}/answering/9100` : ':'};; esac`)
+      const script = read('common.sh') + read('node-exporter.sh'), r = n.run(script), log = fs.readFileSync(calls, 'utf8')
+      assert.match(r.stdout, new RegExp(`^HPX-RESULT\\t${status}\\t`, 'm'), r.stdout + r.stderr)
+      if (status === 'done') {
+        assert.equal(/installed already, but not running: switched on/.test(r.stdout), had)
+        assert.equal(fs.readFileSync(was, 'utf8'), `installed=${had ? 'yes' : 'no'}\nenabled=no\nactive=no\n`)
+        fs.rmSync(path.join(n.root, 'answering/9100'))   // stopped since: a second run keeps what the first one found
+        n.run(script)
+        assert.match(fs.readFileSync(was, 'utf8'), new RegExp(`^installed=${had ? 'yes' : 'no'}\n`))
+      } else {
+        assert.ok(!fs.existsSync(was))
+        assert.equal(/purge/.test(log), !had)
+        assert.equal(/^systemctl disable prometheus-node-exporter$/m.test(log) && /^systemctl stop prometheus-node-exporter$/m.test(log), had, log)
+      }
+    } finally { n.cleanup() }
+  }
+})
+
+test('apt: broken from before is named as such; an upgrade or a removal of anything else is refused', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  for (const [sim, code, words] of [
+    ['E: dpkg was interrupted, you must manually run dpkg --configure -a', 100, /own package system is broken, from before HyperProx.*apt says: dpkg was interrupted, you must manually run dpkg --configure -a/],
+    ['E: Unable to locate package prometheus-node-exporter', 100, /apt cannot install prometheus-node-exporter here: Unable to locate package/],
+    ['Inst libc6 [2.40] (2.41 Debian)\nInst prometheus-node-exporter (1.9)', 0, /would upgrade or remove other packages/],
+    ['Remv other [1]\nInst prometheus-node-exporter (1.9)', 0, /would upgrade or remove other packages/],
+  ]) {
+    const n = fakeNode({ drm_vendors: [], answering: {} })
+    try {
+      const calls = path.join(n.root, 'calls')
+      const w = (c, body) => { const f = path.join(n.bin, c); fs.rmSync(f, { force: true }); fs.writeFileSync(f, `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 }) }
+      w('ss', ''); w('dpkg-query', ''); w('systemctl', 'exit 1'); w('sleep', '')
+      w('apt-get', `case "$*" in *-s*) echo '${sim}'; exit ${code};; esac`)
+      const r = n.run(read('common.sh') + read('node-exporter.sh'))
+      assert.match(r.stdout, /^HPX-RESULT\tfailed\t/m); assert.match(r.stdout.replace(/\n/g, ' '), words)
+      assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /^apt-get -q -y install/m)
+    } finally { n.cleanup() }
+  }
+})
+
+test('NVIDIA: a download that does not match its checksum is never installed', () => {
+  const read = f => fs.readFileSync(path.join(__dirname, '../node', f), 'utf8')
+  const n = fakeNode({ drm_vendors: ['0x10de'], answering: {} })
+  try {
+    const calls = path.join(n.root, 'calls')
+    const w = (c, body) => { const f = path.join(n.bin, c); fs.rmSync(f, { force: true }); fs.writeFileSync(f, `#!/bin/bash\necho "${c} $*" >> ${calls}\n${body}\n`, { mode: 0o755 }) }
+    w('nvidia-smi', ''); w('sleep', ''); w('systemctl', ''); w('install', ''); w('tar', '')
+    w('curl', 'o=""; p=""; for a in "$@"; do [ "$p" = -o ] && o="$a"; p="$a"; done; [ -n "$o" ] || exit 7; echo tampered > "$o"')
+    const r = n.run(read('common.sh') + read('nvidia-gpu-exporter.sh')), log = fs.readFileSync(calls, 'utf8')
+    assert.match(r.stdout, /^HPX-RESULT\tfailed\tthe download did not match its published checksum/m, r.stdout + r.stderr)
+    assert.doesNotMatch(log, /^(install|tar|systemctl) /m)
+  } finally { n.cleanup() }
+})
+
+test('what was added to a node is recorded for uninstall.sh: only "done", once, and an undo takes it off', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-work-'))
+  const read = () => fs.readFileSync(path.join(dir, 'data/setup/node-work.txt'), 'utf8')
+  const row = (node, step, status = 'done') => ({ node, step, status })
+  assert.equal(hw.recordNodeWork(dir, [row('a', 'node-exporter'), row('b', 'node-exporter', 'already'), row('b', 'rapl', 'failed')]), true)
+  hw.recordNodeWork(dir, [row('a', 'node-exporter'), row('b', 'amd-gpu-metrics')])
+  assert.equal(read(), 'a node-exporter\nb amd-gpu-metrics\n')
+  hw.recordNodeWork(dir, [row('b', 'amd-gpu-metrics-undo')])
+  assert.equal(read(), 'a node-exporter\n')
+  assert.equal(hw.recordNodeWork('/dev/null', [row('a', 'rapl')]), false, 'a record that cannot be written never throws')
 })

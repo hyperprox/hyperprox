@@ -17,6 +17,8 @@ const exporter  = require('./pve-exporter')
 const { updateEnvFile } = require('./env-file')
 const onboard   = require('./onboarding')
 const core      = require('./wizard-core')
+const { finishView } = require('./finish-view')
+const { upTargetsWords, watchedElsewhere, expectedJobs, verifyPrometheus } = require('./prometheus-check')
 
 const PORT     = parseInt(process.env.SETUP_PORT || '3001', 10)
 const ENV_PATH = path.resolve(process.env.ENV_FILE_PATH || '/opt/hyperprox/.env')
@@ -526,41 +528,19 @@ function annotateQuestions(questions, nodes, hw = onboard.hw) {
   })
 }
 
-/** "answers a query (2 of 3 targets up)": the targets whose `up` is 1, not every series the query returned. */
-function upTargetsWords(result) {
-  const rows = Array.isArray(result) ? result : []
-  const up = rows.filter(r => r && Array.isArray(r.value) && String(r.value[1]) === '1').length
-  return `answers a query (${up} of ${rows.length} target${rows.length === 1 ? '' : 's'} up)`
-}
-
-/** Ask Prometheus a real query; success means it answers. { ok, reason }. */
 /**
- * Ask Prometheus a real query until every target it has is up. Done only then: a snapshot taken before the file_sd
- * targets loaded said "1 of 2 targets up" and was shown as done. Once it answers, it gets `settleMs` more for the
- * rest to come up; then the real state is reported, `partial` when it answers with some targets still down.
+ * What finishing works from. A question whose work is already done is not asked, so the page sends "false" for
+ * it: that is "nothing to do", never "do not watch my nodes". What bootstrap.sh was told on the node wins, yes
+ * and no alike; without it, work already in place on every node counts as a yes.
  */
-async function verifyPrometheus(base, { get = onboard.getText, sleep = ms => new Promise(r => setTimeout(r, ms)), timeoutMs = 75_000, every = 3000, settleMs = 30_000 } = {}) {
-  let deadline = Date.now() + timeoutMs
-  let reason = 'Prometheus is not answering on this machine'
-  let answered = null
-  do {
-    const t = await get(`${base}/api/v1/query?query=up`, 4000)
-    if (t) {
-      try {
-        const d = JSON.parse(t)
-        if (d.status === 'success') {
-          const rows = Array.isArray(d.data && d.data.result) ? d.data.result : []
-          const up = rows.filter(r => r && Array.isArray(r.value) && String(r.value[1]) === '1').length
-          if (rows.length && up === rows.length) return { ok: true, reason: upTargetsWords(rows) }
-          if (!answered) { answered = Date.now(); deadline = Math.min(deadline, answered + settleMs) }
-          reason = upTargetsWords(rows)
-        } else reason = `Prometheus answered with an error: ${d.error || d.status}`
-      } catch { reason = 'Prometheus gave an answer that is not a query result' }
-    }
-    if (Date.now() >= deadline) break
-    await sleep(every)
-  } while (Date.now() < deadline)
-  return answered ? { ok: false, partial: true, reason } : { ok: false, reason }
+function settledNodeAnswers(answers, boot, nodes, hw = onboard.hw) {
+  const out = { ...answers }
+  const satisfied = new Set(annotateQuestions(hw.applicableQuestions(nodes || [], {}), nodes || [], hw).filter(q => q.satisfied).map(q => q.id))
+  for (const k of ['node-health', 'power', 'gpu']) {
+    if (typeof (boot || {})[k] === 'boolean') out[k] = boot[k]
+    else if (satisfied.has(k)) out[k] = true
+  }
+  return out
 }
 
 /** When bootstrap.sh's answers file was written: the readings in it are from then, not from now. */
@@ -726,7 +706,7 @@ const S = {
   providers:{ godaddy:{ enabled:false, key:'', secret:'' }, npm:{ enabled:false, host:'', port:'81' } },
   scan: { status: 'idle', error: '' },   // idle | running | done | failed: whether the service scan really ran
   hwState: { status: 'idle', attempt: 0, error: '' },   // idle | loading | ok | failed
-  hw: null, answers: {}, login: { username:'root', password:'', privateKey:'' }, loginRows: null, apply: null, finish: null
+  hw: null, answers: {}, login: { username:'root', password:'', privateKey:'' }, loginRows: null, apply: null, finish: null, finishLate: false, finishGone: false
 }
 
 function renderSteps(){
@@ -781,7 +761,7 @@ async function api(method, path, body, timeoutMs){
     document.body.innerHTML = '<div style="max-width:560px;margin:12vh auto;font:15px/1.6 system-ui;color:#e6edf3;background:#0a111c;padding:28px;border:1px solid #2fd6e8;border-radius:10px">' +
       '<h2 style="margin-top:0;color:#2fd6e8">Open the setup link from the installer</h2>' +
       '<p>For safety, the setup wizard only accepts requests that carry the setup key. Use the link the installer printed &mdash; it ends in <code>#k=&hellip;</code>.</p>' +
-      '<p>Lost it? On the HyperProx host run:<br><code>grep SETUP_SECRET /opt/hyperprox/.env</code><br>and open <code>https://&lt;host&gt;/setup#k=&lt;that value&gt;</code>.</p></div>'
+      '<p>Lost it? On the machine HyperProx runs on, this prints it again:<br><code>hyperprox setup-link</code></p></div>'
     throw new Error('setup key required')
   }
   return r.json()
@@ -992,13 +972,17 @@ function stepProviders(){
 // still opens the wizard on :3001 has the app on :3000.
 const APP = location.port === '3001' ? 'http://' + location.hostname + ':3000' : location.origin
 
+${finishView}
+
 function stepDone(){
+  const v = finishView(S.finish, S.finishLate, S.finishGone)
   const ip  = location.hostname
   return \`<div class="card" style="text-align:center">
-    <div class="success-icon">✓</div>
-    <div class="card-title" style="margin-bottom:.5rem">Cluster connected</div>
+    \${v.mark}
+    <div class="card-title" style="margin-bottom:.5rem">\${escHtml(v.title)}</div>
+    \${v.note ? '<div class="card-desc" style="margin-bottom:1rem">' + escHtml(v.note) + '</div>' : ''}
     \${S.finish ? '<div style="text-align:left;margin-bottom:1rem">' + checkRows(S.finish.checklist) + '</div>' : ''}
-    <div class="card-desc" style="margin-bottom:1rem">One step left: <strong>create the owner vault account</strong>. Open HyperProx and you will land on the sign-in page, which offers to create it. Choose an email and a master password, then scan the QR code with an authenticator app.</div>
+    \${v.go ? \`<div class="card-desc" style="margin-bottom:1rem">One step left: <strong>create the owner vault account</strong>. Open HyperProx and you will land on the sign-in page, which offers to create it. Choose an email and a master password, then scan the QR code with an authenticator app.</div>
     <div class="card-desc" style="margin-bottom:1.5rem">Two-factor authentication is required for the owner. The master password unlocks HyperProx and is never stored, so keep it safe: this release has no password recovery.</div>
     <div class="card-desc" style="margin-bottom:1rem">The button below carries your setup key to the sign-in page. Opened another way, the page asks for it: it is the part of the setup link after <code>k=</code>.</div>
     <div class="link-row"><span style="color:var(--muted)">Create owner</span><span class="link-url">\${APP}/login</span></div>
@@ -1008,6 +992,7 @@ function stepDone(){
         <button class="btn btn-primary" style="width:100%;font-size:16px">Create the owner account →</button>
       </a>
     </div>
+    \` : ''}
   </div>\`
 }
 
@@ -1119,13 +1104,21 @@ function bind(){
       setErr('prov-err', (res.errors || [res.error]).join(' '))
       btnProv.disabled = false; btnProv.textContent = 'Finish setup →'; return
     }
-    for(let i = 0; i < 120; i++){
-      await new Promise(r => setTimeout(r, 1500))
-      let st = null
-      try { st = await api('GET','/api/setup/finish-status') } catch {}
-      if(st && st.ok && st.finish){ S.finish = st.finish; if(st.finish.status !== 'running') break }
-    }
+    S.finish = null; S.finishLate = false; S.finishGone = false; let missed = 0
     go(4)
+    // Drawn as it arrives. After three minutes the page says so and goes on asking, less often.
+    for(let i = 0; cur === 4; i++){
+      await new Promise(r => setTimeout(r, S.finishLate ? 5000 : 1500))
+      const before = JSON.stringify([S.finish, S.finishLate, S.finishGone])
+      let st = null
+      try { st = await api('GET','/api/setup/finish-status', null, 8000) } catch {}
+      if(st && st.ok && st.finish) S.finish = st.finish
+      missed = st && st.ok ? 0 : missed + 1
+      S.finishGone = missed >= 4   // asked on: a phone may only have lost its connection for a moment
+      if(i >= 119) S.finishLate = true
+      if(cur === 4 && JSON.stringify([S.finish, S.finishLate, S.finishGone]) !== before) render()
+      if(S.finish && S.finish.status !== 'running') break
+    }
   }
 }
 
@@ -1310,18 +1303,22 @@ async function finishSetup(answers, svc = { applied: [] }) {
 
   const ctx = await clusterCtx().catch(() => null)
   const nodes = onboard.job.nodes.length ? onboard.job.nodes : ctx ? await onboard.detectFromProxmox(ctx.pve, ctx.nodes, ctx.addrs) : []
+  answers = settledNodeAnswers(answers, (onboard.bootstrapAnswers(HPX_DIR) || {}).answers, nodes)
   try {
     onboard.writeTargets(path.join(HPX_DIR, 'config/prometheus/targets'), nodes, ctx ? ctx.addrs : {}, { nodeHealth: answers['node-health'] !== false })
     try { require('../../packages/hardware/dashboard').writeClusterDashboard(HPX_DIR, require('../../packages/hardware/dashboard').vendorsOf(nodes)) } catch {}
-    add('Metrics list', 'done', `${nodes.length} node(s), with their GPUs; kept up to date by HyperProx from now on`)
+    if (!nodes.length) add('Metrics list', 'failed', 'no node could be read, so nothing is watched yet. Settings → Setup checklist tries again')
+    else add('Metrics list', 'done', `${nodes.length} node(s), with their GPUs; kept up to date by HyperProx from now on`)
   } catch (e) { add('Metrics list', 'failed', e.message) }
 
   const up = await runCmd('docker compose up -d --remove-orphans')
   add('Services', up.ok ? 'done' : 'failed', up.ok ? (profiles.length ? `started: ${profiles.join(', ')}` : 'started') : up.out.trim().split('\n').pop())
 
+  const elsewhere = watchedElsewhere(onboard.bootstrapAnswers(HPX_DIR))
   // "Started" is the compose command's word. For charts, ask Prometheus itself.
   if (up.ok && profiles.includes('monitoring')) {
-    const v = await verifyPrometheus('http://127.0.0.1:9090', { timeoutMs: Number(process.env.HPX_SETUP_VERIFY_MS || 75_000), get: onboard.getText })
+    const v = await verifyPrometheus('http://127.0.0.1:9090', { timeoutMs: Number(process.env.HPX_SETUP_VERIFY_MS || 75_000), get: onboard.getText, elsewhere,
+      expect: expectedJobs(path.join(HPX_DIR, 'config/prometheus/targets'), profiles, elsewhere) })
     add('Charts and dashboards', v.ok ? 'done' : v.partial ? 'partly' : 'failed',
       v.ok ? `Prometheus ${v.reason}` : v.partial ? `Prometheus ${v.reason}: the rest are not answering yet; Settings → Setup checklist shows them` : `Prometheus is not working: ${v.reason}. Check it with: docker compose logs prometheus`)
   }
@@ -1331,7 +1328,7 @@ async function finishSetup(answers, svc = { applied: [] }) {
     const pull = `bash -c 'for i in $(seq 1 30); do docker exec hyperprox-ollama ollama list >/dev/null 2>&1 && break; sleep 2; done; docker exec hyperprox-ollama ollama pull ${onboard.hw.AI_MODEL}'`
     const child = require('child_process').spawn('bash', ['-c', TESTING && process.env.HPX_SETUP_RUN ? `${process.env.HPX_SETUP_RUN} ${pull}` : pull], { detached: true, stdio: 'ignore' })
     child.unref()
-    add('Local AI', 'done', `Ollama started; ${onboard.hw.AI_MODEL} is downloading (about 2 GB)`)
+    add('Local AI', 'waiting', `Ollama started; ${onboard.hw.AI_MODEL} is downloading (about 2 GB)`)
   }
 
   // Check in Prometheus, not the scripts' word. It scrapes every 15 s; give it a minute.
@@ -1341,19 +1338,23 @@ async function finishSetup(answers, svc = { applied: [] }) {
     let checks = []
     const deadline = Date.now() + Number(process.env.HPX_SETUP_VERIFY_MS || 75_000)
     do {
-      checks = await onboard.hw.verifyOutcome(answers, nodes, onboard.promQuery())
-      if (checks.every(c => c.status === 'ok')) break
+      checks = (await onboard.hw.verifyOutcome(answers, nodes, onboard.promQuery())).map(c => c.id === 'node-health' && c.status !== 'ok' && elsewhere.has(c.node)
+        ? { ...c, status: 'elsewhere', reason: 'another HyperProx, or someone, set its node_exporter to answer another address only, so it has no figures here' } : c)
+      if (checks.every(c => c.status === 'ok' || c.status === 'elsewhere')) break
       await new Promise(r => setTimeout(r, 5000))
     } while (Date.now() < deadline)
-    for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' ? 'skipped' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
+    for (const c of checks) add(`Prometheus: ${c.id}`, c.status === 'ok' ? 'done' : c.status === 'waiting' ? 'waiting' : c.status === 'elsewhere' ? 'partly' : 'failed', `${c.node ? c.node + ': ' : ''}${c.reason}`)
   }
 
+  for (const r of onboard.openSteps(onboard.bootstrapAnswers(HPX_DIR))) add(r.label, r.status, r.reason)
   const rs = await runCmd('systemctl restart hyperprox-api hyperprox-frontend')
   if (!rs.ok) add('Restart', 'failed', rs.out.trim().split('\n').pop())
-  for (let i = 0; i < 60; i++) {
-    if (await onboard.getText(`http://127.0.0.1:${API_PORT}/health`, 2000)) break
-    await new Promise(r => setTimeout(r, 1000))
+  let back = false
+  for (const end = Date.now() + Number(process.env.HPX_SETUP_BACK_MS || 90_000); !back && Date.now() < end;) {
+    back = Boolean(await onboard.getText(`http://127.0.0.1:${API_PORT}/health`, 2000))
+    if (!back) await new Promise(r => setTimeout(r, 1000))
   }
+  add('HyperProx', back ? 'done' : 'failed', back ? 'restarted, and answers' : 'did not answer again after its restart. On its machine: systemctl status hyperprox-api, and hyperprox status')
   const held = onboard.heldSummary()
   const hostRecord = ((onboard.bootstrapAnswers(HPX_DIR) || {}).hostRecord) || null
   if (held.nodeLogin || held.godaddy || hostRecord) {
@@ -1675,7 +1676,7 @@ const server = http.createServer(async (req, res) => {
       const serviceHosts = sanitizeServiceHosts(body.serviceHosts)
       const svc = applyServices(services, serviceHosts)   // the Existing-services toggles take effect here, not only at the end
       writeProgress({ answers, services, serviceHosts })
-      void onboard.applyAnswers(answers, ctx, nodeRunner())
+      void onboard.applyAnswers(answers, ctx, nodeRunner(), HPX_DIR)
       return sendJson(res, 200, { ok: true, services: svc.applied })
     }
     if (req.method === 'GET' && route === 'apply-status') {
@@ -1707,8 +1708,6 @@ const server = http.createServer(async (req, res) => {
       if (finish && finish.status === 'running') return sendJson(res, 200, { ok: true })
       const boot = (onboard.bootstrapAnswers(HPX_DIR) || {}).answers || {}
       const answers = { ...boot, ...sanitizeAnswers(body.answers) }
-      // What bootstrap.sh was told not to do on the nodes stays not done: the wizard's own defaults must not turn it back on.
-      for (const k of ['node-health', 'power', 'gpu']) if (boot[k] === false) answers[k] = false
       const services = sanitizeServices(body.services)
       const serviceHosts = sanitizeServiceHosts(body.serviceHosts)
       const svc = applyServices(services, serviceHosts)
@@ -1732,7 +1731,7 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-module.exports = { upTargetsWords, sanitizeServiceHosts, verifyPrometheus, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
+module.exports = { settledNodeAnswers, upTargetsWords, sanitizeServiceHosts, verifyPrometheus, expectedJobs, watchedElsewhere, annotateQuestions, summaryLines, applyServices, serviceEnv, sanitizeServices, readProgress, writeProgress, progressPath, bootstrapTakenAt, tokenName, tokenComment, ensureToken, heldToken, resumeStep, composeProfiles, setupExporter, exporterErrorText, pveAdapter, WIZARD_HTML }
 
 if (require.main === module) {
   setupSecret()

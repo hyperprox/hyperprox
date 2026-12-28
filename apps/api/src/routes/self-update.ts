@@ -136,7 +136,7 @@ export function buildSelfUpdateRoutes(deps: SelfUpdateRouteDeps = {}): FastifyPl
 
     fastify.get('/summary', async (req, reply) => {
       if (!req.session) return reply.status(401).send({ ok: false, code: 'unauthenticated', error: 'Authentication required' })
-      const c = svc.lastCheck()
+      const c = await svc.currentCheck()
       const job = await svc.job()
       const checkout = await svc.installed().catch(() => null)
       // The version that is running, not whatever the checkout has moved on to (a build that was never switched in).
@@ -168,7 +168,7 @@ export function buildSelfUpdateRoutes(deps: SelfUpdateRouteDeps = {}): FastifyPl
         installed, running: { version: APP_VERSION.version, commit: APP_VERSION.sha, describe: APP_VERSION.describe }, notRunning,
         // The channel in effect, whether someone chose it or it follows the install's kind, and why.
         channel: svc.channelInfo(),
-        settings: svc.settings(), locks: svc.locks(), autoInstallBlocked: svc.autoInstallBlocked(), check: svc.lastCheck(), job,
+        settings: svc.settings(), locks: svc.locks(), autoInstallBlocked: svc.autoInstallBlocked(), check: await svc.currentCheck(), job,
         whatsNew: await svc.whatsNew().catch(() => null),
         upstream: { repoUrl: cfg.repoUrl, mirrorUrl: cfg.mirrorUrl, trustedKeys: !!cfg.trustedKeys },
       }
@@ -176,7 +176,7 @@ export function buildSelfUpdateRoutes(deps: SelfUpdateRouteDeps = {}): FastifyPl
 
     let lastManual = 0
     fastify.post('/check', { preHandler: admin }, async (req, reply) => {
-      if (Date.now() - lastManual < 60_000) return reply.status(429).send({ ok: false, error: 'Checked less than a minute ago.', check: svc.lastCheck() })
+      if (Date.now() - lastManual < 60_000) return reply.status(429).send({ ok: false, error: 'Checked less than a minute ago.', check: await svc.currentCheck() })
       lastManual = Date.now()
       return { check: await svc.check() }
     })

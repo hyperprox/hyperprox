@@ -1,10 +1,12 @@
 // The dashboard's at-a-glance logic and the bell's merged list (lib/dashboard-glance.ts, lib/bell-items.ts).
+import './css-stub'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { storageRows, levelOf, clusterHealth, liveEvents, ageWords } from '../lib/dashboard-glance'
 import { mergeBellItems, bellSummary, clusterAttentionLink, withoutAcceptedCephAlert } from '../lib/bell-items'
 import { mergeAlerts } from '../lib/shell-alerts'
 import { buildAttention } from '../components/dashboard/attention'
+import { attentionInputOf, type FastData, type SlowData } from '../components/dashboard/GlanceView'
 
 const GiB = 1024 ** 3
 const st = (storage: string, node: string, used: number, total: number, extra: object = {}) => ({ storage, node, used: used * GiB, total: total * GiB, shared: 0, active: 1, enabled: 1, type: 'dir', ...extra })
@@ -166,4 +168,11 @@ test('every warning row can be accepted by its own code, and an accepted one lea
   assert.equal(clusterHealth({ nodesOnline: 1, nodesTotal: 1, quorate: true, cpuPct: 10, memPct: 10, storagePct: null, events: liveEvents(after) }).level, 'good')
   assert.equal(isAcceptedAlert(cpu, acc), true)
   assert.equal(isAcceptedAlert(cpu, {}), false)
+})
+
+test('a Grafana that is still starting is not a problem; one that does not answer is', () => {
+  const of = (state: 'starting' | 'unreachable') => attentionInputOf({ nodes: [{ node: 'n1', status: 'online' }], vms: [], storage: [] } as unknown as FastData,
+    { ceph: null, osds: [], ha: [], services: { npm: { connected: false, state: 'not-configured' }, grafana: { connected: false, state } } } as SlowData, [])
+  assert.deepEqual(of('starting').unreachable, [])
+  assert.deepEqual(of('unreachable').unreachable.map(s => s.name), ['Grafana'])
 })

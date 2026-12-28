@@ -18,12 +18,13 @@ import { guestPolicy, nodePolicy } from '../updates/policy'
 import type { NodeMaintPolicy } from './gate'
 import { CEPH_PRESENT_COMMAND, NODE_SERVICES_COMMAND } from '../updates/commands'
 import { confirmedHomePins } from '../hostkey-pins'
-import { keyFileScript } from './keyfile'
+import { KEYFILE, keyFileScript } from './keyfile'
 import { GATE_PATH, GATE_PATTERNS_PATH, GATE_POLICY_PATH, GATE_STATE_DIR, authorizedKeyLine, installGateCommand } from './gate'
 import { onUnlock } from '../vault/state'
 import { whenProxmoxEnvReady } from '../credentials'
+import { heldLoginStored } from '../setup-handoff'
 import {
-  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, openBundle, provisionSchedulerCredential, refreshSealed, runAsScheduler, saveProof, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
+  SCHEDULER_ROLE, SCHEDULER_TOKEN, SCHEDULER_USER, forgetBundle, forgetSealKey, notePublicKey, openBundle, provisionSchedulerCredential, refreshSealed, runAsScheduler, saveProof, runsWhileLockedSetting, revokePending, setRevokePending, type SchedulerBundle,
 } from './index'
 
 const plexCopy = async () => {
@@ -70,6 +71,26 @@ export async function nodeMaintPolicies(exec: ReturnType<typeof productionExecut
   }))
 }
 
+/**
+ * Another HyperProx on the same cluster. The gate, its policy file and the scheduler's token exist once per cluster, so a second
+ * HyperProx that set up its own would replace the first one's rules and token. Its key line in authorized_keys gives it away: the
+ * gate's command with a key that is not ours. A line for our own address is this machine's earlier install, not somebody else.
+ */
+export const gateKeysScript = (file = KEYFILE) => `echo "seen \${SSH_CONNECTION%% *}"; sed -nE 's|^.*command="${GATE_PATH}",from="([^"]+)".* ssh-ed25519 ([^ ]+).*$|gate \\1 \\2|p' ${file}`
+export function otherScheduler(output: string, ownBody: string | null): string | null {
+  const seen = /^seen (\S+)/m.exec(output)?.[1] ?? null
+  for (const m of output.matchAll(/^gate (\S+) (\S+)$/gm)) if (m[2] !== ownBody && m[1] !== seen) return m[1]
+  return null
+}
+async function findOtherScheduler(exec: ReturnType<typeof productionExecutor>, node: string, ownBody: string | null): Promise<string | null> {
+  const r = await exec.nodeExec(node, gateKeysScript(), undefined, 30_000)
+  if (r.code !== 0 || !/^seen /m.test(r.output)) throw new Error(`could not read ${KEYFILE} on ${node}: ${r.output.slice(0, 160)}`)
+  return otherScheduler(r.output, ownBody)
+}
+export const otherSchedulerText = (at: string) =>
+  `another HyperProx (at ${at}) already looks after scheduled maintenance on this cluster, so this one leaves it alone. Maintenance you start yourself works in both. `
+  + `If that HyperProx is gone, delete its line (the one with maint-gate and from="${at}") from ${KEYFILE} on a node and unlock this one again.`
+
 const asResult = (e: any) => ({ code: -1, output: String(e?.message ?? e), timedOut: false })
 
 /** On an unlock when it is already set up: refresh each node's gate and policy file (never over the key). */
@@ -83,6 +104,7 @@ export async function refreshNodePolicies(log: (m: string) => void = () => undef
   }
   // An existing key line with an older option string is replaced in place (the same safe rewrite as everywhere else).
   const b = openBundle()
+  if (b) notePublicKey(b)   // sealed by a version that did not write it
   if (b && online.length) {
     const seen = await exec.nodeExec(online[0].name, 'echo "${SSH_CONNECTION%% *}"', undefined, 30_000)
     const line = authorizedKeyLine(b.ssh.publicKey, seen.output.trim().split(/\s+/).pop() ?? '')
@@ -144,6 +166,9 @@ export async function proveSchedulerCredential(b: SchedulerBundle, exec: ReturnT
 export async function setUpSchedulerCredential(log: (m: string) => void = () => undefined): Promise<SchedulerBundle> {
   const exec = productionExecutor()
   const pve = homePve()
+  const first = (await exec.clusterStatus()).nodes.find(x => x.online)
+  const other = first ? await findOtherScheduler(exec, first.name, null) : null
+  if (other) { const text = otherSchedulerText(other); saveProof(text); throw new Error(text) }
   const b = await provisionSchedulerCredential({
     admin: pve, host: process.env.PROXMOX_HOST ?? '', port: Number(process.env.PROXMOX_PORT ?? 8006), log, plex: plexCopy,
     authorizeKey: pub => authorizeOnNodes(exec, pub), hostKeys: () => nodeHostKeys(exec),
@@ -182,7 +207,10 @@ export function migrateOnUnlock(log: (m: string, level?: 'warn' | 'error') => vo
           if (problem) log(`[scheduler] scheduled maintenance would not work while HyperProx is locked: ${problem}`, 'error')
           else log('[scheduler] checked: scheduled maintenance can reach every online node while HyperProx is locked')
         }
-        else await setUpSchedulerCredential(m => log(m))
+        else {
+          await heldLoginStored()   // the first sign-in after setup: the node login reaches the vault just after the unlock
+          await setUpSchedulerCredential(m => log(m))
+        }
       } catch (e: any) { log(revoking ? `[scheduler] revoke is still pending: ${e?.message ?? e}` : `[scheduler] could not set up the scheduler credential: ${e?.message ?? e}`, 'warn') }
       finally { migrating = false }
     })()
@@ -196,18 +224,22 @@ export async function revokeSchedulerCredential(log: (m: string) => void = () =>
   const pve = homePve()
   const body = b?.ssh.publicKey.split(' ')[1]
   const online = (await exec.clusterStatus()).nodes.filter(x => x.online)
+  // Another HyperProx's gate, rules and user are the same files and names: they stay for it. Only what is ours goes.
+  const shared = online.length ? await findOtherScheduler(exec, online[0].name, body ?? null) : null
+  if (shared && !b) { forgetBundle(); forgetSealKey(); log(`[scheduler] nothing of this HyperProx's to remove; the one at ${shared} keeps its own`); return }
   for (const n of online) {
     // authorized_keys is a link into the cluster filesystem: the safe rewrite (lib/scheduler-credential/keyfile.ts) or nothing.
     if (body) {
       const k = await exec.nodeExec(n.name, keyFileScript({ body, line: null }), undefined, 60_000)
       if (k.code !== 0 || !/hp-(rewritten|nothing-to-do)/.test(k.output)) throw new Error(`could not remove the scheduler key from ${n.name}: ${k.output.slice(0, 160)}`)
     }
+    if (shared) continue
     const r = await exec.nodeExec(n.name, `rm -rf ${GATE_PATH} ${GATE_PATTERNS_PATH} ${GATE_POLICY_PATH} ${GATE_STATE_DIR}; echo hp-revoked`, undefined, 60_000)
     if (r.code !== 0 || !/hp-revoked/.test(r.output)) throw new Error(`could not remove the scheduler key from ${n.name}: ${r.output.slice(0, 160)}`)
   }
-  for (const [path, method] of [[`/access/users/${encodeURIComponent(SCHEDULER_USER)}/token/${SCHEDULER_TOKEN}`, 'DELETE'], [`/access/users/${encodeURIComponent(SCHEDULER_USER)}`, 'DELETE'], [`/access/roles/${SCHEDULER_ROLE}`, 'DELETE']] as const) {
+  if (!shared) for (const [path, method] of [[`/access/users/${encodeURIComponent(SCHEDULER_USER)}/token/${SCHEDULER_TOKEN}`, 'DELETE'], [`/access/users/${encodeURIComponent(SCHEDULER_USER)}`, 'DELETE'], [`/access/roles/${SCHEDULER_ROLE}`, 'DELETE']] as const) {
     try { await pve.fetchStrict(path, method) } catch (e: any) { if (!/HTTP 404|does not exist|no such/i.test(String(e?.message))) throw e }
   }
   forgetBundle(); forgetSealKey()
-  log('[scheduler] the scheduler credential was removed from the nodes, Proxmox and this host')
+  log(shared ? `[scheduler] this HyperProx's key was removed; the gate and the Proxmox user stay for the HyperProx at ${shared}` : '[scheduler] the scheduler credential was removed from the nodes, Proxmox and this host')
 }

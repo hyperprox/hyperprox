@@ -805,6 +805,7 @@ function useFiringAlerts(): { alerts: FiringAlert[] | null; down: boolean } {
 // Every service ends in a visible state. "checking" exists only for the moment before the first answer.
 const SERVICE_PILL: Record<ServiceState | 'checking', { text: string; color: string }> = {
   'connected':      { text: 'connected',      color: 'var(--good)' },
+  'starting':       { text: 'starting',       color: 'var(--text-muted)' },
   'unreachable':    { text: 'unreachable',    color: 'var(--crit-2)' },
   'not-configured': { text: 'not configured', color: 'var(--text-muted)' },
   'checking':       { text: 'checking',       color: 'var(--text-muted)' },

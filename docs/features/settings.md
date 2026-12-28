@@ -17,7 +17,7 @@ a **Save** button that sends only what you typed, and a **Test** button (the Hyp
 | Remote access | Tailscale, NetBird, MikroTik WireGuard (a separate, limited RouterOS login for peers only) |
 | System | HyperProx's own address |
 
-Only Proxmox and the proxy manager are needed for HyperProx to work. The header counts them separately from the
+Only Proxmox is needed for HyperProx to work. The header counts it separately from the
 optional connections, so an unused provider never makes setup look unfinished. Saving or testing a connection
 sends a stored secret somewhere, so HyperProx shows what will happen and asks you to confirm first.
 

@@ -247,7 +247,7 @@ export default function MonitoringPage() {
     { label: 'warnings', value: warningAlerts.length, tone: warningAlerts.length ? 'warn' : 'dim' },
     { label: 'nodes reporting', value: nodes.length, tone: 'accent' },
   ]
-  const title = monitoringTitle({ loading, promDown, critical: criticalAlerts.length, warning: warningAlerts.length, firing: firingCount })
+  const title = monitoringTitle({ loading, promDown, critical: criticalAlerts.length, warning: warningAlerts.length, firing: firingCount, nodes: nodes.length })
   const tabs = ['overview', 'grafana', 'alerts'] as const
 
   return (
@@ -282,7 +282,7 @@ export default function MonitoringPage() {
       {tab === 'overview' && (
         <>
           <Panel title="Nodes" sub="CPU · memory · disk · last hour">
-            {sortedNodes.length === 0 ? <p className={styles.empty}>{loading ? 'Loading…' : 'No node metrics yet.'}</p> : (
+            {sortedNodes.length === 0 ? <p className={styles.empty}>{loading ? 'Loading…' : promDown ? 'No node metrics.' : <>No node is being measured. Node health is a yes-or-no step in the <a href="/settings/setup-checklist" style={{ color: 'var(--accent)' }}>Setup checklist</a>; once it is on, the first figures take about a minute.</>}</p> : (
               <NodeTiles label="Node metrics">
                 {sortedNodes.map(n => (
                   <NodeTile key={n.node} name={n.node} cpu={n.cpu || 0} mem={n.memory || 0} sub={`disk ${(n.disk || 0).toFixed(1)}% · load ${(n.load || 0).toFixed(2)}${diskWaitText(n.iowait)}`}>
@@ -322,7 +322,7 @@ export default function MonitoringPage() {
           )}
 
           {firing.length === 0 && !loading && !promDown && (
-            <Panel title="Alerts"><p className={styles.empty}>No active alerts — cluster is healthy</p></Panel>
+            <Panel title="Alerts"><p className={styles.empty}>{nodes.length ? 'No active alerts — cluster is healthy' : 'No active alerts'}</p></Panel>
           )}
         </>
       )}

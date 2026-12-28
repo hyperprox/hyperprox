@@ -25,7 +25,12 @@ hp_safe_apt_install() {
   sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || {
     # The package lists may never have been fetched on this node. Refreshing them changes no package.
     apt-get -q update >/dev/null 2>&1 || true
-    sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || { echo "apt cannot install ${want[*]} here"; return 1; }
+    sim="$(apt-get -s -q install --no-install-recommends "${want[@]}" 2>&1)" || {
+      if grep -qiE 'dpkg was interrupted|unmet dependencies|fix-broken|half-(installed|configured)' <<< "$sim"; then
+        echo "this node's own package system is broken, from before HyperProx. Put that right first. apt says: $(grep -m1 '^E: ' <<< "$sim" | cut -c4-200)"
+      else echo "apt cannot install ${want[*]} here: $(grep -m1 '^E: ' <<< "$sim" | cut -c4-160)"; fi
+      return 1
+    }
   }
   # "Inst pkg [old-version] (new ...)" is an upgrade of something already installed; "Remv" a removal.
   if printf '%s\n' "$sim" | grep -qE '^(Inst [^ ]+ \[|Remv |Purg )'; then
@@ -44,6 +49,23 @@ hp_write_file() {
   mkdir -p "$(dirname "$path")"
   ( umask 022; printf '%s\n' "$content" > "$path.hpx-tmp" ) && chmod "$mode" "$path.hpx-tmp" && mv -f "$path.hpx-tmp" "$path"
   echo written
+}
+
+# hp_only_on PORT: something listens on PORT, but only on particular addresses (not all, not this machine's own): prints them.
+# A HyperProx elsewhere that watches this node over a private link sets node_exporter up like that, on purpose.
+hp_only_on() {
+  ss -ltnH 2>/dev/null | awk -v p=":$1" '
+    substr($4, length($4) - length(p) + 1) == p { a = substr($4, 1, length($4) - length(p)); sub(/%.*/, "", a)
+      if (a == "*" || a == "0.0.0.0" || a == "[::]" || a ~ /^127\./ || a == "[::1]") wide = 1; else out = out (out ? ", " : "") a }
+    END { if (wide || !out) exit 1; print out }'
+}
+
+# hp_port_user PORT: something listens on PORT; prints the program's name when it can be told.
+hp_port_user() {
+  local l; l="$(ss -ltnpH 2>/dev/null | awk -v p=":$1" 'substr($4, length($4) - length(p) + 1) == p')"
+  [ -n "$l" ] || return 1
+  grep -oE 'users:\(\("[^"]+' <<< "$l" | head -1 | cut -d'"' -f2
+  return 0
 }
 
 # hp_answers PORT PATTERN: the exporter on PORT serves metrics matching PATTERN, now (waits up to ~10 s).
