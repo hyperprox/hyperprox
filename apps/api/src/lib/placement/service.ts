@@ -567,20 +567,24 @@ export class PlacementService {
     const timeout = this.d.taskTimeoutMs ?? 2 * 3600_000
     const watch = this.d.watchMs ?? 24 * 3600_000
     const base = `/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}`
-    let stuck = false
+    let stuck = false, silent = false
     const running = async () => { if (stuck) await this.own(id, { status: 'running', error: null }) }
-    await waitPveTask(() => this.d.pve().fetchStrict<TaskState>(`${base}/status`).catch(() => null), {   // a busy node can be slow to answer during a migration
+    await waitPveTask(async () => {
+      const st = await this.d.pve().fetchStrict<TaskState>(`${base}/status`).catch(() => null)   // a busy node can be slow to answer during a migration
+      silent = !st?.status
+      return st
+    }, {
       sleep: ms => this.sleep(ms), pollMs: () => (stuck ? Math.max(this.poll(), 30_000) : this.poll()),
       onPoll: async waited => {
         await this.beat(id)
         if (!stuck && waited >= timeout) {
           stuck = true
-          await this.markStuck(id, plan, `Proxmox's task is still running after ${Math.round(timeout / 60_000)} min.`)
+          await this.markStuck(id, plan, silent ? `${node} does not answer, so HyperProx cannot see whether the move still runs.` : `Proxmox's task is still running after ${Math.round(timeout / 60_000)} min.`)
         }
       },
-      timeoutMs: timeout + watch,
+      timeoutMs: timeout + watch, blindMs: Infinity,   // a silent node says nothing about the move, which may go on: only `late` ends this wait, and never as a failure
       late: async () => {
-        await this.own(id, { status: 'stuck', error: `Proxmox's task was still running when HyperProx stopped watching (${Math.round((timeout + watch) / 3600_000)} h). Check it in Proxmox; this move stays stuck until you do.` })
+        await this.own(id, { status: 'stuck', error: `${silent ? `${node} gave no answer` : "Proxmox's task was still running"} when HyperProx stopped watching (${Math.round((timeout + watch) / 3600_000)} h). Check it in Proxmox; this move stays stuck until you do.` })
         return new StuckForGood()
       },
       failed: async exit => {

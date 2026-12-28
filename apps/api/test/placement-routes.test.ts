@@ -680,6 +680,36 @@ test('N2. a migrate request that errors: its task found and waited on; none foun
   assert.equal(next.json().code, 'busy')
 })
 
+test('a node that gives no answer: the move is stuck, never failed, and its slot stays held, after half an hour and after the watch', async () => {
+  reset()
+  const cookie = await reconfirmed()
+  let polls = 0, answers = false
+  const key = '/nodes/node1/tasks/UPID%3Anode1%3A0000AAAA%3A0000BBBB%3A6AF89939%3Avzmigrate%3A107%3Aroot%40pam!hyperprox%3A/status'
+  Object.defineProperty(fixture, key, { get: () => { polls++; if (answers) return { status: 'stopped', exitstatus: 'OK' }; throw new Error('HTTP 595 no route to host') }, configurable: true, enumerable: true })
+  const r = await app.inject({ method: 'POST', url: `${B}/guests/lxc/107/move`, headers: { cookie }, payload: { target: 'node2' } })
+  assert.equal(r.statusCode, 200, r.body)
+  const id = r.json().data.id
+  const held = async (when: string) => {
+    const m = (await store.get(id))!
+    assert.equal(m.status, 'stuck', `${when}: ${m.error}`)
+    assert.equal(m.endedAt ?? null, null, when)
+    const second = await app.inject({ method: 'POST', url: `${B}/guests/lxc/108/move`, headers: { cookie }, payload: { target: 'node3' } })
+    assert.equal(second.statusCode, 409, `${when}: no other move while this one may still be running`)
+    assert.equal(second.json().code, 'busy')
+  }
+  // Once stuck it asks every 30 seconds: 200 more polls are an hour and a half.
+  for (let i = 0; i < 20_000 && polls < 250; i++) await new Promise(res => setImmediate(res))
+  assert.ok(polls >= 250, `it goes on asking (${polls} polls)`)
+  await held('after an hour and a half')
+  assert.match((await store.get(id))!.error!, /node1 does not answer/)
+  // And when the watch itself ends (24 hours), it is still not a failure.
+  for (let i = 0; i < 40_000 && !/stopped watching/.test((await store.get(id))!.error!); i++) await new Promise(res => setImmediate(res))
+  assert.match((await store.get(id))!.error!, /node1 gave no answer when HyperProx stopped watching/)
+  await held('after the watch')
+  assert.ok(!audits.some(a => a.action === 'placement.move.result'), 'no result is written for a move whose end nobody saw')
+  answers = true
+})
+
 test('the watcher writes only rows it still owns and that are in flight: a resolved row is never overwritten, nor its heartbeat', async () => {
   reset()
   const cookie = await reconfirmed()
