@@ -21,7 +21,7 @@ import { homePve, pveFromEnv, remotePve } from './pve-env'
 import { currentClusterId } from './clusters/context'
 import { listGuests, type ClusterGuest } from './pve/guests'
 import { configAddresses, liveAddresses } from './wizard-placement'
-import { findSelf, localIdentity } from './remote/self'
+import { findSelf, guestIdentity, localIdentity, type LocalIdentity } from './remote/self'
 import { wizardStore } from './catalogue-store'
 import { getCluster, listClusters, HOME_ID } from './clusters/registry'
 
@@ -81,15 +81,29 @@ function productionClusters(): ClusterAccess[] {
   return out
 }
 
-/** This guest: the one running guest whose MAC, or else fixed address, is this machine's. Never its name: any guest can have that. */
+/**
+ * This guest: the one running guest whose MAC, or else fixed address, is this machine's. Never its name: any guest can have that.
+ * null: every running guest was read and none is it. Throws when that cannot be said: a guest that could not be read may be it, two
+ * guests have what this machine has, or this machine does not know its own network card.
+ */
 export async function ownGuest(c: ClusterAccess, local = localIdentity()): Promise<number | null> {
   const guests = new Map((await c.guests()).filter(g => g.running && !g.template).map(g => [String(g.vmid), g]))
-  const id = await findSelf([...guests].map(([id, g]) => ({ ...g, id, kind: g.type })), async m => (await c.config(guests.get(m.id)!)) ?? {}, local)
+  if (!local.macs.length && !local.ips.length) throw new Error('HyperProx could not tell which guest it runs in: it does not know its own network card.')
+  const unread: string[] = [], like: string[] = []
+  const mine = (i: LocalIdentity) => i.macs.some(m => local.macs.includes(m)) || i.ips.some(a => local.ips.includes(a))
+  const id = await findSelf([...guests].map(([id, g]) => ({ ...g, id, kind: g.type })), async m => {
+    const cfg = await c.config(guests.get(m.id)!).catch(() => null)
+    if (!cfg) unread.push(m.id)
+    else if (mine(guestIdentity(cfg))) like.push(m.id)
+    return cfg ?? {}
+  }, local)
+  if (id === null && like.length) throw new Error(`HyperProx could not tell which guest it runs in: guests ${like.slice(0, 5).join(', ')} have the same address.`)
+  if (id === null && unread.length) throw new Error(`HyperProx could not tell which guest it runs in: guest ${unread.slice(0, 5).join(', ')} could not be read.`)
   return id === null ? null : Number(id)
 }
 
 const ownSeen = new Map<string, { at: number; vmid: number | null }>()
-/** The guest HyperProx itself runs in, looked for in the cluster of this request (HyperProx can run in one that was added as a remote cluster); null when it is not there or cannot be told. Kept for 10 minutes. */
+/** The guest HyperProx itself runs in, looked for in the cluster of this request (HyperProx can run in one that was added as a remote cluster); null when it is not there. Throws when it cannot be told, and that is not kept; an answer is, for 10 minutes. */
 export async function ownGuestHere(): Promise<number | null> {
   const id = currentClusterId()
   let seen = ownSeen.get(id)

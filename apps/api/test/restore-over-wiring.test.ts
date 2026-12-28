@@ -11,7 +11,7 @@ import { ProxmoxClient } from '../src/lib/proxmox-client'
 import { loadClusters, setClusterStore, HOME_ID } from '../src/lib/clusters/registry'
 import { runInCluster } from '../src/lib/clusters/context'
 import { MemoryClusterStore } from '../src/lib/clusters/store'
-import { ownGuest, type ClusterAccess } from '../src/lib/guest-resolve'
+import { ownGuest, ownGuestHere, type ClusterAccess } from '../src/lib/guest-resolve'
 import { isOwnGuest } from '../src/lib/power-confirm'
 import { lockGuest } from '../src/lib/guest-lock'
 import { localIdentity } from '../src/lib/remote/self'
@@ -73,14 +73,25 @@ test('both pages give the restore a way to raise the alarm, and name the cluster
 test("HyperProx's own guest is found by its network card, never by a name, and also in a cluster added as a remote one", async () => {
   const me = { macs: ['bc:24:11:00:00:01'], ips: ['192.0.2.9'] }
   const g = (vmid: number, name: string) => ({ type: 'lxc' as const, vmid, node: 'n1', name, running: true, tags: [], template: false, raw: {} })
-  const at = (cfg: Record<number, object>): ClusterAccess => ({ id: 'x', guests: async () => [g(1, os.hostname()), g(2, 'other')], config: async x => cfg[x.vmid] as any ?? null, live: async () => null })
+  const at = (cfg: Record<number, object>): ClusterAccess => ({ id: 'x', guests: async () => [g(1, os.hostname()), g(2, 'other')], config: async x => cfg[x.vmid] as any ?? {}, live: async () => null })
   assert.equal(await ownGuest(at({ 2: { net0: 'name=eth0,hwaddr=BC:24:11:00:00:01' } }), me), 2)
   assert.equal(await ownGuest(at({}), me), null, 'a guest with the same name is not enough')
+  // What cannot be read is not "not ours".
+  const card = { net0: 'name=eth0,hwaddr=BC:24:11:00:00:01' }, some = (config: ClusterAccess['config']) => ({ ...at({}), config })
+  await assert.rejects(ownGuest(some(async x => (x.vmid === 2 ? null : {})), me), /could not tell which guest it runs in: guest 2 could not be read/)
+  await assert.rejects(ownGuest(some(async () => { throw new Error('595') }), me), /could not be read/)
+  assert.equal(await ownGuest(some(async x => (x.vmid === 2 ? card : null)), me), 2, 'found by its card: the others do not matter')
+  await assert.rejects(ownGuest(at({ 1: card, 2: card }), me), /guests 1, 2 have the same address/)
+  await assert.rejects(ownGuest(at({}), { macs: [], ips: [] }), /does not know its own network card/)
   // The home cluster has no such guest; the remote one has.
   proto.fetchStrict = async function () { return this.baseUrl.includes('192.0.2.77') ? [{ type: 'lxc', vmid: 77, node: 'r1', name: 'x', status: 'running' }] : [] }
   proto.getVMConfig = async () => ({ net0: `name=eth0,hwaddr=${localIdentity().macs[0]},ip=${localIdentity().ips[0]}/24` })
   const store = new MemoryClusterStore(); setClusterStore(store)
   await store.upsert({ id: 'c0123456789', name: 'Remote', kind: 'remote', address: '192.0.2.77', port: 8006, note: '', certFingerprint: Array(32).fill('AA').join(':'), certConfirmedAt: null, certConfirmedBy: null, nodeAddresses: {}, allowedRoots: [], monitoring: {}, plexUrl: null, createdBy: 'x' }); await loadClusters()
   putCachedSecret({ id: 't', name: 'hyperprox:proxmox/c0123456789', fields: { token_id: 'a@pve!b', token_secret: 'x' } })
+  const good = proto.getVMConfig, list = proto.fetchStrict
+  proto.getVMConfig = async () => { throw new Error('HTTP 595') }
+  await assert.rejects(runInCluster('c0123456789', ownGuestHere), /could not be read/)
+  proto.getVMConfig = good; assert.equal(await runInCluster('c0123456789', ownGuestHere), 77, 'no answer is not kept for ten minutes'); proto.fetchStrict = list
   assert.equal(await runInCluster(HOME_ID, () => isOwnGuest(77)), false); assert.equal(await runInCluster('c0123456789', () => isOwnGuest(77)), true)
 })
