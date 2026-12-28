@@ -236,11 +236,15 @@ if [ "$rc" != "0" ]; then
 fi` : ''}
 # What Proxmox still does, on any node, holds the reboot; not being able to tell does too. HA's own moves get ${TASK_SETTLE_MINUTES} minutes to end.
 settle_end=$(( $(date +%s) + ${TASK_SETTLE_MINUTES} * 60 ))
-while ! busy=$(echo ${Buffer.from(TASKS_CHECK_PY).toString('base64')} | base64 -d | python3 - 2>&1); do
-  [ "$(date +%s)" -lt "$settle_end" ] && { sleep 10; continue; }
+tasks_free() { busy=$(echo ${Buffer.from(TASKS_CHECK_PY).toString('base64')} | base64 -d | python3 - 2>&1); }
+put_off() {
   clear_flags
   result false "skipped for safety: $busy. $target was not rebooted; the reboot is pending\${left:+; could not clear:$left (LEFT ON)}"
   exit 1
+}
+while ! tasks_free; do
+  [ "$(date +%s)" -lt "$settle_end" ] && { sleep 10; continue; }
+  put_off
 done
 # Right before the reboot: still quorate, every node online, and quorate with the target gone. Else nothing reboots.
 qwhy=$(echo ${Buffer.from(QUORUM_CHECK_PY).toString('base64')} | base64 -d | python3 - "$target" ${opts.quorum ?? 'plain'} 2>&1); qrc=$?
@@ -249,6 +253,8 @@ if [ "$qrc" != "0" ]; then
   result false "the reboot was refused: $qwhy; $target was not rebooted; ${flags} cleared\${left:+, except:$left (LEFT ON)}"
   exit 1
 fi
+# The very last question: a task begun during the check above holds the reboot too.
+tasks_free || put_off
 ssh_t systemctl reboot || true   # the connection drops as it goes down
 sleep 90
 deadline=$(( $(date +%s) + ${wait} * 60 ))

@@ -141,7 +141,8 @@ because a move towards this node, or a restore from a backup server that runs on
 restarts or is updated, it looks for a task of that guest, and for a backup on its node. It waits, asks again after every other
 wait and right before the restart, and leaves the restart for the next window when the task outlasts this one. HA has
 10 minutes to move the guests off, and its last tasks get what is left of them to end (3 minutes more on HyperProx's own node);
-then the restart is put off and the flags come off again.
+then the restart is put off and the flags come off again. The last look is right before the restart command; a task that starts in the
+very second after it cannot be seen, and is cut off.
 Not being able to tell counts as busy. The reason and the message name the task, its node, its guest and how long it has run;
 after 2 days they add that it may hang. HyperProx never stops a task: look at it in Proxmox (Tasks, at the bottom) and stop it
 there if it hangs.

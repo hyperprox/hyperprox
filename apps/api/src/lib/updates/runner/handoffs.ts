@@ -105,7 +105,13 @@ export abstract class RunnerHandoffs extends RunnerReboots {
         await this.noteReboot(jobId, node, { kernelBefore: fresh.facts.runningKernel, inPlace: !maintenance, before: await this.snapshotRunning(node) })
       }
       if (await this.viewersAgain(jobId, step, policy, log)) return this.selfStep(jobId, step, policy, log)
-      if (await this.taskBusy(null, null)) return this.selfStep(jobId, step, policy, log)   // begun since that wait: wait again
+      const begun = await this.taskBusy(null, null)
+      if (begun) {
+        const over = await this.taskAgain(jobId, step, policy, log, begun)
+        if (!over) return this.selfStep(jobId, step, policy, log)
+        this.rebootPending.add(node)
+        return { status: 'skipped', reason: `${over} — reboot pending` }
+      }
       if (await this.rebootWindowOver(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: WINDOW_CLOSED } }
       // From here the script acts: how long the node is away, and how long the run may wait for it, count from now.
       await this.setStep(step, { detail: `${step.detail} · ${handoffTag(peer)}`, startedAt: new Date(this.exec.now()) })

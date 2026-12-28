@@ -560,13 +560,13 @@ test('a held run whose own-container update is out is not ended by its time limi
 })
 
 test('a 30 minute idle lock: no node restart begins with 15 minutes left; a lock shorter than a restart is refused, saying so', async () => {
-  for (const [idle, left] of [[30, 15], [30, 26], [15, 15]]) {
+  for (const [idle, left] of [[30, 15], [30, 26], [28, 26], [27, 26], [15, 15]]) {
     const fake = cluster(); fake.plex = [0]
     const { runner, store } = setup(fake, undefined, { isUnlocked: () => true, lockOutlook: () => ({ at: fake.t + left * MIN, idleMs: idle * MIN }) })
     const job = await rolling(runner, fake, { guests: [] }); await settle(runner)
     const j = await status(store, job.id)
-    if (idle === 30) assert.equal(j.plan.hold?.kind, 'lock-soon')
-    else { assert.equal(j.status, 'failed'); assert.match(j.pauseReason!, /locks itself after 15 minutes without use, and restarting node-a may take 27/) }
+    if (idle >= 28) assert.equal(j.plan.hold?.kind, 'lock-soon')
+    else { assert.equal(j.status, 'failed'); assert.ok(j.pauseReason!.includes(`locks itself after ${idle} minutes without use, and restarting node-a may take 28`), j.pauseReason!) }
     assert.equal(fake.ran(/noout|node-maintenance enable|systemctl reboot/), false)
   }
 })

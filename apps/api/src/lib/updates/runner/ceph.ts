@@ -220,8 +220,8 @@ export abstract class RunnerCeph extends RunnerWaits {
     const on = { maintenance: false, noout: false }
     if (ceph) {
       try { await this.mustExec(peer, CEPH_NOOUT_SET, log) }
-      // It was off a moment ago: on now, although the command failed, means the command did it.
-      catch (e) { if (await this.nooutSet().catch(() => false)) { on.noout = true; await this.noteFlags(jobId, node, { ...on }) } throw e }
+      // It was off a moment ago: on now, although the command failed, means the command did it. Unreadable counts as on, so it is turned off.
+      catch (e) { if (await this.nooutSet().catch(() => true)) { on.noout = true; await this.noteFlags(jobId, node, { ...on }) } throw e }
       on.noout = true; await this.noteFlags(jobId, node, { ...on })
     }
     if (!maintenance) return

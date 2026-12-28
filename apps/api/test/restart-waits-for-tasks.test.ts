@@ -236,6 +236,67 @@ test("a flag left on by an earlier run is not taken for this one's: somebody els
   assert.equal(fake.noout, true, 'theirs is left alone')
 })
 
+test('noout whose command failed and that cannot be read then is turned off again', async () => {
+  const fake = cluster(); let blind = false
+  fake.inject = (_w, c) => {
+    if (c === 'ceph osd set noout') { fake.noout = true; blind = true; return { code: 255, output: 'connection lost', timedOut: false } }
+    if (blind && /ceph osd dump/.test(c)) { blind = false; return { code: 1, output: '', timedOut: false } }
+    return undefined
+  }
+  const r = await restart(fake)
+  assert.equal(blind, false, 'the read after it failed'); flagsOff(fake)
+  assert.match(r.step.reason!, /connection lost.*; noout cleared again; node-b was not rebooted$/)
+})
+
+/** `then` runs at the first command like `cmd`. */
+function atFirst(fake: FakeCluster, cmd: RegExp, then: () => void) {
+  let done = false
+  fake.inject = (_w, c) => { if (!done && cmd.test(c)) { done = true; then() } return undefined }
+}
+
+test('a restore that begins during the last checks is not cut off: a cluster node is put off, a one-node server waits for it', async () => {
+  const fake = cluster(); let on = false
+  fake.tasks = () => (on ? [{ node: 'node-a', type: 'vzrestore', vmid: 105, since: fake.t }] : [])
+  atFirst(fake, /hyperprox-reboot\.lock/, () => { on = true })   // the last check that takes time
+  const r = await restart(fake)
+  assert.ok(on); flagsOff(fake); assert.equal(r.step.status, 'skipped')
+  assert.match(r.step.reason!, /a restore is running \(on node-a, guest 105\) \(maintenance and noout cleared\) — reboot pending$/)
+  const one = standaloneServer(); let until = 0
+  one.tasks = () => (one.t < until ? [{ node: one.nodes[0].name, type: 'vzrestore', vmid: 105, since: one.t }] : [])
+  atFirst(one, /boot_id/, () => { until = one.t + 7 * MIN })
+  const s = await standalone(one)
+  assert.ok(until > 0); assert.equal(s.status, 'ok', s.reason ?? '')
+  assert.ok(one.calls.find(c => c.cmd === 'systemctl reboot')!.t >= until, 'only after it')
+})
+
+test('a task seen only at the last look, again and again: asked once a pause, until no restart may begin any more', async () => {
+  // Only every `each`th question finds one: the wait before it always sees nothing. Unpaused, the questions run out.
+  const flicker = (fake: FakeCluster, each: number) => { const n = { reads: 0 }; fake.tasks = () => (++n.reads > 6000 || n.reads % each === 0 ? [{ node: fake.nodes[0].name, type: 'vzcreate', vmid: 105, since: fake.t }] : []); return n }
+  const check = (name: string, fake: FakeCluster, from: number, hours: number, n: { reads: number }, s: { status: string; reason?: string | null }) => {
+    assert.ok(n.reads <= 6000, `${name}: ${n.reads} questions`)
+    assert.equal(s.status, 'skipped', name); assert.match(s.reason!, /the creation of a guest is running.* until no restart may begin any more/, name)
+    assert.equal(fake.ran(/systemctl reboot|systemd-run/), false, name)
+    assert.ok(fake.t - from <= hours * HOUR && fake.t - from > (hours - 0.1) * HOUR, `${name}: ${(fake.t - from) / MIN} min`)
+  }
+  for (const own of [false, true]) {
+    const fake = cluster(), from = fake.t; if (own) fake.guests.push(guest(150, 'node-b', { pending: [] }))
+    const n = flicker(fake, 3); const r = await restart(fake)
+    check(own ? 'own node' : 'node', fake, from, 3, n, r.step)
+  }
+  const one = standaloneServer(), from = one.t, n = flicker(one, 2)
+  check('one node', one, from, 4, n, await standalone(one))
+})
+
+test('Cancel in the pause after such a task: no restart', async () => {
+  const one = standaloneServer(); let on = false, x: Awaited<ReturnType<typeof standaloneRun>> | null = null
+  one.tasks = () => (on ? [{ node: one.nodes[0].name, type: 'vzcreate', vmid: 105, since: one.t }] : [])
+  atFirst(one, /boot_id/, () => { on = true })
+  const sleep = one.sleep.bind(one)
+  one.sleep = async ms => { if (on) { on = false; await x!.runner.cancel(x!.job.id) } return sleep(ms) }
+  x = await standaloneRun(one); const s = await x.end()
+  assert.equal(one.ran(/systemctl reboot/), false); assert.match(s.reason!, /cancelled while waiting for a Proxmox task to finish/)
+})
+
 test("HyperProx's own node waits for a task before its script is started, and is put off when it does not end", async () => {
   for (const ends of [true, false]) {
     const fake = cluster(), end = fake.t + 40 * MIN; let reads = 0
@@ -258,14 +319,23 @@ test('a short task that begins during the checks makes the restart wait again, n
   assert.ok(until > 0); assert.equal(r.step.status, 'ok'); assert.ok(r.at! >= until)
 })
 
-test('a one-node server waits too', async () => {
-  const fake = standaloneServer(); const store = new MemoryStore()
-  fake.nodes[0].kernelPkgs = [...NEWER]
-  fake.tasks = () => [{ node: fake.nodes[0].name, type: 'vzrestore', vmid: 105, since: fake.t }]
+/** A restart of a one-node server, asked for by a person; `end` lets it run and gives its step. */
+async function standaloneRun(fake: ReturnType<typeof standaloneServer>) {
+  const store = new MemoryStore(); fake.nodes[0].kernelPkgs = [...NEWER]
   const runner = new UpdatesRunner({ store, exec: fake, loadPolicy: policyLoad(POLICY), timing: FAST, remote: true, cluster: { id: 'r', name: 'R', kind: 'remote' } })
   const job = await runner.start('run', 'manual', 'admin@example.com', 'all', [], [`node:${fake.nodes[0].name}:reboot`])
-  await runner.idle(); await runner.confirm(job.id, 'admin@example.com').catch(() => undefined); await runner.idle(); await runner.idle()
-  const step = (await store.getSteps(job.id)).find(s => s.action === 'node-reboot')!
+  await runner.idle()
+  return { runner, job, end: async () => {
+    await runner.confirm(job.id, 'admin@example.com').catch(() => undefined); await runner.idle(); await runner.idle()
+    return (await store.getSteps(job.id)).find(s => s.action === 'node-reboot')!
+  } }
+}
+const standalone = async (fake: ReturnType<typeof standaloneServer>) => (await standaloneRun(fake)).end()
+
+test('a one-node server waits too', async () => {
+  const fake = standaloneServer()
+  fake.tasks = () => [{ node: fake.nodes[0].name, type: 'vzrestore', vmid: 105, since: fake.t }]
+  const step = await standalone(fake)
   assert.equal(step.status, 'skipped'); assert.match(step.reason!, /a restore is running/)
   assert.equal(fake.ran(/systemctl reboot/), false)
 })
@@ -365,6 +435,25 @@ test("the own node's script waits a few minutes for tasks to end, then gives up 
     const never = run(1e9)
     assert.equal(never.code, 1); assert.equal(never.waited, 180)
     assert.match(never.said, /^cleared\nfalse skipped for safety: a move to another node is running \(on b, guest 7\)\. node-a was not rebooted; the reboot is pending$/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("the own node's script asks once more right before the restart: a task begun during the quorum check holds it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-tasks-')), s = handoff.selfNodeRebootScript('j', 's', 'node-a', { ceph: false })
+  const b64 = (t: string) => Buffer.from(t).toString('base64')
+  const quorum = b64(handoff.QUORUM_CHECK_PY); assert.ok(s.includes(quorum))
+  // From the wait for tasks to the restart itself; the quorum check says yes, and `begins` writes that a task runs.
+  const run = (begins: boolean) => {
+    fs.writeFileSync(`${dir}/list`, '[]')
+    fs.writeFileSync(`${dir}/pvesh`, `#!/bin/sh\ncat ${dir}/list\n`, { mode: 0o755 })
+    const yes = b64(`import json\nif ${begins ? 'True' : 'False'}: open('${dir}/list', 'w').write(json.dumps([{'type': 'vzrestore', 'node': 'b', 'id': '7'}]))\n`)
+    const part = s.slice(s.indexOf('settle_end='), s.indexOf('sleep 90')).replace(quorum, yes)
+    const r = spawnSync('bash', ['-c', `target=node-a; ssh_t() { echo "ssh $*"; }; clear_flags() { echo cleared; }; result() { echo "$@"; }\n${part}`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8', timeout: 60_000 })
+    return r.stdout.trim()
+  }
+  try {
+    assert.equal(run(false), 'ssh systemctl reboot')
+    assert.equal(run(true), 'cleared\nfalse skipped for safety: a restore is running (on b, guest 7). node-a was not rebooted; the reboot is pending')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
