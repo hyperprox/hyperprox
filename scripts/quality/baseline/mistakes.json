@@ -824,7 +824,6 @@
   "no-explicit-any eaeb61a1af - const after = await this.d.pve.fetchStrict<any[]>('/cluster/backup')",
   "no-explicit-any eb5e111803 - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 'co",
   "no-explicit-any f2e47a23e7 - try { r = await this.rowOf(storage, b.volid) } catch (e: any) { await this.audit",
-  "no-explicit-any f4dcc5ed49 - } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(actor, { act",
   "no-explicit-any fcd3be7268 - const left = (await this.d.pve.fetchStrict<any[]>(`/nodes/${seg(r.node)}/storage"
  ],
  "apps/api/src/lib/busy.ts": [
@@ -2341,7 +2340,6 @@
   "no-explicit-any 7959eec6cb - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
   "no-explicit-any 7e0ebce62c - if (actor) { try { this.guard(actor) } catch (e: any) { await this.audit(iid, ac",
   "no-explicit-any 8a2e439af6 - if (n) for (const s of await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent",
-  "no-explicit-any bec540484c - } catch (e: any) { await this.audit(iid, actor, { action: 'restore.over', cluste",
   "no-explicit-any dfd0a6cedd - const tasks = await pve.fetchStrict<any[]>('/cluster/tasks').catch(() => [] as a",
   "no-explicit-any dfd0a6cedd - const tasks = await pve.fetchStrict<any[]>('/cluster/tasks').catch(() => [] as a",
   "no-explicit-any ec03fc4da6 - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
@@ -5532,8 +5530,7 @@
   "no-explicit-any 0cfb138ca7 - if (Array.isArray(kept)) setMessages(kept.filter((m: any) => m && typeof m.id =="
  ],
  "apps/frontend/components/backups/ContentsTab.tsx": [
-  "no-explicit-any 218525a2ab - <select style={{ ...SEL, width: 'auto' }} value={only} onChange={e => setOnly(e.",
-  "no-explicit-any 24aae1adbc - <Field label=\"Keep the current state first\"><select style={SEL} value={safety} o"
+  "no-explicit-any 218525a2ab - <select style={{ ...SEL, width: 'auto' }} value={only} onChange={e => setOnly(e."
  ],
  "apps/frontend/components/backups/JobsTab.tsx": [
   "no-explicit-any 83dfc323ae - const r = await b.run(() => write<any>(path, method))",
