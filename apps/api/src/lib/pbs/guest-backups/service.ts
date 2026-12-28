@@ -252,7 +252,7 @@ export class BackupsService {
       const source = this.source(l, b), p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmName: String(b.confirmName ?? '') }
       const { type } = validateOver(l, p)
       return this.track(iid, actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { clusterId, vmid: source.id, source: `${source.type}/${source.id}@${source.time}` }, c => restoreOver({ ...this.d.overEnv?.(clusterId), ...this.d.env, pve }, c, l, p), { cluster: clusterId, node: p.node, kind: type, vmid: p.vmid })
-    } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: Number(b.id) || null, result: `refused:${e.code}` }); throw e }
+    } catch (e: unknown) { if (e instanceof BackupRefusal) await this.audit(iid, actor, { action: 'restore.over', clusterId, vmid: Number(b.id) || null, result: `refused:${e.code}` }); throw e }
   }
 
   /** Ends the looking for a restore that got no answer. It stops nothing in Proxmox. */

@@ -485,7 +485,7 @@ export class BackupsArea {
       const p: OverParams = { source, node: String(b.node ?? ''), vmid: source.id, confirmId: String(b.confirmId ?? ''), storage: typeof b.targetStorage === 'string' && STORAGE_RE.test(b.targetStorage) ? b.targetStorage : undefined, safetyStorage: safetyStorage?.storage }
       const { type } = validateOver(ctx.mineFor, p)
       return this.track(actor, 'restore.over', `Restore ${source.type}/${source.id} over the original`, OVER_STEPS, { ...what, vmid: source.id }, c => restoreOver(this.env(), c, ctx.mineFor, p), { cluster: HOME_ID, node: p.node, kind: type, vmid: p.vmid })
-    } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(actor, { action: 'restore.over', ...what, result: `refused:${e.code}` }); throw e }
+    } catch (e: unknown) { if (e instanceof BackupRefusal) await this.audit(actor, { action: 'restore.over', ...what, result: `refused:${e.code}` }); throw e }
   }
 
   /** Ends the looking for a restore that got no answer. It stops nothing in Proxmox. */
