@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Open-source management dashboard for Proxmox VE. Your Proxmox infrastructure, hypercharged.</strong>
+  <strong>Open-source, self-hosted dashboard for managing Proxmox VE. Your Proxmox homelab, hypercharged.</strong>
 </p>
 
 <p align="center">
@@ -19,18 +19,26 @@
 ## What it is
 
 HyperProx is a free, open-source, self-hosted management dashboard for Proxmox VE, built to replace the Proxmox web interface. It already runs guests, storage,
-high availability, backups and restores, updates and consoles, and it adds what the Proxmox web interface never covered: reverse proxy hosts, DNS records,
+high availability, backups and restores, the firewall, updates and consoles, and it adds what the Proxmox web interface never covered: reverse proxy hosts, DNS records,
 TLS certificates, monitoring, app installs and the services on your network, in one web interface behind a built-in, zero-knowledge vault.
-The Proxmox firewall, SDN and Ceph management are not here yet and are next, in that order; see [the gap map](docs/roadmap/replace-proxmox-ui.md).
+SDN and Ceph management are not here yet and are next, in that order; see [the gap map](docs/roadmap/replace-proxmox-ui.md).
 
 It runs in a single container on your cluster, installs with one command, and talks to Proxmox through its API.
 
 **[Try the live demo](https://demo.hyperprox.dev)**: the real interface on invented data. Nothing you do there changes anything.
-More: [hyperprox.dev](https://hyperprox.dev) (tour, comparison, roadmap) · [Documentation](docs/README.md) · [Screenshots](docs/screenshots.md)
+More: [hyperprox.dev](https://hyperprox.dev) (tour, comparison, roadmap) · [Documentation](https://docs.hyperprox.dev) ([in this repository](docs/README.md)) · [Screenshots](docs/screenshots.md)
+
+**Guides**, useful with or without HyperProx:
+[update all Proxmox containers and VMs](https://hyperprox.dev/guide-update-containers-vms.html) ·
+[back up a whole cluster and test it](https://hyperprox.dev/guide-backup-proxmox-cluster.html) ·
+[a domain and HTTPS for a container](https://hyperprox.dev/guide-reverse-proxy-https.html) ·
+[manage Proxmox from your phone](https://hyperprox.dev/guide-proxmox-phone.html) ·
+[one dashboard for several clusters](https://hyperprox.dev/guide-multiple-proxmox-clusters.html)
 
 ## Highlights
 
 - **Proxmox**: every VM and container with power actions, snapshots, migration, HA state and an SSH console.
+- **Firewall**: one page for the rules, options, aliases and IP sets of the cluster, its nodes and guests, with a lock-out check before every change and an undo after three minutes unless you keep it. See [docs/features/firewall.md](docs/features/firewall.md).
 - **Reverse proxy, DNS and certificates**: Nginx Proxy Manager, Traefik, Caddy, HAProxy and more in one table; GoDaddy and Cloudflare records; ACME issuance and renewal. Every change is previewed, then read back.
 
   **Redirects.** For Nginx Proxy Manager, the Proxy page also lists and makes redirects, which send one name to another address. You give the name, the full address to send visitors to, an HTTP code (302 unless you pick 301, 307 or 308) and whether to keep the visitor's path (off unless you turn it on). After you confirm a preview, HyperProx adds the DNS record if the name has none, makes the redirect, waits for the name to resolve, requests a Let's Encrypt certificate, then forces HTTPS and turns on HSTS, showing each step as it happens. The address is kept as you wrote it, path and query included; the few characters that would break NPM's configuration are written as percent codes, and a semicolon is refused. Removing a redirect leaves its DNS record and certificate where they are. Redirects are for admins.
@@ -40,7 +48,7 @@ More: [hyperprox.dev](https://hyperprox.dev) (tour, comparison, roadmap) · [Doc
 - **Websites**: from a domain to a live HTTPS site (WordPress, Ghost, a docs site or static), with privacy-friendly metrics and, once you connect Google Search Console, your search clicks, impressions, queries and position beside the visitor numbers.
 - **Monitoring and alerts**: bundled Prometheus and Grafana, with alerts to Discord, Slack, Teams, ntfy, Gotify, Telegram or a webhook.
 - **Storage**: every storage on every node, Ceph health, and Proxmox Backup Server health.
-- **Backups and restores**: every backup job and every backup on every storage in one page, with Back up now, restore to the same or a new number onto a storage you choose, single files from a backup server, and a fix button for each problem (the guests no job covers, stale numbers in jobs). See [docs/features/backups.md](docs/features/backups.md).
+- **Backups and restores**: every backup job and every backup on every storage in one page, with Back up now, restore as a new guest onto a storage you choose, single files from a backup server, and a fix button for each problem (the guests no job covers, stale numbers in jobs). See [docs/features/backups.md](docs/features/backups.md).
 - **Terminal (the Deck)**: browser SSH with persistent tmux sessions, for your cluster and for every other server you connect. Saved sessions sit in a session tree with favourites, folders and tags. Split panes into columns, rows or a grid, save layouts, and type into every pane on screen at once. Keep snippets of commands you use often. Each host can have its own login, port, jump host, startup command and character set. A Files panel browses the host, with drag and drop upload and download, on your own servers and on the hosts of a connected remote cluster. Type `hpx open FILE` on a server and it opens at once in a panel beside the terminal, with built-in photo, PDF, document and video viewers; `hpx get FILE` downloads it. `hpx edit FILE` opens a text file in an editor in that panel, and Save writes it back safely, keeping its permissions and owner and warning you if it changed in the meantime. The Deck offers to install the `hpx` command the first time you connect to a host. Admins can import saved sessions from PuTTY and Solar-PuTTY, and `.ppk` keys, which go into the vault. With the MeshCentral plug-in, the Desktop button shows a machine's screen beside its terminal: view only until you choose Take control, which you confirm in HyperProx first; the person at the screen is asked only if "Ask first" is set for that device. See [docs/features/terminal.md](docs/features/terminal.md).
 - **Single sign-on**: sign in with Authentik, Authelia, Pocket ID, Keycloak or Google (OIDC), or a directory such as LLDAP or Active Directory (LDAP), with groups mapped to roles. It never unlocks the vault, and your vault account always works.
 - **Plug-ins**: Arr Stack, Plex, Home Assistant, MikroTik, QNAP, Nextcloud, Pi-hole, LLDAP, Authelia, Authentik and more, none of them with access to your credentials. The Plex plug-in warns you when plex.tv stops listing your server as a server, and has a button that fixes it.
