@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react'
 import type { UpdatesRebootSettings, UpdatesRebootStatus } from '@hyperprox/types'
 import { apiJson } from '@/lib/api'
+import { SELF_UPDATE_EVENT } from '@/lib/self-update-event'
 import { Btn, ConfirmDialog, Panel } from './ui'
 import { RebootSettingsForm } from './RebootSettingsForm'
 import type { ScheduleLine } from '@/lib/updates-overview'
@@ -19,7 +20,7 @@ function useSelfLine(on: boolean): string | null {
   useEffect(() => {
     if (!on) return
     let alive = true
-    apiJson<SelfStatus>('/api/self-update/status').then(r => {
+    const read = () => void apiJson<SelfStatus>('/api/self-update/status').then(r => {
       if (!alive) return
       if (!r.ok || !r.body) { setLine('could not be read'); return }
       const av = r.body.check?.available
@@ -27,7 +28,9 @@ function useSelfLine(on: boolean): string | null {
       const next = r.body.notRunning
       setLine(`v${r.body.running?.version ?? r.body.installed.version} · ${next ? `v${next.version} is there but not running` : av ? `${av.label} is available` : r.body.check?.error ? 'could not check for a newer version' : 'up to date'}`)
     })
-    return () => { alive = false }
+    read()
+    window.addEventListener(SELF_UPDATE_EVENT, read)
+    return () => { alive = false; window.removeEventListener(SELF_UPDATE_EVENT, read) }
   }, [on])
   return line
 }

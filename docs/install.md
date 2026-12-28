@@ -466,7 +466,8 @@ to today's repository. After that, the Updates page works as described here. Tak
 version you run (also in Settings and in the account menu at the top right), the newest version on your channel, and what
 changed between the two. It is separate from the container HyperProx runs in: that container's operating-system
 packages are updated with the other guests further down the page. A small **Update available** chip appears in the
-top bar when there is a newer version. HyperProx checks every 6 hours, and when you press **Check now**.
+top bar when there is a newer version. It goes away as soon as that version runs.
+HyperProx checks every 6 hours, and when you press **Check for a HyperProx update**.
 
 - **Channel.** *Stable* (the default for a full release) offers the newest full GitHub Release that is newer than your
   version and contains the commit you run (never an older one, whatever its tag says). *Beta* (the default while your

@@ -167,3 +167,9 @@ test('the page never sends an empty selection and keeps everything else under Ad
 test('a refusal because HyperProx is updating itself is a plain "try again in a minute", not an error', () => {
   assert.equal(plainRefusal({ status: 503, code: 'updating', error: 'HyperProx is updating itself. Start this again in a minute.' }, 'start the update'), 'HyperProx is updating itself. Start this again in a minute.')
 })
+
+test('when HyperProx has updated itself, everything that names the version on offer reads it again', () => {
+  const read = (f: string) => fs.readFileSync(path.join(__dirname, '../components', f), 'utf8')
+  assert.match(read('updates/SelfUpdatePanel.tsx'), /dispatchEvent\(new Event\(SELF_UPDATE_EVENT\)\) \}, \[running\]\)/)
+  for (const f of ['updates/ScheduleCard.tsx', 'layout/UpdateChip.tsx']) assert.match(read(f), /addEventListener\(SELF_UPDATE_EVENT, read\)/, f)
+})

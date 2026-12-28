@@ -49,6 +49,7 @@ know or do before they install. Newest entry at the top.
   - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.
 - **An old setup link, or Grafana opened while signed out, now leads to the sign-in page through an SSH tunnel too.** Opened as `https://localhost:8443`, it lost the port and ended on a page that does not exist.
   - Technical: `absolute_redirect off` in `config/nginx`. Existing installs get it with the update.
+- **"Update available" goes away as soon as the update is installed.** It used to stay in the top bar and on the Updates page until the next check, up to six hours later.
 - **Clicking quickly through pages no longer ends so soon in "too many requests".** HyperProx now takes 1000 requests a minute from one address instead of 200. The limits on wrong passwords stay as they were.
   - Technical: `API_LIMIT` in `lib/auth-limits.ts`.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
