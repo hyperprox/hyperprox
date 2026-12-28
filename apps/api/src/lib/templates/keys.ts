@@ -14,12 +14,15 @@ export const generatePassword = (): string => randomBytes(18).toString('base64ur
 const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
 const str = (b: Buffer | string) => { const x = Buffer.isBuffer(b) ? b : Buffer.from(b); return Buffer.concat([u32(x.length), x]) }
 
-/** A new ed25519 key pair: the public line for authorized_keys and the private key in OpenSSH's own format. */
+/**
+ * A new ed25519 key pair: the public line for authorized_keys and the private key in OpenSSH's own format. Every SSH key the
+ * API makes comes from here: ssh2's own generator spoils about one key in 200, and nothing can read those.
+ */
 export function generateSshKey(comment: string): { publicKey: string; privateKey: string } {
   const { privateKey } = generateKeyPairSync('ed25519')
   const jwk = privateKey.export({ format: 'jwk' }) as { d: string; x: string }
   const seed = Buffer.from(jwk.d, 'base64url'), pub = Buffer.from(jwk.x, 'base64url')
-  const cmt = comment.replace(/[^\x20-\x7e]/g, '').slice(0, 80)
+  const cmt = comment.replace(/[^\x20-\x7e]/g, '').slice(0, 200)
   const blob = Buffer.concat([str('ssh-ed25519'), str(pub)])
   const check = randomBytes(4)
   let priv = Buffer.concat([check, check, str('ssh-ed25519'), str(pub), str(Buffer.concat([seed, pub])), str(cmt)])

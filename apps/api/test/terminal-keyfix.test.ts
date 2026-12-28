@@ -12,9 +12,10 @@ import {
 import { createFromPlan, type InstallPlan } from "../src/lib/catalogue-installer"
 import { findRecipe } from "../src/lib/catalogue"
 import { requiredRole } from "../src/lib/roles"
+import { readableKeyPair } from "./ssh-test-keys"
 
 const { utils } = require("ssh2") as typeof import("ssh2")
-const KP = utils.generateKeyPairSync("ed25519", { comment: "anything" })
+const KP = readableKeyPair(utils, "ed25519", { comment: "anything" })
 const BODY = KP.public.trim().split(/\s+/)[1]
 const LINE = `ssh-ed25519 ${BODY} ${TERMINAL_KEY_COMMENT}`
 
