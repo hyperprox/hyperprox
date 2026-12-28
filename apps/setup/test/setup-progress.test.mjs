@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +20,7 @@ process.env.ENV_FILE_PATH = envFile
 process.env.HYPERPROX_DIR = dir
 const setup = require('../setup.js')
 const exporter = require('../pve-exporter.js')
+const onboard = require('../onboarding.js')
 
 const connected = { PROXMOX_HOST: '192.0.2.5', PROXMOX_USER: 'root@pam', PROXMOX_TOKEN_ID: 'hyperprox-node-a', PROXMOX_TOKEN_SECRET: 's' }
 
@@ -235,6 +236,62 @@ test('questions: yes only where the exporter is missing; a fully done question i
   assert.equal(done.satisfied, true); assert.equal(done.default, false)
 })
 
+test('finishing: health already running is a yes, so its nodes go on the metrics list at once', () => {
+  const running = [mk('node-a', { nodeExporter: 'running' })]
+  const page = { 'node-health': false, power: false }   // what the page sends for a question it did not ask
+  assert.equal(setup.settledNodeAnswers(page, { 'node-health': true }, running)['node-health'], true, 'the installer was told yes')
+  assert.equal(setup.settledNodeAnswers(page, null, running)['node-health'], true, 'nobody asked, it runs already')
+  assert.equal(setup.settledNodeAnswers(page, { 'node-health': false }, running)['node-health'], false, 'the installer was told no')
+  assert.equal(setup.settledNodeAnswers(page, null, [mk('node-a')])['node-health'], false, 'asked, and answered no')
+})
+
+test('finishing: no node could be read, and HyperProx does not come back: both are said, never a tick', { skip: !opensslOk }, async () => {
+  const d = join(dir, 'fin'); mkdirSync(d); const stub = join(d, 'run.sh')
+  writeFileSync(stub, '#!/bin/bash\nexit 0\n', { mode: 0o755 })
+  mkdirSync(join(d, 'data/setup'), { recursive: true }); writeFileSync(join(d, 'data/setup/bootstrap.json'), JSON.stringify({ answers: {}, results: [{ node: 'n1', label: 'Power monitoring', status: 'failed', reason: 'no sensor' }, { node: 'n2', label: 'Power monitoring', status: 'done' }] }))
+  writeFileSync(join(d, '.env'), `SETUP_SECRET=${KEY}\nPROXMOX_HOST=127.0.0.1\nPROXMOX_PORT=1\nPROXMOX_USER=root@pam\nPROXMOX_TOKEN_ID=t\nPROXMOX_TOKEN_SECRET=s\n`)
+  const s = await startSetup({ ENV_FILE_PATH: join(d, '.env'), HYPERPROX_DIR: d, API_PORT: '1', HPX_SETUP_RUN: stub, HPX_SETUP_VERIFY_MS: '0', HPX_SETUP_BACK_MS: '10', NODE_ENV: 'test' })
+  try {
+    const at = (method, r, body) => fetch(`http://127.0.0.1:${s.port}/api/setup/${r}`, { method, headers: { 'x-setup-key': KEY, 'content-type': 'application/json' }, body }).then(x => x.json())
+    await at('POST', 'complete', '{"answers":{}}')
+    let f; for (let i = 0; i < 200 && f?.status !== 'done-with-problems'; i++) { f = (await at('GET', 'finish-status')).finish; await new Promise(r => setTimeout(r, 50)) }
+    const row = l => f.checklist.find(r => r.label === l)
+    assert.equal(row('Metrics list').status, 'failed'); assert.match(row('Metrics list').reason, /no node could be read/)
+    assert.equal(row('Power monitoring on n1').status, 'failed', 'a node step of the installer that failed'); assert.equal(row('Power monitoring on n2'), undefined)
+    assert.equal(row('HyperProx').status, 'failed'); assert.match(row('HyperProx').reason, /did not answer again.*systemctl status hyperprox-api/)
+  } finally { s.proc.kill() }
+})
+
+test('a node step that failed, or was passed over for want of a login, is open on the last page', () => {
+  const j = { status: 'done', results: [{ node: 'a', label: 'Health monitoring', status: 'skipped', reason: 'no working node login for this node' }, { node: 'b', label: 'Health monitoring', status: 'failed', reason: 'x' }, { node: 'c', label: 'Health monitoring', status: 'done' }, { node: 'd', label: 'Health monitoring', status: 'already' }] }
+  assert.deepEqual(onboard.openSteps(null, j).map(r => `${r.label}:${r.status}`), ['Health monitoring on a:waiting', 'Health monitoring on b:failed'])
+})
+
+test('the last page: a tick only when everything is done; else what goes on, what failed, or that nothing is known', () => {
+  const at = setup.WIZARD_HTML.indexOf('function finishView('), end = setup.WIZARD_HTML.indexOf('\n}\n', at) + 2
+  assert.ok(at > 0, 'the page decides it in one place')
+  const view = new Function(`${setup.WIZARD_HTML.slice(at, end)}; return finishView`)()
+  const row = (label, status) => ({ label, status, node: 'pve1' })
+  const tick = v => v.mark.includes('✓')
+  assert.equal(tick(view({ status: 'done', checklist: [row('Charts', 'done'), row('NPM', 'skipped')] }, false)), true)
+  assert.equal(tick(view({ status: 'done', checklist: [] }, false)), false, 'nothing said is not everything done')
+  for (const st of ['partly', 'waiting', 'found', 'unknown', undefined]) {
+    const v = view({ status: 'done', checklist: [row('Metrics', 'done'), row('Charts', st)] }, false)
+    assert.equal(tick(v), false, String(st)); assert.match(v.note, /Still open: Charts on pve1\..*Setup checklist/); assert.equal(v.go, true)
+  }
+  const gone = view({ status: 'running', checklist: [row('Charts', 'done')] }, true, true)
+  assert.equal(tick(gone), false); assert.equal(gone.go, true); assert.doesNotMatch(gone.title + gone.note, /still working|you can wait/i); assert.match(gone.note, /Go on to HyperProx/)
+  assert.equal(tick(view({ status: 'done', checklist: [row('Charts', 'done')] }, true, true)), true, 'what was heard before it closed counts')
+  const cases = [[null, false], [null, true], [{ status: 'running', checklist: [] }, false], [{ status: 'running', checklist: [row('Charts', 'done')] }, true],
+    [{ status: 'failed', checklist: [] }, false], [{ status: 'done-with-problems', checklist: [row('Charts', 'done'), row('Metrics', 'failed')] }, true]].map(a => view(...a))
+  for (const v of cases) { assert.equal(tick(v), false); assert.notEqual(v.title, 'Cluster connected') }
+  assert.deepEqual(cases.map(v => v.go), [false, true, false, true, true, true], 'nobody is held for good')
+  assert.match(cases[3].note, /longer than usual\. Last finished: Charts on pve1/)
+  assert.match(cases[5].note, /Did not work: Metrics on pve1\./)
+  const click = setup.WIZARD_HTML.slice(setup.WIZARD_HTML.indexOf("'/api/setup/complete'"))
+  assert.ok(click.indexOf('go(4)') < click.indexOf('finish-status'), 'the page is shown first, then filled in')
+})
+
 test('questions: a node whose state could not be read is unknown, never "already in place"', () => {
   const igpu = { kind: 'integrated', vendor: 'intel', name: 'UHD 630' }
   const nodes = [mk('node-a', { gpus: [igpu], igpuAccess: null }), mk('node-b', { gpus: [igpu], igpuAccess: 'open' })]
@@ -244,6 +301,16 @@ test('questions: a node whose state could not be read is unknown, never "already
   assert.deepEqual(q.unknown, ['node-a'])
   assert.match(q.notes.join(' '), /Unknown on: node-a/)
   assert.deepEqual(hwlib.unknownNodes('igpu-access', nodes), ['node-a'])
+})
+
+test('a node another HyperProx watches is not waited for, and does not count as down', async () => {
+  const elsewhere = setup.watchedElsewhere({ results: [
+    { label: 'Health monitoring', node: 'a', status: 'skipped', reason: 'node_exporter runs here already but answers only on 100.64.0.7: ...' },
+    { label: 'Health monitoring', node: 'b', status: 'skipped', reason: 'you said no' }, { label: 'Power monitoring', node: 'c', status: 'skipped', reason: 'answers only on x' }] })
+  assert.deepEqual([...elsewhere], ['a']); assert.equal(setup.watchedElsewhere(null).size, 0)
+  const get = async () => JSON.stringify({ status: 'success', data: { result: [{ metric: { job: 'node', node: 'a' }, value: [0, '0'] }, { metric: { job: 'prometheus' }, value: [0, '1'] }] } })
+  assert.equal((await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {}, elsewhere })).ok, true)
+  assert.equal((await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {} })).partial, true)
 })
 
 test('Prometheus: the up count is the targets whose up is 1, of all of them', () => {
@@ -306,4 +373,29 @@ test('the wizard follows the theme, fits a phone, and asks for no missing icon',
   assert.match(html, /<link rel="icon" href="\/icon\.svg"/, 'its own icon, not a /favicon.ico that 404s')
   assert.match(html, /@media \(max-width:520px\)\{\.btn-row\{flex-wrap:wrap\}\.btn-row \.hint\{flex:1 1 100%/)
   assert.match(html, /placeholder="https:\/\/pve\.example\.com"/)
+})
+
+test('HyperProx\'s own figures, refused until there is an owner, do not make setup say "partly"', async () => {
+  const rows = own => [{ metric: { job: 'prometheus' }, value: [0, '1'] }, { metric: { job: 'pve' }, value: [0, '1'] }, { metric: { job: 'hyperprox-plugins' }, value: [0, own] }]
+  const get = async () => JSON.stringify({ status: 'success', data: { result: rows('0') } })
+  const v = await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {} })
+  assert.equal(v.ok, true); assert.match(v.reason, /2 of 2 targets up/)
+})
+
+test('targets Prometheus has not loaded yet are waited for: "1 of 1 up" is not the whole install', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hpx-targets-'))
+  writeFileSync(join(dir, 'nodes.json'), JSON.stringify([{ targets: ['192.0.2.1:9100'], labels: { node: 'a' } }]))
+  writeFileSync(join(dir, 'pve.json'), JSON.stringify([{ targets: ['192.0.2.1'], labels: { node: 'a' } }]))
+  writeFileSync(join(dir, 'nvidia.json'), '[]')
+  try {
+    const expect = setup.expectedJobs(dir, ['monitoring', 'pve-metrics'])
+    assert.deepEqual(expect, ['node', 'pve']); assert.deepEqual(setup.expectedJobs(dir, ['monitoring'], new Set(['a'])), [])
+    const row = job => ({ metric: { job }, value: [0, '1'] }); let n = 0
+    const get = async () => JSON.stringify({ status: 'success', data: { result: ++n < 3 ? [row('prometheus')] : [row('prometheus'), row('node'), row('pve')] } })
+    const v = await setup.verifyPrometheus('http://x', { get, timeoutMs: 1000, every: 1, sleep: async () => {}, expect })
+    assert.equal(v.ok, true); assert.match(v.reason, /3 of 3 targets up/)
+    n = -1e9
+    const late = await setup.verifyPrometheus('http://x', { get, timeoutMs: 5, every: 1, settleMs: 1, sleep: async () => {}, expect })
+    assert.equal(late.partial, true); assert.match(late.reason, /1 of 3 targets up/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

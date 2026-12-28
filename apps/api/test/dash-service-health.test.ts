@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import http from "node:http"
 import { AddressInfo } from "node:net"
 import {
-  candidateUrls, checkGrafana, checkPrometheus, npmHealth, withTimeout, resolvePrometheusUrl, _resetPrometheusCache,
+  candidateUrls, checkGrafana, checkPrometheus, npmHealth, withTimeout, resolvePrometheusUrl, _resetPrometheusCache, _resetGrafanaSeen, GRAFANA_START_MS,
 } from "../src/lib/service-health"
 import { clusterPower } from "../src/lib/power"
 import { resolveVersion, readGitSha } from "../src/lib/version"
@@ -43,6 +43,20 @@ test("grafana: connected carries version and the address that answered", async (
     assert.equal(h.version, "11.0.0")
     assert.equal(h.url, g.url)
   } finally { await g.close() }
+})
+
+test("grafana: silent in the first minutes is starting; once it has answered, or after those minutes, it is unreachable", async () => {
+  const dead = [await deadUrl()], g = await serve((_, res) => res.end("{}"))
+  try {
+    _resetGrafanaSeen()
+    const first = await checkGrafana(dead, 300, 60_000)
+    assert.equal(first.state, "starting")
+    assert.equal(first.connected, false)
+    assert.match(first.message!, /Grafana is starting/)
+    assert.equal((await checkGrafana(dead, 300, GRAFANA_START_MS)).state, "unreachable", "it never came up")
+    assert.equal((await checkGrafana([g.url], 300, 60_000)).state, "connected")
+    assert.equal((await checkGrafana(dead, 300, 90_000)).state, "unreachable", "it was up, and went away")
+  } finally { _resetGrafanaSeen(); await g.close() }
 })
 
 test("prometheus: a refused connection ends as unreachable, not as an open question", async () => {

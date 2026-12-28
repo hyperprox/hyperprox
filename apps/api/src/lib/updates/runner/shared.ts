@@ -26,9 +26,8 @@ export interface RunnerTiming {
   rebootSettleMs:  number   // wait before the first "is it back" poll
   pollMs:          number
   streamRecheckMs: number
+  /** HA emptying the node and its last tasks ending, together. With nodeReturnMs it must fit in the default idle lock of 30 minutes (timeNeeded). */
   haDrainMs:       number
-  /** After HA emptied the node: how long its last moves get to end before a task still running calls the restart off. */
-  taskSettleMs?:   number
   cephSettleMs:    number
   /** A Ceph gate that fails only on transient warnings re-checks this often, for this long, before it pauses. */
   transientPollMs?: number
@@ -61,7 +60,6 @@ export const DEFAULT_TIMING: RunnerTiming = {
   pollMs:          15_000,
   streamRecheckMs: 5 * 60_000,
   haDrainMs:       10 * 60_000,
-  taskSettleMs:    3 * 60_000,
   cephSettleMs:    10 * 60_000,
   guestBootMs:     5 * 60_000,
   handoffPollMs:   10_000,

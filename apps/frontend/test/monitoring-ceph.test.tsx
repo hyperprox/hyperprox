@@ -18,3 +18,10 @@ test('Ceph warnings are Monitoring warnings, with no node, an accepted one left 
   assert.deepEqual(all.map(a => a.name), ['NodeHighCPU', 'Ceph: BLUESTORE_SLOW_OP_ALERT'], 'the whole-cluster alert is not counted twice')
   assert.notEqual(monitoringTitle({ loading: false, promDown: false, critical: 0, warning: c.length, firing: c.length }), 'All clear')
 })
+
+test('no node measured is said, never "All clear"', () => {
+  const calm = { loading: false, promDown: false, critical: 0, warning: 0, firing: 0 }
+  assert.equal(monitoringTitle({ ...calm, nodes: 0 }), 'No node is being measured')
+  assert.equal(monitoringTitle({ ...calm, nodes: 1 }), 'All clear')
+  assert.equal(monitoringTitle({ ...calm, nodes: 0, warning: 1, firing: 1 }), '1 warning firing')
+})

@@ -28,8 +28,6 @@ know or do before they install. Newest entry at the top.
   - Technical: `guest-shrink.ts` and its routes are gone; `shrink-leftovers.ts` only reads the old job file. `guest-lock.ts` allows one change per guest at a time.
 - **Stopping, shutting down or restarting a guest now asks first.** One click used to do it at once. A plain message says what will happen; there is no password. For the guest HyperProx itself runs in, it says HyperProx goes offline and can only be started again from Proxmox; it now knows that guest by its network card, not its name, and also in a cluster you added. Starting a guest is still one click.
   - Technical: `confirmPower` in the infra, proxmox and clusters power routes and `PUT /api/infra/ha/:sid`; API tokens are not asked. `confirm.alwaysShow` shows the shared dialog even after a page's own.
-- **A terminal or file-copy key to another server no longer fails by chance.** About 1 in 256 of these keys was one byte short and never signed in. A new file-copy key is now tried before HyperProx says it works, and taken out again if it does not.
-  - Technical: `lib/ssh-keypair.ts` (node:crypto) replaces ssh2's generator, which drops leading zero bytes; `setupSending` signs in with the key first.
 - **A Proxmox task that ends with warnings counts as done, everywhere.** It could be shown as failed: a restore, a move, a restore test, or the last backup of a guest. A moment without an answer from Proxmox no longer fails a task that is still running.
   - Technical: `lib/pve-task.ts` is the one task waiter and the one reading of a task's exit status.
 - **"Restore over this guest" is paused** until it has been proved on real servers: a restore that stops halfway can leave a guest without its disks. Restoring a backup as a new guest works as before.
@@ -41,10 +39,11 @@ know or do before they install. Newest entry at the top.
 - **Restarting a server from Updates no longer cuts off a restore, a move or another task in Proxmox.** HyperProx only looked for backups, and even a running backup was not recognised. Now any task on any node, consoles apart, makes the restart wait, also an automatic one. If the task does not end in time, the restart is put off and the message names the task, its guest and how long it has been running.
   - Technical: `/nodes/<node>/tasks` gives a running task the status `RUNNING`, which was read as finished; `runningTasks` replaces the vzdump-only check in every restart path, and the script that restarts HyperProx's own node asks the same.
 - **A guest that is being restored, moved, cloned or backed up is no longer updated at the same time.** Its update is skipped with the reason.
-- **A server restart that is called off at the last moment always turns HA maintenance and Ceph's noout off again.** Before, one read that failed could leave both on. If one of them cannot be turned off, the reason now says so. Cancel, and the end of the restart window, now also count during the last wait before the restart.
+- **A server restart that is called off at the last moment turns HA maintenance and Ceph's noout off again.** Before, one read that failed could leave both on. If one of them cannot be turned off, the reason now says so. Cancel, and the end of the restart window, now also count during the last wait before the restart.
 - **A backup that is still running no longer shows as "Backup failed" in a guest's history.**
 - **Stopping or restarting the service that keeps HyperProx unlocked no longer hangs now and then.** It could miss the stop and keep the unlocked state in memory until something else happened or the system ended it. When you install this update, HyperProx locks once: everyone is signed out, and the first person to sign in unlocks it.
   - Technical: `bin/hyperprox-keyholder` could sleep through a SIGTERM that landed just before its wait; `set_wakeup_fd` now ends that wait. The program changed, so `bin/install-keyholder` restarts it. Its unit now has `TimeoutStopSec=5`; a change to the unit alone never restarts it.
+- **After a start the dashboard shows Grafana as "starting" for up to five minutes, not as a problem.** The first start of Grafana takes a few minutes. If it has still not answered then, that is shown as a problem as before.
 - **A new install no longer stops halfway in an ordinary terminal.** The install command could end at step 5 with "COLORTERM: unbound variable" and remove what it had made. If that happened to you, run the same command again.
 - **The installer for inside a container no longer goes ahead on a Proxmox server itself.** Pasted there, it warned and then put Docker on the server without waiting for an answer. It now stops, changes nothing, and gives the command that makes a container for HyperProx.
   - Technical: `install.sh` refuses where `pveversion` or `/etc/pve` exists; `--on-proxmox-node` overrides, also to run it again for a HyperProx that already lives on a node.
@@ -52,7 +51,22 @@ know or do before they install. Newest entry at the top.
   - If you installed an earlier version and want to remove its key, see "Node login" in the install guide first.
   - Technical: `ak_add` and `ak_remove` in `bootstrap.sh`; the file is compared after each write and put back if it differs.
 - **An older Proxmox that cannot make a Debian 13 container is told so at the start,** with the command that updates it. Before, the install stopped halfway and cleaned up.
-  - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8.
+  - Technical: needs pve-container 6.0.10 on Proxmox 9, 5.3.1 on Proxmox 8. Where a Debian 12 template is to be had, that one is used instead.
+- **An older Proxmox on which Docker cannot start is told so at the start too.** Before, the install failed after about five minutes with advice that did not help. The steps it now gives also work on a Proxmox without a subscription.
+  - Technical: needs lxc-pve 6.0.5-2 on Proxmox 9, 6.0.0-2 on Proxmox 8.
+- **Setting up a cluster's node login, or sending files to a cluster, no longer fails by chance.** About one new key in 200 could not be read by anything. A node login was then refused; a sending key was saved, and every copy with it failed. If you have such a key, HyperProx now offers to set up sending again, which makes a new one. Keys that work are left as they are. A new sending key is now tried before HyperProx says it works, and taken out again if it does not.
+  - Technical: every new key comes from `lib/ssh-keypair.ts` (Node's own generator) instead of ssh2's; `setupSending` signs in with the key first.
+- **A short network hiccup no longer ends the install.** Each download is tried a few times. If it still fails, the installer says what it could not reach, removes what it made, and asks you to run the same command again. You see it when a try is repeated, and when HyperProx itself or a script it needs stops arriving, that try ends after 30 seconds. Packages and container images keep their own, longer limits.
+  - Technical: the hpx-net block in `bootstrap.sh` and `install.sh`; curl's `--speed-limit` and git's `http.lowSpeedLimit`, so a slow download that moves goes on. A clone that stopped part-way starts again from nothing.
+- **The installer notices when your router gives HyperProx the address of the Proxmox server itself.** Before, the install went on and failed later with an unclear network error. Now it stops, removes what it made, and says how to solve it, with a command to paste that keeps the options you gave (never a password or key).
+  - Technical: checked against every address of this node and the other nodes, for DHCP, `--ip` and the WireGuard container.
+- **Installing on a rented server is explained.** There a container usually gets no connection on the server's own network, and the install ended with advice that did not help. The installer now says so before it starts, and points to two steps that solve it. At the end it shows how to open HyperProx from your own computer.
+  - Technical: "On a rented server" in `docs/install.md`: a second bridge with NAT, and an SSH tunnel.
+- **An old setup link, or Grafana opened while signed out, now leads to the sign-in page through an SSH tunnel too.** Opened as `https://localhost:8443`, it lost the port and ended on a page that does not exist.
+  - Technical: `absolute_redirect off` in `config/nginx`. Existing installs get it with the update.
+- **"Update available" goes away as soon as the update is installed.** It used to stay in the top bar and on the Updates page until the next check, up to six hours later.
+- **Clicking quickly through pages no longer ends so soon in "too many requests".** HyperProx now takes 1000 requests a minute from one address instead of 200. The limits on wrong passwords stay as they were.
+  - Technical: `API_LIMIT` in `lib/auth-limits.ts`.
 - **GitLab pipelines are readable on a phone.** The stages now stack, and each job's name, runner and time fit inside its own box instead of running over the next column.
   - Technical: `gitlab.module.css`; a stage no longer shrinks below its jobs at any width.
 - **The live map of GitLab runners is readable on a phone.** Each server has its own row with the full name of every job it runs beside it, and no line, ring or name covers another. A job that just started no longer shows two dots on top of each other.
@@ -82,6 +96,10 @@ know or do before they install. Newest entry at the top.
 - **New containers always get a DNS server they can reach.** On a node that runs Tailscale they were given one only the node can use, so nothing inside could look up a name, and WordPress admin pages hung. HyperProx now sets the one you chose, else the one in Naming & addresses, else the node's when it is usable, else 1.1.1.1.
   - Technical: every create and "restore as new" sets `nameserver` (`lib/guest-dns.ts`); loopback and 100.64.0.0/10 are refused.
 ### New
+- **HyperProx can be removed cleanly.** `hyperprox uninstall` shows the command to run on your Proxmox server; with `--dry-run` that command only lists what would go. It removes what HyperProx noted as its own, and names what it leaves. If it cannot read something it needs, it stops before deleting anything.
+  - Technical: `uninstall.sh`. If you made the container or virtual machine for HyperProx yourself, `hyperprox uninstall` removes it from there, after asking.
+- **A way forward from v0.9.0-beta.** Its Updates page finds nothing newer. Run the installer again once, as the install guide explains; your sign-in and your vault stay.
+  - Technical: `leave_old_repository` in `install.sh` points the clone at today's repository; the old commit stays on a branch.
 - **Infrastructure warns about containers with a DNS server they cannot use,** with a Fix DNS button that corrects it without a restart. Admins only, confirmed first, and written to the audit log.
   - Technical: `GET /api/infra/guest-dns`, `POST /api/infra/guest-dns/:node/:vmid`; refused to API tokens.
 - **Restart now anyway.** When a restart you started waits for viewers, the Updates page says how many and why, and an admin can go ahead without waiting. Every other check still comes first.
@@ -90,6 +108,12 @@ know or do before they install. Newest entry at the top.
 - **Every restart window leaves a line on the Updates page:** what ran, or why nothing did.
 - **HyperProx tries its scheduled access every time you sign in** and says on the Updates page if it would not work.
 ### Improved
+- **Running the installer again first copies the database and the password vault,** and stops if it cannot.
+  - Technical: `backup_database` and `backup_vault` in `install.sh`, to `/root/hyperprox-backups`.
+- **The installer finds more problems before it makes anything:** too little memory or disk, Proxmox 7 or older, a cluster without a majority of its servers, and a server with IPv6 only or behind a proxy. If a HyperProx is there already, it says so first, and how to update that one instead. It also keeps 1 GB of memory free for what already runs; you can still go ahead yourself with `--memory`.
+- **The last page of the setup shows what really happened,** step by step, and names what failed.
+- **A second HyperProx on the same cluster leaves the first one's scheduled maintenance alone.** Setting it up there stops before anything is made, and says which HyperProx has it.
+- **Monitoring says "No node is being measured" when that is so,** instead of "All clear".
 - **One failed check while GitLab restarts is a quiet line on the website's card.** It turns red after three in a row.
 - **A website's Health button also tests name lookups from inside its container,** so a site that loads but cannot reach other sites is noticed.
 - Machines that do not have to wait for viewers restart first, so one that waits no longer holds up the rest.

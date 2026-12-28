@@ -60,7 +60,7 @@ function setupKeyRefusal(req: FastifyRequest, reply: FastifyReply, given: unknow
     securityEvent(req, 'setup_key_refused', given ? 'setup_key_wrong' : 'setup_key_absent')
     return reply.status(401).send({
       ok: false, code: 'setup_key_required',
-      error: 'Enter the setup key. It is in the setup link the installer printed (after k=), or on the host: grep SETUP_SECRET /opt/hyperprox/.env',
+      error: 'Enter the setup key. It is in the setup link the installer printed (after k=), or run on the HyperProx machine: hyperprox setup-link',
     })
   }
   return null

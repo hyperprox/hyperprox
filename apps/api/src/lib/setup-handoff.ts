@@ -111,6 +111,15 @@ export function heldSummary(): { nodeLogin: { nodes: string[] } | null; godaddy:
   return { nodeLogin: held.nodeLogin ? { nodes: [...held.nodeLogin.nodes] } : null, godaddy: Boolean(held.godaddy), ...(held.hostRecord ? { hostRecord: true as const } : {}) }
 }
 
+/**
+ * After the first owner sign-in the node login goes from here into the vault, a moment after the unlock itself. Work that
+ * needs that login and starts on the unlock waits for it here: false when it is still held after `maxMs` (it could not be stored).
+ */
+export async function heldLoginStored(maxMs = 120_000): Promise<boolean> {
+  for (const end = Date.now() + maxMs; held.nodeLogin; await new Promise(r => setTimeout(r, 200))) if (Date.now() >= end) return false
+  return true
+}
+
 /** Tests: forget what is held, and the hand-over flag. */
 export function clearHeldSecrets(): void { held = {}; rmSync(handoffFlagPath(), { force: true }) }
 

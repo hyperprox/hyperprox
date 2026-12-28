@@ -39,6 +39,14 @@ test('sealed: round trip, root-only files, ciphertext holds no secret, another h
   assert.deepEqual(sc.openBundle(), b)
 })
 
+test('the public half lies beside it for the uninstaller, holds nothing else, and goes with it', () => {
+  const b = bundle(), f = path.join(process.env.HYPERPROX_DATA_DIR!, 'scheduler-key.pub')
+  sc.sealBundle(b)
+  assert.equal(fs.readFileSync(f, 'utf8'), `${b.ssh.publicKey}\n`)
+  sc.forgetBundle()
+  assert.equal(fs.existsSync(f), false)
+})
+
 test('sealed: not stored with or derived from the vault: the module imports nothing of the vault or the credential store', () => {
   const src = ['index.ts', 'setup.ts'].map(f => fs.readFileSync(path.join(__dirname, '../src/lib/scheduler-credential', f), 'utf8'))
   assert.doesNotMatch(src[0], /from '\.\.\/(credentials|vault\/(broker|state|snapshot|native|bw-crypto|keyholder))'/)

@@ -22,9 +22,11 @@ import { confirmAfterReconfirm } from './fakes/confirm'
 import { recordPin } from '../src/lib/hostkey-pins'
 import { runInCluster } from '../src/lib/clusters/context'
 import { newSshKeyPair } from '../src/lib/ssh-keypair'
+import { readableKeyPair } from './ssh-test-keys'
+import { setCredential } from '../src/lib/credentials'
 import {
   rootFor, containmentScript, parseContainment, authorizedLine, hostKeyLines, parseStats, parsePoll, launchScript, runScript,
-  browse, previewCopy, startCopy, setupSending, sendKey, CopyRunner, setJobStore, MemoryJobStore, jobStore, POLL_SCRIPT, type NodeRunner, type JobRow,
+  browse, previewCopy, startCopy, setupSending, sendKey, pairProvider, pairField, CopyRunner, setJobStore, MemoryJobStore, jobStore, POLL_SCRIPT, type NodeRunner, type JobRow,
 } from '../src/lib/clusters/files'
 
 setAuditSink({ write: async () => {} })
@@ -97,6 +99,18 @@ test('the run script is valid bash, offers copy only, and never names the cluste
   assert.match(runScript(), /--ignore-existing/)
   assert.match(runScript(), /--safe-links/)
   assert.doesNotMatch(runScript(), /--delete|--remove-source-files/)
+})
+
+test('a saved sending key: one that works is used, one that nothing can read counts as not set up', async () => {
+  const save = (priv: string) => asOwner(() => setCredential('xfer-key', pairProvider('home', 'c0123456789'), pairField('pve', '/srv/old'), JSON.stringify({ private: priv, public: 'p', knownHosts: 'h', dstAddress: '10.0.0.9' }), true))
+  const read = () => asOwner(() => sendKey('home', 'c0123456789', 'pve', '/srv/old'))
+  assert.equal(await read(), null)
+  const good = readableKeyPair(utils).private as string
+  await save(good); assert.equal((await read())?.private, good)
+  // What ssh2's generator did now and then.
+  let bad = ''
+  while (!bad) { const k = utils.generateKeyPairSync('ed25519').private; if (utils.parseKey(k) instanceof Error) bad = k }
+  await save(bad); assert.equal(await read(), null)
 })
 
 test('launch: the key travels on stdin inside the script, never as an argument', async () => {

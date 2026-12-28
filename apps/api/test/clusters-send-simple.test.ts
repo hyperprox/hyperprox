@@ -8,6 +8,7 @@
 import { NON_SYSTEM_TMP_BASE } from "./non-system-tmp-base"
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readableKeyPair } from './ssh-test-keys'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -106,7 +107,7 @@ const deps: SendDeps = {
   async confirmHostKey(_c, node, fp) { if (fp !== PIN) throw new Error('not presented'); confirmed.push(node); pinConfirmed = true },
   // As files.ts setupSending ends: a key in the vault for that one folder, with the address it was given.
   async setupKey(o) {
-    const kp = utils.generateKeyPairSync('ed25519', { comment: 'k' })
+    const kp = readableKeyPair(utils, 'ed25519', { comment: 'k' })
     await setCredential('xfer-key', pairProvider(o.src, o.dst), pairField(o.dstNode, o.root), JSON.stringify({ private: kp.private, public: kp.public, knownHosts: `${o.dstAddress} ssh-ed25519 AAAA`, dstAddress: o.dstAddress }), true)
   },
   keyFor: sendKey,

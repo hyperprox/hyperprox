@@ -143,10 +143,15 @@ export const pairField = (dstNode: string, root: string) => `${dstNode}~${sha8(r
 
 export interface SendKey { private: string; public: string; knownHosts: string; dstAddress: string }
 
+/** The saved key, or null: none, or one of the few earlier versions made that nothing can read (setting up again replaces it). */
 export async function sendKey(src: string, dst: string, dstNode: string, root: string): Promise<SendKey | null> {
   const raw = await getCredential(KEY_CATEGORY, pairProvider(src, dst), pairField(dstNode, root))
   if (!raw) return null
-  try { return JSON.parse(raw) as SendKey } catch { return null }
+  try {
+    const key = JSON.parse(raw) as SendKey
+    const { utils } = require('ssh2') as typeof import('ssh2')
+    return utils.parseKey(key.private) instanceof Error ? null : key
+  } catch { return null }
 }
 
 /** Fingerprints of the host keys a node printed (`cat /etc/ssh/ssh_host_*_key.pub`). */

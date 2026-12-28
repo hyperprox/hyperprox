@@ -31,19 +31,20 @@ export abstract class RunnerWaits extends RunnerReporting {
     this.mustBeOpen()
     this.needTime(this.timeNeeded(step), /reboot$/.test(step.action) ? step.target : '')
   }
-  /** Throws when the idle lock is due within `ms`. When it is always shorter than that, no sign-in would help: it says so. */
+  /** Throws when the idle lock is due within `ms`. When it is always shorter than that (and a minute to get there after the last use), no sign-in would help: it says so. */
   protected needTime(ms: number, about = ''): void {
     this.mustBeOpen()
     const o = currentScheduler() ? null : this.deps.lockOutlook?.()
     if (!o || o.at === null || !ms || o.at - this.exec.now() >= ms) return
-    const never = o.idleMs >= ms ? '' : `HyperProx locks itself after ${Math.round(o.idleMs / 60_000)} minutes without use, and ${about ? `restarting ${about}` : 'the next step'} may take ${Math.ceil(ms / 60_000)}. Locked half-way it could not turn off again what it turned on, so it does not begin. Set a longer idle lock, or let it run in the quiet window with "Scheduled maintenance runs while HyperProx is locked" on`
+    const atLeast = ms + 60_000
+    const never = o.idleMs >= atLeast ? '' : `HyperProx locks itself after ${Math.round(o.idleMs / 60_000)} minutes without use, and ${about ? `restarting ${about}` : 'the next step'} may take ${Math.ceil(atLeast / 60_000)}. Locked half-way it could not turn off again what it turned on, so it does not begin. Set a longer idle lock, or let it run in the quiet window with "Scheduled maintenance runs while HyperProx is locked" on`
     throw new Held('lock-soon', false, about, never)
   }
   /** The longest a step may take that must not be locked half-way, with a little to spare; 0 for one that ends by itself without HyperProx. */
   protected timeNeeded(step: Pick<StepRecord, 'action' | 'detail'>): number {
     const t = this.timing, spare = 2 * 60_000
     switch (step.action) {
-      case 'node-reboot': return detailKey(step) === DETAIL.rebootManual ? 0 : (detailKey(step) === DETAIL.rebootStandalone ? 0 : t.haDrainMs + (t.taskSettleMs ?? DEFAULT_TIMING.taskSettleMs!)) + t.nodeReturnMs + spare
+      case 'node-reboot': return detailKey(step) === DETAIL.rebootManual ? 0 : (detailKey(step) === DETAIL.rebootStandalone ? 0 : t.haDrainMs) + t.nodeReturnMs + spare
       case 'guest-reboot': return 2 * t.guestBootMs + spare
       // One daemon at a time: each OSD asks for its own time (cephOsdRestart).
       case 'ceph': return t.cephSettleMs + spare
@@ -277,6 +278,16 @@ export abstract class RunnerWaits extends RunnerReporting {
         if (this.cancelRequested.has(jobId)) return { ok: false, reason: 'cancelled while waiting for a Proxmox task to finish' }
       }
     } finally { if (shown) await this.waiting(jobId, null).catch(() => undefined) }
+  }
+
+  /** A task turned up at the last look before a restart, so everything is asked again: after a pause, and only while a restart may still begin. Else why not. */
+  protected async taskAgain(jobId: string, step: StepRecord, policy: Policy, log: LineSink, busy: string): Promise<string | null> {
+    if (this.exec.now() + this.timing.pollMs > await this.lastRebootStart(jobId, policy)) return `${busy} until no restart may begin any more`
+    log(`${busy}; ${step.target} waits again`)
+    await this.nap(jobId, this.timing.pollMs)
+    if (this.cancelRequested.has(jobId)) return 'cancelled while waiting for a Proxmox task to finish'
+    this.mustBeOpen()
+    return null
   }
 
   /**

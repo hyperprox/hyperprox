@@ -168,7 +168,7 @@ test('finish: targets from what was found, the API gets the held secrets, the se
   }
   assert.match(finish.status, /^done/)
   const labels = finish.checklist.map((c: any) => `${c.label}:${c.status}`)
-  assert.ok(labels.includes('Metrics list:done') && labels.includes('Services:done') && labels.includes('Local AI:done') && labels.includes('Your keys:done'), labels.join(' '))
+  assert.ok(labels.includes('Metrics list:done') && labels.includes('Services:done') && labels.includes('Local AI:waiting') && labels.includes('HyperProx:done') && labels.includes('Your keys:done'), labels.join(' '))
   const t = (f: string) => JSON.parse(readFileSync(join(dir, 'config/prometheus/targets', f), 'utf8'))
   assert.deepEqual(t('nvidia.json'), [{ targets: ['127.0.0.21:9835'], labels: { node: 'node-a' } }])
   assert.deepEqual(t('intel-gpu.json'), [{ targets: ['127.0.0.22:8081'], labels: { node: 'node-b' } }])

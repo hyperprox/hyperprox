@@ -1,1 +1,322 @@
-[]
+[
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "147f0ed8ada4"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "1a25bb6de249"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "457dd7d578f3"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "4733503e3949"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "afc25a1a578a"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "59d1c534ce79"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "f1d05c582593"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "1663a2ebff22"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "ec892ab886bb"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "aeebc704eb41"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "9faeec3ad71c"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "7d616599f6a7"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "ad2fdaa12f2d"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "e42ee118101d"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "ec42f8488ba6"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "cfb8c2b39129"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "2e553f01b373"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "329bee8636b2"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "ad4c54418d9a"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "bootstrap.sh",
+  "fp": "c3d10cf6b43f"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "147f0ed8ada4"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "1a25bb6de249"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "457dd7d578f3"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "4733503e3949"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "afc25a1a578a"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "59d1c534ce79"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "f1d05c582593"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "1663a2ebff22"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "ec892ab886bb"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "aeebc704eb41"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "9faeec3ad71c"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "7d616599f6a7"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "ad2fdaa12f2d"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "e42ee118101d"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "ec42f8488ba6"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "cfb8c2b39129"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "2e553f01b373"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "329bee8636b2"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "ad4c54418d9a"
+ },
+ {
+  "date": "2026-12-28",
+  "reason": "bootstrap.sh runs on the Proxmox node and install.sh in the container; each is downloaded and run on its own, so the retry functions must be in both. scripts/test-install-checks.sh fails when the two copies differ.",
+  "kind": "copies",
+  "rule": "copied-block",
+  "file": "install.sh",
+  "fp": "c3d10cf6b43f"
+ }
+]

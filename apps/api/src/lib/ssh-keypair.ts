@@ -33,6 +33,6 @@ export function opensshPrivateKey(key: KeyObject, comment = ''): string {
 
 /** A new key pair: the private half as an OpenSSH key file, the public half as one authorized_keys line. */
 export function newSshKeyPair(comment: string, key: KeyObject = generateKeyPairSync('ed25519').privateKey): { privateKey: string; publicKey: string } {
-  const label = comment.replace(/[^\x20-\x7e]/g, '').slice(0, 120)
+  const label = comment.replace(/[^\x20-\x7e]/g, '').slice(0, 200)
   return { privateKey: opensshPrivateKey(key, label), publicKey: opensshPublicKey(createPublicKey(key), label) }
 }

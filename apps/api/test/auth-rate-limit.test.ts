@@ -11,7 +11,7 @@ import { setBroker } from '../src/lib/vault/broker'
 import { lock, isUnlocked } from '../src/lib/vault/state'
 import { setCredentialTable } from '../src/lib/credentials'
 import { serverOptions } from '../src/lib/server-options'
-import { signInLimiter, reconfirmLimiter, AttemptLimiter } from '../src/lib/auth-limits'
+import { API_LIMIT, signInLimiter, reconfirmLimiter, AttemptLimiter } from '../src/lib/auth-limits'
 import { FakeBroker, GOOD_CODE } from './fakes/fake-broker'
 
 const broker = new FakeBroker()
@@ -24,7 +24,7 @@ before(async () => {
   setCredentialTable({ credential: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) } })
   process.env.ENV_FILE_PATH = '/nonexistent/hyperprox-test.env'
   app = Fastify(serverOptions(false))
-  await app.register(rateLimit, { max: 200, timeWindow: '1 minute' })
+  await app.register(rateLimit, API_LIMIT)
   await registerGate(app)
   await app.register(authRoutes, { prefix: '/api/auth' })
   await app.ready()
@@ -93,4 +93,13 @@ test('the limiter forgets failures outside its window', () => {
   assert.ok(l.retryAfter('k') > 0)
   now = 1001
   assert.equal(l.retryAfter('k'), 0)
+})
+
+test('clicking through the app on two devices behind one address is not stopped, sign-ins still are after 10', async () => {
+  const at = viaNginx('192.0.2.77'); let last = 0
+  for (let i = 0; i < 600; i++) last = (await app.inject({ method: 'GET', url: '/api/none-such', ...at })).statusCode
+  assert.notEqual(last, 429)
+  let refused = 0
+  for (let i = 0; i < 12; i++) if ((await signInFrom(at, 'nobody@example.com', 'wrong password')).statusCode === 429) refused++
+  assert.ok(refused >= 2)
 })

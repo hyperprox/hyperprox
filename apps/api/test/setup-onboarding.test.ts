@@ -22,7 +22,7 @@ import { setAuditSink } from '../src/lib/audit'
 import { buildSetupChecklistRoutes } from '../src/routes/setup-checklist'
 import { monitoringRoutes } from '../src/routes/monitoring'
 import { detectNode, detectCluster, type HardwareDeps } from '../src/lib/hardware'
-import { syncTargets, readTargets } from '../src/lib/targets'
+import { syncTargets, readTargets, watchTargets } from '../src/lib/targets'
 import { clearHeldSecrets, heldSummary, handoffFlagPath, acceptHandoff } from '../src/lib/setup-handoff'
 import { pciGpus } from '../src/lib/wizard-placement'
 import type { ChecklistDeps } from '../src/lib/setup-checklist'
@@ -295,6 +295,7 @@ test('running one item: one node at a time, only where needed, audited without v
   assert.deepEqual(job.results.map((x: any) => `${x.node}:${x.status}`), ['node-b:done', 'node-c:done'])
   assert.deepEqual(job.checks.map((x: any) => `${x.node}:${x.status}`), ['node-a:ok', 'node-b:ok', 'node-c:ok'])
   assert.ok(audits.some(a => a.action === 'node_login.use' && a.resource === 'node:node-b'))
+  assert.equal(readFileSync(join(dir, 'data/setup/node-work.txt'), 'utf8'), 'node-b node-exporter\nnode-c node-exporter\n', 'recorded, so uninstalling takes them away')
 })
 
 test('a second item while one runs is refused, not queued behind it', async () => {
@@ -449,4 +450,22 @@ test('planted markers: no secret value in Postgres, files, logs, audit rows or a
   assert.deepEqual(hits, [])
   // ...and the vault does hold them, so the scan was looking for something real.
   assert.ok([...broker.items.values()].some(i => JSON.stringify(i).includes(MARK)))
+})
+
+test('the first read after a sign-in fails: tried again soon, not at the next five-minute look', async () => {
+  const tdir = mkdtempSync(join(tmpdir(), 'hpx-targets-'))
+  let reads = 0
+  const lines: string[] = []
+  const stop = watchTargets({ everyMs: 60_000, retryMs: 20, log: m => { lines.push(m) }, deps: async () => ({
+    nodes: async () => { if (++reads < 3) throw new Error('not in the vault yet'); return ['node-a'] },
+    address: async n => ADDR[n], pci: async () => [], cephMgrs: async () => new Set<string>(), reload: async () => {}, dir: tdir,
+  }) })
+  try {
+    await signIn('owner@example.com', 'owner master password')
+    for (let i = 0; i < 100 && !readTargets('nodes.json', tdir).length; i++) await new Promise(r => setTimeout(r, 20))
+    assert.deepEqual(readTargets('nodes.json', tdir), [{ targets: ['10.0.0.1:9100'], labels: { node: 'node-a' } }])
+    await new Promise(r => setTimeout(r, 150))
+    assert.equal(reads, 4, 'two failed, then the one that worked (its sync reads the list again), and no more')
+    assert.equal(lines.filter(l => /could not sync/.test(l)).length, 2)
+  } finally { stop() }
 })

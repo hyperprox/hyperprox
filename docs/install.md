@@ -16,7 +16,8 @@ Then it asks, in this order:
 
 1. **Your container.** Which ID it should have (Enter takes the one offered: the next free ID, or one that fits
    your numbering), and how it gets its address: DHCP, or a static address and its gateway. A taken ID, or an
-   address another guest uses or that answers a ping, is refused and asked again.
+   address another guest or a Proxmox server uses or that answers a ping, is refused and asked again. If DHCP gives the
+   container an address of a Proxmox server, the installer stops, removes what it made and says what to do.
 2. **What to switch on.** A few yes/no questions, only the ones that apply to your hardware (see
    [Monitoring, power, GPUs and more](features/monitoring.md#monitoring-power-gpus-and-more)). It never asks about something that is
    already there: if health monitoring already runs on every node, it says so and moves on, and if it runs on
@@ -60,7 +61,8 @@ lines (`[step 4/10] …`, `[ ok ] … (6s)`) with no colour codes, so a log stay
 Then it does the work:
 
 - It creates a **privileged** container from the newest Debian 13 template built for your node's CPU
-  (amd64 or arm64; a template for another CPU is never used, even if it is the only one downloaded), with
+  (amd64 or arm64; a template for another CPU is never used, even if it is the only one downloaded), or Debian 12
+  when your Proxmox is too old to make a Debian 13 one, with
   `nesting=1` and `keyctl=1` (Docker needs them), the TUN device for Tailscale, and start on boot. The root
   disk goes on block storage (Ceph RBD, ZFS or LVM) with room for it, the one with most free space first,
   and only on a file share if there is nothing else.
@@ -72,7 +74,8 @@ Then it does the work:
   if you want Proxmox's own metrics, a read-only `root@pam!hyperprox-exporter` (`PVEAuditor` on `/`). The
   exporter token is always named after the main one (`--token-name hp2` makes `hp2` and `hp2-exporter`), the
   same name the setup wizard and `hyperprox pve-exporter` use, so there is never a second one.
-  A token named `hyperprox` that already exists is left alone, and the setup wizard makes its own.
+  A token named `hyperprox` that already exists (another HyperProx, or one you removed) is left alone and this
+  one gets the next free name, `hyperprox-2` and so on.
 - It carries out your answers on each node, one node at a time, over the cluster's own SSH trust, then
   checks them over the network from the node you ran it on: each exporter answers, and power reads above
   zero.
@@ -85,6 +88,10 @@ Then it does the work:
 
 `-y` (or `HYPERPROX_YES=1`) takes every default, except that it does not install monitoring software on your nodes unless you add `--host-monitoring`. Without a terminal and without `-y`, it shows the
 defaults and stops before creating anything. `--dry-run` looks and asks, shows the plan, and changes nothing.
+
+If the cluster has a HyperProx already, the installer says so: running it again makes a **second** one beside it.
+To update the one you have, use its Updates page, or run `pct exec <ID> -- bash /opt/hyperprox/install.sh` on its node.
+That copies the database and the password vault to `/root/hyperprox-backups` in the container first, and stops if it cannot.
 
 If the install stops part-way, because you pressed Ctrl+C or something failed, it removes what this run
 created: the container, the tokens it made, a template it downloaded, and built-in graphics or AMD GPU
@@ -104,23 +111,25 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | Option | Default | Meaning |
 |---|---|---|
 | `--vmid N` | asked; fits your numbering, or next free | Container ID |
-| `--hostname NAME` | `hyperprox` | Container hostname |
-| `--cores N` | `4` | CPU cores |
-| `--memory MB` | `8192` | Memory |
-| `--disk GB` | `100` | Root disk |
+| `--hostname NAME` | `hyperprox`, or `hyperprox-2`, … when a guest has that name | Container hostname |
+| `--cores N` | `4`, or all of them on a smaller node | CPU cores |
+| `--memory MB` | `8192`, or less when the node has less free | Memory; at least `4096`. Without this option the installer keeps 1 GB of the node free for what already runs there, and stops when less than 5 GB is free |
+| `--disk GB` | `100`, or less when no storage has that much free | Root disk; the default never goes under 20 GB. The installer says when it picks a smaller size, and stops before making anything when the node has too little memory or disk |
 | `--storage NAME` | block storage with room | Storage for the root disk |
 | `--bridge NAME` | `vmbr0` | Network bridge |
+| `--vlan N` | the node's own, if any | VLAN tag on that bridge. When the node itself is on a VLAN of the bridge (`vmbr0.10`), the container goes on the same one |
 | `--ip CIDR` | asked; fits your numbering, or `dhcp` | Static address, for example `192.0.2.50/24` |
 | `--gateway IP` | | Gateway, required with `--ip` |
 | `--dns IP[,IP]` | the node's own | The container's DNS servers (IPv4 or IPv6, up to three). When the node's resolver is one a container cannot reach (Tailscale's 100.100.100.100 or anything in 100.64.0.0/10, a local 127.x or `::1` stub), the container gets 1.1.1.1 and the summary says so. With `HPX_API_URL` (https only) and `HPX_API_TOKEN` (a read-only viewer token) pointing at an existing HyperProx, the DNS saved in its Naming & addresses is used instead; its certificate is checked, or pinned with `HPX_API_PINNEDPUBKEY=sha256//...` for a self-signed one |
-| `--token-name NAME` | `hyperprox` | Name of the Proxmox API token made for HyperProx (the exporter token is `NAME-exporter`); asked at a terminal when that name is taken |
+| `--token-name NAME` | `hyperprox`, or the next free `hyperprox-2`, … | Name of the Proxmox API token made for HyperProx (the exporter token is `NAME-exporter`); asked at a terminal when `hyperprox` is taken. A name you give here that exists already is kept, and the setup page asks for its secret |
 | `--template-storage NAME` | a storage that already holds a Debian 13 template | Where the container template is kept or downloaded; else a file share that is not CephFS with the most free space |
 | `--ref REF` | `main` | Install a release tag, branch or commit |
-| `--password PASS` | generated | Container root password |
+| `--password PASS` | generated | Container root password. It stays in the shell's history and can be seen in the process list; leave it out to have one made |
+| `--direct` | | The node uses a proxy, but the container can reach the internet without it: do not check that (HyperProx cannot be installed through a proxy yet) |
 | `--skip-exporter` | | Answer no to watching node health |
 | `--skip-rapl` | | Answer no to power monitoring |
 | `--skip-gpu-exporter` | | Answer no to GPU monitoring |
-| `--host-monitoring` | | With `-y` or no terminal, answer yes to node health, power and GPU monitoring (without it they are not installed on your nodes) |
+| `--host-monitoring` | | With `-y` or no terminal, answer yes to node health, power and GPU monitoring (without it they are not installed on your nodes). On a node with a public address anyone could read these figures, unless a firewall closes ports 9100, 8081 and 9835 to all but HyperProx |
 | `--no-charts` | | Answer no to Prometheus and Grafana |
 | `--no-pve-metrics` | | Answer no to reading Proxmox's own metrics |
 | `--ai`, `--no-ai` | | Answer yes or no to a local AI assistant |
@@ -134,11 +143,84 @@ curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.
 | `--keep-on-failure` | | After a failure, keep what was made so you can look inside |
 | `-y`, `--yes` | | Take every default and do not ask (or set `HYPERPROX_YES=1`) |
 
+### On a rented server
+
+Most providers (Hetzner, OVH and others) let only the server's own address onto their network. A container on `vmbr0` then
+gets no address, and one you make up for it does not reach the internet. If your provider gives you more addresses, use one:
+`--ip` and `--gateway` as the provider says. Otherwise give HyperProx a network of its own inside the node, in two steps.
+They need a server with an IPv4 address of its own.
+
+**Step 1.** In Proxmox open the node, then Shell, and paste this. It only adds a second bridge, `vmbr1`, whose traffic leaves
+with the server's own address (Proxmox's manual calls it masquerading). `vmbr0` is not changed, and the new bridge is still
+there after a restart.
+
+The first line holds the network, `10.10.10`, and the name of the bridge. If the server uses one of them already (a VPN, or
+a network you made before), the paste says so and changes nothing. Then change it in that first line, for example to
+`10.10.20` or `vmbr9`, paste again, and use the same in step 2. If it says the same about `10.10.20`, a VPN on the server
+carries all its traffic: switch that off first. The paste cannot notice an OpenVPN that is off, or any VPN that is off and
+covers a wider range (such as `10.0.0.0/8`), so if you have one, choose a network that it does not use.
+
+```bash
+net=10.10.10 br=vmbr1
+file=/etc/network/interfaces old=/root/interfaces.before-$br
+nat="POSTROUTING -s $net.0/24 ! -o $br -j MASQUERADE"
+way="$(ip -4 route show default | grep -oE '(via [0-9.]+ )?dev [^ ]+' | head -1)"
+if [ -z "$way" ]; then echo "STOP: this server has no IPv4 connection, and this needs one. Nothing was changed."
+elif [ -e $file.new ]; then echo "STOP: Proxmox has network changes waiting. Open the node, then Network, and press Revert if you don't know these changes (applying them can cut your connection), or Apply Configuration if they are yours. Then paste this again. Nothing was changed."
+elif ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && iptables -t nat -C $nat 2>/dev/null; then echo "$br is ready already. Nothing was changed."
+elif ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && grep -qsF "$nat" $file; then echo "STOP: $br is there, but its way out is gone. Run this, then paste again: ifreload -a. Nothing was changed."
+elif ip link show $br >/dev/null 2>&1 || grep -rqsw $br /etc/network; then echo "STOP: there is another $br. Use another name in both steps, such as vmbr9. Nothing was changed."
+elif [[ "$(ip -4 route get $net.2 2>/dev/null)" != *"$way "* ]] || [ -n "$(ip -4 route show table all root $net.0/24)" ] || grep -rqsF "$net." /etc/network /etc/wireguard; then echo "STOP: $net.x is in use on this server. Use another network in both steps, such as 10.10.20. Nothing was changed."
+elif ! cp $file $old || ! cmp -s $file $old; then rm -f $old; echo "STOP: could not save a copy of the network file. Is the disk full? Nothing was changed."
+else
+part="
+auto $br
+iface $br inet static
+    address $net.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+    post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
+    post-up   iptables -t nat -C $nat 2>/dev/null || iptables -t nat -A $nat
+    post-down iptables -t nat -D $nat"
+if printf '%s\n' "$part" >> $file && printf '%s\n' "$part" | cat $old - | cmp -s - $file; then ifup $br; fi
+if ip -4 addr show $br 2>/dev/null | grep -q "inet $net.1/" && iptables -t nat -C $nat; then echo "$br is ready. Go on with step 2."
+else
+ip link show $br >/dev/null 2>&1 && ifdown $br
+truncate -s "$(stat -c %s $old)" $file
+if cmp -s $old $file; then echo "STOP: $br did not start. Is the disk full? The network file is as it was before."
+else echo "STOP: $br did not start, and the network file could not be put back. Do NOT restart the server yet: make room on its disk, then run this until it says nothing: cp $old $file && cmp $old $file"; fi
+fi
+fi
+```
+
+**Step 2.** When it says that the bridge is ready, install HyperProx on it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/bootstrap.sh | bash -s -- --bridge vmbr1 --ip 10.10.10.2/24 --gateway 10.10.10.1
+```
+
+HyperProx is then not on the internet, and your browser cannot open its address by itself. At the end the installer shows a
+command for your own computer, such as `ssh -N -L 8443:10.10.10.2:443 root@<server>`. Leave it open, and use the link
+under it, which starts with `https://localhost:8443`. After setup, type `https://localhost:8443/login` in full, with the
+`:8443`.
+
+To reach HyperProx every day without that, choose Tailscale when the installer asks about remote access. WireGuard does not
+work on this network: its container asks for an address by DHCP, and nothing gives one here.
+
+**If HyperProx's container still has no connection,** look at the provider's own firewall (in its web page) and at Proxmox's
+firewall, if you switched that on. The container must be able to go out, and to reach the node on ports 22, 8006 and 9100.
+
+**To undo step 1,** first remove HyperProx, or give its container another network: without `vmbr1` it does not start any
+more. Then run `ifdown vmbr1` and delete the part of `/etc/network/interfaces` from `auto vmbr1` to the `post-down` line. The
+file as it was before is `/root/interfaces.before-vmbr1`.
+
 ## Option 2: install.sh on a machine you already have
 
 Use this for your own container, a VM or bare metal. Supported systems are Debian 11, 12 or 13 and
 Ubuntu 22.04 or 24.04. It needs at least 2 cores, 4 GB of memory (8 GB with charts and a local AI) and
-32 GB of disk (100 GB is comfortable: charts keep up to a quarter of the free disk, at most 40 GB).
+20 GB of disk (32 GB or more is better: charts keep up to a quarter of the free disk, at most 40 GB). The installer
+checks first and stops, with nothing installed, when there is less than 4 GB of memory or 12 GB of free disk.
 
 In a Proxmox container:
 
@@ -300,7 +382,58 @@ downloads from (GitHub, Docker Hub, npm, NodeSource, Debian), whether HTTPS is b
 proxy or firewall, proxy settings, Proxmox reachability, the firewall, and the install log. The report is saved
 to `/tmp/hyperprox-diagnose-<time>.txt`; read it before you share it.
 
-## Removing HyperProx's Proxmox tokens
+## Removing HyperProx
+
+On the Proxmox node HyperProx's container is on, open **Shell**. First see what would go; this changes nothing:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/uninstall.sh | bash -s -- --dry-run
+```
+
+Then the same without `--dry-run`. It shows the list again and asks you to type the container's number.
+
+| Removed | Left as it is |
+| --- | --- |
+| HyperProx's container, with its settings, history and **the password vault** | Guests you made with HyperProx, and every other guest |
+| The WireGuard container `bootstrap.sh` made beside it | Backups of the container, your storage and network settings |
+| Its API tokens with their permissions, its maintenance user and role | API tokens nothing ties to this install: they are listed |
+| Its SSH keys in root's `authorized_keys` (a copy of the file is kept) | HyperProx's keys on servers you added under **Clusters** |
+| Its maintenance gate, on every node | Everything a second HyperProx on the cluster also uses |
+| Monitoring on the nodes, where this install added it | Monitoring that was there before; the graphics-access setting |
+
+Export what you still need from the vault first: this cannot be undone. Every node has to be on, or nothing is
+removed. The container goes last, so after an interruption you can run it again. With more than one HyperProx on
+the cluster, add `--vmid N`. `-y` skips the question.
+
+- **A restored backup or a clone of HyperProx's container** uses the same tokens and keys. While there is one, only the
+  container you name is removed; the tokens, keys and maintenance gate stay, and it says so. A clone made as a virtual
+  machine cannot be recognised, so do not remove the original while you still use one.
+- **What counts as its own** is what it wrote down when it was installed, and only if no other HyperProx has it on record
+  too. A container number or an address counts only for the keys of an older version, and only with no other HyperProx here,
+  because both can have been another one's before. Everything else stays, and is named with the command that removes it.
+- **Another HyperProx on the cluster** is found by its files, whatever its container is called: the uninstaller looks into
+  every container, and opens one that is off for a moment to do so, without starting it. It cannot look into virtual machines,
+  or into a container that is locked. A container it could not look into is named. A HyperProx in a virtual machine is noticed
+  only by the keys it has here, so with one of those, read the dry run before you go on.
+- **An install that never finished**, beside anything that is or may be another HyperProx, loses only its container. Its tokens
+  and keys stay, and are named with their commands.
+- **The WireGuard container** goes if HyperProx wrote down its number and it is on this node; on another node it is named. Older versions did not, so there it is named instead.
+- **An older version that moved to another address, or is off and gets one by DHCP,** kept no record of its
+  scheduled-maintenance key. The uninstaller stops and says what to do: start it, or update it and sign in once. If you know
+  that the key is another HyperProx's, add `--leave-maintenance-key`: that key, its Proxmox user and the login key then stay,
+  and the uninstaller ends with the list of them.
+- **A node that is on but refuses the login** stops it too. If its SSH is on another port, put that in
+  `/root/.ssh/config`, as it shows you. Do not remove the node from the cluster for this.
+- **The copy of `authorized_keys`** is on the node you ran it on, readable by root only; its full name is shown at the end.
+- **Monitoring that was installed but switched off** before HyperProx is switched off again, not removed. Where there is no
+  record of how it was, it stays, and the command to remove it is shown.
+
+**HyperProx on a machine you made yourself** (Option 2): run `hyperprox uninstall --dry-run` there, then
+`hyperprox uninstall`. It removes the services, the Docker containers with their data, and `/opt/hyperprox`; Docker
+and Node.js stay. It also prints the command that removes its tokens, keys and monitoring from your Proxmox nodes: copy it
+before you go ahead, because the record it is made from is removed too.
+
+## Removing HyperProx's Proxmox tokens by hand
 
 Proxmox does not delete a token's permissions when the token is deleted: the ACL lines stay behind, and the
 node logs `ignore invalid acl token` from then on. HyperProx's installers and the setup wizard remove the ACL
@@ -319,11 +452,22 @@ and its `-exporter`. `pveum user token list root@pam` lists them.
 
 ## Updating HyperProx
 
+**If you run v0.9.0-beta, do this once.** That version came from another repository, and its Updates page cannot find
+anything newer. On the machine HyperProx runs in (in Proxmox: its container, then **Console**), as root, run the installer again:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hyperprox/hyperprox/main/install.sh | bash
+```
+
+It keeps your settings, history and vault, copies the database to `/root/hyperprox-backups` first, and moves the code
+to today's repository. After that, the Updates page works as described here. Take a backup of the container in Proxmox before you start.
+
 **From the app.** The **HyperProx** card at the top of Updates is about the HyperProx application itself: the
 version you run (also in Settings and in the account menu at the top right), the newest version on your channel, and what
 changed between the two. It is separate from the container HyperProx runs in: that container's operating-system
 packages are updated with the other guests further down the page. A small **Update available** chip appears in the
-top bar when there is a newer version. HyperProx checks every 6 hours, and when you press **Check now**.
+top bar when there is a newer version. It goes away as soon as that version runs.
+HyperProx checks every 6 hours, and when you press **Check for a HyperProx update**.
 
 - **Channel.** *Stable* (the default for a full release) offers the newest full GitHub Release that is newer than your
   version and contains the commit you run (never an older one, whatever its tag says). *Beta* (the default while your

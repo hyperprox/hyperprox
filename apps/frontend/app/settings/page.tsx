@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
+import { REQUIRED_CONNECTIONS } from '@/lib/required-connections'
 import Link from 'next/link'
 import { apiJson, atLeast, failureText } from '@/lib/api'
 import { useReconnected, useSession } from '@/lib/session'
@@ -49,9 +50,6 @@ function isConfigured(category: string, fields: CredentialField[]): boolean {
   if (fields.length === 0) return false
   return category === 'remote' ? fields.some(f => f.masked && f.isSet) : fields.every(f => f.isSet)
 }
-
-// Only Proxmox and the proxy manager are needed for HyperProx to work; the rest are optional extras.
-const REQUIRED = new Set(['proxmox', 'npm'])
 
 // The HyperProx app URL has nothing to test, so it gets no Test button.
 const UNTESTABLE = new Set(['system'])
@@ -354,12 +352,12 @@ export default function SettingsPage() {
     )
   }
 
-  // The HUD's reading, from the credentials already loaded. Only Proxmox and the proxy manager are needed;
+  // The HUD's reading, from the credentials already loaded. Only Proxmox is needed;
   // the other connections are optional, so they are counted separately and never make setup look unfinished.
   const providers = (Object.keys(CATEGORY_META) as Array<keyof typeof CATEGORY_META>).flatMap(cat =>
     Object.keys(CATEGORY_META[cat].providers).map(provider => {
       const pf = (fields[cat] ?? []).filter(f => f.provider === provider)
-      return { cat, provider, shown: pf.length > 0, set: isConfigured(cat, pf), required: REQUIRED.has(provider) }
+      return { cat, provider, shown: pf.length > 0, set: isConfigured(cat, pf), required: REQUIRED_CONNECTIONS.has(provider) }
     })).filter(p => p.shown)
   const required = providers.filter(p => p.required)
   const requiredSet = required.filter(p => p.set).length
@@ -374,7 +372,7 @@ export default function SettingsPage() {
     : loadError ? 'Settings'
     : requiredSet === required.length
       ? `Required connections saved, ${optionalSet} optional connection${optionalSet === 1 ? '' : 's'} set up`
-      : `${requiredSet} of ${required.length} required connections saved`
+      : `${requiredSet} of ${required.length} required connection${required.length === 1 ? '' : 's'} saved`
 
   return (
     <Page>

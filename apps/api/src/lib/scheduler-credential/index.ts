@@ -58,6 +58,7 @@ export interface SchedulerBundle {
 
 const sealDir = () => process.env.HYPERPROX_SEAL_DIR || '/var/lib/hyperprox-scheduler'
 const sealedPath = () => path.join(dataDir(), 'scheduler-credential.sealed')
+const publicPath = () => path.join(dataDir(), 'scheduler-key.pub')
 const settingPath = () => path.join(dataDir(), 'scheduler-setting.json')
 
 function machineId(): Buffer {
@@ -99,7 +100,14 @@ export function sealBundle(b: SchedulerBundle): void {
   const tmp = `${sealedPath()}.tmp`
   fs.writeFileSync(tmp, out, { mode: 0o600 })
   fs.renameSync(tmp, sealedPath())
+  notePublicKey(b)
 }
+
+/**
+ * The public half beside it, in the clear: the nodes have it anyway, and uninstall.sh tells by it which maintenance key in
+ * authorized_keys is this HyperProx's, also when its container is off or has a new address.
+ */
+export function notePublicKey(b: SchedulerBundle): void { fs.writeFileSync(publicPath(), `${b.ssh.publicKey}\n`, { mode: 0o644 }) }
 
 /** The sealed bundle, or null when there is none or it cannot be opened (another host, a lost key). */
 export function openBundle(): SchedulerBundle | null {
@@ -117,7 +125,7 @@ export function openBundle(): SchedulerBundle | null {
   } catch { return null }
 }
 
-export function forgetBundle(): void { try { fs.unlinkSync(sealedPath()) } catch { /* none */ } }
+export function forgetBundle(): void { for (const f of [sealedPath(), publicPath()]) try { fs.unlinkSync(f) } catch { /* none */ } }
 export function forgetSealKey(): void { try { fs.unlinkSync(path.join(sealDir(), 'seal.key')) } catch { /* none */ } }
 
 // ---- the setting: "Scheduled maintenance runs while HyperProx is locked" (default on) ------------
@@ -143,7 +151,7 @@ export interface SchedulerStatus { runsWhileLocked: boolean; ready: boolean; tex
 export function schedulerStatus(): SchedulerStatus {
   const on = runsWhileLockedSetting(), ready = openBundle() !== null
   const text = !on ? 'Runs while locked: off. A scheduled run that falls while HyperProx is locked is skipped and alerted.'
-    : ready ? (lastProof()?.problem ? `Runs while locked: on, but it did not work when it was last tried: ${lastProof()!.problem}` : 'Runs while locked: on') : 'Runs while locked: on, set up the next time an admin unlocks HyperProx'
+    : ready ? (lastProof()?.problem ? `Runs while locked: on, but it did not work when it was last tried: ${lastProof()!.problem}` : 'Runs while locked: on') : lastProof()?.problem ? `Runs while locked: not set up. ${lastProof()!.problem![0].toUpperCase()}${lastProof()!.problem!.slice(1)}` : 'Runs while locked: on, set up the next time an admin unlocks HyperProx'
   return { runsWhileLocked: on, ready, text }
 }
 

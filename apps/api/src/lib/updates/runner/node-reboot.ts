@@ -11,7 +11,7 @@ import {
 import { quorumGate, judgeCephSettled, type GateResult } from '../gates'
 import { NODE_REBOOT_COMMAND, tail } from '../commands'
 import type { StepRecord } from '../store'
-import { DEFAULT_TIMING, type Outcome, notRun, WINDOW_CLOSED, wordsOf } from './shared'
+import { type Outcome, notRun, WINDOW_CLOSED, wordsOf } from './shared'
 import { RunnerNodes } from './nodes'
 
 /** Restarting a node: who goes down with it, the quorum, and getting it and its guests back. */
@@ -144,37 +144,50 @@ export abstract class RunnerReboots extends RunnerNodes {
     const bootBefore = await this.bootId(node)
     if (await this.viewersAgain(jobId, step, policy, log)) return this.nodeReboot(jobId, step, policy, log)
     // Begun since that wait: wait again, and read everything again after it.
-    if (await this.taskBusy(null, null)) return this.nodeReboot(jobId, step, policy, log)
+    const begun = await this.taskBusy(null, null)
+    if (begun) {
+      const over = await this.taskAgain(jobId, step, policy, log, begun)
+      if (!over) return this.nodeReboot(jobId, step, policy, log)
+      this.rebootPending.add(node)
+      return { status: 'skipped', reason: `${over} — reboot pending` }
+    }
     if (await this.rebootWindowOver(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: WINDOW_CLOSED } }
     // The last moment nothing is on yet: the wait for viewers may have used up the time before the idle lock.
     this.mustHaveTime(step)
     const cleared = `${flagWords} cleared`
     /** Turns the flags on, then everything that is asked again right before the command: the outcome that calls it off, or null. */
     const lastChecks = async (): Promise<(Outcome & { reason: string }) | null> => {
+      // One deadline for HA's moves and for the tasks they leave: timeNeeded counts on it.
+      const until = this.exec.now() + this.timing.haDrainMs
+      const left = () => Math.max(0, until - this.exec.now())
       await this.setFlags(jobId, peer, node, ceph, log, maintenance)
       const stopped = (): Outcome & { reason: string } => { this.rebootPending.add(node); return { status: 'skipped', reason: `cancelled before the reboot started (${cleared}) — reboot pending` } }
       const drained = !maintenance || await this.waitFor(async () =>
         !(await this.exec.haStatus()).services.some(s => s.node === node && !['stopped', 'disabled', 'ignored'].includes(s.state)),
-        this.timing.haDrainMs, () => this.cancelRequested.has(jobId))
+        left(), () => this.cancelRequested.has(jobId))
       if (!drained) return this.cancelRequested.has(jobId) ? stopped() : { status: 'failed', reason: `HA could not move every guest off ${node}; ${cleared}, node not rebooted` }
-      // HA's own moves off this node may still be writing their last lines: they end, they do not call the restart off.
-      if (maintenance) await this.waitFor(async () => !await this.taskBusy(null, null), this.timing.taskSettleMs ?? DEFAULT_TIMING.taskSettleMs!, () => this.cancelRequested.has(jobId))
+      // HA's own moves off this node may still be writing their last lines: they get what is left of that time, and one look when nothing is.
+      if (maintenance) await this.waitFor(async () => !await this.taskBusy(null, null), left(), () => this.cancelRequested.has(jobId))
       // The drain can take minutes, so all of it is asked again.
       const late = await this.rebootSafety(jobId, node, log)
       const gate = late.stop ? { stop: late.stop } : await this.rebootGate(node, policy)
       if ('stop' in gate) return { ...gate.stop, reason: `${(gate.stop as { reason: string }).reason} (checked again after HA moved the guests; ${cleared})` } as Outcome & { reason: string }
-      const busyLate = await this.taskBusy(null, null)
       if (this.cancelRequested.has(jobId)) return stopped()
       if (await this.rebootWindowOver(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: `${WINDOW_CLOSED} (${cleared})` } }
-      if (busyLate) { this.rebootPending.add(node); return { status: 'skipped', reason: `${notRun(busyLate)} (${cleared}) — reboot pending` } }
       // Right before the command: quorum, every node online, and (automatic reboots) still quorate with it gone.
       const lastQ = await this.quorumNow(node, peer, !!rr)
       if (!lastQ.ok) return { status: 'failed', reason: `${lastQ.reason}; ${cleared}, ${node} not rebooted` }
       const lock = await this.rebootLockCheck(node, log)
-      if (!lock) return null
-      return 'held' in lock
-        ? { status: 'failed', reason: `another reboot holds the cluster reboot lock (${lock.held}); ${cleared}, ${node} not rebooted` }
-        : { status: 'skipped', reason: `${lock.unchecked} ${cleared}.` }
+      if (lock) {
+        return 'held' in lock
+          ? { status: 'failed', reason: `another reboot holds the cluster reboot lock (${lock.held}); ${cleared}, ${node} not rebooted` }
+          : { status: 'skipped', reason: `${lock.unchecked} ${cleared}.` }
+      }
+      // The very last question, after the checks that take time: a task begun during them holds the restart too.
+      const busyLate = await this.taskBusy(null, null)
+      if (!busyLate) return null
+      this.rebootPending.add(node)
+      return { status: 'skipped', reason: `${notRun(busyLate)} (${cleared}) — reboot pending` }
     }
     // The node never went down in any of this, so nothing is at risk from undoing the flags: they come off, whatever stopped it.
     this.ownFlags.delete(node)   // the gates found neither on: an older note is not about these
@@ -268,9 +281,14 @@ export abstract class RunnerReboots extends RunnerNodes {
     // Read again right before the reboot (reading the guests and the boot id took time).
     const fresh = await this.rebootGate(node, policy)
     if ('stop' in fresh) return fresh.stop
-    if (await this.taskBusy(null, null)) return this.standaloneReboot(step, policy, log)   // begun since the wait: wait again
     const lock = await this.rebootLockCheck(node, log)
     if (lock) return 'held' in lock ? { status: 'failed', reason: `another reboot holds the cluster reboot lock (${lock.held}); ${node} not rebooted` } : { status: 'skipped', reason: lock.unchecked }
+    // Begun since the wait: wait again.
+    const begun = await this.taskBusy(null, null)
+    if (begun) {
+      const over = await this.taskAgain(step.jobId, step, policy, log, begun)
+      return over ? { status: 'skipped', reason: `${over} — ${node} was not restarted` } : this.standaloneReboot(step, policy, log)
+    }
     log(`rebooting ${node}`)
     let sent: { code: number; output: string; timedOut: boolean } | null = null
     try { sent = await this.exec.nodeExec(node, NODE_REBOOT_COMMAND, log, 30_000) }

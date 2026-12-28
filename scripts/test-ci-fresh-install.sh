@@ -24,9 +24,14 @@ case "$m $url" in
   "POST "*/status/stop) echo '{"data":"UPID:stop"}';;
   "DELETE "*/lxc/*) id="$(sed 's|.*/lxc/\([0-9]*\).*|\1|' <<<"$url")"; rm -f "$d/ct/$id"; echo "deleted $id" >>"$d/calls"; echo '{"data":"UPID:del"}';;
   "POST "*/lxc) printf '%s' "$desc" >"$d/ct/$vmid"; echo '{"data":"UPID:create"}';;
+  # What a browser gets from the new machine: nginx on https answers; the API and the web app are on loopback only.
+  "GET "*/interfaces) [ -n "${FAKE_IP:-}" ] || exit 22; echo "{\"data\":[{\"name\":\"eth0\",\"inet\":\"$FAKE_IP/24\"}]}";;
+  "GET https://192.0.2.77/"*) [ -n "${FAKE_SETUP_DOWN:-}" ] && [ "$url" = https://192.0.2.77/setup ] && { printf 502; exit 0; }; printf 200;;
+  "GET http://192.0.2.77:"*) printf 000; exit 7;;
   *) exit 22;;
 esac
 FAKE
+printf '#!/bin/sh\nexit 0\n' >"$t/bin/ssh"; chmod +x "$t/bin/ssh"
 chmod +x "$t/bin/curl"
 export FAKE_DIR="$t" PATH="$t/bin:$PATH" FRESH_INSTALL_STATE="$t/state"
 export PVE_API_URL=https://pve.invalid:8006 PVE_TOKEN_ID=ci@pve!t PVE_TOKEN_SECRET=FAKE.NOT_REAL PVE_NODE=n1 PVE_STORAGE=s PVE_TEMPLATE=s:vztmpl/x PVE_POOL=ci PVE_VMID_BASE=250
@@ -77,5 +82,13 @@ echo "x hpx-ci-fresh-install uniq=5-5 created=$old ; d" >"$t/ct/265"
 check "non-numeric VMID base refused" 1 "$(PVE_VMID_BASE='250/../x' CI_JOB_ID=15 run)"
 check "nothing swept when refused" yes "$(has 265)"
 grep -q 'must be a number' "$t/out"; check "says why" 0 $?
+
+
+# 6. A good install passes, by what nginx answers; one whose setup page is down fails. Both remove their container.
+rm -f "$t"/ct/* "$t/state"
+check "a good install passes" 0 "$(FAKE_IP=192.0.2.77 CI_JOB_ID=16 run)"; [ "$fails" = 0 ] || tail -3 "$t/out"
+check "its container is gone" no "$(has 250)"
+check "a dead setup page fails it" 1 "$(FAKE_IP=192.0.2.77 FAKE_SETUP_DOWN=1 CI_JOB_ID=17 run)"
+check "that container is gone too" no "$(has 250)"
 
 [ "$fails" = 0 ] && echo "all passed"; exit "$fails"

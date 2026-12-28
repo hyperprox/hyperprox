@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Nightly fresh-install test, run by the `fresh-install` CI job.
 # Makes a throwaway container through the Proxmox API, runs the public installer in it with no questions, checks
-# the API /health and the login page, then destroys the container (always: success, failure, timeout; only one it created, and
+# the front door (nginx on https: the API's health, and the setup wizard a new install starts with), then destroys the container (always: success, failure, timeout; only one it created, and
 # stale ones of its own older than 2 h are swept at the start).
 #
 # Needs CI variables (masked/protected): PVE_API_URL (https://host:8006), PVE_TOKEN_ID ("user@realm!id"), PVE_TOKEN_SECRET (masked),
@@ -11,7 +11,7 @@
 # Optional: CI_CT_NAME (hostname, default hpx-ci-install; the sweep only removes containers with this name),
 # CI_VMID_OFFSET (added to PVE_VMID_BASE, so two jobs never share an ID), FRESH_INSTALL_CHECK (a script run instead of
 # the installer as `bash <script> <ip> <ssh-key>`; scripts/ci-crowdsec-install.sh uses it).
-# The runner needs curl, jq and ssh. The container uses DHCP; the runner must be able to reach it on ssh and http.
+# The runner needs curl, jq and ssh. The container uses DHCP; the runner must be able to reach it on ssh and https.
 set -euo pipefail
 
 : "${PVE_API_URL:?}" "${PVE_TOKEN_ID:?}" "${PVE_TOKEN_SECRET:?}" "${PVE_NODE:?}" "${PVE_STORAGE:?}" "${PVE_TEMPLATE:?}" "${PVE_POOL:?}" "${PVE_VMID_BASE:?}"
@@ -137,14 +137,15 @@ echo "running the installer on ${IP}"
   export HYPERPROX_REPO_URL='${HYPERPROX_REPO_URL:-}'; [ -n \"\$HYPERPROX_REPO_URL\" ] || unset HYPERPROX_REPO_URL; \
   curl -fsSL '${INSTALL_URL}' | bash" </dev/null
 
-echo "checking /health and the login page"
+# The API and the web app listen on loopback only; a browser gets to them through nginx, so that is what is checked.
+echo "checking https://${IP}: the API's health, the sign-in page and the setup wizard"
+code() { curl -sk -o /dev/null --max-time 10 -w '%{http_code}' "https://${IP}$1" || true; }
 ok=0
 for _ in $(seq 1 40); do
-  h="$(curl -s -o /dev/null -w '%{http_code}' "http://${IP}:3002/health" || true)"
-  l="$(curl -s -o /dev/null -w '%{http_code}' "http://${IP}:3000/login" || true)"
-  [[ "$h" == 200 && ( "$l" == 200 || "$l" == 307 || "$l" == 308 ) ]] && { ok=1; break; }
+  h="$(code /api/health)"; l="$(code /login)"; s="$(code /setup)"
+  [[ "$h" == 200 && "$l" == 200 && "$s" == 200 ]] && { ok=1; break; }
   sleep 5
 done
-echo "health=${h:-} login=${l:-}"
+echo "health=${h:-} login=${l:-} setup=${s:-}"
 [[ $ok == 1 ]] || { "${SSH[@]}" 'tail -n 60 /var/log/hyperprox-install.log' || true; echo "fresh install FAILED" >&2; exit 1; }
 echo "fresh install OK"

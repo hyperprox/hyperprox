@@ -135,7 +135,8 @@ q=""; for _ in $(seq 1 30); do
   q="$(curl -sk -b "$J" -H 'Content-Type: application/json' \
     -d "{\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"prometheus\",\"uid\":\"${ds_uid}\"},\"expr\":\"up{job=\\\"prometheus\\\"}\",\"instant\":true}],\"from\":\"now-5m\",\"to\":\"now\"}" \
     "${S}/grafana/api/ds/query")"
-  [[ "$(jq -r '.results.A.frames | length' <<<"$q" 2>/dev/null)" -gt 0 ]] 2>/dev/null && break
+  # Until Prometheus has scraped itself once the answer is a frame with no values in it: wait for a value.
+  [[ "$(jq -r '.results.A.frames[0].data.values[1][0] // empty' <<<"$q" 2>/dev/null)" != "" ]] && break
   sleep 1
 done
 check "a dashboard query through nginx reaches Prometheus on loopback" '[[ "$(jq -r ".results.A.frames[0].data.values[1][0]" <<<"$q" 2>/dev/null)" == 1 ]]' "$q"
