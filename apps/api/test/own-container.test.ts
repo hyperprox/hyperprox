@@ -1,6 +1,9 @@
 // Which guest HyperProx itself runs in. "Could not tell" is never taken for "none of them": a VPN change is refused, a power action
 // says so, an Updates run does not restart that guest and takes its node last. "Certainly none" is an ordinary answer.
-import { test } from 'node:test'
+import { after, test } from 'node:test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import assert from 'node:assert/strict'
 import { OwnGuestUnknown } from '../src/lib/guest-resolve'
 import { isOwnGuest, powerSentence } from '../src/lib/power-confirm'
@@ -23,6 +26,11 @@ import { productionExecutor } from '../src/lib/updates/executor'
 import { UpdatesRunner } from '../src/lib/updates/runner'
 import { MemoryStore } from '../src/lib/updates/store'
 import { FakeCluster, FAST, guest, node, policyLoad } from './updates-fake'
+
+// A run that is still at HyperProx's own machine leaves a busy marker: not in the folder other tests read.
+const busy = fs.mkdtempSync(path.join(os.tmpdir(), 'hpx-own-')), busyWas = process.env.HYPERPROX_BUSY_DIR
+process.env.HYPERPROX_BUSY_DIR = busy
+after(() => { if (busyWas === undefined) delete process.env.HYPERPROX_BUSY_DIR; else process.env.HYPERPROX_BUSY_DIR = busyWas; fs.rmSync(busy, { recursive: true, force: true }) })
 
 const ME = { macs: ['bc:24:11:00:00:09'], ips: ['192.0.2.9'] }
 const CARD = { net0: 'name=eth0,hwaddr=BC:24:11:00:00:09' }
@@ -61,11 +69,12 @@ test('VPN: "could not tell" is not kept: asked again within the job, by the next
   let fails = 1; const r = vpn(async () => { if (fails-- > 0) throw new Error('locked'); return 'lxc-132' })
   assert.match((await r.go('lxc-132')).error!, /this HyperProx's own container/); assert.deepEqual(r.ran, []); assert.equal(r.waited.length, 1)
   let locked = true; const p = vpn(async () => { if (locked) throw new Error('locked'); return 'lxc-132' })
-  p.svc.lookForSelf(); await new Promise(x => setTimeout(x, 5)); assert.match(p.logs.join(), /could not tell which guest is HyperProx: locked/)
-  locked = false; p.svc.lookForSelf(); await new Promise(x => setTimeout(x, 5))
+  p.svc.own.look(); await new Promise(x => setTimeout(x, 5)); assert.match(p.logs.join(), /could not tell which guest is HyperProx: locked/)
+  locked = false; p.svc.own.look(); await new Promise(x => setTimeout(x, 5))
   assert.equal((await p.svc.overview()).machines.find(m => m.id === 'lxc-132')!.self, true)
   // Known once: a moment without an answer takes nothing away.
   locked = true; assert.match((await p.go('lxc-132')).error!, /this HyperProx's own container/); assert.doesNotMatch((await p.go('lxc-131')).error ?? '', /could not check/)
+  let once = true; const soon = vpn(async () => { if (once) { once = false; throw new Error('595') } return null }); assert.doesNotMatch((await soon.go('lxc-132')).error ?? '', /could not check/); assert.equal(soon.waited.length, 1)
   const none = vpn(async () => null); assert.doesNotMatch((await none.go('lxc-132')).error ?? '', /could not check|own container/); assert.ok(none.ran.includes('lxc-132'))
 })
 

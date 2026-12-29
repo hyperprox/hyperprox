@@ -796,7 +796,6 @@
   "no-explicit-any 09029ab3b3 - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
   "no-explicit-any 0c4b20ab9e - const back = await this.d.pve.fetchStrict<any>(jobPath(id))",
   "no-explicit-any 150438ad1e - const raw = await this.d.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/storage/${s",
-  "no-explicit-any 1a3bbdc51a - if (n) for (const s of await pve.fetchStrict<any[]>(`/nodes/${seg(n)}/storage?en",
   "no-explicit-any 1fc90c542a - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action, ...",
   "no-explicit-any 26a0eb68ad - mailto: String(j.mailto ?? ''), node: String(j.node ?? ''), notesTemplate: Strin",
   "no-explicit-any 2a6478c868 - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 'jo",
@@ -807,12 +806,14 @@
   "no-explicit-any 4e083be5ca - pve.fetchStrict<any[]>('/cluster/backup-info/not-backed-up').catch(() => null),",
   "no-explicit-any 4e5b3d72ce - const jobs = await this.d.pve.fetchStrict<any[]>('/cluster/backup')",
   "no-explicit-any 535df30d23 - } catch (e: any) { if (e instanceof BackupRefusal) await this.audit(actor, { act",
+  "no-explicit-any 59d285a8fe - if (n) for (const s of await pve.fetchStrict<any[]>(`/nodes/${seg(n)}/storage?en",
   "no-explicit-any 5ce83d25d2 - const after = await this.d.pve.fetchStrict<any[]>('/cluster/backup')",
   "no-explicit-any 70240918a8 - const rows = await this.d.pve.fetchStrict<any[]>('/cluster/resources?type=storag",
   "no-explicit-any 70240918a8 - const rows = await this.d.pve.fetchStrict<any[]>('/cluster/resources?type=storag",
   "no-explicit-any 7c18f0fc77 - pve.fetchStrict<any[]>('/cluster/tasks').catch(() => [] as any[]),",
   "no-explicit-any 7c18f0fc77 - pve.fetchStrict<any[]>('/cluster/tasks').catch(() => [] as any[]),",
   "no-explicit-any 8b7dd79a94 - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 're",
+  "no-explicit-any a8cd3a2b2b - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 're",
   "no-explicit-any aae62f42f3 - const t = await this.d.pve.fetchStrict<any[]>('/cluster/tasks').catch(() => null",
   "no-explicit-any c6435ac92f - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 'ba",
   "no-explicit-any cd7015e642 - const raw = await this.d.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/storage/${s",
@@ -820,7 +821,6 @@
   "no-explicit-any d231940389 - pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[]),",
   "no-explicit-any dd9cf0f977 - const back = await this.d.pve.fetchStrict<any>(jobPath(id))",
   "no-explicit-any e8ae7c2010 - try { this.checkSelfOnly(ctx, j) } catch (e: any) { await this.audit(actor, { ac",
-  "no-explicit-any e8e34089ca - try { this.guard(actor); throw overPaused() } catch (e: any) { await this.audit(",
   "no-explicit-any eaeb61a1af - const after = await this.d.pve.fetchStrict<any[]>('/cluster/backup')",
   "no-explicit-any eb5e111803 - try { this.guard(actor) } catch (e: any) { await this.audit(actor, { action: 'co",
   "no-explicit-any f2e47a23e7 - try { r = await this.rowOf(storage, b.volid) } catch (e: any) { await this.audit",
@@ -1504,9 +1504,9 @@
   "no-explicit-any 0143c58719 - } catch (e: any) { throw new GuestConfigRefusal(`The HyperProx marker could not ",
   "no-explicit-any 07c5c8bd48 - const expectRaw = ((p.plan.meta as any)?.rawLines ?? []) as Array<[string, strin",
   "no-explicit-any 09d199a215 - return guestLeftAloneReason(this.d.pve, () => this.d.pve.get<any[]>('/cluster/re",
+  "no-explicit-any 0c4943f031 - post<T = any>(path: string, params?: Record<string, string>): Promise<T>",
   "no-explicit-any 0d1706614d - } catch (e: any) { problems.push(`The change was made but its history row could ",
   "no-explicit-any 153b99b222 - .then(r => (r ?? []).map(t => ({ ...t, node: t.node ?? n }))).catch(() => [] as ",
-  "no-explicit-any 1a2d4dbe7c - post<T = any>(path: string, params?: Record<string, string>): Promise<T>",
   "no-explicit-any 1b4d267799 - catch (e: any) { dropped = String(e?.message ?? e) }",
   "no-explicit-any 1ddc490faa - this.d.pve.get<any[]>('/cluster/ha/resources').catch(() => [] as any[]),",
   "no-explicit-any 1ddc490faa - this.d.pve.get<any[]>('/cluster/ha/resources').catch(() => [] as any[]),",
@@ -1540,7 +1540,6 @@
   "no-explicit-any 85a901aa67 - const key = gpuKey(p.guest, p.before, (p.plan.meta as any)?.hpxId ?? markerOf(p.",
   "no-explicit-any 9435c71b8b - case 'device': plan = buildDeviceGrantPlan(ctx, await this.inventory(g.node, tru",
   "no-explicit-any 94d25a918a - const all = ((await this.d.pve.get<any[]>('/nodes').catch(() => [])) ?? []).filt",
-  "no-explicit-any 99eb0c178d - del?<T = any>(path: string): Promise<T>",
   "no-explicit-any 9a2247b489 - } catch (e: any) {",
   "no-explicit-any a25ea750e3 - catch (e: any) { failed = `the raw lines were removed, but what was removed coul",
   "no-explicit-any a38b293a67 - this.d.pve.get<any[]>('/cluster/resources?type=vm'),",
@@ -2303,7 +2302,7 @@
   "no-explicit-any a5caad7c10 - const a = await pve.fetchStrict<any>(`/nodes/${seg(r.node)}/qemu/${r.vmid}/agent"
  ],
  "apps/api/src/lib/pbs/guest-backups/index.ts": [
-  "no-explicit-any d3f8bf1b3b - export const clusterPve = (clusterId: string): Pve => ({ fetchStrict: (path, met"
+  "no-explicit-any 0319a51668 - export const clusterPve = (clusterId: string): Pve => ({ fetchStrict: (path, met"
  ],
  "apps/api/src/lib/pbs/guest-backups/jobs.ts": [
   "no-explicit-any 018dcdd29e - const after = await pve.fetchStrict<any[]>('/cluster/backup')",
@@ -2317,7 +2316,7 @@
   "no-explicit-any 553ca4bd9c - const fromRow = (r: any): JobRec | null => (r?.data && typeof r.data === 'object",
   "no-explicit-any 93ecee397d - const row = { plugin: 'pbs', instanceId: j.instanceId, action: j.action, state: ",
   "no-explicit-any 99bcb2b05a - export function prismaJobStore(db: any): JobStore {",
-  "no-explicit-any bb61c64f90 - catch (e: any) { rec.state = 'failed'; rec.error = String(e?.message ?? e).slice"
+  "no-explicit-any b611070904 - catch (e: any) { rec.state = 'failed'; rec.error = String(e?.message ?? e).slice"
  ],
  "apps/api/src/lib/pbs/guest-backups/restore.ts": [
   "no-explicit-any 4d74f470dc - const raw = await env.pve.fetchStrict<any[]>(`/nodes/${seg(node)}/storage/${seg(",
@@ -2333,8 +2332,8 @@
  "apps/api/src/lib/pbs/guest-backups/service.ts": [
   "no-explicit-any 13085a33d0 - try { this.guard(actor) } catch (e: any) { await this.audit(iid, actor, { action",
   "no-explicit-any 1449229700 - try { this.guard(actor) } catch (e: any) { await this.audit(iid, actor, { action",
+  "no-explicit-any 15e8d7df5c - try { this.guard(actor) } catch (e: any) { await this.audit(iid, actor, { action",
   "no-explicit-any 3396501232 - } catch (e: any) {",
-  "no-explicit-any 4a332b45a6 - try { this.guard(actor); throw overPaused() } catch (e: any) { await this.audit(",
   "no-explicit-any 4d086d1a2c - try { this.guard(actor) } catch (e: any) { await this.audit(iid, actor, { action",
   "no-explicit-any 7959eec6cb - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
   "no-explicit-any 7959eec6cb - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
@@ -2344,16 +2343,15 @@
   "no-explicit-any dfd0a6cedd - const tasks = await pve.fetchStrict<any[]>('/cluster/tasks').catch(() => [] as a",
   "no-explicit-any ec03fc4da6 - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
   "no-explicit-any ec03fc4da6 - const nodes = await pve.fetchStrict<any[]>('/nodes').catch(() => [] as any[])",
-  "no-unused-vars 7073be82f1 - import { restoreNew, listFiles, type Env, type NewParams, type Source, volidOf }"
+  "no-unused-vars e0f2c7b5b2 - import { restoreNew, listFiles, type Env, type NewParams, type Source, volidOf }"
  ],
  "apps/api/src/lib/pbs/guest-backups/test.ts": [
   "no-explicit-any 1b48372fa6 - let cur: any = null",
   "no-explicit-any 283def1f3a - } catch (e: any) {",
   "no-explicit-any 597511faa1 - const cur = await env.pve.fetchStrict<any>(`${base}/status/current`).catch(() =>",
-  "no-explicit-any 7215eb3eca - made = await env.pve.fetchStrict<any>(`${base}/config`).then(() => true, () => f",
   "no-explicit-any 78a1772342 - cur = await env.pve.fetchStrict<any>(`${base}/status/current`)",
-  "no-explicit-any 885c0d88f7 - const w = String((failure as any)?.message ?? failure)",
-  "no-explicit-any a3e244e8ac - const left = await env.pve.fetchStrict<any[]>('/cluster/resources?type=vm')",
+  "no-explicit-any 7bf5be073c - const w = String((failure as any)?.message ?? failure)",
+  "no-explicit-any 93d3a83173 - const left = await env.pve.fetchStrict<any[]>('/cluster/resources?type=vm')",
   "no-explicit-any fe70d2602c - cur = await env.pve.fetchStrict<any>(`${base}/status/current`)"
  ],
  "apps/api/src/lib/pbs/index.ts": [
@@ -2860,8 +2858,8 @@
  ],
  "apps/api/src/lib/pve/tasks.ts": [
   "no-explicit-any 1a3ccaa05e - .map((t: any) => ({ node: String(t.node), id: String(t.id ?? ''), vmid: taskVmid",
+  "no-explicit-any 25ab826256 - export const taskRunning = (t: any): boolean => !t?.endtime && (!t?.status || /^",
   "no-explicit-any 789ac30c88 - .filter((t: any) => t?.type === 'vzdump' && taskRunning(t))",
-  "no-explicit-any c96259d7c0 - export const taskRunning = (t: any): boolean => !t?.endtime && (!t?.status || t.",
   "no-explicit-any e2e7c6986b - const tasks = await pve.fetchStrict<any[]>('/cluster/tasks')"
  ],
  "apps/api/src/lib/qnap/alerts.ts": [
@@ -3022,14 +3020,14 @@
   "no-explicit-any 18d56d42f1 - const j: any = await r.json()"
  ],
  "apps/api/src/lib/scheduler-credential/setup.ts": [
+  "no-explicit-any 05aea47875 - const asResult = (e: any) => ({ code: -1, output: String(e?.message ?? e), timed",
   "no-explicit-any 1d8e04a528 - } catch (e: any) { bad.push(`${n.name}: ${e?.message ?? e}`) }",
-  "no-explicit-any 3791fdd7ef - const asResult = (e: any) => ({ code: -1, output: String(e?.message ?? e), timed",
-  "no-explicit-any 3988370abc - try { await pve.fetchStrict(path, method) } catch (e: any) { if (!/HTTP 404|does",
   "no-explicit-any 3c224b4a70 - if (g.type === 'lxc') for (const i of await pve.fetchStrict<any[]>(`${base}/inte",
   "no-explicit-any 7a1c4241d7 - else { const r: any = await pve.fetchStrict<any>(`${base}/agent/network-get-inte",
   "no-explicit-any 7a1c4241d7 - else { const r: any = await pve.fetchStrict<any>(`${base}/agent/network-get-inte",
-  "no-explicit-any b4ccf95e41 - } catch (e: any) { log(revoking ? `[scheduler] revoke is still pending: ${e?.mes",
-  "no-explicit-any f8d5a9cc29 - } catch (e: any) { bad.push(`Proxmox: ${e?.message ?? e}`) }"
+  "no-explicit-any b3b540bb1c - try { await pve.fetchStrict(path, method) } catch (e: any) { if (!/HTTP 404|does",
+  "no-explicit-any f8d5a9cc29 - } catch (e: any) { bad.push(`Proxmox: ${e?.message ?? e}`) }",
+  "no-explicit-any fa8e593fda - } catch (e: any) { log(revoking ? `[scheduler] revoke is still pending: ${e?.mes"
  ],
  "apps/api/src/lib/self-update/rollback.ts": [
   "no-explicit-any af974b39ff - } catch (e: any) {",
@@ -3379,8 +3377,8 @@
   "no-explicit-any 581df9f30e - pci: node => pve.fetchNode<any[]>(`/nodes/${node}/hardware/pci`).catch(() => [])",
   "no-explicit-any 8b563451d7 - return nets.find((n: any) => n.iface === 'tailscale0' && n.address)?.address",
   "no-explicit-any 8f4761915c - async nodes() { return ((await pve.getNodes()) as any[]).map(n => n.node).sort()",
+  "no-explicit-any 92d7a2fd75 - } catch (e: any) {",
   "no-explicit-any b957153804 - const mgrs = await pve.fetchNode<any[]>(`/nodes/${n}/ceph/mgr`)",
-  "no-explicit-any f045e86895 - } catch (e: any) {",
   "no-explicit-any fd81dca194 - const nets = await pve.fetchNode<any[]>(`/nodes/${node}/network`)"
  ],
  "apps/api/src/lib/templates/catalogue-sync-prod.ts": [
@@ -3559,7 +3557,6 @@
  ],
  "apps/api/src/lib/updates/executor.ts": [
   "no-explicit-any 079ca22f39 - const rows = mustArray(await pve.fetchStrict<any[]>('/cluster/status'), 'cluster",
-  "no-explicit-any 0f21659df8 - const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/",
   "no-explicit-any 1a1def2409 - const out: any = {}",
   "no-explicit-any 292d53172c - return parseHaRules(mustArray(await pve.fetchStrict<any[]>('/cluster/ha/rules'),",
   "no-explicit-any 2bcd160115 - return mustArray(await pve.fetchStrict<any[]>('/cluster/ha/resources'), 'HA reso",
@@ -3570,6 +3567,7 @@
   "no-explicit-any 647a2a67a4 - .filter((x: any) => x.name && x.name !== 'current')",
   "no-explicit-any 6518b15d98 - return mustArray(await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(g.nod",
   "no-explicit-any 68c4ba3edd - .filter((r: any) => r.type === 'lxc' || r.type === 'qemu')",
+  "no-explicit-any 7ad57f0f1b - const rows = await pve.fetchStrict<any[]>(`/nodes/${encodeURIComponent(n.name)}/",
   "no-explicit-any 8f8091b481 - return mustObject(await pve.fetchStrict<any>(`/nodes/${encodeURIComponent(g.node",
   "no-explicit-any 965cef4654 - const s = mustObject(await pve.fetchStrict<any>('/cluster/ceph/status'), 'Ceph s",
   "no-explicit-any 96a509c305 - return v as Record<string, any>",
@@ -3584,8 +3582,8 @@
   "no-explicit-any cd1322b281 - } catch (e: any) {",
   "no-explicit-any e5c255ac29 - const why = await guestLeftAloneReason(pve, () => pve.fetchStrict<any[]>('/clust",
   "no-explicit-any f7f6562f2e - const v = (exec as any)[key]",
-  "no-unused-vars 181331e935 - import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, gue",
-  "no-unused-vars 181331e935 - import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, gue"
+  "no-unused-vars c4602aace1 - import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, gue",
+  "no-unused-vars c4602aace1 - import { ExclusionsUnknownRefusal, GuestExcludedRefusal, excludedMachineIds, gue"
  ],
  "apps/api/src/lib/updates/gates.ts": [
   "no-explicit-any 65c3dcb47f - } catch (e: any) { return [fail(`could not read the server's status: ${e.message",
@@ -3660,11 +3658,10 @@
   "no-explicit-any 056eab1047 - } catch (e: any) {"
  ],
  "apps/api/src/lib/updates/runner/base.ts": [
-  "no-explicit-any 0aad335eb2 - } catch (e: any) { return `whether one is could not be read: ${e?.message ?? e}`",
-  "no-explicit-any 59f250c4ca - try { await f(jobId) } catch (e: any) { this.log(`[updates] after-start hook fai"
+  "no-explicit-any 59f250c4ca - try { await f(jobId) } catch (e: any) { this.log(`[updates] after-start hook fai",
+  "no-explicit-any 6887bd540a - } catch (e: any) { return `Proxmox may be busy: its task list could not be read "
  ],
  "apps/api/src/lib/updates/runner/ceph.ts": [
-  "no-explicit-any 072968f31c - catch (e: any) {",
   "no-explicit-any 0c23fc676b - } catch (e: any) { return { ok: false, reason: `could not tell whether Ceph noou",
   "no-explicit-any acae49ebb9 - catch (e: any) { return { ...plan, warnings: [...plan.warnings, `Ceph safety not",
   "no-explicit-any b15e0f931b - catch (e: any) { return { ok: false, reason: `could not tell whether Ceph is con",
@@ -3703,12 +3700,12 @@
   "no-explicit-any cdd4714831 - catch (e: any) { return { status: 'failed', reason: `refusing to update packages"
  ],
  "apps/api/src/lib/updates/runner/planning.ts": [
-  "no-explicit-any 72b3ec2f89 - const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name))",
-  "no-explicit-any a678c21575 - await this.finish(created.id, 'failed', `Could not write the run's steps: ${(e a"
+  "no-explicit-any a678c21575 - await this.finish(created.id, 'failed', `Could not write the run's steps: ${(e a",
+  "no-explicit-any ac96aaf398 - const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name))"
  ],
  "apps/api/src/lib/updates/runner/recovery.ts": [
   "no-explicit-any 33b82169b3 - const r = await this.exec.nodeExec(peer, haMaintenance(left.node, false), undefi",
-  "no-explicit-any 4f5e341ba1 - const busy = await this.backupInTheWay(job).catch((e: any) => `whether one is co",
+  "no-explicit-any 52db6085da - const busy = await this.taskInTheWay(job).catch((e: any) => `the guest list coul",
   "no-explicit-any 6f0e84673e - catch (e: any) {",
   "no-explicit-any de763727db - } catch (e: any) {"
  ],
@@ -4672,7 +4669,6 @@
   "no-explicit-any 5a3566f488 - function sendError(reply: FastifyReply, e: any) {",
   "no-explicit-any a8401506bb - action: 'install', provider: b.provider as any, machineIds: b.machineIds as any,",
   "no-explicit-any a8401506bb - action: 'install', provider: b.provider as any, machineIds: b.machineIds as any,",
-  "no-explicit-any c2de84d2cd - return findSelf(await exec.listMachines(), m => pve.fetchStrict<any>(`/nodes/${e",
   "no-explicit-any f920255a2b - const store = new PrismaRemoteStore((fastify as any).prisma)"
  ],
  "apps/api/src/routes/removed-guests.ts": [
@@ -5078,8 +5074,8 @@
  ],
  "apps/api/test/setup-onboarding.test.ts": [
   "disable-needs-reason 67404ee733 - // eslint-disable-next-line @typescript-eslint/no-var-requires",
+  "no-unused-vars 4c5aae223d - import { detectNode, detectCluster, type HardwareDeps } from '../src/lib/hardwar",
   "no-unused-vars 7fa5d4772c - import { spawnSync } from 'node:child_process'",
-  "no-unused-vars 9c599ebf59 - import { detectNode, detectCluster, type HardwareDeps } from '../src/lib/hardwar",
   "no-unused-vars d03ea33ead - import { requestContext } from '../src/lib/auth'"
  ],
  "apps/api/test/setup-resume.test.ts": [
@@ -5765,10 +5761,6 @@
   "disable-needs-reason b567e2d530 - }, [open]) // eslint-disable-line react-hooks/exhaustive-deps",
   "disable-needs-reason dd5dcd6b6e - useEffect(() => { onClose() }, [pathname]) // eslint-disable-line react-hooks/ex"
  ],
- "apps/frontend/components/layout/UpdateChip.tsx": [
-  "no-floating-promises d021247c73 - read()",
-  "no-misused-promises 5398aa24b3 - const t = setInterval(read, 10 * 60_000)"
- ],
  "apps/frontend/components/placement/PlanDialog.tsx": [
   "no-explicit-any 624b1d767f - if (r.status === 409 && r.code === 'changed' && (r.body as any)?.plan) {",
   "no-explicit-any a8b9df17c9 - setPlan((r.body as any).plan); setError('The plan changed since the page was rea"
@@ -5862,9 +5854,9 @@
   "disable-needs-reason b26a7936e8 - }, [pick, f.storage, f.mode, f.schedule, f.compress])   // eslint-disable-line r",
   "disable-needs-reason d2629ce626 - useEffect(() => { if (o) { setNewId(String(o.suggestion?.vmid ?? '')); setIp(g.t",
   "no-explicit-any 73fed43bc1 - useEffect(() => { void apiJson<{ data: any }>(`${API}/instances/${serverId}/back",
-  "no-explicit-any 91fb1f4c3c - interface Run { id: string; title: string; state: 'running' | 'done' | 'failed';",
   "no-explicit-any 98732d9c0d - void apiJson<{ data: any }>(`${API}/instances/${serverId}/backups/jobs/preview-c",
   "no-explicit-any a96f07847b - const j = await apiJson<{ data: any }>(`${API}/instances/${serverId}/backups/job",
+  "no-explicit-any c8db713c40 - interface Run { id: string; title: string; state: 'running' | 'done' | 'failed';",
   "no-explicit-any eb95fcb1da - void apiJson<{ data: any[] }>(`${API}/instances/${serverId}/backups/files?${new ",
   "no-explicit-any ffb6cdad94 - useEffect(() => { void apiJson<{ data: any[] }>(`${API}/instances/${serverId}/ma"
  ],
@@ -6107,15 +6099,12 @@
   "no-unused-vars ca0f891601 - const [showSteps, setShowSteps] = useState(false)",
   "no-unused-vars e83cc62f74 - import { StepList } from './JobPanel'"
  ],
- "apps/frontend/components/updates/ScheduleCard.tsx": [
-  "no-floating-promises 73b8a2bbc7 - apiJson<SelfStatus>('/api/self-update/status').then(r => {"
- ],
  "apps/frontend/components/updates/SelfUpdatePanel.tsx": [
   "exhaustive-deps e3aa09cae9 - useEffect(() => { if (typeof window !== 'undefined' && window.location.hash === ",
   "no-explicit-any 473b9b3c47 - const refusals: Refusal[] = (r.body as any)?.refusals ?? []",
   "no-explicit-any ee66b78415 - const refusals: Refusal[] = (r.body as any)?.refusals ?? []",
   "no-floating-promises 082f1fbcd2 - if (r.ok) { setEditing(null); setNotice({ tone: 'info', text: 'Self-update setti",
-  "no-floating-promises 3cc643352f - load()",
+  "no-floating-promises 350345a7dc - load()",
   "no-floating-promises 3f17b3a178 - if (r.body.job.status !== 'running') load()",
   "no-floating-promises 6c0597c6b4 - useEffect(() => { load() }, [load])",
   "no-misused-promises 01665b3c8c - if (askedAgain(r, install)) return",
@@ -6250,9 +6239,9 @@
  ],
  "apps/setup/setup.js": [
   "no-empty 037c5f6422 - } catch {}",
-  "no-empty 265aca680d - try { require('../../packages/hardware/dashboard').writeClusterDashboard(HPX_DIR",
   "no-empty 4f2be6421c - function resetProgress() { try { fs.rmSync(progressPath(), { force: true }) } ca",
   "no-empty 5a2b5ec11f - } catch {}",
+  "no-empty 7e3740f57e - try { require('../../packages/hardware/dashboard').writeClusterDashboard(HPX_DIR",
   "no-empty c156a3b324 - } catch {}",
   "no-unused-vars dd80a2ea5f - function removeEnv(keys) {",
   "no-unused-vars fe5c26d4da - const env = readEnv()"
@@ -6262,7 +6251,7 @@
  ],
  "apps/setup/test/setup-progress.test.mjs": [
   "no-unused-vars 0cf236003c - const here = dirname(fileURLToPath(import.meta.url))",
-  "no-unused-vars 89bf20bd9d - import { spawn, execFileSync } from 'node:child_process'"
+  "no-unused-vars b93fffb7a2 - import { spawn, execFileSync } from 'node:child_process'"
  ],
  "scripts/ci-screens.mjs": [
   "no-empty f729d6f29a - await ctx.addInitScript(([k, open]) => { try { localStorage.setItem(k, JSON.stri"

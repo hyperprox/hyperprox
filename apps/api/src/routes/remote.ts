@@ -126,7 +126,7 @@ export function buildRemoteRoutes(deps: RemoteRouteDeps = {}): FastifyPluginAsyn
       // A state restored while starting: start() does both a moment later, so not here as well.
       let started = false
       fastify.addHook('onReady', async () => { started = true; service.start() })
-      onUnlock(how => { if (how === 'restored' && !started) return; service.lookForSelf(); void service.sweep({ startup: true }); void service.pollDevices() })
+      onUnlock(how => { if (how === 'restored' && !started) return; service.own.look(); void service.sweep({ startup: true }); void service.pollDevices() })
     }
     fastify.addHook('onClose', async () => service.close())
 
