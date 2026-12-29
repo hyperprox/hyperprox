@@ -17,6 +17,7 @@
 // =============================================================================
 
 import { lookup } from 'node:dns/promises'
+import os from 'node:os'
 import { homePve, pveFromEnv, remotePve } from './pve-env'
 import { currentClusterId } from './clusters/context'
 import { listGuests, type ClusterGuest } from './pve/guests'
@@ -42,6 +43,7 @@ export interface ClusterAccess {
   guests(): Promise<ClusterGuest[]>
   config(g: ClusterGuest): Promise<Record<string, unknown> | null>
   live(g: ClusterGuest): Promise<unknown>
+  offline?(): Promise<string[]>
 }
 
 export interface ResolveDeps {
@@ -69,6 +71,7 @@ function access(id: string, pve: Pick<ReturnType<typeof homePve>, 'fetchStrict' 
     guests: () => listGuests(pve as any),
     config: g => pve.getVMConfig(g.node, g.vmid, g.type).then(c => c as Record<string, unknown>).catch(() => null),
     live: g => pve.fetchStrict<unknown>(g.type === 'lxc' ? `/nodes/${enc(g.node)}/lxc/${g.vmid}/interfaces` : `/nodes/${enc(g.node)}/qemu/${g.vmid}/agent/network-get-interfaces`, 'GET', undefined, 8000).catch(() => null),
+    offline: async () => (await pve.fetchStrict<{ type?: string; name?: string; online?: number }[]>('/cluster/status')).filter(n => n.type === 'node' && n.online === 0).map(n => String(n.name)),
   }
 }
 
@@ -81,53 +84,55 @@ function productionClusters(): ClusterAccess[] {
   return out
 }
 
+/** HyperProx could not check which guest it runs in. `maybe`: the guests that could be it; null: any of them. */
+export class OwnGuestUnknown extends Error {
+  constructor(readonly why: string, readonly maybe: number[] | null) { super(`HyperProx could not tell which guest it runs in: ${why}.`) }
+  could(vmid: number): boolean { return !this.maybe || this.maybe.includes(vmid) }
+}
+
+/** What is needed to look; without `id` it is the home cluster. `offline`: the nodes Proxmox says are off. */
+export type OwnLook = Pick<ClusterAccess, 'guests' | 'config'> & Partial<Pick<ClusterAccess, 'id' | 'offline'>>
+
 /**
  * This guest: the one running guest whose MAC, or else fixed address, is this machine's. Never its name: any guest can have that.
- * null: every running guest was read and none is it. Throws when that cannot be said: a guest that could not be read may be it, two
- * guests have what this machine has, or this machine does not know its own network card.
+ * null: every guest that may be running was read and none is it. Throws OwnGuestUnknown when that cannot be said. A guest Proxmox gives
+ * no state for (not running, not stopped) may be running, unless its node is off. In another cluster only the MAC counts: two networks
+ * can use one address. `keep`: whether the answer holds for a while; "none" does not when a guest had no state.
  */
-export async function ownGuest(c: ClusterAccess, local = localIdentity()): Promise<number | null> {
-  const guests = new Map((await c.guests()).filter(g => g.running && !g.template).map(g => [String(g.vmid), g]))
-  if (!local.macs.length && !local.ips.length) throw new Error('HyperProx could not tell which guest it runs in: it does not know its own network card.')
-  const unread: string[] = [], like: string[] = []
-  const mine = (i: LocalIdentity) => i.macs.some(m => local.macs.includes(m)) || i.ips.some(a => local.ips.includes(a))
-  const id = await findSelf([...guests].map(([id, g]) => ({ ...g, id, kind: g.type })), async m => {
-    const cfg = await c.config(guests.get(m.id)!).catch(() => null)
-    if (!cfg) unread.push(m.id)
-    else if (mine(guestIdentity(cfg))) like.push(m.id)
+export async function askOwn(c: OwnLook, local = localIdentity(), host = os.hostname()): Promise<{ vmid: number | null; keep: boolean }> {
+  const home = !c.id || c.id === HOME_ID, me = home ? local : { macs: local.macs, ips: [] }
+  const all = (await c.guests().catch(e => { throw new OwnGuestUnknown(`the guests could not be listed (${e instanceof Error ? e.message : String(e)})`, null) })).filter(g => !g.template)
+  let odd = all.filter(g => !g.running && g.raw?.status !== 'stopped')
+  if (odd.length) { const off = await c.offline?.().catch(() => []) ?? []; odd = odd.filter(g => !off.includes(g.node)) }
+  const guests = new Map([...all.filter(g => g.running), ...odd].map(g => [String(g.vmid), g]))
+  const unknown = (why: string, ids: string[]) => new OwnGuestUnknown(why, ids.map(Number).sort((a, b) => a - b))
+  if (!me.macs.length && !me.ips.length) throw unknown('it does not know its own network card', [...guests.keys()])
+  const unread: string[] = [], byCard: string[] = [], byAddress: string[] = []
+  const id = await findSelf([...guests].map(([id, g]) => ({ ...g, id, kind: g.type, running: true })), async m => {
+    const cfg = await c.config(guests.get(m.id)!).catch(() => null), has = cfg && guestIdentity(cfg)
+    if (!has) unread.push(m.id)
+    else if (has.macs.some(x => me.macs.includes(x))) byCard.push(m.id)
+    else if (has.ips.some(x => me.ips.includes(x))) byAddress.push(m.id)
     return cfg ?? {}
-  }, local)
-  if (id === null && like.length) throw new Error(`HyperProx could not tell which guest it runs in: guests ${like.slice(0, 5).join(', ')} have the same address.`)
-  if (id === null && unread.length) throw new Error(`HyperProx could not tell which guest it runs in: guest ${unread.slice(0, 5).join(', ')} could not be read.`)
-  return id === null ? null : Number(id)
+  }, me)
+  const like = byCard.length ? byCard : byAddress
+  if (id === null && like.length) throw unknown(`guests ${like.slice(0, 5).join(', ')} have the same address`, [...like, ...unread])
+  // An address can be typed into any guest; only the card is proof while another guest has not been read.
+  if (!byCard.length && unread.length) throw unknown(`guest ${unread.slice(0, 5).join(', ')} could not be read`, [...like, ...unread])
+  const named = id === null && home ? [...guests.values()].filter(g => g.type === 'lxc' && g.name.toLowerCase() === host.toLowerCase()).map(g => String(g.vmid)) : []
+  if (named.length) throw unknown(`guest ${named.slice(0, 5).join(', ')} has the name of this machine, but not its network card`, named)
+  return { vmid: id === null ? null : Number(id), keep: id !== null || !odd.length }
 }
+export const ownGuest = async (c: OwnLook, local?: LocalIdentity, host?: string): Promise<number | null> => (await askOwn(c, local, host)).vmid
 
 const ownSeen = new Map<string, { at: number; vmid: number | null }>()
 /** The guest HyperProx itself runs in, looked for in the cluster of this request (HyperProx can run in one that was added as a remote cluster); null when it is not there. Throws when it cannot be told, and that is not kept; an answer is, for 10 minutes. */
 export async function ownGuestHere(): Promise<number | null> {
-  const id = currentClusterId()
-  let seen = ownSeen.get(id)
-  if (!seen || Date.now() - seen.at > 600_000) ownSeen.set(id, seen = { at: Date.now(), vmid: await findOwn(access(id, pveFromEnv())) })
-  return seen.vmid
-}
-
-/** HyperProx could not check which guest it runs in. `maybe`: the running guests that could be it; null: any of them. */
-export class OwnGuestUnknown extends Error {
-  constructor(message: string, readonly maybe: number[] | null) { super(message) }
-  /** Only why, for a sentence that says the rest itself. */
-  get why(): string { return this.message.replace(/^HyperProx could not tell which guest it runs in: /, '').replace(/\.$/, '') }
-  could(vmid: number): boolean { return !this.maybe || this.maybe.includes(vmid) }
-}
-
-/** ownGuest, for whoever has to act on the answer: when it cannot be told, the error (OwnGuestUnknown) says which guests it could be. */
-export async function findOwn(c: Pick<ClusterAccess, 'guests' | 'config'>, local = localIdentity()): Promise<number | null> {
-  const maybe: number[] = []
-  const config: ClusterAccess['config'] = async g => {
-    const cfg = await c.config(g).catch(() => null), has = cfg && guestIdentity(cfg)
-    if (!has || has.macs.some(m => local.macs.includes(m)) || has.ips.some(a => local.ips.includes(a))) maybe.push(g.vmid)
-    return cfg
-  }
-  return ownGuest({ id: '', live: async () => null, guests: c.guests, config }, local).catch(e => { throw new OwnGuestUnknown(e instanceof Error ? e.message : String(e), maybe.length ? maybe.sort((a, b) => a - b) : null) })
+  const id = currentClusterId(), seen = ownSeen.get(id)
+  if (seen && Date.now() - seen.at <= 600_000) return seen.vmid
+  const { vmid, keep } = await askOwn(access(id, pveFromEnv()))
+  if (keep) ownSeen.set(id, { at: Date.now(), vmid })
+  return vmid
 }
 
 const productionDeps: ResolveDeps = {
@@ -138,7 +143,7 @@ const productionDeps: ResolveDeps = {
     const d = r && r.kind === 'setting' ? r.data as { vmid?: unknown; cluster?: unknown } : null
     return d && Number.isInteger(d.vmid) ? { vmid: d.vmid as number, cluster: typeof d.cluster === 'string' ? d.cluster : null } : null
   },
-  self: ownGuest,
+  self: c => ownGuest(c),
 }
 
 // --- The resolver --------------------------------------------------------------------------------------------------

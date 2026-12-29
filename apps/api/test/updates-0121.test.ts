@@ -158,6 +158,7 @@ test('two guests with the network card of the machine HyperProx runs in: neither
   const job = await runner.start('run', 'schedule'); await settle(runner)
   assert.deepEqual(fake.calls.filter(c => c.cmd === 'guest:apt').map(c => c.where), ['103'])
   assert.match((await stepOf(store, job.id, '101', 'apt')).reason!, /could not check whether it runs in 101 itself/)
+  assert.equal((await stepOf(store, job.id, '101', 'apt')).status, 'skipped'); assert.equal((await store.getJob(job.id))!.status, 'done', 'a run by itself does not stop for it')
   assert.ok((await store.getJob(job.id))!.plan.warnings.some(x => /could not check whether it runs in guest 101, 102 itself .*same address/.test(x)))
 })
 

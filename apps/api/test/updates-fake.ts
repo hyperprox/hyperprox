@@ -32,6 +32,8 @@ export interface FakeNode {
 }
 
 export interface FakeGuest extends GuestListing {
+  /** Proxmox's own word, when it is not just running or stopped. */
+  status?: string
   config: Record<string, any>
   pending: UpdatesPkgChange[]
   noApt?: boolean
@@ -277,7 +279,7 @@ export class FakeCluster implements UpdatesExecutor {
     const pgStates = osdsDown ? { 'active+clean': total - 8, 'active+undersized+degraded': 8 } : this.ceph.pgStates
     return { ...this.ceph, numUpOsds: this.ceph.numUpOsds - down * 2 - osdsDown, checks, pgStates }
   }
-  async listGuests() { this.failIf('listGuests'); return this.guests.map(({ vmid, type, node, name, running, template, tags }) => ({ vmid, type, node, name, running, template, ...(tags ? { tags } : {}) })) }
+  async listGuests() { this.failIf('listGuests'); return this.guests.map(({ vmid, type, node, name, running, template, tags, status }) => ({ vmid, type, node, name, running, template, status: status ?? (running ? 'running' : 'stopped'), ...(tags ? { tags } : {}) })) }
   async guestConfig(g: GuestRef) { this.failIf('guestConfig'); return { ...(this.guests.find(x => x.vmid === g.vmid)?.config ?? {}) } }
   async nodeAptPending(name: string) { this.failIf('nodeAptPending'); return this.n(name).pending.map(p => ({ ...p })) }
   async plexStreams(): Promise<number | null> {

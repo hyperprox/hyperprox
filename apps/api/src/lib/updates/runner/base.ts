@@ -247,21 +247,21 @@ export abstract class RunnerBase {
   }
 
   private ownSeen: { at: number; vmid: number | null } | null = null
-  /** Which guest HyperProx itself runs in, asked now. A certain answer is kept for 10 minutes; "could not tell" never is. */
-  protected async selfNow(policy: Policy, guests?: GuestListing[]): Promise<SelfAnswer> {
+  /** Which guest HyperProx itself runs in, asked now. A certain answer is kept for 10 minutes; "could not tell" never is, and `again` asks anew. */
+  protected async selfNow(policy: Policy, guests?: GuestListing[], again = false): Promise<SelfAnswer> {
     const listing = guests ?? await this.exec.listGuests()
-    if (!policy.selfVmid && this.ownSeen && this.exec.now() - this.ownSeen.at < 600_000) {
+    if (!again && !policy.selfVmid && this.ownSeen && this.exec.now() - this.ownSeen.at < 600_000) {
       const vmid = this.ownSeen.vmid
       return { vmid, node: listing.find(g => g.vmid === vmid)?.node ?? null, unsure: [], unsureNodes: [] }
     }
-    const a = await readSelf(this.exec, policy, listing, this.deps.local)
-    if (!policy.selfVmid && !a.unsure.length && !a.why) this.ownSeen = { at: this.exec.now(), vmid: a.vmid }
+    const { keep, ...a } = await readSelf(this.exec, policy, listing, this.deps.local, this.remote)
+    if (keep) this.ownSeen = { at: this.exec.now(), vmid: a.vmid }
     return a
   }
 
   /** Whether a guest is HyperProx's own, or could be: then a run does not restart it. */
-  protected async ownOrUnsure(vmid: number, policy: Policy): Promise<'own' | 'unsure' | null> {
-    const s = await this.selfNow(policy)
+  protected async ownOrUnsure(vmid: number, policy: Policy, again = false): Promise<'own' | 'unsure' | null> {
+    const s = await this.selfNow(policy, undefined, again)
     return s.vmid === vmid ? 'own' : s.unsure.includes(vmid) ? 'unsure' : null
   }
 

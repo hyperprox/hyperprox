@@ -2,7 +2,7 @@
 // says so, an Updates run does not restart that guest and takes its node last. "Certainly none" is an ordinary answer.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findOwn, OwnGuestUnknown, type ClusterAccess } from '../src/lib/guest-resolve'
+import { OwnGuestUnknown } from '../src/lib/guest-resolve'
 import { isOwnGuest, powerSentence } from '../src/lib/power-confirm'
 import { RemoteAccessService } from '../src/lib/remote/service'
 import { ProxmoxClient } from '../src/lib/proxmox-client'
@@ -16,8 +16,10 @@ import { readInventory } from '../src/lib/updates/inventory'
 import { readSelf, selfVmidOf, unsureOf } from '../src/lib/updates/self-guest'
 import { buildPlan, orderNodes } from '../src/lib/updates/planner'
 import { buildSelectedPlan } from '../src/lib/updates/targets'
-import { rebootTargets } from '../src/lib/updates/reboots'
 import { restartPlan } from '../src/lib/updates/restart-plan'
+import { AutoReboots } from '../src/lib/updates/auto-reboots'
+import { MemoryRebootState, defaultRebootSettings, rebootTargets } from '../src/lib/updates/reboots'
+import { productionExecutor } from '../src/lib/updates/executor'
 import { UpdatesRunner } from '../src/lib/updates/runner'
 import { MemoryStore } from '../src/lib/updates/store'
 import { FakeCluster, FAST, guest, node, policyLoad } from './updates-fake'
@@ -26,22 +28,6 @@ const ME = { macs: ['bc:24:11:00:00:09'], ips: ['192.0.2.9'] }
 const CARD = { net0: 'name=eth0,hwaddr=BC:24:11:00:00:09' }
 const YAML = 'nodes:\n  default: { upgrade: upgrade, reboot: auto }\nguests:\n  default: { reboot: auto }\nbatch_size: 1\n'
 const policy = policyLoad(YAML)().policy
-
-// --- the one look --------------------------------------------------------------------------------------------------
-
-const row = (vmid: number, o: object = {}) => ({ type: 'lxc' as const, vmid, node: 'n1', name: `g${vmid}`, running: true, tags: [], template: false, raw: {}, ...o })
-const at = (rows: ReturnType<typeof row>[], config: ClusterAccess['config']) => ({ guests: async () => rows, config })
-test('who it could be is part of "could not tell"; "none of them" is an answer', async () => {
-  const boom = async () => { throw new Error('595') }
-  await assert.rejects(findOwn(at([row(1), row(2), row(3)], async g => (g.vmid === 2 ? null : {})), ME), (e: OwnGuestUnknown) => e.could(2) && !e.could(1) && !e.could(3))
-  await assert.rejects(findOwn(at([row(1), row(2), row(3)], async g => (g.vmid === 3 ? {} : CARD)), ME), (e: OwnGuestUnknown) => e.could(1) && e.could(2) && !e.could(3))
-  await assert.rejects(findOwn(at([row(1), row(2), row(3)], async g => (g.vmid === 3 ? {} : { net0: 'name=eth0,hwaddr=BC:24:11:00:00:55,ip=192.0.2.9/24' })), ME), (e: OwnGuestUnknown) => e.could(1) && e.could(2) && !e.could(3), 'two with this address')
-  await assert.rejects(findOwn({ guests: boom, config: async () => ({}) }, ME), (e: OwnGuestUnknown) => e instanceof OwnGuestUnknown && e.could(1))
-  await assert.rejects(findOwn(at([row(1)], async () => ({})), { macs: [], ips: [] }), (e: OwnGuestUnknown) => e.could(1))
-  assert.equal(await findOwn(at([row(1), row(2)], async () => ({ net0: 'name=eth0,hwaddr=BC:24:11:00:00:77' })), ME), null, 'a machine of its own, or another cluster')
-  assert.equal(await findOwn(at([row(1), row(2, { running: false, node: 'off' })], async g => { if (g.vmid === 2) throw new Error('595'); return {} }), ME), null, 'a node that is off: what is on it does not run, so it is not HyperProx')
-  assert.equal(await findOwn(at([row(1), row(2)], async g => (g.vmid === 2 ? CARD : null)), ME), 2)
-})
 
 // --- VPN -----------------------------------------------------------------------------------------------------------
 
@@ -63,7 +49,7 @@ function vpn(selfId: () => Promise<string | null>, more: object = {}) {
   return { svc, go, ran, waited, logs }
 }
 test('VPN: a container that may be HyperProx is refused with the reason, after asking again; the others and the nodes are not', async () => {
-  const r = vpn(async () => { throw new OwnGuestUnknown('HyperProx could not tell which guest it runs in: guest 132 could not be read.', [132]) })
+  const r = vpn(async () => { throw new OwnGuestUnknown('guest 132 could not be read', [132]) })
   const j = await r.go('lxc-132')
   assert.equal(j.status, 'failed'); assert.match(j.error!, /could not check whether it runs in ct132 itself, so nothing was changed.*Try again in a minute\. \(guest 132 could not be read\)/); assert.deepEqual(r.ran, []); assert.equal(r.waited.length, 2)
   assert.doesNotMatch((await r.go('lxc-131')).error ?? '', /could not check/); assert.ok(r.ran.includes('lxc-131'))
@@ -131,13 +117,13 @@ test('Updates: its own guest is found by the network card, whatever its name; th
   const w = cluster({ own: 102 }), i = await w.inv()
   assert.deepEqual(i.self, { vmid: 102, unsure: [] }); assert.equal(i.nodes.find(n => n.node === 'node-b')!.isSelf, true); assert.equal(selfVmidOf(i, policy), 102)
   const said = { ...policy, selfVmid: 103 }
-  assert.deepEqual(await readSelf(w.fake, said, await w.fake.listGuests(), ME), { vmid: 103, node: 'node-c', unsure: [], unsureNodes: [] })
+  assert.deepEqual(await readSelf(w.fake, said, await w.fake.listGuests(), ME), { vmid: 103, node: 'node-c', unsure: [], unsureNodes: [], keep: false })
   assert.equal(selfVmidOf(i, said), 103); assert.deepEqual(unsureOf({ ...i, self: { vmid: null, unsure: [101] } }, said), [])
   const none = await cluster().inv(); assert.deepEqual(none.self, { vmid: null, unsure: [] }); assert.ok(none.nodes.every(n => !n.isSelf && !n.maybeSelf))
 })
 
 test('Updates: a guest that may be HyperProx is not restarted, its node comes last, and every plan says so', async () => {
-  const w = cluster({ bad: [101] }), i = await w.inv(), say = /could not check whether it runs in guest 101 itself \(guest 101 could not be read\)\. This run does not update or restart it on its own while that is so\. node-a comes last/
+  const w = cluster({ bad: [101] }), i = await w.inv(), say = /could not check whether it runs in guest 101 itself \(guest 101 could not be read\)\. This run does not update or restart it on its own while that is so\. An automatic run does not restart node-a\./
   assert.deepEqual(i.self!.unsure, [101]); assert.deepEqual(order(i.nodes).map((n: any) => n.node), ['node-b', 'node-c', 'node-a'])
   assert.ok(buildPlan(i, policy).warnings.some(x => say.test(x)), 'whole plan'); assert.ok(buildSelectedPlan(i, policy, { selection: [] } as any).warnings.some((x: string) => say.test(x)), 'chosen plan')
   const asks = { ...i, guests: i.guests.map(g => ({ ...g, managed: true, rebootRequired: true })) }
@@ -158,6 +144,71 @@ test('a rolling reboot: the node that may be its own after the others and the gu
   assert.equal((await w.step(k.id, '101', 'guest-reboot')).status, 'ok'); assert.deepEqual(k.plan.warnings, [])
   const own = cluster({ own: 101 }), o = await own.runner.startRebootRun({ kind: 'now', windowEnd: own.fake.t + 9 * 3_600_000, quiet: false, nodes: ['node-a', 'node-b'], guests: [101] })
   assert.equal(o.plan.steps.at(-1)!.action, 'self'); assert.equal(o.plan.steps.at(-1)!.target, 'node-a')
+})
+
+test('a restart asks again right before it, also within the ten minutes; a state Proxmox does not give is asked about too', async () => {
+  const w = cluster(); await (w.runner as any).selfNow(policy)
+  w.fake.guests[0].config = CARD
+  const j = await w.runner.startRebootRun({ kind: 'now', windowEnd: w.fake.t + 9 * 3_600_000, quiet: false, nodes: [], guests: [101, 102] }); await w.settle()
+  assert.equal((await w.step(j.id, '101', 'guest-reboot')).status, 'skipped'); assert.match((await w.step(j.id, '101', 'guest-reboot')).reason!, /HyperProx itself/); assert.equal((await w.step(j.id, '102', 'guest-reboot')).status, 'ok')
+  // The own guest has no state for a moment: nothing is concluded from that, and it is not kept.
+  const u = cluster({ own: 101, bad: [101] }); Object.assign(u.fake.guests[0], { running: false, status: 'unknown' }); assert.deepEqual((await u.inv()).self!.unsure, [101])
+  u.bad.clear(); u.fake.guests[0].config = {}; const self = () => (u.runner as any).selfNow(policy); assert.equal((await self()).vmid, null)
+  Object.assign(u.fake.guests[0], { running: true, status: 'running', config: CARD }); assert.equal((await self()).vmid, 101)
+  const gone = cluster({ bad: [103] }); Object.assign(gone.fake.guests[2], { running: false, status: 'unknown' }); gone.fake.nodes[2].online = false
+  assert.deepEqual((await gone.inv()).self, { vmid: null, unsure: [] }, 'its node is off')
+})
+
+test('an automatic run never restarts a node that may be its own; by hand it does, after the warning', async () => {
+  const win = (w: ReturnType<typeof cluster>, kind: 'window' | 'now') => w.runner.startRebootRun({ kind, windowEnd: w.fake.t + 9 * 3_600_000, quiet: false, nodes: ['node-a', 'node-b'], guests: [] })
+  const touched = (w: ReturnType<typeof cluster>) => w.fake.calls.filter(c => /node-a/.test(`${c.where} ${c.cmd}`) && /maintenance|noout|reboot/.test(c.cmd)).map(c => c.cmd)
+  const w = cluster({ bad: [101] }), j = await win(w, 'window'); await w.settle()
+  const s = await w.step(j.id, 'node-a', 'node-reboot'); assert.equal(s.status, 'skipped', s.reason ?? ''); assert.match(s.reason!, /could not check whether it runs on node-a.*by hand/); assert.deepEqual(touched(w).filter(c => /maintenance enable.*node-a/.test(c)), []); assert.equal(w.fake.noout, false)
+  assert.equal((await w.step(j.id, 'node-b', 'node-reboot')).status, 'ok')
+  const h = cluster({ bad: [101] }), k = await win(h, 'now'); await h.settle(); assert.equal((await h.step(k.id, 'node-a', 'node-reboot')).status, 'ok')
+  assert.match(k.plan.warnings.join(), /An automatic run does not restart node-a\. By hand it is restarted last: .*noout and HA maintenance may stay on until you clear them/)
+  // What the window would take on, and what the page lists as left for a person.
+  const i = await cluster({ bad: [101] }).inv(), t = rebootTargets(i, policy, { nodes: true, guests: false }, order, { automatic: true })
+  assert.deepEqual(t.nodes, ['node-b', 'node-c']); assert.match(t.skipped.find(x => x.target === 'node-a')!.reason, /could not check whether it runs on node-a/); assert.deepEqual(rebootTargets(i, policy, { nodes: true, guests: false }, order).nodes, ['node-b', 'node-c', 'node-a'])
+  // Found only when its turn comes: never a plain restart of its own node, and nothing is on yet.
+  for (const kind of ['window', 'now'] as const) {
+    const o = cluster(), m = await win(o, kind); o.fake.guests[0].config = CARD; await o.settle()
+    const x = await o.step(m.id, 'node-a', 'node-reboot'); assert.equal(x.status, 'skipped', x.reason ?? ''); assert.match(x.reason!, /HyperProx itself runs on node-a/)
+  }
+  // By hand, but the plan could not warn yet.
+  const l = cluster(), n = await win(l, 'now'); l.bad.add(101); await l.settle(); assert.match((await l.step(n.id, 'node-a', 'node-reboot')).reason!, /could not check whether it runs on node-a/)
+  const other = cluster({ bad: [101] }), o2 = await win(other, 'now'); other.bad.add(102); await other.settle()
+  assert.equal((await other.step(o2.id, 'node-b', 'node-reboot')).status, 'skipped', 'the plan warned about another node'); assert.equal((await other.step(o2.id, 'node-a', 'node-reboot')).status, 'ok')
+  const dark = cluster(), d = await dark.runner.rebootNode('node-a'); (dark.runner as any).selfNow = async () => { throw new Error('595') }; await dark.settle()
+  assert.equal((await dark.step(d.id, 'node-a', 'node-reboot')).status, 'skipped', 'the guests cannot be listed')
+  // An update run that began by itself: the same.
+  const g = cluster({ bad: [101] }), r = await g.runner.start('run', 'schedule'); await g.settle()
+  assert.equal((await g.step(r.id, 'node-a', 'node-reboot')).status, 'skipped'); assert.equal((await g.step(r.id, 'node-b', 'node-reboot')).status, 'ok')
+})
+
+test('the reboot window, a request for the next one and the rolling reboot leave a node alone that may be its own; the card says why', async () => {
+  for (const how of ['window', 'queued', 'rolling'] as const) {
+    const w = cluster({ bad: [101] }), state = new MemoryRebootState(), window = { start: '00:00', hours: 12, days: [0, 1, 2, 3, 4, 5, 6] }
+    w.fake.t = Date.parse('2027-01-15T01:00:00Z'); let cached: any = null
+    const svc: any = { ref: { id: 'home', name: 'Home', kind: 'home' }, remote: false, exec: w.fake, store: w.store, runner: w.runner, loadPolicy: policyLoad(YAML), cached: () => cached, inventory: async () => (cached = await w.inv()) }
+    state.set('home', { settings: { ...defaultRebootSettings('UTC'), nodes: how === 'window', guests: false, quiet: false, window }, ...(how === 'queued' ? { queued: { at: '', by: 'a', only: { nodes: ['node-a', 'node-b', 'node-c'], guests: [] } } } : {}) })
+    const auto = new AutoReboots({ service: () => svc, state, isUnlocked: () => true, now: () => w.fake.t }); await svc.inventory()
+    const card = await auto.status('home'); assert.deepEqual(card.waiting.nodes.map(n => n.node), ['node-b', 'node-c']); assert.match(card.byHand.find(x => x.target === 'node-a')!.reason, /could not check whether it runs on node-a/)
+    if (how === 'rolling') await auto.rebootNow('home', {}); else assert.equal(await auto.tick(), 'started')
+    const [j] = await w.store.listJobs(1); assert.deepEqual(j.plan.reboots!.nodes, ['node-b', 'node-c'], how); assert.match(j.plan.reboots!.skipped.find(x => x.target === 'node-a')!.reason, /could not check/); await w.settle()
+  }
+  const i = await cluster({ bad: [101] }).inv(); assert.ok(rebootTargets(i, { ...policy, selfVmid: 103 }, { nodes: true, guests: false }, order, { automatic: true }).nodes.includes('node-a'), 'a person said which one it is')
+})
+
+test('Updates: in another cluster only the network card counts', async () => {
+  const w = cluster(), l = await w.fake.listGuests(); w.fake.guests[0].config = { net0: 'name=eth0,hwaddr=BC:24:11:00:00:55,ip=192.0.2.9/24' }
+  assert.equal((await readSelf(w.fake, policy, l, ME)).vmid, 101); assert.equal((await readSelf(w.fake, policy, l, ME, true)).vmid, null)
+  const far = new UpdatesRunner({ store: w.store, exec: w.fake, loadPolicy: policyLoad(YAML), timing: FAST, local: ME, remote: true }); assert.equal((await (far as any).selfNow(policy)).vmid, null)
+})
+
+test('Updates gets the state of a guest as Proxmox says it', async () => {
+  const pve: any = { fetchStrict: async () => [{ type: 'lxc', vmid: 1, node: 'n', status: 'unknown' }, { type: 'lxc', vmid: 2, node: 'n', status: 'running' }, { type: 'qemu', vmid: 3, node: 'n' }] }
+  assert.deepEqual((await productionExecutor(pve).listGuests()).map(g => [g.running, g.status]), [[false, 'unknown'], [true, 'running'], [false, 'unknown']])
 })
 
 test('one node by hand: the plan says that HyperProx may run on it', async () => {

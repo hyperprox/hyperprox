@@ -78,7 +78,7 @@ export abstract class RunnerGuests extends RunnerCeph {
     if (hasIgnoreTag(guest.tags)) return { status: 'skipped', reason: 'tagged hyperprox-ignore: left alone' }
     if (guestPolicy(policy, guest.vmid).excluded) return { status: 'skipped', reason: 'excluded in the Updates policy: left alone' }
     // HyperProx's own guest: rebooting it would stop this run. Its policy, read now, must still opt in.
-    const own = await this.ownOrUnsure(guest.vmid, policy)
+    const own = await this.ownOrUnsure(guest.vmid, policy, true)
     if (own) return { status: 'skipped', reason: own === 'own' ? SELF_GUEST_WORDS : UNSURE_WORDS }
     const refusal = guestPolicyRefusal(policy, guest.vmid)
     if (refusal) return { status: 'skipped', reason: refusal }
@@ -112,7 +112,7 @@ export abstract class RunnerGuests extends RunnerCeph {
         // Upgraded like any guest, HyperProx's own container would cut this very run off. It normally goes last, through
         // the handoff; a guest that may be it is not touched.
         if (!['snapshot', 'app', 'app-config', 'check'].includes(step.action) && await this.ownOrUnsure(guest.vmid, policy) === 'unsure') {
-          return { status: 'failed', reason: `HyperProx could not check whether it runs in ${target} itself. Nothing was installed. Look again, or name its own guest in the Updates policy (self: vmid)` }
+          return { status: 'skipped', reason: `HyperProx could not check whether it runs in ${target} itself. Nothing was installed. Look again, or name its own guest in the Updates policy (self: vmid)` }
         }
         if (this.gated && (['docker', 'app', 'app-config', 'check'].includes(step.action) || (step.detail ?? '').startsWith(DETAIL.stoppedApt))) {
           const what = step.action === 'docker' ? 'its containers were not updated' : step.action === 'check' ? 'its health check was not run' : step.action === 'apt' ? 'a stopped guest is not started for its update' : 'its app was not updated'
@@ -354,7 +354,7 @@ export abstract class RunnerGuests extends RunnerCeph {
   private async restartAfterUpdate(guest: GuestListing, policy: Policy, log: LineSink, upgradeOutput: string, leftNote: string): Promise<Outcome> {
     const base = tail(upgradeOutput) + leftNote
     const skip = (why: string): Outcome => ({ status: 'ok', output: `${base}\nrestart needed, not done: ${why}. It is in the Restart plan.` })
-    const own = await this.ownOrUnsure(guest.vmid, policy)
+    const own = await this.ownOrUnsure(guest.vmid, policy, true)
     if (own) return skip(own === 'own' ? 'this guest runs HyperProx itself' : 'HyperProx could not check whether it runs in this one')
     if (policy.guests[String(guest.vmid)]?.reboot === 'never') return skip('the policy says never restart this guest')
     // Stopping it and being locked before it is started again would leave it down.

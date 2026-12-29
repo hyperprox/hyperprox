@@ -1,5 +1,6 @@
 
 
+import { unsureNodeWords, warnedAbout } from '../self-guest'
 import type { UpdatesRebootPreview } from '@hyperprox/types'
 import type { LineSink } from '../executor'
 import type { Policy } from '../policy'
@@ -91,6 +92,19 @@ export abstract class RunnerReboots extends RunnerNodes {
     } catch (e: any) { return { ok: false, reason: `HA's shutdown policy could not be read (${e?.message ?? e})` } }
   }
 
+  /**
+   * HyperProx's own node is never restarted like any other: it would go offline with noout and HA maintenance on, and nobody to clear
+   * them. One that may be its own is only restarted when a person asked for it and the plan said so.
+   */
+  private async ownNodeStop(jobId: string, node: string, policy: Policy): Promise<Outcome | null> {
+    const s = await this.selfNow(policy, undefined, true).catch(() => null)
+    const job = await this.store.getJob(jobId), asked = job?.trigger !== 'schedule' && warnedAbout(job?.plan.warnings ?? [], node)
+    const reason = s?.node === node ? `HyperProx itself runs on ${node}; it is restarted as the last step of a new run, through another node`
+      : (!s || s.unsureNodes.includes(node)) && !asked ? unsureNodeWords(node) : null
+    if (reason) this.rebootPending.add(node)
+    return reason ? { status: 'skipped', reason } : null
+  }
+
   protected async nodeReboot(jobId: string, step: StepRecord, policy: Policy, log: LineSink): Promise<Outcome> {
     const node = step.target
     const forced = await this.forced(jobId, step)
@@ -152,6 +166,9 @@ export abstract class RunnerReboots extends RunnerNodes {
       return { status: 'skipped', reason: `${over} — reboot pending` }
     }
     if (await this.rebootWindowOver(jobId)) { this.rebootPending.add(node); return { status: 'skipped', reason: WINDOW_CLOSED } }
+    // Whether HyperProx runs here, asked now: the plan may be hours old.
+    const own = await this.ownNodeStop(jobId, node, policy)
+    if (own) return own
     // The last moment nothing is on yet: the wait for viewers may have used up the time before the idle lock.
     this.mustHaveTime(step)
     const cleared = `${flagWords} cleared`

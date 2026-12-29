@@ -127,10 +127,10 @@ export class AutoReboots {
   private targetsFor(inv: UpdatesInventory, policy: Policy, s: { nodes: boolean; guests: boolean }, queued: { only?: { nodes: string[]; guests: number[] } | null } | null | undefined): RebootTargets {
     const order = (nodes: UpdatesInventory['nodes']) => orderNodes(nodes, policy)
     const selfVmid = selfVmidOf(inv, policy)
-    const base = rebootTargets(inv, policy, s, order, { selfVmid })
+    const base = rebootTargets(inv, policy, s, order, { selfVmid, automatic: true })
     // A guest its node's reboot takes down and up again anyway is not restarted a second time.
     if (!queued) return withoutCovered(inv, base)
-    const q = rebootTargets(inv, policy, { nodes: true, guests: true }, order, { selfVmid, only: queued.only ?? null })
+    const q = rebootTargets(inv, policy, { nodes: true, guests: true }, order, { selfVmid, only: queued.only ?? null, automatic: true })
     const nodes = order(inv.nodes).map(n => n.node).filter(n => base.nodes.includes(n) || q.nodes.includes(n))
     const guests = [...new Set([...base.guests, ...q.guests])].sort((a, b) => a - b)
     const skipped = [...base.skipped, ...q.skipped.filter(x => !base.skipped.some(y => y.target === x.target))]
@@ -247,7 +247,7 @@ export class AutoReboots {
     const inv = await svc.inventory(true)
     // One guest asked for by number: only it is considered, and only if the policy lets HyperProx reboot it.
     const only = opts.guest !== undefined ? { nodes: [], guests: [opts.guest] } : null
-    const t = withoutCovered(inv, rebootTargets(inv, load.policy, { nodes: true, guests: true, allNodes: !!opts.all && !only }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy), only }))
+    const t = withoutCovered(inv, rebootTargets(inv, load.policy, { nodes: true, guests: true, allNodes: !!opts.all && !only }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy), only, automatic: true }))
     if (only && !t.guests.length) throw new JobStateError(`Guest ${opts.guest} is not asking for a reboot, or the policy keeps it from being rebooted by HyperProx.`)
     if (!t.nodes.length && !t.guests.length) {
       throw new JobStateError(t.skipped.length ? `Nothing can be rebooted: ${t.skipped.map(x => `${x.target} (${x.reason})`).join('; ')}` : 'Nothing needs a reboot.')
@@ -297,7 +297,7 @@ export class AutoReboots {
     const load = svc.loadPolicy()
     const inv = svc.cached()
     // Everything that needs a reboot and may get one on its own; the rest (policy says by hand, HyperProx itself) listed.
-    const t = inv ? rebootTargets(inv, load.policy, { nodes: true, guests: true }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy) }) : null
+    const t = inv ? rebootTargets(inv, load.policy, { nodes: true, guests: true }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy), automatic: true }) : null
     // The window that will take them: this one if it has not run yet, else the next.
     const thisOne = w.current && st.lastWindow !== windowKey(w.current.start, s.timezone, clusterId) ? w.current : null
     const when = (thisOne ?? w.next)

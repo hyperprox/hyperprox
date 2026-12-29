@@ -848,6 +848,14 @@ export default function UpdatesPage() {
           {reboot.isSelf && (
             <Notice tone="warn">HyperProx runs on this node. It will be unavailable until the node is back.</Notice>
           )}
+          {reboot.maybeSelf && (
+            <Notice tone="warn">
+              HyperProx could not check whether it runs on this node. If it does, it goes offline in the middle of this restart, and Ceph's noout
+              and HA maintenance may stay on. When the node is back, clear them by hand on any other node:{' '}
+              <span className="break-words font-mono">ceph osd unset noout</span> and{' '}
+              <span className="break-words font-mono">ha-manager crm-command node-maintenance disable {reboot.node}</span>.
+            </Notice>
+          )}
           <div className="flex justify-end gap-2">
             <Btn kind="danger" onClick={() => void doReboot()} disabled={remote && (!rebootPv || !rebootPv.standalone)}>Reboot {reboot.node}</Btn>
             <Btn onClick={() => setReboot(null)}>Cancel</Btn>
@@ -902,6 +910,7 @@ export default function UpdatesPage() {
           <p className="text-sm" style={{ color: 'var(--text-soft)' }}>
             {confirmSentence({ facts: planFacts(simpleConfirm.plan, t => { const g = (freshTree.current ?? tree)?.targets.find(x => String(x.vmid) === t); return g ? g.label : t }), remote, reboots })}
           </p>
+          {simpleConfirm.plan.warnings.filter(w => w.startsWith('HyperProx could not check whether it runs in')).map(w => <Notice key={w} tone="warn">{w}</Notice>)}
           {!remote && (
             <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
               <input type="checkbox" className="mt-1" checked={restartOpt} onChange={e => setRestartOpt(e.target.checked)} />

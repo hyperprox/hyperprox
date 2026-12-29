@@ -93,6 +93,8 @@ export interface CephHealth {
 export interface GuestRef { vmid: number; type: 'lxc' | 'qemu'; node: string; name: string }
 export interface GuestListing extends GuestRef {
   running: boolean; template: boolean
+  /** Proxmox's own word: running, stopped, or anything else (unknown: it has not heard from the node). */
+  status: string
   /** Proxmox tags, lower-case. `hyperprox-ignore` keeps HyperProx out of the guest. */
   tags?: string[]
 }
@@ -343,7 +345,7 @@ export function productionExecutor(pve: ProxmoxClient = livePve(), opts: Executo
         .filter((r: any) => r.type === 'lxc' || r.type === 'qemu')
         .map((r: any) => ({
           vmid: Number(r.vmid), type: r.type, node: String(r.node), name: String(r.name ?? ''),
-          running: r.status === 'running', template: r.template === 1,
+          running: r.status === 'running', status: String(r.status ?? 'unknown'), template: r.template === 1,
           tags: parseTags(r.tags),
         }))
     },

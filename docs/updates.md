@@ -96,8 +96,9 @@ offers the reset) and the built-in safe defaults are used for dry runs.
    its result to `/var/lib/hyperprox-updates/`; HyperProx reads it when it is back.
    HyperProx's own guest is `self.vmid`, or else the running guest with this machine's network
    card (or, when no card matches, its fixed address); never a guest that only has the same name.
-   When a guest cannot be read, HyperProx cannot rule it out: the plan says so, the run does not
-   update or restart that guest, and its node comes last. Its own images are updated by deploying HyperProx, not by a run.
+   When a guest cannot be read, HyperProx cannot rule it out: the plan says so and the run does not
+   update or restart that guest. Its node is not restarted by an automatic run or a rolling reboot;
+   by hand it is, last, after a warning. Its own images are updated by deploying HyperProx, not by a run.
 7. **Report**: what changed, what was skipped and why, and which reboots are pending —
    in the job history, and as one notification (`updates.job.finished`; `updates.job.paused` when a
    run pauses) to the channels under Settings → Notifications that take Updates events.
