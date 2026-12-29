@@ -107,8 +107,27 @@ const ownSeen = new Map<string, { at: number; vmid: number | null }>()
 export async function ownGuestHere(): Promise<number | null> {
   const id = currentClusterId()
   let seen = ownSeen.get(id)
-  if (!seen || Date.now() - seen.at > 600_000) ownSeen.set(id, seen = { at: Date.now(), vmid: await ownGuest(access(id, pveFromEnv())) })
+  if (!seen || Date.now() - seen.at > 600_000) ownSeen.set(id, seen = { at: Date.now(), vmid: await findOwn(access(id, pveFromEnv())) })
   return seen.vmid
+}
+
+/** HyperProx could not check which guest it runs in. `maybe`: the running guests that could be it; null: any of them. */
+export class OwnGuestUnknown extends Error {
+  constructor(message: string, readonly maybe: number[] | null) { super(message) }
+  /** Only why, for a sentence that says the rest itself. */
+  get why(): string { return this.message.replace(/^HyperProx could not tell which guest it runs in: /, '').replace(/\.$/, '') }
+  could(vmid: number): boolean { return !this.maybe || this.maybe.includes(vmid) }
+}
+
+/** ownGuest, for whoever has to act on the answer: when it cannot be told, the error (OwnGuestUnknown) says which guests it could be. */
+export async function findOwn(c: Pick<ClusterAccess, 'guests' | 'config'>, local = localIdentity()): Promise<number | null> {
+  const maybe: number[] = []
+  const config: ClusterAccess['config'] = async g => {
+    const cfg = await c.config(g).catch(() => null), has = cfg && guestIdentity(cfg)
+    if (!has || has.macs.some(m => local.macs.includes(m)) || has.ips.some(a => local.ips.includes(a))) maybe.push(g.vmid)
+    return cfg
+  }
+  return ownGuest({ id: '', live: async () => null, guests: c.guests, config }, local).catch(e => { throw new OwnGuestUnknown(e instanceof Error ? e.message : String(e), maybe.length ? maybe.sort((a, b) => a - b) : null) })
 }
 
 const productionDeps: ResolveDeps = {

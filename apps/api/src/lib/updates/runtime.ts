@@ -11,6 +11,7 @@
 //  each called once by the composition root.
 // =============================================================================
 
+import type { LocalIdentity } from '../remote/self'
 import { isUnlocked, unlockOutlook, whenVaultSettled } from '../vault/state'
 import { canRunWhileLocked, openBundle, runAsScheduler, type SchedulerBundle } from '../scheduler-credential'
 import { registerLongJob, endLongJob } from '../long-jobs'
@@ -28,7 +29,7 @@ import type { InventorySnapshots } from './inventory-snapshot'
 import { UpdatesChecker, FileCheckState, type CheckStateStore } from './check'
 import { setCheckSummarySource } from './check-summary'
 import { setTargetsSource } from './targets-summary'
-import { selfVmidOf } from './inventory'
+import { selfVmidOf } from './self-guest'
 import { buildTargets, type GuardContext } from './targets'
 import { guardsFrom, homeGuards, homeGuardsCached } from './guards'
 import { lastComposeOwnership } from '../compose-owners'
@@ -64,7 +65,8 @@ export interface UpdatesRuntimeDeps {
   connection?: (clusterId: string) => string
   /** Whether the person who started a run may still have it done (lib/users/approvals.ts). Production: set by bootstrap. */
   startedByChanged?: (email: string, sinceMs: number) => Promise<string | null>
-  hostname?:   string
+  /** This machine's network cards and addresses (tests). */
+  local?:      LocalIdentity
   timing?:     Partial<RunnerTiming>
   /** App-update providers. Default: the bundled plug-ins' — but only with the production executor. */
   apps?:       AppEnv
@@ -113,7 +115,6 @@ export class UpdatesRuntime {
   readonly checker: UpdatesChecker
   /** Home's runner (scheduled runs are home-only). */
   readonly runner: UpdatesRunner
-  readonly hostname: string | undefined
   /** The "Install updates automatically" switch. */
   readonly autoInstall: AutoInstallStore
   /** What happened to the last automatic install (started, skipped while locked), for the page and the unlock screen. */
@@ -139,13 +140,12 @@ export class UpdatesRuntime {
     this.autoRun = d.autoRun ?? new FileAutoRun()
     this.apps = d.apps ?? (d.exec ? undefined : productionAppEnv())
     this.appProviders = this.apps?.providers.map(r => r.provider.id)
-    this.hostname = d.hostname
     this.guardsDep = d.guards
     this.log = d.log
     const publish = d.publish ?? publishEvent
     this.services = new UpdatesServices({
       store: d.store, exec: d.exec, remoteExec: d.remoteExec, loadPolicy: this.loadPolicy,
-      hostname: d.hostname, timing: d.timing, apps: this.apps,
+      local: d.local, timing: d.timing, apps: this.apps,
       publish, emit: d.emit, onJobFinished: (job, id) => { this.checker?.jobEnded(); if (id === HOME_ID) this.scheduledEnded(job) },
       onJobPaused: (job, id) => { if (id === HOME_ID) this.scheduledEnded(job) },
       log: d.log, connection: d.connection, guards: d.guards,
@@ -184,7 +184,7 @@ export class UpdatesRuntime {
       onSkippedLocked: at => { void (d.skippedAlert ?? ((w: string) => sendSkippedInstallAlert(w, { log: d.log ? { info: m => d.log!(m), warn: m => d.log!(m, 'warn') } : undefined })))(this.whenLabel(at)).catch(() => undefined) } })
     this.reboots = new AutoReboots({
       service: id => this.services.get(id), state: d.rebootState ?? new FileRebootState(),
-      isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, now: d.now, log: d.log, hostname: d.hostname,
+      isUnlocked: d.isUnlocked ?? isUnlocked, lockedCredential: d.lockedCredential, busy: () => this.checker.running, now: d.now, log: d.log,
       onPostponed: m => this.postponed(m),
       onWindowFailed: row => this.failed('restarts', new Date(row.start), row.reason ?? 'no reason recorded', undefined, false),
     })
@@ -295,7 +295,7 @@ export class UpdatesRuntime {
   /** What the tree is built from, for one cluster: the cached inventory, its policy and HyperProx's own guest. */
   treeFor(s: ClusterUpdates, inv: UpdatesInventory, guards: GuardContext = this.lastGuards(s)) {
     const load = s.loadPolicy()
-    const selfVmid = s.remote ? null : selfVmidOf(inv, load.policy, this.hostname)
+    const selfVmid = s.remote ? null : selfVmidOf(inv, load.policy)
     return { load, selfVmid, guards, targets: buildTargets(inv, load.policy, { selfVmid, remote: s.remote, ...guards }) }
   }
 

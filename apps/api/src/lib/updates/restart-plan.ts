@@ -7,6 +7,7 @@
 import type { UpdatesInventory, UpdatesRestartPlan } from '@hyperprox/types'
 import type { Policy } from './policy'
 import { rebootTargets, type RebootTargets } from './reboots'
+import { unsureNoteOf } from './self-guest'
 
 type Order = (nodes: UpdatesInventory['nodes']) => UpdatesInventory['nodes']
 
@@ -44,6 +45,6 @@ export function restartPlan(inv: UpdatesInventory, policy: Policy, order: Order,
   const minutes = nodes.length * NODE_MINUTES + (nodes.some(n => n.self) ? SELF_EXTRA_MINUTES : 0) + guests.length * GUEST_MINUTES
   return {
     nodes, guests, skipped: all.skipped, minutes,
-    selfNote: nodes.some(n => n.self) ? 'HyperProx runs on the last node. It is offline for a few minutes and starts again on its own.' : null,
+    selfNote: nodes.some(n => n.self) ? 'HyperProx runs on the last node. It is offline for a few minutes and starts again on its own.' : unsureNoteOf(inv, policy),
   }
 }

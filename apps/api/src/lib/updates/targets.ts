@@ -22,6 +22,7 @@
 //    - excluded guests, and guests tagged hyperprox-ignore, are never touched.
 // =============================================================================
 
+import { unsureNoteOf } from './self-guest'
 import { EXCLUSIONS_UNKNOWN_WORDS, REMOTE_EXCLUDED_WORDS } from './look-inside'
 import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesPlanItem, UpdatesTarget, UpdatesTargetKind } from '@hyperprox/types'
 import { type Policy, guestPolicy, nodePolicy, nodeProtectionBlock } from './policy'
@@ -403,6 +404,8 @@ export function buildSelectedPlan(inv: UpdatesInventory, policy: Policy, ctx: Se
   const guests = new Map(inv.guests.map(g => [g.vmid, g]))
   const ordered = orderNodes(inv.nodes, policy)
   const rank = new Map(ordered.map((n, i) => [n.node, i]))
+  const unsure = unsureNoteOf(inv, policy)
+  if (unsure) warnings.push(unsure)
 
   // --- Guests ------------------------------------------------------------------------------
   const guestItemsOn = new Map<string, string[]>()

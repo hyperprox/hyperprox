@@ -19,6 +19,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { IGNORE_TAG, exclusionReason, guestExcluded, invalidateGuardCache } from '../guest-guard'
+import { OwnGuestUnknown } from '../guest-resolve'
 import type { NotifyEventInput } from '../notify/types'
 import type { RemoteExecutor } from './executor'
 import type { Inflight, RemoteRecord, RemoteRecordInput, RemoteStore } from './store'
@@ -289,6 +290,8 @@ export function firewallRule(p: ProviderId): Record<string, string> {
   }
 }
 
+const OWN_VPN = 'That is this HyperProx\'s own container: its VPN client is shown read-only and never changed from here, so HyperProx cannot cut itself off.'
+
 export class RemoteAccessService {
   private jobs = new Map<string, RemoteJob>()
   /** Jobs whose output held a sign-in link, and when their log is dropped. */
@@ -301,7 +304,6 @@ export class RemoteAccessService {
   /** This process. An in-flight row owned by anyone else was left by a process that is gone. */
   readonly instance = randomUUID()
   private readonly sleep: (ms: number) => Promise<void>
-  private readonly selfP: Promise<string | null>
   private selfKnown: string | null = null
   private readonly now: () => number
   private readonly settleMs: number
@@ -315,11 +317,38 @@ export class RemoteAccessService {
 
   constructor(private readonly d: RemoteDeps) {
     this.sleep = d.sleep ?? (ms => new Promise(r => setTimeout(r, ms)))
-    // Which guest is HyperProx itself: asked once, now; runJob waits for the answer before anything runs.
-    this.selfP = (d.selfId ? d.selfId().catch(e => { d.log?.(`[remote] could not tell which guest is HyperProx: ${msg(e)}`); return null }) : Promise.resolve(null))
-      .then(id => { this.selfKnown = id; return id })
     this.now = d.now ?? Date.now
     this.settleMs = d.settleMs ?? 15_000
+  }
+
+  /** Which machine is HyperProx itself; null: none of them. Throws when it cannot be told; whoever asks next asks Proxmox again. */
+  private async findSelf(): Promise<string | null> {
+    this.selfKnown = await (this.d.selfId?.() ?? null)
+    return this.selfKnown
+  }
+
+  /** For the page: asked until it is known. Never throws. */
+  lookForSelf(): void {
+    if (!this.selfKnown) void this.findSelf().catch(e => this.d.log?.(`[remote] could not tell which guest is HyperProx: ${msg(e)}`))
+  }
+
+  /** Refuses a guest HyperProx may run in itself: its own VPN client is never changed from here, or HyperProx could cut itself off. */
+  private async refuseSelf(ids: string[], machines: Machine[]): Promise<void> {
+    for (let left = 2; ; left--) {
+      try {
+        const self = await this.findSelf() ?? this.selfMachineId()
+        if (self && ids.includes(self)) throw new RemoteInputError(OWN_VPN)
+        return
+      } catch (e) {
+        if (e instanceof RemoteInputError) throw e
+        const known = this.selfMachineId()
+        if (known) { if (ids.includes(known)) throw new RemoteInputError(OWN_VPN); return }
+        const m = machines.find(x => ids.includes(x.id) && x.vmid !== undefined && (!(e instanceof OwnGuestUnknown) || e.could(x.vmid)))
+        if (!m) return
+        if (left) { await this.sleep(2000); continue }
+        throw new Error(`HyperProx could not check whether it runs in ${m.name} itself, so nothing was changed: changing its own VPN could cut HyperProx off. Try again in a minute. (${e instanceof OwnGuestUnknown ? e.why : msg(e)})`)
+      }
+    }
   }
 
   getJob(id: string): RemoteJob | undefined { this.dropLinkLogs(); return this.jobs.get(id) }
@@ -329,6 +358,7 @@ export class RemoteAccessService {
 
   /** Sweep now, then every minute. */
   start(): void {
+    this.lookForSelf()
     // At start no install can be running, so every install key left over is revoked now, whatever its due time.
     void this.sweep({ startup: true })
     if (!this.sweepTimer) {
@@ -337,7 +367,7 @@ export class RemoteAccessService {
     }
     void this.pollDevices()
     if (!this.pollTimer) {
-      this.pollTimer = setInterval(() => { void this.pollDevices() }, this.d.pollEveryMs ?? 3 * 60_000)
+      this.pollTimer = setInterval(() => { this.lookForSelf(); void this.pollDevices() }, this.d.pollEveryMs ?? 3 * 60_000)
       this.pollTimer.unref?.()
     }
   }
@@ -658,12 +688,8 @@ export class RemoteAccessService {
       const unknown = req.machineIds.filter(id => !machines.some(m => m.id === id))
       if (unknown.length) throw new Error(`No such machine: ${unknown.join(', ')}`)
       // Not before HyperProx knows which guest is its own, and never on an excluded one.
-      await this.selfP
       for (const id of req.machineIds) await this.refuseExcluded(machines.find(m => m.id === id)!)
-      const self = this.selfMachineId()
-      if (self && req.machineIds.includes(self)) {
-        throw new Error('That is this HyperProx\'s own container: its VPN client is shown read-only and never changed from here, so HyperProx cannot cut itself off.')
-      }
+      await this.refuseSelf(req.machineIds, machines)
       const provider = await this.d.provider(req.provider)
       // What the machine can do on its own works without a key: reading it, its settings, updating it, adopting it.
       const noKeyOk = req.action === 'check' || req.action === 'update' || req.action === 'configure' ||

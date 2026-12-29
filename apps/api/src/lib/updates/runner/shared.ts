@@ -1,5 +1,6 @@
 // What every part of the runner uses: its timing and dependencies, the errors it throws, and the words and lists of steps.
 
+import type { LocalIdentity } from '../../remote/self'
 import type { UpdatesClusterRef, UpdatesInventory, UpdatesStepAction, UpdatesWsPayload } from '@hyperprox/types'
 import type { UpdatesExecutor } from '../executor'
 import type { AptCacheHook } from '../apt-cache'
@@ -101,7 +102,8 @@ export interface RunnerDeps {
   /** The notification bus (lib/notify). Without it, nothing is announced. */
   publish?:   (e: NotifyEventInput) => Promise<void>
   log?:       (msg: string, level?: 'warn' | 'error') => void
-  hostname?:  string
+  /** This machine's network cards and addresses (tests). */
+  local?:     LocalIdentity
   timing?:    Partial<RunnerTiming>
   /** App-update providers. Without it, no app is looked for or planned. */
   apps?:      AppEnv

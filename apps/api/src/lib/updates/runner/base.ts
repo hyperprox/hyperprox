@@ -1,10 +1,11 @@
 
 
+import { readSelf, selfVmidOf, type SelfAnswer } from '../self-guest'
 import type { UpdatesClusterRef, UpdatesJobStatus, UpdatesPlan, UpdatesRebootResult, UpdatesRebootRun } from '@hyperprox/types'
 import type { UpdatesExecutor, GuestListing, LineSink } from '../executor'
 import { parseOsdFlags } from '../ceph-safety'
 import type { Policy } from '../policy'
-import { readInventory, findSelfGuest, selfVmidOf, type InventoryOptions, type InventoryResult } from '../inventory'
+import { readInventory, type InventoryOptions, type InventoryResult } from '../inventory'
 import { nodeRebootNeeded } from '../reboots'
 import { taskInWords, type RunningTask } from '../../pve/tasks'
 import { restoresNow } from '../../pbs/guest-backups/jobstore'
@@ -229,25 +230,39 @@ export abstract class RunnerBase {
     const opts = this.inventoryOptions()
     if (composeFor) opts.discoverCompose = composeFor
     if (onlyGuests) opts.onlyGuests = onlyGuests
-    const r = await readInventory(this.exec, policy, { rebootPending: this.rebootPending, hostname: this.deps.hostname, apps: this.deps.apps, ...opts, ...more })
+    const r = await readInventory(this.exec, policy, { rebootPending: this.rebootPending, apps: this.deps.apps, ...opts, ...more })
     this.deps.onInventory?.(r)
     return r
   }
 
   /** How this cluster's inventory is read: home as always; a remote through apt's simulation, with backups. */
-  inventoryOptions(): { noSelf?: boolean; nodePreview?: 'apt-simulation'; backups?: boolean; noSnapshotAck?: boolean; apps?: undefined; discoverCompose?: 'policy' | 'all' | Set<number>; onlyGuests?: Set<number> } {
+  inventoryOptions(): { noSelf?: boolean; self?: InventoryOptions['self']; nodePreview?: 'apt-simulation'; backups?: boolean; noSnapshotAck?: boolean; apps?: undefined; discoverCompose?: 'policy' | 'all' | Set<number>; onlyGuests?: Set<number> } {
     const compose = this.deps.discoverCompose ? { discoverCompose: 'policy' as const } : {}
-    return this.remote ? { noSelf: true, nodePreview: 'apt-simulation', backups: true, noSnapshotAck: true, apps: undefined, ...compose } : compose
+    return this.remote ? { noSelf: true, nodePreview: 'apt-simulation', backups: true, noSnapshotAck: true, apps: undefined, ...compose } : { self: (l, p) => this.selfNow(p, l), ...compose }
   }
 
   private selfVmid(inv: InventoryResult, policy: Policy): number | null {
     if (this.remote) return null
-    return selfVmidOf(inv.inventory, policy, this.deps.hostname)
+    return selfVmidOf(inv.inventory, policy)
   }
 
-  protected async isSelfNode(node: string, policy: Policy): Promise<boolean> {
-    if (this.remote) return false
-    return findSelfGuest(await this.exec.listGuests(), policy, this.deps.hostname)?.node === node
+  private ownSeen: { at: number; vmid: number | null } | null = null
+  /** Which guest HyperProx itself runs in, asked now. A certain answer is kept for 10 minutes; "could not tell" never is. */
+  protected async selfNow(policy: Policy, guests?: GuestListing[]): Promise<SelfAnswer> {
+    const listing = guests ?? await this.exec.listGuests()
+    if (!policy.selfVmid && this.ownSeen && this.exec.now() - this.ownSeen.at < 600_000) {
+      const vmid = this.ownSeen.vmid
+      return { vmid, node: listing.find(g => g.vmid === vmid)?.node ?? null, unsure: [], unsureNodes: [] }
+    }
+    const a = await readSelf(this.exec, policy, listing, this.deps.local)
+    if (!policy.selfVmid && !a.unsure.length && !a.why) this.ownSeen = { at: this.exec.now(), vmid: a.vmid }
+    return a
+  }
+
+  /** Whether a guest is HyperProx's own, or could be: then a run does not restart it. */
+  protected async ownOrUnsure(vmid: number, policy: Policy): Promise<'own' | 'unsure' | null> {
+    const s = await this.selfNow(policy)
+    return s.vmid === vmid ? 'own' : s.unsure.includes(vmid) ? 'unsure' : null
   }
 
   protected async mustGet(id: string): Promise<JobRecord> {

@@ -26,7 +26,7 @@ import { productionRemoteExecutor, type RemoteExecutor } from '../lib/remote/exe
 import { ClientDetector, MAX_PROBE_OUTPUT } from '../lib/remote/detect'
 import { appendCapped } from '../lib/node-exec'
 import { spawn } from 'node:child_process'
-import { findSelf, localIdentity } from '../lib/remote/self'
+import { ownGuestHere } from '../lib/guest-resolve'
 import { providerFromVault, providerSettingsFromVault, setCredentialAuditor } from '../lib/remote/providers'
 import { publish } from '../lib/notify'
 import type { VpnPrefs } from '../lib/remote/planner'
@@ -58,10 +58,13 @@ function runLocally(script: string): Promise<{ code: number; output: string; tim
   })
 }
 
-/** HyperProx's own guest: the one whose network config carries this machine's MAC (or static address). Never by name. */
-async function selfMachineId(exec: RemoteExecutor): Promise<string | null> {
-  const pve = livePve()
-  return findSelf(await exec.listMachines(), m => pve.fetchStrict<any>(`/nodes/${encodeURIComponent(m.node!)}/${m.kind}/${Number(m.vmid)}/config`).then(c => c ?? {}), localIdentity())
+/** HyperProx's own guest, as a machine of this page. Throws when that cannot be told (lib/guest-resolve.ts). */
+export async function selfMachineId(exec: Pick<RemoteExecutor, 'listMachines'>, own = ownGuestHere): Promise<string | null> {
+  const vmid = await own()
+  if (vmid === null) return null
+  const m = (await exec.listMachines()).find(m => m.vmid === vmid && (m.kind === 'lxc' || m.kind === 'qemu'))
+  if (!m) throw new Error(`guest ${vmid} is not in the list`)
+  return m.id
 }
 
 const MACHINE_ID = /^(node|lxc|qemu|host)-[A-Za-z0-9._-]{1,120}$/
@@ -96,9 +99,7 @@ export function buildRemoteRoutes(deps: RemoteRouteDeps = {}): FastifyPluginAsyn
     // Remote access owns the "never look inside" list; it guards every command into a guest (lib/remote/executor.ts).
     // lib/services/bootstrap.ts gives it to the guard and to every feature that enters guests, before any timer.
     const exec = productionRemoteExecutor(livePve())
-    // Which guest is HyperProx itself, by its MACs and addresses against the guest configs: asked once, at start-up.
-    let selfOnce: Promise<string | null> | null = null
-    const selfId = () => (selfOnce ??= selfMachineId(exec))
+    const selfId = () => selfMachineId(exec)
     let svcRef: RemoteAccessService | null = null
     const service = deps.service ?? (svcRef = new RemoteAccessService({
       store: new PrismaRemoteStore((fastify as any).prisma),
@@ -125,7 +126,7 @@ export function buildRemoteRoutes(deps: RemoteRouteDeps = {}): FastifyPluginAsyn
       // A state restored while starting: start() does both a moment later, so not here as well.
       let started = false
       fastify.addHook('onReady', async () => { started = true; service.start() })
-      onUnlock(how => { if (how === 'restored' && !started) return; void service.sweep({ startup: true }); void service.pollDevices() })
+      onUnlock(how => { if (how === 'restored' && !started) return; service.lookForSelf(); void service.sweep({ startup: true }); void service.pollDevices() })
     }
     fastify.addHook('onClose', async () => service.close())
 

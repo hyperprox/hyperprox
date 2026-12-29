@@ -1,10 +1,13 @@
 // Inventory: who is managed and why not, what is pending, holds and pin, HyperProx's own guest.
 // Read-only by construction; the last test proves it ran nothing that changes a machine.
+import { readSelf } from '../src/lib/updates/self-guest'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readInventory } from '../src/lib/updates/inventory'
 import { parsePolicy } from '../src/lib/updates/policy'
 import { FakeCluster, node, guest, pkg } from './updates-fake'
+
+const ME = { macs: ['bc:24:11:00:01:50'], ips: [] }
 
 const policy = parsePolicy(`
 nodes:
@@ -27,7 +30,7 @@ function fake() {
       guest(120, 'node-b', { running: false }),
       guest(130, 'node-b', { type: 'qemu', config: { ostype: 'win11', agent: '1' } }),
       guest(140, 'node-b', { type: 'qemu', config: { ostype: 'l26' } }),
-      guest(150, 'node-b', { noApt: true, name: 'hyperprox-host' }),
+      guest(150, 'node-b', { noApt: true, config: { net0: 'name=eth0,hwaddr=BC:24:11:00:01:50' } }),
       guest(160, 'node-c'),
       guest(205, 'node-b'),
       { ...guest(900, 'node-b'), template: true },
@@ -36,7 +39,7 @@ function fake() {
 }
 
 test('nodes: pending, Ceph and kernel flags, reboot-required, holds and pin, offline', async () => {
-  const { inventory } = await readInventory(fake(), policy, { hostname: 'hyperprox-host' })
+  const f = fake(), { inventory } = await readInventory(f, policy, { self: (l, p) => readSelf(f, p, l, ME) })
   const gpu = inventory.nodes.find(n => n.node === 'gpu-node')!
   assert.equal(gpu.cephPending, true)
   assert.equal(gpu.kernelPending, true)
@@ -53,7 +56,7 @@ test('nodes: pending, Ceph and kernel flags, reboot-required, holds and pin, off
 })
 
 test('guests: managed, and every unmanaged reason', async () => {
-  const { inventory } = await readInventory(fake(), policy, { hostname: 'hyperprox-host' })
+  const f = fake(), { inventory } = await readInventory(f, policy, { self: (l, p) => readSelf(f, p, l, ME) })
   const by = (id: number) => inventory.guests.find(g => g.vmid === id)!
   assert.equal(by(101).managed, true)
   assert.equal(by(101).snapshotCapable, false, 'bind mount')

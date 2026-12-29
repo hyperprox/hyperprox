@@ -12,6 +12,7 @@
 //  policy is its own section of the file, or the built-in remote defaults.
 // =============================================================================
 
+import type { LocalIdentity } from '../remote/self'
 import type { UpdatesClusterRef, UpdatesInventory, UpdatesWsPayload } from '@hyperprox/types'
 import { clusterBound, productionExecutor, remoteExecutor, type UpdatesExecutor } from './executor'
 import { policyForCluster, type PolicyLoad } from './policy'
@@ -53,7 +54,8 @@ export interface UpdatesServicesDeps {
   remoteExec?: (id: string) => UpdatesExecutor
   /** The policy file (its top level is home's). */
   loadPolicy:  () => PolicyLoad
-  hostname?:   string
+  /** This machine's network cards and addresses (tests). */
+  local?:      LocalIdentity
   timing?:     Partial<RunnerTiming>
   apps?:       AppEnv
   publish?:    (e: NotifyEventInput) => Promise<void>
@@ -162,7 +164,7 @@ export class UpdatesServices {
       cachedInventory: ensure,
       onMachines: merge,
       log: d.log,
-      hostname: remote ? undefined : d.hostname,
+      local: d.local,
       timing: d.timing,
       apps: remote ? undefined : d.apps,
       publish: d.publish,
@@ -191,7 +193,7 @@ export class UpdatesServices {
           fromDisk = false
           void store.activeJob().then(job => {
             if (job || reading) return
-            reading = readInventory(exec, loadPolicy().policy, { rebootPending: runner.rebootPending, hostname: remote ? undefined : d.hostname, apps: remote ? undefined : d.apps, ...runner.inventoryOptions() })
+            reading = readInventory(exec, loadPolicy().policy, { rebootPending: runner.rebootPending, apps: remote ? undefined : d.apps, ...runner.inventoryOptions() })
               .then(r => keep(r.inventory)).finally(() => { reading = null })
             reading.catch(() => undefined)
           }).catch(() => undefined)
@@ -202,7 +204,7 @@ export class UpdatesServices {
         if (cached && !reading && await store.activeJob()) return cached
         if (!reading) {
           reading = readInventory(exec, loadPolicy().policy, {
-            rebootPending: runner.rebootPending, hostname: remote ? undefined : d.hostname,
+            rebootPending: runner.rebootPending,
             apps: remote ? undefined : d.apps, ...runner.inventoryOptions(),
             ...(discover ? { discoverCompose: 'all' as const } : {}),
             // A locked run cannot look at Docker and the apps: what was read last is kept beside the fresh packages.

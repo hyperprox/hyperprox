@@ -49,6 +49,8 @@ export type UpdatesNode = {
   /** Its holds and kernel pin could not be read (no node login, or the read failed): unknown, not "none". */
   factsUnknown?:  boolean
   isSelf:         boolean           // the node HyperProx itself runs on
+  /** HyperProx could not check whether it runs on this node: it comes last, like its own would. */
+  maybeSelf?:     boolean
   /** Packages on hold (`apt-mark showhold`): reported as held, never offered or installed. */
   held?:          string[]
   /** Pending packages that are held by policy (held, required held, or a kernel package on a kernel-pinned node): never installed, so not "behind". */
@@ -225,7 +227,9 @@ export type UpdatesAppPlan = {
 
 export type UpdatesInventory = { refreshedAt: string; nodes: UpdatesNode[]; guests: UpdatesGuest[]; cluster?: UpdatesClusterRef
   /** Something that makes this whole read incomplete (the "never look inside" list could not be read), in plain words. Shown at the top of the page. */
-  notice?: string }
+  notice?: string
+  /** The guest HyperProx itself runs in, as this read found it (null: none of them), and the guests it could not rule out, with the reason. */
+  self?: { vmid: number | null; unsure: number[]; why?: string } }
 
 export type UpdatesStepAction =
   | 'preflight' | 'refresh' | 'snapshot' | 'apt' | 'docker' | 'check' | 'ceph'

@@ -193,7 +193,7 @@ let copyInput: any = null
 let conns: Record<string, string> = {}
 let stores = [{ storage: "local" }]
 let powerThrows = false
-let ownVmid: number | null = null
+let ownVmid: number | null | "unknown" = null
 let plans: PreparedStore<ActionPlan>
 let monitoringApplied: string | null = null
 
@@ -225,7 +225,7 @@ async function app(remotes: ClusterRef[] = [REMOTE]) {
       backupStorages: async () => stores,
       monitoringPreview: async (id) => ({ planId: `mon-${id}`, steps: ["node1: install node_exporter"] }),
       copyPreview: async (_o, input) => { copyInput = input; return { previewId: "pv1", words: "3 file(s), 1 GB." } },
-      isOwnGuest: async (vmid: number) => ownVmid === vmid,
+      isOwnGuest: async (vmid: number) => (ownVmid === "unknown" ? null : ownVmid === vmid),
       nodes: async () => ["node1"], now: () => new Date(Date.UTC(2026, 0, 2, 3, 4)),
     }),
     applyDeps: () => ({
@@ -370,6 +370,8 @@ test("act: the card for the guest HyperProx runs in says that it goes offline; a
   assert.match(stop.words, /HyperProx itself runs in this guest: it goes offline, and it can only be started again from Proxmox/)
   assert.ok(stop.steps.some((x: string) => /only be started again from Proxmox/.test(x)))
   assert.match((await a.plan("restart plex on the remote")).json().action.words, /goes offline until the guest is back/)
+  ownVmid = "unknown"
+  assert.match((await a.plan("stop plex on the remote")).json().action.words, /could not check whether it runs in this one/)
   ownVmid = 999
   assert.doesNotMatch((await a.plan("stop plex on the remote")).json().action.words, /HyperProx itself/)
 })

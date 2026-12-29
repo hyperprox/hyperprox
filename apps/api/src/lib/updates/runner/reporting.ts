@@ -35,7 +35,7 @@ export abstract class RunnerReporting extends RunnerBase {
     if (!this.deps.onMachines || (!guestIds.length && !nodes.length)) return
     try {
       const policy = this.deps.loadPolicy().policy
-      const base = { rebootPending: this.rebootPending, hostname: this.deps.hostname, apps: this.deps.apps, ...this.inventoryOptions() }
+      const base = { rebootPending: this.rebootPending, apps: this.deps.apps, ...this.inventoryOptions() }
       const r = await readInventory(this.exec, policy, {
         ...base,
         ...(guestIds.length ? { onlyGuests: new Set(guestIds) } : { noGuests: true }),

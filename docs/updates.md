@@ -94,8 +94,10 @@ offers the reset) and the built-in safe defaults are used for dry runs.
    the node under it, would kill the API mid-step. Both run as a detached script on a node
    (the container's own node for the upgrade, another node for the reboot) that writes
    its result to `/var/lib/hyperprox-updates/`; HyperProx reads it when it is back.
-   HyperProx's own container is `self.vmid`, or else the one container whose name matches
-   this host's hostname. Its own images are updated by deploying HyperProx, not by a run.
+   HyperProx's own guest is `self.vmid`, or else the running guest with this machine's network
+   card (or, when no card matches, its fixed address); never a guest that only has the same name.
+   When a guest cannot be read, HyperProx cannot rule it out: the plan says so, the run does not
+   update or restart that guest, and its node comes last. Its own images are updated by deploying HyperProx, not by a run.
 7. **Report**: what changed, what was skipped and why, and which reboots are pending —
    in the job history, and as one notification (`updates.job.finished`; `updates.job.paused` when a
    run pauses) to the channels under Settings → Notifications that take Updates events.

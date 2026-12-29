@@ -10,6 +10,7 @@
 //  keyword the runner keys on (see DETAIL below); the rest is for people.
 // =============================================================================
 
+import { unsureNoteOf } from './self-guest'
 import type { UpdatesGuest, UpdatesInventory, UpdatesNode, UpdatesPlan, UpdatesStep } from '@hyperprox/types'
 import { type Policy, guestPolicy, nodePolicy, unknownAppProviders, nodeProtectionBlock } from './policy'
 import { isCephPackage } from './commands'
@@ -89,10 +90,11 @@ function planApps(g: UpdatesGuest, approvals: Set<string>, used: Set<string>, wa
   return out
 }
 
-/** Node order: `first` nodes, then the rest, then `last` nodes, each alphabetical; HyperProx's node at the very end. */
+/** Node order: `first` nodes, then the rest, then `last` nodes, each alphabetical; then those HyperProx could not rule out as its own, and its own at the very end. */
 export function orderNodes(nodes: UpdatesNode[], policy: Policy): UpdatesNode[] {
   const rank = (n: UpdatesNode) => {
-    if (n.isSelf) return 3
+    if (n.isSelf) return 4
+    if (n.maybeSelf && !policy.selfVmid) return 3
     const o = nodePolicy(policy, n.node).order
     return o === 'first' ? 0 : o === 'last' ? 2 : 1
   }
@@ -120,6 +122,8 @@ export function buildPlan(inv: UpdatesInventory, policy: Policy, ctx: PlanContex
   const steps: PlanStep[] = []
   const warnings: string[] = []
   if (ctx.policyNote) warnings.push(ctx.policyNote)
+  const unsure = unsureNoteOf(inv, policy)
+  if (unsure) warnings.push(unsure)
   const add = (target: string, action: PlanStep['action'], detail: string) =>
     steps.push({ seq: steps.length + 1, target, action, detail })
 

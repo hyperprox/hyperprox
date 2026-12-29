@@ -14,6 +14,7 @@
 //    - whether rebooting a node would cost the cluster its quorum.
 // =============================================================================
 
+import { UNSURE_WORDS, unsureOf } from './self-guest'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ClusterStatus } from './executor'
@@ -259,7 +260,7 @@ export const SELF_GUEST_WORDS = 'HyperProx itself — reboot it by hand or with 
  * What a rolling reboot would take on, from the inventory as last read. Nodes in the order a run updates them
  * (HyperProx's own node last), only where the policy opts in (`reboot: auto`); guests only those Updates manages
  * (leave-alone, excluded and ignored guests are not managed) that are running, ask for a reboot, and whose policy
- * opts in. HyperProx's own guest is never one. `only` narrows it to a run's own targets.
+ * opts in. HyperProx's own guest is never one, nor one it could not rule out. `only` narrows it to a run's own targets.
  */
 export function rebootTargets(inv: UpdatesInventory, policy: Policy, want: { nodes: boolean; guests: boolean; allNodes?: boolean },
                               order: (nodes: UpdatesInventory['nodes']) => UpdatesInventory['nodes'],
@@ -282,6 +283,7 @@ export function rebootTargets(inv: UpdatesInventory, policy: Policy, want: { nod
       if (!g.rebootRequired) continue
       if (opts.only && !opts.only.guests.includes(g.vmid)) continue
       if (opts.selfVmid != null && g.vmid === opts.selfVmid) { out.skipped.push({ target: String(g.vmid), reason: SELF_GUEST_WORDS }); continue }
+      if (unsureOf(inv, policy).includes(g.vmid)) { out.skipped.push({ target: String(g.vmid), reason: UNSURE_WORDS }); continue }
       if (!g.managed) { out.skipped.push({ target: String(g.vmid), reason: 'left alone (not managed by Updates)' }); continue }
       if (!g.running) continue
       const refusal = guestPolicyRefusal(policy, g.vmid)

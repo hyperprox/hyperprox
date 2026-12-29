@@ -4,7 +4,8 @@ import { planHash, PLAN_CHANGED } from '../plan-hash'
 import type { UpdatesPlan, UpdatesRebootPreview, UpdatesRebootRun } from '@hyperprox/types'
 import type { GuestListing } from '../executor'
 import { guestPolicy, nodePolicy, anyProtectionBlock } from '../policy'
-import { findSelfGuest, type InventoryResult } from '../inventory'
+import { type InventoryResult } from '../inventory'
+import { unsureNote } from '../self-guest'
 import { buildPlan, DETAIL, orderNodes } from '../planner'
 import { newestKernel } from '../reboots'
 import { preflight, holdsPinGate, unknownPolicyNodes, quorumHaGates, type GateResult } from '../gates'
@@ -111,12 +112,14 @@ export abstract class RunnerPlanning extends RunnerSteps {
     const status = await this.exec.clusterStatus()
     if (!status.nodes.some(n => n.name === node)) throw new JobStateError(`No node named ${node}`)
     if (this.remote) return this.rebootStandaloneNode(node, status.standalone === true, actor)
-    const isSelf = await this.isSelfNode(node, load.policy)
+    const self = await this.selfNow(load.policy)
+    const isSelf = self.node === node
+    const unsure = self.unsureNodes.includes(node) ? unsureNote(self.unsure, [node], self.why) : null
     const step = isSelf
       ? { seq: 1, target: node, action: 'self' as const, detail: `${DETAIL.selfReboot} — requested by hand, through a handoff` }
       : { seq: 1, target: node, action: 'node-reboot' as const, detail: `${DETAIL.rebootAuto} — requested by hand` }
     // Asked for by name: it reboots whether or not the node says it needs to (the plan's `forced`, never its words).
-    const plan: UpdatesPlan = { steps: [step], warnings: [], forced: [1], stepOffset: 1, ...this.startedBy(actor) }
+    const plan: UpdatesPlan = { steps: [step], warnings: unsure ? [unsure] : [], forced: [1], stepOffset: 1, ...this.startedBy(actor) }
     const job = await this.store.createJob({ trigger: 'manual', status: 'running', plan })
     await this.store.audit('updates.node.reboot', job.id, { node, ...auditBy(actor) })
     await this.store.addSteps(job.id, [
@@ -209,28 +212,28 @@ export abstract class RunnerPlanning extends RunnerSteps {
     const status = await this.exec.clusterStatus()
     const unknown = opts.nodes.filter(n => !status.nodes.some(x => x.name === n))
     if (unknown.length) throw new JobStateError(`No node named ${unknown.join(', ')}`)
-    const guests = await this.exec.listGuests()
-    const self = this.remote ? null : findSelfGuest(guests, load.policy, this.deps.hostname)
+    const self = await this.selfNow(load.policy)
     // Policy order, HyperProx's own node at the very end.
-    const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name)).map(n => ({ node: n.name, isSelf: self?.node === n.name } as any)), load.policy).map(n => n.node as string)
+    const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name)).map(n => ({ node: n.name, isSelf: self.node === n.name, maybeSelf: self.unsureNodes.includes(n.name) } as any)), load.policy).map(n => n.node as string)
     const planSteps: UpdatesPlan['steps'] = []
     // HyperProx's own node is the very last step, after the guests too: that restart takes HyperProx away, and nothing
-    // may be left to do that a locked HyperProx could not.
-    for (const n of ordered.filter(n => self?.node !== n)) {
-      planSteps.push({ seq: planSteps.length + 1, target: n, action: 'node-reboot', detail: `${DETAIL.rebootAuto} — automatic reboot, one node at a time` })
-    }
+    // may be left to do that a locked HyperProx could not. A node that may be its own comes right before it.
+    const reboot = (n: string) => planSteps.push({ seq: planSteps.length + 1, target: n, action: 'node-reboot', detail: `${DETAIL.rebootAuto} — automatic reboot, one node at a time` })
+    ordered.filter(n => self.node !== n && !self.unsureNodes.includes(n)).forEach(reboot)
     for (const vmid of [...opts.guests].sort((a, b) => a - b)) {
       planSteps.push({ seq: planSteps.length + 1, target: String(vmid), action: 'guest-reboot', detail: 'the guest asks for a reboot (/run/reboot-required)' })
     }
-    for (const n of ordered.filter(n => self?.node === n)) {
+    ordered.filter(n => self.unsureNodes.includes(n)).forEach(reboot)
+    for (const n of ordered.filter(n => self.node === n)) {
       planSteps.push({ seq: planSteps.length + 1, target: n, action: 'self', detail: `${DETAIL.selfReboot} — automatic reboot of HyperProx's own node, through a handoff from another node` })
     }
     const reboots: UpdatesRebootRun = {
       kind: opts.kind, windowEnd: new Date(opts.windowEnd).toISOString(), quiet: opts.quiet,
       nodes: ordered, guests: [...opts.guests].sort((a, b) => a - b), skipped: opts.skipped ?? [], results: {}, leftOn: null,
     }
+    const unsure = unsureNote(self.unsure, self.unsureNodes, self.why)
     const plan: UpdatesPlan = {
-      steps: planSteps, warnings: [], stepOffset: 1, reboots, ...(opts.kind === 'now' ? this.startedBy(opts.actor) : {}),
+      steps: planSteps, warnings: unsure ? [unsure] : [], stepOffset: 1, reboots, ...(opts.kind === 'now' ? this.startedBy(opts.actor) : {}),
       ...(opts.forceNodes ? { forced: planSteps.filter(x => x.action !== 'guest-reboot').map(x => x.seq) } : {}),
     }
     // Written before anything exists: who or what asks, and exactly what it will touch. A failed audit starts nothing.

@@ -20,6 +20,7 @@
 //  lib/services/bootstrap.ts (lib/updates/runtime.ts); these routes only use them.
 // =============================================================================
 
+import type { LocalIdentity } from '../lib/remote/self'
 import { canRunWhileLocked, SCHEDULER_PRIVS, SCHEDULER_ROLE, openBundle, runsWhileLockedSetting, schedulerStatus, setRevokePending, setRunsWhileLocked } from '../lib/scheduler-credential'
 import { revokeSchedulerCredential, setUpSchedulerCredential } from '../lib/scheduler-credential/setup'
 import { sendFailure, sendRefusal } from '../lib/failure'
@@ -44,7 +45,7 @@ import { UpdatesServices, type ClusterUpdates } from '../lib/updates/service'
 import { UpdatesChecker, type CheckStateStore } from '../lib/updates/check'
 import { currentClusterId } from '../lib/clusters/context'
 import { listClusters } from '../lib/clusters/registry'
-import { selfVmidOf } from '../lib/updates/inventory'
+import { selfVmidOf } from '../lib/updates/self-guest'
 import { planHash, PLAN_HASH } from '../lib/updates/plan-hash'
 import { AUTO_INSTALL_TIME, autoOutlook, clearSkippedNotice, withAutoInstall, type AutoInstallStore, type AutoRunStore } from '../lib/updates/auto-install'
 import { unlockOutlook } from '../lib/vault/state'
@@ -90,7 +91,7 @@ export interface UpdatesRouteDeps {
   skippedAlert?: (when: string) => Promise<unknown>
   /** How HyperProx reaches a remote now (tests); default lib/pve-env.ts connectionKey. */
   connection?: (clusterId: string) => string
-  hostname?:   string
+  local?:      LocalIdentity
   timing?:     Partial<RunnerTiming>
   /** App-update providers. Default: the bundled plug-ins' — but only with the production executor. */
   apps?:       AppEnv
@@ -188,7 +189,7 @@ function runtimeFromDeps(deps: UpdatesRouteDeps, fastify: { prisma?: unknown; lo
   const rt = new UpdatesRuntime({
     store: deps.store ?? new PrismaStore(fastify.prisma as any), exec: deps.exec, remoteExec: deps.remoteExec,
     loadPolicy: deps.loadPolicy, checkState: deps.checkState, inventorySnapshots: deps.inventorySnapshots, checkGapMs: deps.checkGapMs, connection: deps.connection,
-    hostname: deps.hostname, timing: deps.timing, apps: deps.apps, publish: deps.publish, emit: broadcast,
+    local: deps.local, timing: deps.timing, apps: deps.apps, publish: deps.publish, emit: broadcast,
     guards: deps.guards, log: jobLog(fastify.log),
     autoInstall: deps.autoInstall, autoRun: deps.autoRun, skippedAlert: deps.skippedAlert, rebootState: deps.rebootState, isUnlocked: deps.isUnlocked, now: deps.now,
   })
@@ -347,7 +348,7 @@ export function buildUpdatesRoutes(deps: UpdatesRouteDeps = {}): FastifyPluginAs
         const built = buildPlan(inv, load.policy, {
           approvals, appProviders: s.remote ? undefined : appProviders,
           scope: req.query.scope === 'guests' ? 'guests' : 'all',
-          selfVmid: s.remote ? null : selfVmidOf(inv, load.policy, rt.hostname),
+          selfVmid: s.remote ? null : selfVmidOf(inv, load.policy),
           remote: s.remote || undefined,
           policyNote: load.loaded ? undefined : `${load.error ?? 'No policy file'} — this plan uses the built-in safe defaults.`,
         })

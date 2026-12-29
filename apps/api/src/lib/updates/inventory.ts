@@ -9,7 +9,6 @@
 // =============================================================================
 
 import { nodeRebootNeeded } from './reboots'
-import os from 'node:os'
 import type { UpdatesGuest, UpdatesInventory, UpdatesNode } from '@hyperprox/types'
 import type { UpdatesExecutor, GuestListing } from './executor'
 import { type Policy, guestPolicy, nodePolicy, nodePolicyView, effectiveUpgrade } from './policy'
@@ -25,11 +24,13 @@ import { IGNORE_TAG, hasIgnoreTag } from '../guest-guard'
 import { EXCLUSIONS_UNKNOWN_NOTICE, lookInsideList, lookInsideReason } from './look-inside'
 import { FRESH_MS, PER_NODE_CAP, TOTAL_CAP, isFresh, runLimited } from './pool'
 
+import { readSelf, type SelfAnswer } from './self-guest'
+
 export interface InventoryOptions {
   /** Nodes whose reboot an earlier run deferred. */
   rebootPending?: Set<string>
-  /** How HyperProx recognises its own guest when the policy does not say. */
-  hostname?: string
+  /** Which guest HyperProx itself runs in. Default: asked now (self-guest.ts). */
+  self?: (listing: GuestListing[], policy: Policy) => Promise<SelfAnswer>
   /** Longest one node or one guest may take before its row reports it and the read moves on. */
   itemDeadlineMs?: number
   /** App-update providers. Without it, no app is looked for. */
@@ -110,13 +111,6 @@ export interface InventoryResult { inventory: UpdatesInventory; facts: NodeFacts
 /** Bind-mounted (host path) mount points cannot be snapshotted. */
 export function lxcSnapshotCapable(config: Record<string, any>): boolean {
   return !Object.entries(config).some(([k, v]) => /^mp\d+$/.test(k) && typeof v === 'string' && v.startsWith('/'))
-}
-
-/** HyperProx's own guest: the policy says, or exactly one running container carries this host's name. */
-export function findSelfGuest(guests: GuestListing[], policy: Policy, hostname = os.hostname()): GuestListing | null {
-  if (policy.selfVmid) return guests.find(g => g.vmid === policy.selfVmid) ?? null
-  const named = guests.filter(g => g.type === 'lxc' && g.running && g.name === hostname)
-  return named.length === 1 ? named[0] : null
 }
 
 async function readNode(exec: UpdatesExecutor, policy: Policy, node: { name: string; online: boolean },
@@ -392,7 +386,7 @@ export async function readInventory(exec: UpdatesExecutor, policy: Policy, opts:
     stopped = await opts.stopCheck()
     return stopped
   }
-  const self = opts.noSelf ? null : findSelfGuest(guests, policy, opts.hostname)
+  const self = opts.noSelf ? null : await (opts.self ?? ((l, p) => readSelf(exec, p, l)))(listing, policy)
   const simulate = opts.nodePreview === 'apt-simulation'
   const haSet = new Set(haSids)
 
@@ -424,6 +418,7 @@ export async function readInventory(exec: UpdatesExecutor, policy: Policy, opts:
     if (!r.node.error) opts.onRow?.({ node: r.node })
     return r
   }, opts.gap)
+  for (const r of nodeRows) if (self?.unsureNodes.includes(r.node.node)) r.node.maybeSelf = true
   if (status.standalone) for (const r of nodeRows) r.node.standalone = true
   if (opts.gap && guests.length) await opts.gap()
   const onlineNodes = new Set(status.nodes.filter(n => n.online).map(n => n.name))
@@ -468,13 +463,9 @@ export async function readInventory(exec: UpdatesExecutor, policy: Policy, opts:
       refreshedAt: new Date(exec.now()).toISOString(),
       nodes: nodeRows.map(r => r.node).sort((a, b) => a.node.localeCompare(b.node)),
       guests: guestRows,
+      ...(self ? { self: { vmid: self.vmid, unsure: self.unsure, ...(self.why ? { why: self.why } : {}) } } : {}),
       ...(lookInside === null ? { notice: EXCLUSIONS_UNKNOWN_NOTICE } : {}),
     },
     facts: Object.fromEntries(nodeRows.map(r => [r.node.node, r.facts])),
   }
-}
-
-export function selfVmidOf(inv: UpdatesInventory, policy: Policy, hostname?: string): number | null {
-  const listing: GuestListing[] = inv.guests.map(g => ({ vmid: g.vmid, type: g.type, node: g.node, name: g.name, running: g.running, template: false }))
-  return findSelfGuest(listing, policy, hostname)?.vmid ?? null
 }

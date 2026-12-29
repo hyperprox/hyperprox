@@ -55,6 +55,16 @@ const routes = (vmid: number, type: string, action: string): Req[] => [
 ]
 const ha = (vmid: number, state: string): Req => ({ method: 'PUT', url: `/api/infra/ha/ct:${vmid}`, payload: { state } })
 
+// First, while nothing is known yet: a certain answer is kept for ten minutes.
+test('HyperProx could not check whether it runs in this guest: the message says so and the page must show it; a guest that was ruled out has none', async () => {
+  const good = proto.getVMConfig; proto.getVMConfig = async (n: string, vmid: number, t: string) => { if (vmid === OWN) throw new Error('HTTP 595'); return good(n, vmid, t) }
+  try {
+    const c = (await send(routes(OWN, 'lxc', 'stop')[0])).json().confirm
+    assert.match(c.summary, /HyperProx could not check whether it runs in this one/); assert.equal(c.alwaysShow, true); assert.ok(c.summary.length <= 400)
+    const d = (await send(routes(101, 'lxc', 'stop')[0])).json().confirm; assert.doesNotMatch(d.summary, /HyperProx/); assert.ok(!d.alwaysShow)
+  } finally { proto.getVMConfig = good }
+})
+
 test('stop, shut down and restart: nothing happens until the person confirms, on every route, and never a password', async () => {
   for (const action of ['stop', 'shutdown', 'reboot']) for (const r of routes(101, 'lxc', action)) {
     did.length = 0

@@ -1,10 +1,9 @@
 
 
-import os from 'node:os'
 import type { GuestListing, LineSink } from '../executor'
 import { prepareAptCache } from '../apt-cache'
 import { type Policy, guestPolicy } from '../policy'
-import { findSelfGuest } from '../inventory'
+import { UNSURE_WORDS } from '../self-guest'
 import { DETAIL } from '../planner'
 import { guestPolicyRefusal, SELF_GUEST_WORDS } from '../reboots'
 import type { GateResult } from '../gates'
@@ -79,7 +78,8 @@ export abstract class RunnerGuests extends RunnerCeph {
     if (hasIgnoreTag(guest.tags)) return { status: 'skipped', reason: 'tagged hyperprox-ignore: left alone' }
     if (guestPolicy(policy, guest.vmid).excluded) return { status: 'skipped', reason: 'excluded in the Updates policy: left alone' }
     // HyperProx's own guest: rebooting it would stop this run. Its policy, read now, must still opt in.
-    if (findSelfGuest(await this.exec.listGuests(), policy, this.deps.hostname)?.vmid === guest.vmid) return { status: 'skipped', reason: SELF_GUEST_WORDS }
+    const own = await this.ownOrUnsure(guest.vmid, policy)
+    if (own) return { status: 'skipped', reason: own === 'own' ? SELF_GUEST_WORDS : UNSURE_WORDS }
     const refusal = guestPolicyRefusal(policy, guest.vmid)
     if (refusal) return { status: 'skipped', reason: refusal }
     const notInside = lookInsideReason(await lookInsideList(this.exec), guest)
@@ -110,10 +110,9 @@ export abstract class RunnerGuests extends RunnerCeph {
       if (!guest) { await this.setStep(step, { status: 'failed', reason: `guest ${target} is no longer in the cluster` }); return this.skipRest(steps, step) }
       const out = await this.runStep(jobId, step, async log => {
         // Upgraded like any guest, HyperProx's own container would cut this very run off. It normally goes last, through
-        // the handoff; when which guest it is cannot be told (two have its name), none of them is touched.
-        if (step.action !== 'snapshot' && !this.remote && guest.type === 'lxc' && guest.name === (this.deps.hostname ?? os.hostname())
-          && step.action !== 'app' && step.action !== 'app-config' && step.action !== 'check' && !findSelfGuest([...(await this.guestMap()).values()], policy, this.deps.hostname)) {
-          return { status: 'failed', reason: `${target} has the same name as the machine HyperProx runs in, and so does another guest, so HyperProx cannot tell which one is itself. Nothing was installed; name its own container in the Updates policy (self: vmid)` }
+        // the handoff; a guest that may be it is not touched.
+        if (!['snapshot', 'app', 'app-config', 'check'].includes(step.action) && await this.ownOrUnsure(guest.vmid, policy) === 'unsure') {
+          return { status: 'failed', reason: `HyperProx could not check whether it runs in ${target} itself. Nothing was installed. Look again, or name its own guest in the Updates policy (self: vmid)` }
         }
         if (this.gated && (['docker', 'app', 'app-config', 'check'].includes(step.action) || (step.detail ?? '').startsWith(DETAIL.stoppedApt))) {
           const what = step.action === 'docker' ? 'its containers were not updated' : step.action === 'check' ? 'its health check was not run' : step.action === 'apt' ? 'a stopped guest is not started for its update' : 'its app was not updated'
@@ -196,7 +195,9 @@ export abstract class RunnerGuests extends RunnerCeph {
     if (guestPolicy(policy, vmid).excluded) throw new JobStateError('That guest is excluded in the Updates policy: left alone')
     const notInside = lookInsideReason(await lookInsideList(this.exec), guest)
     if (notInside) throw new JobStateError(`${LOOK_INSIDE_WORDS[notInside]}: left alone`)
-    if (!selfMayUpdate(provider) && findSelfGuest(await this.exec.listGuests(), policy, this.deps.hostname)?.vmid === vmid) throw new JobStateError("That app is inside HyperProx's own container, which a run does not change")
+    const own = selfMayUpdate(provider) ? null : await this.ownOrUnsure(vmid, policy)
+    if (own === 'unsure') throw new JobStateError('HyperProx could not check whether it runs in that guest itself, so nothing was changed. Try again in a minute')
+    if (own) throw new JobStateError("That app is inside HyperProx's own container, which a run does not change")
     await this.store.audit('updates.app.restore', String(vmid), { provider, key, ...auditBy(actor) })
     const busy = `app-restore-${vmid}`
     try { registerLongJob({ id: busy, owner: 'updates', label: `Putting an app back on its earlier version in guest ${vmid}`, detached: false }) } catch { /* the marker is a courtesy to deploys */ }
@@ -353,7 +354,8 @@ export abstract class RunnerGuests extends RunnerCeph {
   private async restartAfterUpdate(guest: GuestListing, policy: Policy, log: LineSink, upgradeOutput: string, leftNote: string): Promise<Outcome> {
     const base = tail(upgradeOutput) + leftNote
     const skip = (why: string): Outcome => ({ status: 'ok', output: `${base}\nrestart needed, not done: ${why}. It is in the Restart plan.` })
-    if (!this.remote && findSelfGuest(await this.exec.listGuests(), policy, this.deps.hostname)?.vmid === guest.vmid) return skip('this guest runs HyperProx itself')
+    const own = await this.ownOrUnsure(guest.vmid, policy)
+    if (own) return skip(own === 'own' ? 'this guest runs HyperProx itself' : 'HyperProx could not check whether it runs in this one')
     if (policy.guests[String(guest.vmid)]?.reboot === 'never') return skip('the policy says never restart this guest')
     // Stopping it and being locked before it is started again would leave it down.
     try { this.mustHaveTime({ action: 'guest-reboot', target: String(guest.vmid), detail: null }) } catch { return skip('HyperProx was locked, or about to lock itself') }

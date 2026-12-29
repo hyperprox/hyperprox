@@ -151,12 +151,14 @@ test('apt cut off in the middle of a guest still pauses for a person; an unconfi
   assert.equal((await status(s2, j2.id)).status, 'failed')
 })
 
-test('two guests with the name of the machine HyperProx runs in: neither is upgraded as an ordinary guest', async () => {
-  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] })], guests: [guest(101, 'node-a', { name: 'hp' }), guest(102, 'node-a', { name: 'hp' }), guest(103, 'node-a')] })
-  const { runner, store } = setup(fake, undefined, { hostname: 'hp', loadPolicy: policyLoad('nodes:\n  default: { upgrade: upgrade }\n') })
+test('two guests with the network card of the machine HyperProx runs in: neither is upgraded as an ordinary guest', async () => {
+  const config = { net0: 'name=eth0,hwaddr=BC:24:11:00:00:01' }
+  const fake = new FakeCluster({ nodes: [node('node-a', { pending: [] })], guests: [guest(101, 'node-a', { config }), guest(102, 'node-a', { config }), guest(103, 'node-a')] })
+  const { runner, store } = setup(fake, undefined, { local: { macs: ['bc:24:11:00:00:01'], ips: [] }, loadPolicy: policyLoad('nodes:\n  default: { upgrade: upgrade }\n') })
   const job = await runner.start('run', 'schedule'); await settle(runner)
   assert.deepEqual(fake.calls.filter(c => c.cmd === 'guest:apt').map(c => c.where), ['103'])
-  assert.match((await stepOf(store, job.id, '101', 'apt')).reason!, /cannot tell which one is itself/)
+  assert.match((await stepOf(store, job.id, '101', 'apt')).reason!, /could not check whether it runs in 101 itself/)
+  assert.ok((await store.getJob(job.id))!.plan.warnings.some(x => /could not check whether it runs in guest 101, 102 itself .*same address/.test(x)))
 })
 
 // --- 2. Resume ----------------------------------------------------------------------------------------------------

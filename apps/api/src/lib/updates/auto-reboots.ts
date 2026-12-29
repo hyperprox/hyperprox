@@ -22,7 +22,7 @@ import { JobStateError } from './runner'
 import {
   mergeRebootSettings, rebootTargets, settingsOf, unreadNodes, windowKey, windowState, type RebootStateStore, type RebootTargets,
 } from './reboots'
-import { selfVmidOf } from './inventory'
+import { selfVmidOf } from './self-guest'
 import { parseStreak, type FailStreak } from './auto-install'
 import { deployRunning, isUpdatingItself } from '../maintenance'
 import type { Policy } from './policy'
@@ -39,7 +39,6 @@ export interface AutoRebootsDeps {
   now?:       () => number
   log?:       (msg: string, level?: 'warn' | 'error') => void
   /** This host's name, to find HyperProx's own guest (never a reboot target). */
-  hostname?:  string
   /** How long a run may wait for HyperProx to be unlocked after its restart before it is stopped. Default 60 min. */
   strandedMs?: number
   /** A window ended, or gave up, with something wrong (not merely nothing to do): tell the owner. */
@@ -127,7 +126,7 @@ export class AutoReboots {
   /** What a window would reboot: what the switches cover, plus what a queued request names. */
   private targetsFor(inv: UpdatesInventory, policy: Policy, s: { nodes: boolean; guests: boolean }, queued: { only?: { nodes: string[]; guests: number[] } | null } | null | undefined): RebootTargets {
     const order = (nodes: UpdatesInventory['nodes']) => orderNodes(nodes, policy)
-    const selfVmid = selfVmidOf(inv, policy, this.deps.hostname)
+    const selfVmid = selfVmidOf(inv, policy)
     const base = rebootTargets(inv, policy, s, order, { selfVmid })
     // A guest its node's reboot takes down and up again anyway is not restarted a second time.
     if (!queued) return withoutCovered(inv, base)
@@ -248,7 +247,7 @@ export class AutoReboots {
     const inv = await svc.inventory(true)
     // One guest asked for by number: only it is considered, and only if the policy lets HyperProx reboot it.
     const only = opts.guest !== undefined ? { nodes: [], guests: [opts.guest] } : null
-    const t = withoutCovered(inv, rebootTargets(inv, load.policy, { nodes: true, guests: true, allNodes: !!opts.all && !only }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy, this.deps.hostname), only }))
+    const t = withoutCovered(inv, rebootTargets(inv, load.policy, { nodes: true, guests: true, allNodes: !!opts.all && !only }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy), only }))
     if (only && !t.guests.length) throw new JobStateError(`Guest ${opts.guest} is not asking for a reboot, or the policy keeps it from being rebooted by HyperProx.`)
     if (!t.nodes.length && !t.guests.length) {
       throw new JobStateError(t.skipped.length ? `Nothing can be rebooted: ${t.skipped.map(x => `${x.target} (${x.reason})`).join('; ')}` : 'Nothing needs a reboot.')
@@ -265,7 +264,7 @@ export class AutoReboots {
     if (svc.remote) throw new JobStateError(REMOTE_WHY)
     const load = svc.loadPolicy()
     const inv = svc.cached() ?? await svc.inventory(false)
-    return restartPlan(inv, load.policy, nodes => orderNodes(nodes, load.policy), selfVmidOf(inv, load.policy, this.deps.hostname))
+    return restartPlan(inv, load.policy, nodes => orderNodes(nodes, load.policy), selfVmidOf(inv, load.policy))
   }
 
   /**
@@ -298,7 +297,7 @@ export class AutoReboots {
     const load = svc.loadPolicy()
     const inv = svc.cached()
     // Everything that needs a reboot and may get one on its own; the rest (policy says by hand, HyperProx itself) listed.
-    const t = inv ? rebootTargets(inv, load.policy, { nodes: true, guests: true }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy, this.deps.hostname) }) : null
+    const t = inv ? rebootTargets(inv, load.policy, { nodes: true, guests: true }, nodes => orderNodes(nodes, load.policy), { selfVmid: selfVmidOf(inv, load.policy) }) : null
     // The window that will take them: this one if it has not run yet, else the next.
     const thisOne = w.current && st.lastWindow !== windowKey(w.current.start, s.timezone, clusterId) ? w.current : null
     const when = (thisOne ?? w.next)
