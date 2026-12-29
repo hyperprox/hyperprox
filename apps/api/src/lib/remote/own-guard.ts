@@ -44,7 +44,8 @@ export class OwnGuard {
       if (own || !unsure) return
       const e = unsure, m = machines.find(x => ids.includes(x.id) && x.vmid !== undefined && (!(e instanceof OwnGuestUnknown) || e.could(x.vmid)))
       if (!m) return
-      if (!left) throw new Error(`HyperProx could not check whether it runs in ${m.name} itself, so nothing was changed: changing its own VPN could cut HyperProx off. Try again in a minute. (${msg(e)})`)
+      const rename = e instanceof OwnGuestUnknown && e.rename
+      if (!left || rename) throw new Error(`HyperProx could not check whether it runs in ${m.name} itself, so nothing was changed: changing its own VPN could cut HyperProx off. ${rename ? 'Give that container or this machine another name' : 'Try again in a minute'}. (${msg(e)})`)
       await this.d.sleep(2000)
     }
   }

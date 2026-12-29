@@ -260,12 +260,11 @@ export const SELF_GUEST_WORDS = 'HyperProx itself — reboot it by hand or with 
  * What a rolling reboot would take on, from the inventory as last read. Nodes in the order a run updates them
  * (HyperProx's own node last), only where the policy opts in (`reboot: auto`); guests only those Updates manages
  * (leave-alone, excluded and ignored guests are not managed) that are running, ask for a reboot, and whose policy
- * opts in. HyperProx's own guest is never one, nor one it could not rule out. `only` narrows it to a run's own targets.
- * `automatic`: a run that begins by itself, or a rolling reboot, which leaves a node alone that may be HyperProx's own.
+ * opts in. HyperProx's own guest is never one, nor a guest or node it could not rule out. `only` narrows it to a run's own targets.
  */
 export function rebootTargets(inv: UpdatesInventory, policy: Policy, want: { nodes: boolean; guests: boolean; allNodes?: boolean },
                               order: (nodes: UpdatesInventory['nodes']) => UpdatesInventory['nodes'],
-                              opts: { selfVmid?: number | null; only?: { nodes: string[]; guests: number[] } | null; automatic?: boolean } = {}): RebootTargets {
+                              opts: { selfVmid?: number | null; only?: { nodes: string[]; guests: number[] } | null } = {}): RebootTargets {
   const out: RebootTargets = { nodes: [], guests: [], skipped: [], never: [] }
   for (const n of order(inv.nodes)) {
     if (nodePolicy(policy, n.node).autoReboot === false) out.never.push(n.node)
@@ -277,7 +276,7 @@ export function rebootTargets(inv: UpdatesInventory, policy: Policy, want: { nod
     if (refusal) { out.skipped.push({ target: n.node, reason: refusal }); continue }
     if (!n.online) { out.skipped.push({ target: n.node, reason: 'offline' }); continue }
     if (n.factsUnknown) { out.skipped.push({ target: n.node, reason: 'its holds and kernel pin could not be read' }); continue }
-    if (opts.automatic && n.maybeSelf && !policy.selfVmid) { out.skipped.push({ target: n.node, reason: unsureNodeWords(n.node) }); continue }
+    if (n.maybeSelf && !policy.selfVmid) { out.skipped.push({ target: n.node, reason: unsureNodeWords(n.node) }); continue }
     out.nodes.push(n.node)
   }
   if (want.guests) {

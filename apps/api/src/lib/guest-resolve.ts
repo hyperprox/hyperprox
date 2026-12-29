@@ -84,9 +84,9 @@ function productionClusters(): ClusterAccess[] {
   return out
 }
 
-/** HyperProx could not check which guest it runs in. `maybe`: the guests that could be it; null: any of them. */
+/** HyperProx could not check which guest it runs in. `maybe`: the guests that could be it; null: any of them. `rename`: asking again changes nothing, another name does. */
 export class OwnGuestUnknown extends Error {
-  constructor(readonly why: string, readonly maybe: number[] | null) { super(`HyperProx could not tell which guest it runs in: ${why}.`) }
+  constructor(readonly why: string, readonly maybe: number[] | null, readonly rename = false) { super(`HyperProx could not tell which guest it runs in: ${why}.`) }
   could(vmid: number): boolean { return !this.maybe || this.maybe.includes(vmid) }
 }
 
@@ -105,7 +105,7 @@ export async function askOwn(c: OwnLook, local = localIdentity(), host = os.host
   let odd = all.filter(g => !g.running && g.raw?.status !== 'stopped')
   if (odd.length) { const off = await c.offline?.().catch(() => []) ?? []; odd = odd.filter(g => !off.includes(g.node)) }
   const guests = new Map([...all.filter(g => g.running), ...odd].map(g => [String(g.vmid), g]))
-  const unknown = (why: string, ids: string[]) => new OwnGuestUnknown(why, ids.map(Number).sort((a, b) => a - b))
+  const unknown = (why: string, ids: string[], rename = false) => new OwnGuestUnknown(why, ids.map(Number).sort((a, b) => a - b), rename)
   if (!me.macs.length && !me.ips.length) throw unknown('it does not know its own network card', [...guests.keys()])
   const unread: string[] = [], byCard: string[] = [], byAddress: string[] = []
   const id = await findSelf([...guests].map(([id, g]) => ({ ...g, id, kind: g.type, running: true })), async m => {
@@ -120,7 +120,7 @@ export async function askOwn(c: OwnLook, local = localIdentity(), host = os.host
   // An address can be typed into any guest; only the card is proof while another guest has not been read.
   if (!byCard.length && unread.length) throw unknown(`guest ${unread.slice(0, 5).join(', ')} could not be read`, [...like, ...unread])
   const named = id === null && home ? [...guests.values()].filter(g => g.type === 'lxc' && g.name.toLowerCase() === host.toLowerCase()).map(g => String(g.vmid)) : []
-  if (named.length) throw unknown(`guest ${named.slice(0, 5).join(', ')} has the name of this machine, but not its network card`, named)
+  if (named.length) throw unknown(`guest ${named.slice(0, 5).join(', ')} has the name of this machine, but not its network card`, named, true)
   return { vmid: id === null ? null : Number(id), keep: id !== null || !odd.length }
 }
 export const ownGuest = async (c: OwnLook, local?: LocalIdentity, host?: string): Promise<number | null> => (await askOwn(c, local, host)).vmid

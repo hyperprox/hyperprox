@@ -5,7 +5,7 @@ import type { UpdatesPlan, UpdatesRebootPreview, UpdatesRebootRun } from '@hyper
 import type { GuestListing } from '../executor'
 import { guestPolicy, nodePolicy, anyProtectionBlock } from '../policy'
 import { type InventoryResult } from '../inventory'
-import { unsureNote } from '../self-guest'
+import { unsureNodeWords, unsureNote } from '../self-guest'
 import { buildPlan, DETAIL, orderNodes } from '../planner'
 import { newestKernel } from '../reboots'
 import { preflight, holdsPinGate, unknownPolicyNodes, quorumHaGates, type GateResult } from '../gates'
@@ -212,24 +212,26 @@ export abstract class RunnerPlanning extends RunnerSteps {
     const status = await this.exec.clusterStatus()
     const unknown = opts.nodes.filter(n => !status.nodes.some(x => x.name === n))
     if (unknown.length) throw new JobStateError(`No node named ${unknown.join(', ')}`)
-    const self = await this.selfNow(load.policy)
+    // Asked anew: what was certain when these were chosen may not be now. A node that may be its own is left out.
+    const self = await this.selfNow(load.policy, undefined, true)
+    const mine = opts.nodes.filter(n => self.unsureNodes.includes(n)).map(n => ({ target: n, reason: unsureNodeWords(n) }))
+    if (mine.length === opts.nodes.length && !opts.guests.length) throw new JobStateError(`Nothing can be rebooted: ${mine.map(x => `${x.target} (${x.reason})`).join('; ')}`)
     // Policy order, HyperProx's own node at the very end.
-    const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name)).map(n => ({ node: n.name, isSelf: self.node === n.name, maybeSelf: self.unsureNodes.includes(n.name) } as any)), load.policy).map(n => n.node as string)
+    const ordered = orderNodes(status.nodes.filter(n => opts.nodes.includes(n.name) && !self.unsureNodes.includes(n.name)).map(n => ({ node: n.name, isSelf: self.node === n.name } as any)), load.policy).map(n => n.node as string)
     const planSteps: UpdatesPlan['steps'] = []
     // HyperProx's own node is the very last step, after the guests too: that restart takes HyperProx away, and nothing
-    // may be left to do that a locked HyperProx could not. A node that may be its own comes right before it.
+    // may be left to do that a locked HyperProx could not.
     const reboot = (n: string) => planSteps.push({ seq: planSteps.length + 1, target: n, action: 'node-reboot', detail: `${DETAIL.rebootAuto} — automatic reboot, one node at a time` })
-    ordered.filter(n => self.node !== n && !self.unsureNodes.includes(n)).forEach(reboot)
+    ordered.filter(n => self.node !== n).forEach(reboot)
     for (const vmid of [...opts.guests].sort((a, b) => a - b)) {
       planSteps.push({ seq: planSteps.length + 1, target: String(vmid), action: 'guest-reboot', detail: 'the guest asks for a reboot (/run/reboot-required)' })
     }
-    ordered.filter(n => self.unsureNodes.includes(n)).forEach(reboot)
     for (const n of ordered.filter(n => self.node === n)) {
       planSteps.push({ seq: planSteps.length + 1, target: n, action: 'self', detail: `${DETAIL.selfReboot} — automatic reboot of HyperProx's own node, through a handoff from another node` })
     }
     const reboots: UpdatesRebootRun = {
       kind: opts.kind, windowEnd: new Date(opts.windowEnd).toISOString(), quiet: opts.quiet,
-      nodes: ordered, guests: [...opts.guests].sort((a, b) => a - b), skipped: opts.skipped ?? [], results: {}, leftOn: null,
+      nodes: ordered, guests: [...opts.guests].sort((a, b) => a - b), skipped: [...(opts.skipped ?? []), ...mine], results: {}, leftOn: null,
     }
     const unsure = unsureNote(self.unsure, self.unsureNodes, self.why)
     const plan: UpdatesPlan = {

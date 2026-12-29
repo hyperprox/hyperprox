@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
-import { OwnGuestUnknown } from '../src/lib/guest-resolve'
+import { askOwn, OwnGuestUnknown } from '../src/lib/guest-resolve'
 import { isOwnGuest, powerSentence } from '../src/lib/power-confirm'
 import { RemoteAccessService } from '../src/lib/remote/service'
 import { ProxmoxClient } from '../src/lib/proxmox-client'
@@ -64,6 +64,10 @@ test('VPN: a container that may be HyperProx is refused with the reason, after a
   const all = vpn(async () => { throw new Error('locked') })
   assert.match((await all.go('lxc-131')).error!, /could not check whether it runs in ct131/); assert.deepEqual(all.ran, [])
   assert.doesNotMatch((await all.go('node-pve-a')).error ?? '', /could not check/); assert.ok(all.ran.includes('node-pve-a'))
+})
+test('VPN: a container with the name of this machine: the way out is said, not "try again"', async () => {
+  const r = vpn(async () => { await askOwn({ guests: async () => [{ type: 'lxc', vmid: 132, node: 'n', name: 'me', running: true, tags: [], template: false, raw: { status: 'running' } }], config: async () => ({}) }, ME, 'me'); return null })
+  const e = (await r.go('lxc-132')).error!; assert.match(e, /Give that container or this machine another name\. \(guest 132 has the name of this machine/); assert.doesNotMatch(e, /[Tt]ry again/); assert.deepEqual(r.waited, [], 'asking again changes nothing')
 })
 test('VPN: "could not tell" is not kept: asked again within the job, by the next one, and for the page', async () => {
   let fails = 1; const r = vpn(async () => { if (fails-- > 0) throw new Error('locked'); return 'lxc-132' })
@@ -137,15 +141,18 @@ test('Updates: a guest that may be HyperProx is not restarted, its node comes la
   assert.ok(buildPlan(i, policy).warnings.some(x => say.test(x)), 'whole plan'); assert.ok(buildSelectedPlan(i, policy, { selection: [] } as any).warnings.some((x: string) => say.test(x)), 'chosen plan')
   const asks = { ...i, guests: i.guests.map(g => ({ ...g, managed: true, rebootRequired: true })) }
   const t = rebootTargets(asks, policy, { nodes: false, guests: true }, order); assert.deepEqual(t.guests, [102, 103]); assert.match(t.skipped.find(x => x.target === '101')!.reason, /could not check whether it runs in this one/)
-  assert.match(restartPlan(asks, policy, order, null).selfNote!, say)
+  const all = restartPlan({ ...asks, nodes: asks.nodes.map(n => ({ ...n, rebootRequired: true })) }, policy, order, null); assert.deepEqual(all.nodes.map(n => n.node), ['node-b', 'node-c']); assert.deepEqual(all.skipped.map(x => x.target), ['node-a', '101'])
   const fine = await cluster().inv(); assert.ok(!buildPlan(fine, policy).warnings.some(x => /could not check/.test(x))); assert.equal(restartPlan(fine, policy, order, null).selfNote, null)
   assert.deepEqual(order(fine.nodes).map((n: any) => n.node), ['node-a', 'node-b', 'node-c'])
 })
 
-test('a rolling reboot: the node that may be its own after the others and the guests; the guest itself is left on, and asked about again', async () => {
+test('a rolling reboot: a node that may be its own is left out with the reason, also when that began after it was chosen; the guest itself is left on, and asked about again', async () => {
   const w = cluster({ bad: [101] })
   const j = await w.runner.startRebootRun({ kind: 'now', windowEnd: w.fake.t + 9 * 3_600_000, quiet: false, nodes: ['node-a', 'node-b', 'node-c'], guests: [101, 102] })
-  assert.deepEqual(j.plan.steps.map(s => `${s.target}:${s.action}`), ['node-b:node-reboot', 'node-c:node-reboot', '101:guest-reboot', '102:guest-reboot', 'node-a:node-reboot'])
+  assert.deepEqual(j.plan.steps.map(s => `${s.target}:${s.action}`), ['node-b:node-reboot', 'node-c:node-reboot', '101:guest-reboot', '102:guest-reboot'])
+  assert.deepEqual(j.plan.reboots!.nodes, ['node-b', 'node-c']); assert.match(j.plan.reboots!.skipped.find(x => x.target === 'node-a')!.reason, /could not check whether it runs on node-a/)
+  const late = cluster(); await (late.runner as any).selfNow(policy); late.bad.add(101)
+  await assert.rejects(late.runner.startRebootRun({ kind: 'now', windowEnd: late.fake.t + 9 * 3_600_000, quiet: false, nodes: ['node-a'], guests: [], skipped: [] }), /Nothing can be rebooted: node-a \(HyperProx could not check whether it runs on node-a/); assert.equal((await late.store.listJobs(5)).length, 0)
   assert.match(j.plan.warnings.join(), /could not check whether it runs in guest 101/); await w.settle()
   assert.equal((await w.step(j.id, '101', 'guest-reboot')).status, 'skipped'); assert.match((await w.step(j.id, '101', 'guest-reboot')).reason!, /could not check whether it runs in this one/); assert.equal((await w.step(j.id, '102', 'guest-reboot')).status, 'ok')
   // The same runner, when it can be read again.
@@ -171,14 +178,14 @@ test('a restart asks again right before it, also within the ten minutes; a state
 test('an automatic run never restarts a node that may be its own; by hand it does, after the warning', async () => {
   const win = (w: ReturnType<typeof cluster>, kind: 'window' | 'now') => w.runner.startRebootRun({ kind, windowEnd: w.fake.t + 9 * 3_600_000, quiet: false, nodes: ['node-a', 'node-b'], guests: [] })
   const touched = (w: ReturnType<typeof cluster>) => w.fake.calls.filter(c => /node-a/.test(`${c.where} ${c.cmd}`) && /maintenance|noout|reboot/.test(c.cmd)).map(c => c.cmd)
-  const w = cluster({ bad: [101] }), j = await win(w, 'window'); await w.settle()
+  const w = cluster(), j = await win(w, 'window'); w.bad.add(101); await w.settle()
   const s = await w.step(j.id, 'node-a', 'node-reboot'); assert.equal(s.status, 'skipped', s.reason ?? ''); assert.match(s.reason!, /could not check whether it runs on node-a.*by hand/); assert.deepEqual(touched(w).filter(c => /maintenance enable.*node-a/.test(c)), []); assert.equal(w.fake.noout, false)
   assert.equal((await w.step(j.id, 'node-b', 'node-reboot')).status, 'ok')
-  const h = cluster({ bad: [101] }), k = await win(h, 'now'); await h.settle(); assert.equal((await h.step(k.id, 'node-a', 'node-reboot')).status, 'ok')
+  const h = cluster({ bad: [101] }), k = await h.runner.rebootNode('node-a'); await h.settle(); assert.equal((await h.step(k.id, 'node-a', 'node-reboot')).status, 'ok')
   assert.match(k.plan.warnings.join(), /An automatic run does not restart node-a\. By hand it is restarted last: .*noout and HA maintenance may stay on until you clear them/)
   // What the window would take on, and what the page lists as left for a person.
-  const i = await cluster({ bad: [101] }).inv(), t = rebootTargets(i, policy, { nodes: true, guests: false }, order, { automatic: true })
-  assert.deepEqual(t.nodes, ['node-b', 'node-c']); assert.match(t.skipped.find(x => x.target === 'node-a')!.reason, /could not check whether it runs on node-a/); assert.deepEqual(rebootTargets(i, policy, { nodes: true, guests: false }, order).nodes, ['node-b', 'node-c', 'node-a'])
+  const i = await cluster({ bad: [101] }).inv(), t = rebootTargets(i, policy, { nodes: true, guests: false }, order)
+  assert.deepEqual(t.nodes, ['node-b', 'node-c']); assert.match(t.skipped.find(x => x.target === 'node-a')!.reason, /could not check whether it runs on node-a/)
   // Found only when its turn comes: never a plain restart of its own node, and nothing is on yet.
   for (const kind of ['window', 'now'] as const) {
     const o = cluster(), m = await win(o, kind); o.fake.guests[0].config = CARD; await o.settle()
@@ -187,7 +194,7 @@ test('an automatic run never restarts a node that may be its own; by hand it doe
   // By hand, but the plan could not warn yet.
   const l = cluster(), n = await win(l, 'now'); l.bad.add(101); await l.settle(); assert.match((await l.step(n.id, 'node-a', 'node-reboot')).reason!, /could not check whether it runs on node-a/)
   const other = cluster({ bad: [101] }), o2 = await win(other, 'now'); other.bad.add(102); await other.settle()
-  assert.equal((await other.step(o2.id, 'node-b', 'node-reboot')).status, 'skipped', 'the plan warned about another node'); assert.equal((await other.step(o2.id, 'node-a', 'node-reboot')).status, 'ok')
+  assert.equal((await other.step(o2.id, 'node-b', 'node-reboot')).status, 'skipped', 'the plan warned about another node')
   const dark = cluster(), d = await dark.runner.rebootNode('node-a'); (dark.runner as any).selfNow = async () => { throw new Error('595') }; await dark.settle()
   assert.equal((await dark.step(d.id, 'node-a', 'node-reboot')).status, 'skipped', 'the guests cannot be listed')
   // An update run that began by itself: the same.
@@ -206,7 +213,7 @@ test('the reboot window, a request for the next one and the rolling reboot leave
     if (how === 'rolling') await auto.rebootNow('home', {}); else assert.equal(await auto.tick(), 'started')
     const [j] = await w.store.listJobs(1); assert.deepEqual(j.plan.reboots!.nodes, ['node-b', 'node-c'], how); assert.match(j.plan.reboots!.skipped.find(x => x.target === 'node-a')!.reason, /could not check/); await w.settle()
   }
-  const i = await cluster({ bad: [101] }).inv(); assert.ok(rebootTargets(i, { ...policy, selfVmid: 103 }, { nodes: true, guests: false }, order, { automatic: true }).nodes.includes('node-a'), 'a person said which one it is')
+  const i = await cluster({ bad: [101] }).inv(); assert.ok(rebootTargets(i, { ...policy, selfVmid: 103 }, { nodes: true, guests: false }, order).nodes.includes('node-a'), 'a person said which one it is')
 })
 
 test('Updates: in another cluster only the network card counts', async () => {
@@ -240,7 +247,7 @@ test('after its update a guest that may be HyperProx, or is, is not restarted; a
 })
 
 test('putting an app back on its earlier version: not in a guest that is HyperProx, or may be', async () => {
-  for (const [o, words] of [[{ bad: [101] }, /could not check whether it runs in that guest itself, so nothing was changed/], [{ own: 101 }, /inside HyperProx's own container/]] as const) {
+  for (const [o, words] of [[{ bad: [101] }, /could not check whether it runs in that guest itself, so nothing was changed.*self: vmid/], [{ own: 101 }, /inside HyperProx's own container/]] as const) {
     const w = cluster(o as any), r = new UpdatesRunner({ store: w.store, exec: w.fake, loadPolicy: policyLoad(YAML), timing: FAST, local: ME, apps: {} as any })
     await assert.rejects(r.restoreApp(101, 'demoapp', 'a'.repeat(12)), words)
   }

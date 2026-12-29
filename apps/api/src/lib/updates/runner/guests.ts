@@ -196,7 +196,7 @@ export abstract class RunnerGuests extends RunnerCeph {
     const notInside = lookInsideReason(await lookInsideList(this.exec), guest)
     if (notInside) throw new JobStateError(`${LOOK_INSIDE_WORDS[notInside]}: left alone`)
     const own = selfMayUpdate(provider) ? null : await this.ownOrUnsure(vmid, policy)
-    if (own === 'unsure') throw new JobStateError('HyperProx could not check whether it runs in that guest itself, so nothing was changed. Try again in a minute')
+    if (own === 'unsure') throw new JobStateError('HyperProx could not check whether it runs in that guest itself, so nothing was changed. Try again in a minute, or name its own guest in the Updates policy (self: vmid)')
     if (own) throw new JobStateError("That app is inside HyperProx's own container, which a run does not change")
     await this.store.audit('updates.app.restore', String(vmid), { provider, key, ...auditBy(actor) })
     const busy = `app-restore-${vmid}`
