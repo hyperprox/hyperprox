@@ -143,6 +143,9 @@ services:
       - GF_AUTH_DISABLE_LOGIN_FORM=true
       - GF_AUTH_BASIC_ENABLED=false
       - GF_PLUGINS_PLUGIN_ADMIN_ENABLED=false
+      # Off: HyperProx's dashboards do not use SQL expressions, and a viewer could abuse them (CVE-2026-142621).
+      # The name is case-sensitive: in capitals Grafana ignores it.
+      - GF_FEATURE_TOGGLES_sqlExpressions=false
       - GF_SECURITY_ALLOW_EMBEDDING=true
       - GF_SECURITY_COOKIE_SAMESITE=disabled
       # The Monitoring page embeds Grafana from the same origin, at https://<host>/grafana/: the installer
