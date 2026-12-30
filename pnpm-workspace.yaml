@@ -12,7 +12,7 @@ allowBuilds:
 # Security overrides for transitive dependencies (OSV audit 2026-11): pinned fixed versions of libraries
 # pulled in by other packages.
 overrides:
-  node-forge: 1.4.3
+  node-forge: 1.5.0
   ws: 8.23.0
   nanoid@3: 3.3.18
   source-map-js: 1.2.2
@@ -23,3 +23,11 @@ overrides:
   'fast-uri@2': 2.4.8
   'fast-uri@3': 3.1.9
   papaparse: 5.7.1
+  # 2026-12-30, blue team scan
+  cross-spawn@7: 7.1.1
+  brace-expansion@1: 1.1.22
+  brace-expansion@5: 5.0.12
+  postcss@8: 8.5.34
+  postcss-selector-parser@6: 6.1.6
+  browserslist: 4.28.7
+  baseline-browser-mapping: 2.11.0

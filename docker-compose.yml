@@ -11,7 +11,7 @@
 
 services:
   postgres:
-    image: postgres:16.13-alpine@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50
+    image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     container_name: hyperprox-postgres
     restart: unless-stopped
     env_file: .env
@@ -30,7 +30,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7.4.8-alpine@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: hyperprox-redis
     restart: unless-stopped
     command: redis-server --save 60 1 --loglevel warning
@@ -81,9 +81,9 @@ services:
       start_period: 15s
 
   prometheus:
-    # Pinned by digest (never :latest). Version: Prometheus 3.11.2 (multi-arch index digest). To update,
+    # Pinned by digest (never :latest). Version: Prometheus 3.16.0 (multi-arch index digest). To update,
     # change the tag AND the digest together.
-    image: prom/prometheus:v3.11.2@sha256:5550dc63da361dc30f6fe02ac0e4dfc736ededfef3c8d12a634db04a67824d78
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
     container_name: hyperprox-prometheus
     restart: unless-stopped
     profiles: [monitoring]
@@ -114,9 +114,9 @@ services:
 
   grafana:
     # Pinned by digest (never :latest): Grafana is served on HyperProx's own origin, so a Grafana change
-    # is a HyperProx change. Version: Grafana 13.0.1 (multi-arch index digest). To update, change the tag
+    # is a HyperProx change. Version: Grafana 13.3.4 (multi-arch index digest). To update, change the tag
     # AND the digest together.
-    image: grafana/grafana:13.0.1@sha256:0f86bada30d65ef9d0183b90c1e2682ac92d53d95da8bed322b984ea78a4a73a
+    image: grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5
     container_name: hyperprox-grafana
     restart: unless-stopped
     profiles: [monitoring]
@@ -157,7 +157,7 @@ services:
   # Only runs once it has a token (profile pve-metrics): the setup wizard, bootstrap.sh and `hyperprox pve-exporter`
   # start it when they write config/pve-exporter/pve.yml. Without one it only logged 401 errors.
   pve-exporter:
-    image: prompve/prometheus-pve-exporter:3.8.3@sha256:4527b8080c4bd53ae8d7326ff7a3469dad0c1abb5753ff0bae9f1ef1c23cb2c9
+    image: prompve/prometheus-pve-exporter:3.12.0@sha256:e49466559449074596e762dd09c9a76c9be9b6a1ffacf7bc8ceb827169cb180e
     container_name: hyperprox-pve-exporter
     restart: unless-stopped
     profiles: [pve-metrics]

@@ -52,9 +52,9 @@ targetRules = ["generic-api-key"]
 paths = ['''^apps/api/test/fixtures/deck-import/solar-sample-plain\.json$''']
 
 [[allowlists]]
-description = "the template that writes a generated scheduler key in OpenSSH's format (code, no key in it)"
+description = "the template that writes a generated key in OpenSSH's format (code, no key in it)"
 condition = "AND"
 regexTarget = "line"
 targetRules = ["private-key"]
-paths = ['''^apps/api/src/lib/scheduler-credential/openssh-key\.ts$''']
+paths = ['''^apps/api/src/lib/ssh-keypair\.ts$''']
 regexes = ['''KEY-----\\n\$\{all\.toString\('base64'\)''']
