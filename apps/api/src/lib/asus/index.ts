@@ -65,6 +65,7 @@ export function detailOf(name: string, r: AsusReading): PluginDetail {
       { label: 'CPU', value: r.cpuPct === null ? '—' : `${r.cpuPct}%`, tone: r.cpuPct !== null && r.cpuPct >= 90 ? 'bad' : undefined },
       { label: 'Memory', value: r.mem ? `${r.mem.pct}%` : '—', tone: r.mem && r.mem.pct >= 92 ? 'bad' : undefined },
       { label: 'Mode', value: r.mode.label ?? '—' },
+      ...(r.others ? [{ label: 'Other devices', value: 'not listed here' }] : []),
       ...(r.mode.kind && r.mode.kind !== 'router' ? [{ label: 'Internet', value: 'from the main router' }]
         : [{ label: 'Internet', value: r.wan.up === null ? 'unknown' : r.wan.up ? 'connected' : 'down', tone: (r.wan.up === false ? 'bad' : r.wan.up ? 'good' : undefined) as 'bad' | 'good' | undefined }]),
       { label: 'Download', value: mbps(r.wan.downBps) },

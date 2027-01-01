@@ -29,7 +29,7 @@ import { hasRole, type Role } from '../roles'
 import { probeCertificate } from '../clusters/tls-pin'
 import { AsusClient, AsusLoginError } from './client'
 import { endpointOf, type AsusInstanceStore, type AsusInput, type AsusMeta, type Prepared } from './instances'
-import { FIRMWARE_KEYS, NAME_KEYS, unitNameOf, modelIdsOf, ownMacsOf, parseMesh, HOOKS, buildReading, dynamicHooks, firmwareOf, hookKey, looseJson, loosePairs, modeOf, nv, radioCount, sampleOf, staticHooks, type AsusReading, type CounterSample } from './parse'
+import { FIRMWARE_KEYS, NAME_KEYS, unitNameOf, modelIdsOf, ownMacsOf, parseMesh, HOOKS, buildReading, fromMainReading, dynamicHooks, firmwareOf, hookKey, looseJson, loosePairs, modeOf, nv, radioCount, sampleOf, staticHooks, type AsusReading, type CounterSample } from './parse'
 import { DIAGNOSTIC_HOOKS, MAX_TOTAL_CHARS, MacMasker, redactAnswer } from './diagnostics'
 import { DirectTransport, AsusUnreachableError, type AsusTransport } from './transport'
 import { portOf, resolveAsusTarget } from './target'
@@ -169,6 +169,8 @@ async function liveProbe(url: string): Promise<PresentedCert> {
 export class AsusService {
   private cache = new Map<string, { at: number; reading: AsusReading }>()
   private inflight = new Map<string, Promise<AsusReading>>()
+  /** Nodes whose main unit has been found since the start. */
+  private mainOf = new Set<string>()
   private blocked = new Map<string, { until: number | null; message: string }>()
   /** Consecutive "not an ASUS router" answers, for the back-off. Cleared by a good reading or a save. */
   private notAsus = new Map<string, number>()
@@ -275,7 +277,40 @@ export class AsusService {
   }
 
   /** A reading, from the last 8 seconds when there is one. `fresh` asks again when the cached one is over 3 seconds old. */
+  /** The reading as every page, card and answer gets it: an AiMesh node is filled in from its main unit. */
   async reading(id: string, o: { actor?: Actor; fresh?: boolean } = {}): Promise<AsusReading> {
+    const r = await this.unitReading(id, o)
+    return r.mode.kind === 'node' ? this.fromMain(id, r) : r
+  }
+
+  /**
+   * The devices of a node, taken from the reading of the router whose mesh list holds it (the same link as the
+   * "managed" marks). Without one, the node's own short list, saying whether a main unit was there and not read.
+   */
+  private async fromMain(id: string, own: AsusReading): Promise<AsusReading> {
+    let failed = false
+    const look = async () => {
+      const others = (await this.d.store.views()).filter(v => v.id !== id)
+      // unitReading, not reading: a node is never asked to fill in another node.
+      const read = await Promise.all(others.map(v => this.unitReading(v.id).catch(() => { failed = true; return null })))
+      for (const [i, main] of read.entries()) {
+        if (!main?.mesh.length) continue
+        const managed = await this.meshManaged(main)
+        const key = Object.keys(managed).find(k => managed[k] === id)
+        if (!key) continue
+        this.mainOf.add(id)
+        return fromMainReading(own, main, key, others[i].name)
+      }
+      return null
+    }
+    const found = await withDeadline(look(), this.d.readDeadlineMs ?? READ_DEADLINE_MS, () => { failed = true; return null }).catch(() => null)
+    if (found) return found
+    const known = this.mainOf.has(id) || !!(await this.d.store.get(id))?.meshNode
+    return failed && known ? { ...own, others: 'main-unreadable' } : own
+  }
+
+  /** What the unit itself answers, cached for a few seconds. */
+  private async unitReading(id: string, o: { actor?: Actor; fresh?: boolean } = {}): Promise<AsusReading> {
     // Nothing under a reading (the vault, a router, a stuck earlier read) may hold the page for ever.
     return withDeadline(this.readingInner(id, o), this.d.readDeadlineMs ?? READ_DEADLINE_MS, () => {
       this.inflight.delete(id)

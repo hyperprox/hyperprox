@@ -31,6 +31,12 @@ export function quoted(v: string | null | undefined): string {
   return JSON.stringify(s || 'unnamed')
 }
 
+/** A node's count says what it counts, so a home's devices are not added up twice. */
+function deviceCount(r: NonNullable<ReadingRow['reading']>): string {
+  const n = r.devices.length, s = n === 1 ? '' : 's'
+  return r.others ? `${n} device${s} on its own Wi-Fi` : r.devicesFrom ? `${n} device${s} on this unit` : `${n} devices`
+}
+
 async function rows(ctx: PluginContext): Promise<ReadingRow[]> {
   const r: ReadingRow[] = await ctx.get('/readings')
   if (!Array.isArray(r) || !r.length) throw new PluginNotConfigured('Not configured yet: add a router on the ASUS page.')
@@ -63,7 +69,7 @@ export const asusPlugin: Plugin = {
       const r = x.reading
       const why = r.health.reasons
       const wan = r.wan.up === false ? 'internet down' : r.wan.downBps !== null ? `↓ ${mbps(r.wan.downBps)} ↑ ${mbps(r.wan.upBps)}` : 'online'
-      return { label: x.name, value: why.length ? why.map(s => s.replace(/\.$/, '')).join(', ') : `${wan}, ${r.devices.length} devices`,
+      return { label: x.name, value: why.length ? why.map(s => s.replace(/\.$/, '')).join(', ') : `${wan}, ${deviceCount(r)}`,
         tone: (r.wan.up === false ? 'bad' : why.length ? 'warn' : 'good') as 'bad' | 'warn' | 'good' }
     })
     const bad = lines.filter(l => l.tone !== 'good').length
@@ -102,7 +108,10 @@ export const asusPlugin: Plugin = {
       for (const b of r.bands) lines.push(`${x.name} Wi-Fi ${b.label}${b.ssid ? ` ${quoted(b.ssid)}` : ''}: ${b.enabled ? `channel ${b.channel ?? '—'}, ${b.clients} client${b.clients === 1 ? '' : 's'}` : 'off'}.`)
       for (const m of r.mesh) lines.push(`${x.name} AiMesh ${m.main ? 'main unit' : 'node'} ${quoted(m.name)}: ${m.online ? 'online' : 'offline'}${m.main ? '' : `, ${m.backhaul === 'wired' ? 'wired backhaul' : m.backhaul ? `${m.backhaul} backhaul${m.rssi !== null ? ` at ${m.rssi} dBm` : ''}` : 'backhaul not reported'}`}, ${m.clients} client${m.clients === 1 ? '' : 's'}${m.update ? ', firmware update available' : ''}.`)
       const wired = r.devices.filter(d => d.connection === 'wired').length
-      lines.push(`${x.name} devices online: ${r.devices.length} (${wired} wired, ${r.devices.length - wired} on Wi-Fi).`)
+      const split = `(${wired} wired, ${r.devices.length - wired} on Wi-Fi)`
+      if (r.others) lines.push(`${x.name} lists only the ${r.devices.length} device${r.devices.length === 1 ? '' : 's'} on its own Wi-Fi: how the others in the home are connected is not known to it.`)
+      else if (r.devicesFrom) lines.push(`${x.name} devices on this unit: ${r.devices.length} ${split}, from ${quoted(r.devicesFrom)}, whose list counts them too.`)
+      else lines.push(`${x.name} devices online: ${r.devices.length} ${split}.`)
       const named = r.devices.slice(0, 25).map(d => `${quoted(d.name)} (${d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'connection not known' : d.band ?? 'Wi-Fi'})`)
       if (named.length) lines.push(`${x.name} online: ${named.join(', ')}${r.devices.length > 25 ? ', …' : ''}.`)
     }

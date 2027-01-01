@@ -836,7 +836,7 @@ test('mesh parsing: backhaul from re_path bits, wired, offline, and nothing for 
   const nodes = parseMesh([
     { alias: 'Hub', mac: '00:00:5E:00:53:01', level: '0', re_path: '0', online: '1', ui_model_name: 'XX-MESH9', fwver: '3.0.0.4.388_1-gabc', newfwver: '' },
     { alias: 'Den', mac: '00:00:5E:00:53:02', level: '1', re_path: '1', online: '1', fwver: '' },
-    { alias: 'Loft', mac: '00:00:5E:00:53:03', level: '1', re_path: '16', rssi6g: '-70', online: '0', newfwver: '3.0.0.4.388_2-gdef' },
+    { alias: 'Loft', mac: '00:00:5E:00:53:03', level: '1', re_path: '128', rssi6g: '-70', online: '0', newfwver: '3.0.0.4.388_2-gdef' },
     { alias: 'bad', mac: 'nope' },
   ], { '00:00:5E:00:53:01': { '2G': { x: {}, y: {} }, wired_mac: { z: {} } }, '00:00:5E:00:53:02': { '5G': ['p', 'q'] } }, 'a').nodes
   assert.deepEqual(nodes.map(n => [n.name, n.main, n.backhaul, n.rssi, n.online, n.clients, n.update]), [

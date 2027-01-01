@@ -1,0 +1,240 @@
+{
+ "note": "Invented. The shape of a tri-band mesh in access point mode with its 6 GHz radio on.",
+ "system": {
+  "productid": "XX-MESH9",
+  "sw_mode": "3",
+  "re_mode": "0",
+  "cfg_master": "1",
+  "wl_ifnames": "eth4 eth5 eth6",
+  "wl0_ssid": "ExampleNet",
+  "wl0_nband": "2",
+  "wl0_radio": "1",
+  "wl0_chanspec": "0",
+  "wl1_ssid": "ExampleNet",
+  "wl1_nband": "1",
+  "wl1_radio": "1",
+  "wl1_chanspec": "149/80",
+  "wl2_ssid": "ExampleNet_6G",
+  "wl2_nband": "4",
+  "wl2_radio": "1",
+  "wl2_chanspec": "0",
+  "wl3_ssid": "",
+  "wl3_nband": ""
+ },
+ "wl_control_channel": {
+  "wl_control_channel": [
+   "6",
+   "149",
+   "149"
+  ]
+ },
+ "get_clientlist": {
+  "get_clientlist": {
+   "00:00:5E:00:53:01": {
+    "mac": "00:00:5E:00:53:01",
+    "name": "six-a",
+    "nickName": "",
+    "ip": "192.0.2.1",
+    "vendor": "Example Corp",
+    "isWL": "4",
+    "isOnline": "1",
+    "rssi": "-55",
+    "wlConnectTime": "00:10:00",
+    "amesh_papMac": "00:00:5E:00:53:30"
+   },
+   "00:00:5E:00:53:02": {
+    "mac": "00:00:5E:00:53:02",
+    "name": "six-b",
+    "nickName": "",
+    "ip": "192.0.2.2",
+    "vendor": "Example Corp",
+    "isWL": "4",
+    "isOnline": "1",
+    "rssi": "-55",
+    "wlConnectTime": "00:10:00",
+    "amesh_papMac": "00:00:5E:00:53:30"
+   },
+   "00:00:5E:00:53:03": {
+    "mac": "00:00:5E:00:53:03",
+    "name": "six-c",
+    "nickName": "",
+    "ip": "192.0.2.3",
+    "vendor": "Example Corp",
+    "isWL": "4",
+    "isOnline": "1",
+    "rssi": "-55",
+    "wlConnectTime": "00:10:00",
+    "amesh_papMac": "00:00:5E:00:53:30"
+   },
+   "00:00:5E:00:53:04": {
+    "mac": "00:00:5E:00:53:04",
+    "name": "six-unlisted",
+    "nickName": "",
+    "ip": "192.0.2.4",
+    "vendor": "Example Corp",
+    "isWL": "4",
+    "isOnline": "1",
+    "rssi": "-55",
+    "wlConnectTime": "00:10:00",
+    "amesh_papMac": "00:00:5E:00:53:20"
+   },
+   "00:00:5E:00:53:05": {
+    "mac": "00:00:5E:00:53:05",
+    "name": "two-a",
+    "nickName": "",
+    "ip": "192.0.2.5",
+    "vendor": "Example Corp",
+    "isWL": "1",
+    "isOnline": "1",
+    "rssi": "-55",
+    "wlConnectTime": "00:10:00"
+   },
+   "00:00:5E:00:53:06": {
+    "mac": "00:00:5E:00:53:06",
+    "name": "five-a",
+    "nickName": "",
+    "ip": "192.0.2.6",
+    "vendor": "Example Corp",
+    "isWL": "2",
+    "isOnline": "1",
+    "rssi": "-55",
+    "wlConnectTime": "00:10:00"
+   },
+   "00:00:5E:00:53:07": {
+    "mac": "00:00:5E:00:53:07",
+    "name": "node-six",
+    "nickName": "",
+    "ip": "192.0.2.7",
+    "vendor": "Example Corp",
+    "isWL": "0",
+    "isOnline": "1",
+    "rssi": "0",
+    "wlConnectTime": "",
+    "amesh_papMac": "00:00:5E:00:53:20"
+   },
+   "00:00:5E:00:53:08": {
+    "mac": "00:00:5E:00:53:08",
+    "name": "wired-a",
+    "nickName": "",
+    "ip": "192.0.2.8",
+    "vendor": "Example Corp",
+    "isWL": "0",
+    "isOnline": "1",
+    "rssi": "0",
+    "wlConnectTime": ""
+   },
+   "00:00:5E:00:53:09": {
+    "mac": "00:00:5E:00:53:09",
+    "name": "moved",
+    "nickName": "",
+    "ip": "192.0.2.9",
+    "vendor": "Example Corp",
+    "isWL": "0",
+    "isOnline": "1",
+    "rssi": "0",
+    "wlConnectTime": "",
+    "amesh_papMac": "00:00:5E:00:53:20"
+   },
+   "maclist": [
+    "00:00:5E:00:53:01",
+    "00:00:5E:00:53:02",
+    "00:00:5E:00:53:03",
+    "00:00:5E:00:53:04",
+    "00:00:5E:00:53:05",
+    "00:00:5E:00:53:06",
+    "00:00:5E:00:53:07",
+    "00:00:5E:00:53:08",
+    "00:00:5E:00:53:09"
+   ],
+   "ClientAPILevel": "2"
+  }
+ },
+ "get_cfg_clientlist": {
+  "get_cfg_clientlist": [
+   {
+    "mac": "00:00:5E:00:53:10",
+    "alias": "Hub",
+    "level": "0",
+    "re_path": "0",
+    "rssi2g": "",
+    "rssi5g": "",
+    "rssi6g": "",
+    "online": "1",
+    "ui_model_name": "XX-MESH9",
+    "ip": "192.0.2.116"
+   },
+   {
+    "mac": "00:00:5E:00:53:20",
+    "alias": "Attic",
+    "level": "1",
+    "re_path": "128",
+    "rssi2g": "-48",
+    "rssi5g": "-55",
+    "rssi6g": "-61",
+    "online": "1",
+    "ui_model_name": "XX-MESH9",
+    "ip": "192.0.2.132"
+   },
+   {
+    "mac": "00:00:5E:00:53:30",
+    "alias": "Barn",
+    "level": "1",
+    "re_path": "128",
+    "rssi2g": "-60",
+    "rssi5g": "-70",
+    "rssi6g": "-77",
+    "online": "1",
+    "ui_model_name": "XX-MESH9",
+    "ip": "192.0.2.148"
+   },
+   {
+    "mac": "00:00:5E:00:53:40",
+    "alias": "Cellar",
+    "level": "1",
+    "re_path": "4",
+    "rssi2g": "",
+    "rssi5g": "-52",
+    "rssi6g": "",
+    "online": "1",
+    "ui_model_name": "XX-MESH9",
+    "ip": "192.0.2.164"
+   }
+  ]
+ },
+ "get_allclientlist": {
+  "get_allclientlist": {
+   "00:00:5E:00:53:10": {
+    "2G": [
+     "00:00:5E:00:53:05"
+    ],
+    "5G": [
+     "00:00:5E:00:53:06"
+    ],
+    "wired_mac": [
+     "00:00:5E:00:53:08"
+    ]
+   },
+   "00:00:5E:00:53:20": {
+    "6G": [
+     "00:00:5E:00:53:07"
+    ],
+    "2G": [
+     "00:00:5E:00:53:09"
+    ]
+   },
+   "00:00:5E:00:53:30": {
+    "6G_4": [],
+    "6G_5": [
+     "00:00:5E:00:53:01",
+     "00:00:5E:00:53:02",
+     "00:00:5E:00:53:03"
+    ]
+   },
+   "00:00:5E:00:53:40": {
+    "5G": [
+     "00:00:5E:00:53:09"
+    ]
+   }
+  }
+ }
+}

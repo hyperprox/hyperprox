@@ -100,6 +100,12 @@ know or do before they install. Newest entry at the top.
   - Technical: GitLab answers 422 `{"error":"Invalid url given"}` without saying why, so HyperProx judges its own address.
 - **New containers always get a DNS server they can reach.** On a node that runs Tailscale they were given one only the node can use, so nothing inside could look up a name, and WordPress admin pages hung. HyperProx now sets the one you chose, else the one in Naming & addresses, else the node's when it is usable, else 1.1.1.1.
   - Technical: every create and "restore as new" sets `nameserver` (`lib/guest-dns.ts`); loopback and 100.64.0.0/10 are refused.
+- **ASUS routers: devices on 6 GHz are counted on 6 GHz.** They showed as "Radio 4", the 6 GHz tile said 0 and its filter left them out. When the router does not say which band a device is on, it now shows "Wi-Fi" and no made-up band.
+  - Technical: `isWL` is read as ASUS's web code numbers it (1 2.4 GHz, 2 5 GHz, 3 second 5 GHz, 4 6 GHz), not as the radio's unit plus one; the AiMesh per-unit lists win over it.
+- **ASUS AiMesh: a node's page no longer calls devices wired that are not.** A node only knows which devices are on its own 2.4 and 5 GHz, and HyperProx showed every other one as wired. With the main unit added, the node's page now shows the devices that are on it, the same way the main unit's page does. Without it, the page lists what the node knows and says the rest are not listed.
+  - Technical: on a node (`re_mode` 1) `isWL` 0 no longer means wired; the devices come from the main unit's reading, matched by the node's MAC.
+- **ASUS AiMesh: a node linked over 6 GHz shows that link and its signal.** It showed "unknown". A node on a second, third or fourth network port shows as wired, not as 6 GHz, and one that is also linked over 2.4 GHz shows as 5 GHz, as the router's own page does.
+  - Technical: `re_path` is read as a whole value, not bit by bit: 1, 16, 32, 64 wired; 128 6 GHz; 512 MLO.
 ### New
 - **HyperProx can be removed cleanly.** `hyperprox uninstall` shows the command to run on your Proxmox server; with `--dry-run` that command only lists what would go. It removes what HyperProx noted as its own, and names what it leaves. If it cannot read something it needs, it stops before deleting anything.
   - Technical: `uninstall.sh`. If you made the container or virtual machine for HyperProx yourself, `hyperprox uninstall` removes it from there, after asking.

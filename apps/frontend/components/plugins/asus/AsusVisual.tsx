@@ -46,6 +46,9 @@ export interface Reading {
   mem: { totalKiB: number; usedKiB: number; pct: number } | null
   wan: { up: boolean | null; status: string | null; type: string | null; ip: string | null; gateway: string | null; unit: number | null; downBps: number | null; upBps: number | null }
   bands: Band[]
+  /** An AiMesh node: the main unit its devices were taken from, or why only its own are listed. */
+  devicesFrom?: string
+  others?: 'add-main' | 'main-unreadable'
   /** Absent from an API older than the mesh view. */
   mesh?: MeshNode[]
   devices: Device[]
@@ -185,7 +188,7 @@ function Signal({ d }: { d: { bars: number | null; rssi: number | null } }) {
   )
 }
 
-export function DeviceList({ devices, bands, offline, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
+export function DeviceList({ devices, bands, offline, others, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; others?: Reading['others']; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
   const [filter, setFilter] = useState<string>('all')
   const [naming, setNaming] = useState<Device | null>(null)
   const [open, setOpen] = useState<string | null>(null)
@@ -259,6 +262,9 @@ export function DeviceList({ devices, bands, offline, info, routerId, operator, 
           })}
         </ul>
       )}
+      {others && <p className="mt-3 text-sm" style={{ color: 'var(--text-soft)' }}>
+        Other devices in the home are not listed here: this unit does not know how they are connected. {others === 'add-main' ? 'Add the main unit to see them.' : 'The main unit could not be read just now.'}
+      </p>}
       {offline > 0 && <p className="mt-3 text-sm" style={{ color: 'var(--text-dimmer)' }}>The router also remembers {offline} device{offline === 1 ? '' : 's'} that {offline === 1 ? 'is' : 'are'} not online now.</p>}
       {info && routerId && <SourcesPanel info={info} routerId={routerId} admin={!!admin} onChanged={() => onChanged?.()} />}
       {naming && routerId && <NameForm routerId={routerId} deviceKey={naming.key} current={{ name: naming.name, identity: naming.identity }} onClose={() => setNaming(null)} onSaved={() => onChanged?.()} />}
