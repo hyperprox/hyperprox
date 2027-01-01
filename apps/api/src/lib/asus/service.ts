@@ -25,11 +25,12 @@
 // =============================================================================
 
 import crypto from 'node:crypto'
+import net from 'node:net'
 import { hasRole, type Role } from '../roles'
 import { probeCertificate } from '../clusters/tls-pin'
 import { AsusClient, AsusLoginError } from './client'
-import { endpointOf, type AsusInstanceStore, type AsusInput, type AsusMeta, type Prepared } from './instances'
-import { FIRMWARE_KEYS, NAME_KEYS, unitNameOf, modelIdsOf, ownMacsOf, parseMesh, HOOKS, buildReading, fromMainReading, dynamicHooks, firmwareOf, hookKey, looseJson, loosePairs, modeOf, nv, radioCount, sampleOf, staticHooks, type AsusReading, type CounterSample } from './parse'
+import { type AsusView, endpointOf, type AsusInstanceStore, type AsusInput, type AsusMeta, type Prepared } from './instances'
+import { FIRMWARE_KEYS, NAME_KEYS, unitNameOf, modelIdsOf, ownMacsOf, parseMesh, HOOKS, buildReading, fromMainReading, withMainList, dynamicHooks, firmwareOf, hookKey, looseJson, loosePairs, modeOf, nv, radioCount, sampleOf, staticHooks, type AsusDevice, type AsusReading, type CounterSample } from './parse'
 import { DIAGNOSTIC_HOOKS, MAX_TOTAL_CHARS, MacMasker, redactAnswer } from './diagnostics'
 import { DirectTransport, AsusUnreachableError, type AsusTransport } from './transport'
 import { portOf, resolveAsusTarget } from './target'
@@ -159,6 +160,21 @@ export async function readHooks(client: AsusClient, hooks: string[], multi: bool
 const NOT_ASUS_FIRST_MS = 15 * 60_000
 const NOT_ASUS_MAX_MS = 4 * 3_600_000
 
+/** Empty mesh lists in a row before a mesh main is believed to have no units. */
+const EMPTY_MESH_LIMIT = 2
+/** How long a router that did not answer is left alone while looking for a node's main. */
+const FAILED_MAIN_MS = 30_000
+
+/** The first answer that is not null, without waiting for the rest; null when all are. */
+function firstFound<T>(all: Array<Promise<T | null>>): Promise<T | null> {
+  return new Promise(resolve => {
+    let left = all.length
+    const none = () => { if (--left <= 0) resolve(null) }
+    if (!left) resolve(null)
+    for (const p of all) p.then(v => { if (v) resolve(v); else none() }, none)
+  })
+}
+
 async function liveProbe(url: string): Promise<PresentedCert> {
   const u = new URL(url)
   const address = await resolveAsusTarget(u)
@@ -169,8 +185,14 @@ async function liveProbe(url: string): Promise<PresentedCert> {
 export class AsusService {
   private cache = new Map<string, { at: number; reading: AsusReading }>()
   private inflight = new Map<string, Promise<AsusReading>>()
-  /** Nodes whose main unit has been found since the start. */
-  private mainOf = new Set<string>()
+  // AiMesh, all in memory. A unit's own MACs, from its own answers; which router leads the node with a MAC; each
+  // node's last good list from it; and per router: mesh units seen, empty mesh lists in a row, the last failure.
+  private ownMacs = new Map<string, string[]>()
+  private mainFor = new Map<string, string>()
+  private lastList = new Map<string, { devices: AsusDevice[]; from: string; name: string; at: string }>()
+  private meshSeen = new Set<string>()
+  private meshEmpty = new Map<string, number>()
+  private failedAt = new Map<string, number>()
   private blocked = new Map<string, { until: number | null; message: string }>()
   /** Consecutive "not an ASUS router" answers, for the back-off. Cleared by a good reading or a save. */
   private notAsus = new Map<string, number>()
@@ -200,6 +222,8 @@ export class AsusService {
   /** Forget a router's held login, session, counters and cached reading: called when its login is saved again. */
   forget(id: string): void {
     this.blocked.delete(id); this.notAsus.delete(id); this.cache.delete(id); this.samples.delete(id); this.multi.delete(id); this.statics.delete(id)
+    this.ownMacs.delete(id); this.lastList.delete(id); this.meshSeen.delete(id); this.meshEmpty.delete(id); this.failedAt.delete(id)
+    for (const [mac, main] of this.mainFor) if (main === id) this.mainFor.delete(mac)
     const c = this.clients.get(id)
     this.clients.delete(id)
     void c?.client.logout()
@@ -284,29 +308,104 @@ export class AsusService {
   }
 
   /**
-   * The devices of a node, taken from the reading of the router whose mesh list holds it (the same link as the
-   * "managed" marks). Without one, the node's own short list, saying whether a main unit was there and not read.
+   * The devices of a node, taken from its own main unit: the router whose mesh list holds the node's own MAC, never
+   * one that only lists its address (another home can use the same addresses). Only that router is read. Until it
+   * is known: the readings already kept, then the routers that could be it, and the first that lists the MAC.
    */
   private async fromMain(id: string, own: AsusReading): Promise<AsusReading> {
-    let failed = false
-    const look = async () => {
-      const others = (await this.d.store.views()).filter(v => v.id !== id)
-      // unitReading, not reading: a node is never asked to fill in another node.
-      const read = await Promise.all(others.map(v => this.unitReading(v.id).catch(() => { failed = true; return null })))
-      for (const [i, main] of read.entries()) {
-        if (!main?.mesh.length) continue
-        const managed = await this.meshManaged(main)
-        const key = Object.keys(managed).find(k => managed[k] === id)
-        if (!key) continue
-        this.mainOf.add(id)
-        return fromMainReading(own, main, key, others[i].name)
-      }
+    const views = await this.d.store.views()
+    const me = views.find(v => v.id === id)
+    if (!me) return own
+    // Its own answer's MACs. The saved ones only stand in before it has answered, and for a router added from a main
+    // unit's list, whose saved MAC is the one that list gave.
+    const said = this.ownMacs.get(id)
+    const macs = [...(said ?? []), ...(me.meshNode || !said ? me.macs : [])]
+    // A router added from a main unit's list is a node, never a main.
+    const others = views.filter(v => v.id !== id && !v.meshNode)
+    const nodeIn = (r: AsusReading | undefined) => r?.mesh.find(n => !n.main && macs.includes(n.mac))
+    let waiting = false
+    const ask = async (v: AsusView) => {
+      let main: AsusReading
+      try { main = await this.unitReading(v.id) }
+      catch { waiting = true; this.failedAt.set(v.id, this.d.now()); return null }
+      const node = nodeIn(main)
+      if (node) return { v, main, key: node.key }
+      if (this.mayStillLead(v.id, main)) waiting = true
       return null
     }
-    const found = await withDeadline(look(), this.d.readDeadlineMs ?? READ_DEADLINE_MS, () => { failed = true; return null }).catch(() => null)
-    if (found) return found
-    const known = this.mainOf.has(id) || !!(await this.d.store.get(id))?.meshNode
-    return failed && known ? { ...own, others: 'main-unreadable' } : own
+    const search = async () => {
+      const remembered = macs.map(m => this.mainFor.get(m)).find(Boolean)
+      const known = others.find(v => v.id === remembered) ?? others.find(v => nodeIn(this.cache.get(v.id)?.reading))
+      if (known) {
+        const hit = await ask(known)
+        // Not answering: wait for it. Answering without this node: it has moved, so look again.
+        if (hit || waiting) return hit
+        for (const m of macs) this.mainFor.delete(m)
+        this.lastList.delete(id)
+      }
+      const likely: AsusView[] = []
+      for (const v of others) {
+        const kept = this.cache.get(v.id)?.reading
+        if (kept ? !this.mayStillLead(v.id, kept) : !await this.sameNetwork(me.url, v.url)) continue
+        if (this.d.now() - (this.failedAt.get(v.id) ?? -Infinity) < FAILED_MAIN_MS) waiting = true
+        else likely.push(v)
+      }
+      return firstFound(likely.map(ask))
+    }
+    const hit = await withDeadline(search(), this.d.readDeadlineMs ?? READ_DEADLINE_MS, () => { waiting = true; return null }).catch(() => null)
+    if (hit) {
+      for (const m of macs) this.mainFor.set(m, hit.v.id)
+      const filled = fromMainReading(own, hit.main, hit.key, hit.v.name)
+      this.lastList.set(id, { devices: filled.devices, from: hit.v.id, name: hit.v.name, at: hit.main.fetchedAt })
+      return filled
+    }
+    // Added from a main unit's list, and some router has not been read yet: that main is there.
+    if (me.meshNode && others.some(v => !this.cache.has(v.id))) waiting = true
+    if (!waiting) return own
+    const last = this.lastList.get(id)
+    if (!last || !others.some(v => v.id === last.from)) return { ...own, others: 'main-waiting' }
+    return { ...withMainList(own, last.devices, last.name), others: 'main-waiting', devicesAt: last.at }
+  }
+
+  /** Whether a router whose reading does not list a node could still be its main: a mesh main with no list just now. */
+  private mayStillLead(id: string, r: AsusReading): boolean {
+    if (r.mode.kind === 'node' || r.mesh.length) return false
+    return this.meshSeen.has(id) || (r.mode.aimesh === 'main' && (this.meshEmpty.get(id) ?? 0) < EMPTY_MESH_LIMIT)
+  }
+
+  /** Whether two saved addresses are on one /24 (a host name is looked up; no router is contacted). */
+  private async sameNetwork(a: string, b: string): Promise<boolean> {
+    const net24 = async (url: string) => {
+      const u = new URL(url)
+      const ip = net.isIPv4(u.hostname) ? u.hostname : await withDeadline(resolveAsusTarget(u), 1_000, () => '').catch(() => '')
+      return net.isIPv4(ip) ? ip.slice(0, ip.lastIndexOf('.')) : null
+    }
+    const [x, y] = await Promise.all([net24(a), net24(b)])
+    return x !== null && x === y
+  }
+
+  /**
+   * One router's mesh lists. A list with units is asked for every time. "None" is believed for the slow cycle: at
+   * once from a router that leads no mesh, only the second time in a row from a mesh main. A failed call is not kept.
+   */
+  private async meshLists(id: string, st: { values: Record<string, unknown>; mesh: boolean | null }, part: (h: string) => Promise<string | null>) {
+    let meshNodes: string | null = null, meshClients: string | null = null
+    if (st.mesh !== false) {
+      meshNodes = await part(HOOKS.meshNodes)
+      const list = looseJson(meshNodes)?.get_cfg_clientlist
+      const leads = String(st.values.cfg_master ?? '') === '1' || this.meshSeen.has(id)
+      if (Array.isArray(list) && list.length) {
+        st.mesh = true; this.meshSeen.add(id); this.meshEmpty.delete(id)
+        meshClients = await part(HOOKS.meshClients)
+      } else if (!leads) st.mesh = false
+      else if (Array.isArray(list)) {
+        const n = (this.meshEmpty.get(id) ?? 0) + 1
+        this.meshEmpty.set(id, n)
+        if (n >= EMPTY_MESH_LIMIT) { st.mesh = false; this.meshSeen.delete(id) } else st.mesh = null
+      } else st.mesh = null
+    }
+    // A mesh seen before and no list now: the units are still there, so isWL 0 still does not mean wired.
+    return { meshNodes, meshClients, meshKnown: this.meshSeen.has(id) }
   }
 
   /** What the unit itself answers, cached for a few seconds. */
@@ -364,14 +463,7 @@ export class AsusService {
       const wan = routes ? await part(HOOKS.wan) : null
       const clients = await part(HOOKS.clients)
       const channels = await part(HOOKS.channels)
-      // A mesh list is asked for until it comes back empty, then again at the next slow refresh.
-      let meshNodes: string | null = null, meshClients: string | null = null
-      if (st.mesh !== false) {
-        meshNodes = await part(HOOKS.meshNodes)
-        const list = looseJson(meshNodes)?.get_cfg_clientlist
-        st.mesh = Array.isArray(list) && list.length > 0
-        if (st.mesh) meshClients = await part(HOOKS.meshClients)
-      }
+      const { meshNodes, meshClients, meshKnown } = await this.meshLists(id, st, part)
       let cur = sampleOf(sys, this.d.now())
       let prev = this.samples.get(id) ?? null
       if (!prev || cur.at - prev.at > SAMPLE_FRESH_MS) {
@@ -380,9 +472,11 @@ export class AsusService {
         if (again) { prev = cur; cur = sampleOf(again, this.d.now()) }
       }
       this.samples.set(id, cur)
-      const reading = buildReading({ system, wan, clients, channels, mode: null, meshNodes, meshClients }, { instanceId: id, prev, cur, now: new Date(this.d.now()) })
+      const reading = buildReading({ system, wan, clients, channels, mode: null, meshNodes, meshClients }, { instanceId: id, prev, cur, now: new Date(this.d.now()), meshKnown })
       this.cache.set(id, { at: this.d.now(), reading })
       this.notAsus.delete(id)
+      this.failedAt.delete(id)
+      if (ownMacsOf(sys).length) this.ownMacs.set(id, ownMacsOf(sys))
       // The unit's own MACs are what finds it again if DHCP moves it.
       const own = ownMacsOf(sys).filter(m => !meta.macs.includes(m))
       if (own.length && !meta.meshNode) await this.d.store.noteMacs(id, own).catch(() => {})
@@ -485,13 +579,13 @@ export class AsusService {
     for (const n of reading.mesh) {
       if (n.main) continue
       // By MAC first. An instance from before MACs were kept is matched by its saved address (or, when DHCP has
-      // moved it since, by its own name and model) and takes the MAC from then on.
+      // moved it since, by its own name and model). Neither match saves the MAC: it could be another unit's. The
+      // instance takes its own from its own next reading.
       let v = views.find(x => x.macs.includes(n.mac))
-      if (!v && n.ip) v = views.find(x => hostOf(x.url) === n.ip)
+      if (!v && n.ip) v = views.find(x => x.macs.length === 0 && hostOf(x.url) === n.ip)
       if (!v) v = views.find(x => x.macs.length === 0 && x.nameSource !== 'user' && !!x.deviceName && x.deviceName.toLowerCase() === n.name.toLowerCase() && !!n.model && x.model === n.model)
       if (!v) continue
       out[n.key] = v.id
-      if (!v.macs.includes(n.mac)) await this.d.store.noteMacs(v.id, [n.mac]).catch(() => {})
       // The main unit's list says where the unit is now: the saved address is only a hint, and is overwritten.
       if (n.ip && hostOf(v.url) !== n.ip) await this.followAddress(v.id, v.name, n.ip)
     }

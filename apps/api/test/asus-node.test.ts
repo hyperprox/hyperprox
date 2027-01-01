@@ -19,8 +19,16 @@ const s = (v: unknown) => JSON.stringify(v)
 /** Answers each hook from a fixture; `down` makes it unreachable. */
 class Router implements AsusTransport {
   down = false
-  constructor(private fx: any) {}
+  /** Never answers. */
+  hang = false
+  /** Hooks that fail. */
+  fail = new Set<string>()
+  logins = 0
+  sent: string[] = []
+  constructor(public fx: any) {}
   async send(r: AsusRequest): Promise<AsusResponse> {
+    if (r.path === '/login.cgi') this.logins++
+    if (this.hang) await new Promise((_, no) => setTimeout(() => no(new AsusUnreachableError('far too late')), 5_000))
     if (this.down) throw new AsusUnreachableError('no answer')
     const ok = (v: unknown) => ({ status: 200, text: s(v) })
     if (r.path === '/login.cgi') return ok({ asus_token: 'tok1' })
@@ -28,28 +36,33 @@ class Router implements AsusTransport {
     const out: Record<string, unknown> = {}
     for (const h of decodeURIComponent((r.body ?? '').replace(/^hook=/, '')).split(';')) {
       const k = hookKey(h)!
+      this.sent.push(h)
+      if (this.fail.has(h)) throw new AsusUnreachableError('that call failed')
       out[k] = h.startsWith('nvram_get(') ? this.fx.system[k] ?? '' : this.fx[k]?.[k] ?? {}
     }
     return ok(out)
   }
 }
 
-async function home(o: { withMain: boolean }) {
+interface Home { withMain: boolean; main?: any; node?: any; others?: Record<string, Router> }
+
+async function home(o: Home) {
   const data = new Map<string, string>()
   const io: CredentialIO = {
     get: async (c, p, k) => data.get(`${c}/${p}/${k}`) ?? null,
     set: async (c, p, k, v) => { data.set(`${c}/${p}/${k}`, v) },
     remove: async (c, p) => { for (const k of [...data.keys()]) if (k.startsWith(`${c}/${p}/`)) data.delete(k) },
   }
-  const routers = { '192.0.2.116': new Router(MAIN), '192.0.2.132': new Router(NODE) }
+  const routers: Record<string, Router> = { '192.0.2.116': new Router(structuredClone(o.main ?? MAIN)), '192.0.2.132': new Router(structuredClone(o.node ?? NODE)), ...o.others }
   let clock = 1_700_000_000_000
   const store = new AsusInstanceStore(io, async host => host)
   const svc = new AsusService({ store, audit: async () => {}, now: () => clock, sleep: async ms => { clock += ms },
-    transportFor: ({ url }) => routers[new URL(url).hostname as keyof typeof routers] })
+    transportFor: ({ url }) => routers[new URL(url).hostname] })
   const add = async (host: string, name: string) => store.create(await store.prepare(null, { url: `http://${host}`, username: 'admin', password: 'x' }), name, { model: null, firmware: null })
   const main = o.withMain ? await add('192.0.2.116', 'Hub') : null
   const node = await add('192.0.2.132', 'Attic')
-  return { svc, main, node, routers, tick: (ms: number) => { clock += ms } }
+  for (const host of Object.keys(o.others ?? {})) await add(host, `Other ${host}`)
+  return { svc, store, main, node, routers, hub: routers['192.0.2.116'], tick: (ms: number) => { clock += ms } }
 }
 
 test('a node on its own lists only its own radios\' clients, never "wired" from isWL 0', () => {
@@ -84,8 +97,8 @@ test('the main unit not answering: the node shows its own clients and says why t
   h.routers['192.0.2.116'].down = true
   h.tick(60_000)
   const r = await h.svc.reading(h.node.id)
-  assert.deepEqual(r.devices.map(d => d.name), ['moved'])
-  assert.equal(r.others, 'main-unreadable')
+  assert.equal(r.others, 'main-waiting')
+  assert.deepEqual(r.devices.map(d => d.name), ['moved', 'node-six', 'six-unlisted'], 'the last good list is kept')
 })
 
 test('card, details and AI summary do not count a home\'s devices twice or call them wired', async () => {
@@ -118,4 +131,112 @@ test('an access point or router that leads no mesh still reads isWL 0 as wired',
     assert.equal(r.devices.filter(d => d.connection === 'wired').length, 8)
     assert.equal(r.others, undefined)
   }
+})
+
+// ── which router is this node's main ─────────────────────────────────────────
+
+test('an unrelated router adds no wait and gets no login', async () => {
+  const away = new Router(structuredClone(MAIN)), near = new Router(structuredClone(MAIN))
+  away.hang = near.hang = true
+  const h = await home({ withMain: true, others: { '198.51.100.1': away, '192.0.2.200': near } })
+  const t0 = Date.now()
+  assert.equal((await h.svc.reading(h.node.id)).devicesFrom, 'Hub')
+  assert.ok(Date.now() - t0 < 3_000, `waited ${Date.now() - t0} ms`)
+  assert.equal(away.logins, 0, 'a router on another network is not asked')
+  h.tick(60_000)
+  const asked = near.logins
+  await h.svc.reading(h.node.id)
+  assert.equal(near.logins, asked, 'once the main is known only it is read')
+})
+
+/** The mesh of another home with the same addresses: its node sits where ours does, under another MAC. */
+const otherHome = () => {
+  const fx = structuredClone(MAIN)
+  for (const n of fx.get_cfg_clientlist.get_cfg_clientlist) if (n.alias === 'Attic') Object.assign(n, { mac: '00:00:5E:00:53:99', ip: '192.0.2.132' })
+  return fx
+}
+
+test('a main is this node\'s main by MAC, never by address, and an address match saves no MAC', async () => {
+  const h = await home({ withMain: true, main: otherHome() })
+  const r = await h.svc.reading(h.node.id)
+  assert.equal(r.devicesFrom, undefined)
+  assert.deepEqual(r.devices.map(d => d.name), ['moved'])
+  const legacy = await home({ withMain: true, main: otherHome() })
+  await legacy.svc.meshManaged(await legacy.svc.reading(legacy.main!.id))
+  assert.deepEqual((await legacy.store.get(legacy.node.id))!.macs, [], 'nothing learned from an address')
+})
+
+// ── a main that is there and has not answered ────────────────────────────────
+
+test('a main that has not answered yet is not asked to be added', async () => {
+  const h = await home({ withMain: true })
+  h.hub.down = true
+  const r = await h.svc.reading(h.node.id)
+  assert.equal(r.others, 'main-waiting')
+  assert.deepEqual(r.devices.map(d => d.name), ['moved'])
+})
+
+test('an empty mesh list once keeps the last good list, with its time', async () => {
+  const h = await home({ withMain: true })
+  const good = await h.svc.reading(h.node.id)
+  const list = h.hub.fx.get_cfg_clientlist
+  h.hub.fx.get_cfg_clientlist = { get_cfg_clientlist: [] }
+  h.tick(60_000)
+  const r = await h.svc.reading(h.node.id)
+  assert.equal(r.others, 'main-waiting')
+  assert.deepEqual(r.devices.map(d => d.key), good.devices.map(d => d.key))
+  assert.ok(r.devicesAt && r.devicesAt < r.fetchedAt)
+  h.hub.fx.get_cfg_clientlist = list
+  h.tick(60_000)
+  const back = await h.svc.reading(h.node.id)
+  assert.equal(back.others, undefined, 'asked again at once, not after five minutes')
+  assert.equal(back.devicesFrom, 'Hub')
+})
+
+test('a main whose mesh list call fails calls nothing wired, and asks again at the next reading', async () => {
+  const h = await home({ withMain: true })
+  const wired = async () => (await h.svc.reading(h.main!.id)).devices.find(d => d.name === 'wired-a')!.connection
+  assert.equal(await wired(), 'wired')
+  h.hub.fail.add('get_cfg_clientlist()')
+  h.tick(6 * 60_000)
+  assert.equal(await wired(), 'unknown')
+  assert.equal((await h.svc.reading(h.main!.id)).devices.filter(d => d.connection === 'wired').length, 0)
+  h.hub.fail.clear()
+  h.tick(60_000)
+  assert.equal(await wired(), 'wired')
+})
+
+// ── counts ───────────────────────────────────────────────────────────────────
+
+test('without a readable main the node\'s 6 GHz count is not known, not 0', async () => {
+  const h = await home({ withMain: false })
+  const r = await h.svc.reading(h.node.id)
+  assert.deepEqual(r.bands.map(b => [b.label, b.clients]), [['2.4 GHz', 0], ['5 GHz', 1], ['6 GHz', null]])
+  setAsusService(h.svc)
+  try {
+    const text = (await asusPlugin.summary!({ get: async () => allReadings() } as unknown as PluginContext)).lines.join('\n')
+    assert.match(text, /Wi-Fi 6 GHz "ExampleNet_6G": channel 143, clients not known\./)
+    assert.equal(detailOf('Attic', r).tables!.find(t => t.title === 'Wi-Fi')!.rows[2].clients, 'not known')
+  } finally { setAsusService(null) }
+})
+
+test('two 5 GHz radios: when the main only says 5G, the node\'s own word is used', async () => {
+  const main = structuredClone(MAIN), node = structuredClone(NODE)
+  for (const fx of [main, node]) Object.assign(fx.system, { wl2_nband: '1', wl2_ssid: 'ExampleNet_5G2' })
+  main.get_allclientlist.get_allclientlist['00:00:5E:00:53:20'] = { '5G': ['00:00:5E:00:53:09'] }
+  delete main.get_allclientlist.get_allclientlist['00:00:5E:00:53:40']
+  node.get_clientlist.get_clientlist['00:00:5E:00:53:09'].isWL = '3'
+  const h = await home({ withMain: true, main, node })
+  const r = await h.svc.reading(h.node.id)
+  assert.equal(r.devices.find(d => d.name === 'moved')!.band, '5 GHz-2')
+  assert.deepEqual(r.bands.map(b => [b.label, b.clients]), [['2.4 GHz', 0], ['5 GHz-1', 0], ['5 GHz-2', 1]])
+})
+
+test('the mesh tile\'s count and the node page\'s count come from the same list', async () => {
+  const h = await home({ withMain: true })
+  const main = await h.svc.reading(h.main!.id)
+  const attic = main.mesh.find(n => n.name === 'Attic')!
+  assert.equal(attic.clients, (await h.svc.reading(h.node.id)).devices.length)
+  assert.equal(attic.clients, main.devices.filter(d => d.node === 'Attic').length)
+  assert.equal(main.mesh.reduce((t, n) => t + n.clients, 0), main.devices.length)
 })

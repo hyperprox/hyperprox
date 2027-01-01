@@ -44,7 +44,8 @@ firmware (stock or Merlin), uptime, CPU and RAM. Under it:
   MACs or addresses. See **Who is each device** below.
 - **On an AiMesh node's page** the devices are the ones the main unit places on that node, when the main unit is
   added too. Without it only the node's own Wi-Fi clients are listed, because a node cannot tell how the rest of
-  the home is connected.
+  the home is connected, and a node's 6 GHz tile says **not known** (it does not report those clients). While the
+  main unit does not answer, the page says so and shows the last list it gave, with its time.
 - **Reboot** (admins): needs a confirmation and the router's name typed. API tokens can
   never use it, and each router (and each person) gets at most three reboots an hour. Every attempt is in the audit log, and a
   notification goes to your channels. Afterwards HyperProx reads the router again and records whether it

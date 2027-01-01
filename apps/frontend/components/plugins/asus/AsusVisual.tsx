@@ -19,7 +19,7 @@ import { IN_PAGE } from '@/lib/confirm-bus'
 import { apiJson } from '@/lib/api'
 import { GhostButton, Notice } from '@/components/vault/ui'
 
-export interface Band { unit: number; label: string; ssid: string | null; channel: string | null; widthMhz: number | null; enabled: boolean; clients: number }
+export interface Band { unit: number; label: string; ssid: string | null; channel: string | null; widthMhz: number | null; enabled: boolean; clients: number | null }
 export interface Device {
   key: string; name: string; ip: string | null; mac: string | null; vendor: string | null
   connection: 'wired' | 'wifi' | 'unknown'; band: string | null; rssi: number | null; bars: number | null; onlineSec: number | null
@@ -48,7 +48,8 @@ export interface Reading {
   bands: Band[]
   /** An AiMesh node: the main unit its devices were taken from, or why only its own are listed. */
   devicesFrom?: string
-  others?: 'add-main' | 'main-unreadable'
+  devicesAt?: string
+  others?: 'add-main' | 'main-waiting'
   /** Absent from an API older than the mesh view. */
   mesh?: MeshNode[]
   devices: Device[]
@@ -149,12 +150,12 @@ export function BandTiles({ bands }: { bands: Band[] }) {
     <ul className={a.bands} aria-label="Wi-Fi bands" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
       {bands.map(b => (
         <li key={b.unit} className={a.band} data-on={String(b.enabled)}
-          aria-label={`${b.label}: ${b.enabled ? `${b.ssid ?? 'no name'}, channel ${b.channel ?? 'not reported'}, ${b.clients} client${b.clients === 1 ? '' : 's'}` : 'radio off'}`}>
+          aria-label={`${b.label}: ${b.enabled ? `${b.ssid ?? 'no name'}, channel ${b.channel ?? 'not reported'}, ${b.clients === null ? 'clients not known' : `${b.clients} client${b.clients === 1 ? '' : 's'}`}` : 'radio off'}`}>
           <span className={a.bandTop}><span className={a.bandName}>{b.label}</span><Waves /></span>
           <span className={a.ssid}>{b.ssid ?? 'No network name'}</span>
           <span className={a.bandRow}><span>channel</span><b>{b.enabled ? (b.channel ?? '—') : 'off'}</b></span>
           <span className={a.bandRow}><span>width</span><b>{b.widthMhz ? `${b.widthMhz} MHz` : '—'}</b></span>
-          <span className={a.clients}><b>{b.enabled ? b.clients : '—'}</b><span>{b.enabled ? `client${b.clients === 1 ? '' : 's'}` : 'radio off'}</span></span>
+          <span className={a.clients}><b>{b.enabled ? b.clients ?? '?' : '—'}</b><span>{!b.enabled ? 'radio off' : b.clients === null ? 'clients not known' : `client${b.clients === 1 ? '' : 's'}`}</span></span>
         </li>
       ))}
     </ul>
@@ -188,7 +189,7 @@ function Signal({ d }: { d: { bars: number | null; rssi: number | null } }) {
   )
 }
 
-export function DeviceList({ devices, bands, offline, others, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; others?: Reading['others']; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
+export function DeviceList({ devices, bands, offline, others, devicesAt, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; others?: Reading['others']; devicesAt?: string; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
   const [filter, setFilter] = useState<string>('all')
   const [naming, setNaming] = useState<Device | null>(null)
   const [open, setOpen] = useState<string | null>(null)
@@ -263,7 +264,8 @@ export function DeviceList({ devices, bands, offline, others, info, routerId, op
         </ul>
       )}
       {others && <p className="mt-3 text-sm" style={{ color: 'var(--text-soft)' }}>
-        Other devices in the home are not listed here: this unit does not know how they are connected. {others === 'add-main' ? 'Add the main unit to see them.' : 'The main unit could not be read just now.'}
+        {devicesAt ? `The main unit has not answered yet. These are the devices it listed at ${new Date(devicesAt).toLocaleTimeString()}.`
+          : `Other devices in the home are not listed here: this unit does not know how they are connected. ${others === 'add-main' ? 'Add the main unit to see them.' : 'The main unit has not answered yet.'}`}
       </p>}
       {offline > 0 && <p className="mt-3 text-sm" style={{ color: 'var(--text-dimmer)' }}>The router also remembers {offline} device{offline === 1 ? '' : 's'} that {offline === 1 ? 'is' : 'are'} not online now.</p>}
       {info && routerId && <SourcesPanel info={info} routerId={routerId} admin={!!admin} onChanged={() => onChanged?.()} />}

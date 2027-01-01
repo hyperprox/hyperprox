@@ -28,7 +28,8 @@ export interface AsusBand {
   channel:  string | null
   widthMhz: number | null
   enabled:  boolean
-  clients:  number
+  /** Null when it cannot be known: 6 GHz on an AiMesh node whose main unit was not read. */
+  clients:  number | null
 }
 
 /** The ASUS client list's own words about one device, kept for the identity step (never sent to a page). */
@@ -127,8 +128,10 @@ export interface AsusReading {
   devices:      AsusDevice[]
   /** An AiMesh node filled in from its main unit: that unit's name. Its list has these devices too. */
   devicesFrom?: string
-  /** An AiMesh node listing only its own radios' clients, and why. */
-  others?:      'add-main' | 'main-unreadable'
+  /** When `devices` is the main unit's last good list rather than its current one: when that was read. */
+  devicesAt?:   string
+  /** An AiMesh node that cannot list the rest of the home now: no main unit added, or it has not answered. */
+  others?:      'add-main' | 'main-waiting'
   /** What the identity step learned across the devices (lib/asus/identify/enrich.ts); absent until it has run. */
   identify?:    import('./identify/enrich').IdentifyInfo
   /** Devices the router remembers that are not online now. */
@@ -412,7 +415,9 @@ export function parseClients(v: unknown, instanceId: string, bands: Array<Pick<A
     const via = paths.get(mac.toUpperCase().replace(/[^0-9A-F]/g, ''))
     const wlRadio = isWL !== null && isWL > 0 ? isWL : 0
     if (ownOnly && !wlRadio) continue
-    const unit = String(c.amesh_papMac ?? '').toUpperCase()
+    // The unit it is on: the one the router names for it, else the one whose per-unit list holds it.
+    const pap = String(c.amesh_papMac ?? '').toUpperCase()
+    const unit = nodeByMac.has(pap) ? pap : via?.unit && nodeByMac.has(via.unit) ? via.unit : ''
     const connection: AsusDevice['connection'] = wlRadio > 0 || (via && !via.wired) ? 'wifi' : via?.wired ? 'wired' : !meshLed && isWL === 0 ? 'wired' : 'unknown'
     const wl = wlRadio
     const band = connection === 'wifi' ? clientBand(wl, via && !via.wired ? via.band : null, bands, meshLed) : null
@@ -478,7 +483,7 @@ export interface MeshParse {
 }
 
 /** One client's place in get_allclientlist: on a wireless band of some unit, or on a wired port. */
-export interface MeshPath { wired: boolean; band: string | null }
+export interface MeshPath { wired: boolean; band: string | null; unit: string }
 
 const bandOfBucket = (k: string): string | null => /^2g/i.test(k) ? '2.4 GHz' : /^5g/i.test(k) ? '5 GHz' : /^6g/i.test(k) ? '6 GHz' : null
 
@@ -489,7 +494,7 @@ const bandOfBucket = (k: string): string | null => /^2g/i.test(k) ? '2.4 GHz' : 
 export function meshPaths(clientsRaw: unknown): Map<string, MeshPath> {
   const out = new Map<string, MeshPath>()
   if (!clientsRaw || typeof clientsRaw !== 'object') return out
-  for (const unit of Object.values(clientsRaw as Record<string, any>)) {
+  for (const [unitMac, unit] of Object.entries(clientsRaw as Record<string, any>)) {
     if (!unit || typeof unit !== 'object') continue
     for (const [bucket, list] of Object.entries(unit as Record<string, any>)) {
       const wired = /^wired/i.test(bucket), band = bandOfBucket(bucket)
@@ -500,7 +505,7 @@ export function meshPaths(clientsRaw: unknown): Map<string, MeshPath> {
         if (m.length !== 12) continue
         const prev = out.get(m)
         // A wireless listing outranks a wired one: a client is never both, and a node's wired list can carry its own uplink.
-        if (!prev || (prev.wired && !wired)) out.set(m, { wired, band })
+        if (!prev || (prev.wired && !wired)) out.set(m, { wired, band, unit: unitMac.toUpperCase() })
         else if (!wired && prev.band !== band) prev.band = null
       }
     }
@@ -672,7 +677,7 @@ export function uptimeSeconds(v: unknown): number | null {
 }
 
 /** One reading from the answers. `prev` is the last counter sample (from this or an earlier reading), `cur` this one's. */
-export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: CounterSample | null; cur: CounterSample; now?: Date }): AsusReading {
+export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: CounterSample | null; cur: CounterSample; now?: Date; meshKnown?: boolean }): AsusReading {
   const missing: string[] = []
   const sysJson = looseJson(raw.system)
   // Not valid JSON as a whole: keep every flat value that does parse (firmware, radios), and say so.
@@ -716,11 +721,14 @@ export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: Cou
   const meshAnswer = looseJson(raw.meshNodes)
   const mesh = parseMesh(meshAnswer?.get_cfg_clientlist, looseJson(raw.meshClients)?.get_allclientlist, o.instanceId)
   const isNode = mode.kind === 'node'
-  const { online, offline } = parseClients(list, o.instanceId, radio, mesh.byMac, mesh.main, mesh.paths, mesh.nodes.length > 0, mesh.unitsByMac, isNode)
-  const bands = countBands(radio, online)
+  const { online, offline } = parseClients(list, o.instanceId, radio, mesh.byMac, mesh.main, mesh.paths, mesh.nodes.length > 0 || !!o.meshKnown, mesh.unitsByMac, isNode)
+  // A node's own list has nothing of its 6 GHz clients (they read 0), so that count is not 0, it is not known.
+  const bands = countBands(radio, online).map(b => isNode && b.label.startsWith('6 GHz') ? { ...b, clients: null } : b)
+  // Each unit's tile counts the devices listed on it, so a tile and that unit's own page agree.
+  const nodes = mesh.nodes.map(n => ({ ...n, clients: online.filter(d => n.main ? !d.nodeKey || d.nodeKey === n.key : d.nodeKey === n.key).length }))
 
   const model = str(n.odmpid, 40) ?? str(n.productid, 40)
-  const base = { wan, cpuPct: rates.cpuPct, mem, update, mode, mesh: mesh.nodes }
+  const base = { wan, cpuPct: rates.cpuPct, mem, update, mode, mesh: nodes }
   return {
     fetchedAt: (o.now ?? new Date()).toISOString(),
     unitName: unitNameOf(n, mesh.mainAlias, mesh.mainModels),
@@ -729,7 +737,7 @@ export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: Cou
     uptimeSec: uptimeSeconds(sys?.uptime),
     cpuPct: rates.cpuPct, cpuCores: o.cur.cores,
     // A node's offline count is the whole home's, not this unit's.
-    mem, wan, bands, mesh: mesh.nodes, devices: online, offlineKnown: isNode ? 0 : offline,
+    mem, wan, bands, mesh: nodes, devices: online, offlineKnown: isNode ? 0 : offline,
     ...(isNode ? { others: 'add-main' as const } : {}),
     health: healthOf(base),
     missing,
@@ -739,14 +747,23 @@ export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: Cou
 const countBands = (radios: Array<Omit<AsusBand, 'clients'>>, devices: AsusDevice[]): AsusBand[] =>
   radios.map(b => ({ ...b, clients: devices.filter(d => d.band === b.label).length }))
 
-/**
- * A node's reading with the devices its main unit places on it (`nodeKey` is the node's key in the main unit's mesh
- * list), exactly as the main unit has them: band, signal, connection and key.
- */
-export function fromMainReading(node: AsusReading, main: AsusReading, nodeKey: string, mainName: string): AsusReading {
-  const devices = main.devices.filter(d => d.nodeKey === nodeKey)
+/** A node's reading with a list taken from its main unit in place of its own. */
+export function withMainList(node: AsusReading, devices: AsusDevice[], mainName: string): AsusReading {
   const { others: _others, ...own } = node
   return { ...own, devices, bands: countBands(node.bands, devices), devicesFrom: mainName }
+}
+
+/**
+ * The devices the main unit places on a node (`nodeKey` is the node's key in its mesh list), as the main unit has
+ * them. One thing the node knows better: which of its two 5 GHz radios, when the main unit only says 5 GHz.
+ */
+export function fromMainReading(node: AsusReading, main: AsusReading, nodeKey: string, mainName: string): AsusReading {
+  const mine = new Map(node.devices.map(d => [d.mac, d.band]))
+  const devices = main.devices.filter(d => d.nodeKey === nodeKey).map(d => {
+    const band = mine.get(d.mac)
+    return d.band === '5 GHz' && band?.startsWith('5 GHz-') ? { ...d, band } : d
+  })
+  return withMainList(node, devices, mainName)
 }
 
 // ── what each role sees ──────────────────────────────────────────────────────

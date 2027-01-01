@@ -65,7 +65,8 @@ export function detailOf(name: string, r: AsusReading): PluginDetail {
       { label: 'CPU', value: r.cpuPct === null ? '—' : `${r.cpuPct}%`, tone: r.cpuPct !== null && r.cpuPct >= 90 ? 'bad' : undefined },
       { label: 'Memory', value: r.mem ? `${r.mem.pct}%` : '—', tone: r.mem && r.mem.pct >= 92 ? 'bad' : undefined },
       { label: 'Mode', value: r.mode.label ?? '—' },
-      ...(r.others ? [{ label: 'Other devices', value: 'not listed here' }] : []),
+      ...(r.others && !r.devicesFrom ? [{ label: 'Other devices', value: 'not listed here' }] : []),
+      ...(r.others && r.devicesFrom ? [{ label: 'Device list', value: 'the last one from the main unit, which has not answered yet' }] : []),
       ...(r.mode.kind && r.mode.kind !== 'router' ? [{ label: 'Internet', value: 'from the main router' }]
         : [{ label: 'Internet', value: r.wan.up === null ? 'unknown' : r.wan.up ? 'connected' : 'down', tone: (r.wan.up === false ? 'bad' : r.wan.up ? 'good' : undefined) as 'bad' | 'good' | undefined }]),
       { label: 'Download', value: mbps(r.wan.downBps) },
@@ -81,7 +82,7 @@ export function detailOf(name: string, r: AsusReading): PluginDetail {
       ] },
       { title: 'Wi-Fi', empty: 'The router reported no radios.', columns: [
         { key: 'band', label: 'Band' }, { key: 'ssid', label: 'SSID' }, { key: 'channel', label: 'Channel' }, { key: 'width', label: 'Width' }, { key: 'state', label: 'Radio' }, { key: 'clients', label: 'Clients', align: 'right' }],
-        rows: r.bands.map(b => ({ band: b.label, ssid: b.ssid ?? '—', channel: b.channel ?? '—', width: b.widthMhz ? `${b.widthMhz} MHz` : '—', state: b.enabled ? 'on' : 'off', clients: b.clients })) },
+        rows: r.bands.map(b => ({ band: b.label, ssid: b.ssid ?? '—', channel: b.channel ?? '—', width: b.widthMhz ? `${b.widthMhz} MHz` : '—', state: b.enabled ? 'on' : 'off', clients: b.clients ?? 'not known' })) },
       { title: 'Connected devices', empty: 'No devices are online.', total: r.devices.length, columns: [
         { key: 'name', label: 'Name' }, { key: 'via', label: 'Connection' }, { key: 'ip', label: 'Address' }, { key: 'mac', label: 'MAC' },
         { key: 'signal', label: 'Signal', align: 'right' }, { key: 'online', label: 'Online', align: 'right' }],
