@@ -49,6 +49,7 @@ export interface Reading {
   /** An AiMesh node: the main unit its devices were taken from, or why only its own are listed. */
   devicesFrom?: string
   devicesAt?: string
+  countUnknown?: boolean
   others?: 'add-main' | 'main-waiting'
   /** Absent from an API older than the mesh view. */
   mesh?: MeshNode[]
@@ -189,7 +190,13 @@ function Signal({ d }: { d: { bars: number | null; rssi: number | null } }) {
   )
 }
 
-export function DeviceList({ devices, bands, offline, others, devicesAt, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; others?: Reading['others']; devicesAt?: string; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
+/** The time of a kept list, with its date when that is not today. */
+function listTime(iso: string): string {
+  const at = new Date(iso)
+  return at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString() : at.toLocaleString()
+}
+
+export function DeviceList({ devices, bands, offline, others, devicesAt, countUnknown, info, routerId, operator, admin, onChanged }: { devices: Device[]; bands: Band[]; offline: number; others?: Reading['others']; devicesAt?: string; countUnknown?: boolean; info?: IdentifyInfo; routerId?: string; operator?: boolean; admin?: boolean; onChanged?: () => void }) {
   const [filter, setFilter] = useState<string>('all')
   const [naming, setNaming] = useState<Device | null>(null)
   const [open, setOpen] = useState<string | null>(null)
@@ -264,7 +271,7 @@ export function DeviceList({ devices, bands, offline, others, devicesAt, info, r
         </ul>
       )}
       {others && <p className="mt-3 text-sm" style={{ color: 'var(--text-soft)' }}>
-        {devicesAt ? `The main unit has not answered yet. These are the devices it listed at ${new Date(devicesAt).toLocaleTimeString()}.`
+        {devicesAt ? `The main unit has not answered yet. ${countUnknown ? `Its list from ${listTime(devicesAt)} is too old to show.` : `These are the devices it listed at ${listTime(devicesAt)}.`}`
           : `Other devices in the home are not listed here: this unit does not know how they are connected. ${others === 'add-main' ? 'Add the main unit to see them.' : 'The main unit has not answered yet.'}`}
       </p>}
       {offline > 0 && <p className="mt-3 text-sm" style={{ color: 'var(--text-dimmer)' }}>The router also remembers {offline} device{offline === 1 ? '' : 's'} that {offline === 1 ? 'is' : 'are'} not online now.</p>}

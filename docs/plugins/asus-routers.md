@@ -45,7 +45,9 @@ firmware (stock or Merlin), uptime, CPU and RAM. Under it:
 - **On an AiMesh node's page** the devices are the ones the main unit places on that node, when the main unit is
   added too. Without it only the node's own Wi-Fi clients are listed, because a node cannot tell how the rest of
   the home is connected, and a node's 6 GHz tile says **not known** (it does not report those clients). While the
-  main unit does not answer, the page says so and shows the last list it gave, with its time.
+  main unit does not answer, the page says so and shows the last list it gave, with its time, for 10 minutes; after
+  that the counts say **not known**. A main unit on a different network from its node is found only once its own
+  page or the ASUS card has read it.
 - **Reboot** (admins): needs a confirmation and the router's name typed. API tokens can
   never use it, and each router (and each person) gets at most three reboots an hour. Every attempt is in the audit log, and a
   notification goes to your channels. Afterwards HyperProx reads the router again and records whether it

@@ -20,3 +20,13 @@ test('a band whose count is not known says so', () => {
   const html = renderToStaticMarkup(<BandTiles bands={[{ unit: 2, label: '6 GHz', ssid: null, channel: null, widthMhz: null, enabled: true, clients: null }]} />)
   assert.match(html, /not known/)
 })
+
+test('the time of a kept list carries its date when it is not today, and a list too old says so', () => {
+  const old = '2020-03-04T10:00:00.000Z'
+  assert.ok(list('main-waiting', old).includes(new Date(old).toLocaleString()))
+  const now = new Date().toISOString()
+  assert.ok(list('main-waiting', now).includes(new Date(now).toLocaleTimeString()))
+  assert.ok(!list('main-waiting', now).includes(new Date(now).toLocaleDateString()))
+  const stale = renderToStaticMarkup(<DeviceList devices={[]} bands={[]} offline={0} others="main-waiting" devicesAt={old} countUnknown />)
+  assert.match(stale, /Its list from .* is too old to show\./)
+})

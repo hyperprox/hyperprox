@@ -66,6 +66,7 @@ export function detailOf(name: string, r: AsusReading): PluginDetail {
       { label: 'Memory', value: r.mem ? `${r.mem.pct}%` : '—', tone: r.mem && r.mem.pct >= 92 ? 'bad' : undefined },
       { label: 'Mode', value: r.mode.label ?? '—' },
       ...(r.others && !r.devicesFrom ? [{ label: 'Other devices', value: 'not listed here' }] : []),
+      ...(r.countUnknown ? [{ label: 'Devices on this unit', value: 'not known' }] : []),
       ...(r.others && r.devicesFrom ? [{ label: 'Device list', value: 'the last one from the main unit, which has not answered yet' }] : []),
       ...(r.mode.kind && r.mode.kind !== 'router' ? [{ label: 'Internet', value: 'from the main router' }]
         : [{ label: 'Internet', value: r.wan.up === null ? 'unknown' : r.wan.up ? 'connected' : 'down', tone: (r.wan.up === false ? 'bad' : r.wan.up ? 'good' : undefined) as 'bad' | 'good' | undefined }]),

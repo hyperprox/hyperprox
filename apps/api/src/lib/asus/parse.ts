@@ -130,6 +130,8 @@ export interface AsusReading {
   devicesFrom?: string
   /** When `devices` is the main unit's last good list rather than its current one: when that was read. */
   devicesAt?:   string
+  /** The main unit's list is too old to show: how many devices are on this node is not known. */
+  countUnknown?: boolean
   /** An AiMesh node that cannot list the rest of the home now: no main unit added, or it has not answered. */
   others?:      'add-main' | 'main-waiting'
   /** What the identity step learned across the devices (lib/asus/identify/enrich.ts); absent until it has run. */
@@ -716,8 +718,8 @@ export function buildReading(raw: RawAnswers, o: { instanceId: string; prev: Cou
   const chJson = looseJson(raw.channels)
   const radio = bandsOf(n, controlChannels(chJson?.wl_control_channel))
   const cl = looseJson(raw.clients)
-  if (!cl) missing.push('clients')
   const list = cl?.get_clientlist ?? cl?.get_clientlist_from_json_database ?? null
+  if (!list || typeof list !== 'object') missing.push('clients')
   const meshAnswer = looseJson(raw.meshNodes)
   const mesh = parseMesh(meshAnswer?.get_cfg_clientlist, looseJson(raw.meshClients)?.get_allclientlist, o.instanceId)
   const isNode = mode.kind === 'node'

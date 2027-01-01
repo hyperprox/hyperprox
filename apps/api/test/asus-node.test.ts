@@ -44,7 +44,7 @@ class Router implements AsusTransport {
   }
 }
 
-interface Home { withMain: boolean; main?: any; node?: any; others?: Record<string, Router> }
+interface Home { withMain: boolean; fromList?: boolean; main?: any; node?: any; others?: Record<string, Router> }
 
 async function home(o: Home) {
   const data = new Map<string, string>()
@@ -60,7 +60,9 @@ async function home(o: Home) {
     transportFor: ({ url }) => routers[new URL(url).hostname] })
   const add = async (host: string, name: string) => store.create(await store.prepare(null, { url: `http://${host}`, username: 'admin', password: 'x' }), name, { model: null, firmware: null })
   const main = o.withMain ? await add('192.0.2.116', 'Hub') : null
-  const node = await add('192.0.2.132', 'Attic')
+  const node = o.fromList
+    ? await store.create(await store.prepare(null, { url: 'http://192.0.2.132', username: 'admin', password: 'x' }), 'Attic', { model: null, firmware: null, macs: [NODE.system.lan_hwaddr], meshNode: true })
+    : await add('192.0.2.132', 'Attic')
   for (const host of Object.keys(o.others ?? {})) await add(host, `Other ${host}`)
   return { svc, store, main, node, routers, hub: routers['192.0.2.116'], tick: (ms: number) => { clock += ms } }
 }
@@ -168,12 +170,14 @@ test('a main is this node\'s main by MAC, never by address, and an address match
 
 // ── a main that is there and has not answered ────────────────────────────────
 
-test('a main that has not answered yet is not asked to be added', async () => {
-  const h = await home({ withMain: true })
-  h.hub.down = true
-  const r = await h.svc.reading(h.node.id)
-  assert.equal(r.others, 'main-waiting')
-  assert.deepEqual(r.devices.map(d => d.name), ['moved'])
+test('"has not answered yet" only for a main that is known, or a node added from a main\'s list', async () => {
+  for (const [fromList, others] of [[false, 'add-main'], [true, 'main-waiting']] as const) {
+    const h = await home({ withMain: true, fromList })
+    h.hub.down = true
+    const r = await h.svc.reading(h.node.id)
+    assert.equal(r.others, others)
+    assert.deepEqual(r.devices.map(d => d.name), ['moved'])
+  }
 })
 
 test('an empty mesh list once keeps the last good list, with its time', async () => {
@@ -239,4 +243,72 @@ test('the mesh tile\'s count and the node page\'s count come from the same list'
   assert.equal(attic.clients, (await h.svc.reading(h.node.id)).devices.length)
   assert.equal(attic.clients, main.devices.filter(d => d.node === 'Attic').length)
   assert.equal(main.mesh.reduce((t, n) => t + n.clients, 0), main.devices.length)
+})
+
+// ── what is kept does not go stale ───────────────────────────────────────────
+
+const LIST = 'get_cfg_clientlist()'
+const withoutAttic = () => ({ get_cfg_clientlist: MAIN.get_cfg_clientlist.get_cfg_clientlist.filter((n: any) => n.alias !== 'Attic') })
+
+test('a main whose list once lacked the node is asked again after a minute, and only it', async () => {
+  for (const first of [withoutAttic(), { get_cfg_clientlist: [] }]) {
+    const away = new Router(structuredClone(MAIN)), plain = new Router(structuredClone(NODE))
+    Object.assign(plain.fx.system, { re_mode: '0', lan_hwaddr: '00:00:5E:00:53:77' })
+    const h = await home({ withMain: true, others: { '198.51.100.1': away, '192.0.2.200': plain } })
+    h.hub.fx.get_cfg_clientlist = first
+    const ask = () => h.svc.reading(h.node.id)
+    assert.equal((await ask()).devicesFrom, undefined)
+    h.tick(10_000)
+    await ask()
+    h.hub.fx.get_cfg_clientlist = MAIN.get_cfg_clientlist
+    const lists = () => h.hub.sent.filter(x => x === LIST).length
+    const before = lists(), unrelated = plain.sent.length
+    h.tick(20_000)
+    await ask()
+    assert.equal(lists(), before, 'not within a minute')
+    h.tick(61_000)
+    assert.equal((await ask()).devicesFrom, 'Hub')
+    assert.equal(away.logins, 0)
+    assert.equal(plain.sent.length, unrelated, 'a router that leads no mesh is not asked again')
+  }
+})
+
+test('after 10 minutes without the main, its list is no longer shown and the counts are not known', async () => {
+  const h = await home({ withMain: true })
+  await h.svc.reading(h.node.id)
+  h.hub.down = true
+  h.tick(5 * 60_000)
+  assert.equal((await h.svc.reading(h.node.id)).devicesFrom, 'Hub')
+  h.tick(6 * 60_000)
+  const r = await h.svc.reading(h.node.id)
+  assert.equal(r.devicesFrom, undefined)
+  assert.equal(r.countUnknown, true)
+  assert.equal(r.others, 'main-waiting')
+  assert.ok(r.devicesAt)
+  assert.deepEqual(r.devices.map(d => d.name), ['moved'])
+  assert.deepEqual(r.bands.map(b => b.clients), [null, null, null])
+  setAsusService(h.svc)
+  try {
+    const ctx = { get: async () => allReadings() } as unknown as PluginContext
+    assert.match(s(await asusPlugin.load(ctx)), /devices not known/)
+    assert.match((await asusPlugin.summary!(ctx)).lines.join('\n'), /"Attic" devices on this unit: not known, the main unit has not answered\./)
+  } finally { setAsusService(null) }
+})
+
+test('a main whose client list call fails never empties the kept list', async () => {
+  const h = await home({ withMain: true })
+  const good = await h.svc.reading(h.node.id)
+  h.hub.fail.add('get_clientlist()')
+  h.tick(60_000)
+  const r = await h.svc.reading(h.node.id)
+  assert.deepEqual(r.devices.map(d => d.key), good.devices.map(d => d.key))
+  assert.equal(r.others, 'main-waiting')
+  assert.ok(r.devicesAt)
+  h.tick(10 * 60_000)
+  assert.equal((await h.svc.reading(h.node.id)).countUnknown, true)
+  const fresh = await home({ withMain: true })
+  fresh.hub.fail.add('get_clientlist()')
+  const first = await fresh.svc.reading(fresh.node.id)
+  assert.equal(first.devicesFrom, undefined, 'no empty list from the main')
+  assert.deepEqual(first.devices.map(d => d.name), ['moved'])
 })

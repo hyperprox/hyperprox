@@ -164,6 +164,10 @@ const NOT_ASUS_MAX_MS = 4 * 3_600_000
 const EMPTY_MESH_LIMIT = 2
 /** How long a router that did not answer is left alone while looking for a node's main. */
 const FAILED_MAIN_MS = 30_000
+/** How old a kept reading may be and still rule a router out as a node's main. */
+const KEPT_MAIN_MS = 60_000
+/** How long a main unit's last list stands in for one it does not give. */
+const LAST_LIST_MS = 10 * 60_000
 
 /** The first answer that is not null, without waiting for the rest; null when all are. */
 function firstFound<T>(all: Array<Promise<T | null>>): Promise<T | null> {
@@ -174,6 +178,9 @@ function firstFound<T>(all: Array<Promise<T | null>>): Promise<T | null> {
     for (const p of all) p.then(v => { if (v) resolve(v); else none() }, none)
   })
 }
+
+/** Whether a reading is of a router that can be a node's main at all: a mesh main, or one that listed units. */
+const couldLead = (r: AsusReading) => r.mode.kind !== 'node' && (r.mode.aimesh === 'main' || r.mesh.length > 0)
 
 async function liveProbe(url: string): Promise<PresentedCert> {
   const u = new URL(url)
@@ -324,11 +331,15 @@ export class AsusService {
     const others = views.filter(v => v.id !== id && !v.meshNode)
     const nodeIn = (r: AsusReading | undefined) => r?.mesh.find(n => !n.main && macs.includes(n.mac))
     let waiting = false
+    // Whether a main of this node is known: only then, or for a router added from a main's list, is it waited for.
+    let found = me.meshNode
     const ask = async (v: AsusView) => {
       let main: AsusReading
       try { main = await this.unitReading(v.id) }
       catch { waiting = true; this.failedAt.set(v.id, this.d.now()); return null }
       const node = nodeIn(main)
+      // A main whose client list call failed has not answered: its empty list says nothing.
+      if (node && main.missing.includes('clients')) { waiting = true; found = true; return null }
       if (node) return { v, main, key: node.key }
       if (this.mayStillLead(v.id, main)) waiting = true
       return null
@@ -337,18 +348,27 @@ export class AsusService {
       const remembered = macs.map(m => this.mainFor.get(m)).find(Boolean)
       const known = others.find(v => v.id === remembered) ?? others.find(v => nodeIn(this.cache.get(v.id)?.reading))
       if (known) {
+        found = true
         const hit = await ask(known)
         // Not answering: wait for it. Answering without this node: it has moved, so look again.
         if (hit || waiting) return hit
         for (const m of macs) this.mainFor.delete(m)
         this.lastList.delete(id)
+        found = me.meshNode
       }
       const likely: AsusView[] = []
       for (const v of others) {
-        const kept = this.cache.get(v.id)?.reading
-        if (kept ? !this.mayStillLead(v.id, kept) : !await this.sameNetwork(me.url, v.url)) continue
-        if (this.d.now() - (this.failedAt.get(v.id) ?? -Infinity) < FAILED_MAIN_MS) waiting = true
-        else likely.push(v)
+        const kept = this.cache.get(v.id)
+        const old = !!kept && this.d.now() - kept.at >= KEPT_MAIN_MS
+        if (kept && !old) { if (!this.mayStillLead(v.id, kept.reading)) continue }
+        // An old reading rules nothing out for a router that leads a mesh on this network: it is asked again.
+        else if (kept && !couldLead(kept.reading)) continue
+        else if (!await this.sameNetwork(me.url, v.url)) continue
+        if (this.d.now() - (this.failedAt.get(v.id) ?? -Infinity) < (old ? KEPT_MAIN_MS : FAILED_MAIN_MS)) { waiting = true; continue }
+        // Its mesh list too, if "none" was believed for the slow cycle.
+        const st = this.statics.get(v.id)
+        if (old && st?.mesh === false) st.mesh = null
+        likely.push(v)
       }
       return firstFound(likely.map(ask))
     }
@@ -361,10 +381,12 @@ export class AsusService {
     }
     // Added from a main unit's list, and some router has not been read yet: that main is there.
     if (me.meshNode && others.some(v => !this.cache.has(v.id))) waiting = true
-    if (!waiting) return own
     const last = this.lastList.get(id)
-    if (!last || !others.some(v => v.id === last.from)) return { ...own, others: 'main-waiting' }
-    return { ...withMainList(own, last.devices, last.name), others: 'main-waiting', devicesAt: last.at }
+    const kept = last && others.some(v => v.id === last.from) ? last : null
+    if (!waiting || !(found || kept)) return own
+    if (!kept) return { ...own, others: 'main-waiting' }
+    if (this.d.now() - Date.parse(kept.at) < LAST_LIST_MS) return { ...withMainList(own, kept.devices, kept.name), others: 'main-waiting', devicesAt: kept.at }
+    return { ...own, bands: own.bands.map(b => ({ ...b, clients: null })), others: 'main-waiting', devicesAt: kept.at, countUnknown: true }
   }
 
   /** Whether a router whose reading does not list a node could still be its main: a mesh main with no list just now. */

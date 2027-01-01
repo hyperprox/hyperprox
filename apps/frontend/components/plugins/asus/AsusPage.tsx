@@ -193,8 +193,8 @@ function RouterView({ n: n0, onRenamed, onOpen }: { n: Router; onRenamed?: () =>
             </Panel>
           )}
 
-          <Panel title="Connected devices" sub={`${r.devices.length} online${r.devicesFrom ? ` on this unit · from ${r.devicesFrom}` : r.others ? ' on its own Wi-Fi' : ''}${operator ? '' : ' · MACs and addresses for operators'}`}>
-            <DeviceList devices={r.devices} bands={r.bands} offline={r.offlineKnown} others={r.others} devicesAt={r.devicesAt} info={r.identify} routerId={n.id} operator={operator} admin={admin} onChanged={() => void load(true)} />
+          <Panel title="Connected devices" sub={`${r.countUnknown ? 'number online not known' : `${r.devices.length} online`}${r.countUnknown ? '' : r.devicesFrom ? ` on this unit · from ${r.devicesFrom}` : r.others ? ' on its own Wi-Fi' : ''}${operator ? '' : ' · MACs and addresses for operators'}`}>
+            <DeviceList devices={r.devices} bands={r.bands} offline={r.offlineKnown} others={r.others} devicesAt={r.devicesAt} countUnknown={r.countUnknown} info={r.identify} routerId={n.id} operator={operator} admin={admin} onChanged={() => void load(true)} />
           </Panel>
 
           {admin && (

@@ -34,6 +34,7 @@ export function quoted(v: string | null | undefined): string {
 /** A node's count says what it counts, so a home's devices are not added up twice. */
 function deviceCount(r: NonNullable<ReadingRow['reading']>): string {
   const n = r.devices.length, s = n === 1 ? '' : 's'
+  if (r.countUnknown) return 'devices not known'
   return r.devicesFrom ? `${n} device${s} on this unit` : r.others ? `${n} device${s} on its own Wi-Fi` : `${n} devices`
 }
 
@@ -109,7 +110,8 @@ export const asusPlugin: Plugin = {
       for (const m of r.mesh) lines.push(`${x.name} AiMesh ${m.main ? 'main unit' : 'node'} ${quoted(m.name)}: ${m.online ? 'online' : 'offline'}${m.main ? '' : `, ${m.backhaul === 'wired' ? 'wired backhaul' : m.backhaul ? `${m.backhaul} backhaul${m.rssi !== null ? ` at ${m.rssi} dBm` : ''}` : 'backhaul not reported'}`}, ${m.clients} client${m.clients === 1 ? '' : 's'}${m.update ? ', firmware update available' : ''}.`)
       const wired = r.devices.filter(d => d.connection === 'wired').length
       const split = `(${wired} wired, ${r.devices.length - wired} on Wi-Fi)`
-      if (r.others && !r.devicesFrom) lines.push(`${x.name} lists only the ${r.devices.length} device${r.devices.length === 1 ? '' : 's'} on its own Wi-Fi: how the others in the home are connected is not known to it.`)
+      if (r.countUnknown) lines.push(`${x.name} devices on this unit: not known, the main unit has not answered.`)
+      else if (r.others && !r.devicesFrom) lines.push(`${x.name} lists only the ${r.devices.length} device${r.devices.length === 1 ? '' : 's'} on its own Wi-Fi: how the others in the home are connected is not known to it.`)
       else if (r.devicesFrom) lines.push(`${x.name} devices on this unit: ${r.devices.length} ${split}, from ${quoted(r.devicesFrom)}, whose list counts them too.${r.others ? ' That is its last good list: it has not answered yet.' : ''}`)
       else lines.push(`${x.name} devices online: ${r.devices.length} ${split}.`)
       const named = r.devices.slice(0, 25).map(d => `${quoted(d.name)} (${d.connection === 'wired' ? 'wired' : d.connection === 'unknown' ? 'connection not known' : d.band ?? 'Wi-Fi'})`)
